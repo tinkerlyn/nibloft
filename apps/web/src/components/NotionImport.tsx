@@ -12,6 +12,7 @@ import {
   type MessageKey,
 } from "@nibloft/shared";
 import { api, checkStorageRetry } from "../lib/api";
+import { downloadBlob } from "../lib/dom";
 import { policyMessage, refreshClientPolicy, storageChanged, useWorkspacePolicy } from "../lib/client-policy";
 import { isNotFound, moduleQuery, useRefreshPages, useWorkspaces } from "../lib/queries";
 import { Button, ErrorText, Field, Rich, Select } from "./ui";
@@ -341,9 +342,5 @@ function downloadReport(r: NotionImportReport) {
   // Quoted, and never read as a formula by the spreadsheet (titles come from Notion).
   const cell = (v: string) => `"${(/^[=+\-@\t\r]/.test(v) ? `'${v}` : v).replace(/"/g, '""')}"`;
   const csv = "\uFEFF" + [header, ...rows].map((row) => row.map(cell).join(sep)).join("\r\n");
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-  a.download = "notion-import.csv";
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  downloadBlob(new Blob([csv], { type: "text/csv;charset=utf-8" }), "notion-import.csv");
 }

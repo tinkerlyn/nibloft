@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Repeat } from "lucide-react";
-import { intlLocale, t, type PageDetail, type Recurrence, type RecurrenceRule } from "@nibloft/shared";
+import { intlLocale, t, weekdayName, type PageDetail, type Recurrence, type RecurrenceRule } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useDatabase } from "../database/hooks";
 import { PagePicker } from "../buttons/ButtonEditor";
@@ -14,12 +14,6 @@ export function useRecurrence(templateId: string) {
     queryKey: recurrenceKey(templateId),
     queryFn: async () => (await api<{ recurrence: Recurrence | null }>(`/pages/${templateId}/recurrence`)).recurrence,
   });
-}
-
-/** Weekday names, 0 = Sunday, in the interface language. */
-function weekdayName(day: number, width: "long" | "short") {
-  // 2023-01-01 was a Sunday.
-  return new Date(Date.UTC(2023, 0, 1 + day)).toLocaleDateString(intlLocale(), { weekday: width, timeZone: "UTC" });
 }
 
 /** "Every week on Monday and Thursday at 08:00". */
@@ -44,9 +38,9 @@ const today = () => {
 
 type ScheduleRule = Pick<RecurrenceRule, "frequency" | "interval" | "weekdays" | "monthDay" | "time" | "timeZone" | "startDate">;
 
-const fieldInput =
+export const fieldInput =
   "rounded-md border border-neutral-300 bg-white px-2 py-1.5 text-sm outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-900";
-function scheduleField(label: string, control: React.ReactNode, help?: string) {
+export function scheduleField(label: string, control: React.ReactNode, help?: string) {
   return (
     <div className="text-sm">
       <span className="mb-1 block font-medium">{label}</span>

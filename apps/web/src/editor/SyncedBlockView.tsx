@@ -5,7 +5,7 @@ import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import * as Y from "yjs";
 import { authorizedCollab, useDocumentEditing } from "./authorized-collab";
-import { watchCollab } from "./collabStatus";
+import { collabUrl, watchCollab } from "./collabStatus";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { Copy, ExternalLink, Plus, RefreshCw, Unlink } from "lucide-react";
@@ -180,10 +180,6 @@ function SyncedContent({
       <SyncedEditor id={id} canEdit={canEdit} canWrite={atLeast(block.role, "editor")} ancestors={[...ancestors, id]} plugins={plugins.data} />
     </div>
   );
-}
-
-function collabUrl(): string {
-  return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/collab`;
 }
 
 /** The synced block's own editor, on the hidden page holding its content: live, kept offline, as any page. */

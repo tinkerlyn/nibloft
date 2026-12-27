@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "@nibloft/shared";
 import { SURFACE_LIMITS, type Position, type Stroke } from "@nibloft/surface";
+import { isTyping, useDarkTheme } from "../../lib/dom";
 import { supportsPreciseErase } from "../bounds";
 import { UndoHistory } from "../history";
 import { inkCache } from "../ink/cache";
 import { finishStroke, simplifyTolerance, strokePayload, type InkSample, type StrokeStyle } from "../ink/capture";
-import { erasePart, eraseFrom, eraseWhole, strokeTouched } from "../ink/erase";
+import { erasePart, eraseFrom, eraseWhole, sweptBounds, sweptOver } from "../ink/erase";
 import { attachInkInput, type InkInput, type RawSample } from "../ink/input";
 import { LiveInkLayer } from "../ink/layer";
 import { InputPolicy } from "../ink/policy";
@@ -113,16 +114,6 @@ const readTool = (): BoardTool => {
     return "select";
   }
 };
-
-const subscribeTheme = (notify: () => void) => {
-  const observer = new MutationObserver(notify);
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-  return () => observer.disconnect();
-};
-const useDarkTheme = () => useSyncExternalStore(subscribeTheme, () => document.documentElement.classList.contains("dark"));
-
-const isTyping = (target: EventTarget | null) =>
-  target instanceof HTMLElement && (target.isContentEditable || target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT");
 
 const dpr = () => Math.min(3, Math.max(1, window.devicePixelRatio || 1));
 const canvasScale = (width: number, height: number) => Math.min(dpr(), 4096 / Math.max(width, height), Math.sqrt(16_000_000 / (width * height)));
@@ -777,14 +768,8 @@ export default function WhiteboardSurface({ pageId, workspaceId, store, canEdit,
       const from = g.path[g.path.length - 1];
       g.path.push(...points);
       const span = from ? [from, ...points] : points;
-      const box: Bounds = [
-        Math.min(...span.map((p) => p.x)) - g.radius,
-        Math.min(...span.map((p) => p.y)) - g.radius,
-        Math.max(...span.map((p) => p.x)) + g.radius,
-        Math.max(...span.map((p) => p.y)) + g.radius,
-      ];
       let changed = false;
-      for (const item of index.query(box)) {
+      for (const item of index.query(sweptBounds(span, g.radius))) {
         if (item.type !== "stroke") continue;
         const target = g.targets.get(item.id);
         if (target && (target.rev !== item.rev || g.mode === "stroke")) continue;
@@ -795,17 +780,7 @@ export default function WhiteboardSurface({ pageId, workspaceId, store, canEdit,
           continue;
         }
         if (g.mode === "stroke") {
-          // Circles along the eraser's way, half a radius apart, so that a quick swipe misses nothing.
-          const hit = span.some((p, i) => {
-            const q = span[i - 1] ?? p;
-            const steps = Math.max(1, Math.ceil(Math.hypot(p.x - q.x, p.y - q.y) / (g.radius / 2)));
-            for (let k = 0; k <= steps; k++) {
-              const c = { x: q.x + ((p.x - q.x) * k) / steps, y: q.y + ((p.y - q.y) * k) / steps };
-              if (strokeTouched(entry.stroke!, entry.transform, c, g.radius)) return true;
-            }
-            return false;
-          });
-          if (hit) {
+          if (sweptOver(entry.stroke, entry.transform, span, g.radius)) {
             g.targets.set(item.id, item);
             changed = true;
           }

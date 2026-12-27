@@ -12,6 +12,8 @@ export interface CollabProvider {
 }
 type SavingProvider = Pick<CollabProvider, "isSynced" | "hasUnsyncedChanges" | "on" | "off">;
 
+export const collabUrl = () => `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/collab`;
+
 /**
  * The editor's connection, as the person should see it.
  * - `connected`: the socket is open. In the starting state, a socket still opening counts too (it isn't lost yet);

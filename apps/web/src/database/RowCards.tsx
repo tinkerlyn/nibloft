@@ -1,7 +1,7 @@
 import { useNavigate } from "react-router-dom";
 import { Plus } from "lucide-react";
 import { canMoveBetweenGroups, newRowValues, t, type RowGroup, type DatabaseData, type DatabaseProperty, type DatabaseRow, type DatabaseViewInfo, type ViewColumn, type ViewContext } from "@nibloft/shared";
-import { Cell } from "./Cell";
+import { ReadOnlyCell } from "./Cell";
 import { OptionChip } from "./OptionPicker";
 import { isEmpty } from "./BoardView";
 import type { useDatabaseActions } from "./hooks";
@@ -75,21 +75,7 @@ export function RowCards({
                 {c.prop.name}
               </span>
               <div className="min-w-0 flex-1">
-                <Cell
-                  prop={c.prop}
-                  value={row.values[c.prop.id] ?? null}
-                  rowId={row.id}
-                  databaseId={data.id}
-                  people={data.people}
-                  editable={false}
-                  variant="panel"
-                  fileUrl={fileUrl}
-                  related={data.related}
-                  rollupTarget={data.rollupTargets[c.prop.id]}
-                  rowHref={(id) => rowHref({ id } as DatabaseRow)}
-                  onChange={() => {}}
-                  onCreateOption={() => Promise.reject(new Error("read-only"))}
-                />
+                <ReadOnlyCell data={data} prop={c.prop} row={row} fileUrl={fileUrl} rowHref={(id) => rowHref({ id } as DatabaseRow)} />
               </div>
             </div>
           ))}

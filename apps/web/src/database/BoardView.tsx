@@ -15,7 +15,7 @@ import {
   orderedColumns,
   boardGroupProp,
 } from "@nibloft/shared";
-import { Cell } from "./Cell";
+import { ReadOnlyCell } from "./Cell";
 import { OptionChip } from "./OptionPicker";
 import type { useDatabaseActions } from "./hooks";
 import { t } from "@nibloft/shared";
@@ -182,21 +182,7 @@ export function BoardView({
                   className="-mx-2 text-xs [&_[role=gridcell]]:min-h-0 [&_[role=gridcell]]:py-0.5 [&_[role=gridcell]]:hover:bg-transparent"
                   title={c.prop.name}
                 >
-                  <Cell
-                    prop={c.prop}
-                    value={row.values[c.prop.id] ?? null}
-                    rowId={row.id}
-                    databaseId={data.id}
-                    people={data.people}
-                    editable={false}
-                    variant="panel"
-                    fileUrl={fileUrl}
-                    related={data.related}
-                    rollupTarget={data.rollupTargets[c.prop.id]}
-                    rowHref={(id) => rowHref({ id } as DatabaseRow)}
-                    onChange={() => {}}
-                    onCreateOption={() => Promise.reject(new Error("read-only"))}
-                  />
+                  <ReadOnlyCell data={data} prop={c.prop} row={row} fileUrl={fileUrl} rowHref={(id) => rowHref({ id } as DatabaseRow)} />
                 </div>
               ))}
           </article>

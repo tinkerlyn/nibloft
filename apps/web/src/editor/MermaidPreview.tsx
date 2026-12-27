@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { t } from "@nibloft/shared";
-import { drawMermaid, useDarkTheme, type Drawn } from "./mermaid";
+import { useDarkTheme } from "../lib/dom";
+import { drawMermaid, type Drawn } from "./mermaid";
 
 /** Typing pauses this long before the diagram is drawn again. */
 const DELAY = 250;

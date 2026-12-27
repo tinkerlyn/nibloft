@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "re
 import { Button, Modal, Select } from "../components/ui";
 import { useRetryWaiting } from "../components/useRetryWaiting";
 import { ApiError, useOnline } from "../lib/api";
+import { downloadBlob } from "../lib/dom";
 import { subscribeAuthorizationFence } from "../lib/offline-authorization";
 import { subscribeToOfflinePause } from "../lib/offline";
 import { subscribeToSignOut } from "../lib/session-actions";
@@ -95,17 +96,7 @@ export function DraftRecoverySettings({ accountId }: { accountId: string }) {
   );
 }
 
-function downloadStroke(svg: string) {
-  const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "nibloft-recovered-stroke.svg";
-  try {
-    link.click();
-  } finally {
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-}
+const downloadStroke = (svg: string) => downloadBlob(new Blob([svg], { type: "image/svg+xml" }), "nibloft-recovered-stroke.svg");
 
 function MyDrafts({ accountId }: { accountId: string }) {
   const [drafts, setDrafts] = useState<{ binding: DraftBinding; pdf: boolean }[]>();

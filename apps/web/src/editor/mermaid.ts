@@ -1,5 +1,3 @@
-import { useSyncExternalStore } from "react";
-
 /**
  * Drawing Mermaid diagrams. The library is large: it is loaded the first time a page shows a diagram, never with
  * the rest of the editor.
@@ -91,17 +89,4 @@ export function drawMermaid(source: string, dark: boolean): Promise<Drawn> {
     if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!);
     return result;
   });
-}
-
-const isDark = () => document.documentElement.classList.contains("dark");
-
-function subscribeTheme(listener: () => void) {
-  const observer = new MutationObserver(listener);
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-  return () => observer.disconnect();
-}
-
-/** True while the page is in the dark theme (the class on <html>, set by the theme and taken off for printing). */
-export function useDarkTheme(): boolean {
-  return useSyncExternalStore(subscribeTheme, isDark, () => false);
 }

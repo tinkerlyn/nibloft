@@ -13,7 +13,6 @@ import {
   PenLine,
   Plus,
   Printer,
-  Redo2,
   ScanSearch,
   SendToBack,
   Shapes,
@@ -22,13 +21,11 @@ import {
   StickyNote,
   Trash2,
   Type,
-  Undo2,
 } from "lucide-react";
 import { t } from "@nibloft/shared";
 import { Popover } from "../../database/Popover";
-import type { FingerDrawing } from "../ink/policy";
 import type { ToolSettings } from "../ink/tools";
-import { iconBtn, isMac, menuRow, SaveStatus, StyleGlyph, ToolStyle } from "../notebook/Toolbar";
+import { Choice, ColorSwatches, FingerDrawingChoice, HistoryButtons, iconBtn, isMac, menuRow, SaveStatus, StyleGlyph, ToolStyle } from "../notebook/Toolbar";
 import type { SurfaceStatus } from "../store";
 import type { SurfaceColor } from "../types";
 import { zoomStep, type Camera, type Signal } from "./camera";
@@ -118,7 +115,6 @@ const segment = (on: boolean) =>
       ? "bg-white text-neutral-900 shadow-sm dark:bg-neutral-950 dark:text-neutral-100"
       : "text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
   }`;
-const divider = <span className="mx-1 h-5 w-px shrink-0 bg-neutral-200 dark:bg-neutral-700" aria-hidden />;
 const floatingBar =
   "pointer-events-auto flex items-center gap-1 rounded-xl border border-neutral-200 bg-white/95 p-1 shadow-md backdrop-blur-sm dark:border-neutral-700 dark:bg-neutral-900/95";
 
@@ -175,7 +171,6 @@ export function WhiteboardToolbar(props: WhiteboardToolbarProps) {
   const { editable, narrow, tool, onTool, tools, styles } = props;
   const [styleMenu, setStyleMenu] = useState<HTMLElement | null>(null);
   const [more, setMore] = useState<HTMLElement | null>(null);
-  const mod = isMac() ? "⌘" : "Ctrl+";
 
   const toolButtons: { id: BoardTool; icon: ReactNode; label: string; key: string; wide?: boolean }[] = [
     { id: "select", icon: <MousePointer2 size={15} />, label: t("whiteboard.select"), key: "V" },
@@ -246,29 +241,7 @@ export function WhiteboardToolbar(props: WhiteboardToolbarProps) {
             ) : (
               <div className="flex min-w-0 items-center">{style}</div>
             ))}
-          {divider}
-          <button
-            type="button"
-            className={iconBtn}
-            onClick={props.onUndo}
-            disabled={!props.canUndo}
-            title={`${t("ink.undo")} (${mod}Z)`}
-            aria-label={t("ink.undo")}
-            aria-keyshortcuts="Control+Z Meta+Z"
-          >
-            <Undo2 size={15} />
-          </button>
-          <button
-            type="button"
-            className={iconBtn}
-            onClick={props.onRedo}
-            disabled={!props.canRedo}
-            title={`${t("ink.redo")} (${isMac() ? "⇧⌘Z" : "Ctrl+Y"})`}
-            aria-label={t("ink.redo")}
-            aria-keyshortcuts="Shift+Meta+Z Control+Y"
-          >
-            <Redo2 size={15} />
-          </button>
+          <HistoryButtons {...props} />
         </div>
       )}
 
@@ -309,23 +282,7 @@ export function WhiteboardToolbar(props: WhiteboardToolbarProps) {
                 <Hand size={14} /> {t("whiteboard.hand")}
               </button>
             )}
-            {editable && (
-              <fieldset className="px-2 py-1">
-                <legend className="pb-1 text-xs text-neutral-500">{t("ink.fingerDrawing")}</legend>
-                {(["auto", "on", "off"] as FingerDrawing[]).map((value) => (
-                  <label key={value} className={`${menuRow} cursor-pointer`}>
-                    <input
-                      type="radio"
-                      name="board-finger-drawing"
-                      checked={tools.fingerDrawing === value}
-                      onChange={() => props.onTools({ ...tools, fingerDrawing: value })}
-                      className="accent-neutral-700"
-                    />
-                    {t(value === "auto" ? "ink.fingerAuto" : value === "on" ? "ink.fingerOn" : "whiteboard.fingerPan")}
-                  </label>
-                ))}
-              </fieldset>
-            )}
+            {editable && <FingerDrawingChoice tools={tools} onTools={props.onTools} name="board-finger-drawing" off={t("whiteboard.fingerPan")} />}
             <button type="button" className={menuRow} onClick={() => (more.focus(), setMore(null), props.onPrint())}>
               <Printer size={14} /> {t("whiteboard.print")}
             </button>
@@ -491,48 +448,16 @@ function StylePanel(props: WhiteboardToolbarProps) {
 
 const Row = ({ children }: { children: ReactNode }) => <div className="flex flex-wrap items-center gap-1">{children}</div>;
 
-function Swatches({ colors, current, onPick }: { colors: readonly SurfaceColor[]; current?: SurfaceColor; onPick: (color: SurfaceColor) => void }) {
-  return (
-    <div className="flex items-center gap-0.5" role="radiogroup" aria-label={t("ink.color")}>
-      {colors.map((color) => (
-        <button
-          key={color}
-          type="button"
-          role="radio"
-          aria-checked={current === color}
-          title={t(colorKey(color))}
-          aria-label={t(colorKey(color))}
-          onClick={() => onPick(color)}
-          className={`flex h-7 w-7 items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
-            current === color ? "bg-neutral-100 dark:bg-neutral-800" : "hover:bg-neutral-100 dark:hover:bg-neutral-800"
-          }`}
-        >
-          <span
-            className={`block h-4 w-4 rounded-full ${color === "default" ? "bg-neutral-900 dark:bg-neutral-100" : ""} ${current === color ? "ring-2 ring-neutral-400 ring-offset-1 ring-offset-white dark:ring-offset-neutral-900" : ""}`}
-            style={color === "default" ? undefined : { background: swatchColor(color) }}
-          />
-        </button>
-      ))}
-    </div>
-  );
+function Swatches(props: { colors: readonly SurfaceColor[]; current?: SurfaceColor; onPick: (color: SurfaceColor) => void }) {
+  const paint = (color: SurfaceColor) => (color === "default" ? undefined : swatchColor(color));
+  return <ColorSwatches {...props} name={(color) => t(colorKey(color))} paint={paint} />;
 }
 
 function Fills({ current, onPick }: { current?: SurfaceColor | null; onPick: (fill: SurfaceColor | null) => void }) {
   return (
     <div className="flex items-center gap-0.5" role="radiogroup" aria-label={t("whiteboard.fill")}>
       {FILL_COLORS.map((fill) => (
-        <button
-          key={fill ?? "none"}
-          type="button"
-          role="radio"
-          aria-checked={current === fill}
-          title={`${t("whiteboard.fill")}: ${t(colorKey(fill))}`}
-          aria-label={`${t("whiteboard.fill")}: ${t(colorKey(fill))}`}
-          onClick={() => onPick(fill)}
-          className={`flex h-7 w-7 items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
-            current === fill ? "bg-neutral-100 dark:bg-neutral-800" : "hover:bg-neutral-100 dark:hover:bg-neutral-800"
-          }`}
-        >
+        <Choice key={fill ?? "none"} on={current === fill} label={`${t("whiteboard.fill")}: ${t(colorKey(fill))}`} onClick={() => onPick(fill)}>
           <span
             className={`block h-4 w-4 rounded-[4px] border border-neutral-400 dark:border-neutral-500 ${current === fill ? "ring-2 ring-neutral-400 ring-offset-1 ring-offset-white dark:ring-offset-neutral-900" : ""}`}
             style={
@@ -541,7 +466,7 @@ function Fills({ current, onPick }: { current?: SurfaceColor | null; onPick: (fi
                 : { background: "linear-gradient(135deg, transparent 45%, rgb(163 163 163) 45%, rgb(163 163 163) 55%, transparent 55%)" }
             }
           />
-        </button>
+        </Choice>
       ))}
     </div>
   );
@@ -551,23 +476,17 @@ function Sizes({ values, current, onPick }: { values: readonly number[]; current
   return (
     <div className="flex items-center gap-0.5" role="radiogroup" aria-label={t("whiteboard.textSize")}>
       {values.map((value, i) => (
-        <button
+        <Choice
           key={value}
-          type="button"
-          role="radio"
-          aria-checked={current === value}
-          title={t("whiteboard.size", { n: i + 1 })}
-          aria-label={t("whiteboard.size", { n: i + 1 })}
+          on={current === value}
+          inked
+          className="font-medium"
+          label={t("whiteboard.size", { n: i + 1 })}
           onClick={() => onPick(value)}
-          className={`flex h-7 w-7 items-center justify-center rounded-md font-medium outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
-            current === value
-              ? "bg-neutral-100 text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100"
-              : "text-neutral-500 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800"
-          }`}
           style={{ fontSize: 10 + i * 2.5 }}
         >
           A
-        </button>
+        </Choice>
       ))}
     </div>
   );
@@ -577,22 +496,9 @@ function Thickness({ values, current, onPick }: { values: readonly number[]; cur
   return (
     <div className="flex items-center gap-0.5" role="radiogroup" aria-label={t("ink.thickness")}>
       {values.map((value, i) => (
-        <button
-          key={value}
-          type="button"
-          role="radio"
-          aria-checked={current === value}
-          title={t("ink.width", { n: i + 1 })}
-          aria-label={t("ink.width", { n: i + 1 })}
-          onClick={() => onPick(value)}
-          className={`flex h-7 w-7 items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
-            current === value
-              ? "bg-neutral-100 text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100"
-              : "text-neutral-500 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800"
-          }`}
-        >
+        <Choice key={value} on={current === value} inked label={t("ink.width", { n: i + 1 })} onClick={() => onPick(value)}>
           <span className="block w-4 rounded-full bg-current" style={{ height: 1 + i * 1.5 }} />
-        </button>
+        </Choice>
       ))}
     </div>
   );
