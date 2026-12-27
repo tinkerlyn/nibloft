@@ -13,14 +13,20 @@ type Dialogs = typeof import("../dialogs");
 /**
  * Dialogs whose code isn't part of what the app starts with (dialogs.ts). By the time someone opens one, that code is
  * normally there (`preloadDialogs`, `preloadRest`) and it is drawn at once. If not, nothing is drawn until all of it
- * can be. When its file can't be loaded a message says so, unless nobody asked for the dialog (`quiet`), and the next
- * click asks for it again. The tab is never reloaded for one: the page behind it may be in the middle of an edit.
+ * can be, and Escape gives it up. When its file can't be loaded a message says so, unless nobody asked for the dialog
+ * (`quiet`), and the next click asks for it again. The tab is never reloaded for one: the page behind it may be in the
+ * middle of an edit.
  */
 function useDialogs(onClose: () => void, quiet = false) {
   const [loaded, setLoaded] = useState(dialogs.loaded);
   const failed = useEffectEvent(() => {
     if (quiet) return;
     toast({ text: t("offline.screenFailed"), tone: "error" });
+    onClose();
+  });
+  const cancel = useEffectEvent((event: KeyboardEvent) => {
+    if (quiet || event.key !== "Escape" || event.defaultPrevented) return;
+    event.preventDefault();
     onClose();
   });
   useEffect(() => {
@@ -30,7 +36,12 @@ function useDialogs(onClose: () => void, quiet = false) {
       (module) => open && setLoaded(module),
       () => open && failed(),
     );
-    return () => void (open = false);
+    // Before the page behind: there, Escape leaves the focus mode of a drawing.
+    window.addEventListener("keydown", cancel, true);
+    return () => {
+      open = false;
+      window.removeEventListener("keydown", cancel, true);
+    };
   }, [loaded, quiet]);
   return loaded;
 }
@@ -55,16 +66,7 @@ export function SearchDialog({ onClose }: { onClose: () => void }) {
   const loaded = useDialogs(onClose);
   const [typed, setTyped] = useState("");
   if (loaded) return <loaded.SearchDialog onClose={onClose} initial={{ query: typed }} />;
-  return (
-    <input
-      autoFocus
-      className="sr-only"
-      aria-label={t("palette.label")}
-      value={typed}
-      onChange={(e) => setTyped(e.target.value)}
-      onKeyDown={(e) => e.key === "Escape" && onClose()}
-    />
-  );
+  return <input autoFocus className="sr-only" aria-label={t("palette.label")} value={typed} onChange={(e) => setTyped(e.target.value)} />;
 }
 
 /** Opens the command palette (search and actions) with Ctrl+K (Cmd+K on a Mac). */
