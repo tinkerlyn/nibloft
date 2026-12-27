@@ -650,6 +650,53 @@ describe("the connection of a page nobody looks at", () => {
     await expect(token()).resolves.toBe("session");
   });
 
+  describe("once it is opened, with its text there already", () => {
+    const shown = async () => {
+      await signedIn();
+      const editor = editorOf("two", false, true);
+      await editor.token();
+      editor.provider.isSynced = true;
+      const lost = vi.fn();
+      editor.provider.on("close", lost);
+      return { ...editor, lost };
+    };
+
+    it("checks who is signed in and the page, as a new connection does, and stays", async () => {
+      const { setAside, isLive, lost } = await shown();
+      expect(await calls(() => setAside(false))).toEqual(["GET /pages/two"]);
+      expect(await calls(() => setAside(true))).toEqual([]);
+      expect(isLive()).toBe(true);
+      expect(lost).not.toHaveBeenCalled();
+    });
+
+    it("sends nothing more after the answer that someone else is signed in", async () => {
+      const { setAside, isLive, lost, token } = await shown();
+      cookie = "bob";
+      setAside(false);
+      await vi.waitFor(() => expect(lost).toHaveBeenCalled());
+      expect(isLive()).toBe(false);
+      await expect(token()).rejects.toThrow();
+    });
+
+    it("closes a page that was lost, and leaves a newer connection alone", async () => {
+      const { setAside, isLive, lost, token } = await shown();
+      const held = gate();
+      const before = route;
+      route = () => held.answer;
+      setAside(false);
+      route = before;
+      await token();
+      held.open(Response.json({ error: "unavailable" }, { status: 503 }));
+      for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+      expect(lost).not.toHaveBeenCalled();
+      setAside(true);
+      refuse("two");
+      setAside(false);
+      await vi.waitFor(() => expect(hasPageAccessLoss("two")).toBe(true));
+      expect(isLive()).toBe(false);
+    });
+  });
+
   it("has no copy on this device", async () => {
     await signedIn();
     const { copy, setEditable, setAside } = editorOf("one", false, true);

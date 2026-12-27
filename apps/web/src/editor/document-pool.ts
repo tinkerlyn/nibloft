@@ -167,12 +167,14 @@ export function acquire(pageId: string, accountId: string, canWrite: boolean): P
   if (provider.isSynced) {
     // An exchange as on opening a page. If the connection is gone without a word, nothing answers: it is opened again.
     if (!provider.hasUnsyncedChanges) provider.forceSync();
-    const silent = setTimeout(() => provider.configuration.websocketProvider.webSocket?.close(), PATIENCE);
-    const answered = () => {
+    const heard = () => {
       clearTimeout(silent);
-      provider.off("message", answered);
+      provider.off("message", heard);
+      provider.off("close", heard);
     };
-    provider.on("message", answered);
+    const silent = setTimeout(() => (heard(), document.reconnect()), PATIENCE);
+    provider.on("message", heard);
+    provider.on("close", heard);
   }
   return document;
 }

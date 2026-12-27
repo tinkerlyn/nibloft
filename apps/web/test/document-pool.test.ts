@@ -19,7 +19,6 @@ class Provider {
   hasUnsyncedChanges = false;
   authorizedScope: string | undefined;
   forceSync = vi.fn();
-  configuration = { websocketProvider: { webSocket: { close: vi.fn() } } };
   on(event: string, fn: Listener) {
     this.listeners.set(event, (this.listeners.get(event) ?? new Set()).add(fn));
   }
@@ -50,6 +49,7 @@ class Connection {
   setAside = (next: boolean) => void (this.aside = next);
   setEditable = () => {};
   copy = () => null;
+  reconnect = vi.fn();
   destroy = () => void (this.destroyed = true);
   /** The server let it in, and its text is there. */
   load(scope = "read-write") {
@@ -133,14 +133,16 @@ describe("a Document that was just left", () => {
   });
 
   it("has its connection opened again if nothing answers on it", async () => {
-    const [dead, alive] = [leave("one"), leave("two")];
-    acquire("one", "alice", true);
-    acquire("two", "alice", true);
+    const all = [leave("one"), leave("two"), leave("three")] as const;
+    const [, alive, closed] = all;
+    for (const { pageId } of all) acquire(pageId, "alice", true);
     await pass(100);
     alive.provider.emit("message");
+    // It connects again by itself.
+    closed.lose();
     await pass(4_900);
-    expect(dead.provider.configuration.websocketProvider.webSocket.close).toHaveBeenCalledOnce();
-    expect(alive.provider.configuration.websocketProvider.webSocket.close).not.toHaveBeenCalled();
+    expect(all.map(({ reconnect }) => reconnect.mock.calls.length)).toEqual([1, 0, 0]);
+    expect(all.map(({ provider }) => provider.following)).toEqual([0, 0, 0]);
   });
 
   it("goes after 30 seconds, with its text", async () => {

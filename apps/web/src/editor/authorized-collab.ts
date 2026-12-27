@@ -78,6 +78,15 @@ export function authorizedCollab(url: string, pageId: string, doc: Y.Doc, accoun
     provider.sendStateless(aside ? "aside" : "open");
   };
   provider.on("authenticated", tell);
+  /** As the provider does itself. After `close()` on a dead line, the browser waits long before it calls a socket closed. */
+  const reconnect = () => socket["emit"]("close", { event: { code: 4408, reason: "forced" } });
+  /** The check a new connection begins with, for one that is open already. Refused, it goes the way of a new one. */
+  const recheck = () => {
+    const checked = connection;
+    verifyDraftAccess(accountId, pageId, false, undefined, "together").catch(() => {
+      if (checked === connection) reconnect();
+    });
+  };
   if (aside) provider.awareness!.setLocalState(null);
   const stop = subscribeAuthorizationFence((lockedId) => {
     if (lockedId) {
@@ -114,7 +123,10 @@ export function authorizedCollab(url: string, pageId: string, doc: Y.Doc, accoun
       aside = next;
       provider.awareness!.setLocalState(next ? null : {});
       tell();
+      // Opening a page asks who is signed in, and what they may do with it. Its text is already there meanwhile.
+      if (!next && provider.isSynced) recheck();
     },
+    reconnect,
     destroy: () => {
       stop();
       closed = true;
