@@ -493,6 +493,7 @@ export const it: Catalogue = {
   "button.form": "Modulo",
   "button.formHint": "Facoltativo: campi da compilare quando si fa clic sul pulsante, usati dai passaggi come {{form.<field>}}.",
   "button.formTitle": "Titolo del modulo",
+  "button.formulasTooCostly": "Le formule di questi passaggi richiedono troppo tempo per essere calcolate insieme. Semplificale, o semplifica quelle che leggono.",
   "button.formulaFailed": "Formula «{expression}»: {message}",
   "button.formulaVariable": '{{= formula}}: calcolata sulla riga, ad es. {{= dateAdd(prop("Scadenza"), 1, "weeks")}}',
   "button.hint.checkbox": "true o false",

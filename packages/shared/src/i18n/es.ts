@@ -495,6 +495,7 @@ export const es: Catalogue = {
   "button.form": "Formulario",
   "button.formHint": "Opcional: campos que rellenar al pulsar el botón, que los pasos usan como {{form.<field>}}.",
   "button.formTitle": "Título del formulario",
+  "button.formulasTooCostly": "Las fórmulas de estos pasos tardan demasiado en calcularse juntas. Simplifícalas, o las fórmulas que leen.",
   "button.formulaFailed": "Fórmula «{expression}»: {message}",
   "button.formulaVariable": '{{= fórmula}}: calculada sobre la fila, p. ej. {{= dateAdd(prop("Vencimiento"), 1, "weeks")}}',
   "button.hint.checkbox": "true o false",

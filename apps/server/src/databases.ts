@@ -486,10 +486,11 @@ export function enrichRows(
     if (!isDatabase) result = { kind: "empty" };
     else if (!canRead(databaseId)) result = { kind: "redacted" };
     else {
+      // A few pages of a large database are read alone: a button does this for each of its steps.
       const { properties: props, rows: loadedRows } = relatedEvaluation ? relatedEvaluation.load(databaseId, [...(referenced.get(databaseId) ?? [])]) : (() => {
         const properties = listProperties(db, databaseId);
         const ids = referenced.get(databaseId);
-        return { properties, rows: ids?.size ? listRowPages(db, databaseId).flatMap((r) => (ids.has(r.id) ? toRow(r, properties) : [])) : [] };
+        return { properties, rows: ids?.size ? listRowPages(db, databaseId, ids.size <= 500 ? { ids: [...ids] } : {}).flatMap((r) => (ids.has(r.id) ? toRow(r, properties) : [])) : [] };
       })();
       const targetRows = canRead.row ? loadedRows.filter((row) => canRead.row!(databaseId, row.id)) : loadedRows;
       if (project) for (const row of targetRows) project(row, props);
@@ -1012,27 +1013,54 @@ export const canReadAs =
     atLeast(getPageRole(db, userId, databaseId), "viewer");
 
 /**
- * Computes an expression as a formula column of a row would (its columns, relations and rollups included), or with no
- * columns at all when there is no row. Throws FormulaError when the expression is wrong or fails.
+ * Computes expressions as formula columns of a row would (its columns, relations and rollups included), or with no
+ * columns at all when there is no row. One that is wrong or fails has a FormulaError. For buttons and automations, inside
+ * the transaction that carries out their steps, and so outside the queue: `spend` bounds it (computingOutside).
  */
-export function evaluateExpression(db: DbLike, expression: string, row: { databaseId: string; id: string } | null, canRead: CanRead, now?: () => number): FormulaResult | null {
-  const node = parseCached(expression);
+export function evaluateExpressions(
+  db: DbLike,
+  expressions: string[],
+  row: { databaseId: string; id: string } | null,
+  canRead: CanRead,
+  { now, spend }: { now?: () => number; spend?: (units: number) => void } = {},
+): Map<string, FormulaResult | FormulaError | null> {
+  const results = new Map<string, FormulaResult | FormulaError | null>();
+  const attempt = (expression: string, compute: () => FormulaResult | null) => {
+    try {
+      results.set(expression, compute());
+    } catch (error) {
+      if (!(error instanceof FormulaError)) throw error;
+      results.set(expression, error);
+    }
+  };
   if (!row) {
-    return computeFormula(node, (name) => {
+    const unknown = (name: string) => {
       throw new FormulaError(t("formula.error.unknownColumn", { name }));
-    }, { now });
+    };
+    for (const expression of expressions) {
+      const taken = { units: 0 };
+      attempt(expression, () => computeFormula(parseCached(expression), unknown, { now }, taken));
+      spend?.(taken.units);
+    }
+    return results;
   }
   const properties = listProperties(db, row.databaseId);
   const page = getRowPage(db, row.databaseId, row.id);
-  if (!page) throw new FormulaError(t("button.noRow"));
-  // A formula column for the time of the computation, filled like the others.
-  const id = `expression-${randomUUID()}`;
-  const temporary: DatabaseProperty = { id, name: id, type: "formula", config: { expression }, position: properties.length };
-  const rows = [toRow(page, properties)];
-  const all = [...properties, temporary];
-  // For buttons and automations, inside the transaction that carries out their steps.
-  computingOutside(() => enrichRows(db, all, rows, canRead, { now, columns: columnsToCompute(all, [id]) }));
-  const result = (rows[0]!.values[id] as FormulaResult | null) ?? null;
-  if (result?.kind === "error") throw new FormulaError(result.value);
-  return result;
+  // Formula columns for the time of the computation, filled like the others.
+  const temporary = expressions.map((expression, i): DatabaseProperty => {
+    const id = `expression-${randomUUID()}`;
+    return { id, name: id, type: "formula", config: { expression }, position: properties.length + i };
+  });
+  const rows = page ? [toRow(page, properties)] : [];
+  const all = [...properties, ...temporary];
+  if (page) computingOutside(() => enrichRows(db, all, rows, canRead, { now, columns: columnsToCompute(all, temporary.map((p) => p.id)) }), spend);
+  for (const { id, config } of temporary)
+    attempt(config.expression!, () => {
+      parseCached(config.expression!);
+      if (!page) throw new FormulaError(t("button.noRow"));
+      const result = (rows[0]!.values[id] as FormulaResult | null) ?? null;
+      if (result?.kind === "error") throw new FormulaError(result.value);
+      return result;
+    });
+  return results;
 }

@@ -494,6 +494,7 @@ export const fr: Messages = {
   "button.form": "Formulaire",
   "button.formHint": "Facultatif : des champs à remplir au clic, que les étapes utilisent avec {{form.<champ>}}.",
   "button.formTitle": "Titre du formulaire",
+  "button.formulasTooCostly": "Les formules de ces étapes sont trop longues à calculer ensemble. Simplifiez-les, ou celles qu’elles lisent.",
   "button.formulaFailed": "Formule « {expression} » : {message}",
   "button.formulaVariable": '{{= formule}} : calculée sur la ligne, par ex. {{= dateAdd(prop("Échéance"), 1, "semaine")}}',
   "button.hint.checkbox": "true ou false",

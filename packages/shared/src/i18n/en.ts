@@ -488,6 +488,7 @@ export const en = {
   "button.form": "Form",
   "button.formHint": "Optional: fields to fill in when the button is clicked, used by the steps as {{form.<field>}}.",
   "button.formTitle": "Form title",
+  "button.formulasTooCostly": "The formulas of these steps take too long to compute together. Make them, or the formulas they read, simpler.",
   "button.formulaFailed": "Formula “{expression}”: {message}",
   "button.formulaVariable": '{{= formula}}: computed on the row, e.g. {{= dateAdd(prop("Due"), 1, "weeks")}}',
   "button.hint.checkbox": "true or false",

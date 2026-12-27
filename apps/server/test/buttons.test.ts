@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { ButtonConfigInput } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
+import { RUN_FORMULA_WORK } from "../src/buttons.js";
 import { publicForms } from "../src/db/schema.js";
 import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
@@ -471,5 +472,83 @@ describe("buttons", () => {
     const rows = (await boris.post(`/api/databases/${db}/query`)).json().rows;
     expect(rows).toHaveLength(2);
     for (const row of rows) expect(row.values[col.Qui!] ?? null).toBeNull();
+  });
+});
+
+describe("the formulas of a button's steps", () => {
+  const rowsOf = async () => (await boris.get(`/api/databases/${db}`)).json().database.rows as { id: string; title: string; values: Record<string, unknown> }[];
+  const addRow = async (values: Record<string, unknown>) => (await boris.post(`/api/databases/${db}/rows`, { values })).json().row.id as string;
+  const addColumn = async (name: string, type: string, config: object) =>
+    (col[name] = (await boris.post(`/api/databases/${db}/properties`, { name, type, config })).json().property.id as string);
+  /** A button column, pressed in `rowId`. */
+  const press = async (rowId: string, steps: unknown[]) => {
+    const propertyId = await addColumn("Bouton", "button", { button: { label: "Aller", steps } });
+    return run(boris, { source: { kind: "column", databaseId: db, propertyId, rowId } });
+  };
+  const before = { ...RUN_FORMULA_WORK };
+  afterEach(() => void Object.assign(RUN_FORMULA_WORK, before));
+
+  it("read what the steps before them changed", async () => {
+    const id = await addRow({ [col.Nom!]: "A", [col.Montant!]: 1 });
+    const more = { type: "update_row", values: { [col.Montant!]: '{{= prop("Montant") + 1}}' } };
+    const res = await press(id, [more, more, { type: "add_row", databaseId: db, values: { [col.Nom!]: 'Reste {{= prop("Montant") * 10}} {{= prop("Montant") + 1}}' } }]);
+    expect(res.statusCode, res.body).toBe(200);
+    const rows = await rowsOf();
+    expect(rows.find((r) => r.id === id)!.values[col.Montant!]).toBe(3);
+    expect(rows.map((r) => r.title)).toContain("Reste 30 4");
+  });
+
+  it("are refused together before anything is written when they take too long", async () => {
+    const id = await addRow({ [col.Nom!]: "A", [col.Montant!]: 1 });
+    const steps = [
+      { type: "add_row", databaseId: db, values: { [col.Nom!]: "Ajoutée" } },
+      { type: "update_row", values: { [col.Montant!]: '{{= prop("Montant") + 1}}' } },
+    ];
+    RUN_FORMULA_WORK.before = 400;
+    const refused = await press(id, steps);
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json()).toMatchObject({ error: "formulas_too_costly", message: expect.stringMatching(/^Les formules de ces étapes sont trop longues/) });
+    expect((await rowsOf()).map((r) => [r.title, r.values[col.Montant!]])).toEqual([["A", 1]]);
+
+    RUN_FORMULA_WORK.before = 2000;
+    expect((await press(id, steps)).statusCode).toBe(200);
+    expect((await rowsOf()).map((r) => [r.title, r.values[col.Montant!]]).sort()).toEqual([["A", 2], ["Ajoutée", null]]);
+  });
+
+  it("count for each step, whatever they share, and with the cells of the pages they read", async () => {
+    await addColumn("Double", "formula", { expression: 'prop("Montant") * 2' });
+    const peer = await addColumn("Liens", "relation", { databaseId: db });
+    const linked = [];
+    for (let i = 0; i < 10; i++) linked.push(await addRow({ [col.Nom!]: `L${i}`, [col.Montant!]: i }));
+    const id = await addRow({ [col.Nom!]: "A", [peer]: linked });
+    const step = { type: "update_row", values: { [col.Montant!]: '{{= prop("Liens").map(current.prop("Double")).sum()}}' } };
+    // Ten linked cells of 500 units and more, and the expression.
+    RUN_FORMULA_WORK.before = 5_000;
+    expect((await press(id, [step])).json().error).toBe("formulas_too_costly");
+    RUN_FORMULA_WORK.before = 12_000;
+    const res = await press(id, [step]);
+    expect(res.statusCode, res.body).toBe(200);
+    expect((await rowsOf()).find((r) => r.id === id)!.values[col.Montant!]).toBe(90);
+    expect((await press(id, [step, step])).json().error).toBe("formulas_too_costly");
+  });
+
+  it("stop a step whose formulas read much more than before", async () => {
+    const id = await addRow({ [col.Nom!]: "A", [col.Montant!]: 1 });
+    RUN_FORMULA_WORK.during = 400;
+    const again = { type: "update_row", values: { [col.Montant!]: '{{= prop("Montant") + 1}}' } };
+    // The first step has its value from the check.
+    expect((await press(id, [again])).statusCode).toBe(200);
+    const res = await press(id, [again, again]);
+    expect(res.json()).toMatchObject({ error: "formulas_too_costly", message: expect.stringMatching(/^Étape 2/) });
+  });
+
+  it("don't stop a button for an error in a formula before its step runs", async () => {
+    const id = await addRow({ [col.Nom!]: "A" });
+    const res = await press(id, [
+      { type: "add_row", databaseId: db, values: { [col.Nom!]: "Ajoutée" } },
+      { type: "open", url: "{{= 1 / 0}}" },
+    ]);
+    expect(res.json()).toMatchObject({ error: "bad_formula", message: expect.stringMatching(/^Étape 2/) });
+    expect((await rowsOf()).map((r) => r.title).sort()).toEqual(["A", "Ajoutée"]);
   });
 });

@@ -160,8 +160,11 @@ Formulas that give more than 30 million characters together show a message inste
 answer. What would filter or sort by them, such as a query or the export of a view, is refused instead
 (`422 formulas_too_long`). Sorting reads the first 1,000 characters of a text.
 
-Not in the queue: a formula in a button or an automation, which reads one row. It can hold up others when that row links to
-hundreds of pages whose own formulas are among the costliest.
+Not in the queue: the formulas in the steps of a button or an automation, which belong to the change the steps make. All of
+one press or run have an allowance together, linked pages with formulas included (`RUN_FORMULA_WORK` in
+`apps/server/src/buttons.ts`): 100 million units for all steps, worked out before the first one changes anything, and 150
+million while the steps run, since they change what the formulas read. That is about a second at worst. Beyond, the button
+is refused with a message, and an automation stops and shows it as its last error.
 
 ### Filtering by a formula without a value
 

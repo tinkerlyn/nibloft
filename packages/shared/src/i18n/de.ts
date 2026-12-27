@@ -496,6 +496,7 @@ export const de: Catalogue = {
   "button.form": "Formular",
   "button.formHint": "Optional: Felder, die beim Klick auf den Button auszufüllen sind, in den Schritten als {{form.<field>}} verwendbar.",
   "button.formTitle": "Formulartitel",
+  "button.formulasTooCostly": "Die Formeln dieser Schritte zusammen zu berechnen dauert zu lange. Vereinfache sie oder die Formeln, die sie lesen.",
   "button.formulaFailed": "Formel „{expression}“: {message}",
   "button.formulaVariable": '{{= Formel}}: auf der Zeile berechnet, z. B. {{= dateAdd(prop("Fällig"), 1, "weeks")}}',
   "button.hint.checkbox": "true oder false",

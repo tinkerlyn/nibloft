@@ -439,10 +439,11 @@ export const inTurn = () => running.getStore() !== undefined;
  * new route that forgets app.reads is noticed; `computingOutside` marks what does so knowingly.
  */
 export const outsideReads = { forbidden: false };
-let outside = false;
-export function computingOutside<T>(compute: () => T): T {
+let outside: { spend?: (units: number) => void } | undefined;
+/** `spend` is told the units of each cell that is computed (formula-work.ts), and stops all of it by throwing. */
+export function computingOutside<T>(compute: () => T, spend?: (units: number) => void): T {
   const before = outside;
-  outside = true;
+  outside = { spend };
   try {
     return compute();
   } finally {
@@ -479,7 +480,8 @@ export function computedCells(
   const run = running.getStore();
   if (!run) {
     if (outsideReads.forbidden && !outside) throw new Error("Formulas are computed outside a read of the queue: see app.reads (database-reads.ts).");
-    return { readRelated };
+    const spend = outside?.spend;
+    return { cells: spend && { known: () => undefined, keep: (_row, _id, _cell, units) => spend(units + PER_CELL) }, readRelated };
   }
   const { kept, withheld } = run;
   if (withheld && pass !== "published") return { cells: { known: () => ({ value: { kind: "error", value: messageOf(withheld), limit: true } }), keep: () => {} }, readRelated };

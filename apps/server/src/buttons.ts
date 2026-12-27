@@ -21,7 +21,7 @@ import {
 import type { DbLike } from "./db/index.js";
 import { pages, users } from "./db/schema.js";
 import { readContent, type Collab, type ProseMirrorNode } from "./collab.js";
-import { canReadAs, evaluateExpression, listProperties, getRowPage, toRow } from "./databases.js";
+import { canReadAs, evaluateExpressions, listProperties, getRowPage, toRow } from "./databases.js";
 import { withPluginFormulaScope } from "./plugin-policy.js";
 import { getPageMeta } from "./pages.js";
 import { requirePageRole } from "./permissions.js";
@@ -33,6 +33,12 @@ import { getInstanceSettings } from "./settings.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const WEBHOOK_TIMEOUT_MS = 10_000;
+/**
+ * What all formulas of one press of a button, or one run of an automation, may take together, in units (formula-work.ts):
+ * worked out for every step before the first one changes anything, and while the steps run. The second is larger, since
+ * the steps change what the formulas read. Together about a second at worst.
+ */
+export const RUN_FORMULA_WORK = { before: 100_000_000, during: 150_000_000 };
 
 /** A button block's settings, found in its page's content by id. */
 export function findButtonBlock(collab: Collab | null, db: DbLike, pageId: string, blockId: string): ButtonConfig | null {
@@ -186,6 +192,27 @@ export type ButtonOperation =
   | { type: "webhook"; url: string; body: string; index: number };
 type Created = RunButtonResult["created"][number];
 
+/** The formulas of a step, by the operation they are computed for: a new page gets its content after its title. */
+function formulasOf(step: ButtonStep): string[][] {
+  const read = (...texts: (string | undefined)[]) => {
+    const found = new Set<string>();
+    for (const text of texts) if (text) fillTemplate(text, {}, undefined, (expression) => (found.add(expression), ""));
+    return [...found];
+  };
+  switch (step.type) {
+    case "add_row":
+      return [read(step.content, ...Object.values(step.values))];
+    case "update_row":
+      return [read(...Object.values(step.values))];
+    case "create_page":
+      return [read(step.title), read(step.content)];
+    case "open":
+      return [read(step.url)];
+    case "webhook":
+      return [read(step.url, step.body)];
+  }
+}
+
 /** Evaluates one step at a time so each step can refer to the result of earlier steps. */
 export function* buttonExecution(
   db: DbLike,
@@ -240,19 +267,34 @@ export function* buttonExecution(
   loadRow();
 
   const result: RunButtonResult = { open: null, created: [] };
+  /** What the formulas of the steps gave since the last operation, which may have changed what they read. */
+  const computed = new Map<string, FormulaResult | FormulaError | null>();
+  let spent = 0;
+  const compute = (expressions: string[], allowance: number) => {
+    const missing = [...new Set(expressions)].filter((expression) => !computed.has(expression));
+    if (!missing.length) return;
+    const spend = (units: number) => {
+      spent += units;
+      if (spent > allowance) throw new HttpError(400, "formulas_too_costly", t("button.formulasTooCostly"));
+    };
+    const results = withPluginFormulaScope(db, ctx.pageId, () =>
+      evaluateExpressions(db, missing, ctx.row ?? null, canReadAs(db, user.id), { now: formulaNow, spend }),
+    );
+    for (const [expression, value] of results) computed.set(expression, value);
+  };
+  /** The formulas computed together: those of what the step running now writes in one operation. */
+  let together: string[] = [];
   /**
    * {{= formula}}: computed as a formula column of the current row would be, e.g. {{= dateAdd(prop("Due"), 1, "weeks")}}.
    * Someone without an account gets none: a formula reads the row's columns.
    */
   const formula = (expression: string) => {
     if (anonymous) return "";
-    try {
-      return formulaText(withPluginFormulaScope(db, ctx.pageId, () => evaluateExpression(db, expression, ctx.row ?? null, canReadAs(db, user.id), formulaNow)));
-    } catch (err) {
-      if (err instanceof FormulaError)
-        throw new HttpError(400, "bad_formula", t("button.formulaFailed", { expression: expression.trim(), message: err.message }));
-      throw err;
-    }
+    compute([expression, ...together], RUN_FORMULA_WORK.during);
+    const value = computed.get(expression)!;
+    if (value instanceof FormulaError)
+      throw new HttpError(400, "bad_formula", t("button.formulaFailed", { expression: expression.trim(), message: value.message }));
+    return formulaText(value);
   };
   const fill = (text: string, escape?: (v: string) => string) => fillTemplate(text, vars, escape, formula);
   const created = (id: string, title: string) => {
@@ -343,10 +385,38 @@ export function* buttonExecution(
     }
   }
 
+  if (!anonymous) {
+    // Every operation has its formulas computed anew: the same ones count each time, without being computed again here.
+    const measured = new Map<string, number>();
+    let total = 0;
+    for (const expressions of config.steps.flatMap(formulasOf)) {
+      const name = JSON.stringify(expressions);
+      let units = measured.get(name);
+      if (units === undefined) {
+        spent = 0;
+        for (const expression of expressions) computed.delete(expression);
+        compute(expressions, RUN_FORMULA_WORK.before - total);
+        measured.set(name, (units = spent));
+      }
+      total += units;
+      if (total > RUN_FORMULA_WORK.before) throw new HttpError(400, "formulas_too_costly", t("button.formulasTooCostly"));
+    }
+    spent = 0;
+  }
+
   for (const [i, step] of config.steps.entries()) {
     if (anonymous && !PUBLIC_STEPS.includes(step.type)) continue;
     try {
-      yield* run(step, i);
+      const formulas = formulasOf(step);
+      together = formulas[0]!;
+      const operations = run(step, i);
+      let next = operations.next();
+      while (!next.done) {
+        const result = yield next.value;
+        computed.clear();
+        together = formulas.at(-1)!;
+        next = operations.next(result);
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const status = err instanceof HttpError ? err.statusCode : 400;
