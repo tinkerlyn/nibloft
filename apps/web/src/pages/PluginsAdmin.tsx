@@ -162,7 +162,7 @@ function PluginRow({
             <span className="hidden shrink-0 text-xs text-neutral-400 md:inline">{t("plugins.settingsCount", { count: p.settings.length })}</span>
           )}
         </button>
-        <Toggle label={`Activer ${p.name}`} checked={p.enabled} disabled={pending} onChange={(enabled) => onUpdate({ enabled })} />
+        <Toggle label={p.name} checked={p.enabled} disabled={pending} onChange={(enabled) => onUpdate({ enabled })} />
       </div>
       <div id={panelId} hidden={!open} className="px-4 pb-4 sm:pl-[74px]">
         <p className="text-sm text-neutral-600 dark:text-neutral-400">{p.description}</p>

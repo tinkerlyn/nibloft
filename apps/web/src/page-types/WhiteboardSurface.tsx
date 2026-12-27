@@ -25,7 +25,13 @@ export default function WhiteboardSurface({ page }: SurfaceProps) {
 function WhiteboardPage({ page, store }: SurfaceProps & { store: SyncedSurfaceStore }) {
   const status = useSurfaceStatus(store);
   const recovery = <NotebookRecovery store={store} />;
-  if (status.error === "access" || status.error === "session") return <NotebookUnavailable store={store}>{recovery}</NotebookUnavailable>;
+  if (status.error === "access" || status.error === "session") {
+    return (
+      <NotebookUnavailable store={store} loading={t("whiteboard.loading")}>
+        {recovery}
+      </NotebookUnavailable>
+    );
+  }
 
   const canEdit = !!status.canEdit && atLeast(page.role, "editor") && !page.locked;
   const message =
@@ -61,7 +67,7 @@ function WhiteboardPage({ page, store }: SurfaceProps & { store: SyncedSurfaceSt
       ) : store.isReady() ? (
         <Whiteboard pageId={page.id} workspaceId={page.workspaceId} store={store} canEdit={canEdit} />
       ) : (
-        <NotebookUnavailable store={store} />
+        <NotebookUnavailable store={store} loading={t("whiteboard.loading")} />
       )}
     </SurfaceFrame>
   );

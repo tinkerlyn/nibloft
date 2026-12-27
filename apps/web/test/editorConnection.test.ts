@@ -4,12 +4,13 @@ import { createServer } from "node:net";
 import * as Y from "yjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IndexeddbPersistence } from "y-indexeddb";
-import { editorShows, retryDelay, watchCollab, watchSaves, type CollabState, type CollabWatch } from "../src/editor/collabStatus";
+import { editorShows, keepUnsent, retryDelay, watchCollab, watchSaves, type CollabState, type CollabWatch } from "../src/editor/collabStatus";
 import * as saved from "../src/lib/saved";
 
 /** A provider with its own socket, emitting what HocuspocusProvider emits, in the same order. */
 class FakeProvider {
   isSynced = false;
+  hasUnsyncedChanges = false;
   close = vi.fn();
   configuration = { websocketProvider: { status: "connecting", webSocket: { close: this.close } as { close(): void } | null } };
   private listeners = new Map<string, Set<(arg?: unknown) => void>>();
@@ -34,6 +35,9 @@ class FakeProvider {
     this.emit("synced", { state: true });
   }
   unsynced(number: number) {
+    this.hasUnsyncedChanges = number > 0;
+    // The provider's own: with its last change confirmed, it is synced.
+    if (!number) this.isSynced = true;
     this.emit("unsyncedChanges", { number });
   }
   /** The server closed this page (or the socket closed): the provider is no longer synced. */
@@ -244,7 +248,7 @@ describe("what the page says of its saves", () => {
   let doc: Y.Doc;
   const type = (text = "a") => doc.getText("t").insert(0, text);
   const unsynced = (number: number) => provider.unsynced(number);
-  const open = () => watchSaves(PAGE, provider, doc, slow);
+  const open = (account = "ann") => watchSaves(PAGE, account, provider, doc, slow);
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -293,6 +297,125 @@ describe("what the page says of its saves", () => {
     unsynced(0);
     expect(marks).toHaveBeenCalledExactlyOnceWith(PAGE, true);
     stop();
+  });
+
+  it("says nothing to the next account in this tab of what the last one left unsent, nor keeps it with its copy", async () => {
+    const stop = open();
+    type();
+    unsynced(1);
+    stop();
+    provider = new FakeProvider();
+    doc = new Y.Doc();
+    const set = vi.fn();
+    const kept = { whenSynced: Promise.resolve(), get: async () => undefined, set, del: async () => {} } as unknown as Parameters<typeof keepUnsent>[4];
+    const stops = [open("bob"), keepUnsent(PAGE, "bob", provider, doc, kept)];
+    await vi.advanceTimersByTimeAsync(0);
+    unsynced(1);
+    unsynced(0);
+    expect(marks).not.toHaveBeenCalled();
+    expect(set).not.toHaveBeenCalled();
+    stops.forEach((stop) => stop());
+    // Still Ann's, once she is back.
+    provider = new FakeProvider();
+    const back = open("ann");
+    unsynced(0);
+    expect(marks).toHaveBeenCalledExactlyOnceWith(PAGE, true);
+    back();
+  });
+
+  describe("after a full reload", () => {
+    /** What y-indexeddb keeps of a page, which outlives the tab. `load` puts the kept text in the document. */
+    const device = () => {
+      const store = new Map<unknown, unknown>();
+      return () => {
+        let load!: () => void;
+        const whenSynced = new Promise<IndexeddbPersistence>((resolve) => {
+          load = () => (fromDevice(), resolve(null as never));
+        });
+        const kept = {
+          whenSynced,
+          get: async (key: unknown) => store.get(key),
+          set: async (key: unknown, value: unknown) => void store.set(key, value),
+          del: async (key: unknown) => void store.delete(key),
+        } as unknown as Parameters<typeof keepUnsent>[4];
+        return { kept, load };
+      };
+    };
+    type Fresh = Pick<typeof import("../src/editor/collabStatus"), "watchSaves" | "keepUnsent">;
+    /** The page in a tab that knows nothing of an earlier one: its own copy of the module. */
+    const reopen = async (journal: ReturnType<ReturnType<typeof device>>) => {
+      vi.resetModules();
+      const tab = (await import("../src/editor/collabStatus")) as Fresh;
+      marks.mockRestore();
+      marks = vi.spyOn(await import("../src/lib/saved"), "markSaved");
+      provider = new FakeProvider();
+      doc = new Y.Doc();
+      const stops = [tab.watchSaves(PAGE, "ann", provider, doc, slow), tab.keepUnsent(PAGE, "ann", provider, doc, journal.kept)];
+      return () => stops.forEach((stop) => stop());
+    };
+    const settle = () => vi.advanceTimersByTimeAsync(0);
+
+    it("calls saved what an earlier tab typed offline, once it is sent, and only once", async () => {
+      const open = device();
+      let stop = await reopen(open());
+      type();
+      unsynced(1);
+      await settle();
+      stop();
+      let journal = open();
+      stop = await reopen(journal);
+      journal.load();
+      await settle();
+      unsynced(1);
+      expect(marks).not.toHaveBeenCalled();
+      unsynced(0);
+      expect(marks).toHaveBeenCalledExactlyOnceWith(PAGE, true);
+      await settle();
+      stop();
+      // Sent by now: the next reload only opens the page.
+      stop = await reopen((journal = open()));
+      journal.load();
+      await settle();
+      unsynced(1);
+      unsynced(0);
+      expect(marks).not.toHaveBeenCalled();
+      stop();
+    });
+
+    it("also when the server had it before this device's copy was read to the end", async () => {
+      const open = device();
+      let stop = await reopen(open());
+      type();
+      unsynced(1);
+      await settle();
+      stop();
+      const journal = open();
+      stop = await reopen(journal);
+      journal.load();
+      unsynced(1);
+      unsynced(0);
+      await settle();
+      expect(marks).toHaveBeenCalledExactlyOnceWith(PAGE, true);
+      stop();
+    });
+
+    it("says nothing of a page whose text was all sent", async () => {
+      const open = device();
+      let stop = await reopen(open());
+      type();
+      unsynced(1);
+      unsynced(0);
+      await settle();
+      stop();
+      const journal = open();
+      stop = await reopen(journal);
+      journal.load();
+      await settle();
+      unsynced(1);
+      unsynced(0);
+      expect(marks).not.toHaveBeenCalled();
+      stop();
+    });
   });
 
   it("says a save is slow after a while, until it is done", () => {

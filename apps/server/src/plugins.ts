@@ -374,7 +374,7 @@ export class PluginManager {
   private resolveFile(dir: string, file: string): string {
     const full = path.resolve(dir, file);
     if (!full.startsWith(dir + path.sep)) throw new Error(`file outside the plugin folder: ${file}`);
-    if (!fs.existsSync(full)) throw new Error(`fichier introuvable : ${file}`);
+    if (!fs.existsSync(full)) throw new Error(`file not found: ${file}`);
     return full;
   }
 

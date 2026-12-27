@@ -41,11 +41,11 @@ import { useIsTouch } from "../lib/mobile";
 import type { CommentThread } from "@nibloft/shared";
 import { CommentHighlights, selectionAnchor, setCommentHighlights, threadPosition } from "../comments/highlights";
 import type { DraftAnchor } from "../comments/CommentsPanel";
-import { SkeletonLines } from "../components/Skeleton";
+import { WaitingLines } from "../components/WaitingLines";
 import { blankDocument } from "../lib/gallery";
 import { registerEditor } from "../lib/editors";
 import { usePane } from "../lib/panes";
-import { editorShows, watchCollab, watchSaves, type CollabWatch } from "./collabStatus";
+import { editorShows, keepUnsent, watchCollab, watchSaves, type CollabWatch } from "./collabStatus";
 
 /** What the editor needs to show comments: the threads, the open one, and what to do on a click or a new comment. */
 export interface EditorComments {
@@ -134,7 +134,7 @@ export function PageEditor({
   // The editor's schema needs the plugins' blocks: without them, their blocks would be dropped from the page.
   if (plugins.isError) return <p className="text-sm text-red-600">{t("editor.pluginsFailed")}</p>;
   // The text to come, under the line of people and of the connection's state.
-  if (!collab || !plugins.data) return <SkeletonLines count={5} since={opened} className="pt-9" />;
+  if (!collab || !plugins.data) return <WaitingLines since={opened} className="pt-9" />;
   return (
     <CollabEditor
       key={page.id}
@@ -194,7 +194,8 @@ function CollabEditor({
   // "Saving…" only when it takes a while (a slow connection): a save is usually too quick to read. Each key typed is a
   // save, so only a slow one is a state: the menus around the text aren't drawn again as someone types.
   const [slowSave, setSlowSave] = useState(false);
-  useEffect(() => watchSaves(page.id, provider, doc, setSlowSave), [doc, provider, page.id]);
+  useEffect(() => watchSaves(page.id, user?.id, provider, doc, setSlowSave), [doc, provider, page.id, user?.id]);
+  useEffect(() => (local ? keepUnsent(page.id, user?.id, provider, doc, local) : undefined), [doc, provider, page.id, user?.id, local]);
   // Whether this device already had the page: only then can it be edited before the server answers.
   const [hasLocal, setHasLocal] = useState<boolean | null>(null);
   useEffect(() => {
@@ -431,7 +432,7 @@ function CollabEditor({
         />
       )}
       {/* The lines, then the text in their place, once: it doesn't fade in. */}
-      {waiting && <SkeletonLines count={5} since={since} className="pt-1" />}
+      {waiting && <WaitingLines since={since} quiet={!!notice} className="pt-1" />}
       <EditorContent
         editor={editor}
         className={waiting ? "hidden" : undefined}

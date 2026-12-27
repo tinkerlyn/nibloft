@@ -5,11 +5,12 @@ import { markSaved } from "../lib/saved";
 /** The parts of a HocuspocusProvider (with its own socket) the editor's connection state is read from. */
 export interface CollabProvider {
   isSynced: boolean;
+  hasUnsyncedChanges: boolean;
   on(event: string, fn: (...args: never[]) => void): unknown;
   off(event: string, fn: (...args: never[]) => void): unknown;
   configuration: { websocketProvider: { status: string; webSocket: { close(): void } | null } };
 }
-type SavingProvider = Pick<CollabProvider, "isSynced" | "on" | "off">;
+type SavingProvider = Pick<CollabProvider, "isSynced" | "hasUnsyncedChanges" | "on" | "off">;
 
 /**
  * The editor's connection, as the person should see it.
@@ -48,26 +49,34 @@ export function editorShows(
   return { waiting, notice: loaded && slow ? "saving" : null, writable };
 }
 
-/** Pages with something typed here that the server hasn't confirmed: still so after leaving the page and coming back. */
+/**
+ * Pages with something typed here that the server hasn't confirmed: still so after leaving the page and coming back. By
+ * account: the next one to sign in in this tab has not typed it.
+ */
 const unsent = new Set<string>();
+const unsentKey = (accountId: string | undefined, pageId: string) => `${accountId}:${pageId}`;
+
+/** Typed here: neither the server's nor what this device kept. */
+const isTyped = (origin: unknown, provider: SavingProvider) => origin !== provider && !(origin instanceof IndexeddbPersistence);
 
 /**
  * Follows what is typed into a page until the server has it: marks the page as saved then, and says when an exchange with
  * the server takes long (`onSlow`). Not for a page only opened, whose first exchange ends the same way.
  */
-export function watchSaves(pageId: string, provider: SavingProvider, doc: Y.Doc, onSlow: (slow: boolean) => void): () => void {
+export function watchSaves(pageId: string, accountId: string | undefined, provider: SavingProvider, doc: Y.Doc, onSlow: (slow: boolean) => void): () => void {
+  const key = unsentKey(accountId, pageId);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const onUnsynced = ({ number }: { number: number }) => {
     if (number) return void (timer ??= setTimeout(() => onSlow(true), 1500));
     clearTimeout(timer);
     timer = undefined;
     onSlow(false);
-    if (unsent.delete(pageId)) markSaved(pageId, true);
+    if (unsent.delete(key)) markSaved(pageId, true);
   };
   const onUpdate = (_: Uint8Array, origin: unknown) => {
     if (origin === provider) {
       if (provider.isSynced) markSaved(pageId, false);
-    } else if (!(origin instanceof IndexeddbPersistence)) unsent.add(pageId);
+    } else if (isTyped(origin, provider)) unsent.add(key);
   };
   provider.on("unsyncedChanges", onUnsynced);
   doc.on("update", onUpdate);
@@ -76,6 +85,56 @@ export function watchSaves(pageId: string, provider: SavingProvider, doc: Y.Doc,
     onSlow(false);
     provider.off("unsyncedChanges", onUnsynced);
     doc.off("update", onUpdate);
+  };
+}
+
+const UNSENT = "unsent";
+
+/**
+ * Keeps, beside this device's copy of the page, whether it has something the server hasn't confirmed: so a page that was
+ * reloaded is still called saved (`watchSaves`) once what was typed before is sent.
+ */
+export function keepUnsent(
+  pageId: string,
+  accountId: string | undefined,
+  provider: SavingProvider,
+  doc: Y.Doc,
+  kept: Pick<IndexeddbPersistence, "whenSynced" | "get" | "set" | "del">,
+) {
+  const key = unsentKey(accountId, pageId);
+  let stopped = false;
+  let marked = false;
+  const mark = (next: boolean) => {
+    if (marked === next) return;
+    marked = next;
+    // Without it only the word "Saved" is missing after a reload.
+    void Promise.resolve(next ? kept.set(UNSENT, 1) : kept.del(UNSENT)).catch(() => {});
+  };
+  const onUpdate = (_: Uint8Array, origin: unknown) => {
+    if (isTyped(origin, provider)) mark(true);
+  };
+  const onUnsynced = ({ number }: { number: number }) => {
+    if (!number) mark(false);
+  };
+  if (unsent.has(key)) mark(true);
+  doc.on("update", onUpdate);
+  provider.on("unsyncedChanges", onUnsynced);
+  // Read once the kept text is in the document: from then on, the provider counts it as unsent until the server has it.
+  void kept.whenSynced
+    .then(() => kept.get(UNSENT))
+    .then((found) => {
+      if (stopped || !found) return;
+      marked = true;
+      if (provider.isSynced && !provider.hasUnsyncedChanges) {
+        mark(false);
+        markSaved(pageId, true);
+      } else unsent.add(key);
+    })
+    .catch(() => {});
+  return () => {
+    stopped = true;
+    doc.off("update", onUpdate);
+    provider.off("unsyncedChanges", onUnsynced);
   };
 }
 
