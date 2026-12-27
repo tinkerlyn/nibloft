@@ -12,6 +12,7 @@ import {
   type TaskEntry,
   type TasksResponse,
 } from "@nibloft/shared";
+import { backgroundIndexer, type IndexerLog } from "./background-indexer.js";
 import type { Db, DbLike } from "./db/index.js";
 import { pages, pageTasks } from "./db/schema.js";
 import { CONTENT_FIELD, prosemirrorToText, readStoredContents, yDocToProsemirrorJSON, type ProseMirrorNode } from "./collab.js";
@@ -203,35 +204,7 @@ export function refreshPageTasks(db: Db, max = 500): number {
 }
 
 /** Keeps the to-dos up to date in the background, a batch at a time (all existing pages after the upgrade). */
-export function createTaskIndexer(db: Db, log?: { error: (obj: unknown, msg?: string) => void }) {
-  let timer: NodeJS.Timeout | null = null;
-  let stopped = false;
-  const run = () => {
-    timer = null;
-    if (stopped) return;
-    let more = false;
-    try {
-      more = refreshPageTasks(db, 200) === 200;
-    } catch (err) {
-      log?.error({ err }, "tasks index");
-    }
-    timer = setTimeout(run, more ? 0 : 5000);
-    timer.unref();
-  };
-  return {
-    wake() {
-      if (stopped) return;
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(run, 0);
-      timer.unref();
-    },
-    stop() {
-      stopped = true;
-      if (timer) clearTimeout(timer);
-      timer = null;
-    },
-  };
-}
+export const createTaskIndexer = (db: Db, log?: IndexerLog) => backgroundIndexer(() => refreshPageTasks(db, 200) === 200, "tasks index", log);
 
 /** The pages a user may be able to read: those of their spaces, and those shared with them with their subpages. */
 function sharedPageIds(db: Db, userId: string, budget = Infinity): string[] {

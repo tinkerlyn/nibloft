@@ -1,9 +1,10 @@
+import { HttpError } from "./http.js";
 import { outboundRequest } from "./net.js";
-import type { LinkPreview } from "@nibloft/shared";
+import { t, type LinkPreview } from "@nibloft/shared";
 
 /**
  * Preview of a link (title, description, image, the site's icon), read from the linked page's meta tags. Used by link
- * chips and link cards to fill themselves in. Only pages on the internet are read (see net.ts).
+ * chips, link cards and plugins. Only pages on the internet are read (see net.ts), unless `allowPrivate` is set.
  */
 
 const MAX_BYTES = 512 * 1024;
@@ -88,14 +89,24 @@ function charsetOf(contentType: string, body: Buffer): string {
   return declared?.toLowerCase() ?? "utf-8";
 }
 
+/** The address of a page to preview, as someone typed it: http(s) only. */
+export function previewAddress(raw: unknown): URL {
+  const url = URL.parse(String(raw ?? ""));
+  if (url?.protocol !== "http:" && url?.protocol !== "https:") throw new HttpError(400, "bad_url", t("link.invalid"));
+  return url;
+}
+
 /** Reads the preview of a link; an unreachable page (or one on the local network) gives its address only. */
-export async function fetchLinkPreview(url: URL, request = outboundRequest): Promise<LinkPreview> {
-  const hit = cache.get(url.href);
+export async function fetchLinkPreview(url: URL, { allowPrivate = false, request = outboundRequest } = {}): Promise<LinkPreview> {
+  // What was read with the local network allowed is never an answer for those who may not read it.
+  const key = `${allowPrivate ? "local" : "internet"} ${url.href}`;
+  const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.data;
   let data = fallbackPreview(url);
   try {
     // Each address on the way (redirections included) is checked as the connection is made.
     const res = await request(url, {
+      allowPrivate,
       maxRedirects: 4,
       maxBytes: MAX_BYTES,
       timeoutMs: TIMEOUT_MS,
@@ -115,6 +126,6 @@ export async function fetchLinkPreview(url: URL, request = outboundRequest): Pro
     // Unreachable or refused: the link shows its own address.
   }
   if (cache.size > 500) cache.clear();
-  cache.set(url.href, { at: Date.now(), data });
+  cache.set(key, { at: Date.now(), data });
   return data;
 }

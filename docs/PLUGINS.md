@@ -242,6 +242,7 @@ What `activate` receives:
 | `redirect(url)` | return it from a route to send the browser elsewhere (a sign-in page of another service…) |
 | `appUrl` | Nibloft's address (`APP_URL`), e.g. to build an OAuth redirect address |
 | `net.request(url, options)` | an http(s) request to an address **a user typed** (a link to preview, a webhook): it refuses the server's own network and throws, unless `allowPrivate: true`. Options: `method` (`GET`, `POST`), `headers`, `body`, `timeoutMs`, `maxRedirects` (0 by default, each hop is checked), `maxBytes` (how much of the answer is read, 0 by default), `stream` (hands the answer over as it arrives, in `stream`, instead of reading it; `timeoutMs` then counts until the headers, and `idleMs` of silence ends it, 60 s by default). Resolves with `{ status, ok, url, headers, body, stream }` (`body` is a Buffer). Use it instead of `fetch` for such addresses. |
+| `net.linkPreview(url)` | the preview of a page **a user typed** the address of, read as link chips and cards read theirs. Resolves with `{ url, title, description, image, icon, site }`: texts are plain text, `image` and `icon` are http(s) addresses or null. A page that can't be read gives its address only; an address that isn't http or https throws a 400 `HttpError`. Answers are kept for an hour. It never reads the server's own network, unless the plugin declares a `boolean` setting named `allowPrivateNetworks` and an administrator turns it on: a `default: true` doesn't count, and the plugin can't ask for it in the call. |
 | `net.isPrivateAddress(ip)` | whether an IP address is local (loopback, private ranges, link-local, IPv4 inside IPv6…) |
 | `binary(data, contentType)` | return it from a route to send a file instead of JSON. PNG, JPEG, GIF, WebP and AVIF images are shown in the browser; anything else is downloaded. |
 | `stream(data, contentType)` | return it from a route to send text as it is written (a model's answer): `data` is a stream or an async generator of strings, `contentType` is `text/plain; charset=utf-8` by default. Each chunk reaches the browser at once; when the browser goes away, the stream is destroyed (a generator's `finally` runs). Read it in the browser with `nibloft.fetch`. |
@@ -336,8 +337,8 @@ What Nibloft does and doesn't do for you:
 - **Routes are for signed-in users** unless you pass `{ public: true }`. They are not open to API tokens. Nibloft
   doesn't check what a route returns: call `pages.role(user.id, pageId)` before showing anything of a page, and use
   `request(userId, …)` to read or write as the user, which applies their rights for you.
-- **Addresses typed by users** go through `net.request`, not `fetch`: otherwise anyone who can use the plugin can
-  make the server read the local network (the router's admin page, a cloud's metadata address…).
+- **Addresses typed by users** go through `net.request` or `net.linkPreview`, not `fetch`: otherwise anyone who can use
+  the plugin can make the server read the local network (the router's admin page, a cloud's metadata address…).
 - **Settings of type password** and `userSecrets` are encrypted with `APP_SECRET` in the database, and never sent
   to the browser.
 

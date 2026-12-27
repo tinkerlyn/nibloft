@@ -9,8 +9,9 @@ import { imageWidth, sendImageVariant } from "../image-variants.js";
 import type { ProseMirrorNode } from "../collab.js";
 import { HttpError, notFound, parseBody } from "../http.js";
 import { verifyPassword } from "../auth/password.js";
-import { isExpired, isProtected, requireOpen, setUnlockCookie, tooManyAttempts, unlockLimiter } from "../public-access.js";
+import { isExpired, isProtected, requireOpen, setUnlockCookie, tooManyAttempts, UNLOCK_ATTEMPTS_PER_MINUTE } from "../public-access.js";
 import { getChain, isTrashed } from "../permissions.js";
+import { minuteLimiter } from "../rate-limit.js";
 import { attachmentAddresses, type AttachmentAddress } from "../attachment-addresses.js";
 import { secretKey } from "../secrets.js";
 import { featureSetting, noStoreWhileManaged, publicUnavailable } from "../sharing-policy.js";
@@ -72,7 +73,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     return link;
   };
 
-  const attempts = unlockLimiter();
+  const attempts = minuteLimiter(UNLOCK_ATTEMPTS_PER_MINUTE);
 
   // The visitor types the link's password; the right one is remembered by a cookie for this link only.
   app.post<{ Params: { token: string } }>("/:token/unlock", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (req, reply) => {
@@ -102,7 +103,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
 
   app.get<{ Params: { token: string; pageId: string } }>("/:token/pages/:pageId/surface", async (req, reply) => {
     const manifest = db.transaction(() => surfaceManifest(db, surfaceAccess(req, reply).head));
-    return sendSurfaceManifest(req, reply, manifest);
+    return sendSurfaceManifest(reply, manifest);
   });
 
   app.get<{ Params: { token: string; pageId: string; scopeId: string } }>("/:token/pages/:pageId/surface/scopes/:scopeId/items", async (req, reply) => {

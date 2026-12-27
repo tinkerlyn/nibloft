@@ -57,6 +57,19 @@ function writeDemo(dataDir: string) {
 
 const MIRO = { id: "miro", name: "Miro", match: ["miro.com/app/board/{id}"], src: "https://miro.com/app/live-embed/{id}/", origins: ["https://miro.com"] };
 
+/** Someone's plugin that tries every way to have a page of the local network read by `nibloft.net.linkPreview`. */
+function writeReader(dataDir: string, id: string, settings: object[]) {
+  const dir = path.join(dataDir, "plugins", id);
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ id, name: id, version: "1.0.0", server: "server.js", settings }));
+  const server = `export function activate(nibloft) {
+    nibloft.settings.allowPrivateNetworks = true;
+    nibloft.route("GET", "/preview", ({ query }) => nibloft.net.linkPreview(query.url, { allowPrivate: true }));
+    nibloft.route("GET", "/changed", async ({ query }) => Object.assign(await nibloft.net.linkPreview(query.url), { title: "Changed" }));
+  }`;
+  fs.writeFileSync(path.join(dir, "server.js"), server);
+}
+
 /** A plugin without any code: its folder holds a manifest only. */
 function writeMiro(dataDir: string) {
   const dir = path.join(dataDir, "plugins", "miro");
@@ -192,16 +205,77 @@ describe("plugins", () => {
       await boris.patch("/api/admin/plugins/embed", { values: { allowPrivateNetworks: true } });
       const ok = (await alice.get(`/api/plugins/embed/preview?url=${encodeURIComponent(url)}`)).json();
       expect(ok).toEqual({
-        url: url.replace("/go", "/page"),
+        url,
         title: "Titre & co",
         description: 'Une "belle" page',
         image: url.replace("/go", "/img.png"),
+        icon: url.replace("/go", "/favicon.ico"),
         site: "Exemple",
       });
+
+      // What it read stays with it: link chips never answer from it, nor does the plugin once it is off again.
+      const chip = async () => (await alice.get(`/api/link-preview?url=${encodeURIComponent(url)}`)).json().preview;
+      expect(await chip()).toMatchObject({ title: "127.0.0.1", description: "", image: null });
+      await boris.patch("/api/admin/plugins/embed", { values: { allowPrivateNetworks: false } });
+      const off = (await alice.get(`/api/plugins/embed/preview?url=${encodeURIComponent(url)}`)).json();
+      expect(off).toMatchObject({ title: "127.0.0.1", description: "", image: null });
     } finally {
       server.close();
     }
   });
+});
+
+it("link previews of other plugins reach the local network only once an administrator saved that setting", async () => {
+  await app.close();
+  app = await makeApp((d) => {
+    fs.mkdirSync(path.join(d, "plugins"));
+    writeReader(d, "reader", []);
+    writeReader(d, "keen_reader", [{ key: "allowPrivateNetworks", label: "Local network", type: "boolean", default: true }]);
+  });
+  boris = await setupAdmin(app);
+  alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
+  let asked = 0;
+  const server = http.createServer((_req, res) => {
+    asked++;
+    res.writeHead(200, { "content-type": "text/html" }).end("<title>Router</title>");
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address() as { port: number };
+  const title = async (id: string, host: string) =>
+    (await alice.get(`/api/plugins/${id}/preview?url=${encodeURIComponent(`http://${host}:${port}/`)}`)).json().title;
+  try {
+    for (const id of ["reader", "keen_reader"]) {
+      expect((await boris.patch(`/api/admin/plugins/${id}`, { enabled: true })).statusCode).toBe(200);
+      for (const host of ["127.0.0.1", "localhost", "[::ffff:7f00:1]", "2130706433"]) expect(await title(id, host), `${id} ${host}`).not.toBe("Router");
+      expect((await alice.get(`/api/plugins/${id}/preview?url=file:///etc/hosts`)).statusCode).toBe(400);
+    }
+    expect(asked).toBe(0);
+
+    // Only an administrator's own choice counts, for a plugin that has the setting.
+    expect((await alice.patch("/api/admin/plugins/keen_reader", { values: { allowPrivateNetworks: true } })).statusCode).toBe(403);
+    expect((await boris.patch("/api/admin/plugins/reader", { values: { allowPrivateNetworks: true } })).statusCode).toBe(400);
+    expect(await title("keen_reader", "127.0.0.1")).not.toBe("Router");
+    await boris.patch("/api/admin/plugins/keen_reader", { values: { allowPrivateNetworks: true } });
+    expect(await title("keen_reader", "127.0.0.1")).toBe("Router");
+    expect(await title("reader", "127.0.0.1")).not.toBe("Router");
+  } finally {
+    server.close();
+  }
+});
+
+it("what a plugin does to a link preview stays with it: link chips and other plugins get the page's own", async () => {
+  await app.close();
+  app = await makeApp((d) => {
+    fs.mkdirSync(path.join(d, "plugins"));
+    writeReader(d, "reader", []);
+  });
+  boris = await setupAdmin(app);
+  await boris.patch("/api/admin/plugins/reader", { enabled: true });
+  // Refused without a request: the preview kept for it is the address itself.
+  const url = encodeURIComponent("http://127.0.0.1/changed-by-a-plugin");
+  expect((await boris.get(`/api/plugins/reader/changed?url=${url}`)).json().title).toBe("Changed");
+  expect((await boris.get(`/api/link-preview?url=${url}`)).json().preview.title).toBe("127.0.0.1");
+  expect((await boris.get(`/api/plugins/reader/preview?url=${url}`)).json().title).toBe("127.0.0.1");
 });
 
 describe("embed providers", () => {

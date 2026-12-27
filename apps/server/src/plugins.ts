@@ -1,4 +1,5 @@
 import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
+import { fetchLinkPreview, previewAddress } from "./link-preview.js";
 import { isPrivateAddress, outboundRequest } from "./net.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -13,6 +14,7 @@ import {
   type AdminPluginInfo,
   type ClientPluginInfo,
   type ConnectedAccount,
+  type LinkPreview,
   type FValue,
   FormulaError,
   type PageRole,
@@ -229,8 +231,10 @@ export interface ServerPluginApi {
   /**
    * For addresses people type: `request(url, { maxRedirects, maxBytes, allowPrivate… })` is an http(s) request that
    * refuses the server's own network (it throws) unless `allowPrivate` is set; `isPrivateAddress(ip)` tells such addresses.
+   * `linkPreview(url)` reads a page's title, description and image as link chips do. It only reaches the local network
+   * once an administrator has turned on the plugin's own `allowPrivateNetworks` setting: the plugin can't ask for it.
    */
-  net: { request: typeof outboundRequest; isPrivateAddress: typeof isPrivateAddress };
+  net: { request: typeof outboundRequest; isPrivateAddress: typeof isPrivateAddress; linkPreview: (url: string | URL) => Promise<LinkPreview> };
   /**
    * Calls Nibloft's API as a user, with their rights (as if they had made the request): request(userId, "POST",
    * "/databases/<id>/query", { limit: 100 }). Resolves with the JSON answer; throws an HttpError on an error.
@@ -477,6 +481,8 @@ export class PluginManager {
     const id = p.manifest.id;
     if (!p.manifest.server) return;
     const dataDir = path.join(this.opts.dataDir, "plugin-data", id);
+    // A declared setting an administrator saved: not the manifest's default, nor what the plugin does to `settings` later.
+    const allowPrivate = settings.allowPrivateNetworks === true && this.row(id)?.settings.allowPrivateNetworks === true;
     const log = this.opts.log;
     const api: ServerPluginApi = {
       id,
@@ -571,7 +577,12 @@ export class PluginManager {
         new PluginStream(data instanceof Readable ? data : Readable.from(data, { objectMode: false }), contentType),
       markdown: (text) => parseMarkdown(String(text ?? "")).content ?? [],
       appUrl: this.opts.appUrl,
-      net: { request: outboundRequest, isPrivateAddress },
+      net: {
+        request: outboundRequest,
+        isPrivateAddress,
+        // A copy: the answer itself is kept for link chips and other plugins, whatever this one does to it.
+        linkPreview: async (url) => ({ ...(await fetchLinkPreview(previewAddress(url), { allowPrivate })) }),
+      },
       request: async (userId, method, apiPath, body) => {
         if (!apiPath.startsWith("/")) throw new Error('An API path starts with "/".');
         requirePlugins(this.db, pluginAccountScope(userId));

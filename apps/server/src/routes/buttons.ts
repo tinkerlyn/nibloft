@@ -14,7 +14,8 @@ import { getChain, isTrashed, requirePageRole } from "../permissions.js";
 import { guestsAllowed, isGuest } from "../guests.js";
 import { sharingAudit, sharingReceipt, sharingWrite } from "../mobile/parity/sharing/write.js";
 import { verifyPassword } from "../auth/password.js";
-import { isExpired, protectionInfo, protectionUpdate, requireOpen, setUnlockCookie, tooManyAttempts, unlockLimiter } from "../public-access.js";
+import { isExpired, protectionInfo, protectionUpdate, requireOpen, setUnlockCookie, tooManyAttempts, UNLOCK_ATTEMPTS_PER_MINUTE } from "../public-access.js";
+import { minuteLimiter } from "../rate-limit.js";
 import { secretKey } from "../secrets.js";
 import { featureAllowed, featureSetting, noStoreWhileManaged, publicFormsOff, publicUnavailable, requireFeature } from "../sharing-policy.js";
 
@@ -231,7 +232,7 @@ export const publicFormRoutes: FastifyPluginAsync = async (app) => {
     return { link, config };
   };
 
-  const attempts = unlockLimiter();
+  const attempts = minuteLimiter(UNLOCK_ATTEMPTS_PER_MINUTE);
 
   // The visitor types the form's password; the right one is remembered by a cookie for this form only.
   app.post<{ Params: { token: string } }>("/:token/unlock", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (req, reply) => {

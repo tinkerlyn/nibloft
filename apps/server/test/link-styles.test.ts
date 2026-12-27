@@ -1,4 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import * as Y from "yjs";
 import { isBareUrl, linkCards, linkHref, normalizeHref, safeHref } from "@nibloft/shared";
@@ -116,11 +118,65 @@ describe("link previews", () => {
       headers: { "content-type": type },
       body,
     });
-    expect((await fetchLinkPreview(new URL("https://latin.example/"), async () => answer(html, "text/html; charset=iso-8859-1"))).title).toBe("Café");
-    const failing = await fetchLinkPreview(new URL("https://down.example/x"), async () => {
-      throw new Error("refused");
+    expect((await fetchLinkPreview(new URL("https://latin.example/"), { request: async () => answer(html, "text/html; charset=iso-8859-1") })).title).toBe(
+      "Café",
+    );
+    const failing = await fetchLinkPreview(new URL("https://down.example/x"), {
+      request: async () => {
+        throw new Error("refused");
+      },
     });
     expect(failing).toMatchObject({ title: "down.example", url: "https://down.example/x" });
+  });
+
+  it("read on the local network are kept apart from everyone else's, both ways", async () => {
+    const url = new URL("http://nas.example/");
+    const asked: unknown[] = [];
+    const read = (title: string, opts: { allowPrivate?: boolean }) =>
+      fetchLinkPreview(url, {
+        ...opts,
+        request: async (_target, options) => {
+          asked.push(options?.allowPrivate);
+          return { status: 200, ok: true, url, headers: { "content-type": "text/html" }, body: Buffer.from(`<title>${title}</title>`) };
+        },
+      }).then((preview) => preview.title);
+    expect(await read("Local", { allowPrivate: true })).toBe("Local");
+    expect(await read("Internet", {})).toBe("Internet");
+    // Both from what was kept.
+    expect(await read("Again", { allowPrivate: true })).toBe("Local");
+    expect(await read("Again", { allowPrivate: false })).toBe("Internet");
+    expect(asked).toEqual([true, false]);
+  });
+
+  it("never follow a page on the internet to the local network, unless allowed", async () => {
+    const reached: string[] = [];
+    const server = http.createServer((req, res) => {
+      reached.push(req.url!);
+      if (req.url === "/go") return res.writeHead(302, { location: `http://127.0.0.1:${port}/local` }).end();
+      res.writeHead(200, { "content-type": "text/html" }).end("<title>Local page</title>");
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const { port } = server.address() as AddressInfo;
+    // The test's server stands in for the site on the internet; everything else is the real request.
+    const request = http.request;
+    const spy = vi
+      .spyOn(http, "request")
+      .mockImplementation(((url: URL, ...rest: [http.RequestOptions, () => void]) =>
+        request(url.hostname === "public.example" ? new URL(`http://127.0.0.1:${port}/go`) : url, ...rest)) as typeof http.request);
+    try {
+      const url = new URL("http://public.example/");
+      expect((await fetchLinkPreview(url)).title).toBe("public.example");
+      expect(reached).toEqual(["/go"]);
+      expect((await fetchLinkPreview(url, { allowPrivate: true })).title).toBe("Local page");
+      expect(reached).toEqual(["/go", "/go", "/local"]);
+    } finally {
+      spy.mockRestore();
+      server.close();
+    }
+  });
+
+  it("leave a broken character code as it is written", () => {
+    expect(extractLinkMeta("<title>Odd &#x110000; &#65;</title>", base).title).toBe("Odd &#x110000; A");
   });
 });
 

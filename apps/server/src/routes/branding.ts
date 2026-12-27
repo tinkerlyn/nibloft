@@ -5,7 +5,7 @@ import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { eq } from "drizzle-orm";
 import sharp from "sharp";
 import { LOGO_MAX_BYTES, t } from "@nibloft/shared";
-import { HttpError, notFound, requireAdmin } from "../http.js";
+import { HttpError, notFound, readUpload, requireAdmin } from "../http.js";
 import { getInstanceSettings, saveInstanceSettings } from "../settings.js";
 import { brandingDir, getBranding, LOGO_MIME, logoExtension } from "../branding.js";
 import { recheckMobileAccess } from "../mobile/access.js";
@@ -108,16 +108,7 @@ export const brandingRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/admin/branding/logo", async (req) => {
     requireAdmin(req);
-    const file = await req.file();
-    if (!file) throw new HttpError(400, "no_file", t("error.noFile"));
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of file.file) {
-      size += chunk.length;
-      if (size > LOGO_MAX_BYTES) throw new HttpError(413, "too_large", t("error.logoTooLarge"));
-      chunks.push(chunk);
-    }
-    const data = Buffer.concat(chunks);
+    const { data } = await readUpload(req, LOGO_MAX_BYTES, "error.logoTooLarge");
     // The type comes from the file content, not from what the browser claims.
     const ext = logoExtension(data);
     if (!ext) throw new HttpError(400, "bad_image", t("error.logoFormat"));

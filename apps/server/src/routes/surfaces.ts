@@ -43,7 +43,7 @@ export const surfaceRoutes: FastifyPluginAsync = async (app) => {
         return surfaceManifest(tx, surfaceHead(tx, page, req.log), surfaceActions(page, role));
       }),
     );
-    return sendSurfaceManifest(req, reply, manifest);
+    return sendSurfaceManifest(reply, manifest);
   });
 
   app.get<{ Params: { id: string; scopeId: string } }>("/pages/:id/surface/scopes/:scopeId/items", async (req, reply) => {

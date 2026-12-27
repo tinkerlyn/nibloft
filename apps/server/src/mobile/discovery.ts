@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { FastifyPluginAsync } from "fastify";
 import { mobileDiscoverySchema, mobileIssuerSchema, t, type MobileDiscovery } from "@nibloft/shared";
 import { getBranding } from "../branding.js";
-import { HttpError } from "../http.js";
+import { HttpError, isNotModified } from "../http.js";
 import { pageTypeCapabilities } from "../page-types.js";
 import { OAUTH_SERVER_METADATA_PATH } from "../routes/oauth.js";
 import { currentVersion } from "../updates.js";
@@ -93,12 +93,8 @@ export const mobileDiscoveryRoutes: FastifyPluginAsync<{ describe: () => MobileA
         },
       });
 
-      const condition = req.headers["if-none-match"];
-      reply.header("cache-control", "private, no-cache").header("etag", `W/${tag}`);
-      if (condition?.trim() === "*" || condition?.match(/(?:W\/)?"[^"]*"/g)?.some((candidate) => candidate === tag || candidate === `W/${tag}`)) {
-        return reply.code(304).send();
-      }
-      return reply.type("application/json").send(body);
+      reply.header("cache-control", "private, no-cache");
+      return isNotModified(reply, `W/${tag}`) ? reply.send() : reply.type("application/json").send(body);
     },
   );
 };

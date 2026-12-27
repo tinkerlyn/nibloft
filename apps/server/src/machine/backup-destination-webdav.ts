@@ -6,12 +6,12 @@ import path from "node:path";
 import { addAbortSignal } from "node:stream";
 import { assertDigest, type FileDigest } from "../instance-backup-files.js";
 import { packBackupArchive, receiveArchive, unpackBackupArchive } from "./backup-destination-archive.js";
+import { disposeScratch, makeScratch, storageError } from "./backup-destination-scratch.js";
 import type { BackupDestinationStore } from "./backup-destination-s3.js";
 import { requestBackupWebDav, type BackupDestinationWebDavTransport } from "./backup-destination-webdav-transport.js";
 import { backupId } from "./backup-destinations.js";
 
 const maxBytes = 5_000_000_000;
-const storageError = () => new Error("Backup destination storage operation failed");
 const strongETag = (value: string | null): value is string => value !== null && /^"[\x21\x23-\x2b\x2d-\x7e]+"$/.test(value);
 
 export interface BackupDestinationWebDavSettings {
@@ -60,30 +60,6 @@ export function validateBackupDestinationWebDav(settings: BackupDestinationWebDa
   const wrong = Object.entries(valid).find(([, ok]) => !ok);
   if (!url || wrong) throw new Error(`Invalid WebDAV backup destination configuration: ${wrong?.[0] ?? "endpoint"}`);
   return { url, limit };
-}
-
-async function makeScratch(scratchRoot: string, dataDir: string) {
-  try {
-    const root = await fs.realpath(scratchRoot);
-    const relative = path.relative(await fs.realpath(dataDir), root);
-    const stat = await fs.stat(root);
-    if (
-      (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`)) ||
-      !stat.isDirectory() ||
-      (process.platform !== "win32" && ((stat.mode & 0o077) !== 0 || stat.uid !== process.getuid!()))
-    ) {
-      throw new Error();
-    }
-    return await fs.mkdtemp(path.join(root, "nibloft-webdav-"));
-  } catch {
-    throw new Error("Backup destination scratch must be private and outside the live data directory");
-  }
-}
-
-async function disposeScratch(directory: string) {
-  await fs.rm(directory, { recursive: true, force: true }).catch(() => {
-    throw storageError();
-  });
 }
 
 export function webDavBackupDestinationStore(options: {
@@ -202,7 +178,7 @@ export function webDavBackupDestinationStore(options: {
     async openStage(captureId, assertAuthorized) {
       const published = captureKey(captureId);
       assertAuthorized();
-      const root = await makeScratch(scratchRoot, dataDir);
+      const root = await makeScratch(scratchRoot, dataDir, "nibloft-webdav-");
       const staging = `staging/${captureId}-${randomUUID()}.zip`;
       const readback = path.join(root, "readback.zip");
       const directory = path.join(root, "archive");
@@ -255,7 +231,7 @@ export function webDavBackupDestinationStore(options: {
     async open(captureId, assertAuthorized) {
       const key = captureKey(captureId);
       assertAuthorized();
-      const root = await makeScratch(scratchRoot, dataDir);
+      const root = await makeScratch(scratchRoot, dataDir, "nibloft-webdav-");
       try {
         assertAuthorized();
         const file = path.join(root, "readback.zip");

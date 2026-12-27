@@ -12,7 +12,7 @@ import {
 } from "@nibloft/shared";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { DbLike } from "../../db/index.js";
-import { HttpError, notFound, parseBody } from "../../http.js";
+import { HttpError, isNotModified, notFound, parseBody } from "../../http.js";
 import { assertUnlocked } from "../../locks.js";
 import { requirePageRole } from "../../permissions.js";
 import { requirePlugins } from "../../plugins.js";
@@ -166,13 +166,8 @@ export const mobileArea: MobileArea = {
             .digest("base64url");
           return { revision, users: people, groups };
         });
-        const tag = `"${directory.revision}"`;
-        const condition = req.headers["if-none-match"];
-        reply.header("cache-control", "private, no-cache").header("vary", "authorization").header("etag", tag);
-        if (condition?.trim() === "*" || condition?.match(/(?:W\/)?"[^"]*"/g)?.some((candidate) => candidate === tag || candidate === `W/${tag}`)) {
-          return reply.code(304).send();
-        }
-        return directory;
+        reply.header("cache-control", "private, no-cache").header("vary", "authorization");
+        return isNotModified(reply, `"${directory.revision}"`) ? reply.send() : directory;
       },
     );
 
