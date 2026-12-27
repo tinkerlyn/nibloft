@@ -271,6 +271,10 @@ the same list, naming the routes and places that go away when an administrator s
 `makeApp`, `setupAdmin`, `inviteUser`) and talks to it over HTTP, as a client would. Formulas, views and dates
 have unit tests in the same folder (`formula.test.ts`, `views.test.ts`…). `pnpm test` runs everything; CI runs it on every pull request.
 
+`tracker.ts` makes a tracker of any size (projects, sprints and linked work items) through the HTTP API, for tests here
+and for the iPad's real-server tests. `pnpm --filter @nibloft/server bench:tracker <empty folder> --items 3000` fills a
+data folder with one, to try the app with.
+
 Tests remove their temporary fixtures automatically. Set `NIBLOFT_KEEP_TEST_TMP=1` to keep them for debugging.
 Vitest prints the location of the retained directory.
 

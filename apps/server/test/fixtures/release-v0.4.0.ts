@@ -370,6 +370,162 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
   const copied = ok(await admin.post("/api/buttons/run", pressed)).created[0].id as string;
   ok(await editor.patch(`/api/pages/${braceRow}`, { title: "Double braces" }));
 
+  // A tracker: ID columns with and without a prefix, statuses of every category, links to projects and sprints with their other
+  // side, sub-items and dependencies, saved filters of each kind, a linked view, templates, an automation and a button.
+  const option = (name: string, group?: string) => ({ id: name.toLowerCase().replaceAll(" ", "_"), name, color: "gray", ...(group ? { group } : {}) });
+  const statuses = [
+    option("Backlog", "todo"),
+    option("To do", "todo"),
+    option("In progress", "in_progress"),
+    option("In review", "in_progress"),
+    option("Done", "done"),
+    option("Dropped", "done"),
+  ];
+  const projects = await database("Projects");
+  const projectKey = await property(projects, { name: "Key", type: "text" });
+  const lead = await property(projects, { name: "Lead", type: "person" });
+  const sprints = await database("Sprints");
+  const sprintDates = await property(sprints, { name: "Dates", type: "date" });
+  const issues = await database("Issues");
+  const prefixed = await property(issues, { name: "ID", type: "unique_id", config: { prefix: "DEV" } });
+  const numbered = await property(issues, { name: "Number", type: "unique_id" });
+  const issueStatus = await property(issues, { name: "Status", type: "status", config: { options: statuses } });
+  const kind = await property(issues, { name: "Type", type: "select", config: { options: ["Bug", "Feature", "Task"].map((name) => option(name)) } });
+  const labels = await property(issues, { name: "Labels", type: "multi_select", config: { options: ["Web", "iPad", "API"].map((name) => option(name)) } });
+  const assignee = await property(issues, { name: "Assignee", type: "person" });
+  const estimate = await property(issues, { name: "Estimate", type: "number" });
+  const due = await property(issues, { name: "Due", type: "date" });
+  const closed = await property(issues, { name: "Closed by", type: "text" });
+  const project = await property(issues, { name: "Project", type: "relation", config: { databaseId: projects }, twoWay: true });
+  const sprint = await property(issues, { name: "Sprint", type: "relation", config: { databaseId: sprints }, twoWay: true });
+  const { properties: structured } = ok(await admin.put(`/api/databases/${issues}/structure`, { subItems: true, dependencies: true }));
+  const role = (name: string) => structured.find((column: { config: { role?: string } }) => column.config.role === name).id as string;
+  const [parent, children, blockedBy, blocks] = [role("parent"), role("children"), role("blockedBy"), role("blocks")];
+  ok(await admin.patch(`/api/databases/${issues}/properties/${blocks}`, { config: { shiftDependents: true } }));
+  const keyText = await property(issues, { name: "Key", type: "formula", config: { expression: 'prop("Project").first().prop("Key") + "-" + prop("ID")' } });
+  const projectIssues = ok(await admin.get(`/api/databases/${issues}/properties`)).properties.find(({ id }: { id: string }) => id === project).config
+    .twinPropertyId as string;
+  const points = await property(projects, {
+    name: "Points",
+    type: "rollup",
+    config: { relationPropertyId: projectIssues, targetPropertyId: estimate, rollupFunction: "sum" },
+  });
+  const finish = await property(issues, {
+    name: "Finish",
+    type: "button",
+    config: { button: { label: "Finish", steps: [{ type: "update_row", values: { [issueStatus]: "Done" } }] } },
+  });
+
+  const website = await row(projects, "Website", { [projectKey]: "WEB", [lead]: [id.alice] });
+  const tablet = await row(projects, "Tablet app", { [projectKey]: "APP", [lead]: [id.admin] });
+  const firstSprint = await row(sprints, "Sprint 1", { [sprintDates]: { start: "2030-01-07", end: "2030-01-18" } });
+  const nextSprint = await row(sprints, "Sprint 2", { [sprintDates]: { start: "2030-01-21", end: "2030-02-01" } });
+  const issue = (title: string, status: string, type: string, values: object) => row(issues, title, { [issueStatus]: status, [kind]: type, ...values });
+  const on = (start: string) => ({ [due]: { start, end: null } });
+  const signIn = await issue("New sign-in page", "in_progress", "feature", {
+    [project]: [website],
+    [sprint]: [firstSprint],
+    [labels]: ["web"],
+    ...on("2030-01-10"),
+  });
+  const layout = await issue("Lay out the form", "done", "task", {
+    [project]: [website],
+    [sprint]: [firstSprint],
+    [parent]: [signIn],
+    [assignee]: [id.alice],
+    [estimate]: 3,
+  });
+  const checks = await issue("Check what is typed", "in_review", "task", {
+    [project]: [website],
+    [sprint]: [firstSprint],
+    [parent]: [signIn],
+    [blockedBy]: [layout],
+    [assignee]: [id.alice, id.admin],
+    [estimate]: 5,
+    ...on("2030-01-14"),
+  });
+  const crash = await issue("Crash when offline", "to_do", "bug", {
+    [project]: [tablet],
+    [sprint]: [nextSprint],
+    [blockedBy]: [checks, signIn],
+    [labels]: ["ipad", "api"],
+    [assignee]: [id.admin],
+    [estimate]: 8,
+    ...on("2030-01-24"),
+  });
+  const someday = await issue("Dark icons", "backlog", "feature", { [project]: [tablet, website], [labels]: ["ipad"] });
+  const dropped = await issue("Faster start", "dropped", "task", { [project]: [tablet], [estimate]: 1 });
+  // The highest number belongs to a row in the trash.
+  const binned = await issue("Made twice", "to_do", "bug", { [project]: [website], [parent]: [signIn] });
+  ok(await admin.delete(`/api/pages/${binned}`));
+
+  // Saved views: each kind of filter, all of them or any of them, with chips, sorts, groups and columns
+  const issueView = async (name: string, type: string, config: object, owner?: object) => {
+    const made = ok(await admin.post(`/api/databases/${issues}/views`, { name, type, owner })).view.id as string;
+    ok(await admin.patch(`/api/databases/${issues}/views/${made}`, { config }));
+    return made;
+  };
+  const is = (propertyId: string, operator: string, value?: string | number) => ({ propertyId, operator, ...(value === undefined ? {} : { value }) });
+  const views = [
+    await issueView("Website board", "board", {
+      filters: [is(project, "contains", "Website"), is(issueStatus, "is_not", "dropped")],
+      groupBy: issueStatus,
+      groupOrder: ["done", "in_progress"],
+      collapsedGroups: ["backlog"],
+      subGroupBy: sprint,
+      columns: [{ propertyId: estimate, width: 90 }, { propertyId: prefixed }, { propertyId: numbered, hidden: true }],
+    }),
+    await issueView("Mine, or bugs", "table", {
+      filters: [is(assignee, "contains", "me"), is(kind, "is", "bug")],
+      filterMode: "or",
+      sorts: [{ propertyId: estimate, direction: "desc" }],
+      calculations: { [estimate]: "sum" },
+    }),
+    await issueView("Mine in review", "list", {
+      filters: [is(assignee, "contains", "me"), is(issueStatus, "is", "in_review")],
+      filterMode: "and",
+      simpleFilters: [is(sprint, "contains", "Sprint 1")],
+      groupBy: project,
+    }),
+    await issueView("Either label, blocked", "table", {
+      filters: [is(labels, "contains", "web"), is(labels, "contains", "ipad")],
+      filterMode: "or",
+      simpleFilters: [is(blockedBy, "is_not_empty"), is(prefixed, "gt", 2), is(assignee, "contains", id.admin)],
+    }),
+    await issueView("Top level by date", "timeline", {
+      filters: [is(parent, "is_empty"), is(due, "between", "2030-01-01/2030-01-31")],
+      dateProperty: due,
+      timelineScale: "week",
+    }),
+  ];
+  const standup = await admin.createPage(team, "Stand-up");
+  const placed = { pageId: standup, blockId: "issues-1" };
+  const linkedBlock = { type: "databaseBlock", attrs: { pageId: issues, linked: true, linkId: placed.blockId } };
+  ok(await admin.put(`/api/pages/${standup}/content`, { content: doc(paragraph(text("What we look at every day")), linkedBlock) }));
+  const linkedViews = [
+    await issueView("This sprint", "board", { filters: [is(sprint, "contains", "Sprint 1")], groupBy: assignee }, placed),
+    await issueView("Not planned", "list", { filters: [is(sprint, "is_empty")] }, placed),
+  ];
+
+  // Two templates, one of which new rows start from
+  const rowTemplate = async (title: string, values: object, markdown: string) => {
+    const made = ok(await admin.post(`/api/databases/${issues}/templates`)).template.id as string;
+    ok(await admin.patch(`/api/databases/${issues}/rows/${made}`, { title, values }));
+    ok(await admin.put(`/api/pages/${made}/content`, { markdown }));
+    return made;
+  };
+  const bugTemplate = await rowTemplate("Bug", { [kind]: "bug", [issueStatus]: "to_do", [project]: [website], [labels]: ["web"] }, "## What happens");
+  await rowTemplate("Feature", { [kind]: "feature", [issueStatus]: "backlog", [estimate]: 2 }, "## What for");
+  ok(await admin.put(`/api/databases/${issues}/default-template`, { templateId: bugTemplate }));
+
+  const whenDone = ok(
+    await admin.post(`/api/databases/${issues}/automations`, {
+      name: "Say who closed it",
+      trigger: { type: "property_changed", propertyId: issueStatus, to: "Done" },
+      steps: [{ type: "update_row", values: { [closed]: "{{user}}" } }],
+    }),
+  ).automation.id as string;
+
   // Embeds on a published page, one of a site the administrator allowed; features and plugins switched; the map's database in German
   const site = "https://charts.example.test";
   ok(await admin.patch("/api/admin/plugins/embed", { values: { allowedSites: `${site}/\nhttps://boards.example.test` } }));
@@ -698,6 +854,49 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
       rows: database.rows.map((made: { id: string; title: string; values: object }) => [made.id, made.title, made.values]),
     };
   }
+  // The tracker: its columns, views, templates and rows, and which rows each saved view shows to whom
+  const answers: { reader: string; url: string; answer: object }[] = [];
+  for (const url of [projects, sprints, issues, `${issues}?page=${standup}&block=${placed.blockId}`].map((list) => `/api/databases/${list}`)) {
+    const { properties, views, rows, templates, defaultTemplateId, related, people } = (await read("admin", url)).database;
+    answers.push({ reader: "admin", url, answer: { properties, views, rows, templates, defaultTemplateId, related, people } });
+  }
+  answers.push({ reader: "admin", url: `/api/databases/${issues}/automations`, answer: await read("admin", `/api/databases/${issues}/automations`) });
+  const shown: { reader: string; view: string; rows: string[] }[] = [];
+  for (const reader of ["admin", "alice"] as const) {
+    reads.cookie = cookies[reader]!;
+    for (const view of [...views, ...linkedViews]) {
+      const { rows } = ok(await reads.post(`/api/databases/${issues}/query`, { viewId: view })) as { rows: { id: string }[] };
+      shown.push({ reader, view, rows: rows.map((made) => made.id) });
+    }
+  }
+  const tracker = {
+    projects,
+    issues,
+    rows: { website, tablet, firstSprint, nextSprint, signIn, layout, checks, crash, someday, dropped, binned },
+    columns: {
+      prefixed,
+      numbered,
+      status: issueStatus,
+      kind,
+      labels,
+      due,
+      closed,
+      project,
+      sprint,
+      parent,
+      children,
+      blockedBy,
+      blocks,
+      keyText,
+      points,
+      finish,
+    },
+    projectIssues,
+    template: bugTemplate,
+    automation: whenDone,
+    answers,
+    shown,
+  };
   const news = {
     imported,
     formatted,
@@ -706,6 +905,7 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
     embeds: { page: embeds, site },
     places,
     icon,
+    tracker,
     documents,
     databases,
   };
