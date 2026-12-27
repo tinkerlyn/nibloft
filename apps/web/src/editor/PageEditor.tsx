@@ -194,8 +194,8 @@ function CollabEditor({
   // "Saving…" only when it takes a while (a slow connection): a save is usually too quick to read. Each key typed is a
   // save, so only a slow one is a state: the menus around the text aren't drawn again as someone types.
   const [slowSave, setSlowSave] = useState(false);
-  useEffect(() => watchSaves(page.id, provider, doc, setSlowSave), [doc, provider, page.id]);
-  useEffect(() => (local ? keepUnsent(page.id, provider, doc, local) : undefined), [doc, provider, page.id, local]);
+  useEffect(() => watchSaves(page.id, user?.id, provider, doc, setSlowSave), [doc, provider, page.id, user?.id]);
+  useEffect(() => (local ? keepUnsent(page.id, user?.id, provider, doc, local) : undefined), [doc, provider, page.id, user?.id, local]);
   // Whether this device already had the page: only then can it be edited before the server answers.
   const [hasLocal, setHasLocal] = useState<boolean | null>(null);
   useEffect(() => {

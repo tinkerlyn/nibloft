@@ -1,7 +1,7 @@
 import { setLocaleResolver, type Locale } from "@nibloft/shared";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
-import { QUIET, WaitingLines } from "../src/components/WaitingLines";
+import { QUIET, waitOf, WaitingLines } from "../src/components/WaitingLines";
 
 vi.mock("../src/lib/i18n", () => ({}));
 vi.mock("../src/lib/session", () => ({ useSession: () => ({ user: null }) }));
@@ -32,4 +32,21 @@ it("says what is happening once a page takes long, in every language", () => {
 
 it("leaves the word to what already says why the page doesn't come", () => {
   expect(words(QUIET, true)).toBe("");
+});
+
+it("counts from when the page was asked for, and anew when a page that was shown or gone comes back", () => {
+  const now = vi.spyOn(performance, "now");
+  const at = (time: number, ...args: Parameters<typeof waitOf>) => (now.mockReturnValue(time), waitOf(...args));
+  let wait = at(1_000, undefined, "a", "loading");
+  wait = at(3_000, wait, "a", "shown");
+  expect(wait.at).toBe(1_000);
+  expect(at(4_000, wait, "a", "shown")).toBe(wait);
+  // In the trash, and restored much later.
+  wait = at(5_000, wait, "a", "none");
+  expect(at(90_000, wait, "a", "shown").at).toBe(90_000);
+  // Asked for again from nothing, and another page.
+  wait = at(100_000, wait, "a", "loading");
+  expect(at(101_000, wait, "a", "shown").at).toBe(100_000);
+  expect(at(102_000, wait, "b", "shown").at).toBe(102_000);
+  now.mockRestore();
 });

@@ -1,5 +1,5 @@
 import { documentPalette } from "@nibloft/shared";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -78,6 +78,7 @@ import { PageTypeIcon } from "../page-types/PageTypeIcon";
 import { pageIcon } from "../lib/icons";
 import { DatabaseIntro } from "../components/DatabaseIntro";
 import { PageSkeleton } from "../components/Skeleton";
+import { waitOf } from "../components/WaitingLines";
 import { hasSplitRoom, openInSidePane, usePane, usePaneNarrow } from "../lib/panes";
 import { useEditedText } from "../lib/editedText";
 import { usePageInference } from "../text-inference/usePageInference";
@@ -86,14 +87,16 @@ import { usePageInference } from "../text-inference/usePageInference";
 export function PagePage({ id: given }: { id?: string }) {
   const { id: param = "" } = useParams();
   const id = given ?? param;
-  // When this page was asked for.
-  const opened = useMemo(() => ({ id, at: performance.now() }), [id]).at;
   const qc = useQueryClient();
   const page = usePage(id, true, PAGE_VIEW);
   useOpenResource(id, page.data?.breadcrumb?.map((above) => above.id));
   const unavailable = page.isError && page.error instanceof ApiError && [401, 403, 404].includes(page.error.status);
   useWorkspacePolicy(unavailable ? undefined : page.data?.workspaceId);
   useVisit(page.data && !unavailable && !page.data.home && page.data.kind !== "block" ? page.data.id : undefined);
+  // When this page was asked for.
+  const [last, setLast] = useState<ReturnType<typeof waitOf>>();
+  const wait = waitOf(last, id, page.isLoading ? "loading" : page.data && !unavailable ? "shown" : "none");
+  if (wait !== last) setLast(wait);
   if (page.isLoading) return <PageSkeleton page={knownPage(qc, id)} />;
   if (page.error instanceof ApiError && page.error.code === "offline_access_locked") {
     return <p className="p-6 text-sm text-neutral-500" role="status">{offlineAccessMessage()}</p>;
@@ -112,7 +115,7 @@ export function PagePage({ id: given }: { id?: string }) {
   if (page.data.kind === "block" && page.data.parentId) return <Navigate to={`/page/${page.data.parentId}`} replace />;
   return (
     <OpenPageContext.Provider value={page.data.id}>
-      {hasTypedBody(page.data) ? <TypedPage key={page.data.id} page={page.data} /> : <PageView key={page.data.id} page={page.data} opened={opened} />}
+      {hasTypedBody(page.data) ? <TypedPage key={page.data.id} page={page.data} /> : <PageView key={page.data.id} page={page.data} opened={wait.at} />}
     </OpenPageContext.Provider>
   );
 }

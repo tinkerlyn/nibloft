@@ -13,6 +13,17 @@ const messages = {
   it: "Questa pagina è ancora in fase di caricamento. La connessione al server potrebbe essere lenta o interrotta.",
 } satisfies Record<Locale, string>;
 
+type Wait = { id: string; phase: "loading" | "shown" | "none"; at: number };
+
+/**
+ * When the page `id` was asked for, given what was known when it was last drawn. Counted anew once it was shown or
+ * couldn't be opened: a page that comes back from the trash has not been on its way since it was first opened.
+ */
+export function waitOf(last: Wait | undefined, id: string, phase: Wait["phase"]): Wait {
+  if (last?.id === id && last.phase === phase) return last;
+  return { id, phase, at: last?.id === id && last.phase === "loading" ? last.at : performance.now() };
+}
+
 /**
  * The lines of a text to come, asked for at `since` (`performance.now()`), with a sentence once it takes long. `quiet`:
  * something else on the page already says why.

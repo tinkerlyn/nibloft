@@ -70,7 +70,16 @@ function NotebookPage({ page, store }: SurfaceProps & { store: SyncedSurfaceStor
   );
 }
 
-export function NotebookUnavailable({ store, children }: { store: SyncedSurfaceStore; children?: React.ReactNode }) {
+/** `loading`: what it says while nothing is wrong, for another kind of page than a notebook. */
+export function NotebookUnavailable({
+  store,
+  loading = t("notebook.loading"),
+  children,
+}: {
+  store: SyncedSurfaceStore;
+  loading?: string;
+  children?: React.ReactNode;
+}) {
   const status = useSurfaceStatus(store);
   const unavailable = !!status.error || status.state === "offline";
   const message =
@@ -84,7 +93,7 @@ export function NotebookUnavailable({ store, children }: { store: SyncedSurfaceS
             ? t("surfaceSync.error")
             : status.state === "offline"
               ? t("offline.unavailable")
-              : t("notebook.loading");
+              : loading;
   return (
     <SurfaceStatus loading={!unavailable}>
       <p>{message}</p>

@@ -248,7 +248,7 @@ describe("what the page says of its saves", () => {
   let doc: Y.Doc;
   const type = (text = "a") => doc.getText("t").insert(0, text);
   const unsynced = (number: number) => provider.unsynced(number);
-  const open = () => watchSaves(PAGE, provider, doc, slow);
+  const open = (account = "ann") => watchSaves(PAGE, account, provider, doc, slow);
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -299,6 +299,30 @@ describe("what the page says of its saves", () => {
     stop();
   });
 
+  it("says nothing to the next account in this tab of what the last one left unsent, nor keeps it with its copy", async () => {
+    const stop = open();
+    type();
+    unsynced(1);
+    stop();
+    provider = new FakeProvider();
+    doc = new Y.Doc();
+    const set = vi.fn();
+    const kept = { whenSynced: Promise.resolve(), get: async () => undefined, set, del: async () => {} } as unknown as Parameters<typeof keepUnsent>[4];
+    const stops = [open("bob"), keepUnsent(PAGE, "bob", provider, doc, kept)];
+    await vi.advanceTimersByTimeAsync(0);
+    unsynced(1);
+    unsynced(0);
+    expect(marks).not.toHaveBeenCalled();
+    expect(set).not.toHaveBeenCalled();
+    stops.forEach((stop) => stop());
+    // Still Ann's, once she is back.
+    provider = new FakeProvider();
+    const back = open("ann");
+    unsynced(0);
+    expect(marks).toHaveBeenCalledExactlyOnceWith(PAGE, true);
+    back();
+  });
+
   describe("after a full reload", () => {
     /** What y-indexeddb keeps of a page, which outlives the tab. `load` puts the kept text in the document. */
     const device = () => {
@@ -313,7 +337,7 @@ describe("what the page says of its saves", () => {
           get: async (key: unknown) => store.get(key),
           set: async (key: unknown, value: unknown) => void store.set(key, value),
           del: async (key: unknown) => void store.delete(key),
-        } as unknown as Parameters<typeof keepUnsent>[3];
+        } as unknown as Parameters<typeof keepUnsent>[4];
         return { kept, load };
       };
     };
@@ -326,7 +350,7 @@ describe("what the page says of its saves", () => {
       marks = vi.spyOn(await import("../src/lib/saved"), "markSaved");
       provider = new FakeProvider();
       doc = new Y.Doc();
-      const stops = [tab.watchSaves(PAGE, provider, doc, slow), tab.keepUnsent(PAGE, provider, doc, journal.kept)];
+      const stops = [tab.watchSaves(PAGE, "ann", provider, doc, slow), tab.keepUnsent(PAGE, "ann", provider, doc, journal.kept)];
       return () => stops.forEach((stop) => stop());
     };
     const settle = () => vi.advanceTimersByTimeAsync(0);
