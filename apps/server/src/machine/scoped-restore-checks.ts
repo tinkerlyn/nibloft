@@ -9,7 +9,7 @@ import { uploadsDir } from "../files.js";
 import { parseCsv, planImport } from "../import.js";
 import { cleanName, type FileImportServerJob } from "../import-files.js";
 import { readDiskFile } from "../instance-backup-files.js";
-import { parseMarkdown } from "../markdown-in.js";
+import { parseMarkdown, titleHeading } from "../markdown-in.js";
 import { isPortableScopedArchive, type ScopedBackupArchive } from "../scoped-backup-format.js";
 import { itemId, scopesInOrder, surfaceHead } from "../surface-store.js";
 import type { ImportedSurface } from "../surface-import.js";
@@ -116,8 +116,8 @@ function matches(db: Db, projection: RestoreProjection, archive: ScopedBackupArc
     const name = cleanName(path.posix.basename(projected.member), true);
     const limit = portable && kind === "row" ? 10_000 : 500;
     const rawTitle = projected.title ?? (portable ? path.posix.basename(stem(projected.member)) : name);
-    const heading = /^\s*#\s+(.+?)\s*#*\s*$/.exec(projected.markdown?.split("\n").find((line) => line.trim()) ?? "")?.[1];
-    let title = archive.format === "markdown" ? projected.title?.trim() || heading?.trim() || name : rawTitle;
+    const heading = titleHeading(projected.markdown?.split("\n").find((line) => line.trim()) ?? "");
+    let title = archive.format === "markdown" ? projected.title?.trim() || heading || name : rawTitle;
     if (archive.format === "markdown" && kind === "row" && parent) {
       const row = expectedDb.get(parent)!.plan.rows.find((row) => row.title.trim().toLowerCase() === name.toLowerCase());
       if (row) title = row.title;
@@ -191,13 +191,13 @@ function verifyDocument(
   const dir = path.posix.dirname(projected.member);
   const resolve = (target: string, wiki: boolean) => {
     if (wiki || /^(?:[a-z][a-z0-9+.-]*:|[\\/])/i.test(target)) return null;
-    const name = path.posix.normalize(path.posix.join(dir, decodeURIComponent(target.trim().replace(/[#?].*$/, ""))));
+    const name = path.posix.normalize(path.posix.join(dir, decodeURIComponent(target.trim().split(/[#?]/, 1)[0]!)));
     return legacy ? lookupKey(name) : name;
   };
   const lines = projected.markdown.split("\n");
   const start = lines.findIndex((line) => line.trim());
-  const heading = /^\s*#\s+(.+?)\s*#*\s*$/.exec(lines[start] ?? "")?.[1];
-  if (heading && [restored.title.trim(), cleanName(path.posix.basename(projected.member), true)].includes(heading.trim())) lines.splice(start, 1);
+  const heading = titleHeading(lines[start] ?? "");
+  if (heading && [restored.title.trim(), cleanName(path.posix.basename(projected.member), true)].includes(heading)) lines.splice(start, 1);
   const text = parseMarkdown(lines.join("\n"), {
     links: {
       page(target, wiki) {

@@ -48,7 +48,7 @@ function inline(nodes: ProseMirrorNode[] | undefined, links: MarkdownLinks): str
       if (n.type === "mathInline")
         return n.attrs?.latex
           ? `$${String(n.attrs.latex)
-              .replace(/\s*\n\s*/g, " ")
+              .replace(/(?<!\s)\s*\n\s*/g, " ")
               .trim()}$`
           : "";
       if (n.type === "image") return `![${escapeText(String(n.attrs?.alt ?? ""))}](${dest(fileUrl(n.attrs?.src, links))})`;
@@ -58,11 +58,11 @@ function inline(nodes: ProseMirrorNode[] | undefined, links: MarkdownLinks): str
       let t = n.text ?? "";
       if (has("code")) t = t.includes("`") ? `\`\` ${t} \`\`` : `\`${t}\``;
       // Two "$" in a text would read back as an equation: they are escaped.
-      else t = escapeText(t).replace(/\$/g, (d) => ((n.text ?? "").split("$").length > 2 ? "\\$" : d));
+      else t = t.split("$").length > 2 ? escapeText(t).replaceAll("$", "\\$$") : escapeText(t);
       // Keep spaces outside the markers: "** gras**" is not bold in Markdown.
       const wrap = (open: string, close = open) => {
-        const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(t)!;
-        t = m[2] ? `${m[1]}${open}${m[2]}${close}${m[3]}` : t;
+        const inner = t.trim();
+        if (inner) t = t.replace(inner, () => `${open}${inner}${close}`);
       };
       if (has("bold")) wrap("**");
       if (has("italic")) wrap("_");

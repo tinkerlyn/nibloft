@@ -104,7 +104,7 @@ export function listSyncedBlocks(db: Db, userId: string, query: string, limit = 
     for (const r of readable) {
       const body = bodies.get(r.id);
       const text = (body ? prosemirrorToText(body, canReadPage) : "").trim()
-        .replace(/\s*\n\s*/g, " · ").replace(/\s+/g, " ");
+        .replace(/(?<!\s)\s*\n\s*/g, " · ").replace(/\s+/g, " ");
       if (q && !text.toLowerCase().includes(q) && !r.host.title.toLowerCase().includes(q)) continue;
       if (!r.text?.trim() && !syncedBlockPages(db, userId, r.id).length) continue;
       out.push({ id: r.id, host: r.host, preview: text.slice(0, 160), updatedAt: r.updatedAt.toISOString() });

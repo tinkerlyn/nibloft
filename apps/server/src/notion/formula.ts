@@ -261,7 +261,7 @@ const wrap = (n: Node) => (n.k === "binary" || n.k === "cond" ? `(${print(n)})` 
  * (current.prop("Price") inside map(), filter()…).
  */
 export function translateFormula(expression: string, propertyName: (notionPropertyId: string, related: boolean) => string | undefined): string {
-  const resolved = expression.replace(/(\.\s*)?\{\{notion:block_property:([^:}]+)(:[^}]*)?\}\}/g, (_, dot: string | undefined, id: string) => {
+  const resolved = expression.replace(/(\.\s*)?\{\{notion:block_property:([^:}]{1,500})(:[^}]{0,500})?\}\}/g, (_, dot: string | undefined, id: string) => {
     const name = propertyName(decodeURIComponent(id), !!dot);
     if (name === undefined) throw new FormulaTranslationError("unknown column");
     return `${dot ?? ""}prop(${quote(name)})`;

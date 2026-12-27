@@ -395,7 +395,7 @@ export function activate(nibloft) {
   /** "1234", "#1234", 1234 or a work item address: its number. */
   function parseTicket(v) {
     if (v === null || v === "") return null;
-    const m = typeof v === "number" ? [null, String(v)] : /^\s*#?\s*(\d{1,10})\s*$/.exec(String(v)) ?? /_workitems\/edit\/(\d{1,10})/.exec(String(v));
+    const m = typeof v === "number" ? [null, String(v)] : /^\s*(?:#\s*)?(\d{1,10})\s*$/.exec(String(v)) ?? /_workitems\/edit\/(\d{1,10})/.exec(String(v));
     const n = m ? Number(m[1]) : NaN;
     if (!Number.isSafeInteger(n) || n <= 0) throw fail(400, "qa_bad_ticket", "badTicket");
     return n;

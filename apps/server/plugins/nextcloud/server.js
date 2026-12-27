@@ -342,7 +342,7 @@ function cleanUrl(raw) {
   try {
     const url = new URL(String(raw ?? "").trim());
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    return url.href.replace(/\/+$/, "");
+    return url.href.replace(/(?<!\/)\/+$/, "");
   } catch {
     return null;
   }
@@ -374,22 +374,34 @@ const xmlUnescape = (s) =>
     return String.fromCodePoint(e[1].toLowerCase() === "x" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10));
   });
 
-/** The value of an element, whatever its namespace prefix: "" when empty, null when missing. */
+/** What each element of this name holds, whatever its namespace prefix ("" when empty). Reads the text once. */
+function* elements(xml, name) {
+  let start = -1;
+  for (const m of xml.matchAll(new RegExp(`<(/?)(?:[\\w-]+:)?${name}\\b[^<>]*>`, "g"))) {
+    if (m[1]) {
+      if (start >= 0) yield xml.slice(start, m.index);
+      start = -1;
+    } else if (start < 0) {
+      if (m[0].endsWith("/>")) yield "";
+      else start = m.index + m[0].length;
+    }
+  }
+}
+
+/** The value of an element: "" when empty, null when missing. */
 function prop(xml, name) {
-  const m = xml.match(new RegExp(`<(?:[\\w-]+:)?${name}\\b[^>]*?(?:/>|>([\\s\\S]*?)</(?:[\\w-]+:)?${name}>)`));
-  return m ? xmlUnescape(m[1] ?? "").trim() : null;
+  const { value } = elements(xml, name).next();
+  return value === undefined ? null : xmlUnescape(value).trim();
 }
 
 /** Files and folders of a WebDAV answer (PROPFIND or SEARCH), with paths relative to the user's files. */
 export function parseMultistatus(xml, userId) {
   const out = [];
   const prefix = `/remote.php/dav/files/${encodeURIComponent(userId)}`;
-  for (const [, block] of xml.matchAll(/<(?:[\w-]+:)?response\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?response>/g)) {
+  for (const block of elements(xml, "response")) {
     const href = prop(block, "href");
     // Properties Nextcloud doesn't have are listed again under a 404 propstat: only read the 200 one.
-    const ok = [...block.matchAll(/<(?:[\w-]+:)?propstat\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?propstat>/g)]
-      .map((m) => m[1])
-      .find((p) => /\b200\b/.test(prop(p, "status") ?? ""));
+    const ok = [...elements(block, "propstat")].find((p) => /\b200\b/.test(prop(p, "status") ?? ""));
     if (!href || !ok) continue;
     const at = href.indexOf(prefix);
     if (at < 0) continue;

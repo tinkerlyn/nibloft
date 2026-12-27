@@ -185,7 +185,7 @@ export function planImport(
           : { type: "number" },
       );
     } else if (every((v) => BOOLEAN_WORDS.has(v.toLowerCase()))) c.type = "checkbox";
-    else if (every((v) => !!parseDate(v.split(/\s*(?:→|->)\s*/)[0]!))) c.type = "date";
+    else if (every((v) => !!parseDate(v.split(/→|->/)[0]!))) c.type = "date";
     if (c.type === "text") continue;
     const prop = { id: key, name: c.name, type: c.type, config: c.config, position: 0 } as DatabaseProperty;
     for (const row of plan.rows) {
@@ -211,7 +211,7 @@ export function planImport(
       case "checkbox":
         return TRUE_WORDS.has(raw.toLowerCase());
       case "date": {
-        const [start, end] = raw.split(/\s*(?:→|->)\s*/).map(parseDate);
+        const [start, end] = raw.split(/→|->/).map(parseDate);
         return start ? { start, end: end ?? null } : null;
       }
       case "select":

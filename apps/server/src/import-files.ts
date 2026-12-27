@@ -20,7 +20,7 @@ import { HttpError, notFound } from "./http.js";
 import { requirePageRole } from "./permissions.js";
 import { nextPosition } from "./pages.js";
 import { IMPORT_MAX_ROWS, parseCsv, planImport } from "./import.js";
-import { checkContent, parseMarkdown, splitFrontMatter, type ImportedFile, type MarkdownLinks } from "./markdown-in.js";
+import { checkContent, parseMarkdown, splitFrontMatter, titleHeading, type ImportedFile, type MarkdownLinks } from "./markdown-in.js";
 import { parseHtml } from "./html-in.js";
 import { beginStorageWrites, consumeStorage } from "./storage-quota.js";
 
@@ -121,7 +121,7 @@ export function cleanName(name: string, isFile: boolean): string {
   const base = isFile ? name.replace(/\.[^./]{1,10}$/, "") : name;
   return base
     .replace(/_all$/, "")
-    .replace(/\s+[0-9a-f]{32}$/i, "")
+    .replace(/(?<!\s)\s+[0-9a-f]{32}$/i, "")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -578,10 +578,12 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
       if (ext === ".md" || ext === ".markdown") {
         const { data, body } = splitFrontMatter(readText(n.file));
         const fmTitle = typeof data.title === "string" ? data.title.trim() : "";
-        const h1 = /^\s*#\s+(.+?)\s*#*\s*$/m.exec(body.split("\n").find((l) => l.trim()) ?? "")?.[1];
+        const first = body.split("\n").find((l) => l.trim()) ?? "";
+        // Files of old Macs separate their lines with "\r" only.
+        const h1 = first.split("\r").map(titleHeading).find(Boolean);
         const icon = typeof data.icon === "string" && EMOJI.test(data.icon.trim()) ? data.icon.trim().slice(0, 16) : null;
         // The title written in the file, else its name.
-        return { title: fmTitle || h1?.trim() || n.name, icon };
+        return { title: fmTitle || h1 || n.name, icon };
       }
       if (ext === ".html" || ext === ".htm") {
         const dom = parseHtmlDom(readText(n.file), { blockTextElements: { script: true, style: true } });
@@ -825,7 +827,7 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
     const resolve = (target: string, wiki: boolean): { node?: ImportNode; file?: SourceFile } | null => {
       let t = target.trim();
       if (!wiki) {
-        t = t.replace(/[?#].*$/, "");
+        t = t.split(/[?#]/, 1)[0]!;
         try {
           t = decodeURIComponent(t);
         } catch {
@@ -873,7 +875,7 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
           return saveFile(n.pageId!, path.basename(hit.file.path), mimeOf(hit.file.path), null, hit.file.disk, hit.file.path);
         }
         // A link to a page of the import is the caller's; anything else is a link to a file that isn't there.
-        if (!hit?.node && (wiki || /\.\w{1,6}$/.test(target.replace(/[?#].*$/, "")))) note("linkMissing", { where: from, item: target.slice(0, 300) });
+        if (!hit?.node && (wiki || /\.\w{1,6}$/.test(target.split(/[?#]/, 1)[0]!))) note("linkMissing", { where: from, item: target.slice(0, 300) });
         return null;
       },
     };
@@ -954,8 +956,8 @@ function markdownDoc(n: Pick<ImportNode, "title" | "name">, src: string, links: 
   const { data, body } = splitFrontMatter(src);
   const lines = body.split("\n");
   const firstAt = lines.findIndex((l) => l.trim());
-  const h1 = firstAt >= 0 ? /^\s*#\s+(.+?)\s*#*\s*$/.exec(lines[firstAt]!) : null;
-  if (h1 && (!n.title || h1[1]!.trim() === n.title.trim() || h1[1]!.trim() === n.name.trim())) lines.splice(firstAt, 1);
+  const h1 = firstAt >= 0 ? titleHeading(lines[firstAt]!) : null;
+  if (h1 && (!n.title || h1 === n.title.trim() || h1 === n.name.trim())) lines.splice(firstAt, 1);
   const doc = parseMarkdown(lines.join("\n"), { links });
   const tags = [data.tags, data.tag].flatMap((v) => (Array.isArray(v) ? v : typeof v === "string" ? v.split(/[,\s]+/) : [])).filter(Boolean);
   if (tags.length) {
