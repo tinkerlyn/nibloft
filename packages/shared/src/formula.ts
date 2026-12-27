@@ -465,9 +465,10 @@ function createFormulaOperations(
     const src = toText(pattern);
     const input = toText(text);
     // Nested or alternated repetitions, (a+)+ or (a|aa)*, and many unbounded repetitions in a row.
-    const nested = /\((?:[^()\\]|\\.)*[*+}|](?:[^()\\]|\\.)*\)\s*[*+{]/.test(src);
-    const unbounded = (src.match(/(?<!\\)(?:[*+]|\{\d+,\})/g) ?? []).length;
-    if (src.length > 200 || nested || unbounded > 4) throw new FormulaError(t("formula.error.regexTooComplex", { fn }));
+    const nested = () => /\((?:[^()\\]|\\.)*[*+}|](?:[^()\\]|\\.)*\)\s*[*+{]/.test(src);
+    const unbounded = () => (src.match(/(?<!\\)(?:[*+]|\{\d+,\})/g) ?? []).length;
+    // The length comes first: looking for nested repetitions in a long pattern takes long itself.
+    if (src.length > 200 || nested() || unbounded() > 4) throw new FormulaError(t("formula.error.regexTooComplex", { fn }));
     if (input.length > MAX_REGEX_INPUT) throw new FormulaError(t("formula.error.tooLong", { fn }));
     try {
       return { re: new RegExp(src, flags), text: input };

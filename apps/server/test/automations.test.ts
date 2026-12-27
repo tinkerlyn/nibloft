@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import { zonedInstant } from "@nibloft/shared";
-import { automationRuns, automations, rowCreationEvents, users } from "../src/db/schema.js";
+import { automationRuns, automations, pages, rowCreationEvents, users } from "../src/db/schema.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -231,6 +231,26 @@ describe("automations", () => {
     const runs = (await boris.get(`/api/databases/${db}/automations`)).json().automations.find((a: { id: string }) => a.id === broken.id).runs;
     expect(runs[0].error).toMatch(/Nope/);
     expect((await values(row))[payeLe]).toBeNull();
+  });
+
+  it("keeps double braces in a row's text as they are, with a formula as with a variable", async () => {
+    const [byVariable, byFormula] = await Promise.all(
+      ["Par variable", "Par formule"].map(async (name) => (await boris.post(`/api/databases/${db}/properties`, { name, type: "text" })).json().property.id),
+    );
+    const text = "{{user}} {{user.email}} {{me}} {{row.title}} {{= 1 + 1}}";
+    await automation({
+      trigger: { type: "row_added" },
+      steps: [
+        { type: "update_row", values: { [byVariable]: "{{row.Note}}", [byFormula]: '{{= prop("Note")}}' } },
+        { type: "create_page", title: '{{= prop("Note")}}', content: '{{= prop("Note")}}' },
+      ],
+    });
+    const row = await addRow("Idée", { [note]: text });
+    await settle();
+    expect(await values(row)).toMatchObject({ [byVariable]: text, [byFormula]: text });
+    const made = app.db.select().from(pages).where(eq(pages.parentId, row)).get()!;
+    expect(made.title).toBe(text);
+    expect((await boris.get(`/api/pages/${made.id}/content`)).json().markdown).not.toMatch(/Boris|boris@/);
   });
 
   it("runs on a schedule, once per time, from when it was made until its last day", async () => {

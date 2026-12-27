@@ -198,6 +198,32 @@ describe("buttons", () => {
     }
   });
 
+  it("send a row's text to a webhook as it is, even with double braces", async () => {
+    const received: { url: string; body: unknown }[] = [];
+    const server = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        received.push({ url: req.url!, body: JSON.parse(body) });
+        res.end("ok");
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      await boris.put("/api/admin/settings", { webhookPrivateNetworks: true });
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/{{= prop("Nom")}}`;
+      const steps = [{ type: "webhook", url, body: '{"formula": "{{= prop("Nom")}}", "variable": "{{row.Nom}}", "user": "{{user.email}}"}' }];
+      const button = (await boris.post(`/api/databases/${db}/properties`, { name: "Envoyer", type: "button", config: { button: { steps } } })).json().property;
+      const text = '"{{user.email}}"';
+      const row = (await boris.post(`/api/databases/${db}/rows`, { values: { Nom: text } })).json().row;
+      const res = await run(boris, { source: { kind: "column", databaseId: db, propertyId: button.id, rowId: row.id } });
+      expect(res.statusCode, res.body).toBe(200);
+      expect(received).toEqual([{ url: `/${encodeURIComponent(text)}`, body: { formula: text, variable: text, user: ADMIN.email } }]);
+    } finally {
+      server.close();
+    }
+  });
+
   it("say which step failed, and run steps with the clicker's rights", async () => {
     const page = await pageWithButton({
       steps: [
