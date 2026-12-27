@@ -48,6 +48,8 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     res: ServerResponse;
     credential: ReturnType<typeof requestCredential>;
     tab: string | null;
+    /** Of all tabs of a browser: an event says which tab made the change, where that tab needn't be told. */
+    shared: boolean;
     close(force?: boolean): void;
   };
   const clients = new Map<string, Set<Connection>>();
@@ -375,6 +377,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     const tabs = clients.get(userId);
     if (!tabs) return;
     const frame = `data: ${JSON.stringify(event)}\n\n`;
+    const own = except?.startsWith(`${userId} `) ? `data: ${JSON.stringify({ ...event, tab: except.slice(userId.length + 1) })}\n\n` : frame;
     // Tabs of one session, or of one token, share their role.
     const roles = new Map<string, boolean>();
     for (const connection of tabs) {
@@ -394,7 +397,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
         }
         if (!roles.get(key)) continue;
       }
-      if (connection.res.write(frame) === false) connection.close(true);
+      if (connection.res.write(connection.shared ? own : frame) === false) connection.close(true);
     }
   }
 
@@ -410,6 +413,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       res,
       credential,
       tab: tabOf(userId, tabId),
+      shared: tabId === "*",
       close(force = false) {
         disconnect();
         if (force) res.destroy();
@@ -446,7 +450,7 @@ export type LiveEvents = ReturnType<typeof createLiveEvents>;
 
 /** GET /api/events: a stream of server-sent events for the signed-in person. */
 export const liveEventRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
-  // `tab`: an id the tab makes up and repeats in X-Nibloft-Tab (see `answeredTo`).
+  // `tab`: an id the tab makes up and repeats in X-Nibloft-Tab (see `answeredTo`), or "*" for a stream its tabs share.
   app.get<{ Querystring: { tab?: string } }>("/events", (req, reply) => {
     const user = requireUser(req);
     const credential = requestCredential(req);
@@ -462,7 +466,8 @@ export const liveEventRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       "x-accel-buffering": "no",
     });
     // A tab told of these changes need not ask for them every few seconds. A named event: nothing else listens to it.
-    const hello = credential.kind === "session" ? 'event: hello\ndata: {"events":["database","comments"]}\n\n' : "";
+    // `account`: whose stream it is, since the cookie can be another account's than the tab believes.
+    const hello = credential.kind === "session" ? `event: hello\ndata: ${JSON.stringify({ events: ["database", "comments"], account: user.id })}\n\n` : "";
     res.write("retry: 5000\n\n" + hello);
     // Keeps proxies from closing a quiet connection and ends revoked sessions.
     const ping = setInterval(stream.ping, 25_000);

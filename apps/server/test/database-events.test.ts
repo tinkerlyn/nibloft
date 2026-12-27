@@ -166,6 +166,26 @@ describe("who is told that a database changed", () => {
     expect(told(mine)).toEqual([frame("database", db)]);
   });
 
+  it("a stream the tabs of a browser share, with the tab that need not read; another person's isn't told which", async () => {
+    ok(await boris.put(`/api/workspaces/${space}/members`, { userId: await alice.id(), role: "editor" }));
+    const [mine, theirs] = [tab(await boris.id(), null, "*"), tab(await alice.id(), null, "*")];
+    const as = { "x-nibloft-tab": "tab-aaaaaaaa" };
+    told(mine);
+    theirs.length = 0;
+    const named = `data: ${JSON.stringify({ type: "database", pageId: db, tab: "tab-aaaaaaaa" })}\n\n`;
+
+    ok(await edit("a", boris, as));
+    expect(told(mine)).toEqual([named]);
+    expect(told(theirs)).toEqual([frame("database", db)]);
+    // Something else changed too: every tab reads.
+    ok(await edit("b", boris, as));
+    ok(await edit("c", alice));
+    expect(told(mine)).toEqual([frame("database", db)]);
+    // "*" names no tab.
+    ok(await edit("d", boris, { "x-nibloft-tab": "*" }));
+    expect(told(mine)).toEqual([frame("database", db)]);
+  });
+
   it("the tab that made the change too, when other rows are computed from it", async () => {
     const as = { "x-nibloft-tab": "tab-aaaaaaaa" };
     const mine = tab(await boris.id(), null, as["x-nibloft-tab"]);

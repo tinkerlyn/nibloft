@@ -5,6 +5,7 @@ import { useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react
 import type { DatabaseData, PageDetail } from "@nibloft/shared";
 import { instanceSettingsSaved } from "./api";
 import { capabilitiesKey } from "./capabilities";
+import { joinStream } from "./live-share";
 import { liveStream, liveTab, setLiveTells } from "./live-stream";
 import { isPageView, keys } from "./queries";
 import { readerKeys } from "./reader";
@@ -130,9 +131,9 @@ export function refreshGrantAccess(qc: QueryClient) {
 
 /**
  * Listens to the server for changes made by others (a page added to a shared space, a new share…) and refetches
- * what they change, so the sidebar is up to date without reloading.
+ * what they change, so the sidebar is up to date without reloading. The tabs of an account share one stream.
  */
-export function useLiveEvents(signedIn: boolean) {
+export function useLiveEvents(signedIn: boolean, accountId?: string) {
   const qc = useQueryClient();
   useEffect(() => {
     if (!signedIn || typeof EventSource === "undefined") return;
@@ -142,7 +143,7 @@ export function useLiveEvents(signedIn: boolean) {
     };
     window.addEventListener(instanceSettingsSaved, refreshCapabilities);
     let opened = false;
-    let source: EventSource;
+    let source: Pick<EventSource, "readyState" | "close">;
     let failures = 0;
     let openedAt = 0;
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -157,7 +158,7 @@ export function useLiveEvents(signedIn: boolean) {
     // minute counts as healthy again; coming back online reconnects at once.
     const reconnect = (delay: number) => {
       clearTimeout(retry);
-      retry = setTimeout(connect, delay);
+      retry = setTimeout(() => connect(), delay);
     };
     const onOnline = () => {
       if (source.readyState !== EventSource.CLOSED) return;
@@ -165,13 +166,15 @@ export function useLiveEvents(signedIn: boolean) {
       reconnect(0);
     };
     window.addEventListener("online", onOnline);
-    const connect = () => {
-      source = new EventSource(`/api/events?tab=${liveTab()}`);
-      source.addEventListener("hello", onHello);
-      source.addEventListener("ping", () => (heard = Date.now()));
-      source.onopen = onOpen;
-      source.onerror = onError;
-      source.onmessage = onMessage;
+    const connect = (share = true) => {
+      const shared = share && accountId ? joinStream(accountId, () => connect(false)) : undefined;
+      const stream = shared ?? new EventSource(`/api/events?tab=${liveTab()}`);
+      source = stream;
+      stream.addEventListener("hello", onHello);
+      stream.addEventListener("ping", () => (heard = Date.now()));
+      stream.onopen = onOpen;
+      stream.onerror = onError;
+      stream.onmessage = onMessage;
     };
     const onOpen = () => {
       openedAt = Date.now();
@@ -193,8 +196,11 @@ export function useLiveEvents(signedIn: boolean) {
     };
     // From now on the server tells of these changes: polling slows down, after a last look at what came before.
     const onHello = (e: MessageEvent<string>) => {
+      const { events, account } = JSON.parse(e.data) as { events: string[]; account?: string };
+      // Opened with the cookie of another account, which this tab hasn't noticed yet: nothing of it is for this tab.
+      if (accountId && account && account !== accountId) return onError();
       heard = Date.now();
-      setLiveTells((JSON.parse(e.data) as { events: string[] }).events);
+      setLiveTells(events);
       void reread(qc, ["database"]);
       void reread(qc, ["comments"]);
     };
@@ -244,5 +250,5 @@ export function useLiveEvents(signedIn: boolean) {
       emitSurfaceEvent({ type: "disconnected" });
       window.removeEventListener(instanceSettingsSaved, refreshCapabilities);
     };
-  }, [signedIn, qc]);
+  }, [signedIn, accountId, qc]);
 }
