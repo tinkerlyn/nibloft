@@ -128,6 +128,64 @@ names in it are not secret from them. Visitors of a public page receive only tho
 A plugin can offer such a setting too: `"embedSites"`
 in its manifest names a setting of type `text`, which Nibloft then checks and uses this way.
 
+## Modules
+
+A **module** is a feature of Nibloft itself that administrators can switch off like a plugin, in **Administration ›
+Plugins**, below the plugins. Its code stays in the app: the plugin folder holds only a `manifest.json` that names what
+goes away with it. Modules ship with Nibloft and are on by default; a plugin you install can't declare one.
+
+```json
+{
+  "id": "core_graph",
+  "name": { "en": "Graph" },
+  "version": "1.0.0",
+  "description": { "en": "The map of the pages each person can read." },
+  "enabledByDefault": true,
+  "module": { "routes": ["/api/pages/graph"], "places": ["/graph"] }
+}
+```
+
+- `routes`: routes of the server as they are registered (`/api/import/notion`, not a full address). Each stands for itself
+  and for everything under it.
+- `places`: places of the web app, as in `apps/web/src/routes.tsx`.
+
+| Module | Routes | Places |
+| --- | --- | --- |
+| [`core_graph`](../apps/server/plugins/core_graph/manifest.json) | `/api/pages/graph` | `/graph` |
+| [`core_notion_import`](../apps/server/plugins/core_notion_import/manifest.json) | `/api/import/notion` | none: a part of My account › Import |
+| [`core_calendar_feeds`](../apps/server/plugins/core_calendar_feeds/manifest.json) | `/api/calendar-feeds`, `/api/ical` | none: a button of the calendar block |
+
+A declaration with anything wrong in it is refused whole, with a warning in the log, and the feature stays on.
+
+While a module is off:
+
+- Its routes answer the ordinary `404 not_found` to everyone (sessions, access tokens, links without an account) before
+  anything else of the request is read. When it is on, the routes check permissions exactly as before.
+- Its places, sidebar button and palette command are gone, and its code isn't downloaded. Its address goes to Home, like
+  one that doesn't exist.
+- Its data stays. Switched on again, everything is back: calendar feeds keep their addresses.
+
+The `plugins` limits of accounts and the [team plugin policy](#team-plugin-policy) are about plugins; they don't touch
+modules. The iPad app uses none of these routes; it draws its graph from its own copies and keeps it.
+
+### Making a feature a module
+
+1. Check that the iPad app doesn't use its routes. Add `apps/server/plugins/core_<name>/manifest.json` with its routes
+   and places, and its name and description in the five languages. That covers the server's routes, the place, its
+   preloading, and its sidebar button and palette command.
+2. Where it shows inside another screen, ask `useModuleOn("core_<name>")` (`apps/web/src/lib/modules.ts`). If that part is
+   large, load it through `lib/screens.ts` so that it isn't downloaded while off. Read its routes with `moduleQuery`
+   (`lib/queries.ts`), so that it also leaves windows that were open when it was switched off.
+3. Where the server works on it outside its routes (a timer, a long job), ask `app.plugins.moduleOn("core_<name>")` before each
+   step.
+4. Add it to `apps/server/test/modules.test.ts` and `apps/web/test/modules.test.tsx`: off, it is gone everywhere; on again,
+   its data is there.
+
+Only a feature at the edge of the app fits: nothing else needs it, and no content becomes unreadable without it.
+Whiteboards, notebooks and file pages are page types that hold people's content; tasks, reminders, buttons, automations
+and the reader are woven into pages and databases. They are deliberately not modules. Modules don't depend on each other
+and have no settings.
+
 ## Server side (`server.js`)
 
 ```js

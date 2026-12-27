@@ -111,6 +111,8 @@ describe("attached files in a bucket", () => {
 
   it("doesn't start a transfer it has nowhere to write", async () => {
     const id = await upload(boris, page, "plan.bin", "application/x-plan", Buffer.from("plan"));
+    // The app reads each file sent to it for search, once it knows its tools: on a busy machine, in the middle of this test.
+    await app.extractor.drain();
     const store = fileStore(app.config.dataDir);
     const tmp = process.env.TMPDIR;
     s3.requests.length = 0;

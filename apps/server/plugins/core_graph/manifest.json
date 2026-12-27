@@ -1,0 +1,14 @@
+{
+  "id": "core_graph",
+  "name": { "en": "Graph", "fr": "Graphe", "de": "Graph", "es": "Grafo", "it": "Grafo" },
+  "version": "1.0.0",
+  "description": {
+    "en": "The map of the pages each person can read and of the links between them, with its button in the sidebar. The iPad app draws its own from its downloaded copies and keeps it.",
+    "fr": "La carte des pages que chacun peut lire et des liens entre elles, avec son bouton dans la barre latérale. L'app iPad dessine la sienne à partir de ses copies téléchargées et la garde.",
+    "de": "Die Karte der Seiten, die jede Person lesen kann, und der Links dazwischen, mit ihrer Schaltfläche in der Seitenleiste. Die iPad-App zeichnet ihre eigene aus den heruntergeladenen Kopien und behält sie.",
+    "es": "El mapa de las páginas que cada persona puede leer y de los enlaces entre ellas, con su botón en la barra lateral. La app para iPad dibuja el suyo a partir de sus copias descargadas y lo conserva.",
+    "it": "La mappa delle pagine che ogni persona può leggere e dei link tra di esse, con il suo pulsante nella barra laterale. L'app per iPad disegna la propria dalle copie scaricate e la mantiene."
+  },
+  "enabledByDefault": true,
+  "module": { "routes": ["/api/pages/graph"], "places": ["/graph"] }
+}

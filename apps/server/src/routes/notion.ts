@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { eq } from "drizzle-orm";
 import { notionImportInput, t, type NotionImportStatus } from "@nibloft/shared";
+import type { DbLike } from "../db/index.js";
 import { notionConnections } from "../db/schema.js";
 import { assertDocumentCreation } from "../page-types.js";
-import { HttpError, parseBody, requireUser } from "../http.js";
+import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { CAN_CREATE_ROOT_PAGES, requireWorkspaceRole } from "../permissions.js";
 import { recheckRequest } from "../request-credentials.js";
 import { decryptSecret, encryptSecret, secretKey } from "../secrets.js";
@@ -42,7 +43,11 @@ export const notionRoutes: FastifyPluginAsync = async (app) => {
   app.post("/", async (req) => {
     const user = requireUser(req);
     const input = parseBody(notionImportInput, req.body);
-    const requireTarget = () => requireImportTarget(db, user.id, input.workspaceId, input.parentId ?? null);
+    // Read again at each write of the import: it stops when the module is switched off, or the space closed to the importer.
+    const requireTarget = (tx: DbLike = db) => {
+      if (!app.plugins.moduleOn("core_notion_import")) throw notFound();
+      requireImportTarget(tx, user.id, input.workspaceId, input.parentId ?? null);
+    };
     requireTarget();
     assertDocumentCreation(db, req.body);
     if (jobs.get(input.workspaceId)?.status === "running") throw new HttpError(409, "import_running", t("error.importRunning"));
@@ -61,7 +66,7 @@ export const notionRoutes: FastifyPluginAsync = async (app) => {
       throw new HttpError(502, "notion_unreachable", t("error.notionUnreachable"));
     }
     // Notion can take its time to answer.
-    recheckRequest(db, req, requireTarget);
+    recheckRequest(db, req, () => requireTarget());
     // Two requests can both start validating a token before either has registered a job.
     if (jobs.get(input.workspaceId)?.status === "running") throw new HttpError(409, "import_running", t("error.importRunning"));
     db.insert(notionConnections)
@@ -92,6 +97,7 @@ export const notionRoutes: FastifyPluginAsync = async (app) => {
         maxFileBytes: app.config.maxUploadMb * 1024 * 1024,
         workspaceId: input.workspaceId,
         parentId: input.parentId ?? null,
+        requireTarget,
         refresh: input.refresh ?? false,
         userId: user.id,
         job,

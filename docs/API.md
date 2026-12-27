@@ -111,7 +111,7 @@ leave controls, focus cues and text contrast to the user's theme. Keep the actua
 | `DELETE /api/pages/:id/permanent` | With a session, purges a trashed page and its descendants. File mappings and surface bodies are removed with their pages. |
 | `GET /api/pages/:id/backlinks` | Pages that link to it. |
 | `GET /api/pages/all` | Every page and database you can read, with its space, `path`, author and dates. |
-| `GET /api/pages/graph` | The same pages as `nodes`, and `links` between them: `child` (a subpage) or `link` (a link or mention in the content). |
+| `GET /api/pages/graph` | The same pages as `nodes`, and `links` between them: `child` (a subpage) or `link` (a link or mention in the content). `404` when the administrator switched the graph off. |
 | `GET /api/pages/:id/history` | Document versions. `GET /api/pages/:id/history/:versionId` reads one and `POST /api/pages/:id/history/:versionId/restore` restores it. All three refuse File, Notebook and Whiteboard. |
 | `POST /api/capture` | Saves a note as a Document's subpage or a new database row. Send `{ "text", "title"?, "url"?, "now"?, "destinationId"? }`. The first line is the title by default. Omit `destinationId` to use the account's choice in My account › Quick capture. The saved column presets apply when capturing to the saved database. The optional local minute `now` (for example `2027-01-23T09:30`) determines date presets. A write token needs access to the destination space. |
 | `POST /api/inbox` | Compatibility alias for `POST /api/capture`. |

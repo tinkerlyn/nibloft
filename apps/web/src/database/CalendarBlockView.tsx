@@ -21,6 +21,8 @@ import {
   type OptionColor,
 } from "@nibloft/shared";
 import { api } from "../lib/api";
+import { useModuleOn } from "../lib/modules";
+import { moduleQuery } from "../lib/queries";
 import { sendOrQueue, useOfflineQueue, withQueuedChanges } from "../lib/offline";
 import { pageTitle } from "../lib/tree";
 import { CalendarGrid, calendarTypeButton, moveDate, placeRow, type CalendarEntry, type CalendarMode } from "./Calendar";
@@ -127,6 +129,7 @@ export function CalendarBlockView({ node, updateAttributes, editor, extension }:
     await qc.invalidateQueries({ queryKey: dbKey(item.data.id) });
   };
 
+  const feeds = useModuleOn("core_calendar_feeds");
   const [panel, setPanel] = useState<{ kind: "sources" | "feed"; anchor: HTMLElement } | null>(null);
   const tool =
     "flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-neutral-500 hover:bg-neutral-100 hover:text-neutral-800 dark:hover:bg-neutral-800 dark:hover:text-neutral-200";
@@ -193,7 +196,7 @@ export function CalendarBlockView({ node, updateAttributes, editor, extension }:
                   <Settings2 size={14} /> {t("calendarBlock.sources")}
                 </button>
               )}
-              {!token && pageId && blockId && (
+              {feeds && !token && pageId && blockId && (
                 <button className={tool} onClick={(e) => setPanel({ kind: "feed", anchor: e.currentTarget })}>
                   <Rss size={14} /> {t("calendarBlock.subscribe")}
                 </button>
@@ -233,7 +236,9 @@ export function CalendarBlockView({ node, updateAttributes, editor, extension }:
       {panel?.kind === "sources" && (
         <SourcesPanel anchor={panel.anchor} sources={sources} loaded={loaded} onChange={setSources} onClose={() => setPanel(null)} />
       )}
-      {panel?.kind === "feed" && pageId && blockId && <FeedPanel anchor={panel.anchor} pageId={pageId} blockId={blockId} onClose={() => setPanel(null)} />}
+      {feeds && panel?.kind === "feed" && pageId && blockId && (
+        <FeedPanel anchor={panel.anchor} pageId={pageId} blockId={blockId} onClose={() => setPanel(null)} />
+      )}
     </NodeViewWrapper>
   );
 }
@@ -335,7 +340,7 @@ export function SourcesPanel({
 export function FeedPanel({ anchor, pageId, blockId, onClose }: { anchor: HTMLElement; pageId: string; blockId: string; onClose: () => void }) {
   const qc = useQueryClient();
   const key = ["calendar-feed", pageId, blockId];
-  const info = useQuery({ queryKey: key, queryFn: () => api<CalendarFeedInfo>(`/calendar-feeds/${pageId}/${blockId}`) });
+  const info = useQuery({ queryKey: key, queryFn: moduleQuery<CalendarFeedInfo>(`/calendar-feeds/${pageId}/${blockId}`) });
   const feed = info.data?.feed;
   const leftOut = info.data?.leftOut ?? [];
   const setFeed = (next: CalendarFeed | null) => qc.setQueryData<CalendarFeedInfo>(key, (known) => ({ leftOut: known?.leftOut ?? [], feed: next }));

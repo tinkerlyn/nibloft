@@ -29,6 +29,7 @@ import { PageTypeIcon } from "../page-types/PageTypeIcon";
 import { api, createPage } from "../lib/api";
 import { useRegisterActions } from "../lib/actions";
 import { setLocale } from "../lib/i18n";
+import { moduleOn } from "../lib/modules";
 import { keys, useRefreshPages, useWorkspaces } from "../lib/queries";
 import { useSession } from "../lib/session";
 import { setTheme, type ThemeChoice } from "../lib/theme";
@@ -93,6 +94,7 @@ export function useAppActions({ capture, newSpace, gallery }: { capture: () => v
       const Icon = workspace ? (database ? Database : FilePlus) : (icons[id as keyof typeof icons] ?? Globe);
       return {
         ...action,
+        when: () => (!path || moduleOn(path)) && (action.when?.() ?? true),
         icon: type ? <PageTypeIcon type={type} className="size-4" /> : <Icon size={16} />,
         shortcut: id === "capture" ? captureShortcutLabel() : undefined,
         run: async () => {

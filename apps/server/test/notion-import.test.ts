@@ -1162,6 +1162,32 @@ describe("Notion import", () => {
     });
   });
 
+  it("stops where it is once administrators switch the import off, and carries on when it is on again", async () => {
+    const turn = async (enabled: boolean) => void (await boris.patch("/api/admin/plugins/core_notion_import", { enabled }));
+    const blockChildren = NotionClient.prototype.blockChildren;
+    const reading = vi.spyOn(NotionClient.prototype, "blockChildren").mockImplementation(async function (this: NotionClient, id) {
+      const blocks = await blockChildren.call(this, id);
+      if (reading.mock.calls.length === 1) await turn(false);
+      return blocks;
+    });
+    expect((await boris.post("/api/import/notion", { workspaceId: ws, token: "secret_good_token" })).statusCode).toBe(200);
+    await vi.waitFor(() => expect(app.plugins.moduleOn("core_notion_import")).toBe(false));
+    expect((await boris.get(`/api/import/notion?workspaceId=${ws}`)).statusCode).toBe(404);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const written = () => app.db.select({ id: pages.id }).from(pages).where(isNull(pages.contentJson)).all().length;
+    const waiting = written();
+    expect(waiting).toBeGreaterThan(0);
+
+    await turn(true);
+    const stopped = (await boris.get(`/api/import/notion?workspaceId=${ws}`)).json();
+    expect(stopped).toMatchObject({ connected: true, lastImportAt: null, job: { status: "failed" } });
+    // The saved secret and what was imported are still there.
+    const made = (await tree()).map((page) => page.id);
+    await runImport({});
+    expect((await tree()).map((page) => page.id)).toEqual(expect.arrayContaining(made));
+    expect(written()).toBeLessThan(waiting);
+  });
+
   it("refuses bad tokens and people outside the space", async () => {
     const bad = await boris.post("/api/import/notion", { workspaceId: ws, token: "secret_wrong" });
     expect(bad.statusCode).toBe(400);

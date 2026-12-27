@@ -18,6 +18,7 @@ import {
   takeDeflectedMain,
   togglePinnedPane,
 } from "../src/lib/panes";
+import { setModulesOff } from "../src/lib/modules";
 import { activate, EMPTY, follow, getTabs, open, pinOf, updateTabs, withPin, withSide } from "../src/lib/tabs";
 
 // The same table of cases as packages/shared/test/panes.test.ts and the iPad app's tab model tests, on the web's panes.
@@ -74,6 +75,17 @@ describe("while the main pane is pinned", () => {
     expect(goMain).toHaveBeenCalledWith(X);
     // The address bar's own navigation is stopped by the router guard (components/PaneNavigation.tsx).
     expect(deflectMainNavigation(X)).toBe(true);
+  });
+
+  it("lets go of a place whose module was switched off, so that the pane can go to Home", () => {
+    split("/graph", B, "main");
+    expectMain("/graph");
+    setModulesOff(["core_graph", "/graph"]);
+    setMainPane("/", goMain);
+    expect(takeDeflectedMain()).toBeNull();
+    setModulesOff([]);
+    expect(getSidePath()).toBe(B);
+    expectMain(A);
   });
 
   it("brings the main pane back after the browser's back or forward button moved it", () => {

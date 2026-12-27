@@ -6,6 +6,7 @@ import type { FunctionComponent } from "react";
 import { activate as activateTimer } from "../../server/plugins/timer/client.js";
 import { endPolicySession, refreshClientPolicy, startPolicySession, trackWorkspacePolicy, waitForClientPolicy } from "../src/lib/client-policy";
 import { api } from "../src/lib/api";
+import { moduleOn } from "../src/lib/modules";
 import { changingSession } from "../src/lib/session-change";
 import { invalidatePageAuthorization, invalidateWorkspaceAuthorization } from "../src/lib/offline-authorization";
 import {
@@ -267,6 +268,16 @@ it("recovers when the catalogue was first opened while plugins were disabled", a
   await loadPlugins();
   expect(appWidgets()).toHaveLength(1);
   expect(pluginActions().some(({ id }) => id === "plugin:timer:stop")).toBe(true);
+});
+
+it("learns from the list of plugins which modules are off, also while plugins are refused", async () => {
+  let modulesOff: string[] | undefined = ["core_graph", "/graph"];
+  fetchMock.mockImplementation(async (url) => (url === list ? Response.json({ plugins: [], modulesOff }) : policyResponse(false)));
+  await signIn("alice");
+  expect(moduleOn("/graph")).toBe(false);
+  modulesOff = [];
+  await loadPlugins();
+  expect(moduleOn("/graph")).toBe(true);
 });
 
 it("keeps the original Timer conflict response available for reconciliation", async () => {

@@ -1,0 +1,14 @@
+{
+  "id": "core_calendar_feeds",
+  "name": { "en": "Calendar feeds", "fr": "Flux de calendrier", "de": "Kalender-Feeds", "es": "Canales de calendario", "it": "Feed del calendario" },
+  "version": "1.0.0",
+  "description": {
+    "en": "Private iCal links that show the dates of a calendar block in a phone's or computer's calendar. While off, the links stop answering; turned on again, the same links work as before.",
+    "fr": "Des liens iCal privés qui montrent les dates d'un bloc calendrier dans l'agenda d'un téléphone ou d'un ordinateur. Désactivés, les liens ne répondent plus ; réactivés, les mêmes liens fonctionnent comme avant.",
+    "de": "Private iCal-Links, die die Termine eines Kalenderblocks im Kalender eines Telefons oder Computers zeigen. Ausgeschaltet antworten die Links nicht mehr; wieder eingeschaltet funktionieren dieselben Links wie zuvor.",
+    "es": "Enlaces iCal privados que muestran las fechas de un bloque de calendario en el calendario de un teléfono u ordenador. Desactivados, los enlaces dejan de responder; al reactivarlos, los mismos enlaces funcionan como antes.",
+    "it": "Link iCal privati che mostrano le date di un blocco calendario nel calendario di un telefono o computer. Disattivati, i link non rispondono più; riattivati, gli stessi link funzionano come prima."
+  },
+  "enabledByDefault": true,
+  "module": { "routes": ["/api/calendar-feeds", "/api/ical"] }
+}

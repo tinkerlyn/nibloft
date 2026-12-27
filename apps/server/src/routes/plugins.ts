@@ -11,7 +11,7 @@ export const pluginRoutes: FastifyPluginAsync = async (app) => {
   // Public: shared pages need the blocks and code of plugins too.
   app.get("/", async (req, reply) => {
     reply.header("cache-control", "private, no-store");
-    return { plugins: app.plugins.clientList(req.user?.id) };
+    return { plugins: app.plugins.clientList(req.user?.id), modulesOff: app.plugins.modulesOff() };
   });
 
   // The user's accounts on other services, kept by plugins ("My account").

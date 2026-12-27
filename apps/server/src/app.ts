@@ -425,8 +425,10 @@ export async function buildApp(opts: {
       if (frames) policy.push(`frame-ancestors ${frames}`);
       if (policy.length > 0) reply.header("content-security-policy", policy.join("; "));
     }
-    // CSRF: browsers always send Origin on cross-site mutations; reject those not coming from the app itself.
     const route = matchedRoute(req);
+    // A module that is off: its routes don't exist, for anyone and before anything else of the request is read.
+    if (route && !app.plugins.moduleOn(route)) throw withLocale(requestLocale(req), () => notFound());
+    // CSRF: browsers always send Origin on cross-site mutations; reject those not coming from the app itself.
     const origin = req.headers.origin;
     const badOrigin = !!origin && !SAFE_METHODS.has(req.method) && route?.startsWith("/api/") === true && !APP_ENDPOINTS.test(route)
       && origin !== opts.config.appUrl && origin !== `${req.protocol}://${req.host}`;
@@ -756,7 +758,7 @@ export async function buildApp(opts: {
     app.setNotFoundHandler((req, reply) => {
       const path = decodedPath(req.url);
       if (req.method === "GET" && !path.startsWith("/api/") && !path.startsWith("/assets/")) {
-        const html = brandIndexHtml(fs.readFileSync(indexFile, "utf8"), getBranding(app.db), logoType(getInstanceSettings(app.db).logo));
+        const html = brandIndexHtml(fs.readFileSync(indexFile, "utf8"), getBranding(app.db), logoType(getInstanceSettings(app.db).logo), app.plugins.modulesOff());
         return reply.header("content-type", "text/html; charset=utf-8").header("cache-control", "no-cache").send(html);
       }
       return reply.status(404).send({ error: "not_found", message: withLocale(requestLocale(req), () => t("error.notFound")) });

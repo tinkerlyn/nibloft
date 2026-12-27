@@ -46,9 +46,10 @@ const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", 
 
 /**
  * The web app's page with the instance's name and logo already in it: the browser tab, the home screen's name and
- * the favicon are right before any script runs. The branding also travels in a meta tag, read by the app at start.
+ * the favicon are right before any script runs. The branding also travels in a meta tag, read by the app at start, and
+ * so does what is off with its module, if anything (apps/web/src/lib/modules.ts).
  */
-export function brandIndexHtml(html: string, branding: Branding, logoType: string | null): string {
+export function brandIndexHtml(html: string, branding: Branding, logoType: string | null, modulesOff: string[] = []): string {
   const name = escapeHtml(branding.name);
   let out = html
     .replace(/<title>[^<]*<\/title>/, `<title>${name}</title>`)
@@ -58,7 +59,8 @@ export function brandIndexHtml(html: string, branding: Branding, logoType: strin
     out = out.replace(/<link rel="icon"[^>]*>/, `<link rel="icon" type="${logoType}" href="${url}" />`);
     out = out.replace(/(<link rel="apple-touch-icon" href=")[^"]*(")/, `$1${url}$2`);
   }
-  const meta = `<meta name="nibloft-branding" content="${escapeHtml(JSON.stringify(branding))}" />`;
+  let meta = `<meta name="nibloft-branding" content="${escapeHtml(JSON.stringify(branding))}" />`;
+  if (modulesOff.length) meta += `\n    <meta name="nibloft-modules-off" content="${escapeHtml(modulesOff.join(" "))}" />`;
   return out.replace("</head>", () => `  ${meta}\n  </head>`);
 }
 

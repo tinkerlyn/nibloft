@@ -1,5 +1,6 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
 import { navigationPane, swapPanePin, togglePanePin, type PaneId, type PanePin } from "@nibloft/shared";
+import { moduleOn } from "./modules";
 import { getTabs, pinOf, sideOf, subscribeToTabs, updateTabs, useTabs, withPin, withSide, type TabsState } from "./tabs";
 
 /**
@@ -46,11 +47,11 @@ export const usePaneOverlay = () => useContext(PaneOverlayContext);
 export const PaneNarrowContext = createContext(false);
 export const usePaneNarrow = () => useContext(PaneNarrowContext);
 
-/** The places of the app a pane or a tab can show: those of routes.tsx, so not the setup assistant or public links. */
+/** The places of the app a pane or a tab can show: those of routes.tsx (whose module is on), so not the setup assistant or public links. */
 const PLACE_PATH =
   /^\/(page\/[^/]+|file\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|tasks|capture|account(\/[^/]+)?|admin(\/(?!setup\/?$)[^/]+)?)?\/?$/;
 const pathnameOf = (path: string) => path.split(/[?#]/)[0]!;
-export const isPlacePath = (path: string) => PLACE_PATH.test(pathnameOf(path));
+export const isPlacePath = (path: string) => PLACE_PATH.test(pathnameOf(path)) && moduleOn(path);
 
 /** Each pane is at least this wide; with less room, there is only one. */
 export const MIN_PANE_WIDTH = 320;
@@ -108,6 +109,8 @@ function paneFor(wanted: PaneId, path: string): PaneId {
   const pin = getPinnedPane();
   if (!pin || !isPlacePath(path)) return wanted;
   const here = wanted === "main" ? pinnedMainPath() : getSidePath();
+  // Pinned on a place whose module was switched off since: nothing is left to hold.
+  if (here && !isPlacePath(here)) return wanted;
   return navigationPane(pin, wanted, !!here && pathnameOf(here) === pathnameOf(path));
 }
 
