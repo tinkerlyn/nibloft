@@ -170,6 +170,31 @@ describe("files and other services", () => {
     (text) => expect(() => translateFormula(text, () => "Name")).toThrow(),
     [["a Notion formula with columns never closed", "", "{{notion:block_property:a:"]],
   );
+  it("a cell with thousands of new options", { timeout: 120_000 }, () => {
+    const options = [
+      { id: "first", name: "TAG1" },
+      { id: "second", name: "tag1" },
+    ];
+    const properties = [
+      { id: "t", name: "Name", type: "title", config: {} },
+      { id: "m", name: "Tags", type: "multi_select", config: { options } },
+    ];
+    staysQuick(
+      (text) => {
+        const rows = [
+          ["Name", "Tags"],
+          ["a", text],
+          ["b", "Tag1, TAG2"],
+        ];
+        const plan = planImport(null as never, properties as never, rows, { createColumns: false, canLink: () => false });
+        const ids = plan.rows[0]!.values.m as string[];
+        // An option that exists is used, the first of two with the same name; a new one is made once.
+        expect(ids[1]).toBe("first");
+        expect(plan.rows[1]!.values.m).toEqual(["first", ids[2]]);
+      },
+      (size) => Array.from({ length: size / 8 }, (_, i) => `tag${i}`).join(","),
+    );
+  });
   cases(
     (xml) => parseMultistatus(xml, "ada"),
     [

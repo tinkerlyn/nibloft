@@ -136,12 +136,23 @@ export function planImport(
     }
     return map.get(name.toLowerCase());
   };
+  /** Ids of a column's options, by name in lower case. */
+  const optionIds = new Map<string, Map<string, string>>();
   const option = (prop: DatabaseProperty, name: string) => {
     let list = plan.options.get(prop.id);
     if (!list) plan.options.set(prop.id, (list = [...(prop.config.options ?? [])]));
-    let o = list.find((x) => x.name.toLowerCase() === name.toLowerCase());
-    if (!o) list.push((o = { id: randomUUID().slice(0, 8), name: name.slice(0, 100), color: OPTION_COLORS[list.length % OPTION_COLORS.length]! }));
-    return o.id;
+    let ids = optionIds.get(prop.id);
+    // Reversed: of two options with the same name, the first one is kept.
+    if (!ids) optionIds.set(prop.id, (ids = new Map(list.map((o): [string, string] => [o.name.toLowerCase(), o.id]).reverse())));
+    let id = ids.get(name.toLowerCase());
+    if (!id) {
+      const o = { id: randomUUID().slice(0, 8), name: name.slice(0, 100), color: OPTION_COLORS[list.length % OPTION_COLORS.length]! };
+      list.push(o);
+      id = o.id;
+      const key = o.name.toLowerCase();
+      if (!ids.has(key)) ids.set(key, id);
+    }
+    return id;
   };
   const split = (s: string) => [
     ...new Set(
