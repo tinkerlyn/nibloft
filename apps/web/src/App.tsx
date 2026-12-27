@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { signOut } from "./lib/session-actions";
 import { useSession } from "./lib/session";
@@ -18,7 +18,7 @@ import { accountAuthorization, authorizationGeneration, authorizationVersion, su
 import { isWaitingForServer, subscribeServerWait } from "./lib/server-identity";
 import { offlineAccessMessage } from "./lib/offline-access-message";
 import { returnAfterLogin } from "./lib/login-return";
-import { QUIET } from "./page-types/Opening";
+import { Opening, WaitContext, type Wait } from "./page-types/Opening";
 
 // The Notebook surface alone on a memory store, for development (src/surface/dev). The constant condition lets the
 // production build drop it entirely.
@@ -66,17 +66,21 @@ export function App() {
   return <PrivateApp />;
 }
 
-/** While the app starts: nothing at first, and words once it takes long. */
-function Starting() {
-  const [said, setSaid] = useState(false);
-  useEffect(() => {
-    const timer = setTimeout(() => setSaid(true), QUIET);
-    return () => clearTimeout(timer);
-  }, []);
-  return <div className="flex h-full items-center justify-center text-sm text-neutral-500">{said && t("common.loading")}</div>;
+/** Until there is something to show: nothing at first, and words once it takes long, which then stay for a moment. */
+function PrivateApp() {
+  const [wait] = useState<Wait>({});
+  const screen = useScreen();
+  return (
+    <WaitContext.Provider value={wait}>
+      <Opening type={null} ready={!!screen}>
+        {screen}
+      </Opening>
+    </WaitContext.Provider>
+  );
 }
 
-function PrivateApp() {
+/** What to show at this address to whom the session names, or nothing while that isn't known or its code isn't there. */
+function useScreen(): ReactNode {
   const { user, needsSetup, loading, signingOut, refresh } = useSession();
   useSyncExternalStore(subscribeAuthorization, authorizationVersion);
   const paused = useSyncExternalStore(subscribeServerWait, isWaitingForServer);
@@ -104,7 +108,7 @@ function PrivateApp() {
         {t("offline.signOutPending")}
       </div>
     );
-  if (loading) return <Starting />;
+  if (loading) return undefined;
 
   if (needsSetup) {
     return (
@@ -147,12 +151,12 @@ function PrivateApp() {
 
   // Waited for here and not by Suspense, which keeps its loading state for 300 ms even when the code comes the next moment.
   // Only at the start: later, a place stays until the code of the next one is there (routes.tsx). The consent page needs none of it.
-  if (started !== user.id && location.pathname !== "/oauth/authorize" && !placeLoaded(location.pathname)) return <Starting />;
+  if (started !== user.id && location.pathname !== "/oauth/authorize" && !placeLoaded(location.pathname)) return undefined;
 
   return (
     <ChunkErrorBoundary resetOn={location.key}>
-      {/* For what failed to load above, and is asked for once more. */}
-      <Suspense fallback={<Starting />}>
+      {/* For what failed to load above, and is asked for once more: words already there go on. */}
+      <Suspense fallback={<Opening type={null} />}>
         <Routes key={authorizationGeneration()}>
           {/* Signed in while the login page was open: go where the visitor was headed (a consent page, a shared link). */}
           <Route path="/login" element={<Navigate to={returnAfterLogin(location.state)} replace />} />
