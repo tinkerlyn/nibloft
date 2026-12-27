@@ -4,6 +4,7 @@ import type { CellValue, DatabaseProperty, DatabaseRow, DateValue, FileValue, Pr
 import type { FormulaResult } from "./formula.js";
 import { dateTimeFormat, intlLocale, t, tIn, type Locale } from "./i18n/index.js";
 import { daysIntoWeek } from "./dates.js";
+import { FILTER_OPERATORS, type FilterOperator } from "./filter-operators.js";
 
 // Kept here, not imported from databases.ts, which imports this module.
 const hasOptions = (type: PropertyType) => type === "select" || type === "multi_select" || type === "status";
@@ -21,31 +22,7 @@ export function orderedOptions(prop: Pick<DatabaseProperty, "type" | "config">):
 export const VIEW_TYPES = ["table", "board", "list", "gallery", "calendar", "timeline"] as const;
 export type ViewType = (typeof VIEW_TYPES)[number];
 
-export const FILTER_OPERATORS = [
-  "contains",
-  "not_contains",
-  "is",
-  "is_not",
-  "starts_with",
-  "ends_with",
-  "eq",
-  "neq",
-  "gt",
-  "lt",
-  "gte",
-  "lte",
-  "before",
-  "after",
-  "on_or_before",
-  "on_or_after",
-  "between",
-  "within",
-  "checked",
-  "unchecked",
-  "is_empty",
-  "is_not_empty",
-] as const;
-export type FilterOperator = (typeof FILTER_OPERATORS)[number];
+export { FILTER_OPERATORS, type FilterOperator };
 
 /** Relative dates a date filter can compare to (or an exact YYYY-MM-DD date). */
 export const RELATIVE_DATES = ["today", "tomorrow", "yesterday", "one_week_ago", "one_week_from_now", "one_month_ago", "one_month_from_now"] as const;

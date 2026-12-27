@@ -177,6 +177,9 @@ write that can create a row. Each column has a counter that only goes up (`id_co
 in `item_keys`, also after its row is deleted for good, so that no number is used twice. Code that creates rows in a new
 way must call it in the same transaction. A key tells that a row exists: check access to its page before showing one.
 
+Keys per project, page layouts, events and rights on single rows are being added in many steps. The formats those steps
+share, and the order in which they change, are in [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md) (work in progress).
+
 The schema changes through Drizzle migrations (`apps/server/migrations/`), generated with
 `pnpm --filter @nibloft/server db:generate` and applied at startup.
 
@@ -296,5 +299,6 @@ Vitest prints the location of the retained directory.
 | typed bodies and the drawing protocol | `apps/server/src/page-types.ts`, `apps/web/src/page-types/`, [Surface sync](SURFACE_SYNC.md) |
 | annotations of files, the reader's sync | `apps/server/src/annotations.ts`, `packages/shared/src/annotations.ts`, [READER.md](READER.md) |
 | a database view or cell | `apps/web/src/database/`, `packages/shared/src/views.ts` |
+| a format of the tracker work | [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md) first, then its file in `packages/shared/src/` |
 | the instance's options | `packages/shared/src/settings.ts`, `apps/server/src/settings.ts` |
 | security headers, proxies, rate limits | `apps/server/src/app.ts`, `apps/server/src/config.ts` |
