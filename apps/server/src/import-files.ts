@@ -902,8 +902,12 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
         const htmlOptions = {
           links,
           simplified,
-          dataFile: (mimeType: string, data: Buffer) =>
-            data.length > o.limits.maxFileBytes ? null : saveFile(n.pageId!, `image${EXT_OF_MIME[mimeType] ?? ""}`, mimeType, data),
+          dataFile: (mimeType: string, data: Buffer) => {
+            const name = `image${EXT_OF_MIME[mimeType] ?? ""}`;
+            if (data.length <= o.limits.maxFileBytes) return saveFile(n.pageId!, name, mimeType, data);
+            note("fileTooLarge", { where: n.file!.path, item: name });
+            return null;
+          },
           note: (what: string, info?: string) => note(what, { where: n.file!.path, ...(info ? { info: info.slice(0, 300) } : {}) }),
         };
         if (ext === ".md" || ext === ".markdown") doc = markdownDoc(n, readText(n.file), links, simplified);

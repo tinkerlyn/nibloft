@@ -202,7 +202,7 @@ function inlineNodes(src: string, marks: Mark[], o: Opts): ProseMirrorNode[] {
         else if (file) out.push(...parseInline(label || file.name, [...marks, linkMark(file.url)]));
         else if (safe && label) out.push(...parseInline(label, [...marks, linkMark(safe)]));
         else if (label) out.push(...parseInline(label, marks));
-        else if (href) out.push(text(href, marks));
+        else if (href && !href.startsWith("#")) out.push(text(href, marks));
       }
       i = link.end + 1;
     } else if ((marker = styled("**", "__", "~~", "*") ?? (/\w/.test(src[i - 1] ?? "") ? undefined : styled("_")))) {

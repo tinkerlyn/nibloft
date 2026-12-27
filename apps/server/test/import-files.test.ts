@@ -481,7 +481,9 @@ describe("import from files", () => {
   const textIn = (n: ProseMirrorNode): string => (n.type === "hardBreak" ? "\n" : (n.text ?? (n.content ?? []).map(textIn).join("")));
   const depthIn = (n: ProseMirrorNode): number => 1 + Math.max(0, ...(n.content ?? []).map(depthIn));
   const blockTexts = (n: ProseMirrorNode): string[] =>
-    n.type === "paragraph" || n.type === "codeBlock" || n.type === "heading" || n.type === "detailsSummary" ? [textIn(n)] : (n.content ?? []).flatMap(blockTexts);
+    n.type === "paragraph" || n.type === "codeBlock" || n.type === "heading" || n.type === "detailsSummary"
+      ? [textIn(n)]
+      : (n.content ?? []).flatMap(blockTexts);
 
   it("keeps the whole of a document nested deeper than a page goes, and everything after it", async () => {
     const levels = Array.from({ length: 30 }, (_, i) => i + 1);
@@ -516,12 +518,19 @@ describe("import from files", () => {
     for (const name of ["toggles", "tabs", "page"]) {
       const doc = contentOf(byTitle(name).id);
       const said = [...JSON.stringify(doc).matchAll(/level (\d+)/g)].map((m) => Number(m[1]));
-      expect(said.sort((a, b) => a - b), name).toEqual(levels);
+      expect(
+        said.sort((a, b) => a - b),
+        name,
+      ).toEqual(levels);
       expect(depthIn(doc), name).toBeLessThanOrEqual(51);
       expect(blockTexts(doc).slice(name === "page" ? -2 : -3), name).toEqual(name === "page" ? ["After", "the end"] : ["After", "done", "the end"]);
     }
     // The report says where, and what became plain text.
-    expect(job.report.details.truncated).toContainEqual({ where: "list.md", item: "- level 25 - level 26 - level 27 - level 28 - level 29", info: "Texte brut" });
+    expect(job.report.details.truncated).toContainEqual({
+      where: "list.md",
+      item: "- level 25 - level 26 - level 27 - level 28 - level 29",
+      info: "Texte brut",
+    });
     expect(job.report.details.truncated.map((d: { where: string }) => d.where)).toEqual(["list.md", "toggles.md", "tabs.md", "page.html"]);
   });
 
@@ -579,7 +588,10 @@ describe("import from files", () => {
     const title = "t".repeat(300);
     expect(textIn(read(`<!-- tabs -->\n<!-- tab -->\n#### ${title}\n\nbody\n<!-- /tabs -->`))).toBe(`${title}body`);
     const latex = "x+".repeat(6000);
-    expect(read(`$$\n${latex}\n$$\n\nafter`).content).toMatchObject([{ type: "codeBlock", attrs: { language: "latex" }, content: [{ text: latex }] }, { type: "paragraph" }]);
+    expect(read(`$$\n${latex}\n$$\n\nafter`).content).toMatchObject([
+      { type: "codeBlock", attrs: { language: "latex" }, content: [{ text: latex }] },
+      { type: "paragraph" },
+    ]);
   });
 
   it("turns a CSV beside a folder into a database whose rows get their pages", async () => {
@@ -734,7 +746,10 @@ describe("converters", () => {
   });
 
   it("closes a heading only with signs that follow a space, as CommonMark does", () => {
-    const text = (line: string) => parseMarkdown(line).content![0]!.content?.map((n) => n.text).join("");
+    const text = (line: string) =>
+      parseMarkdown(line)
+        .content![0]!.content?.map((n) => n.text)
+        .join("");
     for (const [written, read] of [
       ["C#", "C#"],
       ["C #", "C"],
@@ -777,7 +792,8 @@ describe("converters", () => {
   });
 
   it("keeps the text of tables in tables, and of what a table holds outside its cells", () => {
-    const shape = (n: ProseMirrorNode): unknown => (n.type === "text" ? n.text : n.type === "paragraph" ? (n.content ?? []).map(shape).join("") : [n.type, ...(n.content ?? []).map(shape)]);
+    const shape = (n: ProseMirrorNode): unknown =>
+      n.type === "text" ? n.text : n.type === "paragraph" ? (n.content ?? []).map(shape).join("") : [n.type, ...(n.content ?? []).map(shape)];
     const read = (html: string) => parseHtml(html).doc.content!.map(shape);
     // The cells of the inner table are lines of the cell around it, each once.
     expect(read("<table><tr><td>a<table><tr><th>b</th><td>c<table><tr><td>d</td></tr></table></td></tr></table>e</td><td>f</td></tr></table>")).toEqual([
@@ -793,9 +809,36 @@ describe("converters", () => {
     ]);
     // One wide row among many short ones: every cell's text, and the report says so.
     const told: string[] = [];
-    const { doc } = parseHtml(`<table><tr>${"<td>a</td>".repeat(1000)}</tr>${"<tr><td>b</td></tr>".repeat(1000)}</table><p>after</p>`, { simplified: (text) => told.push(text) });
+    const { doc } = parseHtml(`<table><tr>${"<td>a</td>".repeat(1000)}</tr>${"<tr><td>b</td></tr>".repeat(1000)}</table><p>after</p>`, {
+      simplified: (text) => told.push(text),
+    });
     expect(doc.content!.map(shape)).toEqual([...Array(1000).fill("a"), ...Array(1000).fill("b"), "after"]);
     expect(told).toHaveLength(1);
+  });
+
+  it("keeps the pictures, lists and captions of an HTML page wherever they stand", () => {
+    const text = (n: ProseMirrorNode): string => n.text ?? (n.content ?? []).map(text).join("");
+    const shape = (n: ProseMirrorNode): unknown =>
+      n.type === "paragraph" || n.type === "heading" ? text(n) : n.type === "image" ? `[${n.attrs!.alt ?? ""}]` : [n.type, ...(n.content ?? []).map(shape)];
+    const read = (html: string) => parseHtml(html).doc.content!.map(shape);
+    const img = (alt: string) => `<img src="https://example.com/a.png" alt="${alt}">`;
+    // A list right inside a list, as older editors write them.
+    expect(read("<ul><li>a</li><ul><li>b</li></ul><li>c</li></ul>")).toEqual([
+      ["bulletList", ["listItem", "a", ["bulletList", ["listItem", "b"]]], ["listItem", "c"]],
+    ]);
+    expect(read("<ul>x<li>a</li></ul><ol><p>b</p></ol>")).toEqual(["x", ["bulletList", ["listItem", "a"]], "b"]);
+    // Every image of a gallery; a caption around one image is its description.
+    expect(read(`<figure><figure>${img("1")}</figure><figure>${img("2")}</figure><figcaption>both</figcaption></figure>`)).toEqual(["[1]", "[2]", "both"]);
+    expect(read(`<figure><a href="https://example.com">${img("1")}</a><figcaption>one</figcaption></figure>`)).toEqual(["[one]"]);
+    expect(read("<figure><pre>code</pre><figcaption>a listing</figcaption></figure>")).toEqual([["codeBlock", ["text"]], "a listing"]);
+    expect(read(`<p>t</p><h1>title ${img("1")}</h1><table><tr><td>a${img("2")}</td></tr></table>`)).toEqual([
+      "t",
+      "title",
+      "[1]",
+      ["table", ["tableRow", ["tableCell", "a", "[2]"]]],
+    ]);
+    // A picture that isn't in the import.
+    expect(read('<p>see <img src="gone.png" alt="the plan"> here</p>')).toEqual(["see the plan here"]);
   });
 
   it("names pages after their files and keeps paths inside the archive", () => {

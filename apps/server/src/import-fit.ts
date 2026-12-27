@@ -33,7 +33,14 @@ export function fitContent(doc: ProseMirrorNode, simplified?: Simplified): Prose
       } else if (depth + 1 + (LEVELS_INSIDE[child.type] ?? 0) > MAX_CONTENT_DEPTH) {
         const from = content.length;
         lines(child, 0, content);
-        simplified?.(passageOf(content.slice(from, from + 5).map(plainText).join(" ")));
+        simplified?.(
+          passageOf(
+            content
+              .slice(from, from + 5)
+              .map(plainText)
+              .join(" "),
+          ),
+        );
       } else {
         fit(child, depth + 1);
         content.push(child);
@@ -54,7 +61,8 @@ function lines(node: ProseMirrorNode, level: number, out: ProseMirrorNode[]) {
     case "orderedList":
     case "taskList":
       children.forEach((item, i) => {
-        const marker = node.type === "taskList" ? (item.attrs?.checked ? "- [x]" : "- [ ]") : node.type === "orderedList" ? `${Number(node.attrs?.start ?? 1) + i}.` : "-";
+        const marker =
+          node.type === "taskList" ? (item.attrs?.checked ? "- [x]" : "- [ ]") : node.type === "orderedList" ? `${Number(node.attrs?.start ?? 1) + i}.` : "-";
         const [first, ...rest] = item.content ?? [];
         // The levels past the twentieth are written alike: a line never becomes mostly spaces.
         start(`${"  ".repeat(Math.min(level, 20))}${marker} `, first?.content);

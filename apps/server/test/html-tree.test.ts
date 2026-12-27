@@ -28,7 +28,9 @@ describe("elements of an HTML page", () => {
     const levels = 20_000;
     const words = Array.from({ length: levels }, (_, i) => `w${i}`);
     const told: string[] = [];
-    const { doc } = parseHtml(`${words.map((w) => `<div>${w}`).join("")}<p>inner</p>${"</div>".repeat(levels)}<p>after</p>`, { simplified: (text) => told.push(text) });
+    const { doc } = parseHtml(`${words.map((w) => `<div>${w}`).join("")}<p>inner</p>${"</div>".repeat(levels)}<p>after</p>`, {
+      simplified: (text) => told.push(text),
+    });
     const texts = doc.content!.map((n) => n.content!.map((c) => c.text).join(""));
     expect(texts.join(" ").split(/\s+/)).toEqual([...words, "inner", "after"]);
     expect(texts.at(-1)).toBe("after");

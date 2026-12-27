@@ -18,7 +18,11 @@ const elementsOf = (el: HTMLElement) => el.childNodes.filter((c) => c instanceof
  */
 export function readHtml(html: string, flattened?: (text: string) => void): HTMLElement {
   // A comment the page doesn't end hides END: it is left out.
-  const last = html.lastIndexOf("<!--") > html.lastIndexOf("-->") && openElements(parse(html, { ...OPTIONS, comment: true }), () => true).at(-1)!.childNodes.at(-1);
+  const last =
+    html.lastIndexOf("<!--") > html.lastIndexOf("-->") &&
+    openElements(parse(html, { ...OPTIONS, comment: true }), () => true)
+      .at(-1)!
+      .childNodes.at(-1);
   if (last instanceof CommentNode) html = html.slice(0, last.range[0]);
   let root = parse(`${html}<${END}>`, OPTIONS);
   let open = openElements(root, (el) => el.rawTagName !== END);
