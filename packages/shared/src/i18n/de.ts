@@ -1095,7 +1095,7 @@ export const de: Catalogue = {
   "command.text": "Einfacher Absatz",
   "command.toc": "Links zu den Überschriften der Seite",
   "command.todo": "Kontrollkästchen",
-  "command.toggle": "Aufklappbar",
+  "command.toggle": "Aufklappbarer Block",
   "command.toggleH1": "Aufklappbare Überschrift 1",
   "command.toggleH2": "Aufklappbare Überschrift 2",
   "command.toggleH3": "Aufklappbare Überschrift 3",

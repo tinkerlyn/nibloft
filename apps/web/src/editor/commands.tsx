@@ -589,11 +589,15 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
       .filter((m) => m.byEnglish || has(m.i.title));
     // What begins an English name gives the same first entry in every language, whatever the translated names.
     const englishTyped = matches.some((m) => m.i.english !== undefined && begins(m.i.english));
+    const keywordTyped = matches.some((m) => norm(m.i.keywords).split(" ").includes(q));
     const rank = ({ i, name, byEnglish }: (typeof matches)[number]) => {
-      // A whole name picks its entry: "/karte" is the map, not the cards whose description starts that way.
-      if (!englishTyped && norm(i.title) === q) return 0;
+      // A whole name picks its entry: "/table" is the table, not the table of contents, and "/karte" the map, not the
+      // cards whose description starts that way.
+      if (norm(name) === q || (!englishTyped && norm(i.title) === q)) return 0;
       // Names and descriptions starting with what was typed: "/2 col" puts "2 columns" before "Toggle heading 2".
       if (begins(name) || begins(i.hint) || (!englishTyped && begins(i.title))) return 1;
+      // "/db" is a search word of the database: "highlighted block" only has those letters inside.
+      if (keywordTyped && !norm(`${name} ${i.keywords}`).includes(q) && !norm(` ${i.title} ${i.hint}`).includes(` ${q}`)) return 3;
       return byEnglish || begins(i.title) ? 2 : 3;
     };
     // A description that only repeats the name isn't shown.

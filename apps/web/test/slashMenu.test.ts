@@ -37,7 +37,7 @@ function menu(locale: Locale, omit?: ReadonlySet<string>) {
 
 afterAll(() => setLocaleResolver(() => "en"));
 
-// What Enter inserts after an English name, in every language. These are the menu's answers from before its names were translated.
+// What Enter inserts after an English name or search word, in every language.
 const ENGLISH: Record<string, string> = {
   text: "text",
   heading: "h1",
@@ -67,7 +67,7 @@ const ENGLISH: Record<string, string> = {
   mermaid: "mermaid",
   equation: "equation",
   "inline equation": "inlineEquation",
-  table: "toc",
+  table: "table",
   divider: "divider",
   image: "image",
   file: "file",
@@ -77,6 +77,7 @@ const ENGLISH: Record<string, string> = {
   "synced block": "syncedBlock",
   button: "button",
   drawing: "drawing",
+  link: "link",
   "link cards": "linkCards",
   video: "video",
   calendar: "calendar",
@@ -96,10 +97,12 @@ const ENGLISH: Record<string, string> = {
   carousel: "carousel",
   "link to page": "pageLink",
   embed: "plugin:embed:embed",
+  // Short search words, whose letters are also inside words of descriptions and translated names.
+  db: "database",
+  hr: "divider",
+  ul: "bulletList",
+  ol: "numberedList",
 };
-
-// "link" starts a description too, so its first entry has always depended on the language.
-const LINK: Record<Locale, string> = { en: "toc", fr: "linkedView", de: "toc", es: "linkedView", it: "toc" };
 
 // Words of each language, among them the names shown.
 const TRANSLATED: Record<Locale, Record<string, string>> = {
@@ -131,6 +134,7 @@ const TRANSLATED: Record<Locale, Record<string, string>> = {
     "überschrift 2": "h2",
     "aufklappbare überschrift 1": "toggleH1",
     aufzählung: "bulletList",
+    aufklappbar: "toggle",
     aufgabenliste: "todoList",
     inhaltsverzeichnis: "toc",
     tabelle: "table",
@@ -175,9 +179,8 @@ describe.each(LOCALES)('the "/" menu in %s', (locale) => {
     return Object.fromEntries(Object.keys(words).map((typed) => [typed, search(typed)[0]?.id]));
   };
 
-  it("inserts the same block as before after an English name", () => {
-    const words = { ...ENGLISH, link: LINK[locale] };
-    expect(first(words)).toEqual(words);
+  it("inserts the same block in every language after an English name", () => {
+    expect(first(ENGLISH)).toEqual(ENGLISH);
   });
 
   it("finds blocks by the words of the language", () => {
