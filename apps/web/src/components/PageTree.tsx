@@ -6,7 +6,7 @@ import type { PageSummary } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useRefreshPages } from "../lib/queries";
 import { buildTree, pageTitle, type TreeNode } from "../lib/tree";
-import { hasDocumentBody, t } from "@nibloft/shared";
+import { currentLocale, hasDocumentBody, t } from "@nibloft/shared";
 import { PageMenu, type MenuAnchor } from "./PageMenu";
 import { TreeActions, TreeArrow } from "./TreeRow";
 import { NewPageControl } from "./TypedCreation";
@@ -34,6 +34,8 @@ interface ItemProps extends Omit<TreeProps, "pages"> {
   breadcrumb: readonly PageSummary[];
   /** The page on screen, when it is this one or one below it. */
   current?: string;
+  /** The language: the session can bring another one, chosen in another tab or on another device. */
+  locale: string;
   /** What only handlers need: always the latest, without drawing the entries again when it changes. */
   tree: RefObject<{ pages: PageSummary[]; go: (id: string) => void }>;
 }
@@ -62,7 +64,7 @@ export function PageTree({ pages, ...props }: TreeProps) {
     <TreePages.Provider value={pages}>
       <ul className="space-y-0.5">
         {nodes.map((n) => (
-          <TreeItem key={n.page.id} node={n} depth={0} breadcrumb={[]} current={currentIn(n, current)} tree={tree} {...props} />
+          <TreeItem key={n.page.id} node={n} depth={0} breadcrumb={[]} current={currentIn(n, current)} locale={currentLocale()} tree={tree} {...props} />
         ))}
       </ul>
     </TreePages.Provider>
@@ -82,7 +84,7 @@ function isInside(all: PageSummary[], pageId: string, ancestorId: string): boole
   return false;
 }
 
-function PageTreeItem({ node, depth, workspaceId, editable, breadcrumb, current, tree }: ItemProps) {
+function PageTreeItem({ node, depth, workspaceId, editable, breadcrumb, current, locale, tree }: ItemProps) {
   const [open, setOpen] = useState(false);
   const [drop, setDrop] = useState<DropZone | null>(null);
   const [menu, setMenu] = useState<MenuAnchor | null>(null);
@@ -247,6 +249,7 @@ function PageTreeItem({ node, depth, workspaceId, editable, breadcrumb, current,
               editable={editable}
               breadcrumb={[...breadcrumb, page]}
               current={currentIn(c, current)}
+              locale={locale}
               tree={tree}
             />
           ))}

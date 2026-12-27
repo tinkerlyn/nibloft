@@ -63,6 +63,8 @@ export interface RowsProps extends Pick<DatabaseData, "people" | "related" | "ro
    * is drawn again with the table.
    */
   fence: string;
+  /** The language and the order of dates: the session can bring others, chosen in another tab or on another device. */
+  locale: string;
   /** Always the latest, without drawing the rows again when they change. */
   on: RefObject<RowHandlers>;
 }
@@ -75,9 +77,9 @@ interface RowProps extends RowsProps, Partial<RowLead> {
   dropLine?: "before" | "after";
 }
 
-type TableCellProps = Omit<CellProps, "onChange" | "onCreateOption" | "rowHref"> & Pick<RowsProps, "structure" | "rowHref" | "fence" | "on">;
+type TableCellProps = Omit<CellProps, "onChange" | "onCreateOption" | "rowHref"> & Pick<RowsProps, "structure" | "rowHref" | "fence" | "locale" | "on">;
 
-const TableCell = memo(function TableCell({ structure, rowHref, fence: _, on, ...cell }: TableCellProps) {
+const TableCell = memo(function TableCell({ structure, rowHref, fence: _fence, locale: _locale, on, ...cell }: TableCellProps) {
   const { prop, rowId } = cell;
   return (
     <Cell
@@ -109,6 +111,7 @@ export const TableRow = memo(function TableRow(props: RowProps) {
       rollupTarget={props.rollupTargets[prop.id]}
       rowHref={rowHref}
       fence={props.fence}
+      locale={props.locale}
       on={on}
     />
   );

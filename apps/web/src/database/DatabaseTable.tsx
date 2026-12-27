@@ -21,6 +21,7 @@ import {
   computeCalc,
   formulaCalcInput,
   rollupCalcInput,
+  intlLocale,
   type CalcFunction,
   type CellValue,
   type DatabaseData,
@@ -346,6 +347,7 @@ export function TableView({
     rowHref,
     fileUrl,
     fence: `${lossGeneration()} ${sessionStamp()}`,
+    locale: intlLocale(),
     on,
   };
   const renderRow = (row: DatabaseRow, lead?: RowLead) => (
