@@ -158,6 +158,55 @@ describe("real-time editing", { timeout: 15000 }, () => {
     return () => n;
   }
 
+  it.each(["guest", "member"])("takes the old role from a %s who is invited again with a lower one, in the sessions already open", async (role) => {
+    const page = await boris.createPage(await boris.personalWorkspace(), "Projet");
+    const aliceId = await alice.id();
+    app.db.$client.prepare("UPDATE users SET role = ?, email_verified = 1 WHERE id = ?").run(role, aliceId);
+    const invite = async (as: string) => {
+      const res = await boris.post(`/api/pages/${page}/guests`, { email: "alice@example.com", role: as });
+      expect(res.json()).toEqual({ shared: true });
+    };
+    await invite("editor");
+    const live = connect(alice, page);
+    const owner = connect(boris, page);
+    expect(await live.synced).toBe(true);
+    expect(await owner.synced).toBe(true);
+    write(live.doc, "avant");
+    await expect.poll(() => textOf(owner.doc)).toContain("avant");
+    const events = await fetch(`http://${base}/api/events`, { headers: { cookie: alice.cookie } });
+    const reader = events.body!.getReader();
+    await reader.read();
+
+    const closed = new Promise((resolve) => live.provider.configuration.websocketProvider.on("disconnect", () => resolve("closed")));
+    const told = (async () => {
+      let text = "";
+      while (!text.includes('"type":"access"')) text += new TextDecoder().decode((await reader.read()).value);
+      return "told";
+    })();
+    await invite("viewer");
+    // The next request, the editing room and the stream of events, all within a second.
+    expect((await alice.patch(`/api/pages/${page}`, { title: "Pris" })).statusCode).toBe(404);
+    const second = () => wait(1000).then(() => "too late");
+    expect(await Promise.all([closed, told].map((done) => Promise.race([done, second()])))).toEqual(["closed", "told"]);
+    write(live.doc, "après");
+    await wait(600);
+    expect(textOf(owner.doc)).not.toContain("après");
+    await reader.cancel();
+    // The page can still be read, live.
+    write(owner.doc, "suite");
+    await expect.poll(() => textOf(live.doc)).toContain("suite");
+  });
+
+  it("leaves everybody connected when somebody without an account is invited", async () => {
+    const page = await boris.createPage(await boris.personalWorkspace(), "Projet");
+    const owner = connect(boris, page);
+    expect(await owner.synced).toBe(true);
+    const drops = closings(owner);
+    expect((await boris.post(`/api/pages/${page}/guests`, { email: "new@example.com", role: "viewer" })).json()).toMatchObject({ shared: false });
+    await wait(300);
+    expect(drops()).toBe(0);
+  });
+
   it("reconnects only browser sockets carrying a guest room revoked by a policy PATCH", async () => {
     const workspace = await boris.personalWorkspace();
     const otherWorkspace = await alice.personalWorkspace();

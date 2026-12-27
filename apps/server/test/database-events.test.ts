@@ -244,7 +244,7 @@ describe("who is told that a database changed", () => {
     ok(await edit("perdu"));
     const { prepare: real } = app.db.$client;
     const prepare = vi.spyOn(app.db.$client, "prepare").mockImplementation(function (this: typeof app.db.$client, sql: string) {
-      if (sql.includes("SELECT pp.user_id FROM effective_page_permissions")) throw new Error("disk I/O error");
+      if (sql.includes("AS userId FROM effective_workspace_members")) throw new Error("disk I/O error");
       return real.call(this, sql);
     } as typeof real);
     // Left to the timer: an error thrown there ends the process.

@@ -662,7 +662,11 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     };
     const receipt = sharingReceipt<GuestResult>(req, reply, { pageId: req.params.id, check });
     const result = receipt ? await receipt.afterMail(write, send) : await send(write(db));
-    if (result.shared) return result;
+    if (result.shared) {
+      // The role may be lower than before: open editing sessions are checked again, as after a change of a share.
+      app.collab.revalidateAll();
+      return result;
+    }
     if (!receipt && delivery) auditInvitation(db, delivery.page);
     const { id, role, expiresAt } = result.invitation;
     return {
