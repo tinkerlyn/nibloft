@@ -73,8 +73,12 @@ describe("the built app", () => {
   });
 
   it("has one KaTeX, for the formulas and for those in diagrams", () => {
-    // The version in package.json has to be one that Mermaid takes too.
-    expect(chunks.filter((chunk) => has([chunk], /\/katex\/dist\/katex\.m?js$/))).toHaveLength(1);
+    const copies = chunks.filter((chunk) => has([chunk], /\/katex\/dist\/katex\.m?js$/));
+    expect(
+      copies,
+      "KaTeX is in the build more than once. Set `katex` in apps/web/package.json to a version Mermaid takes too (`pnpm --filter @nibloft/web why katex`). " +
+        "If the newer one fixes a security problem, keep it and change this test: a second copy only costs about 63 kB.",
+    ).toHaveLength(1);
   });
 
   it("has the dialogs in a file of their own", () => {
