@@ -92,10 +92,11 @@ const enum Op {
   FACT,
   /** Like FACT for a look around that holds, taking over its groups. */
   LOOK,
-  /** One more repetition (next instruction) or out (y). Comes back here from its END if z. */
+  /** One more repetition (next instruction) or out (y). */
   REPEAT,
+  /** After a repetition: back to its REPEAT (x), or on if x is -1. */
   END,
-  /** The text of a group. */
+  /** Reads the text that one of some groups (x) has. */
   REFERENCE,
 }
 
@@ -150,22 +151,32 @@ export interface Pattern {
   owner: PatternWork | undefined;
 }
 
-/** Fewest characters a part reads. */
-function leastWidth(node: PatternNode): number {
+/** Fewest characters a part reads. Kept, since a repeated part is written out several times. */
+function leastWidth(node: PatternNode, known: Map<PatternNode, number>): number {
+  let width = known.get(node);
+  if (width !== undefined) return width;
+  const of = (part: PatternNode) => leastWidth(part, known);
   switch (node.type) {
     case "set":
-      return 1;
+      width = 1;
+      break;
     case "seq":
-      return node.items.reduce((sum, item) => sum + leastWidth(item), 0);
+      width = node.items.reduce((sum, item) => sum + of(item), 0);
+      break;
     case "alt":
-      return Math.min(...node.items.map(leastWidth));
+      width = Math.min(...node.items.map(of));
+      break;
     case "group":
-      return leastWidth(node.body);
+      width = of(node.body);
+      break;
     case "repeat":
-      return node.min ? Math.min(node.min * leastWidth(node.body), MAX_PATTERN_TEXT + 1) : 0;
+      width = node.min ? Math.min(node.min * of(node.body), MAX_PATTERN_TEXT + 1) : 0;
+      break;
     default:
-      return 0;
+      width = 0;
   }
+  known.set(node, width);
+  return width;
 }
 
 /** Prepares a pattern. `captures`: whether the groups are needed, not only the whole match. */
@@ -177,6 +188,7 @@ function compile(src: string, captures: boolean): Pattern {
   const looks: Look[] = [];
   const lookIds = new Map<PatternNode, number>();
   const references: Pattern["references"] = [];
+  const widths = new Map<PatternNode, number>();
 
   const setId = (set: CharSet) => {
     const key = set.join();
@@ -274,7 +286,7 @@ function compile(src: string, captures: boolean): Pattern {
       if (max === 0) return;
       // Beyond the longest text, one repetition more or less makes no difference.
       if (max - min >= MAX_PATTERN_TEXT) max = Infinity;
-      if (min * leastWidth(node.body) > MAX_PATTERN_TEXT) {
+      if (min * leastWidth(node.body, widths) > MAX_PATTERN_TEXT) {
         add(Op.NEVER);
         return;
       }
@@ -310,14 +322,14 @@ function compile(src: string, captures: boolean): Pattern {
       }
       const exits: number[] = [];
       // A repetition that always reads something needs no check that it did, but for the way back of an endless one.
-      const checked = max === Infinity || leastWidth(body) === 0;
+      const checked = max === Infinity || leastWidth(body, widths) === 0;
       for (let i = 0; i < (max === Infinity ? 1 : max - min); i++) {
         if (!checked) {
           exits.push(add(Op.SPLIT, 0, 0, 0, first ? 1 : 0));
           once();
           continue;
         }
-        const start = add(Op.REPEAT, 0, 0, max === Infinity ? 1 : 0, first ? 1 : 0);
+        const start = add(Op.REPEAT, 0, 0, 0, first ? 1 : 0);
         depth++;
         once();
         add(Op.END, max === Infinity ? start : -1);
