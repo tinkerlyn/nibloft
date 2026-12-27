@@ -1,7 +1,7 @@
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { setLocaleResolver, t } from "@nibloft/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Opening, QUIET, STAY, type Wait } from "../src/page-types/Opening";
+import { Opening, QUIET, QuietSkeletons, STAY, type Wait } from "../src/page-types/Opening";
 
 /*
  * The web tests run without a DOM: the component is called as a function, with hooks that keep what they need here (as
@@ -96,6 +96,22 @@ describe("a page that opens", () => {
     draw(true);
     vi.advanceTimersByTime(0);
     expect(shown).toBe("the board");
+  });
+
+  it("lets grey shapes that come next go on with the same wait, and show at once after words", () => {
+    // What is left of the 150 ms they wait on their own (`.nt-skeleton`).
+    const delay = () => {
+      at.said = undefined;
+      const { style } = (QuietSkeletons({ children: null }) as ReactElement<{ style: Record<string, string> }>).props;
+      return 150 - parseFloat(style["--nt-waited"]!);
+    };
+    expect(delay()).toBe(QUIET);
+    vi.advanceTimersByTime(QUIET - 100);
+    expect(delay()).toBe(100);
+    vi.advanceTimersByTime(QUIET);
+    expect(delay()).toBe(0);
+    at.wait = {};
+    expect(delay()).toBe(QUIET);
   });
 
   it("starts counting again for a wait that comes later", () => {

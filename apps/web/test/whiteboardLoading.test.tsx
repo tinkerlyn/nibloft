@@ -9,7 +9,7 @@ import { surfaceKey } from "../src/surface/sync/browser-sync";
 import { emptyPage, type Gesture } from "../src/surface/sync/model";
 import { memoryStorage } from "../src/surface/sync/storage";
 
-const status = { state: "saving", pending: 0, canEdit: true, durable: true, error: undefined as string | undefined };
+const status = { state: "saving", pending: 0, canEdit: true, durable: true, disconnected: false, error: undefined as string | undefined };
 const board = { id: "b", kind: "board", deletedAt: null };
 const store = {
   ready: false,
@@ -35,10 +35,10 @@ vi.mock("../src/page-types/SurfaceFrame", () => ({
 
 const page = (pageType: string) => ({ id: "p", workspaceId: "w", role: "editor", locked: false, pageType }) as PageDetail;
 const notebook = () => renderToStaticMarkup(<NotebookSurface page={page("notebook")} />);
-const whiteboard = () => renderToStaticMarkup(<WhiteboardSurface page={page("whiteboard")} />);
+const whiteboard = () => renderToStaticMarkup(<WhiteboardSurface page={page("whiteboard")} />).replaceAll("&#x27;", "'");
 beforeEach(() => {
   Object.assign(store, { ready: false, loaded: false });
-  Object.assign(status, { canEdit: true, durable: true, error: undefined });
+  Object.assign(status, { state: "saving", canEdit: true, durable: true, disconnected: false, error: undefined });
   vi.stubGlobal("location", { origin: "https://nibloft.test" });
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -60,13 +60,25 @@ it("shows a whiteboard together with what is on it, and a notebook as soon as it
   expect(whiteboard()).toContain("strokes");
 });
 
-it("shows a whiteboard whose content can't be read, with what is wrong", () => {
-  store.ready = true;
-  status.error = "server";
+it("says why a whiteboard's content can't be read, also to someone who only reads, instead of opening it forever", () => {
+  for (const ready of [true, false]) {
+    Object.assign(store, { ready });
+    Object.assign(status, { state: "readOnly", error: undefined, disconnected: true });
+    expect(whiteboard()).toContain(t("offline.unavailable"));
+    expect(whiteboard()).toContain(t("surfaceSync.retry"));
+    Object.assign(status, { error: "server", disconnected: false });
+    expect(whiteboard().split(t("surfaceSync.error"))).toHaveLength(2);
+    expect(whiteboard()).toContain(t("surfaceSync.retry"));
+    expect(whiteboard()).not.toContain("strokes");
+  }
+  // Read before: it stays, with what is wrong above it.
+  Object.assign(store, { ready: true, loaded: true });
   expect(whiteboard()).toContain("strokes");
   expect(whiteboard()).toContain(t("surfaceSync.error"));
-  store.ready = false;
-  expect(whiteboard()).toContain(t("surfaceSync.retry"));
+  // Being read again after the server went back in time.
+  store.loaded = false;
+  status.error = "rollback";
+  expect(whiteboard()).not.toContain(t("offline.unavailable"));
 });
 
 it("warns that the device keeps nothing only where changes can be lost by it", () => {

@@ -42,9 +42,11 @@ export function SyncedPage({
   // A whiteboard comes together with what is on it, not empty first. (A notebook reads its sheets as they are shown.)
   const read = useSyncExternalStore(store.subscribe, () => store.getScopes().every((scope) => scope.deletedAt || store.isScopeLoaded(scope.id)));
   const [opened, setOpened] = useState(false);
-  const unavailable = !!status.error || status.state === "offline";
-  const ready = store.isReady() && (opened || read || page.pageType !== "whiteboard" || unavailable);
+  const ready = store.isReady() && (opened || read || page.pageType !== "whiteboard");
   if (ready && !opened) setOpened(true);
+  // Not `state`: for someone who only reads, that is "readOnly" with and without a connection. After a rollback the
+  // content is read again, and is still on its way.
+  const unavailable = !!status.disconnected || (!!status.error && status.error !== "rollback");
   if (status.error === "access" || status.error === "session") return <SurfaceUnavailable store={store}>{recovery}</SurfaceUnavailable>;
 
   const canEdit = !!status.canEdit && atLeast(page.role, "editor") && !page.locked;
@@ -54,9 +56,9 @@ export function SyncedPage({
   const message =
     status.error === "rollback"
       ? t("surfaceSync.rollback")
-      : status.error === "rate_limit" && store.isReady()
+      : status.error === "rate_limit" && ready
         ? t("surfaceSync.rateLimited")
-        : status.error === "server" && store.isReady()
+        : status.error === "server" && ready
           ? t("surfaceSync.error")
           : status.readOnlyReason === "locked" && status.pending && status.durable
             ? t("surfaceSync.lockedPending")
@@ -89,7 +91,7 @@ export function SyncedPage({
         <UnsupportedSurface />
       ) : (
         <Opening type={page.pageType} ready={ready || unavailable}>
-          {store.isReady() ? children(canEdit) : <SurfaceUnavailable store={store} />}
+          {ready ? children(canEdit) : <SurfaceUnavailable store={store} />}
         </Opening>
       )}
     </SurfaceFrame>

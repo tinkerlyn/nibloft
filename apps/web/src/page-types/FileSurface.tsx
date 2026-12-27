@@ -4,7 +4,7 @@ import { isOfflineError, useOnline } from "../lib/api";
 import { useFileInfo } from "../lib/reader";
 import Reader from "../reader/Reader";
 import { fileFailureMessage, isFileBody, pageBodyQuery } from "./fileBody";
-import { Opening, quietSkeletons } from "./Opening";
+import { Opening, QuietSkeletons } from "./Opening";
 import type { SurfaceProps } from "./registry";
 import { SurfaceStatus, UnsupportedSurface } from "./SurfaceStatus";
 import { SurfaceFrame } from "./SurfaceFrame";
@@ -30,7 +30,7 @@ export default function FileSurface({ page }: SurfaceProps) {
       ) : (
         <Opening type="file" ready={offline || !!(info.data && body)}>
           {info.data && body ? (
-            <div className="contents" style={quietSkeletons}>
+            <QuietSkeletons>
               <Reader
                 embedded
                 info={{
@@ -38,7 +38,7 @@ export default function FileSurface({ page }: SurfaceProps) {
                   permissions: { ...info.data.permissions, canAnnotate: !!canAnnotate, canEditAll: !!canAnnotate && info.data.permissions.canEditAll },
                 }}
               />
-            </div>
+            </QuietSkeletons>
           ) : (
             <SurfaceStatus>{t("offline.unavailable")}</SurfaceStatus>
           )}
