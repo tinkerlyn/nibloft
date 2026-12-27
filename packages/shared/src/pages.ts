@@ -223,7 +223,6 @@ export const inviteGuestInput = z.object({
   email: z.string().trim().toLowerCase().email().max(254),
   role: z.enum(GUEST_PAGE_ROLES).default("viewer"),
 });
-export type InviteGuestInput = z.infer<typeof inviteGuestInput>;
 
 /** A guest invited on a page who hasn't created their account yet. */
 export interface PendingGuest {
@@ -306,7 +305,6 @@ export interface SearchResult {
 
 /** What a search can be narrowed to: pages, databases, database rows, attached files. */
 export const SEARCH_KINDS = ["page", "database", "row", "file"] as const;
-export type SearchKind = (typeof SEARCH_KINDS)[number];
 
 /** Relative periods offered for "edited since" ("7d": the last 7 days); a date (YYYY-MM-DD) works too. */
 export const EDITED_SINCE_PRESETS = ["1d", "7d", "30d", "365d"] as const;

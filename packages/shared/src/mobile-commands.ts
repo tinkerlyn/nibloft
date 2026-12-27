@@ -339,7 +339,6 @@ export const mobileCommandRevisionsBatchInput = z.strictObject({
     .max(MOBILE_COMMAND_REVISIONS_BATCH_MAX)
     .refine((items) => new Set(items.map(({ id, field }) => JSON.stringify([id, field ?? null]))).size === items.length, "Name each selector once."),
 });
-export type MobileCommandRevisionsBatchInput = z.infer<typeof mobileCommandRevisionsBatchInput>;
 /** What the single request would have answered for this selector: its target, or its error status, code and message. */
 export const mobileCommandRevisionsBatchResult = z.union([
   z.strictObject({ target: mobileCommandTargetSchema }),
@@ -404,11 +403,6 @@ export const mobileCommandOutcomeSchema = z.discriminatedUnion("outcome", [
 ]);
 
 export const mobileCommandResultsSchema = z.strictObject({ incarnation, outcomes: z.array(mobileCommandOutcomeSchema) });
-export const mobileCommandResetSchema = z.strictObject({
-  error: z.literal("commands_reset"),
-  reason: z.literal("incarnation_changed"),
-  message: z.string(),
-});
 
 export type MobileCommand = z.infer<typeof mobileCommandSchema>;
 export type MobileSidebarCommand = z.infer<typeof mobileSidebarCommandSchema>;

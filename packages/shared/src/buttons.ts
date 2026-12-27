@@ -40,7 +40,6 @@ export const buttonStepSchema = z.discriminatedUnion("type", [
 export type ButtonStep = z.infer<typeof buttonStepSchema>;
 
 export const FORM_FIELD_TYPES = ["text", "long_text", "number", "date", "select", "checkbox", "person"] as const;
-export type FormFieldType = (typeof FORM_FIELD_TYPES)[number];
 
 export const formFieldSchema = z.object({
   id: z.string().min(1).max(64),

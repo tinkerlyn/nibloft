@@ -163,7 +163,6 @@ export const mobileDiscoverySchema = mobileContractRangeSchema.safeExtend({
 
 export type MobileContractRange = z.infer<typeof mobileContractRangeSchema>;
 export type MobileDiscovery = z.infer<typeof mobileDiscoverySchema>;
-export type MobileOperations = z.infer<typeof mobileOperationsSchema>;
 
 export const mobileStepUpActionClass = z.enum(["account-security", "account-deletion", "administration-users", "administration-settings"]);
 export type MobileStepUpActionClass = z.infer<typeof mobileStepUpActionClass>;

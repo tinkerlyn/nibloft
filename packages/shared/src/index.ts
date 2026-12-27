@@ -15,20 +15,16 @@ export {
   FUNCTIONS,
   evaluateFormula,
   formulaReferences,
-  walkFormula,
   makeDate,
   parseFormula,
   registerFormulaFunction,
   renameFormulaReference,
   toFormulaResult,
-  type FDate,
   type FPage,
   type FValue,
-  type FormulaContext,
   type FormulaFunctionRegistry,
   type FormulaNode,
   type FormulaResult,
-  type FunctionSpec,
 } from "./formula.js";
 export * from "./views.js";
 export * from "./database-format.js";
@@ -94,13 +90,10 @@ export {
   type DatabaseEvaluationResult,
   type DatabaseEvaluationSnapshot,
   type EvaluationChange,
-  type EvaluationEnvironment,
-  type EvaluationIncomplete,
   type EvaluationInput,
   type EvaluationRelatedDatabase,
   type EvaluationRelatedRow,
   type EvaluationRow,
-  type EvaluationRowResult,
   type IncrementalDatabaseEvaluationInput,
 } from "./database-evaluation.js";
 
