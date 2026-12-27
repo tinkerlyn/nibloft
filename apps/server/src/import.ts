@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, placeholder } from "drizzle-orm";
 import { OPTION_COLORS, type CellValue, type DatabaseProperty, type PropertyConfig, type PropertyType, type SelectOption } from "@nibloft/shared";
 import { parseDate, parseNumber, TRUE_WORDS } from "./databases.js";
 import type { DbLike } from "./db/index.js";
@@ -70,8 +70,18 @@ export interface ImportPlan {
   /** Options added to select columns, by property id. */
   options: Map<string, SelectOption[]>;
   rows: { title: string; values: Record<string, CellValue> }[];
-  /** Cells longer than their column takes, cut there: the row's number from 0 and the column's name. */
-  cut: { row: number; column: string }[];
+  /** Cells longer than their column takes, cut there: the row's number from 0, the column's name, the cell's length and the most it takes. */
+  cut: { row: number; column: string; length: number; most: number }[];
+}
+
+/** Adds the rows or the pages of an import one by one. Prepared once: preparing it takes longer than running it. */
+export function preparePageInsert(tx: DbLike, kind: "page" | "row", workspaceId: string, createdBy: string) {
+  const [id, parentId, title, icon, position] = ["id", "parentId", "title", "icon", "position"].map((name) => placeholder(name));
+  // An empty value given to a placeholder of a JSON column is stored as the text "null".
+  const props = kind === "row" ? placeholder("props") : null;
+  const insert = tx.insert(pages).values({ id, workspaceId, parentId, kind, title, icon, position, createdBy, props }).prepare();
+  return (page: { id: string; parentId: string | null; title: string; icon: string | null; position: number; props?: Record<string, CellValue> }) =>
+    insert.run({ ...page });
 }
 
 /**
@@ -100,12 +110,12 @@ export function planImport(
   for (const line of imported) for (let i = 0; i < line.length; i++) if (!names[i] && i !== titleAt && line[i]!.trim()) names[i] = `#${i + 1}`;
   const taken = new Set<DatabaseProperty>();
   const copies = new Map<string, number>();
-  /** A name no other column has: "Name (2)" for the second "Name". */
+  /** A name no other column has, of 100 characters at most: "Name (2)" for the second "Name". */
   const freeName = (name: string) => {
-    let free = name;
+    let free = name.slice(0, 100);
     for (let n = copies.get(name.toLowerCase()) ?? 1; byName.has(free.toLowerCase());) {
       copies.set(name.toLowerCase(), ++n);
-      free = `${name} (${n})`;
+      free = `${name.slice(0, 90)} (${n})`;
     }
     return free;
   };
@@ -127,7 +137,7 @@ export function planImport(
     const rest = plan.newColumns.length === IMPORT_MAX_COLUMNS;
     const free = freeName(rest ? `#${i + 1}…` : name);
     if (!rest) names[i] = free;
-    plan.newColumns.push({ index: i, name: free.slice(0, 100), type: "text", config: {} });
+    plan.newColumns.push({ index: i, name: free, type: "text", config: {} });
     byName.set(free.toLowerCase(), title);
     return rest ? "rest" : "new";
   });
@@ -193,7 +203,7 @@ export function planImport(
   const cells = new Map<number, { row: number; raw: string }[]>(plan.newColumns.map((c) => [c.index, []]));
   const restColumn = plan.newColumns[IMPORT_MAX_COLUMNS];
   const cutAt = (raw: string, most: number, column: string) => {
-    if (raw.length > most) plan.cut.push({ row: plan.rows.length, column });
+    if (raw.length > most) plan.cut.push({ row: plan.rows.length, column, length: raw.length, most });
     return raw.slice(0, most);
   };
   for (const line of imported) {

@@ -534,6 +534,28 @@ describe("import from files", () => {
     expect(job.report.details.truncated.map((d: { where: string }) => d.where)).toEqual(["list.md", "toggles.md", "tabs.md", "page.html"]);
   });
 
+  it("answers others between the files of an import", async () => {
+    const notes = await zip(Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`n${i}.md`, `note ${i}`])));
+    const seen = new Set<number>();
+    const importing = runImport([{ name: "Notes.zip", data: notes }]);
+    let running = true;
+    void importing.finally(() => (running = false));
+    while (running) {
+      await new Promise((resolve) => setImmediate(resolve));
+      const { job } = (await boris.get(`/api/import/files?workspaceId=${ws}`)).json();
+      if (job?.phase === "content" && job.status === "running") seen.add(job.done);
+    }
+    await importing;
+    expect(seen.size).toBeGreaterThan(3);
+  });
+
+  it("keeps the text of tabs nested deeper than a page of HTML is read", () => {
+    const levels = Array.from({ length: 100 }, (_, i) => `tab ${i} text`);
+    const open = levels.map((text) => `<div data-tabs-block><div data-tabs-panel data-title="t"><div data-tabs-content>${text}`).join("");
+    const text = textIn(parseHtml(open + "</div></div></div>".repeat(100)).doc);
+    expect(levels.filter((level) => !text.includes(level))).toEqual([]);
+  });
+
   it("keeps lists of other kinds, tables, quotes and pictures past the deepest level", () => {
     const nested = (inner: string) => `${"<ul><li>x".repeat(24)}${inner}${"</li></ul>".repeat(24)}`;
     const deep = (inner: string) => {
@@ -555,10 +577,13 @@ describe("import from files", () => {
   it("keeps what is past the size of a page as plain text, and a file too long to read as a file", async () => {
     const wide = `|${" a |".repeat(200)}\n|${" --- |".repeat(200)}\n${`|${" b |".repeat(200)}\n`.repeat(200)}`;
     const many = Array.from({ length: 60_000 }, (_, i) => `p${i}`).join("\n\n");
+    const tooMany = Array.from({ length: 150_000 }, (_, i) => `p${i}`).join("\n\n");
     const job = await runImport([
       { name: "table.md", data: `before\n\n${wide}\n\n**after**` },
       { name: "many.txt", data: many },
       { name: "long.txt", data: `${"a line of text\n".repeat(400_000)}the end` },
+      { name: "more.md", data: tooMany },
+      { name: "tags.html", data: `<title>tags</title>${"<p>x</p>".repeat(200_000)}` },
     ]);
     const table = contentOf(byTitle("table").id);
     expect(table.content!.map((n) => n.type)).toEqual(["paragraph", "codeBlock", "paragraph"]);
@@ -571,11 +596,36 @@ describe("import from files", () => {
 
     const attached = find(contentOf(byTitle("long").id), "fileAttachment");
     expect(attached.map((n) => n.attrs!.name)).toEqual(["long.txt"]);
+
+    // More text past the size of a page than is quick to open: its beginning, and the file itself.
+    const more = contentOf(byTitle("more").id).content!;
+    expect(more.slice(-2).map((n) => [n.type, n.attrs!.name])).toEqual([
+      ["codeBlock", undefined],
+      ["fileAttachment", "more.md"],
+    ]);
+    const shown = more.slice(0, -1).flatMap((n) => textIn(n).split("\n\n"));
+    expect(shown).toEqual(tooMany.split("\n\n").slice(0, shown.length));
+    expect(textIn(more.at(-2)!).length).toBeGreaterThan(190_000);
+    expect(textIn(more.at(-2)!).length).toBeLessThanOrEqual(200_000);
+    const store = fileStore(app.config.dataDir);
+    const kept = app.db
+      .select()
+      .from(attachments)
+      .where(eq(attachments.pageId, byTitle("more").id))
+      .get()!;
+    expect(kept.size).toBe(tooMany.length);
+    expect(await store.size(kept.id)).toBe(tooMany.length);
+    // A file of very many tags is read up to a number of them, which bounds the memory it takes.
+    expect(find(contentOf(byTitle("tags").id), "fileAttachment").map((n) => n.attrs!.name)).toEqual(["tags.html"]);
     expect(job.report.details.truncated.map((d: { where: string; info?: string }) => [d.where, d.info])).toEqual([
       ["table.md", "Texte brut"],
       ["many.txt", "Texte brut"],
-      ["long.txt", undefined],
       ["long.txt", "Texte brut"],
+      ["long.txt", undefined],
+      ["more.md", "Texte brut"],
+      ["more.md", undefined],
+      ["tags.html", "Texte brut"],
+      ["tags.html", undefined],
     ]);
   });
 
@@ -664,6 +714,24 @@ describe("import from files", () => {
       { where: "odd.csv", item: `${"t".repeat(80)} › Name` },
       { where: "wide.csv", item: "#1002…", info: "Texte brut" },
     ]);
+  });
+
+  it("gives columns names of their own when they are alike past the longest name a column takes", async () => {
+    const name = "c".repeat(150);
+    await runImport([{ name: "alike.csv", data: `Name,${name},${name},${name}x\nada,1,2,3` }]);
+    const id = byTitle("alike").id;
+    const columns = app.db.select().from(databaseProperties).where(eq(databaseProperties.databaseId, id)).orderBy(databaseProperties.position).all();
+    expect(columns.map((c) => c.name)).toEqual(["Name", "c".repeat(100), `${"c".repeat(90)} (2)`, `${"c".repeat(90)} (3)`]);
+  });
+
+  it("refuses a cell longer than its column takes in an import into a database, by its name", async () => {
+    const database = (await boris.post("/api/databases", { workspaceId: ws, title: "Places" })).json().database.id;
+    const send = (length: number) => boris.post(`/api/databases/${database}/import`, { csv: `Name,Note\nada,x\nbob,${"w".repeat(length)}` });
+    const refused = await send(20_001);
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json()).toMatchObject({ error: "cell_too_long", message: tIn("fr", "error.badContent", { reason: "bob › Note: 20001 > 20000" }) });
+    expect(live().filter((p) => p.parentId === database)).toEqual([]);
+    expect((await send(20_000)).json()).toMatchObject({ imported: 2 });
   });
 
   it("imports HTML pages and loose Markdown files at the place chosen", async () => {

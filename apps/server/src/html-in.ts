@@ -493,8 +493,13 @@ function tabs(el: HTMLElement, o: HtmlInOptions): ProseMirrorNode[] {
       type: "tabsBlock",
       content: panels.map((panel) => {
         const heading = panel.childNodes.find((c) => isEl(c, "data-tabs-title"));
-        const holder = panel.childNodes.find((c): c is HTMLElement => isEl(c, "data-tabs-content"));
-        const content = toBlocks(convert(holder ? holder.childNodes : panel.childNodes.filter((c) => c !== heading), [], o));
+        const content = toBlocks(
+          convert(
+            panel.childNodes.filter((c) => c !== heading),
+            [],
+            o,
+          ),
+        );
         const title = (panel.getAttribute("data-title") ?? heading?.text ?? "").trim().slice(0, MAX_TAB_TITLE);
         return { type: "tabsPanel", attrs: { id: randomUUID(), title }, content: content.length ? content : [{ type: "paragraph" }] };
       }),

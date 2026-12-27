@@ -50,7 +50,7 @@ import {
 } from "../databases.js";
 import type { DbLike } from "../db/index.js";
 import { databaseCsv, databaseJson, safeName } from "../export.js";
-import { IMPORT_MAX_ROWS, parseCsv, planImport } from "../import.js";
+import { IMPORT_MAX_ROWS, parseCsv, planImport, preparePageInsert } from "../import.js";
 import { t } from "@nibloft/shared";
 import { fromAutomation, rowSnapshot } from "../automations.js";
 import { requirePluginRequestDescendants } from "../plugin-policy.js";
@@ -450,6 +450,12 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
           createColumns: input.createColumns,
           canLink: (p) => canWriteRelation(connection, user.id, p),
         });
+        // Named rather than cut: the answer has no place to say that a part of the cell is missing.
+        const long = plan.cut[0];
+        if (long) {
+          const reason = `${plan.rows[long.row]!.title.slice(0, 80)} › ${long.column}: ${long.length} > ${long.most}`;
+          throw new HttpError(400, "cell_too_long", t("error.badContent", { reason }));
+        }
         connection.transaction((tx) => {
           let position =
             (tx
@@ -471,21 +477,11 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
               .run();
           }
           let rowPosition = nextPosition(tx, database.workspaceId, database.id);
+          const insert = preparePageInsert(tx, "row", database.workspaceId, user.id);
           for (const row of plan.rows) {
             const values = Object.fromEntries(Object.entries(row.values).map(([k, v]) => [newIds.get(k) ?? k, v]));
             const id = randomUUID();
-            tx.insert(pages)
-              .values({
-                id,
-                kind: "row",
-                workspaceId: database.workspaceId,
-                parentId: database.id,
-                title: row.title,
-                props: values,
-                position: rowPosition++,
-                createdBy: user.id,
-              })
-              .run();
+            insert({ id, parentId: database.id, title: row.title, icon: null, position: rowPosition++, props: values });
             for (const p of properties) if (p.type === "relation" && values[p.id]) syncTwin(tx, p, id, [], values[p.id] as string[]);
           }
         });
