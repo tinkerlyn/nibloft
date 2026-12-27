@@ -6,11 +6,11 @@ import { Readable } from "node:stream";
 import { assertDigest, type FileDigest } from "../instance-backup-files.js";
 import { authorization, S3Client, type S3Settings } from "../s3.js";
 import { packBackupArchive, receiveArchive, unpackBackupArchive } from "./backup-destination-archive.js";
+import { disposeScratch, makeScratch, storageError } from "./backup-destination-scratch.js";
 import { backupId } from "./backup-destinations.js";
 
 const emptyHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 const maxPutBytes = 5_000_000_000;
-const destinationError = () => new Error("Backup destination storage operation failed");
 
 export type BackupDestinationS3Settings = Omit<S3Settings, "redirect"> & {
   /** The operator has confirmed conditional PUT and SHA-256 checksum enforcement for this provider. */
@@ -40,33 +40,6 @@ export function validateBackupDestinationS3(settings: BackupDestinationS3Setting
   return limit;
 }
 
-async function makeScratch(scratchRoot: string, dataDir: string) {
-  try {
-    const root = await fs.realpath(scratchRoot);
-    const live = await fs.realpath(dataDir);
-    const relative = path.relative(live, root);
-    const stat = await fs.stat(root);
-    if (
-      (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`)) ||
-      !stat.isDirectory() ||
-      (process.platform !== "win32" && ((stat.mode & 0o077) !== 0 || stat.uid !== process.getuid!()))
-    ) {
-      throw new Error();
-    }
-    return await fs.mkdtemp(path.join(root, "nibloft-destination-"));
-  } catch {
-    throw new Error("Backup destination scratch must be private and outside the live data directory");
-  }
-}
-
-async function disposeScratch(directory: string) {
-  try {
-    await fs.rm(directory, { recursive: true, force: true });
-  } catch {
-    throw destinationError();
-  }
-}
-
 export function s3BackupDestinationStore(options: {
   settings: BackupDestinationS3Settings;
   generation: string;
@@ -81,7 +54,7 @@ export function s3BackupDestinationStore(options: {
   const urls = new S3Client({ ...settings, prefix: `${settings.prefix}${generation}/`, redirect: false });
 
   function captureKey(id: string) {
-    if (!backupId.safeParse(id).success) throw destinationError();
+    if (!backupId.safeParse(id).success) throw storageError();
     return `captures/${id}.zip`;
   }
 
@@ -118,9 +91,9 @@ export function s3BackupDestinationStore(options: {
       if (method === "PUT" && ((response.status === 200 && response.headers.get("x-amz-checksum-sha256") === checksum) || response.status === 412))
         return response;
       if (method === "DELETE" && (response.status === 204 || response.status === 404)) return response;
-      throw destinationError();
+      throw storageError();
     } catch {
-      throw destinationError();
+      throw storageError();
     } finally {
       stream?.destroy();
     }
@@ -133,13 +106,13 @@ export function s3BackupDestinationStore(options: {
       const bytes = Number(length);
       if (!response.body || !length || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > limit || (expected && bytes !== expected.bytes)) {
         await response.body?.cancel();
-        throw destinationError();
+        throw storageError();
       }
       const received = await receiveArchive(Readable.fromWeb(response.body as never), bytes, file);
       assertDigest(received, { bytes, sha256: expected?.sha256 ?? null });
       return received;
     } catch {
-      throw destinationError();
+      throw storageError();
     }
   }
 
@@ -148,7 +121,7 @@ export function s3BackupDestinationStore(options: {
       await fs.mkdir(directory, { mode: 0o700 });
       await unpackBackupArchive(file, directory, limit);
     } catch {
-      throw destinationError();
+      throw storageError();
     }
   }
 
@@ -156,7 +129,7 @@ export function s3BackupDestinationStore(options: {
     async openStage(captureId: string, assertAuthorized: () => void) {
       const published = captureKey(captureId);
       assertAuthorized();
-      const root = await makeScratch(scratchRoot, dataDir);
+      const root = await makeScratch(scratchRoot, dataDir, "nibloft-destination-");
       const staging = `staging/${captureId}/${randomUUID()}.zip`;
       const readback = path.join(root, "readback.zip");
       const directory = path.join(root, "archive");
@@ -167,22 +140,22 @@ export function s3BackupDestinationStore(options: {
       let disposed = false;
       return {
         async transfer(source: string) {
-          if (transferStarted || disposed) throw destinationError();
+          if (transferStarted || disposed) throw storageError();
           transferStarted = true;
           assertAuthorized();
           const file = path.join(root, "upload.zip");
           const original = await packBackupArchive(source, file, limit).catch(() => {
-            throw destinationError();
+            throw storageError();
           });
           assertAuthorized();
           stagingAttempted = true;
           const result = await send("PUT", staging, { ...original, file });
           if (result.status === 412) {
             stagingAttempted = false;
-            throw destinationError();
+            throw storageError();
           }
           await fs.unlink(file).catch(() => {
-            throw destinationError();
+            throw storageError();
           });
           assertAuthorized();
           const received = await read(staging, original, readback);
@@ -191,11 +164,11 @@ export function s3BackupDestinationStore(options: {
           return directory;
         },
         async publish() {
-          if (!verified || publishAttempted || disposed) throw destinationError();
+          if (!verified || publishAttempted || disposed) throw storageError();
           publishAttempted = true;
           assertAuthorized();
           const result = await send("PUT", published, { ...verified, file: readback });
-          if (result.status === 412) throw destinationError();
+          if (result.status === 412) throw storageError();
           assertAuthorized();
           await read(published, verified);
         },
@@ -213,7 +186,7 @@ export function s3BackupDestinationStore(options: {
     async open(captureId: string, assertAuthorized: () => void) {
       const key = captureKey(captureId);
       assertAuthorized();
-      const root = await makeScratch(scratchRoot, dataDir);
+      const root = await makeScratch(scratchRoot, dataDir, "nibloft-destination-");
       try {
         assertAuthorized();
         const file = path.join(root, "readback.zip");
