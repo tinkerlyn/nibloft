@@ -103,7 +103,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
 
   app.get<{ Params: { token: string; pageId: string } }>("/:token/pages/:pageId/surface", async (req, reply) => {
     const manifest = db.transaction(() => surfaceManifest(db, surfaceAccess(req, reply).head));
-    return sendSurfaceManifest(req, reply, manifest);
+    return sendSurfaceManifest(reply, manifest);
   });
 
   app.get<{ Params: { token: string; pageId: string; scopeId: string } }>("/:token/pages/:pageId/surface/scopes/:scopeId/items", async (req, reply) => {

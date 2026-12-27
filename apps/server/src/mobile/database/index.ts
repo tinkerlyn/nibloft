@@ -8,7 +8,7 @@ import {
   viewOwnerSchema,
 } from "@nibloft/shared";
 import { z } from "zod";
-import { HttpError, parseBody } from "../../http.js";
+import { HttpError, isNotModified, parseBody } from "../../http.js";
 import { recheckMobileAccess } from "../access.js";
 import { catalogPublicationError } from "../changes/publication.js";
 import type { MobileArea } from "../index.js";
@@ -76,13 +76,8 @@ export const mobileArea: MobileArea = {
           recheckMobileAccess(tx, req);
           return databasePeople(tx, req.mobilePrincipal!, selection, app.config.appSecret);
         });
-        const tag = `"${directory.revision}"`;
-        const condition = req.headers["if-none-match"];
-        reply.header("cache-control", "private, no-cache").header("vary", "authorization").header("etag", tag);
-        if (condition?.trim() === "*" || condition?.match(/(?:W\/)?"[^"]*"/g)?.some((candidate) => candidate === tag || candidate === `W/${tag}`)) {
-          return reply.code(304).send();
-        }
-        return directory;
+        reply.header("cache-control", "private, no-cache").header("vary", "authorization");
+        return isNotModified(reply, `"${directory.revision}"`) ? reply.send() : directory;
       },
     );
 
@@ -107,6 +102,7 @@ export const mobileArea: MobileArea = {
           recheckMobileAccess(tx, req);
           return databaseMembership(tx, req.mobilePrincipal!, { databaseId, owner }, views, app.config.appSecret, Date.now());
         });
+        // Unlike elsewhere, "*" gets the whole answer: only a tag made for this account says what the device has.
         const condition = req.headers["if-none-match"];
         reply.header("cache-control", "private, no-cache").header("vary", "authorization").header("etag", tag);
         if (condition?.match(/(?:W\/)?"[^"]*"/g)?.some((candidate) => candidate === tag || candidate === `W/${tag}`)) return reply.code(304).send();

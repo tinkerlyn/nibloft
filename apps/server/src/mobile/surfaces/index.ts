@@ -130,7 +130,7 @@ export const mobileArea: MobileArea = {
           const { page, role } = authorizedSurface(tx, req);
           return surfaceManifest(tx, v1Head(tx, req, page), surfaceActions(page, role));
         });
-        return sendSurfaceManifest(req, reply, manifest);
+        return sendSurfaceManifest(reply, manifest);
       },
     );
 

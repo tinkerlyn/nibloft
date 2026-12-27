@@ -1,6 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { and, asc, eq, gt, inArray, isNull, or, placeholder } from "drizzle-orm";
-import type { FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyReply } from "fastify";
 import {
   canonicalJson,
   KNOWN_ITEM_TYPES,
@@ -16,7 +16,7 @@ import {
 import { t } from "@nibloft/shared";
 import type { DbLike } from "./db/index.js";
 import { surfaceItems } from "./db/schema.js";
-import { HttpError, notFound } from "./http.js";
+import { HttpError, isNotModified, notFound } from "./http.js";
 import { itemId, invalidSurfaceInput, readScope, scopesInOrder, surfaceEpoch, wireItem, wireScope, type Head } from "./surface-store.js";
 
 export function surfaceManifest(db: DbLike, head: Head, actions?: SurfaceManifest["actions"]): SurfaceManifest | PublicSurfaceManifest {
@@ -33,14 +33,9 @@ export function surfaceManifest(db: DbLike, head: Head, actions?: SurfaceManifes
   return actions ? { ...snapshot, actions, limits: SURFACE_LIMITS } : snapshot;
 }
 
-export function sendSurfaceManifest(req: FastifyRequest, reply: FastifyReply, manifest: SurfaceManifest | PublicSurfaceManifest) {
-  const tag = '"' + createHash("sha256").update(canonicalJson(manifest)).digest("hex") + '"';
-  const condition = req.headers["if-none-match"];
-  reply.header("etag", "W/" + tag);
-  if (condition?.trim() === "*" || condition?.match(/(?:W\/)?"[^"]*"/g)?.some((candidate) => candidate === tag || candidate === "W/" + tag)) {
-    return reply.code(304).send();
-  }
-  return reply.send(manifest);
+export function sendSurfaceManifest(reply: FastifyReply, manifest: SurfaceManifest | PublicSurfaceManifest) {
+  const hash = createHash("sha256").update(canonicalJson(manifest)).digest("hex");
+  return isNotModified(reply, `W/"${hash}"`) ? reply.send() : reply.send(manifest);
 }
 
 type Position = {
