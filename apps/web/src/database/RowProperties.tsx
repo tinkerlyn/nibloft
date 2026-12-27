@@ -11,6 +11,7 @@ import {
 } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { isQueuedPageHeld, useOfflineQueue, withQueuedRow } from "../lib/offline";
+import { readMark, readSince } from "../lib/reads";
 import { Cell } from "./Cell";
 import { cellMutation, dbKey, rowFromDatabase, rowKey, rowQuery, useCellEdits, type RowData } from "./hooks";
 import { PropertyIcon } from "./icons";
@@ -73,6 +74,7 @@ export function RowProperties({
   const createOption = (prop: DatabaseProperty) => async (name: string): Promise<SelectOption> => {
     const options = prop.config.options ?? [];
     const o = newOption(name, options);
+    const since = readMark();
     const { property } = await api<{ property: DatabaseProperty }>(`/databases/${databaseId}/properties/${prop.id}`, {
       method: "PATCH",
       body: { config: { ...prop.config, options: [...options, o] } },
@@ -82,6 +84,7 @@ export function RowProperties({
       { queryKey: dbKey(databaseId) },
       (d) => d && { ...d, properties: d.properties.map((p) => (p.id === property.id ? property : p)) },
     );
+    void qc.invalidateQueries({ queryKey: dbKey(databaseId), predicate: (q) => readSince(q.queryKey, since) });
     await qc.invalidateQueries({ queryKey: key });
     return o;
   };

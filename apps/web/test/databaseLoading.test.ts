@@ -226,6 +226,125 @@ it("reads the row again after answers in another order, for what the server comp
   expect(qc.getQueryState(dbKey("db"))!.isInvalidated).toBe(true);
 });
 
+/** An open view of the database, and every value the row's cells went through on it, while `run` goes on. */
+async function watching(run: () => Promise<void>) {
+  const seen: string[] = [];
+  const look = () => {
+    const now = kept().rows.some((r) => r.id === "a") ? [shown("a"), shown("a", "note"), shown("a", "both")].join(" ") : "gone";
+    if (seen.at(-1) !== now) seen.push(now);
+  };
+  // As drawn: after what happens at once.
+  const stops = [qc.getQueryCache(), qc.getMutationCache()].map((cache) => cache.subscribe(() => queueMicrotask(look)));
+  const stop = new QueryObserver(qc, databaseQuery("db")).subscribe(() => {});
+  await settled();
+  asked = [];
+  seen.length = 0;
+  await run();
+  await settled();
+  stops.forEach((unsubscribe) => unsubscribe());
+  stop();
+  return seen;
+}
+/** What a "database" event does. */
+const told = () => qc.invalidateQueries({ queryKey: dbKey("db") });
+
+it("reads nothing after an edit nobody else interferes with, nor after two cells of a row edited together", async () => {
+  await watching(async () => {
+    edit("mine");
+    await settled();
+    patches[0]!.answer(change("a", { state: "mine" }));
+    await settled();
+    // A card dropped in another column and lane.
+    edit("done");
+    edit("urgent", "note");
+    await settled();
+    patches[1]!.answer(change("a", { state: "done" }));
+    await settled();
+    patches[2]!.answer(change("a", { note: "urgent" }));
+  });
+  expect(asked).toEqual([]);
+  expect([shown("a"), shown("a", "note")]).toEqual(["done", "urgent"]);
+});
+
+it.each([
+  // What a colleague writes in the row while the answer is on its way, and what the cells show in turn (state, note, formula).
+  ["the same cell", { state: "theirs", both: "theirs" }, ["mine  ", "mine  theirs", "theirs  theirs"]],
+  ["another cell", { note: "theirs", both: "mine+theirs" }, ["mine  ", "mine theirs mine+theirs"]],
+])("keeps what was read after an edit when its answer comes late: %s", async (_which, theirs, steps) => {
+  const seen = await watching(async () => {
+    edit("mine");
+    await settled();
+    const answer = change("a", { state: "mine", both: "mine" });
+    change("a", theirs);
+    await told();
+    patches[0]!.answer(answer);
+  });
+  expect(seen).toEqual(steps);
+  expect(kept().rows).toEqual(server.rows);
+  // One read for the event, one after the answer.
+  expect(asked).toHaveLength(2);
+});
+
+it("keeps a row deleted, and the order changed, while an edit's answer was on its way", async () => {
+  await watching(async () => {
+    edit("mine");
+    await settled();
+    const answer = change("a", { state: "mine" });
+    server = { version: server.version + 1, rows: [...server.rows].reverse() };
+    await told();
+    patches[0]!.answer(answer);
+    await settled();
+    expect(kept().rows.map((r) => r.id)).toEqual(["b", "a"]);
+
+    edit("again");
+    await settled();
+    const late = change("a", { state: "again" });
+    server = { version: server.version + 1, rows: server.rows.filter((r) => r.id !== "a") };
+    await told();
+    patches[1]!.answer(late);
+  });
+  expect(kept().rows.map((r) => r.id)).toEqual(["b"]);
+});
+
+it("shows what a colleague wrote when the edit over it is refused", async () => {
+  const seen = await watching(async () => {
+    edit("mine");
+    await settled();
+    change("a", { state: "theirs" });
+    await told();
+    patches[0]!.refuse(new ApiError(423, "locked", "This page is locked"));
+  });
+  expect(seen).toEqual(["mine  ", "theirs  "]);
+});
+
+it("settles on the server's word when it took one's own edits in another order than they were made", async () => {
+  await watching(async () => {
+    // Of one cell: the last typed shows until then.
+    edit("first");
+    edit("second");
+    await settled();
+    const second = change("a", { state: "second" });
+    patches[0]!.answer(change("a", { state: "first" }));
+    await settled();
+    expect(shown("a")).toBe("second");
+    patches[1]!.answer(second);
+    await settled();
+    expect(shown("a")).toBe("first");
+    expect(asked).toHaveLength(1);
+
+    // Of two cells: the later answer lacks the other cell, which never shows its old value.
+    edit("done");
+    edit("urgent", "note");
+    await settled();
+    const note = change("a", { note: "urgent" });
+    patches[2]!.answer(change("a", { state: "done" }));
+    await settled();
+    const seen = await watching(async () => patches[3]!.answer(note));
+    expect(seen).toEqual(["done urgent "]);
+  });
+  expect(kept().rows).toEqual(server.rows);
+});
+
 it("keeps a saved cell when the network goes, instead of the older offline copy", async () => {
   edit("done");
   await settled();
