@@ -55,6 +55,7 @@ export async function verifyDraftAccess(accountId: string, pageId: string, editi
   const locks = lockGeneration(pageId);
   const result = await apiWithSource<{ page: PageDetail }>(`/pages/${encodeURIComponent(pageId)}?offline-access=1`, requestSignal);
   await policies;
+  if (together && result.account && result.account !== accountId) throw draftAccessError();
   const page = result.data.page;
   if (!current() || result.fromOffline || page?.id !== pageId || !page.workspaceId || (editing && (page.locked !== false || !atLeast(page.role, "editor")))) {
     throw draftAccessError();

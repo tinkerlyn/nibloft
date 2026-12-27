@@ -94,10 +94,11 @@ function wasTold(left: Clock) {
 }
 
 /**
- * The page on screen always is. The rest goes by the clock: what a query says of itself waits for a timer, and those of
- * a hidden tab are late.
+ * The page on screen always is, and so are the files: a file open in the reader is asked for by nothing else. The rest
+ * goes by the clock: what a query says of itself waits for a timer, and those of a hidden tab are late.
  */
 const isDue = (query: Query) =>
+  query.queryKey[0] === "file-info" ||
   query.observers.some(
     ({ options: { staleTime, meta } }) => isPageView(meta) || query.isStaleByTime(typeof staleTime === "function" ? staleTime(query) : staleTime),
   );

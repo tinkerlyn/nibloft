@@ -105,9 +105,9 @@ It is the caller's own `id`, as in `GET /api/auth/me`. Personal API tokens, devi
 a session never get it.
 
 The web app must not show or keep an answer made for another account, for example after someone else signed in to the
-same browser from another tab. With the header it compares the account and is done. Without it (an older server) it
-asks `GET /api/auth/me` after each of these answers. An answer that names another account is dropped, and who is signed
-in is asked for before the tab's session ends.
+same browser from another tab. With the header it compares the account and is done. Without it (an older server), or
+where a proxy emptied or repeated it, it asks `GET /api/auth/me` after each of these answers. An answer that names
+another account is dropped, and who is signed in is asked for before the tab's session ends.
 
 The web app also uses a policy again for at most 30 seconds from when it asked for it: for the next page of the same
 space, for the editor's connection, and once after a return to the tab. It stops counting before that when:

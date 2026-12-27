@@ -23,6 +23,7 @@ import { liveStream } from "../src/lib/live-stream";
 import { claimOfflineData } from "../src/lib/offline";
 import { accountAuthorization, authorizationNetwork, holdOpenResource, suspendAuthorization, workspaceAuthorization } from "../src/lib/offline-authorization";
 import { keys, PAGE_VIEW, pageQuery } from "../src/lib/queries";
+import { fileInfoQuery } from "../src/lib/reader";
 import { readSessionInLanguage, watchSessionAccess } from "../src/lib/session";
 import { changingSession } from "../src/lib/session-change";
 
@@ -401,6 +402,44 @@ describe("an answer made for someone else", () => {
     await expect(api("/pages/three")).resolves.toMatchObject({ page: { id: "three" } });
   });
 
+  it("doesn't show either beside an answer that says nothing of whose it is", async () => {
+    await signedIn();
+    const before = route;
+    const held = gate();
+    route = (path, method) => {
+      if (path === "/auth/me") return held.answer.then((response) => response.clone());
+      cookie = path === "/pages/two" ? "bob" : "alice";
+      names = path !== "/pages/three";
+      return before(path, method);
+    };
+    const foreign = expect(api("/pages/two")).rejects.toMatchObject({ code: "offline_access_locked" });
+    await vi.waitFor(() => expect(sent).toContain(SIGNED_IN));
+    const unnamed = api("/pages/three");
+    await vi.waitFor(() => expect(sent).toContain("GET /pages/three"));
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+    cookie = "alice";
+    held.open(await before("/auth/me", "GET"));
+    await foreign;
+    await expect(unnamed).resolves.toMatchObject({ page: { id: "three" } });
+  });
+
+  it.each([
+    ["emptied", ""],
+    ["repeated", "alice, alice"],
+  ])("is told by asking who is signed in where a proxy %s the header", async (_name, header) => {
+    await signedIn();
+    const before = route;
+    route = async (path, method) => {
+      const response = await before(path, method);
+      if (response.headers.has("nibloft-account")) response.headers.set("nibloft-account", header);
+      return response;
+    };
+    expect(await calls(() => api("/pages/two"))).toEqual(["GET /pages/two", SIGNED_IN]);
+    cookie = "bob";
+    await expect(api("/pages/three")).rejects.toMatchObject({ code: "offline_access_locked" });
+    expect(pluginPolicy()).toBeUndefined();
+  });
+
   it("isn't taken for the space's policy, nor by the editor's connection", async () => {
     await signedIn();
     const lost = vi.fn();
@@ -445,6 +484,11 @@ describe("the editor's connection", () => {
     }
     role = "viewer";
     await expect(token()).rejects.toThrow();
+  });
+
+  it("is refused for the text of another account than the one signed in", async () => {
+    await signedIn();
+    await expect(verifyDraftAccess("bob", "one", false, undefined, "together")).rejects.toMatchObject({ code: "offline_access_locked" });
   });
 
   it("asks for the page with the policies that are due, not after them", async () => {
@@ -575,6 +619,19 @@ describe("a return to the tab", () => {
     expect(asked).not.toContain("GET /pages/linked");
   });
 
+  it("asks for the open file, which nothing else would", async () => {
+    const qc = await shown();
+    const before = route;
+    const info = { file: { id: "file" }, page: { id: "one" }, workspace: { id: "space" }, permissions: { canAnnotate: true } };
+    route = (path, method) => (path === "/attachments/file/info" ? Response.json(info, { headers: { "nibloft-account": cookie } }) : before(path, method));
+    const file = new QueryObserver(qc, fileInfoQuery("file"));
+    cleanups.push(file.subscribe(() => {}));
+    await vi.waitFor(() => expect(file.getCurrentResult().data).toBeTruthy());
+    look("hidden");
+    await pass(1_000);
+    expect(await back(qc)).toContain("GET /attachments/file/info");
+  });
+
   it.each<[string, () => unknown]>([
     ["the stream is down", () => (liveStream.connected = false)],
     ["the stream was interrupted meanwhile", () => (liveStream.since = Date.now() + 1)],
@@ -674,6 +731,57 @@ describe("a cold start", () => {
     await waitForClientPolicy();
     expect(sent.filter((call) => call === ACCOUNT)).toHaveLength(2);
     held.open(refusal(500));
+  });
+
+  it("that got no policy opens at the next check of the session, once the server has answered", async () => {
+    watch();
+    const before = route;
+    route = (path, method) => (path.endsWith("/policy") ? refusal(500) : before(path, method));
+    await readSessionInLanguage();
+    expect(accountAuthorization()).toBe("unknown");
+    // Still no answer: still locked.
+    expect(await calls(() => readSessionInLanguage())).toEqual([SIGNED_IN, ACCOUNT]);
+    expect(accountAuthorization()).toBe("unknown");
+    await expect(api("/pages/one")).rejects.toMatchObject({ code: "offline_access_locked" });
+    route = before;
+    await readSessionInLanguage();
+    expect(accountAuthorization()).toBe("legacy");
+    await expect(api("/pages/one")).resolves.toMatchObject({ page: { id: "one" } });
+    // From then on, that check asks for nothing else.
+    expect(await calls(() => readSessionInLanguage())).toEqual([SIGNED_IN]);
+  });
+
+  it("from the offline copy shows the open page once the server has confirmed the session, and not before", async () => {
+    const qc = watch();
+    const before = route;
+    route = (path, method) =>
+      path === "/auth/me"
+        ? Response.json({ user: { id: "alice", role: "member", locale: "en" } }, { headers: { "x-nibloft-offline": "1" } })
+        : before(path, method);
+    await readSessionInLanguage();
+    const one = new QueryObserver(qc, { ...pageQuery("one"), meta: PAGE_VIEW, retry: false });
+    cleanups.push(one.subscribe(() => {}));
+    await vi.waitFor(() => expect(one.getCurrentResult().error).toMatchObject({ code: "offline_access_locked" }));
+    expect(one.getCurrentResult().data).toBeUndefined();
+    route = before;
+    await readSessionInLanguage();
+    await vi.waitFor(() => expect(one.getCurrentResult().data).toMatchObject({ id: "one" }));
+  });
+
+  it("stays locked at each check of the session while another server answers", async () => {
+    watch();
+    await readSessionInLanguage();
+    await api("/pages/one");
+    const before = route;
+    route = (path, method) => (path === "/mobile/discovery" ? Response.json({ instanceId: "b".repeat(32) }) : before(path, method));
+    await pass(31_000);
+    await expect(api("/pages/one")).rejects.toMatchObject({ code: "offline_access_locked" });
+    expect(accountAuthorization()).toBe("locked");
+    for (let i = 0; i < 2; i++) {
+      await pass(31_000);
+      expect(await calls(() => readSessionInLanguage())).toContain(ACCOUNT);
+      expect(accountAuthorization()).toBe("locked");
+    }
   });
 
   it("asks for nothing early where nobody has signed in", async () => {

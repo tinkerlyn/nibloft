@@ -185,8 +185,14 @@ export function expectPrincipalCheck() {
   if (currentSession()?.live) expectAnswer();
 }
 
-/** The account an answer was made for, which the server says of those checked here. Null from an older server. */
-export const answeredAccount = (headers: Headers) => headers.get("nibloft-account");
+/**
+ * The account an answer was made for, which the server says of those checked here. Null from an older server, and where a
+ * proxy emptied or repeated the header: then who is signed in is asked for.
+ */
+export function answeredAccount(headers: Headers) {
+  const account = headers.get("nibloft-account");
+  return account && !account.includes(",") ? account : null;
+}
 /** Whether the server says so. Otherwise who is signed in is asked for after each answer. */
 export const answersNameAccount = () => currentSession()?.named === true;
 
@@ -198,14 +204,15 @@ export async function matchPolicyPrincipal(account: string | null) {
   const owner = currentSession();
   if (!owner?.live) return false;
   const { accountId } = owner.plugins;
-  owner.named = account !== null;
+  const named = (owner.named = account !== null);
   const matches = await verifyPrincipal(accountId, account === accountId);
   if (owner !== currentSession()) return false;
   if (matches === false) {
     endPolicySession(true);
     sessionLost();
   }
-  return matches === true && (!owner.named || account === accountId);
+  // By this answer alone: another one can have been checked meanwhile.
+  return matches === true && (!named || account === accountId);
 }
 
 /** How long a policy goes on counting for the next page of its space, the editor's connection and a return to the tab. */
@@ -284,7 +291,10 @@ export function startPolicySession(accountId: string, guest: boolean, fromOfflin
       const recovered = !current.live;
       current.live = true;
       beginAuthorization(accountId, guest, false);
-      if (recovered) void refreshClientPolicy();
+      // Begun offline: what the server answered before it confirmed the session was refused, and is asked for again.
+      if (recovered) void refreshClientPolicy().then(() => recheckAccess());
+      // Still locked, for example after a read that was cut off: only a policy read now can open the app again.
+      else if (["unknown", "locked"].includes(accountAuthorization())) void refreshClientPolicy();
     }
     return;
   }
