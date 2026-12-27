@@ -225,8 +225,10 @@ the same list, naming the routes and places that go away when an administrator s
   `database/` the views and cells, `buttons/`, `comments/`, `plugins/` their features.
 - A visitor downloads what they need (`lib/screens.ts`): the sign-in page and public forms come with the app itself; public
   pages, the signed-in app (`places.ts`), settings, administration and the graph are loaded when opened, or ahead of time
-  with `preloadPlace(path)`. Of the languages, only English is in the app's code; `lib/i18n.ts` loads the person's own
-  before anything is drawn. Dialogs opened now and then are a file of their own too (`components/LateDialogs.tsx`).
+  with `preloadPlace(path)`. A visit draws the app once the code of its frame and of the place asked for is there, not
+  through a fallback of Suspense, which React keeps on screen for 300 ms (`App.tsx`). Of the languages, only English is in
+  the app's code; `lib/i18n.ts` loads the person's own before anything is drawn. Dialogs opened now and then are a file of
+  their own too (`components/LateDialogs.tsx`).
   `vite.chunks.ts` keeps the number of files the app starts with small, and the libraries in files of their own, which most
   changes to the app leave alone, so that an update needn't download them again. They do change when a library is updated,
   or when the app uses another part of one or imports them in another order.

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { signOut } from "./lib/session-actions";
 import { useSession } from "./lib/session";
@@ -12,12 +12,13 @@ import { PublicFormPage } from "./pages/PublicFormPage";
 import { ConfirmEmailPage } from "./pages/ConfirmEmailPage";
 import { ChunkErrorBoundary } from "./components/ChunkErrorBoundary";
 import { t } from "@nibloft/shared";
-import { AppShell, preloadApp, preloadPlace, preloadRest, PublicPage, SetupAssistantPage } from "./lib/screens";
+import { AppShell, placeLoaded, preloadApp, preloadPlace, preloadRest, PublicPage, SetupAssistantPage } from "./lib/screens";
 import { placeRoutes } from "./routes";
 import { accountAuthorization, authorizationGeneration, authorizationVersion, subscribeAuthorization } from "./lib/offline-authorization";
 import { isWaitingForServer, subscribeServerWait } from "./lib/server-identity";
 import { offlineAccessMessage } from "./lib/offline-access-message";
 import { returnAfterLogin } from "./lib/login-return";
+import { QUIET } from "./page-types/Opening";
 
 // The Notebook surface alone on a memory store, for development (src/surface/dev). The constant condition lets the
 // production build drop it entirely.
@@ -65,6 +66,16 @@ export function App() {
   return <PrivateApp />;
 }
 
+/** While the app starts: nothing at first, and words once it takes long. */
+function Starting() {
+  const [said, setSaid] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSaid(true), QUIET);
+    return () => clearTimeout(timer);
+  }, []);
+  return <div className="flex h-full items-center justify-center text-sm text-neutral-500">{said && t("common.loading")}</div>;
+}
+
 function PrivateApp() {
   const { user, needsSetup, loading, signingOut, refresh } = useSession();
   useSyncExternalStore(subscribeAuthorization, authorizationVersion);
@@ -72,12 +83,19 @@ function PrivateApp() {
   const authorization = accountAuthorization();
   const location = useLocation();
   const account = user?.id;
+  /** For whom the code of the app was waited for, whether it came or not. */
+  const [started, setStarted] = useState<string>();
   useEffect(() => {
     if (loading) return;
     if (!user) return preloadApp();
     // At once, the app's frame and the place asked for; the rest once that is there.
-    void preloadPlace(window.location.pathname);
-    return preloadRest(user);
+    let left = false;
+    void preloadPlace(window.location.pathname).then(() => left || setStarted(user.id));
+    const stopRest = preloadRest(user);
+    return () => {
+      left = true;
+      stopRest();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each account, not at each reading of the session
   }, [loading, account]);
   if (signingOut)
@@ -86,8 +104,7 @@ function PrivateApp() {
         {t("offline.signOutPending")}
       </div>
     );
-  const loadingScreen = <div className="flex h-full items-center justify-center text-sm text-neutral-500">{t("common.loading")}</div>;
-  if (loading) return loadingScreen;
+  if (loading) return <Starting />;
 
   if (needsSetup) {
     return (
@@ -128,10 +145,14 @@ function PrivateApp() {
     );
   }
 
+  // Waited for here and not by Suspense, which keeps its loading state for 300 ms even when the code comes the next moment.
+  // Only at the start: later, a place stays until the code of the next one is there (routes.tsx). The consent page needs none of it.
+  if (started !== user.id && location.pathname !== "/oauth/authorize" && !placeLoaded(location.pathname)) return <Starting />;
+
   return (
     <ChunkErrorBoundary resetOn={location.key}>
-      {/* The same screen as while the session is read: nothing changes on screen until the app's frame is there. */}
-      <Suspense fallback={loadingScreen}>
+      {/* For what failed to load above, and is asked for once more. */}
+      <Suspense fallback={<Starting />}>
         <Routes key={authorizationGeneration()}>
           {/* Signed in while the login page was open: go where the visitor was headed (a consent page, a shared link). */}
           <Route path="/login" element={<Navigate to={returnAfterLogin(location.state)} replace />} />
