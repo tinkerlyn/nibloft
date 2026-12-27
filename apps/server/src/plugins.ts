@@ -1,5 +1,5 @@
 import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
-import { fetchLinkPreview, previewAddress } from "./link-preview.js";
+import { fetchLinkPreview, LINK_PREVIEWS_PER_MINUTE, previewAddress } from "./link-preview.js";
 import { isPrivateAddress, outboundRequest } from "./net.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -306,9 +306,6 @@ interface Installed {
   runtime: Runtime | null;
   error: string | null;
 }
-
-/** Previews of links a person may ask of plugins in a minute, as many as link chips allow. */
-const LINK_PREVIEWS_PER_MINUTE = 60;
 
 export class PluginManager {
   private previewAllowed = minuteLimiter(LINK_PREVIEWS_PER_MINUTE);

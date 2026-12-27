@@ -3,8 +3,8 @@ import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import * as Y from "yjs";
-import { isBareUrl, linkCards, linkHref, normalizeHref, safeHref } from "@nibloft/shared";
-import { Client, makeApp, setupAdmin } from "./helpers.js";
+import { isBareUrl, linkCards, linkHref, normalizeHref, safeHref, tIn } from "@nibloft/shared";
+import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { extractLinkMeta, fallbackPreview, fetchLinkPreview } from "../src/link-preview.js";
 import { toMarkdown } from "../src/markdown.js";
 import { parseHtml } from "../src/html-in.js";
@@ -256,5 +256,16 @@ describe("GET /api/link-preview", () => {
     const local = await boris.get(`/api/link-preview?url=${encodeURIComponent("http://127.0.0.1:1/secret")}`);
     expect(local.statusCode).toBe(200);
     expect(local.json().preview).toMatchObject({ title: "127.0.0.1", description: "", image: null });
+  });
+
+  it("allows each person sixty a minute, whoever else is at their address", async () => {
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
+    // Refused without a request, as it is on this machine.
+    const preview = (client: Client) => client.get(`/api/link-preview?url=${encodeURIComponent("http://127.0.0.1/")}`);
+    for (let i = 0; i < 60; i++) expect((await preview(alice)).statusCode).toBe(200);
+    const refused = await preview(alice);
+    expect(refused.statusCode).toBe(429);
+    expect(refused.json()).toMatchObject({ error: "too_many_requests", message: tIn("fr", "error.tooManyRequests") });
+    expect((await preview(boris)).statusCode).toBe(200);
   });
 });
