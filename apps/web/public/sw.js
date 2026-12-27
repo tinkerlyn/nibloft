@@ -145,12 +145,14 @@ function updateSession(update) {
 function endSession() {
   apiVersion++;
   sessionEnds++;
+  forgetReadAhead();
   return updateSession(() => caches.delete(API_CACHE));
 }
 
 function holdSession() {
   apiVersion++;
   sessionEnds++;
+  forgetReadAhead();
   return updateSession(async () => (await caches.open(SESSION_CACHE)).put(HELD_SESSION, new Response()));
 }
 
@@ -167,7 +169,12 @@ const signOutPending = () => caches.match(PENDING_SIGN_OUT, { cacheName: SESSION
  * names that same account. Refusing it would leave the page on the sign-in form.
  */
 async function rememberSession(copy, version, ends) {
-  const user = (await copy.clone().json().catch(() => null))?.user;
+  const user = (
+    await copy
+      .clone()
+      .json()
+      .catch(() => null)
+  )?.user;
   // Not a session, for example a proxy's own page: nothing to keep, and nothing that can still stand once outdated.
   if (!user?.id) return version === apiVersion;
   const stands = () => ends === sessionEnds && (version === apiVersion || user.id === account);
@@ -179,6 +186,7 @@ async function rememberSession(copy, version, ends) {
     if (lastUser?.id !== user.id) {
       account = user.id;
       version = ++apiVersion;
+      forgetReadAhead();
       await caches.delete(API_CACHE);
     }
     await (await caches.open(API_CACHE)).put(ME, copy);
@@ -187,22 +195,65 @@ async function rememberSession(copy, version, ends) {
   });
 }
 
+/**
+ * What the app read ahead (lib/prefetch.ts), for a page the person only pointed at: in memory, by address, a few at a
+ * time. It is kept for offline use once they open that page.
+ */
+const readAhead = new Map();
+const READ_AHEAD = 20;
+// The pages, databases and files opened since the worker started.
+const opened = new Set();
+// Only opening it asks for one of these, and always does: a link that shows a page's title reads the page itself.
+const OPENING = /^\/api\/(?:pages\/([^/]+)\/(?:visit|backlinks)|(?:databases|attachments)\/([^/]+))$/;
+const isAhead = (req) => req.headers?.get("x-nibloft-ahead") === "1";
+const resourceOf = (url) => /^\/api\/(?:databases\/[^/]+\/rows|pages|databases|attachments)\/([^/]+)/.exec(new URL(url).pathname)?.[1];
+
+function forgetReadAhead() {
+  readAhead.clear();
+  opened.clear();
+}
+
+function noteOpening(req, { pathname }) {
+  const [, page, other] = (!isAhead(req) && OPENING.exec(pathname)) || [];
+  const id = page || other;
+  if (!id) return Promise.resolve();
+  opened.add(id);
+  const held = [...readAhead].filter(([url]) => resourceOf(url) === id);
+  for (const [url] of held) readAhead.delete(url);
+  return Promise.all(held.map(async ([, { req, copy, version }]) => (await openApiCache(version))?.put(req, copy)));
+}
+
+function holdReadAhead(req, copy, version) {
+  readAhead.delete(req.url);
+  readAhead.set(req.url, { req, copy, version });
+  if (readAhead.size > READ_AHEAD) readAhead.delete(readAhead.keys().next().value);
+}
+
+async function openApiCache(version) {
+  const cache = await updateSession(async () => ((await caches.has(API_CACHE)) ? caches.open(API_CACHE) : null));
+  // If the session ends during put(), this handle points to the deleted cache.
+  return !cache || (await signOutPending()) || version !== apiVersion ? null : cache;
+}
+
 async function rememberApiResponse(req, res, version) {
   // Don't keep answers marked no-store or partial responses such as PDF ranges.
   const keep = !noStore(res);
   const copy = res.ok && keep && res.status !== 206 ? res.clone() : null;
   if (!copy && keep && ![401, 403, 404, 410].includes(res.status)) return;
-  const cache = await updateSession(async () => ((await caches.has(API_CACHE)) ? caches.open(API_CACHE) : null));
-  // If the session ends during put(), this handle points to the deleted cache.
-  if (!cache || (await signOutPending()) || version !== apiVersion) return;
-  if (copy) await cache.put(req, copy);
-  else await cache.delete(req);
+  const cache = await openApiCache(version);
+  if (!cache) return;
+  if (!copy) {
+    readAhead.delete(req.url);
+    await cache.delete(req);
+  } else if (isAhead(req) && !(await cache.match(req)) && !opened.has(resourceOf(req.url))) holdReadAhead(req, copy, version);
+  else await cache.put(req, copy);
 }
 
 async function cachedApiResponse(req, version) {
   await sessionUpdates;
   const hit = await caches.match(req, { cacheName: API_CACHE });
-  if (!hit || noStore(hit) || (await signOutPending()) || (await caches.match(HELD_SESSION, { cacheName: SESSION_CACHE })) || version !== apiVersion) return Response.error();
+  if (!hit || noStore(hit) || (await signOutPending()) || (await caches.match(HELD_SESSION, { cacheName: SESSION_CACHE })) || version !== apiVersion)
+    return Response.error();
   // Tells the app this answer comes from the offline copy.
   const headers = new Headers(hit.headers);
   headers.set("x-nibloft-offline", "1");
@@ -242,6 +293,7 @@ self.addEventListener("fetch", (event) => {
     if (req.method === "GET" || req.method === "HEAD") event.respondWith(fetch(req, { cache: "no-store" }));
     return;
   }
+  event.waitUntil(noteOpening(req, url).catch(() => {}));
   if (req.method !== "GET") return;
   if (url.pathname.startsWith("/collab")) return;
 

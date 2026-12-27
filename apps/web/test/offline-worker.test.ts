@@ -62,13 +62,15 @@ function worker() {
           claim: async () => {},
           async get(id: string) {
             const allowed = assetAccess.get(id);
-            return allowed && {
-              postMessage(message: { type: string; accountId: string; path: string }, [port]: MessagePort[]) {
-                if (message.type !== "nibloft:offline-asset") throw new Error("Unexpected worker message");
-                port!.postMessage(allowed(message.accountId, message.path));
-                port!.close();
-              },
-            };
+            return (
+              allowed && {
+                postMessage(message: { type: string; accountId: string; path: string }, [port]: MessagePort[]) {
+                  if (message.type !== "nibloft:offline-asset") throw new Error("Unexpected worker message");
+                  port!.postMessage(allowed(message.accountId, message.path));
+                  port!.close();
+                },
+              }
+            );
           },
         },
         addEventListener: (type: string, listener: (event: WorkerEvent) => void) => listeners.set(type, listener),
@@ -82,11 +84,15 @@ function worker() {
     caches,
     assetAccess,
     /** A request as the browser makes it: `Request` cannot be given a destination, so a plain object stands for it. */
-    async request(path: string, init: { mode?: RequestMode; destination?: RequestDestination; guarded?: boolean; clientId?: string } = {}) {
+    async request(
+      path: string,
+      init: { mode?: RequestMode; destination?: RequestDestination; guarded?: boolean; clientId?: string; ahead?: boolean; method?: string } = {},
+    ) {
       const work: Promise<unknown>[] = [];
       let result: Promise<Response> | undefined;
       const headers = new Headers(init.guarded === false ? {} : { "x-nibloft-app-read": "1" });
-      const request = { url: origin + path, method: "GET", mode: init.mode ?? "cors", destination: init.destination ?? "", headers } as Request;
+      if (init.ahead) headers.set("x-nibloft-ahead", "1");
+      const request = { url: origin + path, method: init.method ?? "GET", mode: init.mode ?? "cors", destination: init.destination ?? "", headers } as Request;
       listeners.get("fetch")!({
         request,
         clientId: init.clientId,
@@ -185,6 +191,51 @@ describe("the service worker's offline copies", () => {
     await cache.put(attachment, response());
     sw.fetch.mockRejectedValueOnce(new TypeError("Offline"));
     expect((await sw.request(attachment)).type).toBe("error");
+  });
+
+  describe("of what was read ahead of a click", () => {
+    const [detail, database, comments] = ["/api/pages/p1", "/api/databases/p1", "/api/pages/p1/comments"];
+    async function pointedAt(...paths: string[]) {
+      const sw = worker();
+      const cache = await sw.caches.open(apiCache);
+      sw.fetch.mockImplementation(async (request) => Response.json({ from: new URL(request.url).pathname }));
+      for (const path of paths) expect((await sw.request(path, { ahead: true })).ok).toBe(true);
+      return { sw, kept: async (path: string) => !!(await cache.match(path)), cache };
+    }
+
+    it("are kept once the page is opened, not before", async () => {
+      const { sw, kept } = await pointedAt(detail, database, "/api/pages/p2");
+      // A link that shows its title.
+      await sw.request("/api/pages/p3");
+      for (const path of [detail, database, "/api/pages/p2"]) expect(await kept(path)).toBe(false);
+      sw.fetch.mockRejectedValueOnce(new TypeError("Offline"));
+      expect((await sw.request(detail)).type).toBe("error");
+
+      await sw.request("/api/pages/p1/visit", { method: "POST" });
+      for (const path of [detail, database]) expect(await kept(path)).toBe(true);
+      expect(await kept("/api/pages/p2")).toBe(false);
+      // What was still on its way then.
+      await sw.request(comments, { ahead: true });
+      expect(await kept(comments)).toBe(true);
+    });
+
+    it("replace the one of a page opened before, and go when it is refused", async () => {
+      const { sw, kept, cache } = await pointedAt();
+      await cache.put(detail, new Response("old"));
+      await sw.request(detail, { ahead: true });
+      expect(await (await cache.match(detail))!.json()).toEqual({ from: detail });
+      sw.fetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
+      await sw.request(detail, { ahead: true });
+      expect(await kept(detail)).toBe(false);
+    });
+
+    it("are gone with the session", async () => {
+      const { sw, kept } = await pointedAt(detail);
+      await sw.endSession();
+      await sw.caches.open(apiCache);
+      await sw.request("/api/pages/p1/visit", { method: "POST" });
+      expect(await kept(detail)).toBe(false);
+    });
   });
 
   it("holds cached data on a live session 401, including attachments", async () => {

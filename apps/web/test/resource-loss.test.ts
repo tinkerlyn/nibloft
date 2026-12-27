@@ -4,10 +4,12 @@ import * as Y from "yjs";
 import type { PageDetail } from "@nibloft/shared";
 import { cellMutation, pendingCells } from "../src/database/hooks";
 import { authorizedCollab } from "../src/editor/authorized-collab";
-import { api } from "../src/lib/api";
+import { api, isOnline } from "../src/lib/api";
 import { endPolicySession, startPolicySession, waitForClientPolicy } from "../src/lib/client-policy";
 import { captureContentAccess } from "../src/lib/content-access";
 import { mayUseDraft, verifyDraftAccess } from "../src/lib/draft-access";
+import { createWarmer } from "../src/lib/prefetch";
+import { PAGE_VIEW, pageQuery } from "../src/lib/queries";
 import { uploadImportFiles } from "../src/lib/file-import";
 import { claimOfflineData, flush, parkPageEdit, sendOrQueue } from "../src/lib/offline";
 import { readJournal } from "../src/lib/offline-journal";
@@ -16,6 +18,7 @@ import {
   authorizationGeneration,
   authorizationNetwork,
   holdOpenResource,
+  hasPageAccessLoss,
   holdSplitView,
   invalidatePageAuthorization,
   recordPageAuthorization,
@@ -26,6 +29,8 @@ import { attachmentAccessId, mayServeOfflineAsset } from "../src/lib/resource-au
 import { watchSessionAccess } from "../src/lib/session";
 import { inkRecoveryScope } from "../src/team-draft-recovery/ink-scope";
 
+vi.mock("../src/page-types/registry", () => ({ preloadSurface: async () => {} }));
+vi.mock("../src/lib/screens", () => ({ preloadPlace: async () => {} }));
 vi.hoisted(() => vi.stubGlobal("document", { querySelector: () => null, documentElement: { style: {} } }));
 
 // The whole app is mounted under `authorizationGeneration()` (App.tsx): while it stays the same, the open page keeps its
@@ -797,6 +802,140 @@ describe("a lock", () => {
     await flush(true);
     expect(sent).toContain("PATCH /pages/open");
     expect(readJournal("alice")).toMatchObject({ heldPages: ["open"], changes: [{ body: { title: "Typed offline" } }] });
+  });
+});
+
+describe("pointing at a page without opening it", () => {
+  let qc: QueryClient;
+  let warm: ReturnType<typeof createWarmer>;
+  const list = () => (qc.getQueryData<{ id: string }[]>(["pages", "space"]) ?? []).map(({ id }) => id);
+  beforeEach(() => {
+    qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    cleanups.push(() => qc.clear(), watchSessionAccess(qc));
+    const pages = ["parent", "gone"].map((id) => ({ id, kind: "page", workspaceId: "space" }));
+    qc.setQueryData(["pages", "space"], pages);
+    const sidebar = new QueryObserver(qc, {
+      queryKey: ["pages", "space"],
+      queryFn: () => pages.filter(({ id }) => !hasPageAccessLoss(id)),
+      staleTime: Infinity,
+    });
+    cleanups.push(sidebar.subscribe(() => {}));
+    warm = createWarmer(qc);
+    const before = route;
+    route = (path, method, init) => (/\/(comments|backlinks)$/.test(path) ? Response.json({ threads: [], pages: [] }) : before(path, method, init));
+  });
+  const nothingHappened = async (fences: ReturnType<typeof watch>) => {
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(fences.app).not.toHaveBeenCalled();
+    expect(authorizationGeneration()).toBe(fences.generation);
+    expect(list()).toEqual(["parent", "gone"]);
+    expect(values.get("nibloft-offline-denied-pages:alice")).toBeUndefined();
+  };
+  /** Opens it as the page view does. */
+  const open = (id: string) => {
+    const view = new QueryObserver(qc, { ...pageQuery(id), meta: PAGE_VIEW });
+    cleanups.push(view.subscribe(() => {}));
+    return view;
+  };
+
+  it.each([403, 404])("that is refused with %i takes nothing away, and opening it does", async (status) => {
+    refuse(status, "gone");
+    const fences = watch();
+    sent.length = 0;
+    await warm("/page/gone");
+    await nothingHappened(fences);
+    // Not even the lists are asked for again.
+    expect(sent.sort()).toEqual(["GET /pages/gone", "GET /pages/gone/backlinks", "GET /pages/gone/comments"]);
+
+    const view = open("gone");
+    await vi.waitFor(() => expect(view.getCurrentResult()).toMatchObject({ isError: true, error: { status } }));
+    expect(list()).toEqual(["parent"]);
+  });
+
+  it("does so too when it is opened before the answer", async () => {
+    const [answer, before] = [gate(), route];
+    route = (path, method, init) => (path === "/pages/gone" ? answer.answer.then((response) => response.clone()) : before(path, method, init));
+    const pointing = warm("/page/gone");
+    const view = open("gone");
+    answer.open(refusal(404));
+    await pointing;
+    await vi.waitFor(() => expect(view.getCurrentResult()).toMatchObject({ isError: true, error: { status: 404 } }));
+    expect(list()).toEqual(["parent"]);
+  });
+
+  it("leaves a link that shows its title as it is, and what it shows is asked for again on opening", async () => {
+    const link = new QueryObserver(qc, { ...pageQuery("gone"), staleTime: Infinity });
+    cleanups.push(link.subscribe(() => {}));
+    await vi.waitFor(() => expect(link.getCurrentResult().data).toBeTruthy());
+    qc.setQueryData(pageQuery("gone").queryKey, (page) => page && { ...page }, { updatedAt: Date.now() - 60_000 });
+    const drawn: unknown[] = [];
+    // As React reads it: when told of a change, not what the change was.
+    cleanups.push(
+      link.subscribe(() => {
+        const { data, isError } = link.getCurrentResult();
+        drawn.push(!!data && !isError);
+      }),
+    );
+    refuse(404, "gone");
+    const fences = watch();
+    await warm("/page/gone");
+    await nothingHappened(fences);
+    expect(drawn.every(Boolean)).toBe(true);
+    expect(link.getCurrentResult()).toMatchObject({ isError: false, data: { id: "gone" } });
+
+    const view = open("gone");
+    await vi.waitFor(() => expect(view.getCurrentResult()).toMatchObject({ isError: true }));
+    expect(list()).toEqual(["parent"]);
+  });
+
+  it("above the open one, with a lowered role or in another space, doesn't restart the app", async () => {
+    await api("/pages/parent");
+    const before = route;
+    for (const change of [{ role: "viewer" }, { workspaceId: "elsewhere" }]) {
+      route = (path, method, init) => (path === "/pages/parent" ? Response.json({ page: detail("parent", change) }) : before(path, method, init));
+      const fences = watch();
+      await warm("/page/parent");
+      await nothingHappened(fences);
+      expect(qc.getQueryData(["page", "parent"])).toBeUndefined();
+    }
+    const fences = watch();
+    open("parent");
+    await vi.waitFor(() => expect(fences.app).toHaveBeenCalled());
+  });
+
+  it("shared from a space the person isn't in doesn't restart the app, and is loaded ahead once that is known", async () => {
+    const before = route;
+    route = (path, method, init) =>
+      path === "/auth/workspaces/foreign/policy"
+        ? refusal(404)
+        : /^\/pages\/shared\d$/.test(path)
+          ? Response.json({ page: detail(path.split("/")[2]!, { workspaceId: "foreign" }) })
+          : before(path, method, init);
+    const fences = watch();
+    sent.length = 0;
+    await warm("/page/shared1");
+    await nothingHappened(fences);
+    expect(sent).not.toContain("GET /auth/workspaces/foreign/policy");
+    await api("/pages/shared1").catch(() => {});
+    await warm("/page/shared2");
+    expect(qc.getQueryData(["page", "shared2"])).toMatchObject({ id: "shared2" });
+  });
+
+  it("without a network says nothing of it, and a refusal to answer now doesn't hold back the click", async () => {
+    const before = route;
+    route = (path, method, init) => (path.startsWith("/pages/gone") ? Promise.reject(new TypeError("Failed to fetch")) : before(path, method, init));
+    const fences = watch();
+    await warm("/page/gone");
+    await nothingHappened(fences);
+    expect(isOnline()).toBe(true);
+
+    route = (path, method, init) =>
+      path.startsWith("/pages/parent")
+        ? Response.json({ error: "too_many_requests" }, { status: 429, headers: { "retry-after": "60" } })
+        : before(path, method, init);
+    await createWarmer(qc)("/page/parent");
+    route = before;
+    await expect(api("/pages/parent")).resolves.toBeTruthy();
   });
 });
 

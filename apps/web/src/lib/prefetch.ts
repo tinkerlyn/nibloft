@@ -1,11 +1,11 @@
 import { useEffect } from "react";
-import { useQueryClient, type FetchQueryOptions, type QueryClient, type QueryKey } from "@tanstack/react-query";
+import { useQueryClient, type FetchQueryOptions, type QueryClient, type QueryFunction, type QueryKey } from "@tanstack/react-query";
 import type { PageDetail } from "@nibloft/shared";
 import { commentsQuery } from "../comments/queries";
 import { databaseQuery, dbKey, rowFromDatabase, rowQuery } from "../database/hooks";
 import { preloadSurface } from "../page-types/registry";
 import { tasksQuery } from "../tasks/queries";
-import { ApiError, isOnline } from "./api";
+import { ApiError, isOnline, readAhead } from "./api";
 import { hasPageAccessLoss } from "./offline-authorization";
 import { isPlacePath } from "./panes";
 import { backlinksQuery, graphQuery, isPageView, keys, knownPage, libraryQuery, pageQuery } from "./queries";
@@ -19,7 +19,9 @@ import { preloadPlace } from "./screens";
  * is drawn. Something else that opens a place says which with `data-prefetch="/page/<id>"`. The pointer has to rest on it
  * for a moment, or the keyboard to reach it; pressing it starts at once. What is loaded goes in the query cache, under
  * the same keys and with the same requests and access checks as when the place is opened. Reading is not visiting
- * (lib/visit.ts), and a request that fails leaves no trace. Public pages have no such listener.
+ * (lib/visit.ts), and pointing changes nothing on screen: what can't be read any more is only taken off it when the
+ * place is opened (`readAhead` in lib/api.ts). Nor is anything kept for offline use before that (public/sw.js). Public
+ * pages have no such listener.
  */
 
 /** How long the pointer rests on a target before it is loaded: less, and moving down a list loads all of it. */
@@ -31,6 +33,8 @@ const FRESH = 10_000;
 /** Databases can be large: they are kept longer, and only so many are loaded ahead in a minute. */
 const DATABASE_FRESH = 30_000;
 const DATABASES_PER_MINUTE = 10;
+/** What nobody opened leaves the memory after this long. Opening it gives it the time its view asks for. */
+const KEPT = 60_000;
 /** After a failure (no network, a server that is down or asks to wait), nothing is loaded ahead for this long. */
 const PAUSE = 30_000;
 
@@ -108,13 +112,11 @@ export function watchPointing(intent: Intent) {
     pointerover: (event: PointerEvent) => intent.rest(event.buttons ? null : targetOf(event.target)),
     // Out of the window.
     pointerout: (event: PointerEvent) => event.relatedTarget === null && intent.rest(null),
-    // Also the first touch of a finger.
-    pointerdown: (event: PointerEvent) => intent.press(targetOf(event.target)),
+    // Not a finger, which may be about to scroll: one that stays is like a pointer that rests (it is "over" as it lands).
+    pointerdown: (event: PointerEvent) => event.pointerType !== "touch" && intent.press(targetOf(event.target)),
     dragstart: () => intent.rest(null),
-    focusin: (event: FocusEvent) => {
-      const target = targetOf(event.target);
-      if (target) intent.rest(target);
-    },
+    // Also on a button between two links: with Tab held down, none of them is loaded.
+    focusin: (event: FocusEvent) => intent.rest(targetOf(event.target)),
   };
   const all = Object.entries(listeners) as [string, EventListener][];
   for (const [type, listener] of all) document.addEventListener(type, listener, { passive: true });
@@ -130,16 +132,37 @@ export function createWarmer(qc: QueryClient): Warm {
 
   async function read<T, K extends QueryKey>(options: FetchQueryOptions<T, Error, T, K>, staleTime = FRESH) {
     const { queryKey } = options;
-    const before = qc.getQueryState<T>(queryKey);
-    await qc.prefetchQuery({ ...options, staleTime });
-    const query = qc.getQueryCache().find<T>({ queryKey, exact: true });
-    if (query?.state.status !== "error" || query.state === before) return;
-    const { error } = query.state;
-    const refused = error instanceof ApiError && [401, 403, 404].includes(error.status);
+    const queryFn = options.queryFn as QueryFunction<T, K>;
+    const find = () => qc.getQueryCache().find<T>({ queryKey, exact: true });
+    // What showed it all along, as a link or a tab does with a page's title, hasn't opened it.
+    const showing = new Set(find()?.observers);
+    const opened = () => !!find()?.observers.some((observer) => !showing.has(observer));
+    let failure: unknown;
+    await qc.prefetchQuery({
+      ...options,
+      staleTime,
+      gcTime: KEPT,
+      queryFn: async (context) => {
+        try {
+          return await readAhead(
+            () => !opened(),
+            () => queryFn(context),
+          );
+        } catch (error) {
+          failure = error;
+          // As if it had not been asked for: opening the place asks again, and reports what is wrong.
+          if (!opened()) void find()?.cancel({ revert: true, silent: true });
+          throw error;
+        }
+      },
+    });
+    if (!failure) return;
+    const refused = failure instanceof ApiError && [401, 403, 404].includes(failure.status);
     if (!refused) pausedUntil = Date.now() + PAUSE;
-    // As if it had not been asked for: opening the place asks again, and reports what is wrong.
-    if (!refused && before && query.state.data !== undefined) query.setState({ status: "success", error: null, isInvalidated: before.isInvalidated });
-    else if (!query.getObserversCount()) qc.removeQueries({ queryKey, exact: true });
+    const query = find();
+    if (!query || opened()) return;
+    if (!query.getObserversCount() && (refused || query.state.data === undefined)) qc.removeQueries({ queryKey, exact: true });
+    else if (refused) query.invalidate();
   }
 
   async function database(id: string) {

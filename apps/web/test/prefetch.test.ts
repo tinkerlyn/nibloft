@@ -1,6 +1,7 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import type { DatabaseData, PageSummary } from "@nibloft/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { databaseQuery } from "../src/database/hooks";
 import { createIntent, createWarmer, mayPrefetch, targetOf, watchPointing } from "../src/lib/prefetch";
 import { keys, PAGE_VIEW, pageQuery } from "../src/lib/queries";
 import { preloadPlace } from "../src/lib/screens";
@@ -112,7 +113,7 @@ describe("when it is loaded", () => {
     expect(warmed).toEqual(["/page/a"]);
   });
 
-  it("at once when pressed, by a mouse or a finger, and once with the hover before it", () => {
+  it("at once when pressed, and once with the hover before it", () => {
     happen("pointerdown", drawn({ prefetch: "/page/a" }));
     expect(warmed).toEqual(["/page/a"]);
     over("b");
@@ -120,6 +121,33 @@ describe("when it is loaded", () => {
     happen("pointerdown", drawn({ href: "/page/b" }));
     vi.advanceTimersByTime(500);
     expect(warmed).toEqual(["/page/a", "/page/b"]);
+  });
+
+  it("under a finger that stays, not one that scrolls or only taps", () => {
+    const touch = (type: string, id: string, more?: object) => happen(type, drawn({ href: `/page/${id}` }), { pointerType: "touch", ...more });
+    for (const id of ["a", "b"]) {
+      touch("pointerover", id);
+      touch("pointerdown", id, { buttons: 1 });
+      vi.advanceTimersByTime(60);
+      // The browser takes the finger over to scroll, or it is lifted.
+      touch("pointerout", id, { relatedTarget: null });
+      vi.advanceTimersByTime(500);
+    }
+    expect(warmed).toEqual([]);
+    touch("pointerover", "c");
+    touch("pointerdown", "c", { buttons: 1 });
+    vi.advanceTimersByTime(100);
+    expect(warmed).toEqual(["/page/c"]);
+  });
+
+  it("not with Tab held down, over links and the buttons between them", () => {
+    for (let i = 0; i < 20; i++) {
+      happen("focusin", drawn({ href: `/page/p${i}` }));
+      vi.advanceTimersByTime(40);
+      happen("focusin", drawn(null));
+      vi.advanceTimersByTime(80);
+    }
+    expect(warmed).toEqual([]);
   });
 
   it("when the keyboard stays on it", () => {
@@ -329,6 +357,16 @@ describe("what is loaded", () => {
     vi.advanceTimersByTime(30_000);
     await warm("/page/other");
     expect(paths()).toContain("/pages/other");
+  });
+
+  it("nothing for long in memory, unless it is opened", async () => {
+    await warm("/page/db0");
+    await warm("/page/db1");
+    const close = new QueryObserver(qc, databaseQuery("db1")).subscribe(() => {});
+    close();
+    vi.advanceTimersByTime(61_000);
+    expect(qc.getQueryData(["database", "db0"])).toBeUndefined();
+    expect(qc.getQueryData(["database", "db1"])).toBeDefined();
   });
 
   it("leaves what is on screen alone when the answer is the same", async () => {

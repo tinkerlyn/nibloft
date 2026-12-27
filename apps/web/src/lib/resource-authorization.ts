@@ -14,6 +14,7 @@ import {
   recordCachedPageAuthorization,
   recordPageAuthorization,
   workspaceAuthorization,
+  wouldTakeAccess,
 } from "./offline-authorization";
 import { ROW_PATH } from "./offline-journal";
 
@@ -147,12 +148,20 @@ export async function admitPage(id: string, workspaceId: string, editable: boole
   return stillCurrent(editable) && recordPageAuthorization(id, workspaceId, editable, canUnlock);
 }
 
-export async function admitLiveResource(path: string, data: unknown, stillCurrent: StillCurrent, readPage: (id: string) => Promise<PageDetail | undefined>) {
+/** `unseen`: while it holds, nobody opened this (lib/prefetch.ts): it is only admitted where that takes nothing away. */
+export async function admitLiveResource(
+  path: string,
+  data: unknown,
+  stillCurrent: StillCurrent,
+  readPage: (id: string) => Promise<PageDetail | undefined>,
+  unseen?: () => boolean,
+) {
   if (!hasAuthorizationSession() || !data || typeof data !== "object") return true;
   const requestedPage = pageDetailPath.exec(path)?.[1];
   const page = requestedPage && (data as { page?: PageDetail }).page;
   if (page && page.id === requestedPage && page.workspaceId) {
     const canWrite = atLeast(page.role, "editor");
+    if (unseen?.() && wouldTakeAccess(page.id, page.workspaceId, canWrite)) return false;
     return admitPage(page.id, page.workspaceId, canWrite && !page.locked, stillCurrent, false, canWrite && page.locked);
   }
   const workspace = workspacePath.exec(path)?.[1];
@@ -169,6 +178,7 @@ export async function admitLiveResource(path: string, data: unknown, stillCurren
     const canAnnotate = info.permissions?.canAnnotate === true;
     // Who may comment on the page annotates its files, unless the page is locked.
     const locked = !canAnnotate && atLeast(info.permissions?.role as PageRole | undefined, "commenter");
+    if (unseen?.() && wouldTakeAccess(attachmentAccessId(file[1]!), info.workspace.id, canAnnotate || locked)) return false;
     if (!(await admitPage(attachmentAccessId(file[1]!), info.workspace.id, canAnnotate, stillCurrent, false, locked))) return false;
     resetMappings();
     mapFile(path, data);

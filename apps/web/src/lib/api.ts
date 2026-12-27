@@ -170,9 +170,28 @@ export function apiIfChanged<T>(path: string, etag: string | null | undefined) {
   return request<T>(path, { etag });
 }
 
+let ahead: (() => boolean) | undefined;
+
+/**
+ * Marks the requests that `start` sends at once as read ahead (lib/prefetch.ts): for something the person only points
+ * at. As long as `unseen` says that nobody opened it, a refusal or a failure is only thrown: it takes nothing off the
+ * screen and says nothing about the network. Opening it asks again, or finds the request under way, and does all that.
+ */
+export function readAhead<T>(unseen: () => boolean, start: () => T): T {
+  ahead = unseen;
+  try {
+    return start();
+  } finally {
+    ahead = undefined;
+  }
+}
+
 type Answer<T> = { data: T | null; etag: string | null; fromOffline: boolean };
 
-async function request<T>(path: string, init: RequestOptions & { etag?: string | null }): Promise<Answer<T>> {
+async function request<T>(path: string, options: RequestOptions & { etag?: string | null; unseen?: () => boolean }): Promise<Answer<T>> {
+  // Taken before anything is waited for: `ahead` is only set meanwhile.
+  const { unseen = ahead } = options;
+  const init = { ...options, unseen };
   checkAuthorization();
   const stamp = sessionStamp();
   // A page lost elsewhere on the screen leaves this request alone, unless it is for that page or its answer names it.
@@ -206,6 +225,8 @@ async function request<T>(path: string, init: RequestOptions & { etag?: string |
   if (init.idempotencyKey) headers["Idempotency-Key"] = init.idempotencyKey;
   if (init.ifMatch) headers["If-Match"] = init.ifMatch;
   if (init.etag) headers["if-none-match"] = init.etag;
+  // For the service worker, which doesn't keep it for offline use before it is opened.
+  if (unseen) headers["x-nibloft-ahead"] = "1";
   try {
     const send = () =>
       fetch(`/api${path}`, {
@@ -219,18 +240,21 @@ async function request<T>(path: string, init: RequestOptions & { etag?: string |
     res = await (changesSession ? changingSession(send) : send());
   } catch {
     if (init.signal?.aborted) throw init.signal.reason;
-    setReachable(false);
+    if (!unseen?.()) setReachable(false);
     throw new ApiError(0, "offline", t("offline.unavailable"));
   }
   const gateway = GATEWAY_ERRORS.has(res.status);
   const data = res.headers.get("content-type")?.includes("application/json") ? await (gateway ? res.json().catch(() => null) : res.json()) : null;
+  // The service worker marks the answers it takes from its offline copy.
+  const fromOffline = res.headers.has("x-nibloft-offline");
+  if (unseen?.() && (fromOffline || (!res.ok && ![304, 401].includes(res.status)))) {
+    throw [403, 404].includes(res.status) ? locked() : new ApiError(fromOffline ? 0 : res.status, "unavailable", t("offline.unavailable"));
+  }
   // The server's own errors (a photo library or webhook that failed) carry a code; a proxy's don't.
   if (gateway && typeof data?.error !== "string") {
     setReachable(false);
     throw new ApiError(0, "offline", t("offline.unavailable"));
   }
-  // The service worker marks the answers it takes from its offline copy.
-  const fromOffline = res.headers.has("x-nibloft-offline");
   if (privateData && !stillCurrent()) throw locked();
   setReachable(!fromOffline);
   if (privateData && !stillCurrent()) throw locked();
@@ -241,10 +265,11 @@ async function request<T>(path: string, init: RequestOptions & { etag?: string |
   }
   if (privateData && res.ok && read && hasAuthorizationSession()) {
     if (accountAuthorization() === "locked") throw locked();
-    const allowed = await admitLiveResource(path, data, stillCurrent, async (id) => {
-      const host = await apiWithSource<{ page: PageDetail }>(`/pages/${encodeURIComponent(id)}?offline-access=1`, init.signal);
-      return host.fromOffline ? undefined : host.data.page;
-    });
+    const readPage = async (id: string) => {
+      const host = await request<{ page: PageDetail }>(`/pages/${encodeURIComponent(id)}?offline-access=1`, { signal: init.signal, unseen });
+      return host.fromOffline ? undefined : host.data!.page;
+    };
+    const allowed = await admitLiveResource(path, data, stillCurrent, readPage, unseen);
     // Locked since it was asked for: what the answer says of editing is out of date, and nothing else is.
     if (!allowed && stillCurrent() && !stillCurrent(true)) return request<T>(path, init);
     if (!allowed || !stillCurrent()) throw locked();
