@@ -1,7 +1,7 @@
 import { Component, type ReactNode } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import type { PluginBlock } from "@nibloft/shared";
-import { blockRenderer, capturePluginAccess, useAppPluginsVersion } from "./registry";
+import { blockArriving, blockRenderer, capturePluginAccess, useAppPluginsVersion } from "./registry";
 import { findEmbed, type EmbedProvider } from "./embeds";
 import { authorizedPageWorkspace } from "../lib/offline-authorization";
 import { t } from "@nibloft/shared";
@@ -67,8 +67,12 @@ export function PluginBlockView({ node, extension, editor, updateAttributes }: N
         <Boundary label={block.title}>
           <Renderer data={parse(node.attrs.data)} setData={(d) => {
             if (!editor.isDestroyed && editor.isEditable && current() && pluginCanWrite?.() !== false) updateAttributes({ data: JSON.stringify(d) });
-          }} editable={editor.isEditable} pageId={pageId} findEmbed={(url) => findEmbed(url, { workspaceId: workspace, pageId: pageId ?? undefined, published })} />
+          }} editable={editor.isEditable && current()} pageId={pageId} findEmbed={(url) => findEmbed(url, { workspaceId: workspace, pageId: pageId ?? undefined, published })} />
         </Boundary>
+      ) : blockArriving(pluginId, workspace, pageId ?? undefined) ? (
+        <div className="nt-skeleton py-2" role="status" aria-label={t("common.loading")}>
+          <div className="nt-skeleton-bar h-4 w-full" />
+        </div>
       ) : (
         <Placeholder>
           {t("plugins.blockDisabled", { block: block.title, plugin: pluginName })}

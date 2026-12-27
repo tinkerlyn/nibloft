@@ -233,6 +233,9 @@ the same list, naming the routes and places that go away when an administrator s
   Images and other files are asked for each time, so that access is checked, but an `ETag` spares sending them again
   (`isNotModified` in the server's `http.ts`). Signing in or out empties the browser's own cache of
   them (`session-cookie.ts`), as it does the offline copies. The service worker removes the app's files of older versions after an update.
+- The last list of plugins of an account is kept too (`lib/kept-plugins.ts`), so that a page opens before the server has
+  answered, or without it. An editor deletes blocks it doesn't know: until the server's list is in, one that meets such a
+  block leaves the page alone and takes no typing (`editor/pluginSchema.ts`).
 - `page-types/registry.ts` maps type strings to lazy authenticated and public bodies. `TypedPage.tsx` picks the body and
   keeps the shared `SurfaceFrame.tsx` visible during loading or fallback. The frame handles title and icon, row properties,
   comments, navigation and actions. File and Notebook bodies are registered here.

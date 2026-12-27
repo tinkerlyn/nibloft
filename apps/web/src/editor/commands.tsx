@@ -342,27 +342,25 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
           `${source.keywords ?? ""} file image fichier`,
         ),
       ),
-      // Blocks of enabled plugins.
-      ...ctx.plugins
-        .filter((p) => p.enabled)
-        .flatMap((p) => {
-          const current = capturePluginAccess(p.id, workspace, ctx.pageId);
-          if (!current()) return [];
-          return p.blocks.map((b) =>
-            item(
-              b.title,
-              b.description,
-              <span className="w-4 text-center text-base leading-none">{b.icon}</span>,
-              (e, r) => {
-                if (!current() || e.isDestroyed || !e.isEditable || ctx.pluginCanWrite?.() === false) return;
-                del(e, r)
-                  .insertContent({ type: pluginNodeName(p.id, b.id), attrs: { data: JSON.stringify(b.defaultData) } })
-                  .run();
-              },
-              `${b.keywords} ${p.name}`,
-            ),
-          );
-        }),
+      // Blocks of the plugins that are on now: the list the editor was made with can be older.
+      ...ctx.plugins.flatMap((p) => {
+        const current = capturePluginAccess(p.id, workspace, ctx.pageId);
+        if (!current()) return [];
+        return p.blocks.map((b) =>
+          item(
+            b.title,
+            b.description,
+            <span className="w-4 text-center text-base leading-none">{b.icon}</span>,
+            (e, r) => {
+              if (!current() || e.isDestroyed || !e.isEditable || ctx.pluginCanWrite?.() === false) return;
+              del(e, r)
+                .insertContent({ type: pluginNodeName(p.id, b.id), attrs: { data: JSON.stringify(b.defaultData) } })
+                .run();
+            },
+            `${b.keywords} ${p.name}`,
+          ),
+        );
+      }),
     ];
   };
   return ({ query }: { query: string }) => {

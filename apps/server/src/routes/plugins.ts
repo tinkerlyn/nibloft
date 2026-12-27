@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import type { FastifyPluginAsync, FastifyReply } from "fastify";
 import { updatePluginInput } from "@nibloft/shared";
@@ -21,8 +22,11 @@ async function sendPluginFile(reply: FastifyReply, file: string, contentType: st
 export const pluginRoutes: FastifyPluginAsync = async (app) => {
   // Public: shared pages need the blocks and code of plugins too.
   app.get("/", async (req, reply) => {
+    // The web app keeps it by account (apps/web/src/lib/kept-plugins.ts), and asks at each start whether it still holds.
     reply.header("cache-control", "private, no-store");
-    return { plugins: app.plugins.clientList(req.user?.id), modulesOff: app.plugins.modulesOff() };
+    const list = { plugins: app.plugins.clientList(req.user?.id), modulesOff: app.plugins.modulesOff() };
+    const etag = `W/"${createHash("sha256").update(JSON.stringify(list)).digest("base64url")}"`;
+    return isNotModified(reply, etag) ? reply.send() : list;
   });
 
   // The user's accounts on other services, kept by plugins ("My account").
