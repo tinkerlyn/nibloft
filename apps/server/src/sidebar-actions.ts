@@ -7,6 +7,7 @@ import { assertOriginalPdfStored, getOriginalPdf } from "./file-page-assets.js";
 import { fileStore } from "./files.js";
 import { homePageOf } from "./home.js";
 import { HttpError, notFound } from "./http.js";
+import { settleKeys } from "./item-keys.js";
 import { assertPageTypeUnspecified } from "./page-types.js";
 import { getPageMeta, listDescendants, pageMeta, placeAmongSiblings, sortPages, type PageMeta } from "./pages.js";
 import { CAN_CREATE_ROOT_PAGES, isTrashed, requirePageRole, requireWorkspaceRole } from "./permissions.js";
@@ -125,6 +126,8 @@ export async function verifyRestoreFiles(db: DbLike, dataDir: string, page: Page
 export function restorePage(db: DbLike, { page, parentTrashed }: ReturnType<typeof requireRestorablePage>) {
   writeLifecycle(db, page.id, { deletedAt: null, deletedBy: null, ...(parentTrashed ? { parentId: null } : {}) });
   if (parentTrashed) placeAmongSiblings(db, getPageMeta(db, page.id)!, undefined);
+  // It keeps its number. One added to its database meanwhile left it out.
+  if (page.kind === "row") settleKeys(db, page.parentId!, [page.id]);
 }
 
 function writeLifecycle(db: DbLike, id: string, changes: Pick<typeof pages.$inferInsert, "deletedAt" | "deletedBy" | "parentId">) {

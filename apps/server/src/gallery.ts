@@ -7,6 +7,7 @@ import type { DbLike } from "./db/index.js";
 import { databaseProperties, databaseViews, pages, users } from "./db/schema.js";
 import { builtinCategory, builtinTemplate, type BuiltinTree } from "./gallery-builtins.js";
 import { notFound } from "./http.js";
+import { settleKeys } from "./item-keys.js";
 import { checkContent } from "./markdown-in.js";
 import { isAccountSpace } from "./own-space.js";
 import { requireNewPageDestination } from "./page-creation.js";
@@ -115,6 +116,7 @@ export function insertBuiltin(
     if (content) writeContent(tx, page.id, checkContent(content, userId));
   }
   for (const property of copy.properties) tx.insert(databaseProperties).values(property).run();
+  for (const page of copy.pages) if (page.kind === "database") settleKeys(tx, page.id);
   for (const view of copy.views)
     tx.insert(databaseViews)
       .values({ ...view, config: { ...view.config } })
