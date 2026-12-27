@@ -69,7 +69,7 @@ export function AppShell() {
   // Loaded ahead: page editors wait for the plugins' blocks before opening.
   usePlugins();
   usePluginPageCache();
-  useLiveEvents(!!user);
+  useLiveEvents(!!user, user?.id);
   useTabsSync(user?.id);
   usePrefetch();
   useEffect(preloadDialogs, []);

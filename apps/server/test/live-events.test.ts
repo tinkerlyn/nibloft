@@ -83,7 +83,8 @@ describe("live events", () => {
     const res = await fetch(`http://127.0.0.1:${port}/api/events`, { headers: { cookie: alice.cookie } });
     expect(res.headers.get("content-type")).toBe("text/event-stream");
     const reader = res.body!.getReader();
-    await reader.read();
+    // Whose stream it is, for a tab that believes someone else is signed in.
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain(`"account":"${await alice.id()}"`);
     await boris.createPage(space, "Courses");
     app.liveEvents.flush();
     const { value } = await reader.read();
