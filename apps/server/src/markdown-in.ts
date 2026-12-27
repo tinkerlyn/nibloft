@@ -42,8 +42,8 @@ type Opts = MarkdownInOptions & { extended: boolean; depth?: number };
 const BASIC: Opts = { extended: false };
 const opts = (o?: MarkdownInOptions): Opts => (o ? { ...o, extended: true } : BASIC);
 
-/** Deeper than this, what is inside is kept as plain text: each level reads its text again. */
-const MAX_DEPTH = 50;
+/** Deeper than this, what is inside is kept as plain text: each level reads its text again. So many quotes pass checkContent. */
+const MAX_DEPTH = 47;
 const deeper = (o: Opts): Opts => ({ ...o, depth: (o.depth ?? 0) + 1 });
 
 /** "$…$" (Pandoc's rule): no space just inside the dollars, and no digit just after the closing one. */
@@ -347,10 +347,13 @@ function parseBlocks(lines: string[], outer: Opts = BASIC): ProseMirrorNode[] {
     return page ? { type: "paragraph", content: [{ type: "pageLink", attrs: { pageId: page.id, title: page.title } }] } : null;
   };
   const out: ProseMirrorNode[] = [];
+  const mathBlockEnd = mathBlockEnds(lines);
+  const listLine = listLines(lines);
   let i = 0;
   while (i < lines.length) {
     const line = lines[i]!;
     let m: RegExpMatchArray | null;
+    let mathEnd: number;
     let heading: ReturnType<typeof headingOf>;
     if (!line.trim()) {
       i++;
@@ -367,12 +370,11 @@ function parseBlocks(lines: string[], outer: Opts = BASIC): ProseMirrorNode[] {
         continue;
       }
       out.push({ type: "codeBlock", attrs: { language: m[2] || null }, ...(code ? { content: [{ type: "text", text: code }] } : {}) });
-    } else if (/^\s*\$\$/.test(line) && mathBlockEnd(lines, i) >= 0) {
+    } else if (/^\s*\$\$/.test(line) && (mathEnd = mathBlockEnd(i)) >= 0) {
       // $$ … $$, on one line or several: an equation block.
-      const end = mathBlockEnd(lines, i);
-      const body = lines.slice(i, end + 1).join("\n").trim();
+      const body = lines.slice(i, mathEnd + 1).join("\n").trim();
       out.push({ type: "mathBlock", attrs: { latex: body.slice(2, -2).trim() } });
-      i = end + 1;
+      i = mathEnd + 1;
     } else if ((heading = headingOf(line))) {
       const content = parseInline(heading.text);
       out.push({ type: "heading", attrs: { level: Math.min(3, heading.level) }, ...(content.length ? { content } : {}) });
@@ -472,7 +474,7 @@ function parseBlocks(lines: string[], outer: Opts = BASIC): ProseMirrorNode[] {
         })),
       });
     } else if ((m = line.match(LIST_ITEM))) {
-      const { node, next } = parseList(lines, i, m[1]!.length, o);
+      const { node, next } = parseList(lines, i, m[1]!.length, listLine, o);
       out.push(node);
       i = next;
     } else {
@@ -489,27 +491,51 @@ function parseBlocks(lines: string[], outer: Opts = BASIC): ProseMirrorNode[] {
   return out;
 }
 
-/** The line closing a "$$" equation opened at line `start` (the same line when it ends with "$$"), or -1. */
-function mathBlockEnd(lines: string[], start: number): number {
-  const first = lines[start]!.trim();
-  if (first.length > 4 && first.endsWith("$$")) return start;
-  for (let j = start + 1; j < lines.length && j < start + 200; j++) {
-    const l = lines[j]!.trim();
-    if (l.endsWith("$$")) return j;
-    if (!l) return -1; // an empty line: not an equation
-  }
-  return -1;
+/**
+ * Finds the line closing a "$$" equation opened at line `start` (the same line when it ends with "$$"), or -1. Asked for
+ * lines that go forward: the next line that could close one is looked for once, not by each line starting with "$$".
+ */
+function mathBlockEnds(lines: string[]) {
+  let next = -1;
+  let closes = false;
+  return (start: number): number => {
+    const first = lines[start]!.trim();
+    if (first.length > 4 && first.endsWith("$$")) return start;
+    if (next <= start) {
+      let line: string;
+      next = start;
+      do line = lines[++next]?.trim() ?? "";
+      while (line && !line.endsWith("$$"));
+      // An empty line: not an equation.
+      closes = !!line;
+    }
+    return closes && next < start + 200 ? next : -1;
+  };
+}
+
+/**
+ * The list item a line holds, and how far the line is indented (-1 when it is empty). The last line asked for is kept: the
+ * line after many nested lists is asked for by each of them.
+ */
+function listLines(lines: string[]) {
+  let at = -1;
+  let line: { item: RegExpMatchArray | null; indent: number };
+  return (i: number) => {
+    if (i !== at) line = { item: lines[i]!.match(LIST_ITEM), indent: lines[i]!.search(/\S/) };
+    at = i;
+    return line;
+  };
 }
 
 /** A list starting at line `start`, with its nested lists: bullets, numbers or to-dos ("- [ ]", "- [x]"). */
-function parseList(lines: string[], start: number, indent: number, o: Opts = BASIC): { node: ProseMirrorNode; next: number } {
-  const first = lines[start]!.match(LIST_ITEM)!;
+function parseList(lines: string[], start: number, indent: number, lineAt: ReturnType<typeof listLines>, o: Opts): { node: ProseMirrorNode; next: number } {
+  const first = lineAt(start).item!;
   const ordered = /\d/.test(first[2]!);
   const task = /^\[[ xX]\]\s/.test(first[3]!);
   const items: ProseMirrorNode[] = [];
   let i = start;
   while (i < lines.length) {
-    const m = lines[i]!.match(LIST_ITEM);
+    const m = lineAt(i).item;
     if (!m || m[1]!.length !== indent || /\d/.test(m[2]!) !== ordered) break;
     let body = m[3]!;
     const checked = task ? /^\[[xX]\]/.test(body) : false;
@@ -521,14 +547,13 @@ function parseList(lines: string[], start: number, indent: number, o: Opts = BAS
     i++;
     // Lines indented under the item: more text, or a nested list.
     while (i < lines.length) {
-      const l = lines[i]!;
-      const nested = l.match(LIST_ITEM);
-      if (nested && nested[1]!.length > indent) {
-        const sub = parseList(lines, i, nested[1]!.length, o);
+      const { item: nested, indent: left } = lineAt(i);
+      if (nested && left > indent) {
+        const sub = parseList(lines, i, left, lineAt, o);
         content.push(sub.node);
         i = sub.next;
-      } else if (l.trim() && !nested && /^\s+/.test(l) && l.match(/^\s*/)![0].length > indent) {
-        content.push(paragraph(l, o));
+      } else if (!nested && left > indent) {
+        content.push(paragraph(lines[i]!, o));
         i++;
       } else break;
     }

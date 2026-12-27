@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 // @ts-expect-error plain JavaScript plugin
 import { parseMultistatus } from "../plugins/nextcloud/server.js";
 import type { ProseMirrorNode } from "../src/collab.js";
@@ -21,14 +21,21 @@ const KB = 1024;
  */
 const MOST_MS = 10_000;
 
+function processorMs(read: () => unknown) {
+  const start = process.cpuUsage();
+  read();
+  const { user, system } = process.cpuUsage(start);
+  return (user + system) / 1000;
+}
+
 function staysQuick(read: (text: string) => unknown, make: (size: number) => string) {
   // Sizes double, so that a slow reading is caught long before the largest.
   for (let size = 8 * KB; size <= 512 * KB; size *= 2) {
     const text = make(size);
-    const start = process.cpuUsage();
-    read(text);
-    const { user, system } = process.cpuUsage(start);
-    expect((user + system) / 1000, `${size / KB} KB`).toBeLessThan(MOST_MS);
+    expect(
+      processorMs(() => read(text)),
+      `${size / KB} KB`,
+    ).toBeLessThan(MOST_MS);
   }
 }
 /** `unit` repeated up to a size. */
@@ -109,6 +116,21 @@ describe("Markdown", () => {
 
   it("a wide table with many short rows", { timeout: 120_000 }, () => {
     staysQuick(parseMarkdown, (size) => `${fill("|a", size / 2)}|\n|---|\n${fill("||\n", size / 2)}`);
+  });
+
+  it("a long line after many nested lists, read once and not by each of them", { timeout: 120_000 }, () => {
+    // A file of 5 MB, the largest that is read: a few hundredths of a second, and many seconds when each list reads the line.
+    const nested = Array.from({ length: 1500 }, (_, i) => `${" ".repeat(i)}- a`).join("\n");
+    const text = `${nested}\n- ${"b".repeat(3_800_000)}`;
+    expect(processorMs(() => parseMarkdown(text))).toBeLessThan(1000);
+  });
+
+  it("equations never closed: the lines after them are looked at once and not by each of them", () => {
+    const trim = vi.spyOn(String.prototype, "trim");
+    parseMarkdown("$$ a\n".repeat(1000));
+    const calls = trim.mock.calls.length;
+    trim.mockRestore();
+    expect(calls).toBeLessThan(20_000);
   });
 
   cases(splitFrontMatter, [
@@ -216,6 +238,21 @@ describe("what is read of an extreme text", () => {
     const many = parseMarkdown(`${">".repeat(5000)} deep`);
     expect(depthOf(many)).toBeLessThan(60);
     expect(textOf(many)).toMatch(/^>+ deep$/);
+  });
+
+  it("keeps text quoted at any depth when a file is imported, which takes only so many levels", () => {
+    for (const depth of [40, 47, 48, 49, 50, 51, 5000]) {
+      const doc = checkContent(parseMarkdown(`${">".repeat(depth)} deep`, { links: { page: () => null, file: () => null } }), "me");
+      expect(textOf(doc), `${depth} levels`).toMatch(/^>* ?deep$/);
+    }
+  });
+
+  it("closes an equation at the first line ending with $$, within 200 lines and before an empty one", () => {
+    const types = (text: string) => parseMarkdown(text).content!.map((n) => n.type);
+    expect(types("$$\na\n$$\n\n$$ b\nc $$\ntext")).toEqual(["mathBlock", "mathBlock", "paragraph"]);
+    expect(types(`$$\n${"a\n".repeat(198)}$$`)).toEqual(["mathBlock"]);
+    expect(types(`$$\n${"a\n".repeat(199)}$$`)).toEqual(["paragraph", "paragraph"]);
+    expect(types("$$ a\n\n$$ b\n$$")).toEqual(["paragraph", "mathBlock"]);
   });
 
   it("keeps every line of a table with too many cells missing", () => {
