@@ -52,6 +52,7 @@ import { pageRoleLabel } from "../lib/labels";
 import { pageTitle } from "../lib/tree";
 import { FavoriteButton } from "../components/FavoriteButton";
 import { TypedPage } from "../page-types/TypedPage";
+import { preloadSurface } from "../page-types/registry";
 import { hasTypedBody } from "../page-types/type";
 import { Button } from "../components/ui";
 import { EditedAt } from "../components/EditedAt";
@@ -87,6 +88,8 @@ export function PagePage({ id: given }: { id?: string }) {
   const id = given ?? param;
   const qc = useQueryClient();
   const page = usePage(id, true, PAGE_VIEW);
+  // The code of a drawing or a PDF comes along with the page, not after it.
+  useEffect(() => void preloadSurface(knownPage(qc, id)?.pageType), [qc, id]);
   useOpenResource(id, page.data?.breadcrumb?.map((above) => above.id));
   const unavailable = page.isError && page.error instanceof ApiError && [401, 403, 404].includes(page.error.status);
   useWorkspacePolicy(unavailable ? undefined : page.data?.workspaceId);

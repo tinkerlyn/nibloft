@@ -3,6 +3,7 @@ import { useQueryClient, type FetchQueryOptions, type QueryClient, type QueryFun
 import type { PageDetail } from "@nibloft/shared";
 import { commentsQuery } from "../comments/queries";
 import { databaseQuery, dbKey, rowFromDatabase, rowQuery } from "../database/hooks";
+import { isFileBody, pageBodyQuery } from "../page-types/fileBody";
 import { preloadSurface } from "../page-types/registry";
 import { tasksQuery } from "../tasks/queries";
 import { ApiError, isOnline, readAhead } from "./api";
@@ -185,6 +186,14 @@ export function createWarmer(qc: QueryClient): Warm {
       kind === "row" && parentId && !rowFromDatabase(qc, parentId, id) && read(rowQuery(parentId, id)),
     ]);
 
+  /** Which PDF a File page shows, then what is known of it. The PDF itself is only read once the page is opened. */
+  async function file(page: PageDetail) {
+    const query = pageBodyQuery(page);
+    await read(query);
+    const body = qc.getQueryData(query.queryKey);
+    if (body && isFileBody(body) && body.actions.includes("download")) await read(fileInfoQuery(body.attachmentId));
+  }
+
   async function page(id: string) {
     const key = keys.page(id);
     const open = qc
@@ -194,9 +203,12 @@ export function createWarmer(qc: QueryClient): Warm {
     if (open || hasPageAccessLoss(id)) return;
     // Its kind is in the lists: no need to wait for the page to know what else it takes.
     const known = qc.getQueryData<PageDetail>(key) ?? knownPage(qc, id);
-    await Promise.all([read(pageQuery(id)), known && content(known)]);
-    const answer = known ? undefined : qc.getQueryData<PageDetail>(key);
-    if (answer) await content(answer);
+    const detail = async () => {
+      await read(pageQuery(id));
+      const answer = qc.getQueryData<PageDetail>(key);
+      if (answer) await Promise.all([!known && content(answer), answer.pageType === "file" && file(answer)]);
+    };
+    await Promise.all([detail(), known && content(known)]);
   }
 
   const places: Record<string, (id: string) => Promise<unknown> | undefined> = {
