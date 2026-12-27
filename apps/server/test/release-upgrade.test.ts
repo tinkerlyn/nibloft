@@ -21,6 +21,7 @@ import { scopedWorkspaces } from "../src/scoped-backup-source.js";
 import { recountStorage, storageUsage } from "../src/storage-quota.js";
 import v020 from "./fixtures/release-v0.2.0/facts.json" with { type: "json" };
 import v030 from "./fixtures/release-v0.3.0/facts.json" with { type: "json" };
+import v040 from "./fixtures/release-v0.4.0/facts.json" with { type: "json" };
 import { ordered, pull, snapshot, type Replica } from "./fixtures/mobile-changes.js";
 import { Client } from "./helpers.js";
 import { bearer } from "./mobile-session-helpers.js";
@@ -35,6 +36,7 @@ const releases: { version: string; facts: Facts; lastMigration: string; lastMobi
   { version: "v0.2.0", facts: v020, lastMigration: "0068_clear_interrupted_sync_flag", lastMobile: "0035_s05b_catalog_reader_positions" },
   // The same facts and more: what they are about has other ids, and more people.
   { version: "v0.3.0", facts: v030 as unknown as Facts, lastMigration: "0094_drop_feedback", lastMobile: "0036_s14a_timer_log_destination" },
+  { version: "v0.4.0", facts: v040 as unknown as Facts, lastMigration: "0095_tree_and_queue_indexes", lastMobile: "0036_s14a_timer_log_destination" },
 ];
 const journal = JSON.parse(fs.readFileSync(path.join(migrations, "meta/_journal.json"), "utf8")) as { entries: { tag: string; when: number }[] };
 const newest = journal.entries.at(-1)!.tag;
@@ -85,7 +87,7 @@ function readSidecar(text: string) {
 }
 
 /**
- * The database as a released server wrote it (fixtures/release-v0.3.0.ts), upgraded by today's. The clock stands shortly
+ * The database as a released server wrote it (fixtures/release-v0.4.0.ts), upgraded by today's. The clock stands shortly
  * after it was made, so sessions, invitations and the trash are as old as they would be on upgrade day.
  */
 describe.each(releases)("a database of $version", ({ version, facts, lastMigration, lastMobile }) => {
@@ -392,15 +394,16 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
     expect(ok(await browser("alice").get("/api/auth/me")).user.email).toBe("alice-new@example.test");
   });
 
-  if (version === "v0.3.0") {
-    const { studio, ssoIdentity } = v030;
+  if (version !== "v0.2.0") {
+    const since030 = facts as unknown as typeof v030;
+    const { studio, ssoIdentity } = since030;
     const person = (name: keyof typeof v030.cookies) => browser(name as Parameters<typeof browser>[0]);
     const call = (secret: string, method: string, url: string, body?: unknown, headers = {}) =>
       anon().request(method, machine + url, body, { ...bearer(secret), ...headers });
     const team = `/teams/${studio.id}`;
 
     it("keeps the team, its limits, its keys and the SSO link, and lets in who was approved", async () => {
-      const { founder, mate, applicant, linked } = v030.users;
+      const { founder, mate, applicant, linked } = since030.users;
       const roles = async () => {
         const { members } = ok(await call(studio.key, "GET", `${team}/members`)) as { members: { accountId: string; role: string }[] };
         return Object.fromEntries(members.map(({ accountId, role }) => [accountId, role]));
@@ -408,7 +411,7 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
       expect(await roles()).toEqual({ [founder]: "owner", [mate]: "admin" });
       expect(ok(await call(studio.key, "GET", `${team}/policy`))).toMatchObject(studio.policy);
       expect(ok(await call(studio.provisioning, "GET", `/accounts/${mate}/policy`))).toMatchObject(studio.accountPolicy);
-      for (const id of Object.values(v030.users).filter((id) => id !== users.former && id !== mate)) {
+      for (const id of Object.values(since030.users).filter((id) => id !== users.former && id !== mate)) {
         expect(effectivePolicy(app.db, { kind: "account", id })).toMatchObject({ limits: {}, features: {} });
       }
       const own = await person("mate").createPage(await person("mate").personalWorkspace(), "Not to be published");
@@ -450,6 +453,69 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
       const { schedule } = ok(await browser("admin").get("/api/admin/backups/schedule"));
       expect(schedule).toMatchObject({ enabled: true, frequency: "weekly", destination: { type: "webdav", hasPassword: true } });
       expect(schedule.lastRunAt).toBeNull();
+    });
+  }
+
+  if (version === "v0.4.0") {
+    const { news } = v040;
+    const greta = () => browser("greta" as Parameters<typeof browser>[0]);
+
+    it("reads imported pages, formatted text, rows and what steps copied as the release did", async () => {
+      const admin = browser("admin");
+      for (const [page, content] of Object.entries(news.documents))
+        expect(ok(await admin.get(`/api/pages/${page}/content`)).content, page).toEqual(JSON.parse(content));
+      for (const [id, { reader, columns, rows }] of Object.entries(news.databases)) {
+        const { database } = ok(await (reader === "greta" ? greta() : admin).get(`/api/databases/${id}`));
+        expect(database.properties.map((column: { id: string; name: string; type: string }) => [column.id, column.name, column.type])).toEqual(columns);
+        expect(database.rows.map((row: { id: string; title: string; values: object }) => [row.id, row.title, row.values])).toEqual(rows);
+      }
+      const { imported, ideas } = news;
+      const outline = news.documents[imported.outline as keyof typeof news.documents];
+      for (const text of ["Level 30", "After the list", "The innermost quote", "The last line"]) expect(outline).toContain(text);
+      expect(ok(await admin.get(`/api/pages/${imported.language}`)).page.title).toBe("About C#");
+      const { row } = ok(await admin.get(`/api/databases/${ideas.id}/rows/${ideas.row}`));
+      const { byVariable, byFormula, editedBy } = ideas.columns;
+      expect(row.values).toMatchObject({ [byVariable]: ideas.braces, [byFormula]: ideas.braces, [editedBy]: [users.editor] });
+      expect(ok(await admin.get(`/api/pages/${ideas.copied}`)).page.title).toBe(ideas.braces);
+    });
+
+    it("runs the automation and the button it kept, and keeps a settled comment and a smaller icon", async () => {
+      const admin = browser("admin");
+      const { ideas, formatted, settled, icon } = news;
+      const runs = async () => {
+        const { automations } = ok(await admin.get(`/api/databases/${ideas.id}/automations`)) as { automations: { id: string; runs: object[] }[] };
+        return automations.find(({ id }) => id === ideas.automation)!.runs;
+      };
+      expect(await runs()).toMatchObject([{ rowId: ideas.row, error: null }]);
+      const source = { kind: "column", databaseId: ideas.id, propertyId: ideas.columns.copy, rowId: ideas.row };
+      expect(ok(await admin.post("/api/buttons/run", { source, now: "2030-01-02T12:00" })).created).toMatchObject([{ title: ideas.braces }]);
+      const { row } = ok(await admin.post(`/api/databases/${ideas.id}/rows`, { values: {} }));
+      await expect.poll(runs).toMatchObject([{ rowId: row.id, error: null }, { rowId: ideas.row }]);
+
+      const { threads } = ok(await admin.get(`/api/pages/${formatted}/comments`));
+      expect(threads).toMatchObject([{ id: settled, quote: "A short line", anchor: { start: "AAAA", end: "BBBB" }, resolvedAt: expect.any(String) }]);
+      expect(threads[0].comments.map(({ body }: { body: string }) => body)).toEqual(["Is this right?", "It is"]);
+      const picture = await browser("alice").get(icon.url);
+      expect(picture.headers["content-type"]).toBe("image/webp");
+      expect(picture.rawPayload).toEqual(fs.readFileSync(path.join(release, "files/icons", `${icon.id}.webp`)));
+    });
+
+    it("keeps what was switched on and off, and the sites allowed for embeds", async () => {
+      const admin = browser("admin");
+      const { plugins, modulesOff } = ok(await admin.get("/api/plugins"));
+      expect(modulesOff).toEqual(expect.arrayContaining(["core_graph", "core_notion_import"]));
+      expect(modulesOff).not.toContain("core_calendar_feeds");
+      for (const url of ["/api/pages/graph", "/api/import/notion"]) expect((await admin.get(url)).statusCode, url).toBe(404);
+      const { embeds } = plugins.find(({ id }: { id: string }) => id === "embed");
+      const sites = embeds.flatMap(({ id, origins }: { id: string; origins: string[] }) => (id === "site" ? origins : []));
+      expect(sites).toEqual([news.embeds.site, "https://boards.example.test"]);
+      // A visitor learns of the sites on the page alone.
+      const { page: published } = ok(await anon().get(`/api/public/${facts.publicLinks.open}/pages/${news.embeds.page}`));
+      expect(new Set(published.embeds.flatMap(({ origins }: { origins: string[] }) => origins))).toEqual(
+        new Set(["https://open.spotify.com", news.embeds.site]),
+      );
+      const { places } = ok(await greta().get(`/api/plugins/map/places?db=${news.places}`));
+      expect(places).toMatchObject([{ title: "Leuchtturm", lat: 10.5, lng: 20.25 }]);
     });
   }
 
