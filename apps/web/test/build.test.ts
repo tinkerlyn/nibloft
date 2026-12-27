@@ -62,6 +62,14 @@ describe("the built app", () => {
     ]);
   });
 
+  it("has the dialogs in a file of their own", () => {
+    const own = chunks.filter((chunk) => has([chunk], /\/components\/(SearchDialog|ShareDialog|HistoryDialog|TemplateGallery|OnboardingTour)\.tsx$/));
+    expect(own).toHaveLength(1);
+    const app = chunks.find(({ moduleIds }) => moduleIds.some((id) => id.endsWith("/apps/web/src/places.ts")))!;
+    expect(has(withImports(app), /\/components\/(FileImport|PrintDialog|WhatsNew)\.tsx$/)).toBe(false);
+    expect(withImports(app).has(own[0]!)).toBe(false);
+  });
+
   it("starts without the editor, and gets it and the signed-in app in a few files", () => {
     const editor = /prosemirror|@tiptap/;
     expect(has(start, editor)).toBe(false);

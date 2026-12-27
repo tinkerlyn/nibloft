@@ -22,6 +22,7 @@ const loaded = vi.hoisted(() => [] as string[]);
 const registered = vi.hoisted(() => [] as (() => Action[])[]);
 
 vi.mock("../src/places", () => ({ PageSkeleton: () => null }));
+vi.mock("../src/dialogs", () => (loaded.push("dialogs"), {}));
 vi.mock("../src/pages/GraphPage", () => (loaded.push("graph"), { GraphPage: () => <p>the graph</p> }));
 vi.mock("../src/pages/AdminPage", () => (loaded.push("admin"), { AdminPage: () => null }));
 vi.mock("../src/pages/SetupAssistant", () => ({ SetupAssistantPage: () => null }));
@@ -85,15 +86,15 @@ it("don't load the code of a place that is off, neither ahead nor when its addre
   const stop = preloadRest({ role: "admin" });
   await vi.advanceTimersByTimeAsync(2_000);
   vi.useRealTimers();
-  await vi.waitFor(() => expect(loaded).toEqual(["admin"]));
+  await vi.waitFor(() => expect(loaded).toEqual(["dialogs", "admin"]));
   stop();
   await preloadPlace("/graph");
   expect(await draw("/graph", routes)).not.toContain("the graph");
-  expect(loaded).toEqual(["admin"]);
+  expect(loaded).toEqual(["dialogs", "admin"]);
 
   setModulesOff([]);
   expect(await draw("/graph", routes)).toContain("the graph");
-  expect(loaded).toEqual(["admin", "graph"]);
+  expect(loaded).toEqual(["dialogs", "admin", "graph"]);
 });
 
 it("load nothing when a link to them is pointed at", () => {

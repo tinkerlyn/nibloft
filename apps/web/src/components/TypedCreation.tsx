@@ -16,7 +16,7 @@ import { keys, useRefreshPages, useWorkspaces } from "../lib/queries";
 import { randomId } from "../lib/browser";
 import { PageTypeIcon, pageTypeLabel } from "../page-types/PageTypeIcon";
 import { ActionMenu, actionItem } from "./ActionMenu";
-import { TemplateGallery } from "./TemplateGallery";
+import { TemplateGallery } from "./LateDialogs";
 import { Button, Field, Modal } from "./ui";
 import { YourStorage } from "./YourStorage";
 import { toastError } from "./Toasts";

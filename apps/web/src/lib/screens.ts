@@ -60,6 +60,8 @@ const places = code(() => import("../places"));
 const account = code(() => import("../pages/AccountPage"));
 const graph = code(() => import("../pages/GraphPage"));
 const notionImport = code(() => import("../components/NotionImport"));
+/** Drawn by components/LateDialogs.tsx, not as screens: one that isn't there yet must not hide what is open. */
+export const dialogs = code(() => import("../dialogs"));
 const admin = code(() => Promise.all([import("../pages/AdminPage"), import("../pages/SetupAssistant")]));
 
 export const PublicPage = screen(publicPage, (m) => m.PublicPage);
@@ -110,6 +112,8 @@ const idle = () =>
  */
 export function preloadRest(user: Pick<PublicUser, "role">): () => void {
   const timer = setTimeout(async () => {
+    await idle();
+    await dialogs.preload();
     for (const [place, part] of OWN_CODE) {
       await idle();
       if ((place !== "admin" || user.role === "admin") && moduleOn(`/${place}`)) await part.preload();

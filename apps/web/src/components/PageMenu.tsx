@@ -5,7 +5,7 @@ import { AppWindow, Columns2, Copy, CornerUpRight, ExternalLink, FileText, FileU
 import { useTabs } from "../lib/tabs";
 import { openInTab } from "./TabBar";
 import { hasSplitRoom, openInSidePane } from "../lib/panes";
-import { FileImportDialog } from "./FileImport";
+import { FileImportDialog } from "./LateDialogs";
 import { canMovePage, hasDocumentBody, sidebarPageMenuActions, t, type PageSummary } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { usePageActions } from "../lib/pageActions";

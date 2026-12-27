@@ -218,7 +218,7 @@ the same list, naming the routes and places that go away when an administrator s
 - A visitor downloads what they need (`lib/screens.ts`): the sign-in page and public forms come with the app itself; public
   pages, the signed-in app (`places.ts`), settings, administration and the graph are loaded when opened, or ahead of time
   with `preloadPlace(path)`. Of the languages, only English is in the app's code; `lib/i18n.ts` loads the person's own
-  before anything is drawn.
+  before anything is drawn. Dialogs opened now and then are a file of their own too (`components/LateDialogs.tsx`).
   `vite.chunks.ts` keeps the number of files the app starts with small, and the libraries in files of their own, which most
   changes to the app leave alone, so that an update needn't download them again. They do change when a library is updated,
   or when the app uses another part of one or imports them in another order.

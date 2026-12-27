@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { useMatch, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
@@ -23,8 +23,7 @@ import {
 import { currentLocale, t, type Locale, type MessageKey } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useModuleOn } from "../lib/modules";
-import { onboardingKey, useOnboarding, useTourRequests } from "../lib/onboarding";
-import { useSession } from "../lib/session";
+import { onboardingKey } from "../lib/onboarding";
 import { useRefreshPages } from "../lib/queries";
 import { setTabsEnabled, useTabs } from "../lib/tabs";
 import { usePlugins } from "../plugins/registry";
@@ -465,35 +464,8 @@ export function steps(assistant: boolean, wide: boolean, graph: boolean): Step[]
   return all.filter((s): s is Step => !!s);
 }
 
-/**
- * The guided tour: a few cards on what Nibloft can do, shown once to each new account (and the first administrator
- * once the setup assistant is done). Skipped or finished, it doesn't come back by itself; My account and the palette
- * open it again.
- */
-export function OnboardingTour() {
-  const { user } = useSession();
-  const guest = user?.role === "guest";
-  const onboarding = useOnboarding(!!user && !guest);
-  const onSetup = useMatch("/admin/setup");
-  const [requested, setRequested] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
-  useTourRequests(useCallback(() => (setRequested(true), setDismissed(false)), []));
-  const data = onboarding.data;
-  // The administrator of a new server sets it up first; the tour follows.
-  const automatic = !!data?.tour && !data.setup && !onSetup;
-  if (guest || dismissed || !(requested || automatic)) return null;
-  return (
-    <TourDialog
-      demoPageId={data?.demoPageId ?? null}
-      onClose={() => {
-        setDismissed(true);
-        setRequested(false);
-      }}
-    />
-  );
-}
-
-function TourDialog({ demoPageId, onClose }: { demoPageId: string | null; onClose: () => void }) {
+/** The guided tour (components/LateDialogs.tsx says when it shows). */
+export function TourDialog({ demoPageId, onClose }: { demoPageId: string | null; onClose: () => void }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const refresh = useRefreshPages();

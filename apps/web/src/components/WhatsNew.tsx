@@ -1,8 +1,6 @@
-import { Fragment, type ReactNode, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { Fragment, type ReactNode } from "react";
 import { Sparkles } from "lucide-react";
 import { intlLocale, t, type WhatsNew } from "@nibloft/shared";
-import { api } from "../lib/api";
 import { Button, Modal, useModalClose } from "./ui";
 
 /** Links of the changelog that point into the repository (docs/QA.md…). */
@@ -111,22 +109,10 @@ function Notes({ markdown }: { markdown: string }) {
 const date = (d: string | null) =>
   d ? new Intl.DateTimeFormat(intlLocale(), { dateStyle: "long" }).format(new Date(`${d}T12:00:00`)) : null;
 
-/** "What's new": shown once after an update, with the release notes of the versions this user hasn't seen. */
-export function WhatsNewDialog() {
-  const [closed, setClosed] = useState(false);
-  const data = useQuery({
-    queryKey: ["whats-new"],
-    queryFn: () => api<WhatsNew>("/whats-new"),
-    staleTime: Infinity,
-    retry: false,
-  }).data;
-  if (closed || !data?.releases.length) return null;
-  const close = () => {
-    setClosed(true);
-    void api("/whats-new/seen", { method: "POST", body: {} }).catch(() => {});
-  };
+/** The release notes of some versions (components/LateDialogs.tsx says when it shows). */
+export function WhatsNewDialog({ data, onClose }: { data: WhatsNew; onClose: () => void }) {
   return (
-    <Modal title={t("whatsNew.title", { version: data.version })} onClose={close} wide>
+    <Modal title={t("whatsNew.title", { version: data.version })} onClose={onClose} wide>
       <div className="-mx-5 max-h-[60vh] overflow-y-auto px-5 text-sm leading-relaxed" data-whats-new>
         {data.releases.map((r, i) => (
           <Fragment key={r.version}>
