@@ -25,7 +25,8 @@ const idColumns = (db: DbLike, databaseId: string) =>
 const among = (ids: string[]) => sql`(SELECT value FROM json_each(${JSON.stringify(ids)}))`;
 
 /** Row templates aren't rows: they have no number. */
-const numberedRow = (databaseId: string) => and(eq(pages.parentId, databaseId), eq(pages.kind, "row"), eq(pages.template, false));
+const isNumberedRow = and(eq(pages.kind, "row"), eq(pages.template, false));
+const numberedRow = (databaseId: string) => and(eq(pages.parentId, databaseId), isNumberedRow);
 
 const isNumber = (value: unknown): value is number => typeof value === "number";
 /** A number a counter can give, and go on after. */
@@ -89,7 +90,8 @@ export function settleKeys(tx: DbLike, databaseId: string, rowIds?: string[], op
   const rows = tx
     .select({ id: pages.id, props: pages.props, deletedAt: pages.deletedAt })
     .from(pages)
-    .where(and(numberedRow(databaseId), rowIds && sql`${pages.id} IN ${among(rowIds)}`))
+    // `+` keeps SQLite off the index on the parent, with which it would read the whole database to find these few rows.
+    .where(rowIds ? and(sql`${pages.id} IN ${among(rowIds)}`, sql`+${pages.parentId} = ${databaseId}`, isNumberedRow) : numberedRow(databaseId))
     .orderBy(pages.createdAt, pages.position, sql`${pages}.rowid`)
     .all()
     .map((row) => ({ ...row, props: (row.props ?? {}) as Props }));
