@@ -11,6 +11,7 @@
     "db:generate": "drizzle-kit generate",
     "test": "vitest run",
     "bench:db": "tsx bench/large-database.ts",
+    "bench:tracker": "tsx bench/tracker.ts",
     "bench:surface-sync": "tsx bench/surface-sync/run.ts",
     "typecheck": "tsc -p ."
   },
