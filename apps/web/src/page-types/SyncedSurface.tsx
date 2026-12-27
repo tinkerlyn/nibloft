@@ -3,6 +3,8 @@ import { atLeast, t } from "@nibloft/shared";
 import { downloadBlob } from "../lib/dom";
 import { useSession } from "../lib/session";
 import { useSurfaceStatus } from "../surface/store";
+import { surfaceKey } from "../surface/sync/browser-sync";
+import { heldInMemory } from "../surface/sync/storage";
 import { useSurfaceStore } from "../surface/sync/useSurfaceStore";
 import type { SyncedSurfaceStore } from "../surface/sync/engine";
 import { Opening } from "./Opening";
@@ -34,6 +36,7 @@ export function SyncedPage({
   above,
   children,
 }: SurfaceProps & { store: SyncedSurfaceStore; above?: ReactNode; children: (canEdit: boolean) => ReactNode }) {
+  const { user } = useSession();
   const status = useSurfaceStatus(store);
   const recovery = <SurfaceRecovery store={store} />;
   // A whiteboard comes together with what is on it, not empty first. (A notebook reads its sheets as they are shown.)
@@ -45,6 +48,9 @@ export function SyncedPage({
   if (status.error === "access" || status.error === "session") return <SurfaceUnavailable store={store}>{recovery}</SurfaceUnavailable>;
 
   const canEdit = !!status.canEdit && atLeast(page.role, "editor") && !page.locked;
+  // A page opened to read keeps nothing on the device either (useSurfaceStore), but it has nothing to lose: unless it
+  // was edited in this tab before it was locked.
+  const volatile = status.durable === false && (canEdit || heldInMemory(surfaceKey(user?.id, page.id)));
   const message =
     status.error === "rollback"
       ? t("surfaceSync.rollback")
@@ -66,13 +72,13 @@ export function SyncedPage({
       toolbar={
         <>
           {above}
-          {(message || status.durable === false || !!status.recovery) && (
+          {(message || volatile || !!status.recovery) && (
             // With no bar of tools above it, the notice keeps the corner free for the button that leaves focus mode.
             <div
               className={`shrink-0 border-b border-neutral-200 px-3 py-1 text-xs text-neutral-500 dark:border-neutral-800${above ? "" : " [[data-surface-focused]_&]:pr-12"}`}
             >
               {message && <p role="status">{message}</p>}
-              {status.durable === false && <p role="alert">{t("surfaceSync.volatile")}</p>}
+              {volatile && <p role="alert">{t("surfaceSync.volatile")}</p>}
               {recovery}
             </div>
           )}
