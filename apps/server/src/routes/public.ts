@@ -189,10 +189,14 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
   const inHiddenCell = (link: PublicLink, databaseId: string, rowId: string, fileId: string) => {
     const columns = publication(link).columnsOf(databaseId, rowId);
     if (!columns) return false;
-    const row = db.select({ props: pages.props, content: pages.contentJson, cover: pages.cover }).from(pages).where(eq(pages.id, rowId)).get();
+    const at = eq(pages.id, rowId);
+    const row = db.select({ props: pages.props }).from(pages).where(at).get();
     const named = (value: unknown) => JSON.stringify(value ?? null).includes(fileId);
     const cells = Object.entries((row?.props ?? {}) as Record<string, unknown>).filter(([, value]) => named(value));
-    return cells.length > 0 && !cells.some(([id]) => columns.has(id)) && !named(row?.content) && !named(row?.cover);
+    if (!cells.length || cells.some(([id]) => columns.has(id))) return false;
+    // Asked for each picture on the page: the content is read only for a file that a cell names.
+    const page = db.select({ content: pages.contentJson, cover: pages.cover }).from(pages).where(at).get();
+    return !named(page?.content) && !named(page?.cover);
   };
 
   /**

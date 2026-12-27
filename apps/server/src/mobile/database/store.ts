@@ -21,7 +21,7 @@ import { canSlice, databaseDeltaProjection, eventFrameKeys, frameDelta } from ".
 import { settledDatabaseCommands } from "../commands/database-receipts.js";
 import { databaseFrameIndex, type DeltaHead, type FrameDelta, type IndexedFrame } from "./frame-index.js";
 import { MAX_BYTES, MAX_DATABASES, PAGE_BYTES, tooLarge } from "./limits.js";
-import { projectDatabase, selectionAccess, type DatabaseSelection } from "./projection.js";
+import { projectDatabase, selectionAccess, selectionPresentation, type DatabaseSelection } from "./projection.js";
 import { databaseDeltaJournal, databaseRevisions } from "./revisions.js";
 
 const ACTIVE_TTL = 60_000;
@@ -41,10 +41,17 @@ type Projection = ReturnType<typeof projectDatabase>;
 type PageOperation = { change: MobileDatabaseChange; size: number };
 type Scope = Pick<ReturnType<typeof selectionAccess>, "role" | "canEditViews">;
 type Environment = Pick<Projection, "locale" | "timeZone" | "evaluatedAt">;
-type Revisions = { source: string; dependencies: Record<string, string>; people: string; plugins: string };
+type Revisions = {
+  source: string;
+  dependencies: Record<string, string>;
+  people: string;
+  plugins: string;
+  /** Of a row's copy: which ids its presentation document names depends on more pages than the dependencies. */
+  presentation?: string;
+};
 
 interface Checkpoint extends Environment {
-  format: 3;
+  format: 4;
   evaluatorRevision: number;
   digestAt: number;
   mode: Mode;
@@ -173,12 +180,13 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
     return id;
   }
 
-  function revisionStamp(selection: DatabaseSelection, permissions: Checkpoint["permissions"], position: ReturnType<typeof versions.position>): Revisions {
+  function revisionStamp(tx: DbLike, userId: string, selection: DatabaseSelection, permissions: Checkpoint["permissions"], position: ReturnType<typeof versions.position>): Revisions {
     return {
       source: versions.version(selection.databaseId),
       dependencies: Object.fromEntries(permissions.flatMap(([id, allowed]) => (allowed ? [[id, versions.version(id)]] : []))),
       people: position.people,
       plugins: position.plugins,
+      ...(selection.rowId && { presentation: createHash("sha256").update(JSON.stringify(selectionPresentation(tx, userId, selection))).digest("base64url") }),
     };
   }
 
@@ -333,12 +341,12 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
     const { changed, operations, removed, operationBytes, indexBytes, rowParents, visibleDependencies, frameCount, delta, full, parentBytes } = compared;
     const digestAt = baseline?.digestAt ?? now;
     const recorded = [...permissions];
-    const revisions = revisionStamp(selection, recorded, position);
+    const revisions = revisionStamp(tx, principal.user.id, selection, recorded, position);
     const checkpoint: Checkpoint = {
       locale,
       timeZone,
       evaluatedAt,
-      format: 3,
+      format: 4,
       evaluatorRevision: DATABASE_EVALUATOR_REVISION,
       digestAt,
       mode,
@@ -410,7 +418,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
           const saved = checkpoints.read(id, principal.sessionId, now);
           if (saved) {
             const recorded = JSON.parse(saved) as Checkpoint;
-            if (recorded.format !== 3 || after !== recorded.count) throw reset("projection_unavailable", generation);
+            if (recorded.format !== 4 || after !== recorded.count) throw reset("projection_unavailable", generation);
             checkpoint = recorded;
           }
         }
@@ -434,7 +442,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
       function validate(saved: Checkpoint, cached?: Batch, applied?: string) {
         if (scope.role !== saved.scope.role || scope.canEditViews !== saved.scope.canEditViews) throw reset("grants_changed", generation);
         for (const [id, allowed] of saved.permissions) if (canRead(id) !== allowed) throw reset("grants_changed", generation);
-        const live = revisionStamp(selection, saved.permissions, position);
+        const live = revisionStamp(tx, principal.user.id, selection, saved.permissions, position);
         const old = cached?.pending ? cached.originalRevisions : saved.revisions;
         if (live.source !== old.source || JSON.stringify(live.dependencies) !== JSON.stringify(old.dependencies)) {
           if (cached?.pending) checkMoves(movedRows.all(cached.pending.rowParents));

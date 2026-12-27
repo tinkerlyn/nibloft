@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { openDb } from "../src/db/index.js";
+import { addMobileMigrations } from "./old-migrations.js";
 
 const migrations = fileURLToPath(new URL("../migrations", import.meta.url));
 const ordinarySpaces = "0067_ordinary_personal_spaces";
@@ -13,7 +14,7 @@ function migrationFolder(dir: string, entries: typeof journal.entries) {
   fs.mkdirSync(path.join(dir, "meta"), { recursive: true });
   for (const { tag } of entries) fs.copyFileSync(path.join(migrations, tag + ".sql"), path.join(dir, tag + ".sql"));
   fs.writeFileSync(path.join(dir, "meta/_journal.json"), JSON.stringify({ ...journal, entries }));
-  fs.symlinkSync(path.join(migrations, "mobile"), path.join(dir, "mobile"), "dir");
+  addMobileMigrations(dir, entries);
   return dir;
 }
 

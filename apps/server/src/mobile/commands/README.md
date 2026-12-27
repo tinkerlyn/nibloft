@@ -252,6 +252,7 @@ Enable these editors when discovery advertises `operations.commands.views`, `pro
 | `property.delete` | `id`, `databaseId` | `property` and `cells`. |
 | `property.setMeaning` | `id`, `databaseId`, at least one of `single` and `meaning`, optional `keep` | `property`. Also `cells` with `keep`. |
 | `properties.reorder` | `id` (database ID), `propertyIds` (complete order, each property once) | `order`. |
+| `presentation.update` | `databaseId`, `document` (null: the standard page) | `presentation`. |
 | `row.move` | `id`, `databaseId`, optional `after` (null moves first) and optional `parentId` (null detaches) | `position` for the moved row. For a non-null `after`, also supply that row's `position` proof under `anchor`. Send at least one move field. |
 
 Capture these signed fields on `GET /api/mobile/v1/commands/revisions` using one of these selectors.
@@ -261,6 +262,7 @@ Capture these signed fields on `GET /api/mobile/v1/commands/revisions` using one
 | View | `kind=view&id=<view>&databaseId=<database>`. Include `pageId` and `blockId` for a linked placement. |
 | Property | `kind=property&id=<property>&databaseId=<database>` |
 | Property order | `kind=propertyOrder&id=<database>` |
+| Presentation document | `kind=presentation&id=<database>` |
 | Row position | `kind=rowPosition&id=<row>&databaseId=<database>` |
 
 A view's owner is `{ pageId, blockId }`, with the block's browser `linkId` in `blockId`. Use the same owner for reads and commands. An inherited source view keeps its source ID. To customize an inherited view in a linked placement, create a placement view with that `duplicateOf` ID, then update the created view. Duplicating a linked view requires read access to its host. The last view of each placement cannot be deleted.
@@ -279,7 +281,7 @@ An exact repeat of a view or property creation after signing in again returns `a
 
 | Write | Access at commit time |
 | --- | --- |
-| Source views and properties | Database editor or full access and an unlocked database. |
+| Source views, properties and the presentation document | Database editor or full access and an unlocked database. |
 | Linked views | Read both pages and edit either the database or the host page. The host must be unlocked. |
 | Two-way relation creation | Also edit the unlocked related database. One-way creation requires read access to the related database. |
 | Manual row order | Edit both the database and row. The database and row may be locked. |

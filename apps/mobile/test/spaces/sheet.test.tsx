@@ -136,12 +136,12 @@ function serverProfile(advertised: boolean): ServerProfile {
   return {
     issuer,
     instanceId,
-    contractVersion: 2,
+    contractVersion: 3,
     descriptor: {
       issuer,
       instanceId,
-      contractVersion: 2,
-      minContractVersion: 2,
+      contractVersion: 3,
+      minContractVersion: 3,
       oauthMetadataUrl: issuer + "/.well-known/oauth-authorization-server",
       version: "test",
       sourceCodeUrl: "https://github.com/tinkerlyn/nibloft",

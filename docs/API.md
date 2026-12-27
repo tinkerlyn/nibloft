@@ -177,7 +177,9 @@ of body. A row directly shared with the caller can be read through the single-ro
 | Request | What it does |
 | --- | --- |
 | `GET /api/databases` | Databases you can read. |
-| `GET /api/databases/:id` | Its columns (`properties`: `id`, `name`, `type`, `config` with select options), views, and all rows. |
+| `GET /api/databases/:id` | Its columns (`properties`: `id`, `name`, `type`, `config` with select options), views, and all rows. Beside it `presentation`, as below. |
+| `GET /api/databases/:id/presentation` | How the pages of its rows are arranged: `{ version, document }`, with `document` null for the standard page. With `?row=<id>`, somebody who can read that row and not the database gets the part that names nothing hidden from them, with `version` null. |
+| `PUT /api/databases/:id/presentation` | Saves the whole document: `{ "baseVersion", "document" }`, `document` null to go back to the standard page. For people who may change the columns. Answers `409 presentation_changed` when somebody saved since `baseVersion`. Its form: [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md#the-presentation-document). |
 | `GET /api/databases/:id/properties` | The database title and columns (`{ title, properties }`). Requires read access and skips loading rows. |
 | `GET /api/databases/:id?page=…&block=…` | The same database as shown in a linked view: `views` are those of the block `block` (its `linkId`) in the page `page`, made from the database's first view the first time. |
 | `POST /api/databases/:id/query` | Rows filtered and sorted, including typed rows, a page at a time (below). |

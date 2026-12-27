@@ -4,6 +4,7 @@ import { suspendPageAssets } from "../../downloads/purge";
 import { bodyBeforeSend, DownloadFailure, type Body, type BodyDownloader, type BodyRequest } from "../../downloads/wire";
 import { completeCopy, DownloadFenced, readData, readableRows, sourceBytes } from "../../downloads/store";
 import { canConfigureProperties, canWriteProperties } from "../schema/choices";
+import { presentationCommandSql, type PresentationRevision } from "../presentation/command";
 import { propertyCommandSql } from "../schema/definition";
 import { capturePropertyRevisions, retainedPropertyRevisions, uncachedProperties, type OpenPropertyRevisionReader, type PropertyRevisions } from "../schema/projection";
 import { MOBILE_COMMAND_RETENTION_MS, type MobileCommandTarget } from "../../reuse/contracts";
@@ -46,6 +47,7 @@ type Environment = Pick<MobileDatabasePage, "watermark" | "evaluatorRevision" | 
   viewRevisions?: ViewRevisions;
   propertyRevisions?: PropertyRevisions;
   pendingPropertyRevisions?: string[];
+  presentationRevision?: PresentationRevision;
 };
 type StateRow = {
   key: string;
@@ -57,6 +59,7 @@ type StateRow = {
   fence: number;
 };
 export type ProjectionState = StateRow & { environment: Environment | null; cursor: MobileDatabaseCursor | undefined };
+type PresentationFrame = Extract<MobileDatabaseFrame, { type: "presentation" }>;
 type FrameRow = { key: string; kind: string; subject: string; source: string; predecessor: string | null; body: string; bytes: number };
 export type RowLink = { id: string; after: string | null };
 type Batch = { environment: Environment; cursor: MobileDatabaseCursor; replace: boolean; changes: Map<string, MobileDatabaseChange>; settled: readonly string[] };
@@ -64,8 +67,8 @@ type Batch = { environment: Environment; cursor: MobileDatabaseCursor; replace: 
 const encoder = new TextEncoder();
 const lostSession = (error: ConnectionError) => isTerminal(error) || error.details.status === 401;
 const commands = "json_extract(command, '$.type') IN ('row.create', 'row.setCells')";
-// Property definitions belong to the unscoped source database and carry no view owner.
-const definitionCommandSql = `(${viewCommandSql} OR ${propertyCommandSql})`;
+// Property definitions and the presentation document belong to the unscoped source database and carry no view owner.
+const definitionCommandSql = `(${viewCommandSql} OR ${propertyCommandSql} OR ${presentationCommandSql})`;
 const DB = "json_extract(sync_outbox.command, '$.payload.databaseId')";
 const ROW = "json_extract(sync_outbox.command, '$.payload.id')";
 
@@ -157,6 +160,9 @@ function connectionFrame(selection: DatabaseSelection, key: string, frame: Mobil
     case "person":
       subject = frame.id;
       break;
+    case "presentation":
+      if (frame.databaseId !== source) throw invalidProjection();
+      break;
   }
   // Only local receipts can supply this metadata, never the incoming projection.
   const body = JSON.stringify(frame.type === "row" ? { ...frame, twinRevisions } : frame);
@@ -204,7 +210,7 @@ type PendingDefinitionReceipt = { id: string; wire: string; target: string; prop
 
 function* pendingDefinitionReceipts(tx: ReadTransaction, state: ProjectionState, session: string): Task<PendingDefinitionReceipt[]> {
   return yield* tx.all<PendingDefinitionReceipt>(
-    `SELECT id, wire_command->>'id' AS wire, ${ROW} AS target, ${propertyCommandSql} AS property FROM sync_outbox
+    `SELECT id, wire_command->>'id' AS wire, coalesce(${ROW}, ${DB}) AS target, ${propertyCommandSql} AS property FROM sync_outbox
      WHERE ${definitionCommandSql} AND ${viewScopeSql} = ? AND generation = ? AND session = ?
        AND state = 'sent' AND receipt IS NULL AND wire_command IS NOT NULL ORDER BY sequence LIMIT 16`,
     [state.key, state.generation, session],
@@ -221,9 +227,16 @@ function* refreshInputs(
   const receipts = yield* settledReceipts(tx, selection, old ?? { key, generation: null }, session, generation);
   const definitions = !selection.rowId && (viewsSupported || (propertiesSupported && !selection.owner));
   const pending = old && definitions ? yield* pendingDefinitionReceipts(tx, old, session) : [];
-  const [schema] = old && !selection.rowId ? yield* frameBodies(tx, key, ["schema"]) : [];
+  const frames = old && !selection.rowId ? yield* frameBodies(tx, key, ["schema", "presentation"]) : [];
   const views = old && viewsSupported && !selection.rowId ? yield* storedViews(tx, key) : [];
-  return { receipts, pending, previous: { schema: schema?.type === "schema" ? schema : undefined, views, revisions: old?.environment?.viewRevisions } };
+  const previous = {
+    schema: frames.find((frame) => frame.type === "schema"),
+    presentation: frames.find((frame) => frame.type === "presentation"),
+    views,
+    revisions: old?.environment?.viewRevisions,
+    presentationRevision: old?.environment?.presentationRevision,
+  };
+  return { receipts, pending, previous };
 }
 
 export type RefreshGuard = CommandContext & {
@@ -641,6 +654,43 @@ async function captureRevisions(
   batch.environment.viewRevisions = captured;
 }
 
+// What a change of the presentation document made offline is based on. Read again only when its version changed.
+async function capturePresentationRevision(
+  transport: DatabaseTransport,
+  selection: DatabaseSelection,
+  session: string,
+  signal: AbortSignal,
+  batch: Batch,
+  previous: { schema?: DatabaseSchema; presentation?: PresentationFrame; presentationRevision?: PresentationRevision },
+  renew: boolean,
+  beforeSend?: BeforeSend,
+): Promise<void> {
+  if (!transport.presentationRevision) return;
+  const latest = (key: "schema" | "presentation") => {
+    const change = batch.changes.get(key);
+    return change ? (change.op === "upsert" ? change.frame : undefined) : batch.replace ? undefined : previous[key];
+  };
+  const schema = latest("schema");
+  const frame = latest("presentation");
+  if (schema?.type !== "schema" || !canConfigureProperties(selection, schema) || frame?.type !== "presentation" || frame.version === null) return;
+  const { version } = frame;
+  if (!renew && previous.presentationRevision?.version === version) {
+    batch.environment.presentationRevision = previous.presentationRevision;
+    return;
+  }
+  if (beforeSend) await beforeSend();
+  try {
+    const { id, incarnation, fields } = await transport.presentationRevision(selection.databaseId, session, signal, beforeSend);
+    const observed = fields.presentation;
+    if (id === selection.databaseId && incarnation === batch.environment.watermark.incarnation && observed?.value === version) {
+      batch.environment.presentationRevision = { version, revision: observed.revision };
+    }
+  } catch (error) {
+    if (signal.aborted || (error instanceof ConnectionError && lostSession(error))) throw error;
+    // Without it the document can be read, and changed after the next refresh.
+  }
+}
+
 function sameReadBase(current: ProjectionState | undefined, previous: ProjectionState): boolean {
   return Boolean(
     current &&
@@ -968,7 +1018,7 @@ export class DatabaseReplica {
       const old = yield* projectionState(tx, key);
       if (!old) yield* requireSelectionSlot(tx);
       if (old && ((old.session && old.session !== catalog.session) || (old.generation && old.generation !== generation))) throw new DownloadFenced();
-      const previous = old?.environment ? yield* frameBodies(tx, key, ["schema", rowKey]) : [];
+      const previous = old?.environment ? yield* frameBodies(tx, key, ["schema", "presentation", rowKey]) : [];
       const [size] = yield* tx.all<{ bytes: number }>(`SELECT ${sourceBytes} AS bytes FROM database_selections s WHERE key = ?`, [key]);
       return {
         old,
@@ -982,7 +1032,7 @@ export class DatabaseReplica {
     if ((await transport.session(signal, beforeSend)) !== session) {
       throw new DownloadFailure("dependency_unavailable", false, undefined, clearDatabaseProjections);
     }
-    const start = receipts.length || previous.length !== 2 ? undefined : old?.cursor;
+    const start = receipts.length || previous.length !== 3 ? undefined : old?.cursor;
     const pull = (cursor?: MobileDatabaseCursor) => pullPages(transport, selection, session, signal, cursor, undefined, { beforeSend, generation });
     let batch: Batch;
     try {
@@ -1015,6 +1065,7 @@ export class DatabaseReplica {
     };
     const schema = selected("schema");
     const row = selected(rowKey);
+    const presentation = selected("presentation");
     if (
       schema?.type !== "schema" ||
       schema.databaseId !== databaseId ||
@@ -1023,6 +1074,7 @@ export class DatabaseReplica {
       row?.type !== "row" ||
       row.row.id !== rowId ||
       row.after !== null ||
+      presentation?.type !== "presentation" ||
       (row.row.pageType ?? "document") !== pageType
     )
       throw new DownloadFailure("integrity");
@@ -1031,6 +1083,7 @@ export class DatabaseReplica {
     const files = rowFiles(schema, row);
     const previousSchema = previous.find((frame) => frame.type === "schema");
     const previousRow = previous.find((frame) => frame.type === "row");
+    const same = (old: MobileDatabaseFrame | undefined, next: MobileDatabaseFrame) => JSON.stringify(old) === JSON.stringify(next);
     const oldFiles = previousSchema && previousRow ? rowFiles(previousSchema, previousRow) : new Set<string>();
     const filesChanged = files.size !== oldFiles.size || [...files].some((id) => !oldFiles.has(id));
     // Related evaluation inputs must describe this row's own references.
@@ -1074,7 +1127,7 @@ export class DatabaseReplica {
     return {
       bytes,
       previousBytes,
-      changed: JSON.stringify(previousSchema) !== JSON.stringify(schema) || JSON.stringify(previousRow) !== JSON.stringify(row),
+      changed: !(same(previousSchema, schema) && same(previousRow, row) && same(previous.find((frame) => frame.type === "presentation"), presentation)),
       filesChanged,
       *publish(tx: WriteTransaction) {
         const catalog = yield* readCatalogState(tx);
@@ -1154,7 +1207,10 @@ export class DatabaseReplica {
       ));
     }
     if (old?.environment && compareDatabaseWatermark(old.environment.watermark, batch.environment.watermark) > 0) throw new DownloadFailure("integrity");
-    await captureRevisions(transport, selection, session, signal, batch, previous, false, beforeSend);
+    await Promise.all([
+      captureRevisions(transport, selection, session, signal, batch, previous, false, beforeSend),
+      capturePresentationRevision(transport, selection, session, signal, batch, previous, false, beforeSend),
+    ]);
     const context = { generation, session };
     const prior = { ...context, schema: previous.schema, revisions: old?.environment?.propertyRevisions };
     batch.environment.propertyRevisions = (await capturePropertyRevisions(
@@ -1523,7 +1579,10 @@ export class DatabaseReplica {
           pending.map(({ wire }) => wire),
           guard,
         );
-        await captureRevisions(this.transport, selection, session, signal, batch, previous, renewViewRevisions, beforeSend);
+        await Promise.all([
+          captureRevisions(this.transport, selection, session, signal, batch, previous, renewViewRevisions, beforeSend),
+          capturePresentationRevision(this.transport, selection, session, signal, batch, previous, renewViewRevisions, beforeSend),
+        ]);
       } catch (error) {
         if (signal.aborted) return "superseded";
         if (!(error instanceof ConnectionError)) throw error;

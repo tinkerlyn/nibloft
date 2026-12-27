@@ -3,9 +3,11 @@ import { seedDocument } from "../../document/drafts";
 import { seedSurface } from "../../ink/sync/create";
 import { changeButtonForm, FormError, formPayload, type FormEdit } from "../../forms/admin/draft";
 import { canConfigureForms } from "../../forms/admin/projection";
+import { readPresentation, writePresentation } from "../presentation/document";
 import { isViewCommand, viewField, viewIntent, type ViewCommand } from "../view-config/command";
 import { writeView, type ViewAction } from "../view-config/writes";
 import { COMPUTED_TYPES, holdsOne, valueSchema, type DatabaseProperty, type PropertiesView } from "../../reuse/database";
+import type { PresentationDocument } from "../../reuse/presentation";
 import { readRowProperties } from "./rowProperties";
 
 const optionColors = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"] as const;
@@ -47,7 +49,7 @@ type Dependencies = {
   accountId: string;
   sync: Pick<SyncEngine, "enqueue" | "readNotSent"> &
     Partial<
-      Pick<SyncEngine, "supportsPropertyCommands" | "propertyRevision" | "propertyRevisionReader" | "enqueueViews" | "discardNotSent" | "enqueueRelatedRows">
+      Pick<SyncEngine, "supportsPropertyCommands" | "propertyRevision" | "propertyRevisionReader" | "enqueueViews" | "enqueuePresentation" | "discardNotSent" | "enqueueRelatedRows">
     >;
   transport: DatabaseTransport;
   now?: () => number;
@@ -653,6 +655,19 @@ export class DatabaseModel {
     const { sync } = this.dependencies;
     if (!sync.enqueueViews) throw new Error("View commands are unavailable.");
     return writeView(sync.enqueueViews.bind(sync), selection, action, this.viewCommandsAvailable, supersedes);
+  }
+
+  async readPresentation(selection: DatabaseSelection) {
+    if (!this.canRead() || this.replica.restoredFromBackup) return;
+    const presentation = await this.replica.readSnapshot((tx) => readPresentation(tx, selection));
+    if (this.canRead()) return presentation;
+  }
+
+  /** `from`: the document that was read and edited. Throws `PresentationChanged` when it is no longer the present one. */
+  changePresentation(databaseId: string, from: PresentationDocument | null, document: PresentationDocument | null, supersedes?: string) {
+    const { sync } = this.dependencies;
+    if (!sync.enqueuePresentation) throw new Error("Presentation commands are unavailable.");
+    return writePresentation(sync.enqueuePresentation.bind(sync), databaseId, from, document, this.canRead, supersedes);
   }
 
   async reapplyView(id: string) {

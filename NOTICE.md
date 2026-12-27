@@ -156,3 +156,5 @@ Newest last. Keep this list up to date with each significant change.
   item added to a second project moves there.
 - 2026-12-28: somebody a few pages are shared with hears live only of changes to the part they can read, no longer of every
   change in the space, and an invitation with a lower role counts at once in open pages.
+- 2026-12-27: a database can store how the pages of its rows are arranged, on the server and in the iPad's copy. No screen
+  uses it yet.

@@ -99,8 +99,8 @@ it("restores plugin status and names with an instance profile on a cold offline 
   const descriptor = {
     issuer,
     instanceId,
-    contractVersion: 1,
-    minContractVersion: 1,
+    contractVersion: 3,
+    minContractVersion: 3,
     version: "1",
     oauthMetadataUrl: issuer + "/oauth",
     sourceCodeUrl: issuer + "/source",
@@ -109,7 +109,7 @@ it("restores plugin status and names with an instance profile on a cold offline 
     pageTypes: { supported: ["document"], creatable: ["document"] },
   };
   const decode = (plugins: unknown) =>
-    decodeCatalog(JSON.stringify({ profiles: [{ retired: false, profile: { issuer, instanceId, contractVersion: 1, descriptor, plugins } }], accounts: [] }))
+    decodeCatalog(JSON.stringify({ profiles: [{ retired: false, profile: { issuer, instanceId, contractVersion: 3, descriptor, plugins } }], accounts: [] }))
       .profiles[0].profile;
   const profile = decode(catalog);
   expect(pluginsForProfile({ profile, state: "offline" })).toEqual(catalog);

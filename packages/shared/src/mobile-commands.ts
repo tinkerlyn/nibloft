@@ -26,6 +26,7 @@ import { createPageInput, movePageInput, reorderFavoritesInput, savedSearchInput
 import { mobileTimerLogDestination, mobileTimerPreferencesPatch } from "./mobile-timer.js";
 import { reorderWorkspacesInput } from "./workspaces.js";
 import { captureInput } from "./capture.js";
+import type { PresentationDocument } from "./presentation.js";
 import { t } from "./i18n/index.js";
 
 export const MOBILE_COMMAND_RETENTION_MS = 30 * 24 * 60 * 60_000;
@@ -118,6 +119,10 @@ const propertyUpdateConfig = z
   })
   .pipe(z.union([buttonUpdateConfig, updatePropertyInput.shape.config.unwrap()]));
 
+// Checked by the server's handler with the document's own schema: a wrong one is refused alone, not with its batch, and
+// the web app, which loads this file at its start, does without that schema.
+const presentationDocument = z.custom<PresentationDocument | null>((value) => typeof value === "object" && !Array.isArray(value));
+
 export const mobileDatabaseCommandSchema = z.discriminatedUnion("type", [
   command("view.create", createViewInput.strict().extend({ ...viewTarget, id: targetId })),
   command(
@@ -143,6 +148,7 @@ export const mobileDatabaseCommandSchema = z.discriminatedUnion("type", [
   command("property.setMeaning", setPropertyMeaningInput.safeExtend(propertyTarget)),
   command("property.delete", z.strictObject(propertyTarget)),
   command("properties.reorder", z.strictObject({ id, propertyIds: z.array(id).min(1).max(128) })),
+  command("presentation.update", z.strictObject({ databaseId: id, document: presentationDocument })),
   command(
     "row.move",
     moveRowInput
@@ -307,7 +313,7 @@ export const mobileCommandRevisionQuery = z.union([
   z.strictObject({ id, field: z.enum(["location", "lifecycle", "icon", "cover"]).optional() }),
   z.strictObject({ id, kind: z.literal("view"), databaseId: id, ...viewOwnerSchema.partial().shape }).refine(({ pageId, blockId }) => !!pageId === !!blockId),
   z.strictObject({ ...propertyTarget, kind: z.enum(["property", "rowPosition"]) }),
-  z.strictObject({ id, kind: z.literal("propertyOrder") }),
+  z.strictObject({ id, kind: z.enum(["propertyOrder", "presentation"]) }),
 ]);
 export type MobileCommandRevisionQuery = z.infer<typeof mobileCommandRevisionQuery>;
 const fieldState = z.strictObject({ revision, value: z.json() });

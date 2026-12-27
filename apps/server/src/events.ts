@@ -1,9 +1,12 @@
 import type { FastifyInstance, FastifyPluginAsync, FastifyRequest } from "fastify";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ServerResponse } from "node:http";
+import { atLeast } from "@nibloft/shared";
+import type { PresentationDocument } from "@nibloft/shared/presentation";
 import type { Db } from "./db/index.js";
 import { requireUser, unauthorized } from "./http.js";
-import { getChain, getPageChains, getPageRole, isTrashed, pageRolesFromChains, roleFromChain, type ChainEntry } from "./permissions.js";
+import { getChain, getPageChains, getPageRole, isTrashed, pageRolesFromChains, roleFromChain, sharedPageIdsOf, type ChainEntry } from "./permissions.js";
+import { presentationFor, storedPresentation } from "./presentations.js";
 import { requestCredential, resolveCredential } from "./request-credentials.js";
 import { guestsAllowed, isGuest } from "./guests.js";
 import { guestPolicyJournalScope, installGuestPolicyJournal } from "./guest-policy-sql.js";
@@ -19,6 +22,8 @@ const MAX_STREAMS = 32;
  * - "access": the spaces or the pages shared with you changed;
  * - "page": a page was locked or unlocked, so that open tabs show it read-only (or editable) at once;
  * - "database": the rows, cells, columns or views of a database changed (what is typed in a row's page doesn't count);
+ * - "presentation": how the pages of a database's rows are arranged changed. `pageId`: the database, or, for somebody who can't
+ *   read it, one of its rows that they can;
  * - "comments": the comments of a page changed;
  * - "annotations": the annotations of an attached file changed: readers showing it ask what changed (GET …?since=).
  * The tab asks for the changes with its usual access checks. Plugins can also send their own data to one user.
@@ -28,6 +33,7 @@ export type LiveEvent =
   | { type: "access" }
   | { type: "page"; pageId: string }
   | { type: "database"; pageId: string }
+  | { type: "presentation"; pageId: string; databaseId: string }
   | { type: "comments"; pageId: string }
   | { type: "surface"; pageId: string; seq: number }
   | { type: "annotations"; attachmentId: string }
@@ -68,6 +74,8 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
   // With the edits that made all the changes of the burst (`answeredTo`), or null when something else changed too. For the
   // views of a linked view, the id of the page showing it follows the database's.
   const changedDatabases = new Map<string, Set<Edit> | null>();
+  // The document (JSON) each had before the burst: somebody who gets a part of it only hears of changes to that part.
+  const changedPresentations = new Map<string, string | null>();
   let answered: Edit | null = null;
   let timer: NodeJS.Timeout | null = null;
   // The timer starts in the request that makes the first change of a burst: what its token or plugin may reach says
@@ -142,6 +150,13 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     for (const [id, chain] of chains) for (const userId of users) if (roleOf(userId, id)) tell(userId, chain[0]!.workspaceId);
   };
 
+  const rowsAmong = sqlite.prepare("SELECT id FROM pages WHERE parent_id = ? AND kind = 'row' AND deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))").pluck();
+  /** A row of the database that somebody can read who can't read the database: one shared on its own. */
+  const readableRow = (userId: string, databaseId: string) => {
+    const shared = sharedPageIdsOf(db, userId);
+    return shared.length ? (rowsAmong.all(databaseId, JSON.stringify(shared)) as string[]).find((id) => getPageRole(db, userId, id)) : undefined;
+  };
+
   const flush = () => {
     admitted = new Map();
     try {
@@ -173,6 +188,8 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     changedDatabases.clear();
     const commented = [...changedComments];
     changedComments.clear();
+    const arranged = [...changedPresentations];
+    changedPresentations.clear();
     if (!clients.size) return changedUsers.clear();
     const members = sqlite.prepare("SELECT DISTINCT user_id AS userId FROM effective_workspace_members WHERE workspace_id = ?");
     for (const id of renamed) for (const { userId } of members.all(id) as { userId: string }[]) changedUsers.add(userId);
@@ -214,6 +231,23 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       if (hostId && !host) continue;
       for (const userId of found?.users ?? [])
         if (!host || host.roleOf(userId, hostId!)) send(userId, { type: "database", pageId: databaseId }, false, found!, edits);
+    }
+    for (const [databaseId, before] of arranged) {
+      const found = reach(databaseId);
+      if (!found) continue;
+      const whole = new Set(found.users.filter((userId) => atLeast(found.roleOf(userId, databaseId), "viewer")));
+      for (const userId of whole) send(userId, { type: "presentation", pageId: databaseId, databaseId }, false, found);
+      const old = { version: 0, document: before === null ? null : (JSON.parse(before) as PresentationDocument) };
+      const now = storedPresentation(db, databaseId);
+      for (const userId of clients.keys()) {
+        if (whole.has(userId)) continue;
+        withoutTokenScope(() => {
+          const rowId = readableRow(userId, databaseId);
+          if (!rowId) return;
+          const [was, is] = [old, now].map((stored) => JSON.stringify(presentationFor(db, userId, databaseId, false, stored)));
+          if (was !== is) send(userId, { type: "presentation", pageId: rowId, databaseId });
+        });
+      }
     }
     for (const pageId of commented) {
       const found = reach(pageId);
@@ -264,6 +298,10 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     }
   }
 
+  const presentationChanged = (id: string, before: string | null) => {
+    if (!changedPresentations.has(id)) changedPresentations.set(id, before);
+    return changed("presentation", id);
+  };
   const changed = (kind: string, id: string | null) => {
     if (!id || (kind === "row" && separateRowCreation) || (kind === "new-page" && separatePageCreation)) return null;
     if (kind === "database") {
@@ -297,6 +335,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     return null;
   };
   sqlite.function("nibloft_changed", { deterministic: false, varargs: false }, changed);
+  sqlite.function("nibloft_presentation_changed", { deterministic: false, varargs: false }, presentationChanged);
   installGuestPolicyJournal(db);
 
   // Temporary triggers: they live with this connection, and need no migration.
@@ -325,6 +364,10 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     CREATE TEMP TRIGGER IF NOT EXISTS live_${table}_delete AFTER DELETE ON main.${table} ${tell("OLD")}`;
       })
       .join("")}
+    CREATE TEMP TRIGGER IF NOT EXISTS live_presentation_insert AFTER INSERT ON main.database_presentations
+      BEGIN SELECT nibloft_presentation_changed(NEW.database_id, NULL); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_presentation_update AFTER UPDATE OF version ON main.database_presentations
+      BEGIN SELECT nibloft_presentation_changed(NEW.database_id, OLD.document); END;
     ${(["INSERT", "UPDATE", "DELETE"] as const)
       .map((op) => {
         const row = op === "DELETE" ? "OLD" : "NEW";

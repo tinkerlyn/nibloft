@@ -1,3 +1,4 @@
+import { presentationCommandSql } from "../presentation/command";
 import { viewCommandSql } from "../view-config/command";
 import type { Task, WriteTransaction } from "../../storage";
 import { forgetDirectories } from "../../people/store";
@@ -9,6 +10,7 @@ export const unavailableSelectionKey = (key: string) => JSON.stringify(["unavail
 export const framesTable = "database_frames";
 export const receiptTable = { table: "database_receipt_coverage" };
 const commands = "json_extract(command, '$.type') IN ('row.create', 'row.setCells')";
+const definitions = `(${viewCommandSql} OR ${presentationCommandSql})`;
 const DB = "json_extract(command, '$.payload.databaseId')";
 const ROW = "json_extract(command, '$.payload.id')";
 
@@ -67,13 +69,13 @@ export function* revokeDatabaseGrants(tx: WriteTransaction, scope?: DatabaseSele
   // Cross-references can span every selection. Clearing the selections also
   // fences ink readers. Only a scoped denial or replacement can detach ink.
   yield* clearDatabaseProjections(tx, scope);
-  yield* tx.run({ table: "sync_outbox" }, `DELETE FROM sync_outbox WHERE (${commands} OR ${viewCommandSql}) AND state = 'applied'`);
+  yield* tx.run({ table: "sync_outbox" }, `DELETE FROM sync_outbox WHERE (${commands} OR ${definitions}) AND state = 'applied'`);
   yield* tx.run(
     { table: "sync_outbox" },
     `UPDATE sync_outbox SET receipt = NULL, receipt_visible = 0, review_values = '{}',
          base_values = CASE WHEN state IN ('queued', 'sent') THEN base_values ELSE '{}' END,
          effect = json_replace(effect, '$.view.created.config', json('{}'))
-     WHERE ${commands} OR ${viewCommandSql}`,
+     WHERE ${commands} OR ${definitions}`,
   );
 }
 
@@ -94,7 +96,7 @@ export function* purgeDatabasePage(tx: WriteTransaction, pageId: string, exceptK
     [pageId, pageId, pageId, rowSource ?? null, pageId, pageId, keepSource ?? null],
   );
   for (const { key } of matches) if (key !== exceptKey) yield* clearSelection(tx, key);
-  const affectsView = `(${viewCommandSql} AND (${DB} = ? OR json_extract(command, '$.payload.owner.pageId') = ?))`;
+  const affectsView = `(${definitions} AND (${DB} = ? OR json_extract(command, '$.payload.owner.pageId') = ?))`;
   yield* tx.run({ table: "sync_outbox", key: pageId }, `DELETE FROM sync_outbox WHERE state = 'applied' AND ((${commands} AND (${ROW} = ? OR ${DB} = ?)) OR ${affectsView})`, [pageId, pageId, pageId, pageId]);
   yield* tx.run(
     { table: "sync_outbox", key: pageId },

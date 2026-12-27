@@ -1565,6 +1565,8 @@ export const en = {
   "error.unknownOption": "Unknown option for “{name}”.",
   "error.unknownPerson": "Unknown person for “{name}”.",
   "error.personUnavailable": "Someone chosen for “{name}” can no longer be chosen here. Choose another person.",
+  "error.presentationChanged": "Someone changed the arrangement of these pages meanwhile. Load their version before you save yours.",
+  "error.presentationReference": "The arrangement names something this database doesn't have. Load it again and choose anew.",
   "error.unknownProperty": "Unknown column.",
   "error.unknownRow": "Unknown row for “{name}”.",
   "error.unknownSetting": "Unknown setting: {key}.",

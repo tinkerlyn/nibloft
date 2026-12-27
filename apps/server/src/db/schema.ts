@@ -14,6 +14,7 @@ import {
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 import type { CoverCredit } from "@nibloft/shared";
+import type { PresentationDocument } from "@nibloft/shared/presentation";
 import type { ProseMirrorNode } from "../collab.js";
 import type { HistoryRetentionPreview } from "../history-retention.js";
 import type { PolicyFeatures, PolicyLimits } from "../policy.js";
@@ -843,6 +844,21 @@ export const databaseViews = sqliteTable(
   },
   (t) => [index("database_views_db_idx").on(t.databaseId), index("database_views_owner_idx").on(t.ownerPageId, t.ownerBlockId)],
 );
+
+/**
+ * How the pages of a database's rows are arranged: one document per database, saved as a whole. `document` null: back to the
+ * standard page; the line stays, so that version numbers never begin again. Read and written by presentations.ts.
+ */
+export const databasePresentations = sqliteTable("database_presentations", {
+  databaseId: text("database_id")
+    .primaryKey()
+    .references(() => pages.id, { onDelete: "cascade" }),
+  /** One more with each save, from 1. */
+  version: integer("version").notNull(),
+  document: text("document", { mode: "json" }).$type<PresentationDocument>(),
+  changedBy: text("changed_by").references(() => users.id, { onDelete: "set null" }),
+  changedAt: integer("changed_at", { mode: "timestamp_ms" }).notNull(),
+});
 
 export const plugins = sqliteTable("plugins", {
   id: text("id").primaryKey(),

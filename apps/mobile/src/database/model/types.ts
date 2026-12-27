@@ -41,6 +41,7 @@ export type DatabaseTransport = {
     etag: string | undefined,
     signal?: AbortSignal,
   ): Promise<MobileDatabaseMembership | { notModified: true }>;
+  presentationRevision?(databaseId: string, session: string, signal?: AbortSignal, beforeSend?: BeforeSend): Promise<MobileCommandTarget & { incarnation: string }>;
   viewRevisions?(view: ViewTarget, session: string, signal: AbortSignal, beforeSend?: BeforeSend): Promise<MobileCommandTarget & { incarnation: string }>;
   page(
     selection: DatabaseSelection,

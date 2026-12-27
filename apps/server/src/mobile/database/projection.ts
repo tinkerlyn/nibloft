@@ -31,6 +31,7 @@ import { computedCells, stampOf } from "../../formula-turns.js";
 import type { DbLike } from "../../db/index.js";
 import { pages } from "../../db/schema.js";
 import { notFound } from "../../http.js";
+import { presentationFor, readsWhole } from "../../presentations.js";
 import { requirePageRole } from "../../permissions.js";
 import { requireDatabase, requireRow } from "../../row-creation.js";
 import { clockProperties } from "./formula-clock.js";
@@ -53,6 +54,10 @@ export function selectionAccess(db: DbLike, userId: string, selection: DatabaseS
     canEditViews: host && (atLeast(role, "editor") || atLeast(host.role, "editor")) && !host.page.locked,
   };
 }
+
+/** What a copy holds of the presentation document. A copy of one row may be that of somebody who can't read the database. */
+export const selectionPresentation = (db: DbLike, userId: string, { databaseId, rowId }: DatabaseSelection) =>
+  presentationFor(db, userId, databaseId, !rowId || readsWhole(db, userId, databaseId));
 
 interface Target {
   properties: DatabaseProperty[];
@@ -308,6 +313,8 @@ export function projectDatabase(
     ...(owner ? { linked: { ...owner, canEditViews: !!access.canEditViews, inherited } } : {}),
   });
   for (const view of views) collected.push({ type: "view", view });
+  // A slice only sends rows: a change of the document has the whole copy compared.
+  if (!slice) collected.push({ type: "presentation", databaseId, ...selectionPresentation(db, userId, selection) });
 
   const publishedPeople = new Map(Object.entries(collectPeople(db, properties, rows, result.rollupTargets)));
   for (const [id, target] of targets) {
