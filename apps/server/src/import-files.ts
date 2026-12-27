@@ -827,7 +827,8 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
     const resolve = (target: string, wiki: boolean): { node?: ImportNode; file?: SourceFile } | null => {
       let t = target.trim();
       if (!wiki) {
-        t = t.split(/[?#]/, 1)[0]!;
+        // "C#.md" is that file when there is one, not a place in the file "C".
+        if (!byPath.has(key(path.posix.normalize(path.posix.join(path.posix.dirname(from), t))))) t = t.split(/[?#]/, 1)[0]!;
         try {
           t = decodeURIComponent(t);
         } catch {

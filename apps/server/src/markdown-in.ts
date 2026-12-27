@@ -155,10 +155,11 @@ function inlineNodes(src: string, marks: Mark[], o: Opts): ProseMirrorNode[] {
     } else if (o.extended && (starts("[[") || starts("![[")) && ends.wiki(src.indexOf("[[", i) + 2)) {
       // [[Page]], [[Page|shown text]], [[Page#Heading]], ![[file.png]] in a line.
       flush();
-      m = src.slice(i).match(/^!?\[\[([^\]|#\n]+)(?:#[^\]|\n]*)?(?:\|([^\]\n]+))?\]\]/)!;
+      m = src.slice(i).match(/^!?\[\[([^\]|#\n]+(?:#(?=[\]|]))?)(#[^\]|\n]*)?(?:\|([^\]\n]+))?\]\]/)!;
       const target = m[1]!.trim();
-      const label = (m[2] ?? target.split("/").pop()!.replace(/\.md$/i, "")).trim();
-      const page = o.links?.page(target, true);
+      const label = (m[3] ?? target.split("/").pop()!.replace(/\.md$/i, "")).trim();
+      // "[[F# notes]]" is a page of that name when there is one, before a heading of the page "F".
+      const page = (m[2] && o.links?.page((m[1]! + m[2]).trim(), true)) || o.links?.page(target, true);
       const file = page ? null : o.links?.file(target, true);
       if (page) out.push({ type: "pageLink", attrs: { pageId: page.id, title: page.title } });
       else if (file) out.push(text(label, [...marks, linkMark(file.url)]));
@@ -224,21 +225,21 @@ const paragraph = (src: string, o: Opts = BASIC): ProseMirrorNode => {
 
 const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(\S.*|)$/;
 
-/** "## Title ##": its level and its text, or null when the line isn't a heading. */
+/** "## Title ##": its level and its text, or null when the line isn't a heading. Closing signs follow a space: "# C#" is "C#". */
 function headingOf(line: string): { level: number; text: string } | null {
   const mark = /^(#{1,6})\s+/.exec(line);
   if (!mark) return null;
   const rest = line.slice(mark[0].length).trimEnd();
   let end = rest.length;
   while (rest[end - 1] === "#") end--;
-  const text = rest.slice(0, end).trimEnd();
+  const text = (end && !/\s/.test(rest[end - 1]!) ? rest : rest.slice(0, end)).trimEnd();
   return /^.*$/.test(text) ? { level: mark[1]!.length, text } : null;
 }
 
 /** The text of a "# Title" line of a file, which may be the title of its page; null when there is none. */
 export function titleHeading(line: string): string | null {
   const heading = headingOf(line.trimStart());
-  return heading?.level === 1 ? heading.text || null : null;
+  return heading?.level === 1 ? heading.text.replaceAll("\\#", "#") || null : null;
 }
 
 /** Two spaces or a backslash at the end of a line. */
@@ -389,7 +390,7 @@ function parseBlocks(lines: string[], outer: Opts = BASIC): ProseMirrorNode[] {
       // An image, or a link alone on its line to a file of the import: the image, or the file as a block.
       out.push(embedded(m[3]!, false, m[2]!, !!m[1])!);
       i++;
-    } else if (o.extended && (m = line.match(/^\s*!\[\[([^\]|#\n]+)(?:#[^\]|\n]*)?(?:\|([^\]\n]*))?\]\]\s*$/))) {
+    } else if (o.extended && (m = line.match(/^\s*!\[\[([^\]|#\n]+(?:#(?=[\]|]))?)(?:#[^\]|\n]*)?(?:\|([^\]\n]*))?\]\]\s*$/))) {
       // ![[image.png]], ![[document.pdf]], ![[Other note]] on its own line.
       const block = embedded(m[1]!.trim(), true, m[2]?.trim() ?? "", true);
       out.push(block ?? paragraph_(line));

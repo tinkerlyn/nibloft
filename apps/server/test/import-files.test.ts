@@ -13,7 +13,7 @@ import { LINK_DEFAULTS, type ProseMirrorNode } from "../src/collab.js";
 import { fileStore, uploadsDir } from "../src/files.js";
 import { buildTree, cleanName, safeEntryPath } from "../src/import-files.js";
 import { parseHtml } from "../src/html-in.js";
-import { parseMarkdown, splitFrontMatter } from "../src/markdown-in.js";
+import { parseMarkdown, splitFrontMatter, titleHeading } from "../src/markdown-in.js";
 import { mobileGeneration } from "../src/mobile/commands/generation.js";
 import { patchPolicy } from "../src/policy.js";
 import { storageUsage } from "../src/storage-quota.js";
@@ -465,6 +465,19 @@ describe("import from files", () => {
     expect(find(contentOf(byTitle("attachments").id), "fileAttachment")[0]!.attrs!.name).toBe("unused.pdf");
   });
 
+  it("keeps the # of names such as C#: in titles, and in links to those pages", async () => {
+    const notes = await zip({
+      "Notes/C#.md": "# C#\n\nSharp",
+      "Notes/C.md": "# C\n\n## Pointers",
+      "Notes/F.md": "---\ntitle: F#\n---\n[[C#]] [[C#Pointers]] [[C]] [a](C%23.md) [b](C#.md) [c](C.md#pointers)",
+    });
+    await runImport([{ name: "Notes.zip", data: notes }]);
+    const sharp = byTitle("C#");
+    const c = byTitle("C");
+    expect(find(contentOf(sharp.id), "text").map((n) => n.text)).toEqual(["Sharp"]);
+    expect(find(contentOf(byTitle("F#").id), "pageLink").map((n) => n.attrs!.pageId)).toEqual([sharp.id, c.id, c.id, sharp.id, sharp.id, c.id]);
+  });
+
   it("turns a CSV beside a folder into a database whose rows get their pages", async () => {
     const id = "0123456789abcdef0123456789abcdef";
     const exp = await zip({
@@ -614,6 +627,25 @@ describe("converters", () => {
       icon: "🎯",
     });
     expect(splitFrontMatter("pas de front matter").body).toBe("pas de front matter");
+  });
+
+  it("closes a heading only with signs that follow a space, as CommonMark does", () => {
+    const text = (line: string) => parseMarkdown(line).content![0]!.content?.map((n) => n.text).join("");
+    for (const [written, read] of [
+      ["C#", "C#"],
+      ["C #", "C"],
+      ["C \\#", "C #"],
+      ["C \\##", "C ##"],
+      ["A# ##", "A#"],
+      ["F# and C#", "F# and C#"],
+      ["Title ##  ", "Title"],
+    ] as const) {
+      expect(titleHeading(`# ${written}`), written).toBe(read);
+      for (const level of ["#", "##", "######"]) expect(text(`${level} ${written}`), written).toBe(read);
+    }
+    expect(titleHeading("# ##")).toBeNull();
+    expect(splitFrontMatter("---\ntitle: C#\ntags: [F#]\n---\n").data).toEqual({ title: "C#", tags: ["F#"] });
+    expect(cleanName("C#.md", true)).toBe("C#");
   });
 
   it("keeps Markdown sent through the API as before", () => {
