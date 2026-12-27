@@ -408,6 +408,24 @@ it("R8 a triggered automation's failing second step keeps its first step's write
   }
 });
 
+it("refuses more text than a page takes from the web and from the device, whatever a step repeats", async () => {
+  const form = { answer: "x".repeat(10_000) };
+  const content = "{{form.Answer}}".repeat(201);
+  for (const step of [
+    { type: "add_row", databaseId: destination, values: {}, content },
+    { type: "create_page", title: "Too long", content },
+  ]) {
+    const pageId = await buttonPage({ label: "Go", form: { fields: [{ type: "text", id: "answer", label: "Answer" }] }, steps: [step] });
+    const cmd = await press(pageId, undefined, "form.submit");
+    const web = await admin.post("/api/buttons/run", { source: cmd.payload.source, now: cmd.payload.now.slice(0, 16), form });
+    expect(web.statusCode).toBe(400);
+    const { message } = web.json();
+    expect(message).toContain("2000000");
+    expect(await send([{ ...cmd, payload: { ...cmd.payload, form } }])).toMatchObject([{ outcome: "refused", message }]);
+  }
+  expect(rows(destination)).toEqual([]);
+});
+
 it("R9 create_page under a parent the member can only view is refused with no effect", async () => {
   const parent = await admin.createPage(workspaceId, "View-only parent");
   ok(await admin.put(`/api/pages/${parent}/shares`, { userId: memberId, role: "viewer" }));

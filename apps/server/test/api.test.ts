@@ -224,6 +224,19 @@ describe("personal API tokens", () => {
 });
 
 describe("page content", () => {
+  it("of a new row is kept to its end, or refused when it is longer than a page takes", async () => {
+    const database = (await boris.post("/api/databases", { workspaceId: personal, title: "Notes" })).json().database.id;
+    const long = `${"mot ".repeat(5000)}\n\n`.repeat(100);
+    const markdown = `${long.slice(0, 1_999_992)}\n\nLa fin`;
+    const add = (markdown: string) => boris.post(`/api/databases/${database}/rows`, { values: {}, markdown });
+    const refused = await add(`${markdown}!`);
+    expect(refused.json()).toMatchObject({ error: "invalid_input", message: expect.stringContaining("2000000") });
+    const created = await add(markdown);
+    expect(created.statusCode, created.body).toBe(200);
+    const content = (await boris.get(`/api/pages/${created.json().row.id}/content`)).json();
+    expect(content.markdown.trim().endsWith("La fin")).toBe(true);
+  });
+
   it("is written and read as Markdown", async () => {
     const { client } = await makeToken([personal], false);
     const created = await client.post("/api/pages", {

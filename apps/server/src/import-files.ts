@@ -1,10 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { eq } from "drizzle-orm";
 import yauzl from "yauzl";
 import mammoth from "mammoth";
-import { parse as parseHtmlDom } from "node-html-parser";
 import { FILE_IMPORT_DETAILS_MAX, t, type CellValue, type FileImportJob, type NotionImportDetail } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages } from "./db/schema.js";
@@ -19,9 +19,12 @@ import { assertSurfaceArchiveSize, importSingleSurface, readSurfaceArchive, surf
 import { HttpError, notFound } from "./http.js";
 import { requirePageRole } from "./permissions.js";
 import { nextPosition } from "./pages.js";
-import { IMPORT_MAX_ROWS, parseCsv, planImport } from "./import.js";
-import { checkContent, parseMarkdown, splitFrontMatter, titleHeading, type ImportedFile, type MarkdownLinks } from "./markdown-in.js";
+import { IMPORT_MAX_COLUMNS, IMPORT_MAX_ROWS, parseCsv, planImport, preparePageInsert } from "./import.js";
+import { passageOf, type Simplified } from "./import-fit.js";
+import { toMarkdown } from "./markdown.js";
+import { checkContent, ContentError, parseMarkdown, splitFrontMatter, titleHeading, type ImportedFile, type MarkdownLinks } from "./markdown-in.js";
 import { parseHtml } from "./html-in.js";
+import { readHtml } from "./html-tree.js";
 import { beginStorageWrites, consumeStorage } from "./storage-quota.js";
 
 /** The job, with what only the server keeps: who started it and the pages it made at the top (for undoing it). */
@@ -71,6 +74,10 @@ const PAGE_EXT = new Set([".md", ".markdown", ".txt", ".html", ".htm", ".docx"])
 const MAX_TEXT_BYTES = 5 * 1024 * 1024;
 const MAX_WORD_BYTES = 100 * 1024 * 1024;
 const MAX_NODES = 100_000;
+/** Tags read of an HTML file: each takes about a thousand times its size in memory, and a page holds fewer blocks. */
+const MAX_HTML_TAGS = 300_000;
+/** Longest text kept of the blocks past the size of a page when the file itself is attached: a longer one is slow to open. */
+const MAX_REST = 200_000;
 /** Folders and files tools keep for themselves: their settings, the trash, the system's files. */
 const SKIPPED = /(^|\/)(__MACOSX|\.obsidian|\.trash|\.git|\.vscode|\.idea|node_modules|\.DS_Store|Thumbs\.db|desktop\.ini)(\/|$)|(^|\/)\._/i;
 
@@ -478,6 +485,14 @@ const readText = (f: SourceFile) => {
   return (buf.length > MAX_TEXT_BYTES ? buf.subarray(0, MAX_TEXT_BYTES) : buf).toString("utf8").replace(/^﻿/, "");
 };
 
+/** The text of an HTML file, up to the last tag that is read. */
+const readHtmlText = (f: SourceFile) => {
+  const html = readText(f);
+  let at = -1;
+  for (let tags = 0; tags <= MAX_HTML_TAGS; tags++) if ((at = html.indexOf("<", at + 1)) < 0) return { html, cut: false };
+  return { html: html.slice(0, at), cut: true };
+};
+
 const EMOJI = /^\p{Extended_Pictographic}/u;
 
 /** Imports files (pages in Markdown, HTML, Word or text, databases in CSV, archives of them) into a space, in the background. */
@@ -586,7 +601,7 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
         return { title: fmTitle || h1 || n.name, icon };
       }
       if (ext === ".html" || ext === ".htm") {
-        const dom = parseHtmlDom(readText(n.file), { blockTextElements: { script: true, style: true } });
+        const dom = readHtml(readHtmlText(n.file).html);
         const iconText = dom.querySelector(".page-header-icon .icon")?.text.trim() ?? "";
         // As parseHtml finds it: the exported title, the <title>, or the first heading.
         const title = dom.querySelector(".page-title")?.text.trim() || dom.querySelector("title")?.text.trim() || dom.querySelector("h1")?.text.trim();
@@ -598,24 +613,14 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
     return { title: n.name, icon: null };
   };
 
+  const inserts: Partial<Record<"page" | "row", ReturnType<typeof preparePageInsert>>> = {};
   const insertPage = (tx: DbLike, n: ImportNode, parentId: string | null, kind: "page" | "row", position: number, props?: Record<string, CellValue>) => {
     const { title, icon } = titleOf(n);
     const id = randomUUID();
-    tx.insert(pages)
-      .values({
-        id,
-        workspaceId: o.workspaceId,
-        parentId,
-        kind,
-        title: (n.rowValues?.title ?? title).slice(0, 500),
-        icon,
-        position,
-        createdBy: o.userId,
-        props: kind === "row" ? (props ?? {}) : null,
-      })
-      .run();
     n.pageId = id;
     n.title = (n.rowValues?.title ?? title).slice(0, 500);
+    const insert = (inserts[kind] ??= preparePageInsert(tx, kind, o.workspaceId, o.userId));
+    insert({ id, parentId, title: n.title, icon, position, ...(kind === "row" ? { props: props ?? {} } : {}) });
     if (!parentId || parentId === o.parentId) job.created.push(id);
     return id;
   };
@@ -641,6 +646,7 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
     if (!parentId || parentId === o.parentId) job.created.push(id);
     report.databases++;
     const csv = parseCsv(readText(n.csv!));
+    if (n.csv!.size > MAX_TEXT_BYTES) note("truncated", { where: n.csv!.path });
     const header = csv[0] ?? [];
     const titleProp = {
       id: randomUUID(),
@@ -661,6 +667,9 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
         .run();
     });
     for (const name of plan.ignored) note("columnIgnored", { where: n.csv!.path, item: name });
+    const together = plan.newColumns[IMPORT_MAX_COLUMNS];
+    if (together) note("truncated", { where: n.csv!.path, item: together.name, info: t("codeBlock.plainText") });
+    for (const { row, column } of plan.cut) note("truncated", { where: n.csv!.path, item: `${plan.rows[row]!.title.slice(0, 80)} › ${column}` });
     // Rows, with the page of each one when the export has it (in the folder beside the CSV).
     const rowPages = new Map<string, ImportNode>();
     for (const c of n.children) if (c.kind === "page") rowPages.set(c.name.trim().toLowerCase(), c);
@@ -827,7 +836,8 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
     const resolve = (target: string, wiki: boolean): { node?: ImportNode; file?: SourceFile } | null => {
       let t = target.trim();
       if (!wiki) {
-        t = t.split(/[?#]/, 1)[0]!;
+        // "C#.md" is that file when there is one, not a place in the file "C".
+        if (!byPath.has(key(path.posix.normalize(path.posix.join(path.posix.dirname(from), t))))) t = t.split(/[?#]/, 1)[0]!;
         try {
           t = decodeURIComponent(t);
         } catch {
@@ -882,23 +892,39 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
   };
 
   for (const n of withContent) {
+    const simplified: Simplified = (item) => note("truncated", { where: n.file!.path, item, info: t("codeBlock.plainText") });
+    /** The file itself, at the end of its page: what couldn't be read of it is not lost. */
+    const original = (): ProseMirrorNode[] => {
+      if (n.file!.size > o.limits.maxFileBytes) return [];
+      const { url, name, size, mimeType } = saveFile(n.pageId!, path.basename(n.file!.path), mimeOf(n.file!.path), null, n.file!.disk, n.file!.path)!;
+      return [{ type: "fileAttachment", attrs: { url, name, size, mimeType } }];
+    };
     try {
       let doc: ProseMirrorNode = { type: "doc", content: [] };
+      /** Whether the page has only a part of the file: the file goes with it. */
+      let cut = false;
       if (n.file) {
         const ext = path.extname(n.file.path).toLowerCase();
         const wordArchive = word.get(n.file);
         const links = linksFor(n);
         const htmlOptions = {
           links,
-          dataFile: (mimeType: string, data: Buffer) =>
-            data.length > o.limits.maxFileBytes ? null : saveFile(n.pageId!, `image${EXT_OF_MIME[mimeType] ?? ""}`, mimeType, data),
+          simplified,
+          dataFile: (mimeType: string, data: Buffer) => {
+            const name = `image${EXT_OF_MIME[mimeType] ?? ""}`;
+            if (data.length <= o.limits.maxFileBytes) return saveFile(n.pageId!, name, mimeType, data);
+            note("fileTooLarge", { where: n.file!.path, item: name });
+            return null;
+          },
           note: (what: string, info?: string) => note(what, { where: n.file!.path, ...(info ? { info: info.slice(0, 300) } : {}) }),
         };
-        if (n.file.size > MAX_TEXT_BYTES && ext !== ".docx") note("truncated", { where: n.file.path });
-        if (ext === ".md" || ext === ".markdown") doc = markdownDoc(n, readText(n.file), links);
+        if (ext === ".md" || ext === ".markdown") doc = markdownDoc(n, readText(n.file), links, simplified);
         else if (ext === ".txt") doc = textDoc(readText(n.file));
-        else if (ext === ".html" || ext === ".htm") doc = parseHtml(readText(n.file), htmlOptions).doc;
-        else if (wordArchive) {
+        else if (ext === ".html" || ext === ".htm") {
+          const read = readHtmlText(n.file);
+          cut = read.cut;
+          doc = parseHtml(read.html, htmlOptions).doc;
+        } else if (wordArchive) {
           const result = await convertWord(n.file, wordArchive, {
             convertImage: mammoth.images.imgElement(async (image) => {
               const data = await image.readAsBuffer();
@@ -909,10 +935,11 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
           for (const m of result.messages) note(m.type === "warning" ? "wordFormatting" : "unreadable", { where: n.file.path, info: m.message.slice(0, 200) });
           doc = parseHtml(result.value, { ...htmlOptions, title: n.title ?? n.name }).doc;
         }
-      }
-      if (n.file) {
-        const content = safeDoc(doc, o.userId, () => note("truncated", { where: n.file?.path ?? n.dir ?? n.name }));
-        await publishDocument(n.pageId!, content, false);
+        const safe = safeDoc(doc, o.userId, simplified, n.file.size <= o.limits.maxFileBytes ? MAX_REST : Infinity);
+        cut ||= safe.cut || (n.file.size > MAX_TEXT_BYTES && ext !== ".docx");
+        if (cut) note("truncated", { where: n.file.path });
+        const content = cut || (ext === ".docx" && !wordArchive) ? [...safe.content, ...original()] : safe.content;
+        await publishDocument(n.pageId!, { type: "doc", ...(content.length ? { content } : {}) }, false);
       }
     } catch (e) {
       toStore = [];
@@ -921,8 +948,17 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
       checkPage(db, n.pageId!);
       log("File import: a file couldn't be read", { file: n.file?.path, error: e instanceof Error ? e.message : String(e) });
       note("unreadable", { where: n.file?.path ?? n.name, info: e instanceof Error ? e.message.slice(0, 200) : undefined });
+      const kept = n.file ? original() : [];
+      if (kept.length) {
+        await publishDocument(n.pageId!, { type: "doc", content: kept }, false).catch(() => {
+          toStore = [];
+          copies.clear();
+        });
+      }
     }
     job.done++;
+    // Others are answered between two files: an import may hold thousands.
+    await nextTurn();
   }
   // Files of a folder that no page shows: at the end of the folder's page, once every page has taken its own.
   for (const n of withContent) {
@@ -952,13 +988,13 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
 }
 
 /** A Markdown file as the editor's JSON: its front matter's tags as a line on top, its first heading left out when it is the title. */
-function markdownDoc(n: Pick<ImportNode, "title" | "name">, src: string, links: MarkdownLinks): ProseMirrorNode {
+function markdownDoc(n: Pick<ImportNode, "title" | "name">, src: string, links: MarkdownLinks, simplified?: Simplified): ProseMirrorNode {
   const { data, body } = splitFrontMatter(src);
   const lines = body.split("\n");
   const firstAt = lines.findIndex((l) => l.trim());
   const h1 = firstAt >= 0 ? titleHeading(lines[firstAt]!) : null;
   if (h1 && (!n.title || h1 === n.title.trim() || h1 === n.name.trim())) lines.splice(firstAt, 1);
-  const doc = parseMarkdown(lines.join("\n"), { links });
+  const doc = parseMarkdown(lines.join("\n"), { links, simplified });
   const tags = [data.tags, data.tag].flatMap((v) => (Array.isArray(v) ? v : typeof v === "string" ? v.split(/[,\s]+/) : [])).filter(Boolean);
   if (tags.length) {
     const line = tags.map((tag) => `#${tag.replace(/^#/, "")}`).join(" ");
@@ -980,22 +1016,56 @@ function textDoc(src: string): ProseMirrorNode {
   return { type: "doc", content };
 }
 
-/** The content as the editor takes it: known blocks, safe addresses; when too large, its beginning. */
-function safeDoc(doc: ProseMirrorNode, userId: string, truncated: () => void): ProseMirrorNode {
-  try {
-    return checkContent(doc, userId, MAX_NODES);
-  } catch {
-    truncated();
-    const content = doc.content ?? [];
-    for (let n = Math.min(content.length, 2000); n > 0; n = Math.floor(n / 2)) {
+const nodesIn = (node: ProseMirrorNode): number => (node.content ?? []).reduce((n, child) => n + nodesIn(child), 1);
+
+/**
+ * The content as the editor takes it: known blocks, safe addresses. Blocks past what a page holds are kept as plain text,
+ * in Markdown, of at most `maxRest` characters; `cut` tells whether there was more.
+ */
+function safeDoc(doc: ProseMirrorNode, userId: string, simplified: Simplified, maxRest: number) {
+  let cut = false;
+  const content: ProseMirrorNode[] = [];
+  let left = MAX_NODES;
+  let rest: ProseMirrorNode[] = [];
+  const keepRest = () => {
+    if (!rest.length) return;
+    let text = toMarkdown({ type: "doc", content: rest }, { file: () => null, page: (id) => `/page/${id}` });
+    rest = [];
+    if (!text) return;
+    if (text.length > maxRest) {
+      cut = true;
+      const line = text.lastIndexOf("\n", maxRest);
+      text = text.slice(0, line > 0 ? line : maxRest).trimEnd();
+    }
+    content.push({ type: "codeBlock", attrs: { language: "plaintext" }, content: [{ type: "text", text }] });
+    left -= 2;
+    simplified(passageOf(text));
+  };
+  for (const block of doc.content ?? []) {
+    const nodes = nodesIn(block);
+    // Room is left for the text of the blocks after it.
+    if (nodes + 5 <= left) {
       try {
-        return checkContent({ type: "doc", content: content.slice(0, n) }, userId, MAX_NODES);
-      } catch {
-        // Fewer blocks.
+        const checked = checkContent({ type: "doc", content: [block] }, userId, MAX_NODES).content!;
+        keepRest();
+        content.push(...checked);
+        left -= nodes;
+        continue;
+      } catch (error) {
+        if (!(error instanceof ContentError)) throw error;
       }
     }
-    return { type: "doc", content: [] };
+    rest.push(block);
+    // Each takes at least a character and an empty line: the ones after this would not be kept.
+    if (rest.length * 3 > maxRest) {
+      cut = true;
+      break;
+    }
   }
+  // A page of many more blocks than are kept is not held in memory while it is stored.
+  doc.content = [];
+  keepRest();
+  return { content, cut };
 }
 
 /** Moves what an import made to the trash. Pages moved elsewhere or already deleted since are left as they are. */

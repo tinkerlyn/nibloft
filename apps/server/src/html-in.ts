@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { parse, HTMLElement, TextNode, type Node } from "node-html-parser";
+import { HTMLElement, TextNode, type Node } from "node-html-parser";
 import { MAX_TAB_TITLE, safeHref } from "@nibloft/shared";
 import type { ProseMirrorNode } from "./collab.js";
+import { readHtml } from "./html-tree.js";
+import { fitContent, passageOf, type Simplified } from "./import-fit.js";
 import type { ImportedFile, MarkdownLinks } from "./markdown-in.js";
 
 type Mark = { type: string; attrs?: Record<string, unknown> };
@@ -9,6 +11,7 @@ type Mark = { type: string; attrs?: Record<string, unknown> };
 const SAFE_URL = /^(https?:\/\/|mailto:|\/api\/attachments\/)/i;
 const IMAGE_TYPES = /^image\/(png|jpeg|gif|webp|avif|svg\+xml)$/;
 const VIDEO_TYPES = /^video\/(mp4|webm)$/;
+const MEDIA_TYPES = new Set(["image", "video", "fileAttachment"]);
 const INLINE_TYPES = new Set(["text", "hardBreak", "pageLink", "mathInline"]);
 
 export interface HtmlInOptions {
@@ -17,6 +20,8 @@ export interface HtmlInOptions {
   dataFile?: (mimeType: string, data: Buffer) => ImportedFile | null;
   /** Something left out or changed, for the report: "embed", "form"… */
   note?: (what: string, info?: string) => void;
+  /** A passage kept as plain text, for the report. */
+  simplified?: Simplified;
   /** The page's title when it is known otherwise (a Word document's file name): a first heading is left out only when it repeats it. */
   title?: string;
 }
@@ -67,7 +72,7 @@ const hasClass = (el: HTMLElement, name: string) => el.classList.contains(name);
 
 /** An HTML page (another tool's export, a saved web page, a Word document once converted) as the editor's JSON. */
 export function parseHtml(html: string, o: HtmlInOptions = {}): HtmlPage {
-  const root = parse(html, { comment: false, blockTextElements: { script: true, style: true, noscript: true } });
+  const root = readHtml(html, (text) => o.simplified?.(passageOf(text)));
   const body = root.querySelector("body") ?? root;
 
   // Other tools' exports put the title and the icon in a header above the content (with the row's properties).
@@ -94,7 +99,7 @@ export function parseHtml(html: string, o: HtmlInOptions = {}): HtmlPage {
       content = content.slice(1);
     }
   }
-  return { doc: { type: "doc", content }, title: title.slice(0, 500), icon };
+  return { doc: fitContent({ type: "doc", content }, o.simplified), title: title.slice(0, 500), icon };
 }
 
 function plain(n: ProseMirrorNode): string {
@@ -132,7 +137,8 @@ function convert(nodes: Node[], marks: Mark[], o: HtmlInOptions): ProseMirrorNod
       continue;
     }
     if (!(node instanceof HTMLElement)) continue;
-    out.push(...element(node, marks, o));
+    // Not as arguments of one call, which takes only so many.
+    for (const n of element(node, marks, o)) out.push(n);
   }
   return out;
 }
@@ -181,8 +187,11 @@ function element(el: HTMLElement, marks: Mark[], o: HtmlInOptions): ProseMirrorN
     case "h4":
     case "h5":
     case "h6": {
-      const content = toInline(children());
-      return [{ type: "heading", attrs: { level: Math.min(3, Number(tag[1])) }, ...(content.length ? { content } : {}) }];
+      const inside = children();
+      const content = toInline(inside);
+      const media = mediaIn(inside);
+      const heading = { type: "heading", attrs: { level: Math.min(3, Number(tag[1])) }, ...(content.length ? { content } : {}) };
+      return content.length || !media.length ? [heading, ...media] : media;
     }
     case "ul":
     case "ol":
@@ -206,8 +215,9 @@ function element(el: HTMLElement, marks: Mark[], o: HtmlInOptions): ProseMirrorN
     case "details": {
       const summary = el.childNodes.find((c): c is HTMLElement => c instanceof HTMLElement && c.rawTagName?.toLowerCase() === "summary");
       const rest = el.childNodes.filter((c) => c !== summary);
-      const title = summary ? toInline(convert(summary.childNodes, [], o)) : [];
-      const content = toBlocks(convert(rest, [], o));
+      const shown = summary ? convert(summary.childNodes, [], o) : [];
+      const title = toInline(shown);
+      const content = [...mediaIn(shown), ...toBlocks(convert(rest, [], o))];
       return [
         {
           type: "details",
@@ -302,7 +312,9 @@ function image(src: string, alt: string, o: HtmlInOptions): ProseMirrorNode[] {
   }
   if (SAFE_URL.test(src)) return [{ type: "image", attrs: { src, alt: alt || null } }];
   const file = o.links?.file(src, false);
-  return file ? [fileBlock(file, alt)] : [];
+  if (file) return [fileBlock(file, alt)];
+  // A picture missing from the import: its description, as browsers show it.
+  return alt.trim() ? [{ type: "text", text: alt.trim() }] : [];
 }
 
 function media(src: string, o: HtmlInOptions): ProseMirrorNode[] {
@@ -314,27 +326,48 @@ function media(src: string, o: HtmlInOptions): ProseMirrorNode[] {
   return file ? [fileBlock(file)] : [];
 }
 
+const isCheckbox = (n: Node) => n instanceof HTMLElement && n.rawTagName === "input" && n.getAttribute("type") === "checkbox";
+
+/** The checkbox of a to-do: first in its item, or in a label or a paragraph there. */
+function checkboxOf(li: HTMLElement): HTMLElement | undefined {
+  for (const child of li.childNodes) {
+    if (!(child instanceof HTMLElement)) continue;
+    if (isCheckbox(child) || (child.rawTagName === "div" && hasClass(child, "checkbox"))) return child;
+    const inside = child.rawTagName === "label" || child.rawTagName === "p" ? child.childNodes.find(isCheckbox) : undefined;
+    if (inside) return inside as HTMLElement;
+  }
+}
+
 function list(el: HTMLElement, ordered: boolean, o: HtmlInOptions): ProseMirrorNode[] {
-  const items = el.childNodes.filter((c): c is HTMLElement => c instanceof HTMLElement && c.rawTagName?.toLowerCase() === "li");
+  const isItem = (c: Node): c is HTMLElement => c instanceof HTMLElement && c.rawTagName?.toLowerCase() === "li";
+  const items = el.childNodes.filter(isItem);
   // Toggle lists of other tools' exports hold a <details> per item.
-  if (hasClass(el, "toggle")) return items.flatMap((li) => toBlocks(convert(li.childNodes, [], o)));
-  const checkbox = (li: HTMLElement) =>
-    li.querySelector(":scope > input[type=checkbox], :scope > label > input[type=checkbox], :scope > p > input[type=checkbox], :scope > div.checkbox") ?? null;
-  const task = hasClass(el, "to-do-list") || (items.length > 0 && items.every((li) => checkbox(li)));
+  if (hasClass(el, "toggle")) return el.childNodes.flatMap((c) => toBlocks(convert(isItem(c) ? c.childNodes : [c], [], o)));
+  if (!items.length) return toBlocks(convert(el.childNodes, [], o));
+  // What stands between the items (a list placed right in the list, as older editors write them) belongs to the one before it.
+  const first = el.childNodes.findIndex(isItem);
+  const before = toBlocks(convert(el.childNodes.slice(0, first), [], o));
+  const after = new Map<HTMLElement, Node[]>();
+  let last = items[0]!;
+  for (const child of el.childNodes.slice(first)) {
+    if (isItem(child)) after.set((last = child), []);
+    else after.get(last)!.push(child);
+  }
+  const task = hasClass(el, "to-do-list") || items.every((li) => checkboxOf(li));
   const out = items.map((li): ProseMirrorNode => {
     let checked = false;
     if (task) {
-      const box = checkbox(li);
+      const box = checkboxOf(li);
       checked = !!box && (box.hasAttribute("checked") || hasClass(box, "checkbox-on"));
       box?.remove();
     }
-    let content = toBlocks(convert(li.childNodes, [], o));
+    let content = [...toBlocks(convert(li.childNodes, [], o)), ...toBlocks(convert(after.get(li)!, [], o))];
     if (content[0]?.type !== "paragraph") content = [{ type: "paragraph" }, ...content];
     return { type: task ? "taskItem" : "listItem", ...(task ? { attrs: { checked } } : {}), content };
   });
-  if (!out.length) return [];
   const start = Number.parseInt(el.getAttribute("start") ?? "1", 10);
   return [
+    ...before,
     {
       type: task ? "taskList" : ordered ? "orderedList" : "bulletList",
       ...(ordered && !task ? { attrs: { start: Number.isFinite(start) ? start : 1, type: null } } : {}),
@@ -343,20 +376,45 @@ function list(el: HTMLElement, ordered: boolean, o: HtmlInOptions): ProseMirrorN
   ];
 }
 
+/** Cells added to the short rows of a table; past that, its cells are paragraphs (one wide row alone could ask for millions). */
+const MAX_ADDED_CELLS = 100_000;
+
+/** The rows in an element: not those of the tables in its cells, so that each is looked for once. */
+function rowsIn(node: Node): HTMLElement[] {
+  const tag = node instanceof HTMLElement ? node.rawTagName.toLowerCase() : "table";
+  if (tag === "table") return [];
+  const inside = node.childNodes.flatMap(rowsIn);
+  return tag === "tr" ? [node as HTMLElement, ...inside] : inside;
+}
+
 function table(el: HTMLElement, o: HtmlInOptions): ProseMirrorNode[] {
-  const rows = el.querySelectorAll("tr").filter((tr) => tr.closest("table") === el);
-  if (!rows.length) return [];
+  // What a table holds outside its rows, its caption first of all, goes before it.
+  const outside: Node[] = [];
+  const rows = el.childNodes.flatMap((child) => {
+    const own = rowsIn(child);
+    if (!own.length) outside.push(child);
+    return own;
+  });
+  const before = toBlocks(convert(outside, [], o));
+  if (!rows.length) return before;
   const cells = rows.map((tr) =>
-    tr.childNodes
-      .filter((c): c is HTMLElement => c instanceof HTMLElement && /^t[hd]$/i.test(c.rawTagName ?? ""))
-      .map((cell) => {
-        // Cells hold paragraphs: lists and other blocks become their lines of text.
-        const blocks = toBlocks(convert(cell.childNodes, [], o)).flatMap(flattenToParagraphs);
-        return { header: cell.rawTagName.toLowerCase() === "th", content: blocks.length ? blocks : [{ type: "paragraph" }] };
-      }),
+    tr.childNodes.flatMap((child) => {
+      const tag = child instanceof HTMLElement ? child.rawTagName.toLowerCase() : "";
+      const isCell = tag === "td" || tag === "th";
+      // Cells hold paragraphs: lists, tables and other blocks become their lines of text.
+      const blocks = tag === "tr" ? [] : toBlocks(convert(isCell ? child.childNodes : [child], [], o)).flatMap(flattenToParagraphs);
+      if (!isCell && !blocks.length) return [];
+      return [{ header: tag === "th", content: blocks.length ? blocks : [{ type: "paragraph" }] }];
+    }),
   );
-  const width = Math.max(1, ...cells.map((r) => r.length));
+  const width = cells.reduce((most, r) => Math.max(most, r.length), 1);
+  if (cells.reduce((added, r) => added + width - r.length, 0) > MAX_ADDED_CELLS) {
+    const content = cells.flatMap((r) => r.flatMap((c) => c.content));
+    o.simplified?.(passageOf(content.slice(0, 20).map(plain).join(" ")));
+    return [...before, ...content];
+  }
   return [
+    ...before,
     {
       type: "table",
       content: cells.map((r) => ({
@@ -375,6 +433,7 @@ function flattenToParagraphs(n: ProseMirrorNode): ProseMirrorNode[] {
   if (n.type === "heading") return [{ type: "paragraph", ...(n.content ? { content: n.content } : {}) }];
   if (n.type === "codeBlock") return n.content ? [{ type: "paragraph", content: n.content }] : [];
   if (n.type === "mathBlock") return [{ type: "paragraph", content: [{ type: "mathInline", attrs: n.attrs ?? {} }] }];
+  if (MEDIA_TYPES.has(n.type)) return [n];
   return (n.content ?? []).flatMap(flattenToParagraphs);
 }
 
@@ -394,29 +453,25 @@ function figure(el: HTMLElement, o: HtmlInOptions): ProseMirrorNode[] {
       },
     ];
   }
-  const caption = el.querySelector("figcaption")?.text.trim() ?? "";
-  const img = el.querySelector("img");
-  if (img) {
-    const nodes = image(img.getAttribute("src") ?? "", caption || img.getAttribute("alt") || "", o);
-    if (nodes.length) return nodes;
-    // An image missing from the export: the link around it may point to the file.
-    const href = img.closest("a")?.getAttribute("href");
-    if (href) return toBlocks(anchor(img.closest("a")!, [], o));
-    return [];
-  }
-  const bookmark = el.querySelector("a.bookmark");
-  if (bookmark) {
+  const direct = (tag: string) => el.childNodes.find((c): c is HTMLElement => c instanceof HTMLElement && c.rawTagName.toLowerCase() === tag);
+  const bookmark = direct("a");
+  if (bookmark && hasClass(bookmark, "bookmark")) {
     const href = safeHref(bookmark.getAttribute("href"));
     const label = bookmark.querySelector(".bookmark-title")?.text.trim() || href;
     return href ? [{ type: "paragraph", content: [{ type: "text", text: label, marks: [linkMark(href)] }] }] : [];
   }
-  return toBlocks(
+  const captionEl = direct("figcaption");
+  const caption = captionEl?.text.trim() ?? "";
+  const content = toBlocks(
     convert(
-      el.childNodes.filter((c) => !(c instanceof HTMLElement && c.rawTagName?.toLowerCase() === "figcaption")),
+      el.childNodes.filter((c) => c !== captionEl),
       [],
       o,
     ),
   );
+  // The caption describes the figure's image; around anything else, it is a line of text.
+  if (content.length === 1 && content[0]!.type === "image") return [{ type: "image", attrs: { ...content[0]!.attrs, alt: caption || content[0]!.attrs?.alt } }];
+  return captionEl ? [...content, ...toBlocks(convert(captionEl.childNodes, [], o))] : content;
 }
 
 function columns(el: HTMLElement, o: HtmlInOptions): ProseMirrorNode[] {
@@ -438,14 +493,22 @@ function tabs(el: HTMLElement, o: HtmlInOptions): ProseMirrorNode[] {
       type: "tabsBlock",
       content: panels.map((panel) => {
         const heading = panel.childNodes.find((c) => isEl(c, "data-tabs-title"));
-        const holder = panel.childNodes.find((c): c is HTMLElement => isEl(c, "data-tabs-content"));
-        const content = toBlocks(convert(holder ? holder.childNodes : panel.childNodes.filter((c) => c !== heading), [], o));
+        const content = toBlocks(
+          convert(
+            panel.childNodes.filter((c) => c !== heading),
+            [],
+            o,
+          ),
+        );
         const title = (panel.getAttribute("data-title") ?? heading?.text ?? "").trim().slice(0, MAX_TAB_TITLE);
         return { type: "tabsPanel", attrs: { id: randomUUID(), title }, content: content.length ? content : [{ type: "paragraph" }] };
       }),
     },
   ];
 }
+
+/** The images and files among nodes, for where only text goes. */
+const mediaIn = (nodes: ProseMirrorNode[]) => nodes.flatMap(flattenToParagraphs).filter((n) => MEDIA_TYPES.has(n.type));
 
 /** Inline content only: blocks inside (an image in a heading) give their text. */
 function toInline(nodes: ProseMirrorNode[]): ProseMirrorNode[] {

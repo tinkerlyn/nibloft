@@ -13,7 +13,7 @@ import { LINK_DEFAULTS, type ProseMirrorNode } from "../src/collab.js";
 import { fileStore, uploadsDir } from "../src/files.js";
 import { buildTree, cleanName, safeEntryPath } from "../src/import-files.js";
 import { parseHtml } from "../src/html-in.js";
-import { parseMarkdown, splitFrontMatter } from "../src/markdown-in.js";
+import { parseMarkdown, splitFrontMatter, titleHeading } from "../src/markdown-in.js";
 import { mobileGeneration } from "../src/mobile/commands/generation.js";
 import { patchPolicy } from "../src/policy.js";
 import { storageUsage } from "../src/storage-quota.js";
@@ -465,6 +465,185 @@ describe("import from files", () => {
     expect(find(contentOf(byTitle("attachments").id), "fileAttachment")[0]!.attrs!.name).toBe("unused.pdf");
   });
 
+  it("keeps the # of names such as C#: in titles, and in links to those pages", async () => {
+    const notes = await zip({
+      "Notes/C#.md": "# C#\n\nSharp",
+      "Notes/C.md": "# C\n\n## Pointers",
+      "Notes/F.md": "---\ntitle: F#\n---\n[[C#]] [[C#Pointers]] [[C]] [a](C%23.md) [b](C#.md) [c](C.md#pointers)",
+    });
+    await runImport([{ name: "Notes.zip", data: notes }]);
+    const sharp = byTitle("C#");
+    const c = byTitle("C");
+    expect(find(contentOf(sharp.id), "text").map((n) => n.text)).toEqual(["Sharp"]);
+    expect(find(contentOf(byTitle("F#").id), "pageLink").map((n) => n.attrs!.pageId)).toEqual([sharp.id, c.id, c.id, sharp.id, sharp.id, c.id]);
+  });
+
+  const textIn = (n: ProseMirrorNode): string => (n.type === "hardBreak" ? "\n" : (n.text ?? (n.content ?? []).map(textIn).join("")));
+  const depthIn = (n: ProseMirrorNode): number => 1 + Math.max(0, ...(n.content ?? []).map(depthIn));
+  const blockTexts = (n: ProseMirrorNode): string[] =>
+    n.type === "paragraph" || n.type === "codeBlock" || n.type === "heading" || n.type === "detailsSummary"
+      ? [textIn(n)]
+      : (n.content ?? []).flatMap(blockTexts);
+
+  it("keeps the whole of a document nested deeper than a page goes, and everything after it", async () => {
+    const levels = Array.from({ length: 30 }, (_, i) => i + 1);
+    const list = levels.map((n) => `${"  ".repeat(n - 1)}- level ${n}`).join("\n");
+    const toggles = `${levels.map((n) => `<details>\n<summary>level ${n}</summary>\n`).join("\n")}\ninside\n${"\n</details>\n".repeat(30)}`;
+    const tabs = `${levels.map((n) => `<!-- tabs -->\n<!-- tab -->\n#### level ${n}\n`).join("\n")}\ninside\n${"\n<!-- /tabs -->\n".repeat(30)}`;
+    const html = `${levels.map((n) => `<ul><li>level ${n}`).join("")}${"</li></ul>".repeat(30)}<h2>After</h2><p>the end</p>`;
+    const after = "\n\n## After\n\n- [x] done\n\nthe end";
+    const job = await runImport([
+      { name: "list.md", data: list + after },
+      { name: "toggles.md", data: toggles + after },
+      { name: "tabs.md", data: tabs + after },
+      { name: "page.html", data: html },
+    ]);
+
+    const outline = contentOf(byTitle("list").id);
+    expect(outline.content!.map((n) => n.type)).toEqual(["bulletList", "heading", "taskList", "paragraph"]);
+    expect(find(outline, "bulletList")).toHaveLength(24);
+    // Past the deepest level, each item is a line with its marker, indented as it was.
+    expect(blockTexts(outline)).toEqual([
+      ...levels.slice(0, 24).map((n) => `level ${n}`),
+      "- level 25",
+      "  - level 26",
+      "    - level 27",
+      "      - level 28",
+      "        - level 29",
+      "          - level 30",
+      "After",
+      "done",
+      "the end",
+    ]);
+    for (const name of ["toggles", "tabs", "page"]) {
+      const doc = contentOf(byTitle(name).id);
+      const said = [...JSON.stringify(doc).matchAll(/level (\d+)/g)].map((m) => Number(m[1]));
+      expect(
+        said.sort((a, b) => a - b),
+        name,
+      ).toEqual(levels);
+      expect(depthIn(doc), name).toBeLessThanOrEqual(51);
+      expect(blockTexts(doc).slice(name === "page" ? -2 : -3), name).toEqual(name === "page" ? ["After", "the end"] : ["After", "done", "the end"]);
+    }
+    // The report says where, and what became plain text.
+    expect(job.report.details.truncated).toContainEqual({
+      where: "list.md",
+      item: "- level 25 - level 26 - level 27 - level 28 - level 29",
+      info: "Texte brut",
+    });
+    expect(job.report.details.truncated.map((d: { where: string }) => d.where)).toEqual(["list.md", "toggles.md", "tabs.md", "page.html"]);
+  });
+
+  it("answers others between the files of an import", async () => {
+    const notes = await zip(Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`n${i}.md`, `note ${i}`])));
+    const seen = new Set<number>();
+    const importing = runImport([{ name: "Notes.zip", data: notes }]);
+    let running = true;
+    void importing.finally(() => (running = false));
+    while (running) {
+      await new Promise((resolve) => setImmediate(resolve));
+      const { job } = (await boris.get(`/api/import/files?workspaceId=${ws}`)).json();
+      if (job?.phase === "content" && job.status === "running") seen.add(job.done);
+    }
+    await importing;
+    expect(seen.size).toBeGreaterThan(3);
+  });
+
+  it("keeps the text of tabs nested deeper than a page of HTML is read", () => {
+    const levels = Array.from({ length: 100 }, (_, i) => `tab ${i} text`);
+    const open = levels.map((text) => `<div data-tabs-block><div data-tabs-panel data-title="t"><div data-tabs-content>${text}`).join("");
+    const text = textIn(parseHtml(open + "</div></div></div>".repeat(100)).doc);
+    expect(levels.filter((level) => !text.includes(level))).toEqual([]);
+  });
+
+  it("keeps lists of other kinds, tables, quotes and pictures past the deepest level", () => {
+    const nested = (inner: string) => `${"<ul><li>x".repeat(24)}${inner}${"</li></ul>".repeat(24)}`;
+    const deep = (inner: string) => {
+      const [list] = parseHtml(nested(inner)).doc.content!;
+      let item = list!.content![0]!;
+      while (item.content![1]?.type === "bulletList") item = item.content![1]!.content![0]!;
+      return item.content!.slice(1);
+    };
+    const line = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+    expect(deep('<ol start="3"><li>a<ul><li>b</li></ul></li><li>c</li></ol>').map(textIn)).toEqual(["3. a", "  - b", "4. c"]);
+    expect(deep('<ul><li><input type="checkbox" checked>a</li><li><input type="checkbox">b</li></ul>').map(textIn)).toEqual(["- [x] a", "- [ ] b"]);
+    expect(deep("<table><tr><td>a</td><td>b</td></tr></table>")).toEqual([line("a"), line("b")]);
+    expect(deep('<blockquote><p>a</p><img src="https://example.com/a.png"></blockquote>')).toEqual([
+      line("a"),
+      { type: "image", attrs: { src: "https://example.com/a.png", alt: null } },
+    ]);
+  });
+
+  it("keeps what is past the size of a page as plain text, and a file too long to read as a file", async () => {
+    const wide = `|${" a |".repeat(200)}\n|${" --- |".repeat(200)}\n${`|${" b |".repeat(200)}\n`.repeat(200)}`;
+    const many = Array.from({ length: 60_000 }, (_, i) => `p${i}`).join("\n\n");
+    const tooMany = Array.from({ length: 150_000 }, (_, i) => `p${i}`).join("\n\n");
+    const job = await runImport([
+      { name: "table.md", data: `before\n\n${wide}\n\n**after**` },
+      { name: "many.txt", data: many },
+      { name: "long.txt", data: `${"a line of text\n".repeat(400_000)}the end` },
+      { name: "more.md", data: tooMany },
+      { name: "tags.html", data: `<title>tags</title>${"<p>x</p>".repeat(200_000)}` },
+    ]);
+    const table = contentOf(byTitle("table").id);
+    expect(table.content!.map((n) => n.type)).toEqual(["paragraph", "codeBlock", "paragraph"]);
+    expect(textIn(table.content![1]!).match(/b/g)).toHaveLength(40_000);
+    expect(table.content![2]!.content![0]!.marks).toEqual([{ type: "bold" }]);
+
+    const paragraphs = contentOf(byTitle("many").id).content!;
+    expect(paragraphs.length).toBeGreaterThan(49_000);
+    expect(paragraphs.flatMap((n) => textIn(n).split("\n\n"))).toEqual(many.split("\n\n"));
+
+    const attached = find(contentOf(byTitle("long").id), "fileAttachment");
+    expect(attached.map((n) => n.attrs!.name)).toEqual(["long.txt"]);
+
+    // More text past the size of a page than is quick to open: its beginning, and the file itself.
+    const more = contentOf(byTitle("more").id).content!;
+    expect(more.slice(-2).map((n) => [n.type, n.attrs!.name])).toEqual([
+      ["codeBlock", undefined],
+      ["fileAttachment", "more.md"],
+    ]);
+    const shown = more.slice(0, -1).flatMap((n) => textIn(n).split("\n\n"));
+    expect(shown).toEqual(tooMany.split("\n\n").slice(0, shown.length));
+    expect(textIn(more.at(-2)!).length).toBeGreaterThan(190_000);
+    expect(textIn(more.at(-2)!).length).toBeLessThanOrEqual(200_000);
+    const store = fileStore(app.config.dataDir);
+    const kept = app.db
+      .select()
+      .from(attachments)
+      .where(eq(attachments.pageId, byTitle("more").id))
+      .get()!;
+    expect(kept.size).toBe(tooMany.length);
+    expect(await store.size(kept.id)).toBe(tooMany.length);
+    // A file of very many tags is read up to a number of them, which bounds the memory it takes.
+    expect(find(contentOf(byTitle("tags").id), "fileAttachment").map((n) => n.attrs!.name)).toEqual(["tags.html"]);
+    expect(job.report.details.truncated.map((d: { where: string; info?: string }) => [d.where, d.info])).toEqual([
+      ["table.md", "Texte brut"],
+      ["many.txt", "Texte brut"],
+      ["long.txt", "Texte brut"],
+      ["long.txt", undefined],
+      ["more.md", "Texte brut"],
+      ["more.md", undefined],
+      ["tags.html", "Texte brut"],
+      ["tags.html", undefined],
+    ]);
+  });
+
+  it("keeps what Markdown writes that a page has no place for", () => {
+    const read = (text: string) => parseMarkdown(text, { links: { page: () => null, file: () => null } });
+    // Cells past the last column, as an unescaped "|" makes.
+    expect(find(read("| a | b |\n|---|---|\n| 1 | x|y | z |\n| 2 | 3 | |"), "tableCell").map(textIn)).toEqual(["1", "x | y | z", "2", "3"]);
+    // An image or a link with no text.
+    expect(textIn(read("see ![](missing.png) and ![](https://example.com/a.png)"))).toBe("see missing.png and https://example.com/a.png");
+    const title = "t".repeat(300);
+    expect(textIn(read(`<!-- tabs -->\n<!-- tab -->\n#### ${title}\n\nbody\n<!-- /tabs -->`))).toBe(`${title}body`);
+    const latex = "x+".repeat(6000);
+    expect(read(`$$\n${latex}\n$$\n\nafter`).content).toMatchObject([
+      { type: "codeBlock", attrs: { language: "latex" }, content: [{ text: latex }] },
+      { type: "paragraph" },
+    ]);
+  });
+
   it("turns a CSV beside a folder into a database whose rows get their pages", async () => {
     const id = "0123456789abcdef0123456789abcdef";
     const exp = await zip({
@@ -493,6 +672,85 @@ describe("import from files", () => {
     expect(write.kind).toBe("row");
     expect(JSON.stringify(contentOf(write.id))).toContain("Le brouillon est prêt.");
     expect(find(contentOf(projets.id), "pageLink")[0]!.attrs!.pageId).toBe(db.id);
+  });
+
+  it("keeps every cell of a CSV: without a column name, under a name used twice, past the last column", async () => {
+    const wide = 1200;
+    const job = await runImport([
+      { name: "odd.csv", data: `Name,Tag,,Tag,,Name\nada,x,1,y,,z,extra\nbob,,2,${"w".repeat(20_001)}\n${"t".repeat(600)},\n` },
+      {
+        name: "wide.csv",
+        data: `Name,${Array.from({ length: wide }, (_, i) => `c${i}`).join(",")}\nada,${Array.from({ length: wide }, (_, i) => `v${i}`).join(",")}`,
+      },
+    ]);
+    const table = (title: string) => {
+      const id = byTitle(title).id;
+      const columns = app.db.select().from(databaseProperties).where(eq(databaseProperties.databaseId, id)).orderBy(databaseProperties.position).all();
+      const rows = live()
+        .filter((p) => p.parentId === id)
+        .sort((a, b) => a.position - b.position);
+      return { columns: columns.map((c) => [c.name, c.type]), rows: rows.map((r) => [r.title, ...columns.slice(1).map((c) => r.props?.[c.id])]) };
+    };
+    const odd = table("odd");
+    expect(odd.columns).toEqual([
+      ["Name", "title"],
+      ["Tag", "text"],
+      ["#3", "number"],
+      ["Tag (2)", "text"],
+      ["Name (2)", "text"],
+      ["#7", "text"],
+    ]);
+    expect(odd.rows.slice(0, 2)).toEqual([
+      ["ada", "x", 1, "y", "z", "extra"],
+      ["bob", undefined, 2, "w".repeat(20_000), undefined, undefined],
+    ]);
+    const many = table("wide");
+    expect(many.columns).toHaveLength(1002);
+    expect(many.columns.at(-1)).toEqual(["#1002…", "text"]);
+    expect(String(many.rows[0]!.at(-1)).split("\n")).toEqual(Array.from({ length: 200 }, (_, i) => `c${1000 + i}: v${1000 + i}`));
+    // Cells cut at the longest a column takes, and the columns put together, are named.
+    expect(job.report.details.truncated).toEqual([
+      { where: "odd.csv", item: "bob › Tag (2)" },
+      { where: "odd.csv", item: `${"t".repeat(80)} › Name` },
+      { where: "wide.csv", item: "#1002…", info: "Texte brut" },
+    ]);
+  });
+
+  it("gives columns names of their own when they are alike past the longest name a column takes", async () => {
+    const name = "c".repeat(150);
+    await runImport([{ name: "alike.csv", data: `Name,${name},${name},${name}x\nada,1,2,3` }]);
+    const id = byTitle("alike").id;
+    const columns = app.db.select().from(databaseProperties).where(eq(databaseProperties.databaseId, id)).orderBy(databaseProperties.position).all();
+    expect(columns.map((c) => c.name)).toEqual(["Name", "c".repeat(100), `${"c".repeat(90)} (2)`, `${"c".repeat(90)} (3)`]);
+  });
+
+  it("refuses a cell longer than its column takes in an import into a database, by its name", async () => {
+    const database = (await boris.post("/api/databases", { workspaceId: ws, title: "Places" })).json().database.id;
+    const send = (length: number) => boris.post(`/api/databases/${database}/import`, { csv: `Name,Note\nada,x\nbob,${"w".repeat(length)}` });
+    const refused = await send(20_001);
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json()).toMatchObject({ error: "cell_too_long", message: tIn("fr", "error.badContent", { reason: "bob › Note: 20001 > 20000" }) });
+    expect(live().filter((p) => p.parentId === database)).toEqual([]);
+    expect((await send(20_000)).json()).toMatchObject({ imported: 2 });
+  });
+
+  it("names the columns an import into a database leaves out: a name used twice, and no name", async () => {
+    const database = (await boris.post("/api/databases", { workspaceId: ws, title: "Places" })).json().database.id;
+    const send = async (csv: string, createColumns = true) => (await boris.post(`/api/databases/${database}/import`, { csv, createColumns })).json();
+    const long = "c".repeat(150);
+    expect(await send(`Name,Note,note,,${long},${long}\nada,first,second,third,fourth,fifth,sixth`)).toEqual({
+      imported: 1,
+      createdColumns: ["Note", "c".repeat(100)],
+      ignoredColumns: ["note", "#4", long, "#7"],
+    });
+    expect(await send("Name,Note,Note,,Other\nbob,first,second,third,fourth", false)).toEqual({
+      imported: 1,
+      createdColumns: [],
+      ignoredColumns: ["Note", "#4", "Other"],
+    });
+    const { properties, rows } = (await boris.get(`/api/databases/${database}`)).json().database;
+    const note = properties.find((p: { name: string }) => p.name === "Note").id;
+    expect(rows.map((row: { values: Record<string, unknown> }) => row.values[note])).toEqual(["first", "first"]);
   });
 
   it("imports HTML pages and loose Markdown files at the place chosen", async () => {
@@ -616,6 +874,28 @@ describe("converters", () => {
     expect(splitFrontMatter("pas de front matter").body).toBe("pas de front matter");
   });
 
+  it("closes a heading only with signs that follow a space, as CommonMark does", () => {
+    const text = (line: string) =>
+      parseMarkdown(line)
+        .content![0]!.content?.map((n) => n.text)
+        .join("");
+    for (const [written, read] of [
+      ["C#", "C#"],
+      ["C #", "C"],
+      ["C \\#", "C #"],
+      ["C \\##", "C ##"],
+      ["A# ##", "A#"],
+      ["F# and C#", "F# and C#"],
+      ["Title ##  ", "Title"],
+    ] as const) {
+      expect(titleHeading(`# ${written}`), written).toBe(read);
+      for (const level of ["#", "##", "######"]) expect(text(`${level} ${written}`), written).toBe(read);
+    }
+    expect(titleHeading("# ##")).toBeNull();
+    expect(splitFrontMatter("---\ntitle: C#\ntags: [F#]\n---\n").data).toEqual({ title: "C#", tags: ["F#"] });
+    expect(cleanName("C#.md", true)).toBe("C#");
+  });
+
   it("keeps Markdown sent through the API as before", () => {
     const doc = parseMarkdown("> [!note] x\n\n[[Page]] ==a==");
     expect(doc.content![0]!.type).toBe("blockquote");
@@ -638,6 +918,56 @@ describe("converters", () => {
     expect(table!.content![0]!.content![0]!.type).toBe("tableHeader");
     expect(list!.content![0]!.content!.map((n) => n.type)).toEqual(["paragraph", "bulletList"]);
     expect(columns).toMatchObject({ type: "columns", content: [{ type: "column" }, { type: "column" }] });
+  });
+
+  it("keeps the text of tables in tables, and of what a table holds outside its cells", () => {
+    const shape = (n: ProseMirrorNode): unknown =>
+      n.type === "text" ? n.text : n.type === "paragraph" ? (n.content ?? []).map(shape).join("") : [n.type, ...(n.content ?? []).map(shape)];
+    const read = (html: string) => parseHtml(html).doc.content!.map(shape);
+    // The cells of the inner table are lines of the cell around it, each once.
+    expect(read("<table><tr><td>a<table><tr><th>b</th><td>c<table><tr><td>d</td></tr></table></td></tr></table>e</td><td>f</td></tr></table>")).toEqual([
+      ["table", ["tableRow", ["tableCell", "a", "b", "c", "d", "e"], ["tableCell", "f"]]],
+    ]);
+    expect(read("<table><caption>Title</caption><thead><tr><th>a</th></tr></thead><tbody><tr><td>b</td></tr></tbody></table>")).toEqual([
+      "Title",
+      ["table", ["tableRow", ["tableHeader", "a"]], ["tableRow", ["tableCell", "b"]]],
+    ]);
+    expect(read("<table><tr><div>a</div><td>b</td></tr></table><table><tbody><p>c</p></tbody></table>")).toEqual([
+      ["table", ["tableRow", ["tableCell", "a"], ["tableCell", "b"]]],
+      "c",
+    ]);
+    // One wide row among many short ones: every cell's text, and the report says so.
+    const told: string[] = [];
+    const { doc } = parseHtml(`<table><tr>${"<td>a</td>".repeat(1000)}</tr>${"<tr><td>b</td></tr>".repeat(1000)}</table><p>after</p>`, {
+      simplified: (text) => told.push(text),
+    });
+    expect(doc.content!.map(shape)).toEqual([...Array(1000).fill("a"), ...Array(1000).fill("b"), "after"]);
+    expect(told).toHaveLength(1);
+  });
+
+  it("keeps the pictures, lists and captions of an HTML page wherever they stand", () => {
+    const text = (n: ProseMirrorNode): string => n.text ?? (n.content ?? []).map(text).join("");
+    const shape = (n: ProseMirrorNode): unknown =>
+      n.type === "paragraph" || n.type === "heading" ? text(n) : n.type === "image" ? `[${n.attrs!.alt ?? ""}]` : [n.type, ...(n.content ?? []).map(shape)];
+    const read = (html: string) => parseHtml(html).doc.content!.map(shape);
+    const img = (alt: string) => `<img src="https://example.com/a.png" alt="${alt}">`;
+    // A list right inside a list, as older editors write them.
+    expect(read("<ul><li>a</li><ul><li>b</li></ul><li>c</li></ul>")).toEqual([
+      ["bulletList", ["listItem", "a", ["bulletList", ["listItem", "b"]]], ["listItem", "c"]],
+    ]);
+    expect(read("<ul>x<li>a</li></ul><ol><p>b</p></ol>")).toEqual(["x", ["bulletList", ["listItem", "a"]], "b"]);
+    // Every image of a gallery; a caption around one image is its description.
+    expect(read(`<figure><figure>${img("1")}</figure><figure>${img("2")}</figure><figcaption>both</figcaption></figure>`)).toEqual(["[1]", "[2]", "both"]);
+    expect(read(`<figure><a href="https://example.com">${img("1")}</a><figcaption>one</figcaption></figure>`)).toEqual(["[one]"]);
+    expect(read("<figure><pre>code</pre><figcaption>a listing</figcaption></figure>")).toEqual([["codeBlock", ["text"]], "a listing"]);
+    expect(read(`<p>t</p><h1>title ${img("1")}</h1><table><tr><td>a${img("2")}</td></tr></table>`)).toEqual([
+      "t",
+      "title",
+      "[1]",
+      ["table", ["tableRow", ["tableCell", "a", "[2]"]]],
+    ]);
+    // A picture that isn't in the import.
+    expect(read('<p>see <img src="gone.png" alt="the plan"> here</p>')).toEqual(["see the plan here"]);
   });
 
   it("names pages after their files and keeps paths inside the archive", () => {

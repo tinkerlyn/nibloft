@@ -57,7 +57,7 @@ import { finishHistoryRestore, getSnapshot, listVersions, prepareHistoryRestore,
 import { appendContent, hasLinkLine, linkChildPage, unlinkChildPage, readContent, writeContent, writeInitialContent, type ProseMirrorNode } from "../collab.js";
 import { toMarkdown } from "../markdown.js";
 import { fromAutomation, rowSnapshot } from "../automations.js";
-import { checkContent, parseMarkdown } from "../markdown-in.js";
+import { checkContent, markdownBody, parseMarkdown } from "../markdown-in.js";
 import { assertUnlocked, lockedError } from "../locks.js";
 import { releaseCoverFile } from "../covers.js";
 import { canReadSynced, inlineSyncedBlocks } from "../synced-blocks.js";
@@ -95,7 +95,7 @@ import { mobilePageTemplateReceipt, mobileTemplateApplication } from "../mobile/
 import { expectSharingRole, sharingAudit, sharingLookupAndInviteLimit, sharingReceipt, sharingWrite } from "../mobile/parity/sharing/write.js";
 import { activeTeamRole, grantRestrictedTeam, groupScopeForWorkspace, requireTeamPageShareRecipient } from "../team-workspaces.js";
 
-const contentBody = z.object({ markdown: z.string().max(2_000_000).optional(), content: z.unknown().optional() }).passthrough();
+const contentBody = markdownBody.extend({ content: z.unknown().optional() }).passthrough();
 
 /** A page, as the activity log names it. */
 const pageTarget = (p: { id: string; title: string }) => ({ type: "page" as const, id: p.id, label: p.title });

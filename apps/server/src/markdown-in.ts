@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import type { ProseMirrorNode } from "./collab.js";
+import { fitContent, MAX_CONTENT_DEPTH, MAX_LATEX, passageOf, type Simplified } from "./import-fit.js";
 import { seeker } from "./scan.js";
 import { fileQuoteAttrs, linkCards, MAX_TAB_TITLE, OPTION_COLORS, safeHref } from "@nibloft/shared";
 
@@ -35,6 +37,8 @@ export interface MarkdownLinks {
  */
 export interface MarkdownInOptions {
   links?: MarkdownLinks;
+  /** A passage kept as plain text, for the report of an import. */
+  simplified?: Simplified;
 }
 
 /** `depth`: how many quotes, toggles, tabs or styles the text being read is inside of. */
@@ -155,10 +159,11 @@ function inlineNodes(src: string, marks: Mark[], o: Opts): ProseMirrorNode[] {
     } else if (o.extended && (starts("[[") || starts("![[")) && ends.wiki(src.indexOf("[[", i) + 2)) {
       // [[Page]], [[Page|shown text]], [[Page#Heading]], ![[file.png]] in a line.
       flush();
-      m = src.slice(i).match(/^!?\[\[([^\]|#\n]+)(?:#[^\]|\n]*)?(?:\|([^\]\n]+))?\]\]/)!;
+      m = src.slice(i).match(/^!?\[\[([^\]|#\n]+(?:#(?=[\]|]))?)(#[^\]|\n]*)?(?:\|([^\]\n]+))?\]\]/)!;
       const target = m[1]!.trim();
-      const label = (m[2] ?? target.split("/").pop()!.replace(/\.md$/i, "")).trim();
-      const page = o.links?.page(target, true);
+      const label = (m[3] ?? target.split("/").pop()!.replace(/\.md$/i, "")).trim();
+      // "[[F# notes]]" is a page of that name when there is one, before a heading of the page "F".
+      const page = (m[2] && o.links?.page((m[1]! + m[2]).trim(), true)) || o.links?.page(target, true);
       const file = page ? null : o.links?.file(target, true);
       if (page) out.push({ type: "pageLink", attrs: { pageId: page.id, title: page.title } });
       else if (file) out.push(text(label, [...marks, linkMark(file.url)]));
@@ -188,15 +193,17 @@ function inlineNodes(src: string, marks: Mark[], o: Opts): ProseMirrorNode[] {
       const href = o.extended ? linkTarget(target) : target;
       const label = src.slice(src.indexOf("[", i) + 1, link.label);
       const safe = safeHref(href);
-      if (safe && SAFE_URL.test(safe)) out.push(...parseInline(label, [...marks, linkMark(safe)]));
+      // An image or a link without a text shows its address.
+      if (safe && SAFE_URL.test(safe)) out.push(...(label ? parseInline(label, [...marks, linkMark(safe)]) : [text(safe, [...marks, linkMark(safe)])]));
       else {
         // A link to another file of the import.
         const page = o.links?.page(href, false);
         const file = page ? null : o.links?.file(href, false);
         if (page) out.push({ type: "pageLink", attrs: { pageId: page.id, title: page.title } });
         else if (file) out.push(...parseInline(label || file.name, [...marks, linkMark(file.url)]));
-        else if (safe) out.push(...parseInline(label, [...marks, linkMark(safe)]));
+        else if (safe && label) out.push(...parseInline(label, [...marks, linkMark(safe)]));
         else if (label) out.push(...parseInline(label, marks));
+        else if (href && !href.startsWith("#")) out.push(text(href, marks));
       }
       i = link.end + 1;
     } else if ((marker = styled("**", "__", "~~", "*") ?? (/\w/.test(src[i - 1] ?? "") ? undefined : styled("_")))) {
@@ -224,21 +231,21 @@ const paragraph = (src: string, o: Opts = BASIC): ProseMirrorNode => {
 
 const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(\S.*|)$/;
 
-/** "## Title ##": its level and its text, or null when the line isn't a heading. */
+/** "## Title ##": its level and its text, or null when the line isn't a heading. Closing signs follow a space: "# C#" is "C#". */
 function headingOf(line: string): { level: number; text: string } | null {
   const mark = /^(#{1,6})\s+/.exec(line);
   if (!mark) return null;
   const rest = line.slice(mark[0].length).trimEnd();
   let end = rest.length;
   while (rest[end - 1] === "#") end--;
-  const text = rest.slice(0, end).trimEnd();
+  const text = (end && !/\s/.test(rest[end - 1]!) ? rest : rest.slice(0, end)).trimEnd();
   return /^.*$/.test(text) ? { level: mark[1]!.length, text } : null;
 }
 
 /** The text of a "# Title" line of a file, which may be the title of its page; null when there is none. */
 export function titleHeading(line: string): string | null {
   const heading = headingOf(line.trimStart());
-  return heading?.level === 1 ? heading.text || null : null;
+  return heading?.level === 1 ? heading.text.replaceAll("\\#", "#") || null : null;
 }
 
 /** Two spaces or a backslash at the end of a line. */
@@ -269,7 +276,9 @@ function imageLayout(attrs: Record<string, unknown>) {
 
 /** Blocks of Markdown: headings, paragraphs, lists and to-do lists, quotes, code, tables, images, dividers. */
 export function parseMarkdown(markdown: string, options?: MarkdownInOptions): ProseMirrorNode {
-  return { type: "doc", content: parseBlocks(markdown.replace(/\r\n?/g, "\n").split("\n"), opts(options)) };
+  const o = opts(options);
+  const doc = { type: "doc", content: parseBlocks(markdown.replace(/\r\n?/g, "\n").split("\n"), o) };
+  return o.extended ? fitContent(doc, o.simplified) : doc;
 }
 
 /** Emoji of Obsidian's (and GitHub's) callout types. */
@@ -319,7 +328,8 @@ function parseTabs(lines: string[], o: Opts): ProseMirrorNode | null {
       const first = part.findIndex((l) => l.trim());
       const heading = first >= 0 ? headingOf(part[first]!) : null;
       const title = heading ? heading.text.replace(/\\([\\`*_[\]<>])/g, "$1") : "";
-      const content = parseBlocks(heading ? part.slice(first + 1) : part, o);
+      // A title longer than a tab's stays in its text as well.
+      const content = parseBlocks(heading && title.length <= MAX_TAB_TITLE ? part.slice(first + 1) : part, o);
       return { type: "tabsPanel", attrs: tabAttrs({ title }), content: content.length ? content : [{ type: "paragraph" }] };
     }),
   };
@@ -389,7 +399,7 @@ function parseBlocks(lines: string[], outer: Opts = BASIC): ProseMirrorNode[] {
       // An image, or a link alone on its line to a file of the import: the image, or the file as a block.
       out.push(embedded(m[3]!, false, m[2]!, !!m[1])!);
       i++;
-    } else if (o.extended && (m = line.match(/^\s*!\[\[([^\]|#\n]+)(?:#[^\]|\n]*)?(?:\|([^\]\n]*))?\]\]\s*$/))) {
+    } else if (o.extended && (m = line.match(/^\s*!\[\[([^\]|#\n]+(?:#(?=[\]|]))?)(?:#[^\]|\n]*)?(?:\|([^\]\n]*))?\]\]\s*$/))) {
       // ![[image.png]], ![[document.pdf]], ![[Other note]] on its own line.
       const block = embedded(m[1]!.trim(), true, m[2]?.trim() ?? "", true);
       out.push(block ?? paragraph_(line));
@@ -459,6 +469,13 @@ function parseBlocks(lines: string[], outer: Opts = BASIC): ProseMirrorNode[] {
       let added = 0;
       while (i < lines.length && added < MAX_ADDED_CELLS && /^\s*\|.*\|\s*$/.test(lines[i]!)) {
         const row = cells(lines[i++]!);
+        // More cells than columns, as an unescaped "|" makes: the last column keeps them.
+        if (row.length > header.length) {
+          const last = row.splice(header.length - 1);
+          while (last.length > 1 && !last.at(-1)) last.pop();
+          row.push(last.join(" | "));
+          if (last.length > 1) o.simplified?.(passageOf(row.at(-1)!));
+        }
         rows.push(row);
         added += Math.max(0, header.length - row.length);
       }
@@ -585,8 +602,8 @@ const isPluginBlock = (type: string) => /^plugin_[\w-]+$/.test(type) && type.sli
 const COLOR_MARKS = new Set(["textColor", "highlight"]);
 const isOptionColor = (c: unknown) => typeof c === "string" && (OPTION_COLORS as readonly string[]).includes(c);
 
-/** Longest equation kept, as in the editor. */
-const MAX_LATEX = 10_000;
+/** Markdown written to a page by a request or a button: more is refused, as nobody would see that a part is missing. */
+export const markdownBody = z.object({ markdown: z.string().max(2_000_000).optional() });
 
 export class ContentError extends Error {}
 
@@ -606,7 +623,7 @@ function linkAddress(href: unknown): string {
 export function checkContent(json: unknown, userId: string, maxNodes = 20_000): ProseMirrorNode {
   let count = 0;
   const walk = (value: unknown, depth: number): ProseMirrorNode => {
-    if (++count > maxNodes || depth > 50) throw new ContentError("too large");
+    if (++count > maxNodes || depth > MAX_CONTENT_DEPTH) throw new ContentError("too large");
     if (!value || typeof value !== "object") throw new ContentError("not a node");
     const n = value as ProseMirrorNode;
     if (typeof n.type !== "string" || !(NODES.has(n.type) || isPluginBlock(n.type)))

@@ -22,7 +22,7 @@ import { recordAgentVersion } from "../../../history.js";
 import { guestForbidden, guestRefused, isGuest } from "../../../guests.js";
 import { HttpError, parseBody } from "../../../http.js";
 import { assertUnlocked } from "../../../locks.js";
-import { parseMarkdown } from "../../../markdown-in.js";
+import { markdownBody, parseMarkdown } from "../../../markdown-in.js";
 import { insertPage, requireNewPageDestination } from "../../../page-creation.js";
 import { isTrashed, requirePageRole } from "../../../permissions.js";
 import { insertRow, prepareRowEdit, requireDatabase, requireRow, writeRowEdit } from "../../../row-creation.js";
@@ -155,7 +155,7 @@ class ActionExecution {
         const { databaseId } = operation;
         assertLive(requireDatabase(tx, userId, databaseId, "editor", { includeTrashed: true }));
         const row = insertRow(tx, { ...parseBody(createRowInput, { values: operation.values }), id: newUnreservedPageId(tx), databaseId, userId });
-        if (operation.markdown) this.body(tx, userId, row.id, operation.markdown.slice(0, 2_000_000));
+        if (operation.markdown) this.body(tx, userId, row.id, operation.markdown);
         this.deliveries.push({ type: "row_created", rowId: row.id });
         if (!fromAutomation) this.rowChanged(tx, { databaseId, rowId: row.id, before: null, after: rowSnapshot(tx, databaseId, row.id)! });
         const title = tx.select({ title: pages.title }).from(pages).where(eq(pages.id, row.id)).get()!.title;
@@ -192,6 +192,8 @@ class ActionExecution {
   }
 
   private body(tx: DbLike, userId: string, pageId: string, markdown: string) {
+    // As a request of the API: a step can repeat a long cell many times over.
+    parseBody(markdownBody, { markdown });
     const stored = writeInitialContent(tx, pageId, parseMarkdown(markdown));
     recordAgentVersion(tx, pageId, stored, userId);
     this.deliveries.push({ type: "content", pageId, content: stored });

@@ -31,7 +31,7 @@ import { commitFileCellUploads, isFileCellCommit, prepareFileCellUpload } from "
 import { duplicateRow } from "../row-duplication.js";
 import { writeInitialContent, type ProseMirrorNode } from "../collab.js";
 import { recordAgentVersion } from "../history.js";
-import { parseMarkdown } from "../markdown-in.js";
+import { markdownBody, parseMarkdown } from "../markdown-in.js";
 import {
   collectPeople,
   assignUniqueIds,
@@ -50,7 +50,7 @@ import {
 } from "../databases.js";
 import type { DbLike } from "../db/index.js";
 import { databaseCsv, databaseJson, safeName } from "../export.js";
-import { IMPORT_MAX_ROWS, parseCsv, planImport } from "../import.js";
+import { IMPORT_MAX_ROWS, parseCsv, planImport, preparePageInsert } from "../import.js";
 import { t } from "@nibloft/shared";
 import { fromAutomation, rowSnapshot } from "../automations.js";
 import { requirePluginRequestDescendants } from "../plugin-policy.js";
@@ -448,8 +448,16 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         const properties = listProperties(connection, database.id);
         const plan = planImport(connection, properties, csv, {
           createColumns: input.createColumns,
+          // The iPad app shows before the import which columns it makes and which it leaves out.
+          namedOnly: true,
           canLink: (p) => canWriteRelation(connection, user.id, p),
         });
+        // Named rather than cut: the answer has no place to say that a part of the cell is missing.
+        const long = plan.cut[0];
+        if (long) {
+          const reason = `${plan.rows[long.row]!.title.slice(0, 80)} › ${long.column}: ${long.length} > ${long.most}`;
+          throw new HttpError(400, "cell_too_long", t("error.badContent", { reason }));
+        }
         connection.transaction((tx) => {
           let position =
             (tx
@@ -471,21 +479,11 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
               .run();
           }
           let rowPosition = nextPosition(tx, database.workspaceId, database.id);
+          const insert = preparePageInsert(tx, "row", database.workspaceId, user.id);
           for (const row of plan.rows) {
             const values = Object.fromEntries(Object.entries(row.values).map(([k, v]) => [newIds.get(k) ?? k, v]));
             const id = randomUUID();
-            tx.insert(pages)
-              .values({
-                id,
-                kind: "row",
-                workspaceId: database.workspaceId,
-                parentId: database.id,
-                title: row.title,
-                props: values,
-                position: rowPosition++,
-                createdBy: user.id,
-              })
-              .run();
+            insert({ id, parentId: database.id, title: row.title, icon: null, position: rowPosition++, props: values });
             for (const p of properties) if (p.type === "relation" && values[p.id]) syncTwin(tx, p, id, [], values[p.id] as string[]);
           }
         });
@@ -504,7 +502,8 @@ export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply
   const raw = req.body as { pageType?: unknown; markdown?: unknown; content?: unknown } | null;
   const type = declaredPageType(raw);
   const input = parseBody(createRowInput, type === "file" ? { ...raw, pageType: undefined } : raw);
-  const markdown = typeof raw?.markdown === "string" && raw.markdown.trim() ? raw.markdown.slice(0, 2_000_000) : undefined;
+  const markdown = typeof raw?.markdown === "string" && raw.markdown.trim() ? raw.markdown : undefined;
+  parseBody(markdownBody, { markdown });
   const databaseId = (req.params as { id?: string }).id ?? parseBody(z.object({ databaseId: z.string().min(1).max(200) }), req.query).databaseId;
   const offline = offlineSurfaceCreate(req, type, user.id, databaseId);
   const mobile = contentAdmin ? mobileRowTemplateReceipt(req, reply, databaseId) : undefined;

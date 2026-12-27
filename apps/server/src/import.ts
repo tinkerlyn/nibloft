@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, placeholder } from "drizzle-orm";
 import { OPTION_COLORS, type CellValue, type DatabaseProperty, type PropertyConfig, type PropertyType, type SelectOption } from "@nibloft/shared";
 import { parseDate, parseNumber, TRUE_WORDS } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { pages, users } from "./db/schema.js";
 
 export const IMPORT_MAX_ROWS = 5000;
+/** Columns an import creates; what the ones after them hold goes together in one more, as lines of text. */
+export const IMPORT_MAX_COLUMNS = 1000;
 
 // prettier-ignore
 const BOOLEAN_WORDS = new Set([
@@ -68,42 +70,79 @@ export interface ImportPlan {
   /** Options added to select columns, by property id. */
   options: Map<string, SelectOption[]>;
   rows: { title: string; values: Record<string, CellValue> }[];
+  /** Cells longer than their column takes, cut there: the row's number from 0, the column's name, the cell's length and the most it takes. */
+  cut: { row: number; column: string; length: number; most: number }[];
+}
+
+/** Adds the rows or the pages of an import one by one. Prepared once: preparing it takes longer than running it. */
+export function preparePageInsert(tx: DbLike, kind: "page" | "row", workspaceId: string, createdBy: string) {
+  const [id, parentId, title, icon, position] = ["id", "parentId", "title", "icon", "position"].map((name) => placeholder(name));
+  // An empty value given to a placeholder of a JSON column is stored as the text "null".
+  const props = kind === "row" ? placeholder("props") : null;
+  const insert = tx.insert(pages).values({ id, workspaceId, parentId, kind, title, icon, position, createdBy, props }).prepare();
+  return (page: { id: string; parentId: string | null; title: string; icon: string | null; position: number; props?: Record<string, CellValue> }) =>
+    insert.run({ ...page });
 }
 
 /**
  * Turns CSV rows into row values for a database. Columns are matched by name; when no column has the
  * title column's name, the first one is the title. Unknown options are created; people and related
- * rows are found by name (unknown ones are left out).
+ * rows are found by name (unknown ones are left out). With `createColumns`, a second column of the same name and cells
+ * without a column name get columns of their own, unless `namedOnly`.
  */
 export function planImport(
   db: DbLike,
   properties: DatabaseProperty[],
   csv: string[][],
-  /** canLink: whether the user may fill a relation column (sees the other database, may edit it for two-way links). */
-  opts: { createColumns: boolean; canLink: (prop: DatabaseProperty) => boolean },
+  /**
+   * canLink: whether the user may fill a relation column (sees the other database, may edit it for two-way links).
+   * namedOnly: a second column of the same name and cells without a column name are ignored and named as such.
+   */
+  opts: { createColumns: boolean; namedOnly?: boolean; canLink: (prop: DatabaseProperty) => boolean },
 ): ImportPlan {
   const [header = [], ...lines] = csv;
   const byName = new Map(properties.map((p) => [p.name.trim().toLowerCase(), p]));
   const title = properties.find((p) => p.type === "title")!;
   const titleIndex = header.findIndex((h) => h.trim().toLowerCase() === title.name.trim().toLowerCase());
-  const plan: ImportPlan = { newColumns: [], ignored: [], options: new Map(), rows: [] };
+  const plan: ImportPlan = { newColumns: [], ignored: [], options: new Map(), rows: [], cut: [] };
+  const titleAt = titleIndex >= 0 ? titleIndex : 0;
+  const imported = lines.slice(0, IMPORT_MAX_ROWS);
 
-  const targets: (DatabaseProperty | "new" | null)[] = header.map((h, i) => {
-    if (i === (titleIndex >= 0 ? titleIndex : 0)) return title;
-    const name = h.trim();
+  const names = header.map((h) => h.trim());
+  // Columns without a name: those with something in them are known by their number.
+  for (const line of imported) for (let i = 0; i < line.length; i++) if (!names[i] && i !== titleAt && line[i]!.trim()) names[i] = `#${i + 1}`;
+  const taken = new Set<DatabaseProperty>();
+  const copies = new Map<string, number>();
+  /** A name no other column has, of 100 characters at most: "Name (2)" for the second "Name". */
+  const freeName = (name: string) => {
+    let free = name.slice(0, 100);
+    for (let n = copies.get(name.toLowerCase()) ?? 1; byName.has(free.toLowerCase());) {
+      copies.set(name.toLowerCase(), ++n);
+      free = `${name.slice(0, 90)} (${n})`;
+    }
+    return free;
+  };
+  const targets: (DatabaseProperty | "new" | "rest" | null)[] = Array.from(names, (name, i) => {
+    if (i === titleAt) return title;
+    if (!name) return null;
     const prop = byName.get(name.toLowerCase());
-    if (prop && prop.type !== "title") {
+    if (prop && prop.type !== "title" && !taken.has(prop)) {
+      taken.add(prop);
       if (IMPORTABLE.has(prop.type)) return prop;
       plan.ignored.push(prop.name);
       return null;
     }
-    if (!name || !opts.createColumns || byName.has(name.toLowerCase())) {
-      if (name) plan.ignored.push(name);
+    if (!opts.createColumns || (opts.namedOnly && (!header[i]?.trim() || byName.has(name.toLowerCase())))) {
+      plan.ignored.push(name);
       return null;
     }
-    plan.newColumns.push({ index: i, name: name.slice(0, 100), type: "text", config: {} });
-    byName.set(name.toLowerCase(), title); // a second column with the same name is ignored
-    return "new";
+    if (plan.newColumns.length > IMPORT_MAX_COLUMNS) return "rest";
+    const rest = plan.newColumns.length === IMPORT_MAX_COLUMNS;
+    const free = freeName(rest ? `#${i + 1}…` : name);
+    if (!rest) names[i] = free;
+    plan.newColumns.push({ index: i, name: free, type: "text", config: {} });
+    for (const known of [name, free]) byName.set(known.toLowerCase(), title);
+    return rest ? "rest" : "new";
   });
 
   // People and related rows, found by name.
@@ -163,27 +202,37 @@ export function planImport(
     ),
   ];
 
-  for (const line of lines.slice(0, IMPORT_MAX_ROWS)) {
+  /** The cells of each new column, by its index. */
+  const cells = new Map<number, { row: number; raw: string }[]>(plan.newColumns.map((c) => [c.index, []]));
+  const restColumn = plan.newColumns[IMPORT_MAX_COLUMNS];
+  const cutAt = (raw: string, most: number, column: string) => {
+    if (raw.length > most) plan.cut.push({ row: plan.rows.length, column, length: raw.length, most });
+    return raw.slice(0, most);
+  };
+  for (const line of imported) {
     const values: Record<string, CellValue> = {};
     let rowTitle = "";
-    header.forEach((_, i) => {
+    const rest: string[] = [];
+    // The cells the row has, and not the columns: a wide header above short rows is read once.
+    for (let i = 0; i < line.length; i++) {
       const target = targets[i];
-      const raw = (line[i] ?? "").trim();
-      if (!target || !raw) return;
-      if (target === "new") {
-        values[`new:${i}`] = raw.slice(0, 20000);
-        return;
+      const raw = line[i]!.trim();
+      if (!target || !raw) continue;
+      if (target === "rest") rest.push(`${names[i]}: ${raw}`);
+      else if (target === "new") cells.get(i)!.push({ row: plan.rows.length, raw: cutAt(raw, 20000, names[i]!) });
+      else {
+        const value = convert(target, raw);
+        if (target.type === "title") rowTitle = String(value ?? "");
+        else if (value !== null) values[target.id] = value;
       }
-      const value = convert(target, raw);
-      if (target.type === "title") rowTitle = String(value ?? "");
-      else if (value !== null) values[target.id] = value;
-    });
+    }
+    if (rest.length) cells.get(restColumn!.index)!.push({ row: plan.rows.length, raw: cutAt(rest.join("\n"), 20000, restColumn!.name) });
     plan.rows.push({ title: rowTitle, values });
   }
   // New columns take the type their values share.
   for (const c of plan.newColumns) {
-    const key = `new:${c.index}`;
-    const raws = plan.rows.map((r) => r.values[key] as string | undefined).filter((v): v is string => !!v);
+    const own = cells.get(c.index)!;
+    const raws = own.map(({ raw }) => raw);
     const every = (test: (v: string) => boolean) => raws.length > 0 && raws.every(test);
     if (every((v) => parseNumber(v) !== null)) {
       Object.assign(
@@ -197,24 +246,20 @@ export function planImport(
       );
     } else if (every((v) => BOOLEAN_WORDS.has(v.toLowerCase()))) c.type = "checkbox";
     else if (every((v) => !!parseDate(v.split(/→|->/)[0]!))) c.type = "date";
-    if (c.type === "text") continue;
-    const prop = { id: key, name: c.name, type: c.type, config: c.config, position: 0 } as DatabaseProperty;
-    for (const row of plan.rows) {
-      const raw = row.values[key] as string | undefined;
-      if (raw) row.values[key] = convert(prop, raw);
-    }
+    const prop = { id: `new:${c.index}`, name: c.name, type: c.type, config: c.config, position: 0 } as DatabaseProperty;
+    for (const { row, raw } of own) plan.rows[row]!.values[prop.id] = c.type === "text" ? raw : convert(prop, raw);
   }
   return plan;
 
   function convert(prop: DatabaseProperty, raw: string): CellValue {
     switch (prop.type) {
       case "title":
-        return raw.slice(0, 500);
+        return cutAt(raw, 500, prop.name);
       case "text":
       case "url":
       case "email":
       case "phone":
-        return raw.slice(0, prop.type === "text" ? 20000 : 2000);
+        return cutAt(raw, prop.type === "text" ? 20000 : 2000, prop.name);
       case "number":
       case "currency":
       case "percent":
