@@ -49,8 +49,6 @@ export type FilterOperator = (typeof FILTER_OPERATORS)[number];
 
 /** Relative dates a date filter can compare to (or an exact YYYY-MM-DD date). */
 export const RELATIVE_DATES = ["today", "tomorrow", "yesterday", "one_week_ago", "one_week_from_now", "one_month_ago", "one_month_from_now"] as const;
-/** Periods of the "within" date operator, as saved by older versions (still understood). */
-export const DATE_PERIODS = ["past_week", "past_month", "past_year", "next_week", "next_month", "next_year"] as const;
 
 /**
  * "Is relative to today" (operator "within"): a period that moves with the current date.

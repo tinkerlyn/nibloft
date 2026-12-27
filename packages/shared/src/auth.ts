@@ -31,7 +31,6 @@ export const loginInput = z.object({
   email: emailSchema,
   password: z.string().min(1).max(256),
 });
-export type LoginInput = z.infer<typeof loginInput>;
 
 /** The second step of signing in: a code from the authenticator app, or a recovery code. */
 export const twoFactorCodeInput = z.object({ code: z.string().trim().min(1).max(32) });
@@ -90,7 +89,6 @@ export const createInvitationInput = z.object({
   email: emailSchema.optional(),
   role: z.enum(MEMBER_ROLES).default("member"),
 });
-export type CreateInvitationInput = z.infer<typeof createInvitationInput>;
 
 export const acceptInvitationInput = z.object({
   name: nameSchema,
@@ -98,14 +96,12 @@ export const acceptInvitationInput = z.object({
   password: passwordSchema,
   locale: localeSchema.optional(),
 });
-export type AcceptInvitationInput = z.infer<typeof acceptInvitationInput>;
 
 export const updateUserInput = z.object({
   role: z.enum(MEMBER_ROLES).optional(),
   disabled: z.boolean().optional(),
   email: emailSchema.optional(),
 });
-export type UpdateUserInput = z.infer<typeof updateUserInput>;
 
 /** Deleting one's own account asks for the password again. */
 export const deleteMeInput = z.object({ password: z.string().min(1).max(200) });
@@ -156,7 +152,6 @@ export const updateMeInput = z
     dateOrder: z.enum(DATE_ORDERS).nullable().optional(),
   })
   .strict();
-export type UpdateMeInput = z.infer<typeof updateMeInput>;
 export const confirmEmailInput = z.object({ token: z.string().min(10).max(200) });
 
 export const AVATAR_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;

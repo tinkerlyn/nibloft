@@ -24,7 +24,6 @@ export const isSidebarItem = (value: string): value is SidebarItem => sidebarIte
 
 /** PUT /api/auth/me/sidebar: the items to hide, all others shown. */
 export const sidebarInput = z.object({ hidden: z.array(z.union([sidebarItem, z.literal("inbox")])).max(50).transform((items) => items.filter(isSidebarItem)) }).strict();
-export type SidebarInput = z.infer<typeof sidebarInput>;
 
 /** Spaces a page can be taken out of, or put into: those where one can add pages. */
 export const canOrganise = (ws: WorkspaceSummary | undefined) => ws?.role === "owner" || ws?.role === "editor";

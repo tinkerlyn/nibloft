@@ -43,4 +43,3 @@ export const mobileLibraryLinksRetryAfterSchema = z
   .pipe(z.int().positive());
 export type MobileLibraryLinksInput = z.infer<typeof mobileLibraryLinksInput>;
 export type MobileLibraryLinksPage = z.infer<typeof mobileLibraryLinksPageSchema>;
-export type MobileLibraryLinksError = z.infer<typeof mobileLibraryLinksErrorSchema>;

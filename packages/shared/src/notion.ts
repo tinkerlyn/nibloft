@@ -10,7 +10,6 @@ export const notionImportInput = z.object({
   /** Pages already imported are imported again even when unchanged in Notion (to get what a newer Nibloft imports better). */
   refresh: z.boolean().optional(),
 });
-export type NotionImportInput = z.infer<typeof notionImportInput>;
 
 export interface NotionImportReport {
   pages: number;

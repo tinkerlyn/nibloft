@@ -6,7 +6,7 @@ import { fr } from "./fr.js";
 import { it } from "./it.js";
 import type { Catalogue, Message, MessageKey } from "./types.js";
 
-export type { Catalogue, Message, MessageKey, Messages, PluralForms } from "./types.js";
+export type { Catalogue, Message, MessageKey } from "./types.js";
 
 /**
  * The languages shipped. Adding one: copy en.ts to <code>.ts, translate it (a partial file works: missing texts are

@@ -20,7 +20,6 @@ export type AnnotationKind = (typeof ANNOTATION_KINDS)[number];
 
 /** The sign a note shows in the margin. */
 export const NOTE_SYMBOLS = ["comment", "star", "question", "exclamation", "check", "cross", "bookmark"] as const;
-export type NoteSymbol = (typeof NOTE_SYMBOLS)[number];
 
 export const INK_TOOLS = ["pen", "pencil", "marker", "highlighter"] as const;
 export type InkTool = (typeof INK_TOOLS)[number];
@@ -301,7 +300,6 @@ export type ReaderSettingsInput = z.infer<typeof readerSettingsInput>;
 
 /** The reader settings the iPad's queued `preferences.set` command can change: the known ones only. */
 export const readerPreferencesInput = z.strictObject(readerSettingsShape);
-export type ReaderPreferencesInput = z.infer<typeof readerPreferencesInput>;
 
 /** The reader settings that are one preference field each; every color label is a field of its own. */
 export const READER_PREFERENCE_KEYS = ["defaultZoom", "quoteTarget", "dimPagesInDarkMode", "showOthersAnnotations", "defaultColor"] as const;

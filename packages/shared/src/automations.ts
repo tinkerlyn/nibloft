@@ -29,7 +29,6 @@ export const automationTriggerSchema = z.discriminatedUnion("type", [
   }),
 ]);
 export type AutomationTrigger = z.infer<typeof automationTriggerSchema>;
-export const AUTOMATION_TRIGGERS = ["row_added", "property_changed", "date_reached", "schedule"] as const;
 export type ScheduleTrigger = Extract<AutomationTrigger, { type: "schedule" }>;
 
 /** The next time a scheduled automation runs, strictly after `after`; null once past its last day. */
@@ -45,7 +44,6 @@ export const automationInput = z.object({
   trigger: automationTriggerSchema,
   steps: z.array(buttonStepSchema).min(1).max(20),
 });
-export type AutomationInput = z.input<typeof automationInput>;
 
 export interface AutomationRun {
   at: string;

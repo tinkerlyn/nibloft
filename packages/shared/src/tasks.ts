@@ -59,7 +59,6 @@ export const checkTaskInput = z.object({
     .refine((day) => storedDay(day) !== null)
     .optional(),
 });
-export type CheckTaskInput = z.infer<typeof checkTaskInput>;
 
 export const TASK_DATE_GROUPS = ["overdue", "today", "week", "later", "none"] as const;
 export type TaskDateGroup = (typeof TASK_DATE_GROUPS)[number];

@@ -43,8 +43,6 @@ export const desktopAuthorizationInput = appAuthorizationInput.extend({
   redirectUri: z.string().refine((value) => desktopRedirectPort(value) !== null),
 });
 
-export type DesktopAuthorizationInput = z.infer<typeof desktopAuthorizationInput>;
-
 /** `POST /api/auth/desktop/token`, sent by the desktop app itself. */
 export const desktopTokenInput = z.object({
   code: z.string().min(1).max(200),
