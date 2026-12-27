@@ -15,4 +15,4 @@ For this build, encryption for confidentiality is supplied by iPadOS. Apple desc
 
 If a new library or build option supplies encryption outside iPadOS, reassess it before distributing a build and set the plist key to match. The owner still verifies the signed Release archive and completes App Store Connect's export questions for the actual distribution.
 
-<!-- Reviewed dependency fingerprint: a77465d928cf4f7cf46f8a6f5ce955c5aa9552dfc0ef1a41d15a6a8989579fa4 -->
+<!-- Reviewed dependency fingerprint: 1496ba02018b61d916f8828a2fefd60a7d9801ee1c7f2dca6be61435c646cb6f -->
