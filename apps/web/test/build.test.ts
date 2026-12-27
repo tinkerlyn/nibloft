@@ -72,6 +72,11 @@ describe("the built app", () => {
     ]);
   });
 
+  it("has one KaTeX, for the formulas and for those in diagrams", () => {
+    // The version in package.json has to be one that Mermaid takes too.
+    expect(chunks.filter((chunk) => has([chunk], /\/katex\/dist\/katex\.m?js$/))).toHaveLength(1);
+  });
+
   it("has the dialogs in a file of their own", () => {
     const own = chunks.filter((chunk) => has([chunk], /\/components\/(SearchDialog|ShareDialog|HistoryDialog|TemplateGallery|OnboardingTour)\.tsx$/));
     expect(own).toHaveLength(1);
