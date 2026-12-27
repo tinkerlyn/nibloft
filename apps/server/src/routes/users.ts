@@ -4,7 +4,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { t, type UserDirectoryEntry } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
 import { users } from "../db/schema.js";
-import { HttpError, notFound, parseBody, requireUser } from "../http.js";
+import { HttpError, isNotModified, notFound, parseBody, requireUser } from "../http.js";
 import { avatarsDir, avatarUrl, findUserByEmail, pickablePeople, userLookupInput } from "../users.js";
 import { IMAGE_MIME } from "../images.js";
 
@@ -43,10 +43,7 @@ export const userRoutes: FastifyPluginAsync = async (app) => {
     const file = path.join(avatarsDir(app.config.dataDir), u.avatar);
     if (!fs.existsSync(file)) throw notFound();
     const type = IMAGE_MIME[path.extname(u.avatar)] ?? "application/octet-stream";
-    return reply
-      .header("Content-Type", type)
-      .header("X-Content-Type-Options", "nosniff")
-      .header("Cache-Control", "private, max-age=31536000, immutable")
-      .send(fs.createReadStream(file));
+    reply.header("Content-Type", type).header("X-Content-Type-Options", "nosniff").header("Cache-Control", "private, max-age=31536000, immutable");
+    return isNotModified(reply, `"${u.avatar}"`) ? reply.send() : reply.send(fs.createReadStream(file));
   });
 };

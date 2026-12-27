@@ -39,10 +39,13 @@ function worker() {
   type WorkerEvent = {
     request?: Pick<Request, "url" | "method" | "mode" | "destination">;
     clientId?: string;
+    resultingClientId?: string;
     data?: { type: string };
     waitUntil: (work: Promise<unknown>) => void;
     respondWith?: (response: Promise<Response>) => void;
   };
+  /** The open tabs, the one being opened included. */
+  const windows = [{ id: "opening" }];
   const assetAccess = new Map<string, (accountId: string, path: string) => boolean>();
   let listeners: Map<string, (event: WorkerEvent) => void>;
   function start() {
@@ -60,6 +63,7 @@ function worker() {
         location: { origin },
         clients: {
           claim: async () => {},
+          matchAll: async () => windows,
           async get(id: string) {
             const allowed = assetAccess.get(id);
             return (
@@ -83,24 +87,38 @@ function worker() {
     start,
     caches,
     assetAccess,
+    windows,
     /** A request as the browser makes it: `Request` cannot be given a destination, so a plain object stands for it. */
     async request(
       path: string,
-      init: { mode?: RequestMode; destination?: RequestDestination; guarded?: boolean; clientId?: string; ahead?: boolean; method?: string } = {},
+      init: {
+        mode?: RequestMode;
+        destination?: RequestDestination;
+        guarded?: boolean;
+        clientId?: string;
+        ahead?: boolean;
+        method?: string;
+        range?: string;
+      } = {},
     ) {
       const work: Promise<unknown>[] = [];
       let result: Promise<Response> | undefined;
       const headers = new Headers(init.guarded === false ? {} : { "x-nibloft-app-read": "1" });
       if (init.ahead) headers.set("x-nibloft-ahead", "1");
+      if (init.range) headers.set("range", init.range);
       const request = { url: origin + path, method: init.method ?? "GET", mode: init.mode ?? "cors", destination: init.destination ?? "", headers } as Request;
       listeners.get("fetch")!({
         request,
         clientId: init.clientId,
+        resultingClientId: init.mode === "navigate" ? "opening" : "",
         waitUntil: (promise) => work.push(promise),
         respondWith: (response) => (result = response),
       });
       await Promise.all(work);
-      return (await result)!;
+      const response = (await result)!;
+      // Keeping a copy only starts once the answer has come.
+      await Promise.all(work);
+      return response;
     },
     /** Starts the worker as a new version does: its activation clears out what the old one left. */
     async activate() {
@@ -147,8 +165,43 @@ describe("the service worker's offline copies", () => {
 
     sw.fetch.mockResolvedValueOnce(new Response("Live response"));
     expect(await (await sw.request(path)).text()).toBe("Live response");
-    expect(sw.fetch).toHaveBeenLastCalledWith(expect.objectContaining({ url: origin + path }), { cache: "no-store" });
+    const mode = path.includes("/attachments/") ? "no-cache" : "no-store";
+    expect(sw.fetch).toHaveBeenLastCalledWith(expect.objectContaining({ url: origin + path }), { cache: mode });
     expect(await (await cache.match(path))?.text()).toBe("Old copy");
+  });
+
+  it.each([
+    ["/api/attachments/a?w=640", "no-cache"],
+    ["/api/attachments/a?download", "no-cache"],
+    ["/api/public/token/attachments/a", "no-cache"],
+    ["/api/users/u/avatar?v=1.webp", "no-cache"],
+    ["/api/icons/i/image", "no-cache"],
+    ["/api/plugins/timer/client.js", "no-cache"],
+    ["/api/plugins/timer/assets/lib/a.js", "no-cache"],
+    ["/api/attachments/a/annotations", "no-store"],
+    ["/api/attachments/a/info", "no-store"],
+    ["/api/plugins", "no-store"],
+    ["/api/plugins/timer/entries", "no-store"],
+    ["/api/pages/p/content", "no-store"],
+    ["/api/icons", "no-store"],
+  ])("asks the server for %s every time, with %s", async (path, cache) => {
+    const sw = worker();
+    await (await sw.caches.open(apiCache)).put(path, new Response("Copy"));
+    for (const answer of [new Response("From the server"), new Response("Refused", { status: 403 })]) {
+      sw.fetch.mockResolvedValueOnce(answer.clone());
+      expect(await (await sw.request(path)).text()).toBe(await answer.text());
+      expect(sw.fetch).toHaveBeenLastCalledWith(expect.anything(), { cache });
+    }
+    expect(sw.fetch).toHaveBeenCalledTimes(2);
+    // A refusal removes the copy for offline use; public addresses never have one.
+    if (!path.startsWith("/api/public/")) expect(await sw.caches.match(path)).toBeUndefined();
+  });
+
+  it("asks for a part of a file without the browser's copy", async () => {
+    const sw = worker();
+    sw.fetch.mockResolvedValueOnce(new Response("part", { status: 206 }));
+    expect((await sw.request("/api/attachments/a", { range: "bytes=0-3" })).status).toBe(206);
+    expect(sw.fetch).toHaveBeenLastCalledWith(expect.anything(), { cache: "no-store" });
   });
 
   it("removes old live-only copies on activation and retains other offline data", async () => {
@@ -548,5 +601,92 @@ describe("the service worker's copies of the app's files", () => {
     sw.fetch.mockResolvedValueOnce(html());
     await sw.request("/page/abc", { mode: "navigate" });
     expect(await (await cached(sw, "/index.html"))!.text()).toBe(shell);
+  });
+
+  describe("after an update", () => {
+    /** A version of the app: its page, a script it starts with, one loaded later that uses a shared one, and a style with a font. */
+    const version = (n: number) => ({
+      page: `<script src="/assets/index-v${n}.js"></script><link href="/assets/index-v${n}.css">`,
+      files: {
+        [`/assets/index-v${n}.js`]: js(`import("./Graph-v${n}.js");const pdf="/assets/pdfjs-${n}/"`),
+        [`/assets/Graph-v${n}.js`]: js(`import"./shared-same.js"`),
+        "/assets/shared-same.js": js("export{}"),
+        [`/assets/pdfjs-${n}/cmaps/a.bcmap`]: new Response("map"),
+        [`/assets/index-v${n}.css`]: new Response(`@font-face{src:url(/assets/font-v${n}.woff2)}`, { headers: { "content-type": "text/css" } }),
+        [`/assets/font-v${n}.woff2`]: new Response("font"),
+      } as Record<string, Response>,
+    });
+    const navigate = async (sw: ReturnType<typeof worker>, n: number) => {
+      sw.fetch.mockResolvedValueOnce(new Response(version(n).page, { headers: { "content-type": "text/html" } }));
+      await sw.request("/", { mode: "navigate" });
+    };
+    const visit = async (sw: ReturnType<typeof worker>, n: number) => {
+      await navigate(sw, n);
+      for (const [path, res] of Object.entries(version(n).files)) {
+        sw.fetch.mockResolvedValueOnce(res);
+        await sw.request(path);
+        sw.fetch.mockReset();
+      }
+    };
+    const kept = async (sw: ReturnType<typeof worker>) =>
+      (await (await sw.caches.open("nibloft-shell-v1")).keys())
+        .map((req) => new URL(req.url).pathname)
+        .filter((path) => path.startsWith("/assets/"))
+        .sort();
+    const filesOf = (...versions: number[]) => [...new Set(versions.flatMap((n) => Object.keys(version(n).files)))].sort();
+
+    it("removes the old version's files at the next start, and the new one still opens offline", async () => {
+      const sw = worker();
+      await (await sw.caches.open(apiCache)).put(me, Response.json({ user: { id: "alice" } }));
+      await visit(sw, 1);
+      await visit(sw, 2);
+      expect(await kept(sw)).toEqual(filesOf(1, 2));
+      await navigate(sw, 2);
+      expect(await kept(sw)).toEqual(filesOf(2));
+      expect(await sw.caches.match(me, { cacheName: apiCache })).toBeDefined();
+
+      sw.fetch.mockReset().mockRejectedValue(new TypeError("Offline"));
+      expect(await (await sw.request("/", { mode: "navigate" })).text()).toBe(version(2).page);
+      for (const path of filesOf(2)) expect((await sw.request(path)).status, path).toBe(200);
+    });
+
+    it("keeps the files of the version another open tab may still run", async () => {
+      const sw = worker();
+      sw.windows.push({ id: "another" });
+      await visit(sw, 1);
+      await visit(sw, 2);
+      await navigate(sw, 2);
+      expect(await kept(sw)).toEqual(filesOf(1, 2));
+      await visit(sw, 3);
+      expect(await kept(sw)).toEqual(filesOf(2, 3));
+      sw.windows.pop();
+      await navigate(sw, 3);
+      expect(await kept(sw)).toEqual(filesOf(3));
+    });
+
+    it("removes what versions before this worker left, once", async () => {
+      const sw = worker();
+      await visit(sw, 1);
+      const cache = await sw.caches.open("nibloft-shell-v1");
+      await cache.put("/assets/index-v0.js", js());
+      await navigate(sw, 1);
+      expect(await cache.match("/assets/index-v0.js")).toBeDefined();
+      await sw.activate();
+      await navigate(sw, 1);
+      expect(await kept(sw)).toEqual(filesOf(1));
+    });
+
+    it("removes nothing while a file the version starts with isn't kept", async () => {
+      const sw = worker();
+      await visit(sw, 1);
+      await visit(sw, 2);
+      await (await sw.caches.open("nibloft-shell-v1")).delete("/assets/index-v2.js");
+      await navigate(sw, 2);
+      expect(await kept(sw)).toHaveLength(filesOf(1, 2).length - 1);
+      sw.fetch.mockResolvedValueOnce(version(2).files["/assets/index-v2.js"]!);
+      await sw.request("/assets/index-v2.js");
+      await navigate(sw, 2);
+      expect(await kept(sw)).toEqual(filesOf(2));
+    });
   });
 });

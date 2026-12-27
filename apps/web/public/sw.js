@@ -17,7 +17,12 @@ const LIVE_PUBLIC_LINK = /^\/api\/pages\/[^/]+\/public-link\/?$/;
 const LIVE_TEAM_INVITATIONS = /^\/api\/auth\/team-invitations(?:\/|$)/;
 // Downloads, answers that depend on what is typed, and the live event stream are never kept.
 const NOT_KEPT = /^\/api\/(health|events|search|covers\/search|auth\/(?!me$)|admin\/backup|import\/)|\/export(\/|$|\?)/;
+// Files the server names by version (ETag). Asked for anew each time, so the server checks who may have them, but one the
+// browser already holds is not sent again.
+const VERSIONED_FILE = /^\/api\/(?:(?:public\/[^/]+\/)?attachments\/[^/]+|users\/[^/]+\/avatar|icons\/[^/]+\/image|plugins\/[^/]+\/(?:client\.js|assets\/.+))$/;
 const SHELL = "/index.html";
+// Says that the cache may still hold files only older versions use.
+const OLD_FILES = "/.nibloft/old-files";
 // What a request is for: the "destination" of the browser's request, or the file's extension for a request read back
 // from the cache, which no longer knows it.
 const SCRIPTS = ["script", "worker", "sharedworker", "serviceworker"];
@@ -105,6 +110,61 @@ async function dropMisfits() {
   }
 }
 
+/** The built files a page starts with, by the name under /assets/. They tell one version of the app from another. */
+const startFiles = (html) => [...html.matchAll(/\/assets\/([\w.-]+)/g)].map((m) => m[1]);
+
+/**
+ * Removes the built files that none of these pages uses, directly or through its scripts and styles: names carry a
+ * hash, so a file whose name is found nowhere in a version is not part of it. Does nothing, and says so, while a file
+ * the first page starts with is missing: what that one uses can't be told then.
+ */
+async function dropUnusedFiles(...texts) {
+  const cache = await caches.open(CACHE);
+  const unused = new Map();
+  for (const req of await cache.keys()) {
+    // The files of PDF.js are in a folder that has the version in its name.
+    const [, root, name] = new URL(req.url).pathname.split("/");
+    if (root === "assets") unused.set(name, [...(unused.get(name) || []), req]);
+  }
+  const needed = startFiles(texts[0]);
+  if (!needed.length || !needed.every((name) => unused.has(name))) return false;
+  while (texts.length) {
+    for (const name of new Set(texts.pop().match(/[\w.-]+/g))) {
+      const [req] = unused.get(name) || [];
+      unused.delete(name);
+      if (req && /\.(m?js|css)$/.test(name)) texts.push((await (await cache.match(req))?.text()) || "");
+    }
+  }
+  await Promise.all([...unused.values()].flat().map((req) => cache.delete(req)));
+  return true;
+}
+
+/**
+ * Keeps the app's page for use offline. The files of older versions go at the first start after an update with no other
+ * tab open: by then the new version has loaded its own, and no tab runs the old one. If tabs stay open over several
+ * updates, the last two versions are kept. `clientId` is the tab being opened, which counts as open by then.
+ */
+async function keepShell(res, clientId) {
+  const cache = await caches.open(CACHE);
+  const html = await res.clone().text();
+  const before = await (await cache.match(SHELL))?.text();
+  const oldFiles = await cache.match(OLD_FILES);
+  const updated = !!before && startFiles(before).join() !== startFiles(html).join();
+  if (updated) await cache.put(OLD_FILES, new Response());
+  await cache.put(SHELL, res);
+  if (!oldFiles) return;
+  if (updated) await dropUnusedFiles(before, html);
+  else {
+    const tabs = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    if (tabs.every((tab) => tab.id === clientId) && (await dropUnusedFiles(html))) await cache.delete(OLD_FILES);
+  }
+}
+
+// Versions from before this worker removed old files have left theirs.
+async function expectOldFiles() {
+  if (await caches.has(CACHE)) await (await caches.open(CACHE)).put(OLD_FILES, new Response());
+}
+
 // Keep the signed-in offline pages and session, but discard old copies of live-only API reads.
 async function dropLiveApiCopies() {
   if (!(await caches.has(API_CACHE))) return;
@@ -123,7 +183,7 @@ self.addEventListener("activate", (event) => {
       .then((names) =>
         Promise.all(names.filter((n) => n.startsWith("nibloft-") && ![CACHE, API_CACHE, SESSION_CACHE].includes(n)).map((n) => caches.delete(n))),
       )
-      .then(() => Promise.allSettled([dropMisfits(), dropLiveApiCopies()]))
+      .then(() => Promise.allSettled([dropMisfits(), dropLiveApiCopies(), expectOldFiles()]))
       .then(() => self.clients.claim()),
   );
 });
@@ -289,8 +349,10 @@ self.addEventListener("fetch", (event) => {
   const req = event.request;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  // A part of a file (a video, a PDF) is not kept: "no-cache" asks the server whether the browser's copy still stands.
+  const cache = VERSIONED_FILE.test(url.pathname) && !req.headers?.has("range") ? "no-cache" : "no-store";
   if (liveApi(url) || (url.pathname.startsWith("/api/") && (url.searchParams.get("upload-access") === "1" || url.searchParams.get("offline-access") === "1"))) {
-    if (req.method === "GET" || req.method === "HEAD") event.respondWith(fetch(req, { cache: "no-store" }));
+    if (req.method === "GET" || req.method === "HEAD") event.respondWith(fetch(req, { cache }));
     return;
   }
   event.waitUntil(noteOpening(req, url).catch(() => {}));
@@ -301,7 +363,7 @@ self.addEventListener("fetch", (event) => {
     if (NOT_KEPT.test(url.pathname) || /^\/api\/pages\/[^/]+\/surface(?:\/|$)/.test(url.pathname)) return;
     const version = apiVersion;
     // Keep API copies under the worker's control, including files opened in a new tab.
-    const network = fetch(req, { cache: "no-store" });
+    const network = fetch(req, { cache });
     const offline = async () => {
       // Only guarded JSON reads and a verified legacy tab can consume private cached API data.
       // Direct navigations, downloads and asset requests cannot use a managed tab's cached bytes.
@@ -341,12 +403,7 @@ self.addEventListener("fetch", (event) => {
           // Only a page is the shell: not a file opened in the tab, not an error.
           if (fits(req, res)) {
             const copy = res.clone();
-            event.waitUntil(
-              caches
-                .open(CACHE)
-                .then((c) => c.put(SHELL, copy))
-                .catch(() => {}),
-            );
+            event.waitUntil(keepShell(copy, event.resultingClientId).catch(() => {}));
           }
           return res;
         })

@@ -5,6 +5,7 @@ import type { FastifyReply } from "fastify";
 import { IMAGE_WIDTHS } from "@nibloft/shared";
 import type { AttachmentRow } from "./attachments.js";
 import { fileStore } from "./files.js";
+import { isNoStore, isNotModified, KEPT_FILE } from "./http.js";
 
 /**
  * Smaller copies of attached images, for covers and images in pages: a photo straight from a phone or a camera
@@ -72,6 +73,35 @@ async function oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 const making = new Map<string, Promise<string | null>>();
+
+/** Longest useful side of a profile picture or a page icon, on the sharpest screens. */
+const PICTURE_SIZE = 256;
+
+/**
+ * An uploaded profile picture or page icon at a size worth sending: at most 256 pixels, as WebP. Whole by default; with
+ * `fill` for a picture cropped to a circle or square, it's the short side that is measured. Small, animated or
+ * unreadable ones, and those that would come out heavier, are returned as they are.
+ */
+export async function shrinkPicture(data: Buffer, fill = false): Promise<Buffer> {
+  const sharp = await loadSharp();
+  // "acTL": an animated PNG, of which sharp only sees the first frame.
+  if (!sharp || data.includes("acTL")) return data;
+  return oneAtATime(async () => {
+    try {
+      const image = sharp(data, { failOn: "none" });
+      const { width, height, pages, format } = await image.metadata();
+      if (format === "gif" || (pages ?? 1) > 1 || (fill ? Math.min : Math.max)(width, height) <= PICTURE_SIZE) return data;
+      const out = await image
+        .rotate()
+        .resize(PICTURE_SIZE, PICTURE_SIZE, { fit: fill ? "outside" : "inside" })
+        .webp({ quality: QUALITY, effort: 4 })
+        .toBuffer();
+      return out.length < data.length ? out : data;
+    } catch {
+      return data;
+    }
+  });
+}
 
 /** The path of the copy of an image at a width, made if needed; null when the original should be sent instead. */
 export function imageVariant(dataDir: string, a: Pick<AttachmentRow, "id" | "mimeType" | "size">, width: number): Promise<string | null> {
@@ -141,14 +171,16 @@ export async function sendImageVariant(reply: FastifyReply, dataDir: string, a: 
     return false;
   }
   const filename = `${a.filename.replace(/\.[^.]*$/, "") || "image"}.webp`;
+  // The size tells apart copies made at another quality by another version.
+  const known = !isNoStore(reply) && isNotModified(reply, `"${a.id}-${width}-${stat.size}"`);
   reply
     .header("content-type", "image/webp")
-    .header("content-length", stat.size)
     .header("content-disposition", `inline; filename*=UTF-8''${encodeURIComponent(filename)}`)
     .header("x-content-type-options", "nosniff")
     .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
-    .header("cache-control", "private, max-age=3600")
-    .send(fs.createReadStream(file));
+    .header("cache-control", KEPT_FILE);
+  if (known) reply.send();
+  else reply.header("content-length", stat.size).send(fs.createReadStream(file));
   return true;
 }
 

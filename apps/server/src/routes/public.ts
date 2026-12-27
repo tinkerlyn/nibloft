@@ -418,7 +418,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     const link = resolve(req, reply);
     const a = servedAttachment(link, req.params.id);
     if (!a) throw notFound();
-    // Said again as the answer leaves: a file or a resized image sets a header of its own, for an hour.
+    // Said again as the answer leaves: a file or a resized image sets a header of its own.
     const noStore = isProtected(link);
     if (noStore) markManaged(req);
     const width = imageWidth(req.query.w);

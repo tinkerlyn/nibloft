@@ -119,7 +119,7 @@ it("keeps a pre-policy self-host workspace usable after upgrading with policy st
         const publicFile = await anon.get(`${publicPage}/attachments/${attachmentId}`);
         expect(publicFile.statusCode).toBe(200);
         expect(publicFile.rawPayload).toEqual(legacyBytes);
-        expect(publicFile.headers["cache-control"]).toBe("private, max-age=3600");
+        expect(publicFile.headers["cache-control"]).toBe("private, no-cache");
 
         const updatedContent = paragraph("A text edit after upgrading.");
         ok(await owner.put(`${page}/content`, { content: updatedContent }));

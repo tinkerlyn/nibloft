@@ -4,6 +4,7 @@ import type { Db, DbLike } from "./db/index.js";
 import { attachments, fileCellUploads, filePageBodies } from "./db/schema.js";
 import { t } from "@nibloft/shared";
 import { cleanFilePageStages, fileStore, isFileBusy } from "./files.js";
+import { isNoStore, isNotModified, KEPT_FILE } from "./http.js";
 import { cleanImageCache } from "./image-variants.js";
 import { cleanPdfPageCache } from "./pdf.js";
 import { retainsAttachmentObject, reconcileStorageReservations } from "./storage-quota.js";
@@ -62,6 +63,9 @@ export const fetchModeOf = (req: FastifyRequest) => {
  * Sends an attached file. A `range` header ("bytes=0-1023") gets that part only, so that videos can be played from
  * any point without being downloaded whole first. With a bucket that allows it (FILES_S3_REDIRECT), the browser is
  * sent to a link signed for a few minutes instead: access has been checked by then.
+ *
+ * Browsers keep a file but ask before each use: whoever lost access is refused at once, everyone else gets a 304. The
+ * bytes under an id never change, so the id names them. An answer marked no-store has no such name.
  */
 export async function sendAttachment(
   reply: FastifyReply,
@@ -76,13 +80,25 @@ export async function sendAttachment(
   } = {},
 ) {
   const { verified } = opts;
-  const range = verified?.ifRange !== undefined && verified.ifRange !== verified.etag ? undefined : opts.range;
+  const etag = verified?.etag ?? (opts.noStore || isNoStore(reply) ? undefined : `"${a.id}"`);
+  const ifRange = verified ? verified.ifRange : reply.request.headers["if-range"];
+  const range = ifRange !== undefined && ifRange !== etag ? undefined : opts.range;
   const store = fileStore(dataDir);
   const inline = !opts.download && INLINE_TYPES.has(a.mimeType);
   const contentType = inline ? a.mimeType : "application/octet-stream";
   if (opts.noStore) reply.header("cache-control", "private, no-store");
   const signed = !opts.noStore && mayRedirect(opts.fetchMode) ? store.signedUrl(a.id, { filename: a.filename, contentType, inline }) : null;
   if (signed) return reply.header("cache-control", "private, no-store").redirect(signed, 302);
+  const describe = () =>
+    reply
+      .header("content-type", contentType)
+      .header("accept-ranges", "bytes")
+      .header("content-disposition", `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(a.filename)}`)
+      .header("x-content-type-options", "nosniff")
+      .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+      .header("cache-control", opts.noStore ? "private, no-store" : KEPT_FILE);
+  // The headers go with it: the browser replaces those of its copy, so a rule changed since then applies to it too.
+  if (!verified && etag && isNotModified(reply, etag)) return describe().send();
   let part: ReturnType<typeof byteRange> = null;
   let size: number | null = null;
   if (range || verified?.head) {
@@ -113,16 +129,9 @@ export async function sendAttachment(
     if (!opened) return notFoundFile(reply);
     size = opened.size;
   }
-  if (verified) reply.header("etag", verified.etag);
+  if (etag) reply.header("etag", etag);
   if (part) reply.status(206).header("content-range", `bytes ${part.start}-${part.end}/${size}`);
-  reply
-    .header("content-type", contentType)
-    .header("content-length", part ? part.end - part.start + 1 : size!)
-    .header("accept-ranges", "bytes")
-    .header("content-disposition", `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(a.filename)}`)
-    .header("x-content-type-options", "nosniff")
-    .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
-    .header("cache-control", opts.noStore ? "private, no-store" : "private, max-age=3600");
+  describe().header("content-length", part ? part.end - part.start + 1 : size!);
   // Only the headers are sent: nothing to transfer.
   if (reply.request.method === "HEAD") opened?.stream.destroy();
   return reply.send(opened?.stream);
@@ -197,7 +206,9 @@ export function cleanOrphanFiles(db: Db, dataDir: string, onAbandonedReservation
   entry.pass = (async () => {
     if (previous) await previous.pass.catch(() => undefined);
     entry.started = true;
-    db.delete(fileCellUploads).where(sql`${fileCellUploads.expiresAt} <= ${Date.now()}`).run();
+    db.delete(fileCellUploads)
+      .where(sql`${fileCellUploads.expiresAt} <= ${Date.now()}`)
+      .run();
     const abandoned = reconcileStorageReservations(db);
     if (abandoned) onAbandonedReservations?.(abandoned);
     await cleanFilePageStages(dataDir);

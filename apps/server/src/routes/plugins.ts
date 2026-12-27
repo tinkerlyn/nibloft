@@ -1,10 +1,21 @@
 import fs from "node:fs";
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, FastifyReply } from "fastify";
 import { updatePluginInput } from "@nibloft/shared";
-import { notFound, parseBody, requireAdmin, requireUser } from "../http.js";
+import { isNotModified, notFound, parseBody, requireAdmin, requireUser } from "../http.js";
 import { mobilePluginInput } from "../mobile/parity/account-admin/inputs.js";
 import { isOperatorRequest } from "../mobile/parity/account-admin/operator.js";
 import { audit, settingsTarget } from "../audit.js";
+
+/**
+ * Sends a file of a plugin, or a 304 for the one the browser has. The time of the last change of the file's record
+ * (ctime) is part of its name: unlike the other time, copying an update into place always moves it. The name is weak
+ * because the answer is compressed on its way (compression.ts).
+ */
+async function sendPluginFile(reply: FastifyReply, file: string, contentType: string) {
+  const { size, mtimeMs, ctimeMs } = await fs.promises.stat(file);
+  reply.header("content-type", contentType).header("cache-control", "private, no-cache");
+  return isNotModified(reply, `W/"${size}-${mtimeMs}-${ctimeMs}"`) ? reply.send() : reply.send(fs.createReadStream(file));
+}
 
 /** Plugins as every page sees them, their browser code, and their own API routes. */
 export const pluginRoutes: FastifyPluginAsync = async (app) => {
@@ -24,18 +35,14 @@ export const pluginRoutes: FastifyPluginAsync = async (app) => {
   app.get<{ Params: { id: string } }>("/:id/client.js", async (req, reply) => {
     const file = app.plugins.clientFile(req.params.id, req.user?.id);
     if (!file) throw notFound();
-    return reply.header("content-type", "text/javascript; charset=utf-8").header("cache-control", "private, no-cache").send(fs.createReadStream(file));
+    return sendPluginFile(reply, file, "text/javascript; charset=utf-8");
   });
 
   // Static files a plugin ships in its assets/ folder (public too: shared pages may need them).
   app.get<{ Params: { id: string; "*": string } }>("/:id/assets/*", async (req, reply) => {
     const asset = app.plugins.assetFile(req.params.id, req.params["*"], req.user?.id);
     if (!asset) throw notFound();
-    return reply
-      .header("content-type", asset.contentType)
-      .header("x-content-type-options", "nosniff")
-      .header("cache-control", "private, no-cache")
-      .send(fs.createReadStream(asset.file));
+    return sendPluginFile(reply.header("x-content-type-options", "nosniff"), asset.file, asset.contentType);
   });
 
   app.all<{ Params: { id: string; "*": string } }>("/:id/*", async (req, reply) => app.plugins.handle(req.params.id, req.params["*"], req, reply));

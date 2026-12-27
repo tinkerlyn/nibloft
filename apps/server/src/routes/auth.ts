@@ -12,6 +12,7 @@ import { emailChanges, teamMembers, users } from "../db/schema.js";
 import { HttpError, parseBody, requireUser, unauthorized } from "../http.js";
 import { assertEmailAvailable, revokeAccountLinks, toPublicUser } from "../users.js";
 import { imageExtension } from "../images.js";
+import { shrinkPicture } from "../image-variants.js";
 import { changeLocalImage } from "../image-storage.js";
 import { clearSessionCookie, startSession } from "./session-cookie.js";
 import { guestsAllowed, guestsOff, isGuest } from "../guests.js";
@@ -243,10 +244,11 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       if (size > AVATAR_MAX_BYTES) throw new HttpError(413, "too_large", t("error.imageTooLarge"));
       chunks.push(chunk);
     }
-    const data = Buffer.concat(chunks);
+    const original = Buffer.concat(chunks);
     // The type comes from the file content, not from what the browser claims.
-    const ext = imageExtension(data);
-    if (!ext) throw new HttpError(400, "bad_image", t("error.imageFormat"));
+    if (!imageExtension(original)) throw new HttpError(400, "bad_image", t("error.imageFormat"));
+    const data = await shrinkPicture(original, true);
+    const ext = imageExtension(data)!;
     const name = `${user.id}-${randomBytes(6).toString("hex")}${ext}`;
     return updateAvatar(req, user.id, { file: name, data });
   });

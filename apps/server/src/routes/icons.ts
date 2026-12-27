@@ -5,8 +5,9 @@ import type { FastifyPluginAsync } from "fastify";
 import { desc, eq } from "drizzle-orm";
 import { customIconUrl, ICON_MAX_BYTES, t, type CustomIcon } from "@nibloft/shared";
 import { customIcons } from "../db/schema.js";
-import { HttpError, notFound, requireUser } from "../http.js";
+import { HttpError, isNotModified, notFound, requireUser } from "../http.js";
 import { IMAGE_MIME, imageExtension } from "../images.js";
+import { shrinkPicture } from "../image-variants.js";
 import type { Db } from "../db/index.js";
 import { changeLocalImage, registerImageStorageRecount } from "../image-storage.js";
 
@@ -64,9 +65,10 @@ export const iconRoutes: FastifyPluginAsync = async (app) => {
       if (size > ICON_MAX_BYTES) throw new HttpError(413, "too_large", t("error.iconTooLarge"));
       chunks.push(chunk);
     }
-    const data = Buffer.concat(chunks);
-    const ext = imageExtension(data);
-    if (!ext) throw new HttpError(400, "bad_image", t("error.imageFormat"));
+    const original = Buffer.concat(chunks);
+    if (!imageExtension(original)) throw new HttpError(400, "bad_image", t("error.imageFormat"));
+    const data = await shrinkPicture(original);
+    const ext = imageExtension(data)!;
     const name = path.parse(file.filename || "").name.slice(0, 100) || t("icon.custom");
     const id = saveCustomIcon(db, dataDir, { name, createdBy: user.id, ext, data }, (err) => req.log.warn({ err }, "Could not remove an unpublished icon"));
     const icon: CustomIcon = { id, name, url: customIconUrl(id), canDelete: true };
@@ -78,11 +80,11 @@ export const iconRoutes: FastifyPluginAsync = async (app) => {
     const icon = db.select().from(customIcons).where(eq(customIcons.id, req.params.id)).get();
     const file = icon && path.join(iconsDir(app.config.dataDir), path.basename(icon.file));
     if (!file || !fs.existsSync(file)) throw notFound();
-    return reply
+    reply
       .header("Content-Type", IMAGE_MIME[path.extname(file)] ?? "application/octet-stream")
       .header("X-Content-Type-Options", "nosniff")
-      .header("Cache-Control", "public, max-age=31536000, immutable")
-      .send(fs.createReadStream(file));
+      .header("Cache-Control", "public, max-age=31536000, immutable");
+    return isNotModified(reply, `"${icon.file}"`) ? reply.send() : reply.send(fs.createReadStream(file));
   });
 
   // Pages that used it show the default icon instead.
