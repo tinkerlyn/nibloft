@@ -71,6 +71,81 @@ export const LINK_DEFAULTS = { target: "_blank", rel: "noopener noreferrer nofol
 /** What was given stays, in its order: a stored version and the page it is restored to are compared as text (history.ts). */
 const linkAttrs = (given: ProseMirrorNode["attrs"]) => ({ ...given, ...LINK_DEFAULTS, ...given });
 
+/** Whether Yjs takes two values of a style for the same. */
+function sameStyle(a: unknown, b: unknown) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const values = Object.entries(a);
+  return values.length === Object.keys(b).length && values.every(([key, value]) => Object.hasOwn(b, key) && (b as Record<string, unknown>)[key] === value);
+}
+
+/**
+ * Writes the text of an empty line, to the byte what `line.insert(line.length, text, styles)` writes for each piece. That
+ * looks for the end of the line from its start every time, which took minutes for a long line with many styles: here the
+ * place is kept from one piece to the next. (`applyDelta` keeps it too, but writes more: it ends every style after each piece.)
+ *
+ * It follows `insertText` in Yjs' YText.js, with its `minimizeAttributeChanges` (`pass`, before the text),
+ * `insertAttributes` and `insertNegatedAttributes` (`restored`). test/storing-text.test.ts compares it with `insert`:
+ * after a new version of Yjs, a failure there means that this has to follow.
+ */
+function fillText(line: Y.XmlText, run: ProseMirrorNode[]) {
+  line.doc!.transact((transaction) => {
+    const { store, clientID } = transaction.doc;
+    let left: Y.Item | null = null;
+    let right: Y.Item | null = null;
+    // The styles in effect at that place.
+    const current = new Map<string, unknown>();
+    const add = (content: Y.ContentString | Y.ContentFormat) => {
+      const id = Y.createID(clientID, Y.getState(store, clientID));
+      const item: Y.Item = new Y.Item(id, left, left && left.lastId, right, right && right.id, line, null, content);
+      item.integrate(transaction, 0);
+      return (left = item);
+    };
+    const format = (key: string, value: unknown) => add(new Y.ContentFormat(key, value as object));
+    const style = (key: string, value: unknown) => (value === null ? current.delete(key) : current.set(key, value));
+    /** Goes past the markers that already say what is wanted. */
+    const pass = (wanted: (key: string) => unknown, passed: (key: string, value: unknown) => void) => {
+      while (right?.content instanceof Y.ContentFormat && sameStyle(wanted(right.content.key), right.content.value)) {
+        passed(right.content.key, right.content.value);
+        left = right;
+        right = right.right;
+      }
+    };
+    const pieces = run.map((n) => ({
+      text: n.text!,
+      // An object, as in Yjs: it decides the order of the styles.
+      styles: Object.fromEntries<unknown>((n.marks ?? []).map((m) => [m.type, m.type === "link" ? linkAttrs(m.attrs) : (m.attrs ?? {})])),
+    }));
+    for (let i = 0; i < pieces.length; i++) {
+      let { text } = pieces[i]!;
+      const wanted = { ...pieces[i]!.styles };
+      for (const key of current.keys()) if (wanted[key] === undefined) wanted[key] = null;
+      pass((key) => wanted[key] ?? null, style);
+      // What goes back to how it was after the text.
+      const restored = new Map<string, unknown>();
+      for (const [key, value] of Object.entries(wanted)) {
+        const before = current.get(key) ?? null;
+        if (sameStyle(before, value)) continue;
+        restored.set(key, before);
+        format(key, value);
+        style(key, value);
+      }
+      // Yjs joins the pieces that follow each other like this, but takes long over many: they are joined beforehand.
+      const goesOn = ({ styles }: (typeof pieces)[number]) =>
+        Object.keys(styles).length === current.size && Object.entries(styles).every(([key, value]) => sameStyle(current.get(key), value));
+      while (!restored.size && i + 1 < pieces.length && goesOn(pieces[i + 1]!)) text += pieces[++i]!.text;
+      const written = add(new Y.ContentString(text));
+      pass(
+        (key) => restored.get(key),
+        (key) => restored.delete(key),
+      );
+      for (const [key, value] of restored) format(key, value);
+      left = written;
+      right = written.right;
+    }
+  });
+}
+
 /** Writes ProseMirror JSON into a Yjs element the way y-prosemirror does (the editor reads it back as is). */
 function fillY(parent: Y.XmlFragment | Y.XmlElement, nodes: ProseMirrorNode[], at = parent.length) {
   let run: ProseMirrorNode[] = [];
@@ -96,14 +171,7 @@ function fillY(parent: Y.XmlFragment | Y.XmlElement, nodes: ProseMirrorNode[], a
   }
   flush();
   parent.insert(at, items);
-  for (const { el, run } of texts) {
-    let at = 0;
-    for (const n of run) {
-      const attrs = Object.fromEntries((n.marks ?? []).map((m) => [m.type, m.type === "link" ? linkAttrs(m.attrs) : (m.attrs ?? {})]));
-      el.insert(at, n.text!, attrs);
-      at += n.text!.length;
-    }
-  }
+  for (const { el, run } of texts) fillText(el, run);
   for (const { el, node } of pending) {
     for (const [key, value] of Object.entries(node.attrs ?? {})) if (value !== null && value !== undefined) el.setAttribute(key, value as string);
     if (node.content?.length) fillY(el, node.content);
