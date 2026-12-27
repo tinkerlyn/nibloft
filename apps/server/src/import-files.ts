@@ -18,7 +18,7 @@ import { assertSurfaceArchiveSize, importSingleSurface, readSurfaceArchive, surf
 import { HttpError, notFound } from "./http.js";
 import { requirePageRole } from "./permissions.js";
 import { nextPosition } from "./pages.js";
-import { IMPORT_MAX_ROWS, parseCsv, planImport } from "./import.js";
+import { IMPORT_MAX_COLUMNS, IMPORT_MAX_ROWS, parseCsv, planImport } from "./import.js";
 import { passageOf, type Simplified } from "./import-fit.js";
 import { toMarkdown } from "./markdown.js";
 import { checkContent, ContentError, parseMarkdown, splitFrontMatter, titleHeading, type ImportedFile, type MarkdownLinks } from "./markdown-in.js";
@@ -664,6 +664,9 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
         .run();
     });
     for (const name of plan.ignored) note("columnIgnored", { where: n.csv!.path, item: name });
+    const together = plan.newColumns[IMPORT_MAX_COLUMNS];
+    if (together) note("truncated", { where: n.csv!.path, item: together.name, info: t("codeBlock.plainText") });
+    for (const { row, column } of plan.cut) note("truncated", { where: n.csv!.path, item: `${plan.rows[row]!.title.slice(0, 80)} › ${column}` });
     // Rows, with the page of each one when the export has it (in the folder beside the CSV).
     const rowPages = new Map<string, ImportNode>();
     for (const c of n.children) if (c.kind === "page") rowPages.set(c.name.trim().toLowerCase(), c);

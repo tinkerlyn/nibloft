@@ -624,6 +624,48 @@ describe("import from files", () => {
     expect(find(contentOf(projets.id), "pageLink")[0]!.attrs!.pageId).toBe(db.id);
   });
 
+  it("keeps every cell of a CSV: without a column name, under a name used twice, past the last column", async () => {
+    const wide = 1200;
+    const job = await runImport([
+      { name: "odd.csv", data: `Name,Tag,,Tag,,Name\nada,x,1,y,,z,extra\nbob,,2,${"w".repeat(20_001)}\n${"t".repeat(600)},\n` },
+      {
+        name: "wide.csv",
+        data: `Name,${Array.from({ length: wide }, (_, i) => `c${i}`).join(",")}\nada,${Array.from({ length: wide }, (_, i) => `v${i}`).join(",")}`,
+      },
+    ]);
+    const table = (title: string) => {
+      const id = byTitle(title).id;
+      const columns = app.db.select().from(databaseProperties).where(eq(databaseProperties.databaseId, id)).orderBy(databaseProperties.position).all();
+      const rows = live()
+        .filter((p) => p.parentId === id)
+        .sort((a, b) => a.position - b.position);
+      return { columns: columns.map((c) => [c.name, c.type]), rows: rows.map((r) => [r.title, ...columns.slice(1).map((c) => r.props?.[c.id])]) };
+    };
+    const odd = table("odd");
+    expect(odd.columns).toEqual([
+      ["Name", "title"],
+      ["Tag", "text"],
+      ["#3", "number"],
+      ["Tag (2)", "text"],
+      ["Name (2)", "text"],
+      ["#7", "text"],
+    ]);
+    expect(odd.rows.slice(0, 2)).toEqual([
+      ["ada", "x", 1, "y", "z", "extra"],
+      ["bob", undefined, 2, "w".repeat(20_000), undefined, undefined],
+    ]);
+    const many = table("wide");
+    expect(many.columns).toHaveLength(1002);
+    expect(many.columns.at(-1)).toEqual(["#1002…", "text"]);
+    expect(String(many.rows[0]!.at(-1)).split("\n")).toEqual(Array.from({ length: 200 }, (_, i) => `c${1000 + i}: v${1000 + i}`));
+    // Cells cut at the longest a column takes, and the columns put together, are named.
+    expect(job.report.details.truncated).toEqual([
+      { where: "odd.csv", item: "bob › Tag (2)" },
+      { where: "odd.csv", item: `${"t".repeat(80)} › Name` },
+      { where: "wide.csv", item: "#1002…", info: "Texte brut" },
+    ]);
+  });
+
   it("imports HTML pages and loose Markdown files at the place chosen", async () => {
     const parent = await boris.createPage(ws, "Archives");
     const html = `<html><head><title>x</title></head><body><article><header><div class="page-header-icon"><span class="icon">🎯</span></div><h1 class="page-title">Objectifs</h1></header>

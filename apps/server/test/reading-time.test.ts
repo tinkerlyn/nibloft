@@ -4,7 +4,7 @@ import { parseMultistatus } from "../plugins/nextcloud/server.js";
 import type { ProseMirrorNode } from "../src/collab.js";
 import { parseHtml } from "../src/html-in.js";
 import { cleanName } from "../src/import-files.js";
-import { planImport } from "../src/import.js";
+import { parseCsv, planImport } from "../src/import.js";
 import { extractLinkMeta } from "../src/link-preview.js";
 import { checkContent, parseMarkdown, splitFrontMatter, titleHeading } from "../src/markdown-in.js";
 import { toMarkdown } from "../src/markdown.js";
@@ -210,6 +210,14 @@ describe("files and other services", () => {
     (text) => expect(() => translateFormula(text, () => "Name")).toThrow(),
     [["a Notion formula with columns never closed", "", "{{notion:block_property:a:"]],
   );
+  it("a CSV with a very wide header and many short rows", { timeout: 120_000 }, () => {
+    const title = { id: "t", databaseId: "x", name: "Name", type: "title", config: {}, position: 0 };
+    for (let size = 128 * KB; size <= 4096 * KB; size *= 2) {
+      const csv = `Name,${Array.from({ length: size / 16 }, (_, i) => `column${i}`).join(",")}\n${"a,1,2\n".repeat(Math.min(5000, size / 16))}`;
+      const plan = () => planImport(null as never, [title] as never, parseCsv(csv), { createColumns: true, canLink: () => false });
+      expect(processorMs(plan), `${size / KB} KB`).toBeLessThan(MOST_MS);
+    }
+  });
   it("a cell with thousands of new options", { timeout: 120_000 }, () => {
     const options = [
       { id: "first", name: "TAG1" },
