@@ -55,6 +55,8 @@ export function PdfCanvas({
           return;
         }
         const old = host.querySelector("canvas");
+        // Only the first fades in: another would let the blank page through for a moment, in place of the same picture.
+        if (old) canvas.style.animation = "none";
         host.replaceChildren(canvas);
         if (old) old.width = old.height = 0;
         onDrawn?.();
