@@ -4,8 +4,8 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { API_TOKEN_PREFIX, atLeast, type AgentAction, type AgentActivity, type ApiToken, type CreateApiTokenInput } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
-import { agentActivity, apiTokens, pages, users } from "./db/schema.js";
-import { getPageRole } from "./permissions.js";
+import { agentActivity, apiTokens, users } from "./db/schema.js";
+import { getPageChains, pageRolesFromChains } from "./permissions.js";
 import { hashToken, newToken } from "./auth/tokens.js";
 
 /** What a request made with a personal token may reach. */
@@ -225,25 +225,22 @@ export function recordActivity(db: Db, entry: { userId: string; agent: string; a
 
 export function listActivity(db: Db, userId: string, limit = 100): AgentActivity[] {
   const rows = db.select().from(agentActivity).where(eq(agentActivity.userId, userId)).orderBy(desc(agentActivity.createdAt)).limit(limit).all();
-  const ids = [...new Set(rows.flatMap((r) => (r.pageId ? [r.pageId] : [])))];
-  const found = new Map(
-    ids.length
-      ? db
-          .select({ id: pages.id, title: pages.title, icon: pages.icon })
-          .from(pages)
-          .where(inArray(pages.id, ids))
-          .all()
-          .filter((p) => atLeast(getPageRole(db, userId, p.id), "viewer"))
-          .map((p) => [p.id, p])
-      : [],
+  const chains = getPageChains(
+    db,
+    rows.flatMap((r) => r.pageId ?? []),
   );
-  return rows.map((r) => ({
-    id: r.id,
-    agent: r.agent,
-    action: r.action as AgentAction,
-    pageId: r.pageId,
-    pageTitle: r.pageId ? (found.get(r.pageId)?.title ?? null) : null,
-    pageIcon: r.pageId ? (found.get(r.pageId)?.icon ?? null) : null,
-    createdAt: r.createdAt.toISOString(),
-  }));
+  const role = pageRolesFromChains(db, [userId], chains);
+  return rows.map((r) => {
+    // A page out of reach reads like one deleted for good: not even its id is told.
+    const page = r.pageId && atLeast(role(userId, r.pageId), "viewer") ? chains.get(r.pageId)![0]! : null;
+    return {
+      id: r.id,
+      agent: r.agent,
+      action: r.action as AgentAction,
+      pageId: page?.id ?? null,
+      pageTitle: page?.title ?? null,
+      pageIcon: page?.icon ?? null,
+      createdAt: r.createdAt.toISOString(),
+    };
+  });
 }

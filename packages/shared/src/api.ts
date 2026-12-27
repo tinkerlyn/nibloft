@@ -34,8 +34,8 @@ export interface AgentActivity {
   /** The token's name. */
   agent: string;
   action: AgentAction;
+  /** The page or row, and its title as it is now; null when it was deleted for good or is out of reach. */
   pageId: string | null;
-  /** The page or row as it is now; null when it was deleted for good or is out of reach. */
   pageTitle: string | null;
   pageIcon: string | null;
   createdAt: string;

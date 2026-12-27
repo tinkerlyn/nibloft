@@ -356,7 +356,8 @@ it("P4 keeps device writes, browser grants and offline lists in step across the 
     expect(observed.list).toEqual(await browserShares(f.accounts[role]));
     const offline = sharingModel((await current.engine.sharing.read(f.page)).list, [], { role: pageRole, guest, online: false });
     expect(offline.writable).toBe(false);
-    expect(offline.groups).toHaveLength(guest ? 0 : 1);
+    // The group is on the page above, which only the owner can open.
+    expect(offline.groups).toHaveLength(role === "owner" ? 1 : 0);
     expect(offline.pending).toHaveLength(role === "owner" ? 1 : 0);
     if (role !== "owner") {
       const changes = [

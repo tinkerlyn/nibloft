@@ -91,7 +91,7 @@ leave controls, focus cues and text contrast to the user's theme. Keep the actua
 | --- | --- |
 | `GET /api/auth/me` | The token's user. |
 | `GET /api/capabilities` | Body types the server supports and allows creating, plus the surface schema version and sync incarnation. |
-| `GET /api/users` | The people you work with (`id`, `name`, `email`), for person columns and mentions: those who share a space or a page with you. Administrators get everyone. |
+| `GET /api/users` | The people you work with (`id`, `name`, `email`), for person columns and mentions: those who share a space or a group with you, and the people of the pages shared with you (not the others of their spaces). Administrators get everyone. |
 | `GET /api/workspaces` | The token's spaces, with your role in each (`viewer` with a read-only token). |
 | `GET /api/workspaces/:id/pages` | Every page and database of a space (`id`, `parentId`, `kind`, `pageType`, `title`, `icon`, `position`…). Database rows are not listed: query their database. |
 | `GET /api/pages/:id` | A page's frame, including structural `kind`, `pageType`, your role and the breadcrumb you can see. With a session, it also counts as opening the page, for "Recently visited"; not with a token, nor with the header `X-Nibloft-App-Read: 1`. To a session, the header `Nibloft-Account` says [whose answer it is](CLIENT-POLICY.md#whose-answer-it-is). |

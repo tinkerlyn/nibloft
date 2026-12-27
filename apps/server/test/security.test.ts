@@ -186,10 +186,10 @@ describe("user directory", () => {
     expect(await names(bob)).toEqual(["Alice", "Bob"]);
     expect(await names(carol)).toEqual(["Carol"]);
 
-    // A page shared with Carol: she sees the people of that page, and they see her.
+    // A page shared with Carol: she sees who shared it, not the others of the space, and they see her.
     const page = await alice.createPage(team, "Projet");
     expect((await alice.put(`/api/pages/${page}/shares`, { userId: await carol.id(), role: "viewer" })).statusCode).toBe(200);
-    expect(await names(carol)).toEqual(["Alice", "Bob", "Carol"]);
+    expect(await names(carol)).toEqual(["Alice", "Carol"]);
     expect(await names(bob)).toEqual(["Alice", "Bob", "Carol"]);
   });
 });

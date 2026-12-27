@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { isLocale, isSidebarItem, t, type Locale, type PublicUser, type UserRole } from "@nibloft/shared";
+import { atLeast, isLocale, isSidebarItem, t, type Locale, type PublicUser, type UserRole } from "@nibloft/shared";
 import { and, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db, DbLike } from "./db/index.js";
 import { emailChanges, passwordResets, users } from "./db/schema.js";
 import { hashPassword } from "./auth/password.js";
-import { guestKnownUserIds } from "./guests.js";
 import { HttpError } from "./http.js";
 import { accountSpace, createStarterSpace } from "./own-space.js";
+import { getPageChains, pageGrantsOf, pageRolesFromChains, type ChainEntry } from "./permissions.js";
 
 export type UserRow = typeof users.$inferSelect;
 
@@ -108,46 +108,52 @@ export function assertEmailAvailable(db: DbLike, userId: string, email: string):
 }
 
 /**
- * Who a user sees in the directory: the people they work with, not every account of the server. That is the members
- * of the shared spaces they belong to (groups counted), the people of their groups, the people their pages are shared with, and, for pages shared with them, the
- * people of those pages (their space's members and the others they are shared with). Administrators see everyone (null).
+ * The people of the pages shared with someone: those each page is shared with by name (on the page itself, or on a page
+ * above it that they can open too), and those who shared it. Never the members of the space the page is in, nor the
+ * people of its other pages. The one answer for guests and ordinary accounts, and for the lists devices read.
+ */
+export function sharedPagePeople(db: DbLike, userId: string): Set<string> {
+  // The shared pages and the pages above them, each with its own ancestors, so that each is judged by itself.
+  const chains = new Map<string, ChainEntry[]>();
+  const granted = pageGrantsOf(db, userId).map(({ id }) => id);
+  for (const chain of getPageChains(db, granted).values()) {
+    for (let i = 0; i < chain.length && !chains.has(chain[i]!.id); i++) chains.set(chain[i]!.id, chain.slice(i));
+  }
+  const role = pageRolesFromChains(db, [userId], chains);
+  const readable = [...chains.keys()].filter((id) => atLeast(role(userId, id), "viewer"));
+  if (!readable.length) return new Set();
+  const people = db.all<{ id: string }>(sql`
+    WITH readable(id) AS MATERIALIZED (SELECT value FROM json_each(${JSON.stringify(readable)}))
+    SELECT user_id AS id FROM page_permissions WHERE page_id IN (SELECT id FROM readable)
+    UNION
+    SELECT granted_by FROM page_permissions WHERE page_id IN (SELECT id FROM readable) AND granted_by IS NOT NULL
+    UNION
+    SELECT pg.granted_by FROM page_group_permissions pg JOIN group_members mine ON mine.group_id = pg.group_id AND mine.user_id = ${userId}
+    WHERE pg.page_id IN (SELECT id FROM readable) AND pg.granted_by IS NOT NULL
+  `);
+  return new Set(people.map(({ id }) => id));
+}
+
+/**
+ * Who a user sees in the directory: the people they work with, not every account of the server. That is the people of
+ * the pages shared with them (sharedPagePeople, all a guest sees), and for the others also the members of the spaces they
+ * belong to (groups counted), the people any page of those spaces is shared with, and the people of their groups.
+ * Administrators see everyone (null).
  */
 export function knownUserIds(db: DbLike, user: Pick<UserRow, "id" | "role">): Set<string> | null {
   if (user.role === "admin") return null;
-  if (user.role === "guest") return guestKnownUserIds(db, user.id);
-  const ids = (rows: { id: string }[]) => rows.map((r) => r.id);
-  const known = new Set<string>([user.id]);
-  const add = (list: string[]) => list.forEach((id) => known.add(id));
-  // Spaces the user belongs to, and those of the pages shared with them.
+  const known = sharedPagePeople(db, user.id).add(user.id);
+  if (user.role === "guest") return known;
   // Counting groups: a space or a page shared with a group counts for everyone in it.
-  const mine = ids(db.all<{ id: string }>(sql`SELECT DISTINCT workspace_id AS id FROM effective_workspace_members WHERE user_id = ${user.id}`));
-  const guestOf = ids(
-    db.all<{ id: string }>(
-      sql`SELECT DISTINCT p.workspace_id AS id FROM effective_page_permissions pp JOIN pages p ON p.id = pp.page_id WHERE pp.user_id = ${user.id}`,
-    ),
-  );
-  // The people of the user's groups.
-  add(
-    ids(
-      db.all<{ id: string }>(
-        sql`SELECT DISTINCT o.user_id AS id FROM group_members g JOIN group_members o ON o.group_id = g.group_id WHERE g.user_id = ${user.id}`,
-      ),
-    ),
-  );
-  const spaces = [...new Set([...mine, ...guestOf])];
-  if (!spaces.length) return known;
-  const list = sql.join(
-    spaces.map((id) => sql`${id}`),
-    sql`, `,
-  );
-  add(ids(db.all<{ id: string }>(sql`SELECT DISTINCT user_id AS id FROM effective_workspace_members WHERE workspace_id IN (${list})`)));
-  add(
-    ids(
-      db.all<{ id: string }>(
-        sql`SELECT DISTINCT pp.user_id AS id FROM effective_page_permissions pp JOIN pages p ON p.id = pp.page_id WHERE p.workspace_id IN (${list})`,
-      ),
-    ),
-  );
+  for (const { id } of db.all<{ id: string }>(sql`
+    WITH mine(id) AS MATERIALIZED (SELECT DISTINCT workspace_id FROM effective_workspace_members WHERE user_id = ${user.id})
+    SELECT o.user_id AS id FROM group_members g JOIN group_members o ON o.group_id = g.group_id WHERE g.user_id = ${user.id}
+    UNION
+    SELECT user_id FROM effective_workspace_members WHERE workspace_id IN (SELECT id FROM mine)
+    UNION
+    SELECT pp.user_id FROM effective_page_permissions pp JOIN pages p ON p.id = pp.page_id WHERE p.workspace_id IN (SELECT id FROM mine)
+  `))
+    known.add(id);
   return known;
 }
 

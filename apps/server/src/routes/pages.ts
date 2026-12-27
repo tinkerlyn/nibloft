@@ -40,7 +40,6 @@ import {
   pageGrantsOf,
   pageReader,
   requirePageRole,
-  requiresLocalPageShares,
 } from "../permissions.js";
 import { listViews } from "../databases.js";
 import { getPageMeta, pageMeta, listDescendants, treePages, nextPosition, sortPages, toSummary } from "../pages.js";
@@ -401,12 +400,13 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     const { page, chain: ancestry, role } = requirePageRole(db, user.id, req.params.id, "viewer");
     const teamId = grantRestrictedTeam(db, page.workspaceId);
-    const foreign = new Set(ancestry.filter((entry) => entry.workspaceId !== page.workspaceId).map((entry) => entry.workspaceId));
-    const restricted = new Set([...foreign].filter((workspaceId) => requiresLocalPageShares(db, user.id, workspaceId)));
-    const canReadAncestor = pageReader(db, user.id, ancestry.filter((entry) => restricted.has(entry.workspaceId)).map((entry) => entry.id));
-    const chain = teamId
-      ? ancestry.filter((entry) => entry.workspaceId === page.workspaceId)
-      : ancestry.filter((entry) => !restricted.has(entry.workspaceId) || canReadAncestor(entry.id));
+    // Of the pages above, only those the reader can open: neither the others nor their people are named.
+    const canRead = pageReader(
+      db,
+      user.id,
+      ancestry.map((entry) => entry.id),
+    );
+    const chain = ancestry.filter((entry) => (!teamId || entry.workspaceId === page.workspaceId) && canRead(entry.id));
     const rows = db
       .select({ pageId: pagePermissions.pageId, userId: users.id, name: users.name, email: users.email, role: pagePermissions.role, userRole: users.role })
       .from(pagePermissions)
