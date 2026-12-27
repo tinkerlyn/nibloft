@@ -156,7 +156,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       const host = requirePageRole(db, user.id, owner.pageId, "viewer");
       linked = { ...owner, canEditViews: (atLeast(role, "editor") || atLeast(host.role, "editor")) && !host.page.locked };
     }
-    // The app asks again every few seconds: answered "not modified" in a few queries while nothing changed.
+    // The app asks again now and then: answered "not modified" in a few queries while nothing changed.
     let version = databaseVersion(db, page, role, canRead);
     if (linked) version = `${version.slice(0, -1)}:${createHash("sha1").update(JSON.stringify(linked)).digest("base64url").slice(0, 10)}"`;
     // Whoever may change the views is told which ones a public link shows.
@@ -329,7 +329,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     assertUnlocked(row);
     const edit = prepareRowEdit(db, user.id, req.params.id, req.params.rowId, input);
     const snapshot = rowSnapshot(db, req.params.id, req.params.rowId);
-    db.transaction((tx) => writeRowEdit(tx, user.id, req.params.id, req.params.rowId, edit));
+    app.liveEvents.answeredTo(req, req.params.id, () => db.transaction((tx) => writeRowEdit(tx, user.id, req.params.id, req.params.rowId, edit)));
     const after = rowSnapshot(db, req.params.id, req.params.rowId);
     if (snapshot && after && !fromAutomation(req))
       await app.automations.rowChanged({ databaseId: req.params.id, rowId: req.params.rowId, before: snapshot, after });

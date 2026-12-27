@@ -3,7 +3,7 @@ import type { FastifyInstance } from "fastify";
 import type { DatabaseData } from "@nibloft/shared";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
-// The app refreshes an open database every few seconds: "not modified" while nothing it shows changed.
+// The app refreshes an open database now and then: "not modified" while nothing it shows changed.
 let app: FastifyInstance;
 let boris: Client;
 

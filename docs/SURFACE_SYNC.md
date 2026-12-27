@@ -1417,7 +1417,8 @@ committed head after the synchronous write callback finishes, and sends at most 
 The trigger can run before a rollback. A spurious refetch is harmless; no uncommitted seq or body can be sent.
 The server verifies the page is live and readable for each recipient. Treat `{"type":"page","pageId":"…"}`
 as a reason to recheck the named frame and actions. Sessions can also receive `{"type":"pages","workspaceId":"…"}`
-and `{"type":"access"}`. Recheck open pages in the named space, or all open pages for an access hint. Hints contain
+and `{"type":"access"}`, and `{"type":"database","pageId":"…"}` or `{"type":"comments","pageId":"…"}` when the rows,
+cells, columns or views of a database, or the comments of a page, that they can read changed. Recheck open pages in the named space, or all open pages for an access hint. Hints contain
 no content and are never a pull cursor. A client refreshes on reconnect because the stream has no replay log.
 
 **Token clients.** Personal and OAuth bearers use the same allowlist. At delivery and heartbeat the server
@@ -1426,7 +1427,7 @@ captured at admission, then derive the current workspace scope from that row. Cl
 connections. For sessions, validate the original session. Apply the guest setting again at delivery.
 
 Bearer connections receive only `surface` hints and access-checked page lock hints. Suppress the existing broad
-`pages`, `access`, `annotations` and plugin events on bearer connections. Run each page check in
+`pages`, `access`, `database`, `comments`, `annotations` and plugin events on bearer connections. Run each page check in
 `withoutTokenScope(() => withTokenScope(connectionScope, …))` using the recipient's current scope. This matters
 for a session recipient too, because `withTokenScope(null, …)` alone does not clear an inherited writer scope.
 Keep at most 32 open streams per user: a further stream is accepted and the user's oldest stream is closed, so that
@@ -1434,7 +1435,8 @@ connections a sleeping device left behind cannot lock a person out. A client who
 longer after each failure (the stream's `retry` value is the minimum). Close a stream that cannot keep up rather than
 queueing hints indefinitely. A client MUST ignore event types it does not know.
 
-A bearer client sends `Authorization: Bearer <token>`. The stream sends `retry: 5000` on connect and a comment
+A bearer client sends `Authorization: Bearer <token>`. The stream sends `retry: 5000` on connect (then, to a session,
+a named event `hello` listing the hints that replace the app's frequent polling) and a comment
 `: ping` every 25 seconds. There are no event ids, live cursors or presence messages. If SSE is unavailable, poll the foreground page every five seconds with `If-None-Match`. Always
 revalidate upon foregrounding, network recovery and SSE reconnect. Even with SSE, poll the foreground page every
 30 seconds for changes such as a token losing reach that cannot safely be signaled by page id. Background polling

@@ -44,7 +44,7 @@ describe("live events", () => {
     expect(aliceTab).toHaveLength(2);
   });
 
-  it("doesn't speak of database rows, and tells people of new access", async () => {
+  it("says of a new database row only that its database changed, and tells people of new access", async () => {
     const eveId = await eve.id();
     const eveTab = tab(eveId);
     const db = (await boris.post("/api/databases", { workspaceId: space, parentId: null, title: "Tâches" })).json().database.id;
@@ -54,7 +54,7 @@ describe("live events", () => {
     eveTab.length = 0;
     expect((await boris.post(`/api/databases/${db}/rows`, {})).statusCode).toBe(200);
     app.liveEvents.flush();
-    expect(eveTab).toEqual([]);
+    expect(eveTab).toEqual([{ type: "database", pageId: db }]);
   });
 
   it("lets a new tab in when a person already has many streams open, and closes the oldest", async () => {

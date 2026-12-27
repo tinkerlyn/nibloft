@@ -30,6 +30,7 @@ import { colorLabel, OPTION_CLASSES } from "./format";
 import { databaseQuery, dbKey, useDatabaseList } from "./hooks";
 import { Popover } from "./Popover";
 import { copyText } from "../lib/browser";
+import { useChangePolling } from "../lib/live-stream";
 import { pageIcon } from "../lib/icons";
 import { toastError } from "../components/Toasts";
 
@@ -41,6 +42,7 @@ export interface Loaded {
 /** Databases of calendar sources, as the reader sees them; `hidden` counts those they can't open. */
 export function useSourceDatabases(sources: CalendarSource[], token: string | null) {
   const { pending, locked } = useOfflineQueue();
+  const polling = useChangePolling("database", 5000);
   const queries = useQueries({
     queries: sources.map((s) => ({
       ...(token
@@ -51,7 +53,7 @@ export function useSourceDatabases(sources: CalendarSource[], token: string | nu
         : databaseQuery(s.databaseId)),
       select: !token && (pending || locked) ? (data: DatabaseData) => withQueuedChanges(data) : undefined,
       retry: false,
-      refetchInterval: () => (document.visibilityState === "visible" && !token ? 5000 : false),
+      ...(!token && polling),
     })),
   });
   const loaded: Loaded[] = sources.flatMap((source, i) => (queries[i]?.data ? [{ source, data: queries[i].data }] : []));

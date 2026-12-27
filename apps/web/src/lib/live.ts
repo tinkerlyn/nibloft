@@ -1,15 +1,17 @@
 import { teamDirectoryKey, teamWorkspacesKey } from "../team-workspaces/client";
 import { teamGroupsKey } from "../team-groups/client";
 import { useEffect } from "react";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import type { PageDetail } from "@nibloft/shared";
 import { instanceSettingsSaved } from "./api";
 import { capabilitiesKey } from "./capabilities";
-import { liveStream } from "./live-stream";
+import { liveStream, liveTab, setLiveTells } from "./live-stream";
 import { isPageView, keys } from "./queries";
 import { readerKeys } from "./reader";
 import { dispatchPluginLive } from "../plugins/registry";
 import { flush } from "./offline";
+import { dbKey } from "../database/hooks";
+import { commentsKey } from "../comments/queries";
 import { refreshClientPolicy } from "./client-policy";
 
 export const surfaceLiveEvent = "nibloft:surface-live";
@@ -24,6 +26,7 @@ type LiveEvent =
   | { type: "pages"; workspaceId: string }
   | { type: "access" }
   | { type: "page"; pageId: string }
+  | { type: "database" | "comments"; pageId: string }
   | { type: "annotations"; attachmentId: string }
   | { type: "plugin"; pluginId: string; data: unknown };
 
@@ -63,6 +66,29 @@ export const refreshTree = (qc: QueryClient, workspaceId?: string) => {
     qc.invalidateQueries({ queryKey: ["graph"] }),
   ]);
 };
+
+/** What an event has read again now or did a moment ago; true once another came since. */
+const rereading = new Map<string, boolean>();
+/** The shortest time between two such reads: many people editing a large database don't have it downloaded each time. */
+const REREAD_REST = 1000;
+
+/**
+ * Reads again what the server said has changed: at once, then at most every second or so while changes go on. A read
+ * under way may be from before the change: it is left to finish, and the next one mostly finds nothing new. A tab nobody
+ * sees only takes note, and reads when it is shown.
+ */
+export async function reread(qc: QueryClient, queryKey: QueryKey) {
+  const id = JSON.stringify(queryKey);
+  if (rereading.has(id)) return void rereading.set(id, true);
+  do {
+    rereading.set(id, false);
+    await qc.refetchQueries({ queryKey, fetchStatus: "fetching" }, { cancelRefetch: false });
+    const refetchType = document.visibilityState === "visible" ? "active" : "none";
+    await qc.invalidateQueries({ queryKey, refetchType }, { cancelRefetch: false });
+    await new Promise((resolve) => setTimeout(resolve, REREAD_REST));
+  } while (rereading.get(id));
+  rereading.delete(id);
+}
 
 export const refreshSharingViews = (qc: QueryClient) =>
   Promise.all([
@@ -120,7 +146,8 @@ export function useLiveEvents(signedIn: boolean) {
     };
     window.addEventListener("online", onOnline);
     const connect = () => {
-      source = new EventSource("/api/events");
+      source = new EventSource(`/api/events?tab=${liveTab()}`);
+      source.addEventListener("hello", onHello);
       source.onopen = onOpen;
       source.onerror = onError;
       source.onmessage = onMessage;
@@ -143,8 +170,15 @@ export function useLiveEvents(signedIn: boolean) {
       liveStream.since = openedAt;
       emitSurfaceEvent({ type: "connected" });
     };
+    // From now on the server tells of these changes: polling slows down, after a last look at what came before.
+    const onHello = (e: MessageEvent<string>) => {
+      setLiveTells((JSON.parse(e.data) as { events: string[] }).events);
+      void reread(qc, ["database"]);
+      void reread(qc, ["comments"]);
+    };
     const onError = () => {
       liveStream.connected = false;
+      setLiveTells([]);
       emitSurfaceEvent({ type: "disconnected" });
       source.close();
       if (openedAt && Date.now() - openedAt > 60_000) failures = 0;
@@ -164,6 +198,9 @@ export function useLiveEvents(signedIn: boolean) {
           qc.resetQueries({ queryKey: [...keys.galleryDestinations, event.pageId] }),
           qc.invalidateQueries({ queryKey: ["database", event.pageId] }),
         ]);
+      // Not the page: only what it lists.
+      else if (event.type === "database") void reread(qc, dbKey(event.pageId));
+      else if (event.type === "comments") void reread(qc, commentsKey(event.pageId));
       // Annotations of a file changed: a reader showing it asks for what changed since its cursor (reader/annotations.ts).
       else if (event.type === "annotations")
         void Promise.all([
@@ -179,6 +216,7 @@ export function useLiveEvents(signedIn: boolean) {
       window.removeEventListener("online", onOnline);
       source.close();
       liveStream.connected = false;
+      setLiveTells([]);
       emitSurfaceEvent({ type: "disconnected" });
       window.removeEventListener(instanceSettingsSaved, refreshCapabilities);
     };

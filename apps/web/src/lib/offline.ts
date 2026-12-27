@@ -277,7 +277,7 @@ async function checkQueuedPlugin(workspaceId: string | undefined, pluginId: stri
 }
 
 /** Sends a change, or returns null when it was kept for later. */
-export async function sendOrQueue<T>(path: string, body: Record<string, unknown>, pluginId?: string): Promise<T | null> {
+export async function sendOrQueue<T>(path: string, body: Record<string, unknown>, pluginId?: string, showsAnswer = false): Promise<T | null> {
   const owner = activeOwner;
   const stamp = sessionStamp();
   if (!canUseOutbox(owner)) throw new ApiError(401, "unauthorized", t("error.unauthorized"));
@@ -322,7 +322,7 @@ export async function sendOrQueue<T>(path: string, body: Record<string, unknown>
       park();
       return null;
     }
-    const result = await api<T>(path, { method: "PATCH", body });
+    const result = await api<T>(path, { method: "PATCH", body, showsAnswer });
     if (parked) return null;
     if (!allowed()) throw new ApiError(401, "unauthorized", t("error.unauthorized"));
     return result;
