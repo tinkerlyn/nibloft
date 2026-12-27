@@ -204,13 +204,23 @@ export const cellMutation = (qc: QueryClient, id: string) =>
       if (!res) return;
       const { row, related, people } = res;
       const later = answeredLater(cellMutations(qc, id), edit);
-      // Answered meanwhile. The server may have taken them after this one: this answer then lacks their cell; of two edits
-      // of the same cell, nothing tells which one it took last.
-      const meanwhile = before.flatMap(({ state: { data, variables } }) => (data ? [{ propId: variables!.propId, saved: data.row.values }] : []));
+      // Answered meanwhile, and not taken before this one by the server's clock: this answer may lack their cell; of two
+      // edits of the same cell, nothing else tells which one it took last.
+      const meanwhile = before.flatMap(({ state: { data, variables } }) =>
+        data && data.row.updatedAt >= row.updatedAt ? [{ propId: variables!.propId, saved: data.row.values }] : [],
+      );
       const sameCell = meanwhile.some((e) => e.propId === edit.propId);
       const lacksOne = meanwhile.some(({ propId, saved }) => propId !== edit.propId && replaceEqualDeep(saved[propId], row.values[propId]) !== saved[propId]);
-      /** What a copy shows may be newer than this answer. */
-      const newer = (key: QueryKey) => later.length > 0 || lacksOne || readSince(key, since);
+      const shownIn = (key: QueryKey) => {
+        const copy = qc.getQueryData<DatabaseData | RowData>(key);
+        return copy && ("rows" in copy ? copy.rows.find((r) => r.id === row.id) : copy.row);
+      };
+      /**
+       * What a copy shows may be newer than this answer. Not when it was read before the server took this edit: most reads
+       * are for a change to another row, and reading again after each would go on for as long as one keeps editing.
+       */
+      const newer = (key: QueryKey, r = shownIn(key)) =>
+        later.length > 0 || lacksOne || (readSince(key, since) && (!r || (r.updatedAt >= row.updatedAt && replaceEqualDeep(r, row) !== r)));
       // The same objects when the answer names nobody and nothing new: every cell on screen is given them.
       const merge = <T extends Pick<DatabaseData, "related" | "people">>(d: T) => ({
         ...d,
@@ -219,7 +229,7 @@ export const cellMutation = (qc: QueryClient, id: string) =>
       });
       // An answer that may be older than what is shown only brings its own cell, if still current.
       const updated = (key: QueryKey, r: DatabaseRow, properties: DatabaseProperty[]) =>
-        !newer(key) ? row : later.some((e) => e.propId === edit.propId) ? r : withCell(r, edit, properties);
+        !newer(key, r) ? row : later.some((e) => e.propId === edit.propId) ? r : withCell(r, edit, properties);
 
       // What may be newer than this answer is read again after the update. So is what is being read: a read sent before
       // this answer may still bring the old value.
@@ -260,13 +270,15 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
   const refresh = () => qc.invalidateQueries({ queryKey: dbKey(id) });
   /**
    * Adds the row, column or view an answer brings. A read that arrived since the change was sent (`since`) may have it
-   * already, and newer; if it has not, it may be gone again, so the database is read once more.
+   * already, and newer; if it has not, it may be gone again, so the database is read once more. So it is when a read is
+   * under way: one sent before the change would take the item off the screen until the next.
    */
   const add = (since: number, list: "rows" | "properties" | "views", itemId: string, fn: (d: DatabaseData) => DatabaseData) => {
     const read = readSince(key, since);
     if (read && qc.getQueryData<DatabaseData>(key)?.[list].some((item) => item.id === itemId)) return;
+    const reading = qc.isFetching({ queryKey: key, exact: true }) > 0;
     patch(fn);
-    if (read) void refresh();
+    if (read || reading) void refresh();
   };
 
   const updateCell = useMutation(cellMutation(qc, id));

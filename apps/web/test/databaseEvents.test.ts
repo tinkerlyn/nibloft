@@ -73,7 +73,8 @@ class Stream extends EventTarget {
 }
 
 const properties = [{ id: "state", name: "State", type: "text", config: {}, position: 0 }];
-const row = (state: string) => ({ id: "a", title: "A", icon: null, values: { state } }) as unknown as DatabaseRow;
+const row = (state: string, version = 1) =>
+  ({ id: "a", title: "A", icon: null, values: { state }, updatedAt: new Date(version).toISOString() }) as unknown as DatabaseRow;
 /** What the server has, its version, the answers it gave, and how long it takes. */
 let server: { state: string; version: number; delay: number };
 let asked: number[];
@@ -101,7 +102,17 @@ beforeEach(async () => {
       asked.push(status);
       await new Promise((resolve) => setTimeout(resolve, delay));
       if (status === 304) return new Response(null, { status });
-      const database = { id: "db", title: "Tasks", role: "owner", properties, views: [], rows: [row(state)], people: {}, related: {}, rollupTargets: {} };
+      const database = {
+        id: "db",
+        title: "Tasks",
+        role: "owner",
+        properties,
+        views: [],
+        rows: [row(state, version)],
+        people: {},
+        related: {},
+        rollupTargets: {},
+      };
       return Response.json({ database }, { headers: { etag } });
     }),
   );
@@ -303,7 +314,7 @@ it.each([900, 3000])("shows a colleague's later value once the answer to one's o
   await pass(2000);
   let answer!: () => void;
   vi.mocked(sendOrQueue).mockImplementation(
-    (() => new Promise((resolve) => (answer = () => resolve({ row: row("mine"), related: {}, people: {} } as never)))) as never,
+    (() => new Promise((resolve) => (answer = () => resolve({ row: row("mine", 2), related: {}, people: {} } as never)))) as never,
   );
   const seen: CellValue[] = [];
   const cache = qc.getQueryCache().subscribe(() => void (seen.at(-1) !== shown() && seen.push(shown() as CellValue)));
@@ -327,12 +338,15 @@ it.each([900, 3000])("shows a colleague's later value once the answer to one's o
 it("adds a new row, column or view once, and not over what was read before its answer", async () => {
   const base = { id: "db", role: "owner", people: {}, related: {}, rollupTargets: {} };
   let has: Pick<DatabaseData, "rows" | "properties" | "views">;
+  let late: Promise<void> | undefined;
   let answer!: (body: object) => void;
   let reads = 0;
   vi.mocked(fetch).mockImplementation((async (_url: string, init: RequestInit) => {
     if (init.method === "POST") return new Promise((resolve) => (answer = (body) => resolve(Response.json(body))));
     reads++;
-    return Response.json({ database: { ...base, ...has } });
+    const database = { ...base, ...has };
+    await late;
+    return Response.json({ database });
   }) as never);
   const actions = useDatabaseActions("db");
   const cases = [
@@ -371,6 +385,25 @@ it("adds a new row, column or view once, and not over what was read before its a
     answer({ [name]: made, related: {}, people: {} });
     await pass(10);
     await done;
+    expect(kept()[list]).toEqual(has[list]);
+
+    // A read sent before it was made is answered after it: it never goes away again.
+    ({ done } = await begin());
+    let release!: () => void;
+    late = new Promise((resolve) => (release = resolve));
+    void view.refetch();
+    await pass(10);
+    late = undefined;
+    has = { ...old, [list]: [...old[list], made] };
+    answer({ [name]: made, related: {}, people: {} });
+    const there: boolean[] = [];
+    const watch = qc.getQueryCache().subscribe(() => void there.push(kept()[list].some((item) => item.id === "new")));
+    await pass(10);
+    release();
+    await pass(10);
+    await done;
+    watch();
+    expect(there.slice(there.indexOf(true))).not.toContain(false);
     expect(kept()[list]).toEqual(has[list]);
 
     // Made and deleted again before the answer.

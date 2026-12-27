@@ -16,7 +16,10 @@ vi.mock("../src/lib/resource-authorization", async (importOriginal) => ({
   offlineResponse: (_path: string, data: unknown) => ({ data }),
 }));
 
-const row = (id: string, state: CellValue, title = id) => ({ id, title, icon: null, values: { name: title, state, note: "" } }) as unknown as DatabaseRow;
+/** When the server took a change, by its version. */
+const at = (version: number) => new Date(version).toISOString();
+const row = (id: string, state: CellValue, title = id) =>
+  ({ id, title, icon: null, values: { name: title, state, note: "" }, updatedAt: at(1) }) as unknown as DatabaseRow;
 const properties = [
   { id: "name", name: "Name", type: "title", config: {}, position: 0 },
   { id: "state", name: "State", type: "text", config: {}, position: 1 },
@@ -35,7 +38,8 @@ let patches: { values: Record<string, CellValue>; answer: (row: DatabaseRow | nu
 let edits: MutationObserver<unknown, Error, { rowId: string; propId: string; value: CellValue }>;
 
 const change = (id: string, values: Record<string, CellValue>) => {
-  server = { version: server.version + 1, rows: server.rows.map((r) => (r.id === id ? { ...r, values: { ...r.values, ...values } } : r)) };
+  const version = server.version + 1;
+  server = { version, rows: server.rows.map((r) => (r.id === id ? { ...r, values: { ...r.values, ...values }, updatedAt: at(version) } : r)) };
   return server.rows.find((r) => r.id === id)!;
 };
 const poll = () => qc.fetchQuery(databaseQuery("db"));
@@ -283,6 +287,38 @@ it.each([
   expect(kept().rows).toEqual(server.rows);
   // One read for the event, one after the answer.
   expect(asked).toHaveLength(2);
+});
+
+it("reads nothing more for edits that go on after a colleague changed another row", async () => {
+  await watching(async () => {
+    // Read while each edit is on its way: before the server took it, then after.
+    for (const [i, first] of [true, false, true, false].entries()) {
+      edit(`mine ${i}`);
+      await settled();
+      if (!first) change("a", { state: `mine ${i}` });
+      change("b", { state: `theirs ${i}` });
+      await told();
+      patches[i]!.answer(first ? change("a", { state: `mine ${i}` }) : server.rows.find((r) => r.id === "a")!);
+      await settled();
+    }
+  });
+  expect(asked).toHaveLength(4);
+  expect(kept().rows).toEqual(server.rows);
+});
+
+it("reads nothing after a cell changed twice before the first answer", async () => {
+  await watching(async () => {
+    edit("first");
+    edit("second");
+    await settled();
+    const first = change("a", { state: "first" });
+    const second = change("a", { state: "second" });
+    patches[0]!.answer(first);
+    await settled();
+    patches[1]!.answer(second);
+  });
+  expect(asked).toEqual([]);
+  expect(shown("a")).toBe("second");
 });
 
 it("keeps a row deleted, and the order changed, while an edit's answer was on its way", async () => {
