@@ -331,9 +331,8 @@ export function formulaReferences(node: FormulaNode): string[] {
 
 /** Rewrites prop("old") into prop("new") after a column is renamed. */
 export function renameFormulaReference(src: string, oldName: string, newName: string): string {
-  // Looking behind only once "prop" is found: a long run of spaces would otherwise be read again from each of them.
   const escaped = oldName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return src.replace(new RegExp(`prop(?<!\\.\\s*prop)\\(\\s*(["'])${escaped}\\1\\s*\\)`, "g"), `prop("${newName.replace(/"/g, '\\"')}")`);
+  return src.replace(new RegExp(`(?<!\\.\\s*)prop\\(\\s*(["'])${escaped}\\1\\s*\\)`, "g"), `prop("${newName.replace(/"/g, '\\"')}")`);
 }
 
 // --- Values ---------------------------------------------------------------------------------
