@@ -16,7 +16,7 @@ import {
 import { tIn, type Locale } from "./i18n/index.js";
 
 /** Bump when a change can alter previously computed values or their meaning. */
-export const DATABASE_EVALUATOR_REVISION = 4;
+export const DATABASE_EVALUATOR_REVISION = 5;
 
 export type EvaluationInput<T> = { kind: "available"; value: T } | { kind: "empty" } | { kind: "redacted" } | { kind: "unavailable" };
 

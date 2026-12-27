@@ -1819,7 +1819,7 @@ export const it: Catalogue = {
   "formula.error.expectedFunction": "Dopo «.» è attesa una funzione.",
   "formula.error.expectsPage": "{fn} richiede una pagina (da una relazione), non un valore di tipo {type}.",
   "formula.error.letArguments": "let(nome, valore, espressione) o lets(nome1, valore1, nome2, valore2, …, espressione).",
-  "formula.error.regexTooComplex": "{fn}: espressione regolare troppo complessa (ripetizioni annidate o troppo lunga).",
+  "formula.error.regexTooComplex": "{fn}: questa espressione regolare è troppo lunga o richiede troppo lavoro su questo testo.",
   "formula.error.tooLong": "{fn}: testo troppo lungo.",
   "formula.help.let": 'let(x, prop("Prezzo") * 2, x + 1): dà un nome a un valore',
   "formula.help.lets": "lets(a, 1, b, a + 1, a * b): più nomi",

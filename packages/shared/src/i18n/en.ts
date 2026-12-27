@@ -1806,7 +1806,7 @@ export const en = {
   "formula.error.expectedFunction": "A function is expected after “.”.",
   "formula.error.expectsPage": "{fn} expects a page (from a relation), not a {type}.",
   "formula.error.letArguments": "let(name, value, expression) or lets(name1, value1, name2, value2, …, expression).",
-  "formula.error.regexTooComplex": "{fn}: regular expression too complex (nested repetitions or too long).",
+  "formula.error.regexTooComplex": "{fn}: this regular expression is too long, or takes too much work on this text.",
   "formula.error.tooLong": "{fn}: text too long.",
   "formula.help.let": 'let(x, prop("Price") * 2, x + 1): names a value',
   "formula.help.lets": "lets(a, 1, b, a + 1, a * b): several names",

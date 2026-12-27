@@ -142,3 +142,5 @@ Newest last. Keep this list up to date with each significant change.
   pasting an address they know offers to embed it, and administrators can allow their own sites.
 - 2026-12-27: administrators can switch off the graph, the Notion import and calendar feeds in Administration › Plugins; their
   data stays.
+- 2026-12-27: regular expressions in formulas are matched by Nibloft's own code, with a bounded amount of work and the same
+  results on the server, on the web and on the iPad.

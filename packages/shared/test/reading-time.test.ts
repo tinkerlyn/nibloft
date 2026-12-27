@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { accountManagementDestination } from "../src/account-management.js";
 import { cellFromText, fillTemplate } from "../src/buttons.js";
-import { evaluateFormula, parseFormula } from "../src/formula.js";
+import { evaluateFormula, parseFormula, renameFormulaReference } from "../src/formula.js";
 import { normalizeHref } from "../src/links.js";
 import { mobileRedirectUriSchema } from "../src/mobile.js";
 
@@ -39,6 +39,8 @@ staysQuick("a long text for a date", (n) => {
 staysQuick("an address that is almost an e-mail address", (n) => normalizeHref(`a@${".".repeat(n)}@`));
 staysQuick("a scheme that is almost an app's", (n) => mobileRedirectUriSchema.safeParse(`a${".a".repeat(n / 2)}+:/x`));
 staysQuick("a host name with many dots", (n) => accountManagementDestination(`https://${".".repeat(n)}a/`, "https://notes.example"));
+
+staysQuick("a formula with many spaces whose column is renamed", (n) => renameFormulaReference(`${" ".repeat(n)}prop("A")`, "A", "B"));
 
 const matching = parseFormula('test("a", prop("Pattern"))');
 for (const part of ["*", "\\(*"])

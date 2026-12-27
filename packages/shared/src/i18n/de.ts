@@ -1828,7 +1828,7 @@ export const de: Catalogue = {
   "formula.error.expectedFunction": "Nach „.“ wird eine Funktion erwartet.",
   "formula.error.expectsPage": "{fn} erwartet eine Seite (aus einer Verknüpfung), keinen Wert vom Typ {type}.",
   "formula.error.letArguments": "let(Name, Wert, Ausdruck) oder lets(Name1, Wert1, Name2, Wert2, …, Ausdruck).",
-  "formula.error.regexTooComplex": "{fn}: regulärer Ausdruck zu komplex (verschachtelte Wiederholungen oder zu lang).",
+  "formula.error.regexTooComplex": "{fn}: Dieser reguläre Ausdruck ist zu lang oder erfordert bei diesem Text zu viel Arbeit.",
   "formula.error.tooLong": "{fn}: Text zu lang.",
   "formula.help.let": 'let(x, prop("Preis") * 2, x + 1): benennt einen Wert',
   "formula.help.lets": "lets(a, 1, b, a + 1, a * b): mehrere Namen",
