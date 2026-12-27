@@ -105,7 +105,7 @@ function ScopedWorkspacePage({ id, scope }: { id: string; scope: string }) {
   const legacyLookup = grant.team && memberData?.team === undefined && me?.role !== "guest"
     ? `/workspaces/${encodeURIComponent(id)}/member-lookup`
     : null;
-  const pickerReady = !membership.isFetching && (grant.instance || !!grant.directory || !!legacyLookup);
+  const pickerReady = grant.instance || !!grant.directory || !!legacyLookup;
   // A group is never owner: the roles offered follow what is picked.
   const roles = pickedGroup(newUser) ? GROUP_WORKSPACE_ROLES : WORKSPACE_ROLES;
 
@@ -153,7 +153,7 @@ function ScopedWorkspacePage({ id, scope }: { id: string; scope: string }) {
             className="mb-3 flex gap-2"
             onSubmit={(e) => {
               e.preventDefault();
-              if (newUser && !setMember.isPending) setMember.mutate({ userId: newUser, role: newRole });
+              if (newUser && !setMember.isPending && !membership.isFetching) setMember.mutate({ userId: newUser, role: newRole });
             }}
           >
             <PersonChooser
@@ -176,7 +176,7 @@ function ScopedWorkspacePage({ id, scope }: { id: string; scope: string }) {
                 </option>
               ))}
             </Select>
-            <Button type="submit" disabled={!newUser || setMember.isPending}>
+            <Button type="submit" disabled={!newUser || setMember.isPending || membership.isFetching}>
               {t("common.add")}
             </Button>
           </form>

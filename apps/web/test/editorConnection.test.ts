@@ -3,7 +3,9 @@ import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import * as Y from "yjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { retryDelay, watchCollab, type CollabState, type CollabWatch } from "../src/editor/collabStatus";
+import { IndexeddbPersistence } from "y-indexeddb";
+import { editorShows, retryDelay, watchCollab, watchSaves, type CollabState, type CollabWatch } from "../src/editor/collabStatus";
+import * as saved from "../src/lib/saved";
 
 /** A provider with its own socket, emitting what HocuspocusProvider emits, in the same order. */
 class FakeProvider {
@@ -30,6 +32,9 @@ class FakeProvider {
   synced() {
     this.isSynced = true;
     this.emit("synced", { state: true });
+  }
+  unsynced(number: number) {
+    this.emit("unsyncedChanges", { number });
   }
   /** The server closed this page (or the socket closed): the provider is no longer synced. */
   closed() {
@@ -186,5 +191,129 @@ describe("the editor's connection", () => {
     vi.runAllTimers();
     expect(provider.close).not.toHaveBeenCalled();
     expect(provider.listening).toBe(0);
+  });
+});
+
+describe("what the editor shows while a page opens", () => {
+  const opening: CollabState = { connected: true, loaded: false, live: false, denied: false };
+  const loaded: CollabState = { connected: true, loaded: true, live: true, denied: false };
+  const device = { online: true, reading: false, hasLocal: false, slow: false };
+
+  it("shows a page this device has at once, and says nothing of the connection unless it is slow to come", () => {
+    expect(editorShows(opening, { ...device, reading: true })).toMatchObject({ waiting: true, notice: null });
+    expect(editorShows(opening, { ...device, hasLocal: true })).toMatchObject({ waiting: false, notice: null });
+    expect(editorShows(opening, { ...device, hasLocal: true, slow: true })).toMatchObject({ waiting: false, notice: "reconnecting" });
+    expect(editorShows(loaded, { ...device, hasLocal: true })).toMatchObject({ waiting: false, notice: null });
+  });
+
+  it("waits for the server when this device doesn't have the page", () => {
+    expect(editorShows(opening, device)).toMatchObject({ waiting: true, notice: null });
+    expect(editorShows(opening, { ...device, slow: true })).toMatchObject({ waiting: true, notice: null });
+    expect(editorShows(loaded, device)).toMatchObject({ waiting: false, notice: null });
+  });
+
+  it("calls a page opened offline offline once its copy is read, not while it is", () => {
+    const lost = { ...opening, connected: false };
+    const offline = { ...device, online: false };
+    expect(editorShows(lost, { ...offline, reading: true })).toMatchObject({ waiting: true, notice: null });
+    expect(editorShows(lost, { ...offline, hasLocal: true })).toMatchObject({ waiting: false, notice: "offline" });
+    expect(editorShows(lost, offline)).toMatchObject({ waiting: false, notice: "offline" });
+  });
+
+  it("keeps the text while the connection comes and goes", () => {
+    expect(editorShows({ ...loaded, live: false }, device)).toMatchObject({ waiting: false, notice: "reconnecting" });
+    expect(editorShows({ ...loaded, live: false, denied: true }, device)).toMatchObject({ waiting: false, notice: "denied" });
+    expect(editorShows(loaded, { ...device, slow: true })).toMatchObject({ waiting: false, notice: "saving" });
+  });
+
+  it("takes no typing over text it doesn't have: the server's would come in beside it", () => {
+    const refused = { ...opening, connected: false };
+    // The socket is refused while the rest of the server answers, or nothing answers.
+    expect(editorShows(refused, device).writable).toBe(false);
+    expect(editorShows(refused, { ...device, online: false }).writable).toBe(false);
+    expect(editorShows(refused, { ...device, hasLocal: true }).writable).toBe(true);
+    expect(editorShows({ ...loaded, connected: false, live: false }, { ...device, online: false }).writable).toBe(true);
+    expect(editorShows({ ...loaded, denied: true }, { ...device, hasLocal: true }).writable).toBe(false);
+  });
+});
+
+describe("what the page says of its saves", () => {
+  const PAGE = "saves";
+  let marks: ReturnType<typeof vi.spyOn>;
+  let slow: ReturnType<typeof vi.fn<(slow: boolean) => void>>;
+  let doc: Y.Doc;
+  const type = (text = "a") => doc.getText("t").insert(0, text);
+  const unsynced = (number: number) => provider.unsynced(number);
+  const open = () => watchSaves(PAGE, provider, doc, slow);
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    marks = vi.spyOn(saved, "markSaved");
+    slow = vi.fn<(slow: boolean) => void>();
+    provider = new FakeProvider();
+    doc = new Y.Doc();
+  });
+  afterEach(() => {
+    marks.mockRestore();
+    vi.useRealTimers();
+  });
+
+  /** What this device kept of the page comes in from its storage. */
+  const fromDevice = () => {
+    const kept = new Y.Doc();
+    kept.getText("t").insert(0, "kept");
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(kept), Object.create(IndexeddbPersistence.prototype));
+  };
+
+  it("doesn't call a page saved that was only opened", () => {
+    const stop = open();
+    fromDevice();
+    unsynced(1);
+    unsynced(0);
+    expect(marks).not.toHaveBeenCalled();
+    type();
+    unsynced(1);
+    expect(marks).not.toHaveBeenCalled();
+    unsynced(0);
+    expect(marks).toHaveBeenCalledExactlyOnceWith(PAGE, true);
+    stop();
+  });
+
+  it("calls it saved once what was typed offline is sent, also after leaving the page and coming back", () => {
+    let stop = open();
+    type();
+    unsynced(1);
+    stop();
+    expect(marks).not.toHaveBeenCalled();
+    provider = new FakeProvider();
+    doc = new Y.Doc();
+    stop = open();
+    fromDevice();
+    unsynced(1);
+    unsynced(0);
+    expect(marks).toHaveBeenCalledExactlyOnceWith(PAGE, true);
+    stop();
+  });
+
+  it("says a save is slow after a while, until it is done", () => {
+    const stop = open();
+    unsynced(1);
+    vi.advanceTimersByTime(1000);
+    unsynced(2);
+    expect(slow).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(500);
+    expect(slow).toHaveBeenLastCalledWith(true);
+    unsynced(0);
+    expect(slow).toHaveBeenLastCalledWith(false);
+    stop();
+    expect(provider.listening).toBe(0);
+  });
+
+  it("shows a save for a moment, not again when the page is opened later", () => {
+    const last = { at: Date.now(), own: true };
+    expect(saved.savedShownFor(last)).toBe(2000);
+    expect(saved.savedShownFor({ ...last, own: false })).toBe(0);
+    vi.advanceTimersByTime(5000);
+    expect(saved.savedShownFor(last)).toBe(0);
   });
 });

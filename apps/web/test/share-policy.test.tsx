@@ -81,14 +81,14 @@ function fixture({ existingLink = false, guestsAllowed = true, teams = null, sha
   client.setQueryData(["public-link", "page", scope], existingLink ? publicLink : null);
   return {
     client,
-    render(features: typeof settings.features = {}, accountId = "alice") {
+    render(features: typeof settings.features = {}, accountId = "alice", settled = true) {
       settings.features = features;
       settings.accountId = accountId;
       const page = { id: "page", workspaceId: "space", role: "full" } as PageDetail;
       return renderToStaticMarkup(
         <QueryClientProvider client={client}>
-          {/* Render the settled query snapshot without optimistic fetches that cannot run during static rendering. */}
-          <IsRestoringProvider value>
+          {/* Render the settled query snapshot without optimistic fetches that cannot run during static rendering, or as they start. */}
+          <IsRestoringProvider value={settled}>
             <ShareDialog page={page} onClose={() => {}} />
           </IsRestoringProvider>
         </QueryClientProvider>,
@@ -137,6 +137,21 @@ describe("sharing policy controls", () => {
     expect(html).not.toMatch(/Team Person|Team Group|Instance Person|Instance Group/);
     expect(html).not.toContain(t("share.byEmail"));
     expect(html).toContain("data-invite-guest");
+  });
+
+  it("keeps the invitation form and the public link while they are read again, and drops them when that is refused", async () => {
+    const { client, render } = fixture({ existingLink: true, shareTeam: { ...hint, grantsOnly: false } });
+    const reading = render({}, "alice", false);
+    expect(reading).toContain("Instance Person");
+    expect(reading).toContain("data-public-link-url");
+    expect(reading).not.toContain(t("common.loading"));
+    // Nothing is changed from what may be out of date.
+    expect(reading.match(/<input[^>]*type="checkbox"[^>]*>/)?.[0]).toContain("disabled");
+    for (const queryKey of [["shares", "page"], ["public-link", "page"]]) {
+      const query = client.getQueryCache().find({ queryKey, exact: false })!;
+      query.setState({ ...query.state, status: "error", error: new ApiError(403, "forbidden", "Refused") });
+    }
+    expect(render()).not.toMatch(/Instance Person|guest@example\.test|data-public-link-url|data-invite-guest/);
   });
 
   it("does not render a previous account's shares, directory or public link", () => {

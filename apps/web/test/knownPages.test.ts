@@ -4,7 +4,7 @@ import { createElement, type FunctionComponent, type ReactElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { PageSkeleton } from "../src/components/Skeleton";
+import { PageSkeleton, SkeletonLines } from "../src/components/Skeleton";
 import { PageLinkView } from "../src/editor/PageLinkView";
 import { liveStream } from "../src/lib/live-stream";
 import * as queries from "../src/lib/queries";
@@ -89,6 +89,12 @@ it("draws the known title, icon and pages above while the page loads", () => {
 
   expect(knownPage(qc, "unknown")).toBeUndefined();
   expect(render(createElement(PageSkeleton, {}))).not.toContain("data-known-title");
+});
+
+it("goes on from the lines already shown for a page, instead of bringing them in again", () => {
+  expect(render(createElement(SkeletonLines))).not.toContain("--nt-waited");
+  const waited = /--nt-waited:([\d.]+)ms/.exec(render(createElement(SkeletonLines, { since: performance.now() - 500 })));
+  expect(Number(waited?.[1])).toBeGreaterThanOrEqual(500);
 });
 
 it("knows a row from its open database, under it", () => {

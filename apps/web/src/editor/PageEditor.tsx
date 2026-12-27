@@ -13,7 +13,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Bold, Code, Italic, Link as LinkIcon, List, ListOrdered, MessageSquarePlus, Strikethrough, Underline } from "lucide-react";
 import { atLeast, type GroupSummary, type PageDetail, type PageSummary, type UserDirectoryEntry } from "@nibloft/shared";
-import { markSaved } from "../lib/saved";
 import { useSession } from "../lib/session";
 import { cachedPageTitle, keys, useGroups, useRefreshPages, useUserDirectory } from "../lib/queries";
 import { baseExtensions } from "./extensions";
@@ -46,7 +45,7 @@ import { SkeletonLines } from "../components/Skeleton";
 import { blankDocument } from "../lib/gallery";
 import { registerEditor } from "../lib/editors";
 import { usePane } from "../lib/panes";
-import { watchCollab, type CollabWatch } from "./collabStatus";
+import { editorShows, watchCollab, watchSaves, type CollabWatch } from "./collabStatus";
 
 /** What the editor needs to show comments: the threads, the open one, and what to do on a click or a new comment. */
 export interface EditorComments {
@@ -93,24 +92,30 @@ interface Peer {
 /** Legacy chips follow Tiptap’s isEmpty. Gallery fills require exactly the server’s blank document shape. */
 export function PageEditor({
   page,
+  opened,
   canEdit,
   onEmpty,
   comments,
 }: {
   page: PageDetail;
+  /** When the page was asked for (`performance.now()`): the lines that stood for it until now go on as they were. */
+  opened: number;
   canEdit: boolean;
   onEmpty?: (empty: boolean, blank: boolean) => void;
   comments?: EditorComments;
 }) {
-  const [collab, setCollab] = useState<(ReturnType<typeof authorizedCollab> & { doc: Y.Doc; connection: CollabWatch }) | null>(null);
+  const [collab, setCollab] = useState<(ReturnType<typeof authorizedCollab> & { doc: Y.Doc; connection: CollabWatch; since: number }) | null>(null);
   const plugins = usePlugins();
   const qc = useQueryClient();
   const accountId = useSession().user?.id;
   const { editing, local } = useDocumentEditing(page.id, canEdit, accountId, collab);
   // A role given or taken opens the page anew. A lock doesn't: `useDocumentEditing` follows it.
   const canWrite = atLeast(page.role, "editor");
+  const waited = useRef<number | null>(opened);
   useEffect(() => {
     if (!accountId) return;
+    const since = waited.current ?? performance.now();
+    waited.current = null;
     const doc = new Y.Doc();
     // To read, until `useDocumentEditing` says that it may be edited.
     const access = authorizedCollab(collabUrl(), page.id, doc, accountId, false);
@@ -119,7 +124,7 @@ export function PageEditor({
       // Refused by the server: the page frame finds out why (in the trash, or no longer shared) and shows it.
       void qc.invalidateQueries({ queryKey: keys.page(page.id) });
     });
-    setCollab({ doc, connection, ...access });
+    setCollab({ doc, connection, since, ...access });
     return () => {
       connection.stop();
       access.destroy();
@@ -128,11 +133,13 @@ export function PageEditor({
   }, [page.id, qc, accountId, canWrite]);
   // The editor's schema needs the plugins' blocks: without them, their blocks would be dropped from the page.
   if (plugins.isError) return <p className="text-sm text-red-600">{t("editor.pluginsFailed")}</p>;
-  if (!collab || !plugins.data) return null;
+  // The text to come, under the line of people and of the connection's state.
+  if (!collab || !plugins.data) return <SkeletonLines count={5} since={opened} className="pt-9" />;
   return (
     <CollabEditor
       key={page.id}
       page={page}
+      since={collab.since}
       canEdit={editing}
       onEmpty={onEmpty}
       comments={comments}
@@ -147,6 +154,7 @@ export function PageEditor({
 
 function CollabEditor({
   page,
+  since,
   canEdit,
   onEmpty,
   comments,
@@ -157,6 +165,7 @@ function CollabEditor({
   plugins,
 }: {
   page: PageDetail;
+  since: number;
   canEdit: boolean;
   onEmpty?: (empty: boolean, blank: boolean) => void;
   comments?: EditorComments;
@@ -176,33 +185,16 @@ function CollabEditor({
   useGroups(!!user && user.role !== "guest");
   const refreshPages = useRefreshPages();
   // The connection as it is now (collabStatus.ts); `synced`: the server's copy came in once (the page is loaded).
-  const { connected, loaded: synced, live, denied } = useSyncExternalStore(connection.subscribe, connection.get);
+  const state = useSyncExternalStore(connection.subscribe, connection.get);
+  const { connected, loaded: synced, live, denied } = state;
   const pluginCanWrite = useCallback(() => {
     const status = connection.get();
     return status.connected && status.live && status.loaded && !status.denied;
   }, [connection]);
-  const [unsynced, setUnsynced] = useState(0);
-  // "Saving…" only when it takes a while (a slow connection): a save is usually too quick to read.
+  // "Saving…" only when it takes a while (a slow connection): a save is usually too quick to read. Each key typed is a
+  // save, so only a slow one is a state: the menus around the text aren't drawn again as someone types.
   const [slowSave, setSlowSave] = useState(false);
-  const saving = unsynced > 0;
-  useEffect(() => {
-    if (!saving) return setSlowSave(false);
-    const timer = window.setTimeout(() => setSlowSave(true), 1500);
-    return () => window.clearTimeout(timer);
-  }, [saving]);
-  // Shown in the page's top bar: "Saved", then "Edited at 14:32".
-  const wasSaving = useRef(false);
-  useEffect(() => {
-    if (wasSaving.current && !saving) markSaved(page.id, true);
-    wasSaving.current = saving;
-  }, [saving, page.id]);
-  useEffect(() => {
-    const onUpdate = (_: Uint8Array, origin: unknown) => {
-      if (origin === provider && provider.isSynced) markSaved(page.id, false);
-    };
-    doc.on("update", onUpdate);
-    return () => doc.off("update", onUpdate);
-  }, [doc, provider, page.id]);
+  useEffect(() => watchSaves(page.id, provider, doc, setSlowSave), [doc, provider, page.id]);
   // Whether this device already had the page: only then can it be edited before the server answers.
   const [hasLocal, setHasLocal] = useState<boolean | null>(null);
   useEffect(() => {
@@ -214,13 +206,17 @@ function CollabEditor({
   commentsRef.current = comments;
 
   useEffect(() => {
-    const onAwareness = ({ states }: { states: { clientId: number; user?: { name: string; color: string } }[] }) =>
-      setPeers(states.filter((s) => s.clientId !== doc.clientID && s.user).map((s) => ({ clientId: s.clientId, name: s.user!.name, color: s.user!.color })));
-    const onUnsynced = ({ number }: { number: number }) => setUnsynced(number);
-    provider.on("unsyncedChanges", onUnsynced);
+    let shown = "";
+    const onAwareness = ({ states }: { states: { clientId: number; user?: { name: string; color: string } }[] }) => {
+      const others = states
+        .filter((s) => s.clientId !== doc.clientID && s.user)
+        .map((s) => ({ clientId: s.clientId, name: s.user!.name, color: s.user!.color }));
+      // Each move of a cursor comes here, one's own too: only who is there shows.
+      if (shown === (shown = JSON.stringify(others))) return;
+      setPeers(others);
+    };
     provider.on("awarenessChange", onAwareness);
     return () => {
-      provider.off("unsyncedChanges", onUnsynced);
       provider.off("awarenessChange", onAwareness);
     };
   }, [provider, doc]);
@@ -245,32 +241,39 @@ function CollabEditor({
     [page.id, page.workspaceId, qc, refreshPages, plugins, pluginCanWrite, user?.id],
   );
 
+  // Kept while what it is made of stays the same. A new list alone doesn't make a new editor: that follows useEditor's own dependencies.
+  const userId = user?.id;
+  const userName = user?.name;
+  const extensions = useMemo(
+    () => [
+      ...baseExtensions({
+        collaborative: true,
+        plugins,
+        pageLink: { titleFor: (id) => cachedPageTitle(qc, id) },
+        pageId: page.id,
+        workspaceId: page.workspaceId,
+        pluginCanWrite,
+        navigate: (path) => navigateRef.current(path),
+      }),
+      Collaboration.configure({ document: doc }),
+      CollaborationCaret.configure({ provider, user: { name: userName ?? "?", color: colorFor(userId ?? "") } }),
+      createSuggestionExtension("slashCommands", "/", slashItems(ctx), t("editor.noCommand"), undefined, subscribeToAppPlugins),
+      createSuggestionExtension("pageMentions", "@", mentionItems(ctx), t("editor.noPage"), mentionRowItems(ctx)),
+      CommentHighlights.configure({ onOpen: (id) => commentsRef.current?.onOpen(id) }),
+      SelectionPanels,
+      BlockShortcuts,
+      BlockSelection,
+      BlockSelectionKeys,
+      SelectionSync,
+      BlockFlash,
+      EditTracking.configure({ user: userId ? { id: userId, name: userName! } : null }),
+    ],
+    [ctx, plugins, qc, page.id, page.workspaceId, pluginCanWrite, doc, provider, userId, userName],
+  );
   const editor = useEditor(
     {
       editable: canEdit,
-      extensions: [
-        ...baseExtensions({
-          collaborative: true,
-          plugins,
-          pageLink: { titleFor: (id) => cachedPageTitle(qc, id) },
-          pageId: page.id,
-          workspaceId: page.workspaceId,
-          pluginCanWrite,
-          navigate: (path) => navigateRef.current(path),
-        }),
-        Collaboration.configure({ document: doc }),
-        CollaborationCaret.configure({ provider, user: { name: user?.name ?? "?", color: colorFor(user?.id ?? "") } }),
-        createSuggestionExtension("slashCommands", "/", slashItems(ctx), t("editor.noCommand"), undefined, subscribeToAppPlugins),
-        createSuggestionExtension("pageMentions", "@", mentionItems(ctx), t("editor.noPage"), mentionRowItems(ctx)),
-        CommentHighlights.configure({ onOpen: (id) => commentsRef.current?.onOpen(id) }),
-        SelectionPanels,
-        BlockShortcuts,
-        BlockSelection,
-        BlockSelectionKeys,
-        SelectionSync,
-        BlockFlash,
-        EditTracking.configure({ user: user ? { id: user.id, name: user.name } : null }),
-      ],
+      extensions,
       editorProps: {
         attributes: { class: "nibloft-content", "aria-label": t("editor.content") },
         handlePaste: (view, event) => {
@@ -298,14 +301,11 @@ function CollabEditor({
     editor.storage.image.openThread = comments ? (id) => commentsRef.current?.onOpen(id) : null;
   }
 
-  // Offline, a page never opened on this device can't be edited: typing into an empty copy would duplicate its content
-  // once merged with the server's.
   const online = useOnline();
-  // Refused by the server, nothing typed would be saved.
-  const editable = canEdit && !denied && (online || synced || hasLocal !== false);
+  const { waiting, notice, writable } = editorShows(state, { online, reading: !!local && hasLocal === null, hasLocal: !!hasLocal, slow: slowSave });
+  // Refused by the server, nothing typed would be saved; nor is a page to be typed in before its text is known.
+  const editable = canEdit && writable;
   const uploads = useEditorUploads(editor, page.id, editable);
-  // Nothing to show yet (the server hasn't answered, and this device doesn't have the page): its lines to come.
-  const waiting = !synced && hasLocal !== true && connected;
   const wasTyping = useRef(false);
   useEffect(() => {
     if (!editor) return;
@@ -360,13 +360,15 @@ function CollabEditor({
   useEffect(() => {
     if (!editor || !onEmpty) return;
     // Only once the server's copy is in: a page still loading looks empty.
-    const report = () => onEmpty(synced && editor.isEmpty, synced && connected && !saving && blankDocument(editor.state.doc));
+    const report = () => onEmpty(synced && editor.isEmpty, synced && connected && !provider.hasUnsyncedChanges && blankDocument(editor.state.doc));
     report();
     editor.on("update", report);
+    provider.on("unsyncedChanges", report);
     return () => {
       editor.off("update", report);
+      provider.off("unsyncedChanges", report);
     };
-  }, [editor, onEmpty, synced, connected, saving]);
+  }, [editor, onEmpty, synced, connected, provider]);
 
   return (
     <div>
@@ -382,22 +384,19 @@ function CollabEditor({
             {p.name.slice(0, 1).toUpperCase()}
           </span>
         ))}
-        {denied ? (
+        {notice === "denied" ? (
           <span className="text-red-600" role="status" data-editor-state="denied">
             {t("editor.notSaved")}
           </span>
-        ) : !connected && !(online && synced) ? (
+        ) : notice === "offline" ? (
           <span className="text-amber-600" title={hasLocal || synced ? t("editor.offlineHelp") : undefined} data-editor-state="offline">
             {hasLocal || synced ? t("editor.offline") : t("editor.offlineNotSaved")}
           </span>
-        ) : synced && (!live || !connected) ? (
-          // Online, coming back (the server reset the connection, or the page was closed on it).
+        ) : notice === "reconnecting" ? (
           <span className="text-amber-600" title={t("editor.offlineHelp")} data-editor-state="reconnecting">
             {t("editor.reconnecting")}
           </span>
-        ) : !synced ? (
-          <span>{t("common.loading")}</span>
-        ) : slowSave ? (
+        ) : notice === "saving" ? (
           // Typed just before the lock came: the server didn't have it yet.
           page.locked ? (
             <span className="text-amber-600">{t("surfaceSync.lockedPending")}</span>
@@ -431,11 +430,11 @@ function CollabEditor({
           personName={(id) => qc.getQueryData<UserDirectoryEntry[]>(keys.users)?.find((u) => u.id === id)?.name}
         />
       )}
-      {waiting && <SkeletonLines count={5} className="pt-1" />}
-      {/* Shown once its content is there, fading in (the animation plays again when it stops being hidden). */}
+      {/* The lines, then the text in their place, once: it doesn't fade in. */}
+      {waiting && <SkeletonLines count={5} since={since} className="pt-1" />}
       <EditorContent
         editor={editor}
-        className={waiting ? "hidden" : "nt-fade"}
+        className={waiting ? "hidden" : undefined}
         data-inference-selection={online && connected && live && synced && !denied && !waiting && !page.locked ? "" : undefined}
       />
     </div>
