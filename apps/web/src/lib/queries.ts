@@ -244,15 +244,18 @@ export function useGroups(enabled = true) {
 /** Refreshes everything that shows page lists (sidebar trees, shared section, open pages). */
 export function useRefreshPages() {
   const qc = useQueryClient();
-  return () =>
-    Promise.all([
-      qc.invalidateQueries({ queryKey: ["pages"] }),
-      qc.invalidateQueries({ queryKey: keys.shared }),
-      qc.invalidateQueries({ queryKey: ["page"] }),
-      qc.resetQueries({ queryKey: keys.galleryDestinations }),
-      qc.invalidateQueries({ queryKey: ["trash"] }),
-      qc.invalidateQueries({ queryKey: keys.favorites }),
-      qc.invalidateQueries({ queryKey: ["library"] }),
-      qc.invalidateQueries({ queryKey: ["graph"] }),
-    ]);
+  return useCallback(
+    () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: ["pages"] }),
+        qc.invalidateQueries({ queryKey: keys.shared }),
+        qc.invalidateQueries({ queryKey: ["page"] }),
+        qc.resetQueries({ queryKey: keys.galleryDestinations }),
+        qc.invalidateQueries({ queryKey: ["trash"] }),
+        qc.invalidateQueries({ queryKey: keys.favorites }),
+        qc.invalidateQueries({ queryKey: ["library"] }),
+        qc.invalidateQueries({ queryKey: ["graph"] }),
+      ]),
+    [qc],
+  );
 }

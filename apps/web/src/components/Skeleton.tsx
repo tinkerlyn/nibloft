@@ -1,3 +1,4 @@
+import { useState, type CSSProperties } from "react";
 import { t } from "@nibloft/shared";
 import type { KnownPage } from "../lib/queries";
 import { usePaneNarrow } from "../lib/panes";
@@ -13,11 +14,20 @@ export function SkeletonBar({ className = "" }: { className?: string }) {
   return <div className={`nt-skeleton-bar ${className}`} />;
 }
 
-/** Lines of text to come, of varied lengths so they read as a paragraph. */
-export function SkeletonLines({ count = 4, className = "" }: { count?: number; className?: string }) {
+/**
+ * Lines of text to come, of varied lengths so they read as a paragraph. With `since` (`performance.now()`), they go on
+ * from a skeleton already shown since then, instead of coming in again.
+ */
+export function SkeletonLines({ count = 4, since, className = "" }: { count?: number; since?: number; className?: string }) {
+  const [waited] = useState(() => (since === undefined ? 0 : performance.now() - since));
   const widths = ["w-full", "w-11/12", "w-4/5", "w-2/3", "w-5/6", "w-3/5"];
   return (
-    <div className={`nt-skeleton space-y-3 ${className}`} role="status" aria-label={t("common.loading")}>
+    <div
+      className={`nt-skeleton space-y-3 ${className}`}
+      style={waited ? ({ "--nt-waited": `${waited}ms` } as CSSProperties) : undefined}
+      role="status"
+      aria-label={t("common.loading")}
+    >
       {Array.from({ length: count }, (_, i) => (
         <SkeletonBar key={i} className={`h-4 ${widths[i % widths.length]}`} />
       ))}
@@ -68,7 +78,8 @@ function KnownDocument({ page }: { page: KnownPage }) {
         >
           {page.title || pageTitle("")}
         </h1>
-        <SkeletonLines count={5} className="mt-9" />
+        {/* Where the editor has them: under its line of people, and the space below a field. */}
+        <SkeletonLines count={5} className="mt-[3.6875rem]" />
       </div>
     </div>
   );

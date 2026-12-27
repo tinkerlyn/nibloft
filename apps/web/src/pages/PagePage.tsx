@@ -1,5 +1,5 @@
 import { documentPalette } from "@nibloft/shared";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -86,6 +86,8 @@ import { usePageInference } from "../text-inference/usePageInference";
 export function PagePage({ id: given }: { id?: string }) {
   const { id: param = "" } = useParams();
   const id = given ?? param;
+  // When this page was asked for.
+  const opened = useMemo(() => ({ id, at: performance.now() }), [id]).at;
   const qc = useQueryClient();
   const page = usePage(id, true, PAGE_VIEW);
   useOpenResource(id, page.data?.breadcrumb?.map((above) => above.id));
@@ -110,7 +112,7 @@ export function PagePage({ id: given }: { id?: string }) {
   if (page.data.kind === "block" && page.data.parentId) return <Navigate to={`/page/${page.data.parentId}`} replace />;
   return (
     <OpenPageContext.Provider value={page.data.id}>
-      {hasTypedBody(page.data) ? <TypedPage key={page.data.id} page={page.data} /> : <PageView key={page.data.id} page={page.data} />}
+      {hasTypedBody(page.data) ? <TypedPage key={page.data.id} page={page.data} /> : <PageView key={page.data.id} page={page.data} opened={opened} />}
     </OpenPageContext.Provider>
   );
 }
@@ -121,7 +123,7 @@ function greeting(name: string) {
   return t(hour >= 5 && hour < 12 ? "home.morning" : hour >= 12 && hour < 18 ? "home.afternoon" : "home.evening", { name });
 }
 
-function PageView({ page }: { page: PageDetail }) {
+function PageView({ page, opened }: { page: PageDetail; opened: number }) {
   const { user } = useSession();
   const canReleaseContent = captureContentAccess(page.id, page.workspaceId);
   const guard = (event: React.SyntheticEvent) => blockContentAction(canReleaseContent, event);
@@ -403,6 +405,7 @@ function PageView({ page }: { page: PageDetail }) {
           ) : documentBody ? (
             <PageEditor
               page={page}
+              opened={opened}
               canEdit={canEdit}
               onEmpty={offerTemplates || galleryAccount ? reportEmpty : undefined}
               comments={{

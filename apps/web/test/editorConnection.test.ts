@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import * as Y from "yjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { retryDelay, watchCollab, type CollabState, type CollabWatch } from "../src/editor/collabStatus";
+import { editorShows, retryDelay, watchCollab, type CollabState, type CollabWatch } from "../src/editor/collabStatus";
 
 /** A provider with its own socket, emitting what HocuspocusProvider emits, in the same order. */
 class FakeProvider {
@@ -186,5 +186,38 @@ describe("the editor's connection", () => {
     vi.runAllTimers();
     expect(provider.close).not.toHaveBeenCalled();
     expect(provider.listening).toBe(0);
+  });
+});
+
+describe("what the editor shows while a page opens", () => {
+  const opening: CollabState = { connected: true, loaded: false, live: false, denied: false };
+  const loaded: CollabState = { connected: true, loaded: true, live: true, denied: false };
+  const device = { online: true, reading: false, hasLocal: false, slow: false };
+
+  it("shows a page this device has at once, and says nothing of the connection unless it is slow to come", () => {
+    expect(editorShows(opening, { ...device, reading: true })).toEqual({ waiting: true, notice: null });
+    expect(editorShows(opening, { ...device, hasLocal: true })).toEqual({ waiting: false, notice: null });
+    expect(editorShows(opening, { ...device, hasLocal: true, slow: true })).toEqual({ waiting: false, notice: "reconnecting" });
+    expect(editorShows(loaded, { ...device, hasLocal: true })).toEqual({ waiting: false, notice: null });
+  });
+
+  it("waits for the server when this device doesn't have the page", () => {
+    expect(editorShows(opening, device)).toEqual({ waiting: true, notice: null });
+    expect(editorShows(opening, { ...device, slow: true })).toEqual({ waiting: true, notice: null });
+    expect(editorShows(loaded, device)).toEqual({ waiting: false, notice: null });
+  });
+
+  it("calls a page opened offline offline once its copy is read, not while it is", () => {
+    const lost = { ...opening, connected: false };
+    const offline = { ...device, online: false };
+    expect(editorShows(lost, { ...offline, reading: true })).toEqual({ waiting: true, notice: null });
+    expect(editorShows(lost, { ...offline, hasLocal: true })).toEqual({ waiting: false, notice: "offline" });
+    expect(editorShows(lost, offline)).toEqual({ waiting: false, notice: "offline" });
+  });
+
+  it("keeps the text while the connection comes and goes", () => {
+    expect(editorShows({ ...loaded, live: false }, device)).toEqual({ waiting: false, notice: "reconnecting" });
+    expect(editorShows({ ...loaded, live: false, denied: true }, device)).toEqual({ waiting: false, notice: "denied" });
+    expect(editorShows(loaded, { ...device, slow: true })).toEqual({ waiting: false, notice: "saving" });
   });
 });

@@ -79,8 +79,13 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
     refetchOnMount: "always",
     gcTime: 0,
   });
-  const linkReady = link.isSuccess && !link.isFetching;
-  const linkData = linkReady ? link.data : null;
+  // What was read stays while it is read again; a refusal takes it away.
+  const linkData = link.isSuccess ? link.data : null;
+  /** The link as a change to it answered, which a read still on its way must not undo. */
+  const showLink = async (next: PublicLinkInfo | null) => {
+    await qc.cancelQueries({ queryKey: linkKey });
+    qc.setQueryData(linkKey, next);
+  };
   const [picked, setPicked] = useState<{ scope: string; userId: string }>();
   const newUser = picked?.scope === grantScope ? picked.userId : "";
   const setNewUser = (userId: string) => setPicked({ scope: grantScope, userId });
@@ -90,7 +95,6 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
   const invalidate = () =>
     Promise.all([
       qc.invalidateQueries({ queryKey: ["shares", page.id] }),
-      qc.invalidateQueries({ queryKey: ["public-link", page.id] }),
       // Someone new to them can be mentioned from now on.
       qc.invalidateQueries({ queryKey: ["users"] }),
     ]);
@@ -121,8 +125,9 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
     onSuccess: invalidate,
   });
   const setLink = useMutation({
-    mutationFn: (includeSubpages: boolean) => api(`/pages/${page.id}/public-link`, { method: "PUT", body: { includeSubpages, ...(!linkData && viewOnScreen()) } }),
-    onSuccess: () => Promise.all([invalidate(), refreshBadges()]),
+    mutationFn: (includeSubpages: boolean) =>
+      api<{ link: PublicLinkInfo }>(`/pages/${page.id}/public-link`, { method: "PUT", body: { includeSubpages, ...(!linkData && viewOnScreen()) } }),
+    onSuccess: (res) => Promise.all([showLink(res.link), refreshBadges()]),
   });
   /** A database is first published as the view being looked at. */
   const viewOnScreen = () => {
@@ -135,20 +140,17 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
   const publish = useMutation({
     mutationFn: (body: { wholeDatabases?: boolean; views?: Record<string, string[]> }) =>
       api<{ link: PublicLinkInfo }>(`/pages/${page.id}/public-link`, { method: "PUT", body }),
-    onSuccess: (res) => {
-      qc.setQueryData(linkKey, res.link);
-      return refreshBadges();
-    },
+    onSuccess: (res) => Promise.all([showLink(res.link), refreshBadges()]),
   });
   const protect = async (input: PublicLinkProtectionInput) => {
     const res = await api<{ link: PublicLinkInfo }>(`/pages/${page.id}/public-link`, { method: "PUT", body: input });
-    qc.setQueryData(linkKey, res.link);
+    await showLink(res.link);
   };
   const removeGuest = useMutation({
     mutationFn: (invitationId: string) => api(`/pages/${page.id}/guests/${invitationId}`, { method: "DELETE" }),
     onSuccess: invalidate,
   });
-  const removeLink = useMutation({ mutationFn: () => api(`/pages/${page.id}/public-link`, { method: "DELETE" }), onSuccess: () => Promise.all([invalidate(), refreshBadges()]) });
+  const removeLink = useMutation({ mutationFn: () => api(`/pages/${page.id}/public-link`, { method: "DELETE" }), onSuccess: () => Promise.all([showLink(null), refreshBadges()]) });
 
   const sharedIds = new Set(shares?.filter((s) => !s.inheritedFrom).map((s) => s.userId));
   const candidates = mergeDirectoryEntries(grant.instance ? directory.data ?? [] : [], grant.directory?.members)
@@ -156,7 +158,7 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
   const sharedGroups = new Set(shareData?.groupShares.filter((g) => !g.inheritedFrom).map((g) => g.groupId));
   const groupCandidates = mergeDirectoryEntries(grant.instance ? groups.data ?? [] : [], grant.directory?.groups).filter((g) => !sharedGroups.has(g.id));
   const groupShares = shareData?.groupShares ?? [];
-  const pickerReady = !sharing.isFetching && (grant.instance || !!grant.directory);
+  const pickerReady = grant.instance || !!grant.directory;
 
   return (
     <Modal title={t("share.title")} onClose={onClose} wide>
@@ -165,7 +167,7 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
           className="flex gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            if (newUser && !setShare.isPending) setShare.mutate({ userId: newUser, role: newRole });
+            if (newUser && !setShare.isPending && !sharing.isFetching) setShare.mutate({ userId: newUser, role: newRole });
           }}
         >
           <PersonChooser key={grantScope} lookup={grant.instance ? undefined : null} candidates={candidates} groups={groupCandidates} value={newUser} onChange={setNewUser} placeholder={t("share.choosePerson")} />
@@ -176,7 +178,7 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
               </option>
             ))}
           </Select>
-          <Button type="submit" disabled={!newUser || setShare.isPending}>
+          <Button type="submit" disabled={!newUser || setShare.isPending || sharing.isFetching}>
             {t("share.invite")}
           </Button>
         </form> : <p role="status" className="text-sm text-neutral-500">
@@ -289,7 +291,7 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
             <Globe size={16} /> {t("share.publicLink")}
           </div>
           <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" aria-label={t("share.enableLink")} checked={!!linkData} disabled={!linkReady || setLink.isPending || removeLink.isPending || (!linkData && linksOff)} onChange={(e) => (e.target.checked ? setLink.mutate(true) : removeLink.mutate())} />
+            <input type="checkbox" aria-label={t("share.enableLink")} checked={!!linkData} disabled={!link.isSuccess || link.isFetching || setLink.isPending || removeLink.isPending || (!linkData && linksOff)} onChange={(e) => (e.target.checked ? setLink.mutate(true) : removeLink.mutate())} />
             {!linkData ? t("plugins.disabled") : linksOff ? t("share.paused") : t("plugins.enabled")}
           </label>
         </div>

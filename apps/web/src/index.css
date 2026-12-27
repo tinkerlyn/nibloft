@@ -199,9 +199,6 @@ body {
   transform-origin: bottom center;
   animation: nt-pop-up var(--nt-dur-base) var(--nt-ease-out) backwards;
 }
-.nt-fade {
-  animation: nt-fade-in var(--nt-dur-slow) ease-out backwards;
-}
 .nt-unfold {
   animation: nt-unfold var(--nt-dur-base) var(--nt-ease-out) backwards;
 }
@@ -267,14 +264,14 @@ body {
   }
 }
 .nt-skeleton {
-  animation: nt-fade-in var(--nt-dur-slow) ease-out 150ms backwards;
+  animation: nt-fade-in var(--nt-dur-slow) ease-out calc(150ms - var(--nt-waited, 0ms)) backwards;
 }
 .nt-skeleton-bar {
   @apply rounded-md bg-neutral-200/70 dark:bg-neutral-800;
   background-image: linear-gradient(90deg, transparent 0%, rgb(255 255 255 / 0.55) 50%, transparent 100%);
   background-size: 200% 100%;
   background-repeat: no-repeat;
-  animation: nt-shimmer 1.4s ease-in-out infinite;
+  animation: nt-shimmer 1.4s ease-in-out calc(0ms - var(--nt-waited, 0ms)) infinite;
 }
 .dark .nt-skeleton-bar {
   background-image: linear-gradient(90deg, transparent 0%, rgb(255 255 255 / 0.06) 50%, transparent 100%);
@@ -298,7 +295,6 @@ body {
   .nt-dialog,
   .nt-pop,
   .nt-pop-up,
-  .nt-fade,
   .nt-unfold,
   .nt-slide,
   .nt-panel-right,

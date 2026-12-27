@@ -21,6 +21,25 @@ export interface CollabState {
   denied: boolean;
 }
 
+/**
+ * What the editor shows with its text, given this device's copy of the page (`reading`: it is being read, a matter of
+ * milliseconds; `hasLocal`: it has the text) and whether an exchange with the server takes long (`slow`).
+ * - `waiting`: there is no text to show yet. With this device's copy, the text shows at once, whatever the server does.
+ * - `notice`: the word on the connection, if there is something to say.
+ */
+export function editorShows(
+  { connected, loaded, live, denied }: CollabState,
+  { online, reading, hasLocal, slow }: { online: boolean; reading: boolean; hasLocal: boolean; slow: boolean },
+): { waiting: boolean; notice: "denied" | "offline" | "reconnecting" | "saving" | null } {
+  const waiting = !loaded && !hasLocal && (reading || connected);
+  if (denied) return { waiting, notice: "denied" };
+  // Whether this device has the page is what "offline" tells: known once its copy is read.
+  if (!connected && !(online && loaded)) return { waiting, notice: reading ? null : "offline" };
+  // Online, coming back (the server reset the connection, or the page was closed on it), or slow to come the first time.
+  if (loaded ? !live || !connected : hasLocal && slow) return { waiting, notice: "reconnecting" };
+  return { waiting, notice: loaded && slow ? "saving" : null };
+}
+
 /** The connection of one provider, for `useSyncExternalStore`: `get` always returns the current state. */
 export interface CollabWatch {
   get(): CollabState;
