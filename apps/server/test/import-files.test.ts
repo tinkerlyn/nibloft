@@ -478,6 +478,110 @@ describe("import from files", () => {
     expect(find(contentOf(byTitle("F#").id), "pageLink").map((n) => n.attrs!.pageId)).toEqual([sharp.id, c.id, c.id, sharp.id, sharp.id, c.id]);
   });
 
+  const textIn = (n: ProseMirrorNode): string => (n.type === "hardBreak" ? "\n" : (n.text ?? (n.content ?? []).map(textIn).join("")));
+  const depthIn = (n: ProseMirrorNode): number => 1 + Math.max(0, ...(n.content ?? []).map(depthIn));
+  const blockTexts = (n: ProseMirrorNode): string[] =>
+    n.type === "paragraph" || n.type === "codeBlock" || n.type === "heading" || n.type === "detailsSummary" ? [textIn(n)] : (n.content ?? []).flatMap(blockTexts);
+
+  it("keeps the whole of a document nested deeper than a page goes, and everything after it", async () => {
+    const levels = Array.from({ length: 30 }, (_, i) => i + 1);
+    const list = levels.map((n) => `${"  ".repeat(n - 1)}- level ${n}`).join("\n");
+    const toggles = `${levels.map((n) => `<details>\n<summary>level ${n}</summary>\n`).join("\n")}\ninside\n${"\n</details>\n".repeat(30)}`;
+    const tabs = `${levels.map((n) => `<!-- tabs -->\n<!-- tab -->\n#### level ${n}\n`).join("\n")}\ninside\n${"\n<!-- /tabs -->\n".repeat(30)}`;
+    const html = `${levels.map((n) => `<ul><li>level ${n}`).join("")}${"</li></ul>".repeat(30)}<h2>After</h2><p>the end</p>`;
+    const after = "\n\n## After\n\n- [x] done\n\nthe end";
+    const job = await runImport([
+      { name: "list.md", data: list + after },
+      { name: "toggles.md", data: toggles + after },
+      { name: "tabs.md", data: tabs + after },
+      { name: "page.html", data: html },
+    ]);
+
+    const outline = contentOf(byTitle("list").id);
+    expect(outline.content!.map((n) => n.type)).toEqual(["bulletList", "heading", "taskList", "paragraph"]);
+    expect(find(outline, "bulletList")).toHaveLength(24);
+    // Past the deepest level, each item is a line with its marker, indented as it was.
+    expect(blockTexts(outline)).toEqual([
+      ...levels.slice(0, 24).map((n) => `level ${n}`),
+      "- level 25",
+      "  - level 26",
+      "    - level 27",
+      "      - level 28",
+      "        - level 29",
+      "          - level 30",
+      "After",
+      "done",
+      "the end",
+    ]);
+    for (const name of ["toggles", "tabs", "page"]) {
+      const doc = contentOf(byTitle(name).id);
+      const said = [...JSON.stringify(doc).matchAll(/level (\d+)/g)].map((m) => Number(m[1]));
+      expect(said.sort((a, b) => a - b), name).toEqual(levels);
+      expect(depthIn(doc), name).toBeLessThanOrEqual(51);
+      expect(blockTexts(doc).slice(name === "page" ? -2 : -3), name).toEqual(name === "page" ? ["After", "the end"] : ["After", "done", "the end"]);
+    }
+    // The report says where, and what became plain text.
+    expect(job.report.details.truncated).toContainEqual({ where: "list.md", item: "- level 25 - level 26 - level 27 - level 28 - level 29", info: "Texte brut" });
+    expect(job.report.details.truncated.map((d: { where: string }) => d.where)).toEqual(["list.md", "toggles.md", "tabs.md", "page.html"]);
+  });
+
+  it("keeps lists of other kinds, tables, quotes and pictures past the deepest level", () => {
+    const nested = (inner: string) => `${"<ul><li>x".repeat(24)}${inner}${"</li></ul>".repeat(24)}`;
+    const deep = (inner: string) => {
+      const [list] = parseHtml(nested(inner)).doc.content!;
+      let item = list!.content![0]!;
+      while (item.content![1]?.type === "bulletList") item = item.content![1]!.content![0]!;
+      return item.content!.slice(1);
+    };
+    const line = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+    expect(deep('<ol start="3"><li>a<ul><li>b</li></ul></li><li>c</li></ol>').map(textIn)).toEqual(["3. a", "  - b", "4. c"]);
+    expect(deep('<ul><li><input type="checkbox" checked>a</li><li><input type="checkbox">b</li></ul>').map(textIn)).toEqual(["- [x] a", "- [ ] b"]);
+    expect(deep("<table><tr><td>a</td><td>b</td></tr></table>")).toEqual([line("a"), line("b")]);
+    expect(deep('<blockquote><p>a</p><img src="https://example.com/a.png"></blockquote>')).toEqual([
+      line("a"),
+      { type: "image", attrs: { src: "https://example.com/a.png", alt: null } },
+    ]);
+  });
+
+  it("keeps what is past the size of a page as plain text, and a file too long to read as a file", async () => {
+    const wide = `|${" a |".repeat(200)}\n|${" --- |".repeat(200)}\n${`|${" b |".repeat(200)}\n`.repeat(200)}`;
+    const many = Array.from({ length: 60_000 }, (_, i) => `p${i}`).join("\n\n");
+    const job = await runImport([
+      { name: "table.md", data: `before\n\n${wide}\n\n**after**` },
+      { name: "many.txt", data: many },
+      { name: "long.txt", data: `${"a line of text\n".repeat(400_000)}the end` },
+    ]);
+    const table = contentOf(byTitle("table").id);
+    expect(table.content!.map((n) => n.type)).toEqual(["paragraph", "codeBlock", "paragraph"]);
+    expect(textIn(table.content![1]!).match(/b/g)).toHaveLength(40_000);
+    expect(table.content![2]!.content![0]!.marks).toEqual([{ type: "bold" }]);
+
+    const paragraphs = contentOf(byTitle("many").id).content!;
+    expect(paragraphs.length).toBeGreaterThan(49_000);
+    expect(paragraphs.flatMap((n) => textIn(n).split("\n\n"))).toEqual(many.split("\n\n"));
+
+    const attached = find(contentOf(byTitle("long").id), "fileAttachment");
+    expect(attached.map((n) => n.attrs!.name)).toEqual(["long.txt"]);
+    expect(job.report.details.truncated.map((d: { where: string; info?: string }) => [d.where, d.info])).toEqual([
+      ["table.md", "Texte brut"],
+      ["many.txt", "Texte brut"],
+      ["long.txt", undefined],
+      ["long.txt", "Texte brut"],
+    ]);
+  });
+
+  it("keeps what Markdown writes that a page has no place for", () => {
+    const read = (text: string) => parseMarkdown(text, { links: { page: () => null, file: () => null } });
+    // Cells past the last column, as an unescaped "|" makes.
+    expect(find(read("| a | b |\n|---|---|\n| 1 | x|y | z |\n| 2 | 3 | |"), "tableCell").map(textIn)).toEqual(["1", "x | y | z", "2", "3"]);
+    // An image or a link with no text.
+    expect(textIn(read("see ![](missing.png) and ![](https://example.com/a.png)"))).toBe("see missing.png and https://example.com/a.png");
+    const title = "t".repeat(300);
+    expect(textIn(read(`<!-- tabs -->\n<!-- tab -->\n#### ${title}\n\nbody\n<!-- /tabs -->`))).toBe(`${title}body`);
+    const latex = "x+".repeat(6000);
+    expect(read(`$$\n${latex}\n$$\n\nafter`).content).toMatchObject([{ type: "codeBlock", attrs: { language: "latex" }, content: [{ text: latex }] }, { type: "paragraph" }]);
+  });
+
   it("turns a CSV beside a folder into a database whose rows get their pages", async () => {
     const id = "0123456789abcdef0123456789abcdef";
     const exp = await zip({

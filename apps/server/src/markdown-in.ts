@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ProseMirrorNode } from "./collab.js";
+import { fitContent, MAX_CONTENT_DEPTH, MAX_LATEX, passageOf, type Simplified } from "./import-fit.js";
 import { seeker } from "./scan.js";
 import { fileQuoteAttrs, linkCards, MAX_TAB_TITLE, OPTION_COLORS, safeHref } from "@nibloft/shared";
 
@@ -35,6 +36,8 @@ export interface MarkdownLinks {
  */
 export interface MarkdownInOptions {
   links?: MarkdownLinks;
+  /** A passage kept as plain text, for the report of an import. */
+  simplified?: Simplified;
 }
 
 /** `depth`: how many quotes, toggles, tabs or styles the text being read is inside of. */
@@ -189,15 +192,17 @@ function inlineNodes(src: string, marks: Mark[], o: Opts): ProseMirrorNode[] {
       const href = o.extended ? linkTarget(target) : target;
       const label = src.slice(src.indexOf("[", i) + 1, link.label);
       const safe = safeHref(href);
-      if (safe && SAFE_URL.test(safe)) out.push(...parseInline(label, [...marks, linkMark(safe)]));
+      // An image or a link without a text shows its address.
+      if (safe && SAFE_URL.test(safe)) out.push(...(label ? parseInline(label, [...marks, linkMark(safe)]) : [text(safe, [...marks, linkMark(safe)])]));
       else {
         // A link to another file of the import.
         const page = o.links?.page(href, false);
         const file = page ? null : o.links?.file(href, false);
         if (page) out.push({ type: "pageLink", attrs: { pageId: page.id, title: page.title } });
         else if (file) out.push(...parseInline(label || file.name, [...marks, linkMark(file.url)]));
-        else if (safe) out.push(...parseInline(label, [...marks, linkMark(safe)]));
+        else if (safe && label) out.push(...parseInline(label, [...marks, linkMark(safe)]));
         else if (label) out.push(...parseInline(label, marks));
+        else if (href) out.push(text(href, marks));
       }
       i = link.end + 1;
     } else if ((marker = styled("**", "__", "~~", "*") ?? (/\w/.test(src[i - 1] ?? "") ? undefined : styled("_")))) {
@@ -270,7 +275,9 @@ function imageLayout(attrs: Record<string, unknown>) {
 
 /** Blocks of Markdown: headings, paragraphs, lists and to-do lists, quotes, code, tables, images, dividers. */
 export function parseMarkdown(markdown: string, options?: MarkdownInOptions): ProseMirrorNode {
-  return { type: "doc", content: parseBlocks(markdown.replace(/\r\n?/g, "\n").split("\n"), opts(options)) };
+  const o = opts(options);
+  const doc = { type: "doc", content: parseBlocks(markdown.replace(/\r\n?/g, "\n").split("\n"), o) };
+  return o.extended ? fitContent(doc, o.simplified) : doc;
 }
 
 /** Emoji of Obsidian's (and GitHub's) callout types. */
@@ -320,7 +327,8 @@ function parseTabs(lines: string[], o: Opts): ProseMirrorNode | null {
       const first = part.findIndex((l) => l.trim());
       const heading = first >= 0 ? headingOf(part[first]!) : null;
       const title = heading ? heading.text.replace(/\\([\\`*_[\]<>])/g, "$1") : "";
-      const content = parseBlocks(heading ? part.slice(first + 1) : part, o);
+      // A title longer than a tab's stays in its text as well.
+      const content = parseBlocks(heading && title.length <= MAX_TAB_TITLE ? part.slice(first + 1) : part, o);
       return { type: "tabsPanel", attrs: tabAttrs({ title }), content: content.length ? content : [{ type: "paragraph" }] };
     }),
   };
@@ -460,6 +468,13 @@ function parseBlocks(lines: string[], outer: Opts = BASIC): ProseMirrorNode[] {
       let added = 0;
       while (i < lines.length && added < MAX_ADDED_CELLS && /^\s*\|.*\|\s*$/.test(lines[i]!)) {
         const row = cells(lines[i++]!);
+        // More cells than columns, as an unescaped "|" makes: the last column keeps them.
+        if (row.length > header.length) {
+          const last = row.splice(header.length - 1);
+          while (last.length > 1 && !last.at(-1)) last.pop();
+          row.push(last.join(" | "));
+          if (last.length > 1) o.simplified?.(passageOf(row.at(-1)!));
+        }
         rows.push(row);
         added += Math.max(0, header.length - row.length);
       }
@@ -586,9 +601,6 @@ const isPluginBlock = (type: string) => /^plugin_[\w-]+$/.test(type) && type.sli
 const COLOR_MARKS = new Set(["textColor", "highlight"]);
 const isOptionColor = (c: unknown) => typeof c === "string" && (OPTION_COLORS as readonly string[]).includes(c);
 
-/** Longest equation kept, as in the editor. */
-const MAX_LATEX = 10_000;
-
 export class ContentError extends Error {}
 
 /** The address of a link chip or card: the rule of ordinary links, but refused aloud, as the block is nothing without it. */
@@ -607,7 +619,7 @@ function linkAddress(href: unknown): string {
 export function checkContent(json: unknown, userId: string, maxNodes = 20_000): ProseMirrorNode {
   let count = 0;
   const walk = (value: unknown, depth: number): ProseMirrorNode => {
-    if (++count > maxNodes || depth > 50) throw new ContentError("too large");
+    if (++count > maxNodes || depth > MAX_CONTENT_DEPTH) throw new ContentError("too large");
     if (!value || typeof value !== "object") throw new ContentError("not a node");
     const n = value as ProseMirrorNode;
     if (typeof n.type !== "string" || !(NODES.has(n.type) || isPluginBlock(n.type)))

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { parse, HTMLElement, TextNode, type Node } from "node-html-parser";
 import { MAX_TAB_TITLE, safeHref } from "@nibloft/shared";
 import type { ProseMirrorNode } from "./collab.js";
+import { fitContent, type Simplified } from "./import-fit.js";
 import type { ImportedFile, MarkdownLinks } from "./markdown-in.js";
 
 type Mark = { type: string; attrs?: Record<string, unknown> };
@@ -17,6 +18,8 @@ export interface HtmlInOptions {
   dataFile?: (mimeType: string, data: Buffer) => ImportedFile | null;
   /** Something left out or changed, for the report: "embed", "form"… */
   note?: (what: string, info?: string) => void;
+  /** A passage kept as plain text, for the report. */
+  simplified?: Simplified;
   /** The page's title when it is known otherwise (a Word document's file name): a first heading is left out only when it repeats it. */
   title?: string;
 }
@@ -94,7 +97,7 @@ export function parseHtml(html: string, o: HtmlInOptions = {}): HtmlPage {
       content = content.slice(1);
     }
   }
-  return { doc: { type: "doc", content }, title: title.slice(0, 500), icon };
+  return { doc: fitContent({ type: "doc", content }, o.simplified), title: title.slice(0, 500), icon };
 }
 
 function plain(n: ProseMirrorNode): string {
