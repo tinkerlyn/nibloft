@@ -45,6 +45,7 @@ const DEFAULT_SETTINGS: ReaderSettings = {
   quoteTarget: "side-pane",
 };
 
+type Position = Pick<ReadingState, "page" | "offset" | "zoom">;
 type Zoom = { mode: "fit-width" | "fit-page" } | { mode: "custom"; value: number };
 const zoomOf = (z: ReaderZoom | null | undefined): Zoom | null =>
   z === "fit-width" || z === "fit-page" ? { mode: z } : typeof z === "number" ? { mode: "custom", value: clampScale(z) } : null;
@@ -84,6 +85,19 @@ function PdfReader({ info, embedded }: { info: FileInfo; embedded: boolean }) {
   const url = info.file.url;
   const { loaded, error, progress } = usePdfDocument(url);
   const online = useOnline();
+  // Both asked for with the file, so that it opens where the reader stopped instead of going there once it shows.
+  useReaderSettings();
+  const attachmentId = info.file.id;
+  const [reading, setReading] = useState<Position | null | undefined>(undefined);
+  useEffect(() => {
+    let alive = true;
+    api<{ readingState: ReadingState | null }>(`/attachments/${attachmentId}/reading-state`)
+      .then((r) => alive && setReading(r.readingState))
+      .catch(() => alive && setReading(null));
+    return () => {
+      alive = false;
+    };
+  }, [attachmentId]);
   if (error)
     return (
       <div className="flex h-full flex-col">
@@ -103,10 +117,21 @@ function PdfReader({ info, embedded }: { info: FileInfo; embedded: boolean }) {
       </div>
     );
   if (!loaded) return <ReaderSkeleton info={info} progress={progress} embedded={embedded} />;
-  return <ReaderSession info={info} loaded={loaded} embedded={embedded} />;
+  return <ReaderSession info={info} loaded={loaded} embedded={embedded} reading={reading} onRead={setReading} />;
 }
 
-function ReaderSession({ info, loaded, embedded }: { info: FileInfo; loaded: LoadedPdf; embedded: boolean }) {
+interface OpenPdf {
+  info: FileInfo;
+  loaded: LoadedPdf;
+  embedded: boolean;
+  /** Where the reader stopped, once known; null for a file not read before. */
+  reading: Position | null | undefined;
+  /** Kept for when the reader starts again with the file open (ReaderSession). */
+  onRead: (position: Position) => void;
+}
+
+function ReaderSession(props: OpenPdf) {
+  const { info } = props;
   const { user } = useSession();
   const id = user?.id ?? "";
   const name = user?.name ?? "";
@@ -148,18 +173,19 @@ function ReaderSession({ info, loaded, embedded }: { info: FileInfo; loaded: Loa
   }, [epoch, qc, fileId, id, name, pageId, workspaceId, sha, filePage]);
   return store ? (
     <WaitContext.Provider value={wait}>
-      <ReaderContent key={store.key.at(-1)} info={info} loaded={loaded} embedded={embedded} store={store} />
+      <ReaderContent key={store.key.at(-1)} {...props} store={store} />
     </WaitContext.Provider>
   ) : null;
 }
 
-function ReaderContent({ info, loaded, embedded, store }: { info: FileInfo; loaded: LoadedPdf; embedded: boolean; store: AnnotationStore }) {
+function ReaderContent(props: OpenPdf & { store: AnnotationStore }) {
+  const { store } = props;
   const status = useAnnotationStatus(store);
   if (status.locked || !store.readable()) return <ReaderAccessLocked />;
-  return <ReaderView info={info} loaded={loaded} embedded={embedded} store={store} />;
+  return <ReaderView {...props} />;
 }
 
-function ReaderView({ info, loaded, embedded, store }: { info: FileInfo; loaded: LoadedPdf; embedded: boolean; store: AnnotationStore }) {
+function ReaderView({ info, loaded, embedded, reading, onRead, store }: OpenPdf & { store: AnnotationStore }) {
   const { doc } = loaded;
   const attachmentId = info.file.id;
   const { user } = useSession();
@@ -303,30 +329,19 @@ function ReaderView({ info, loaded, embedded, store }: { info: FileInfo; loaded:
     window.setTimeout(() => setFlashId((f) => (f === id ? null : f)), 1800);
   }, []);
   const [restored, setRestored] = useState(false);
-  const [reading, setReading] = useState<ReadingState | null | undefined>(undefined);
-  useEffect(() => {
-    let alive = true;
-    api<{ readingState: ReadingState | null }>(`/attachments/${attachmentId}/reading-state`)
-      .then((r) => alive && setReading(r.readingState))
-      .catch(() => alive && setReading(null));
-    return () => {
-      alive = false;
-    };
-  }, [attachmentId]);
   useLayoutEffect(() => {
     if (restored || !view.width || reading === undefined || !settingsQuery.data) return;
     if (annotationTarget || pageTarget) return setRestored(true);
-    if (reading) {
+    const el = scroller.current;
+    if (reading && el) {
       const z = zoomOf(reading.zoom);
-      if (z) setZoom(z);
-      // Once laid out at that zoom.
-      requestAnimationFrame(() => {
-        const el = scroller.current;
-        if (el) el.scrollTop = Math.round(yOf(layoutRef.current, reading.page, reading.offset));
-        setRestored(true);
-      });
-    } else setRestored(true);
-  }, [restored, view.width, reading, settingsQuery.data, annotationTarget, pageTarget]);
+      // Comes back here once laid out at that zoom, still before anything shows.
+      if (z && JSON.stringify(z) !== JSON.stringify(zoom)) return setZoom(z);
+      el.scrollTop = Math.round(yOf(layoutRef.current, reading.page, reading.offset)) - PAGE_MARGIN;
+      setScroll({ top: el.scrollTop });
+    }
+    setRestored(true);
+  }, [restored, view.width, reading, zoom, settingsQuery.data, annotationTarget, pageTarget]);
   // A link to a page, or to an annotation (again when the same link is followed again).
   const measured = view.width > 0;
   useEffect(() => {
@@ -350,13 +365,12 @@ function ReaderView({ info, loaded, embedded, store }: { info: FileInfo; loaded:
     if (!restored || !layout.tops.length) return;
     const { page, offset } = locate(layout, scroll.top + PAGE_MARGIN);
     const timer = window.setTimeout(() => {
-      void api(`/attachments/${attachmentId}/reading-state`, {
-        method: "PUT",
-        body: { page, offset: Math.round(offset * 1000) / 1000, zoom: zoomSetting, at: new Date().toISOString() },
-      }).catch(() => undefined);
+      const position = { page, offset: Math.round(offset * 1000) / 1000, zoom: zoomSetting };
+      onRead(position);
+      void api(`/attachments/${attachmentId}/reading-state`, { method: "PUT", body: { ...position, at: new Date().toISOString() } }).catch(() => undefined);
     }, 1200);
     return () => window.clearTimeout(timer);
-  }, [scroll.top, zoomSetting, restored, attachmentId, layout]);
+  }, [scroll.top, zoomSetting, restored, attachmentId, layout, onRead]);
 
   // Tools, panels.
   const [chosenTool, setTool] = useState<Tool>("select");
