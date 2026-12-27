@@ -44,7 +44,8 @@ export function normalizeHref(raw: string): string | null {
   if (INTERNAL_HREF.test(text)) return text;
   // An explicitly pasted network address becomes an absolute HTTPS link.
   if (/^\/\/[^/\\]/.test(text) && !/\s/.test(text)) return linkHref(`https:${text}`);
-  if (/^[^\s@/:]+@[^\s@/]+\.[^\s@/]+$/.test(text)) return `mailto:${text}`;
+  // An e-mail address: one "@", then a domain with a dot inside it.
+  if (/^[^\s@/:]+@[^\s@/]+$/.test(text) && text.slice(text.indexOf("@") + 2, -1).includes(".")) return `mailto:${text}`;
   const href = linkHref(text);
   return href && !/\s/.test(href) ? href : null;
 }

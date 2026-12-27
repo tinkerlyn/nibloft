@@ -119,7 +119,7 @@ export const mobileRedirectUriSchema = z
     if (url.protocol === "https:") return value === url.href && !!url.hostname;
     const scheme = url.protocol.slice(0, -1);
     return (
-      (scheme === "nibloft" || /^[a-z][a-z0-9.-]*\.[a-z][a-z0-9.-]*$/.test(scheme)) &&
+      (scheme === "nibloft" || (/^[a-z][a-z0-9.-]*$/.test(scheme) && /\.[a-z]/.test(scheme))) &&
       !["about", "data", "javascript", "file", "http", "blob"].includes(scheme) &&
       value === url.href &&
       url.pathname.startsWith("/") &&
