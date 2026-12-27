@@ -271,7 +271,13 @@ export function TopBar({
               <ExternalLink size={15} className="text-neutral-500" /> {t("reader.openOriginal")}
             </a>
             {!embedded && hasSplitRoom() && (
-              <button type="button" role="menuitem" className={menuRow} onClick={() => openInSidePane(`/page/${info.page.id}`)}>
+              <button
+                type="button"
+                role="menuitem"
+                className={menuRow}
+                onClick={() => openInSidePane(`/page/${info.page.id}`)}
+                data-prefetch={`/page/${info.page.id}`}
+              >
                 <Columns2 size={15} className="text-neutral-500" />{" "}
                 <span className="truncate">{t("reader.openPageToSide", { page: pageTitle(info.page.title) })}</span>
               </button>

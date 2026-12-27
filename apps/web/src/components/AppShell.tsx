@@ -44,6 +44,7 @@ import { SplitView } from "./SplitView";
 import { SidebarToolbar } from "./SidebarToolbar";
 import { SyncStatus } from "./SyncStatus";
 import { useLiveEvents } from "../lib/live";
+import { usePrefetch } from "../lib/prefetch";
 import { PageGlyph, pageIcon } from "../lib/icons";
 import { IconPanel, remember } from "./IconPicker";
 
@@ -73,6 +74,7 @@ export function AppShell() {
   usePluginPageCache();
   useLiveEvents(!!user);
   useTabsSync(user?.id);
+  usePrefetch();
   const [creatingWorkspace, setCreatingWorkspace] = useState<string>();
   const [unconfirmedWorkspace, setUnconfirmedWorkspace] = useState<{ scope: string; outcome?: UnconfirmedWorkspace }>();
   const [searching, setSearching] = useState(false);

@@ -222,6 +222,7 @@ export function CalendarGrid({
                     onClick={() => navigate(entry.href)}
                     title={[entry.row.title || t("common.untitled"), entry.hint].filter(Boolean).join(" · ")}
                     data-row={entry.row.id}
+                    data-prefetch={entry.href}
                     className={`cursor-pointer truncate rounded px-1 py-0.5 text-[11px] leading-tight shadow-sm hover:brightness-95 sm:text-xs ${isFirst ? "" : "-ml-1 rounded-l-none border-l-0 sm:-ml-1.5"} ${isLast ? "" : "-mr-1 rounded-r-none border-r-0 sm:-mr-1.5"} ${
                       entry.color
                         ? OPTION_CLASSES[entry.color]

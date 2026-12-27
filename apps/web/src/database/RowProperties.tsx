@@ -9,10 +9,10 @@ import {
   type PropertiesView,
   type SelectOption,
 } from "@nibloft/shared";
-import { api, apiWithSource } from "../lib/api";
-import { isQueuedAccessRefusal, isQueuedPageHeld, observeQueuedPageAccess, useOfflineQueue, withQueuedRow } from "../lib/offline";
+import { api } from "../lib/api";
+import { isQueuedPageHeld, useOfflineQueue, withQueuedRow } from "../lib/offline";
 import { Cell } from "./Cell";
-import { cellMutation, dbKey, rowFromDatabase, rowKey, useCellEdits, type RowData } from "./hooks";
+import { cellMutation, dbKey, rowFromDatabase, rowKey, rowQuery, useCellEdits, type RowData } from "./hooks";
 import { PropertyIcon } from "./icons";
 import { newOption } from "./OptionPicker";
 import { t } from "@nibloft/shared";
@@ -55,18 +55,7 @@ export function RowProperties({
   const { pending } = useOfflineQueue();
   const withEdits = useCellEdits(databaseId);
   const q = useQuery({
-    queryKey: key,
-    queryFn: async () => {
-      const hold = observeQueuedPageAccess(rowId);
-      try {
-        const { data, fromOffline } = await apiWithSource<RowData>(`/databases/${databaseId}/rows/${rowId}`);
-        if (!fromOffline && !atLeast(data.role, "editor")) hold();
-        return data;
-      } catch (error) {
-        if (isQueuedAccessRefusal(error)) hold();
-        throw error;
-      }
-    },
+    ...rowQuery(databaseId, rowId),
     // Opened from a view of its database: what that view has shows until the answer.
     placeholderData: () => rowFromDatabase(qc, databaseId, rowId),
     // Values on their way to the server, or changed offline, show until the server has them.

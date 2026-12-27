@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { dayString, type TaskEntry, type TasksResponse } from "@nibloft/shared";
 import { api } from "../lib/api";
 
@@ -10,16 +10,19 @@ export interface TaskFilters {
 
 export const tasksKey = ["tasks"] as const;
 
-/** Every to-do of the pages one can read, refreshed when the list comes back into view. */
-export function useTasks(filters: TaskFilters = {}, opts: { enabled?: boolean } = {}) {
+export function tasksQuery(filters: TaskFilters = {}) {
   const params = new URLSearchParams();
   if (filters.workspaceId) params.set("workspaceId", filters.workspaceId);
   if (filters.mine) params.set("mine", "1");
   if (filters.dated) params.set("dated", "1");
   const query = params.toString();
+  return queryOptions({ queryKey: [...tasksKey, query], queryFn: () => api<TasksResponse>(`/tasks${query ? `?${query}` : ""}`) });
+}
+
+/** Every to-do of the pages one can read, refreshed when the list comes back into view. */
+export function useTasks(filters: TaskFilters = {}, opts: { enabled?: boolean } = {}) {
   return useQuery({
-    queryKey: [...tasksKey, query],
-    queryFn: () => api<TasksResponse>(`/tasks${query ? `?${query}` : ""}`),
+    ...tasksQuery(filters),
     enabled: opts.enabled ?? true,
     staleTime: 0,
     // Changing a filter keeps the list on screen until the new one is there.

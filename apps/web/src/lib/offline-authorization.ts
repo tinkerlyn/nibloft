@@ -522,6 +522,17 @@ export function recordPageAuthorization(id: string, workspaceId: string, editabl
   return true;
 }
 
+/**
+ * Whether taking note of a page can fence what is on screen: it moved to another space, its role was lowered, or
+ * nothing is known yet of its space, which may turn out to be one the person isn't in.
+ */
+export function wouldTakeAccess(id: string, workspaceId: string, canWrite: boolean) {
+  const owner = current();
+  const previous = owner?.pages.get(id);
+  if (previous && (previous.workspaceId !== workspaceId || (!canWrite && (previous.editable || previous.canUnlock)))) return true;
+  return !!owner && !owner.deniedWorkspaces.has(workspaceId) && ["unknown", "locked"].includes(owner.workspaces.get(workspaceId)?.kind ?? "unknown");
+}
+
 /** Retain the workspace of an admitted cached page for its editor and outbox after a legacy restart. */
 export function recordCachedPageAuthorization(id: string, workspaceId: string, editable: boolean, canUnlock?: boolean) {
   const owner = current();

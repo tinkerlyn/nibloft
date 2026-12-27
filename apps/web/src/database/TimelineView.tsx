@@ -153,7 +153,12 @@ export function TimelineView(props: MoreViewProps) {
         style={{ height: ROW_HEIGHT }}
         data-row={row.id}
       >
-        <button onClick={() => navigate(rowHref(row))} className={`${titleCol} text-left hover:underline`} title={row.title || t("common.untitled")}>
+        <button
+          onClick={() => navigate(rowHref(row))}
+          data-prefetch={rowHref(row)}
+          className={`${titleCol} text-left hover:underline`}
+          title={row.title || t("common.untitled")}
+        >
           <RowTitle row={row} />
         </button>
         <div
@@ -189,6 +194,7 @@ export function TimelineView(props: MoreViewProps) {
               role="button"
               aria-label={row.title || t("common.untitled")}
               data-bar={row.id}
+              data-prefetch={rowHref(row)}
               onPointerDown={(e) => startDrag(e, row, "move")}
               onPointerMove={onPointerMove}
               onPointerUp={() => onPointerUp(row)}

@@ -2,8 +2,8 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { FileText, Search } from "lucide-react";
-import { intlLocale, librarySpaces, selectLibraryPages, t, type LibrarySort, type LibraryPage as Entry } from "@nibloft/shared";
-import { api } from "../lib/api";
+import { intlLocale, librarySpaces, selectLibraryPages, t, type LibrarySort } from "@nibloft/shared";
+import { libraryQuery } from "../lib/queries";
 import { RowGlyph } from "../lib/icons";
 import { pageTitle } from "../lib/tree";
 import { Select } from "../components/ui";
@@ -12,7 +12,7 @@ const dateFmt = () => new Intl.DateTimeFormat(intlLocale(), { dateStyle: "medium
 
 /** Every page and database the reader can open, to search, sort and filter. */
 export function LibraryPage() {
-  const all = useQuery({ queryKey: ["library"], queryFn: async () => (await api<{ pages: Entry[] }>("/pages/all")).pages });
+  const all = useQuery(libraryQuery);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<LibrarySort>("updated");
   const [kind, setKind] = useState<"all" | "page" | "database">("all");

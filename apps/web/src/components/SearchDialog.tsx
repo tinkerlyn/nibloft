@@ -16,6 +16,7 @@ import { api } from "../lib/api";
 import { useClosing } from "./ui";
 import { hasTypedBody } from "../page-types/type";
 import { PageGlyph } from "../lib/icons";
+import { restOn } from "../lib/prefetch";
 import { useUserDirectory, useWorkspaces } from "../lib/queries";
 import { useSession } from "../lib/session";
 import { currentActions, matchActions, recentActions, runAction, type Action } from "../lib/actions";
@@ -225,6 +226,10 @@ export function SearchDialog({ onClose, initial }: { onClose: () => void; initia
   useEffect(() => {
     listRef.current?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
   }, [active]);
+  // Reached with the arrow keys, or first in the list: Enter opens it.
+  const chosen = items[active];
+  const chosenPath = chosen?.kind === "page" ? resultPath(chosen.result) : null;
+  useEffect(() => restOn(chosenPath), [chosenPath]);
 
   const setFilter = <K extends keyof SearchFilters>(key: K, value: SearchFilters[K] | undefined) =>
     setFilters((f) => {
@@ -499,6 +504,7 @@ export function SearchDialog({ onClose, initial }: { onClose: () => void; initia
             return (
               <li
                 key={`${r.id}:${r.file?.id ?? ""}`}
+                data-prefetch={resultPath(r)}
                 id={`nt-palette-${i}`}
                 data-index={i}
                 role="option"

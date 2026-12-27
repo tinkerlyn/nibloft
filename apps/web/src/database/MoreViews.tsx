@@ -115,6 +115,7 @@ export function ListView(props: MoreViewProps) {
           key={row.id}
           onClick={(e) => !(e.target as HTMLElement).closest("a") && navigate(rowHref(row))}
           aria-label={row.title || t("common.untitled")}
+          data-prefetch={rowHref(row)}
           className="flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-0.5 rounded px-2 py-1.5 hover:bg-neutral-50 dark:hover:bg-neutral-800/60"
         >
           <span className="min-w-0 flex-1 truncate font-medium">
@@ -201,6 +202,7 @@ export function GalleryView(props: MoreViewProps) {
       key={row.id}
       onClick={(e) => !(e.target as HTMLElement).closest("a") && navigate(rowHref(row))}
       aria-label={row.title || t("common.untitled")}
+      data-prefetch={rowHref(row)}
       className={`${card} flex cursor-pointer flex-col hover:bg-neutral-50 dark:hover:bg-neutral-700/60`}
     >
       {preview && (

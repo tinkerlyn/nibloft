@@ -90,7 +90,7 @@ export function PageMenu({
     return createPortal(<FileImportDialog workspaceId={page.workspaceId} parent={{ id: page.id, title: page.title }} onClose={onClose} />, document.body);
   return (
     <Popover anchor={element} onClose={onClose} width={260}>
-      <div role="menu" aria-label={t("page.options")} data-page-menu>
+      <div role="menu" aria-label={t("page.options")} data-page-menu data-prefetch={`/page/${page.id}`}>
         {sidebarPageMenuActions({ editable, move: movable, duplicate: canDuplicate, imports: page.kind === "page" && hasDocumentBody(page) }).map((action) => {
           switch (action) {
             case "favorite":

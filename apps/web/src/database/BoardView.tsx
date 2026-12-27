@@ -168,6 +168,7 @@ export function BoardView({
               if (!(e.target as HTMLElement).closest("a")) navigate(rowHref(row));
             }}
             aria-label={row.title || t("common.untitled")}
+            data-prefetch={rowHref(row)}
             className={`cursor-pointer rounded-md border border-neutral-200 bg-white p-2 shadow-sm hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-800 dark:hover:bg-neutral-700/70 ${dragging?.rowId === row.id ? "opacity-50" : ""}`}
           >
             <div className="font-medium">

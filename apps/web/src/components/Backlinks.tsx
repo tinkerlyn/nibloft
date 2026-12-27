@@ -2,19 +2,15 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Link2 } from "lucide-react";
-import { t, type Backlink } from "@nibloft/shared";
-import { api } from "../lib/api";
+import { t } from "@nibloft/shared";
+import { backlinksQuery } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
 import { PageGlyph } from "../lib/icons";
 
 /** "Linked from": the pages that link to or mention this one. Hidden when there are none. */
 export function Backlinks({ pageId, compact = false }: { pageId: string; compact?: boolean }) {
   const [open, setOpen] = useState(true);
-  const links = useQuery({
-    queryKey: ["backlinks", pageId],
-    queryFn: async () => (await api<{ pages: Backlink[] }>(`/pages/${pageId}/backlinks`)).pages,
-    staleTime: 0,
-  });
+  const links = useQuery(backlinksQuery(pageId));
   if (!links.data?.length) return null;
   return (
     <section className={`${compact ? "mt-2" : "mt-12 border-t border-neutral-200 pt-4 dark:border-neutral-800"}`} data-backlinks>

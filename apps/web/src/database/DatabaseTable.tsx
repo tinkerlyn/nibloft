@@ -402,7 +402,12 @@ export function TableView({
                 )}
               </div>
               {visible.map((c) => (
-                <div key={c.prop.id} style={{ width: widthOf(c) }} className="relative shrink-0 border-r border-neutral-200 dark:border-neutral-800">
+                <div
+                  key={c.prop.id}
+                  style={{ width: widthOf(c) }}
+                  className="relative shrink-0 border-r border-neutral-200 dark:border-neutral-800"
+                  data-prefetch={c.prop.type === "title" ? rowHref(row) : undefined}
+                >
                   {c.prop.type === "title" && (row.icon || node || isTypedBody(row.pageType)) ? (
                     // The row's page icon sits between any sub-item indent and the title.
                     <div className="flex items-start">

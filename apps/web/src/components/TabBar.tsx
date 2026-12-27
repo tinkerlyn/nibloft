@@ -320,6 +320,7 @@ function TabItem({
       title={title}
       draggable
       data-tab={tab.id}
+      data-prefetch={tab.path}
       data-tab-pinned={tab.pinned || undefined}
       data-tab-active={active || undefined}
       onClick={onSelect}
@@ -407,7 +408,7 @@ function TabMenu({
     "flex w-full items-center gap-2 whitespace-nowrap rounded px-2 py-1.5 text-left hover:bg-neutral-100 disabled:opacity-40 disabled:hover:bg-transparent dark:hover:bg-neutral-800";
   return (
     <Popover anchor={element} onClose={onClose} width={240}>
-      <div role="menu" aria-label={t("tabs.label")} data-tab-menu>
+      <div role="menu" aria-label={t("tabs.label")} data-tab-menu data-prefetch={tab.path}>
         <button role="menuitem" className={item} onClick={run(() => updateTabs((st) => togglePin(st, tab.id)))}>
           <span className="flex w-4 justify-center text-neutral-500">{tab.pinned ? <PinOff size={15} /> : <Pin size={15} />}</span>
           {tab.pinned ? t("tabs.unpin") : t("tabs.pin")}
