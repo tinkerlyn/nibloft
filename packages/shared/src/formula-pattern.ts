@@ -59,6 +59,7 @@ const PER_CHARACTER = 5;
 const PER_FACT = 4;
 const PER_LOOKUP = 20;
 const PER_LOOK = 5;
+const PER_SYMBOL = 80;
 const PER_RUN = 10;
 const PER_STATE = 80;
 const PER_INSTRUCTION = 5;
@@ -115,10 +116,13 @@ interface Program {
   fresh: Int32Array;
   /** Bytes of a state, a multiple of 4. */
   width: number;
-  /** Which facts of FACT_KINDS it asks for, as bits, which looks, and its RUN instructions. */
+  /** Which facts of FACT_KINDS it asks for, as bits, which looks, and its RUN instructions, with the number of each. */
   facts: number;
   looks: number[];
   runs: number[];
+  runNumbers: Int32Array;
+  /** How many RUN instructions the programs before it have: the pattern's own comes first, then its looks. */
+  runBase: number;
   hasFresh: boolean;
   /** Units to compute a state from the next one. */
   stepCost: number;
@@ -342,6 +346,9 @@ function compile(src: string, captures: boolean): Pattern {
     emit(root);
     add(Op.MATCH);
 
+    const runNumbers = new Int32Array(op.length);
+    runs.forEach((pc, run) => (runNumbers[pc] = run));
+
     // Where each instruction's bytes are in a state.
     let width = 0;
     let stepCost = PER_STATE;
@@ -369,6 +376,8 @@ function compile(src: string, captures: boolean): Pattern {
       facts,
       looks: [...usedLooks],
       runs,
+      runNumbers,
+      runBase: 0,
       hasFresh: inside.includes(true),
       stepCost,
       automaton: undefined,
@@ -376,6 +385,11 @@ function compile(src: string, captures: boolean): Pattern {
   }
 
   const main = program(parsed.root, 1);
+  let runs = 0;
+  for (const each of [main, ...looks.map((look) => look.program)]) {
+    each.runBase = runs;
+    runs += each.runs.length;
+  }
 
   // Classes of characters: cut the characters wherever a set starts or ends, then tell the pieces apart by their sets.
   const cuts = new Set([0]);
@@ -449,10 +463,19 @@ function lastAtMost(sorted: Int32Array, value: number): number {
 
 /** Symbols fit in 14 bits, states in 17: together the key of a transition, a positive 32-bit integer. */
 const SYMBOL_BITS = 14;
+const STATE_BITS = 17;
 /** An automaton that grows larger than this is dropped after use. */
 const KEPT_BYTES = 1 << 16;
 const KEPT_TRANSITIONS = 1 << 11;
+/** The same for the symbols it has numbered, about 50 bytes each. */
+const KEPT_SYMBOLS = 1 << 11;
 const KEPT_PATTERNS = 100;
+/**
+ * What one cell may add, so that numbers never outgrow their bits: with what earlier cells left, they still fit. The
+ * work would allow more only with many texts that all differ in what the pattern asks.
+ */
+const CELL_SYMBOLS = (1 << SYMBOL_BITS) - KEPT_SYMBOLS;
+const CELL_TRANSITIONS = (1 << STATE_BITS) - KEPT_TRANSITIONS - 2;
 
 /** The states of a program met so far, and which one follows from which. */
 class Automaton {
@@ -471,8 +494,13 @@ class Automaton {
   private cell = 0;
   /** Transitions this cell has used. */
   private usedByCell = 0;
-  /** Symbols of patterns that look around or count, in steps: earlier symbol and 16 more facts, to symbol. */
-  readonly refined: Map<number, number>[] = [];
+  /**
+   * Symbols of patterns that look around or count, in steps: earlier symbol and 16 more facts, to symbol. With the cell
+   * that last used each symbol, and how many this cell has used.
+   */
+  private readonly refined: { numbers: Map<number, number>; cells: number[]; usedByCell: number }[] = [];
+  private symbols = 0;
+  private symbolsByCell = 0;
 
   constructor(private readonly width: number) {
     this.pool = new Uint8Array(width * 16);
@@ -482,26 +510,41 @@ class Automaton {
 
   /** To drop before a cell starts to use it: whatever that cell does is counted the same. */
   get large() {
-    return this.used > KEPT_TRANSITIONS || this.used * this.width > KEPT_BYTES;
+    return this.used > KEPT_TRANSITIONS || this.used * this.width > KEPT_BYTES || this.symbols > KEPT_SYMBOLS;
   }
 
   /** To drop although the cell goes on: decided by what this cell did alone, since it pays again for what is dropped. */
   get largeForCell() {
-    return this.usedByCell > KEPT_TRANSITIONS || this.usedByCell * this.width > KEPT_BYTES;
+    return this.usedByCell > KEPT_TRANSITIONS || this.usedByCell * this.width > KEPT_BYTES || this.symbolsByCell > KEPT_SYMBOLS;
   }
 
   newCell() {
     this.cell++;
     this.usedByCell = 0;
+    this.symbolsByCell = 0;
+    for (const step of this.refined) step.usedByCell = 0;
   }
 
   /** A symbol told apart further by up to 16 facts. */
-  refine(level: number, symbol: number, bits: number): number {
-    const map = (this.refined[level] ??= new Map());
+  refine(level: number, symbol: number, bits: number, work: PatternWork): number {
+    const step = (this.refined[level] ??= { numbers: new Map(), cells: [], usedByCell: 0 });
     const key = symbol * 0x10000 + bits;
-    let refined = map.get(key);
-    if (refined === undefined) map.set(key, (refined = map.size));
+    let refined = step.numbers.get(key);
+    if (refined !== undefined && step.cells[refined] === this.cell) return refined;
+    // New to this cell, numbered before or not.
+    spend(work, PER_SYMBOL);
+    if (++step.usedByCell > CELL_SYMBOLS) throw new PatternWorkError();
+    this.symbolsByCell++;
+    if (refined === undefined) {
+      step.numbers.set(key, (refined = step.numbers.size));
+      this.symbols++;
+    }
+    step.cells[refined] = this.cell;
     return refined;
+  }
+
+  private countTransition() {
+    if (++this.usedByCell > CELL_TRANSITIONS) throw new PatternWorkError();
   }
 
   /** Room for one more state, at the end of the pool. */
@@ -556,11 +599,12 @@ class Automaton {
     const slot = this.slot(key);
     if (this.keys[slot] !== key) return -1;
     this.stamps[slot] = this.cell;
-    this.usedByCell++;
+    this.countTransition();
     return this.targets[slot]!;
   }
 
   learn(key: number, target: number) {
+    this.countTransition();
     if (this.used * 2 >= this.keys.length) {
       const { keys, targets, stamps } = this;
       this.keys = new Int32Array(keys.length * 4).fill(-1);
@@ -579,7 +623,6 @@ class Automaton {
     this.targets[slot] = target;
     this.stamps[slot] = this.cell;
     this.used++;
-    this.usedByCell++;
   }
 }
 
@@ -592,10 +635,10 @@ let symbols = new Int32Array(256);
 /** State of each place, for the pattern (0) and each of its looks. */
 const stateBuffers: Int32Array[] = [];
 /**
- * For each RUN of the pattern being followed, by place in reading order: the nearest place from there on, over characters
+ * For each RUN of the pattern being followed, one after the other, by place in reading order: the nearest place from there on, over characters
  * of its set only, where the instruction after it can succeed.
  */
-const nearBuffers: Int32Array[] = [];
+let nearest = new Int32Array(256);
 /** Whether each RUN can read one or more characters at the place being computed. */
 const runHolds: boolean[] = [];
 const NOWHERE = 0x7fffffff;
@@ -684,17 +727,21 @@ class Reading {
       for (let place = 0; place <= n; place++) {
         let bits = 0;
         for (let i = first; i < last; i++) bits = bits * 2 + (this.lookHolds(looks[i]!, place) ? 1 : 0);
-        symbols[place] = automaton.refine(level, symbols[place]!, bits);
+        symbols[place] = automaton.refine(level, symbols[place]!, bits, this.work);
       }
     }
 
     const { members, classCount } = this.pattern;
     const lengths = runs.map(() => 0);
-    const near = runs.map((_, run) => {
-      const places = scratch(nearBuffers, this.runBase(buffer) + run, n + 2);
-      places[n + 1] = NOWHERE;
-      return places;
-    });
+    // Where the places of its first RUN start. The programs of a pattern are swept in another order than they are numbered.
+    const near = program.runBase * (n + 2);
+    const needed = near + runs.length * (n + 2);
+    if (nearest.length < needed) {
+      const larger = new Int32Array(Math.max(needed, nearest.length * 2));
+      larger.set(nearest);
+      nearest = larger;
+    }
+    for (let run = 1; run <= runs.length; run++) nearest[near + run * (n + 2) - 1] = NOWHERE;
     let state = 0;
     // `order` is the place in reading order, from the end.
     for (let order = n; order >= 0; order--) {
@@ -707,10 +754,10 @@ class Reading {
           const pc = runs[run]!;
           const length = (lengths[run] = order < n && members[x[pc]! * classCount + classes[read]!] ? lengths[run]! + 1 : 0);
           const least = y[pc]! || 1;
-          runHolds[run] = length >= least && near[run]![order + least]! <= (z[pc] === -1 ? n : order + z[pc]!);
+          runHolds[run] = length >= least && nearest[near + run * (n + 2) + order + least]! <= (z[pc] === -1 ? n : order + z[pc]!);
           bits = bits * 2 + (runHolds[run] ? 1 : 0);
           if (run % 16 === 15 || run === runs.length - 1) {
-            symbol = automaton.refine(level + (run >> 4), symbol, bits);
+            symbol = automaton.refine(level + (run >> 4), symbol, bits, this.work);
             bits = 0;
           }
         }
@@ -728,22 +775,15 @@ class Reading {
       states[place] = state = next;
       for (let run = 0; run < runs.length; run++) {
         const succeeds = automaton.pool[state * width + at[runs[run]! + 1]!] === 1;
-        near[run]![order] = succeeds ? order : lengths[run] ? near[run]![order + 1]! : NOWHERE;
+        const here = near + run * (n + 2) + order;
+        nearest[here] = succeeds ? order : lengths[run] ? nearest[here + 1]! : NOWHERE;
       }
     }
   }
 
-  /** Where the RUN instructions of a program start among those of the whole pattern. */
-  private runBase(buffer: number): number {
-    const { looks, program } = this.pattern;
-    let base = buffer ? program.runs.length : 0;
-    for (let i = 0; i < buffer - 1; i++) base += looks[i]!.program.runs.length;
-    return base;
-  }
-
   /** Computes the state of a place from the state of the place that follows it in reading order. */
   private step(program: Program, automaton: Automaton, following: number, place: number): number {
-    const { op, x, y, at, fresh, direction, width } = program;
+    const { op, x, y, at, fresh, direction, width, runNumbers } = program;
     const { members, classCount } = this.pattern;
     const cur = automaton.reserve();
     const { pool } = automaton;
@@ -772,7 +812,7 @@ class Reading {
             yes = pool[cur + where[pc + 1]!]! || (can(x[pc]!) && pool[after + at[pc]!]!);
             break;
           case Op.RUN:
-            yes = (y[pc] === 0 && pool[cur + where[pc + 1]!]!) || runHolds[program.runs.indexOf(pc)]!;
+            yes = (y[pc] === 0 && pool[cur + where[pc + 1]!]!) || runHolds[runNumbers[pc]!]!;
             break;
           case Op.SPLIT:
             yes = pool[cur + where[pc + 1]!]! || pool[cur + where[y[pc]!]!]!;
@@ -871,14 +911,14 @@ class Reading {
           break;
         }
         case Op.RUN: {
-          const near = nearBuffers[this.runBase(buffer) + program.runs.indexOf(pc)]!;
+          const near = (program.runBase + program.runNumbers[pc]!) * (n + 2);
           const row = x[pc]! * classCount;
           let order = direction === 1 ? place : n - place;
           const last = z[pc] === -1 ? n : order + z[pc]!;
           // The least number of characters, then on for as long as there is a place further on to leave from.
           const least = order + y[pc]!;
           while (order < least || greedy[pc] || !pool[base + where[pc + 1]!]) {
-            if (order >= least && (order >= last || near[order + 1]! > last || !members[row + classes[direction === 1 ? place : place - 1]!])) break;
+            if (order >= least && (order >= last || nearest[near + order + 1]! > last || !members[row + classes[direction === 1 ? place : place - 1]!])) break;
             order++;
             place += direction;
             base = states[place]! * width;

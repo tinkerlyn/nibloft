@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Session } from "node:inspector/promises";
 import { test } from "node:test";
 import { evaluateDatabaseRows } from "../src/database-evaluation.js";
 import type { DatabaseProperty } from "../src/databases.js";
@@ -268,3 +269,109 @@ test("each formula column has an allowance of its own", () => {
   assert.deepEqual(row.values.Reads, { kind: "number", value: LONGEST });
   assert.equal(row.values.Costly?.kind, "error");
 });
+
+const sixteenAhead = Array.from({ length: 16 }, (_, i) => `(?=.{${i + 1}}a)`).join("");
+
+test("a cell that is refused leaves the results of others as they are", () => {
+  // The first rows go over the allowance after telling thousands of places apart. This text gave 18 when they were kept.
+  const pattern = `${sixteenAhead}|b|(?:b|x){300}`;
+  const refusedRows = Array.from({ length: 20 }, (_, i) => mixed("ab", 4_000, 102_720 + i));
+  const rows = [...refusedRows, "aabbaaaaabababbaabaabbaabbbabaabbabaaabaabaab"].map((Text) => ({ Text }));
+  const results = evaluated({ Count: `match(prop("Text"), ${JSON.stringify(pattern)}).length()` }, rows);
+  for (let i = 0; i < 20; i++) assert.equal(results.get(`row-${i}`)!.values.Count?.kind, "error");
+  assert.deepEqual(results.get("row-20")!.values.Count, { kind: "number", value: 19 });
+});
+
+test("a cell can go through any number of texts that differ in what a pattern asks", () => {
+  const pattern = `${sixteenAhead}|b`;
+  const work = patternWork();
+  work.left = 1e12;
+  for (let i = 0; i < 24; i++) {
+    const text = mixed("ab", 1_500, 500 + i);
+    assert.deepEqual(patternMatches(pattern, text, work), text.match(new RegExp(pattern, "g")));
+  }
+  endPatternWork(work);
+});
+
+/**
+ * What a unit stands for, counted: how often each block of the matcher's code ran, as the engine counts it for coverage,
+ * and the elements that the engine's own functions went through for it. A cost that isn't in the units shows here on any
+ * computer, whatever its speed.
+ */
+test("the units of a pattern are in proportion to what the matcher does", async () => {
+  const session = new Session();
+  session.connect();
+  await session.post("Profiler.enable");
+  await session.post("Profiler.startPreciseCoverage", { callCount: true, detailed: true });
+  // Only code compiled from here on has its blocks counted: a copy of the module.
+  const copy = "../src/formula-pattern.js?counted";
+  const matcher = (await import(copy)) as typeof import("../src/formula-pattern.js");
+  let elements = 0;
+  const undo: (() => void)[] = [];
+  const watch = (prototype: object, name: string, size: (self: ArrayLike<unknown>, args: number[]) => number) => {
+    const methods = prototype as Record<string, (...args: unknown[]) => unknown>;
+    const original = methods[name]!;
+    methods[name] = function (this: ArrayLike<unknown>, ...args: unknown[]) {
+      elements += size(this, args as number[]);
+      return original.apply(this, args);
+    };
+    undo.push(() => (methods[name] = original));
+  };
+  for (const name of ["indexOf", "includes", "find", "findIndex", "map", "slice", "fill"]) watch(Array.prototype, name, (self) => self.length);
+  const typed = Object.getPrototypeOf(Int32Array.prototype) as object;
+  for (const name of ["indexOf", "slice", "set"]) watch(typed, name, (self) => self.length);
+  watch(typed, "fill", (self, [, from = 0, to = self.length]) => to - from);
+
+  const measured: [string, number][] = [];
+  try {
+    for (const [name, use] of Object.entries(laborious)) {
+      await session.post("Profiler.takePreciseCoverage"); // Starts from zero.
+      elements = 0;
+      const work = matcher.patternWork();
+      const allowance = work.left;
+      try {
+        use(matcher, work);
+      } catch (error) {
+        if (!(error instanceof matcher.PatternWorkError)) throw error;
+      }
+      const units = allowance - work.left;
+      matcher.endPatternWork(work);
+      const { result } = await session.post("Profiler.takePreciseCoverage");
+      const code = result.find((script) => /formula-pattern\.[jt]s\?counted/.test(script.url));
+      assert.ok(code, "the matcher's code is counted");
+      const blocks = code.functions.reduce((sum, { ranges }) => sum + ranges.reduce((sum, { count }) => sum + count, 0), 0);
+      measured.push([name, (blocks + elements / 8) / units]);
+    }
+  } finally {
+    undo.forEach((restore) => restore());
+    session.disconnect();
+  }
+  for (const [name, perUnit] of measured) assert.ok(perUnit < 1.5, `${name}: ${perUnit.toFixed(2)} a unit`);
+});
+
+/** Each stresses another part of the matcher: many repetitions, looks, groups, states, characters. */
+const laborious: Record<string, (matcher: typeof import("../src/formula-pattern.js"), work: ReturnType<typeof patternWork>) => void> = Object.fromEntries(
+  (
+    [
+      ["counted repetitions, prepared", "(?:a{0,9}){9990}", () => ""],
+      ["counted repetitions, read", "((?:a{0,9}){900})", () => "aaaa"],
+      ["counted repetitions, read in what looks ahead", "(?:(?=((?:a{0,9}){9500}))){15}", () => ""],
+      ["counted repetitions that prefer few", "((?:a{0,9}?){900})b", () => "aaaab"],
+      ["counted repetitions on a text", "(?:a{0,30}b?){50}c", (i) => mixed("aaab", 300, i)],
+      ["looks", `${sixteenAhead}|c`, (i) => mixed("ab", 300, i)],
+      ["looks inside looks", "(?=(?=(?=(?=a.{9,20}b)a.{9,20}b)a.{9,20}b)a)", (i) => mixed("ab", 300, i)],
+      ["groups", "(?:(a)|(b)|(c)|(d)|(e)|(f)|(g)|(h)|(i)|(j)|(k)|(l)|(m)|(n)|(o)|(p)|(q)|(r))*", (i) => mixed("abcdefghijklmnopqr", 300, i)],
+      ["groups in what looks ahead", "(?=((a|b)*))", (i) => mixed("ab", 100, i)],
+      ["states", "(?:a|b)*a(?:a|b){12}c", (i) => mixed("ab", 3_000, i)],
+      ["short matches", "a?", (i) => mixed("ab", 3_000, i)],
+      ["letters of many alphabets", "[α-ω]+|[а-я]+|é", (i) => mixed("αωдяéx", 3_000, i)],
+      ["references", "(a+)(b+)\\1\\2c", (i) => mixed("aaab", 300, i)],
+      ["references after anything", "(.+)(?=.*\\1)x", (i) => mixed("abcd", 100, i)],
+    ] as const
+  ).map(([name, pattern, text]) => [
+    name,
+    (matcher, work) => {
+      for (let i = 0; i < 40; i++) matcher.patternReplace(pattern, text(i), "$1", true, work);
+    },
+  ]),
+);
