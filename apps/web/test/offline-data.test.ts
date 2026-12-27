@@ -54,6 +54,28 @@ beforeEach(() => {
   vi.stubGlobal("caches", { delete: deleteCache, open: async () => ({ put }) });
 });
 
+describe("an edit made right before the page is closed", () => {
+  it("is in this browser at once, and sent when the app is opened again", async () => {
+    const lib = await import("../src/lib/offline");
+    await lib.claimOfflineData("alice");
+    lib.keepPageEdit("alice", "/pages/two", { title: "Typed last" });
+    expect(changes()).toMatchObject([{ body: { title: "Offline edit" } }, { path: "/pages/two", method: "PATCH", body: { title: "Typed last" } }]);
+    expect(lib.isQueuedPageHeld("two")).toBe(false);
+    await lib.flush();
+    expect(api).toHaveBeenCalledWith("/pages/two", { method: "PATCH", body: { title: "Typed last" } });
+    expect(changes()).toEqual([]);
+  });
+
+  it("waits for a check of the access where the page's edits already do", async () => {
+    const lib = await import("../src/lib/offline");
+    await lib.claimOfflineData("alice");
+    lib.parkPageEdit("alice", "/pages/two", { icon: "x" });
+    lib.keepPageEdit("alice", "/pages/two", { title: "Typed last" });
+    expect(changes().at(-1)).toMatchObject({ path: "/pages/two", body: { title: "Typed last" } });
+    expect(lib.isQueuedPageHeld("two")).toBe(true);
+  });
+});
+
 describe("clearing stored offline data", () => {
   it("locks API copies on expiry and restores the editor documents and outbox to their owner", async () => {
     const { claimOfflineData, clearOfflineData, flush, isOfflineDataPaused, withQueuedPage } = await import("../src/lib/offline");

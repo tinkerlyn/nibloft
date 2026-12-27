@@ -251,6 +251,9 @@ the same list, naming the routes and places that go away when an administrator s
   else that opens a place says which with `data-prefetch="/page/<id>"`.
 - Offline (`lib/offline.ts` and the service worker): pages already opened are kept in the browser, page content
   merges when the connection returns (Yjs for Documents), and ordinary database changes wait in a queue and are replayed in order.
+  A browser drops what still waits to be written when a page is closed, so the last keys typed in a Document are put in
+  `localStorage` at that moment, and merged when it is opened again (`editor/document-journal.ts`). A page's title that
+  isn't saved yet goes to the queue of offline edits (`keepPageEdit` in `lib/offline.ts`).
   Images and other files are asked for each time, so that access is checked, but an `ETag` spares sending them again
   (`isNotModified` in the server's `http.ts`). Signing in or out empties the browser's own cache of
   them (`session-cookie.ts`), as it does the offline copies. The service worker removes the app's files of older versions after an update.
