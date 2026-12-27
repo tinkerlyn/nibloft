@@ -1,27 +1,42 @@
 import { useMemo, useState } from "react";
-import { Extension, type AnyExtension, type Editor } from "@tiptap/core";
+import { Extension, getSchema, type AnyExtension, type Editor } from "@tiptap/core";
 import Collaboration from "@tiptap/extension-collaboration";
 import { pluginNodeName, type ClientPluginInfo } from "@nibloft/shared";
 import { TextSelection } from "@tiptap/pm/state";
 import { getRelativeSelection, relativePositionToAbsolutePosition, ySyncPluginKey, yUndoPluginKey } from "@tiptap/y-tiptap";
 import type { Doc, RelativePosition, UndoManager } from "yjs";
-import { cursorBeforePause, keepUnknown, useUnknownBlocks } from "./unknownBlocks";
+import { baseExtensions } from "./extensions";
+import { cursorBeforePause, keepUnknown, useUnknownBlocks, type UnknownBlock } from "./unknownBlocks";
+
+/**
+ * The stand-ins an editor is made with: `met`, less what the plugins have by now. None if they make no schema, which the
+ * names are checked for: the page then stays as it is and takes no typing, rather than take the app down with it.
+ */
+export function standIns(met: readonly UnknownBlock[], plugins: ClientPluginInfo[]): { unknown: readonly UnknownBlock[]; failed: boolean } {
+  const known = new Set(plugins.flatMap((p) => p.blocks.map((block) => pluginNodeName(p.id, block.id))));
+  const unknown = met.filter(({ name }) => !known.has(name));
+  if (!unknown.length) return { unknown, failed: false };
+  try {
+    getSchema(baseExtensions({ collaborative: true, plugins, unknown }));
+    return { unknown, failed: false };
+  } catch (error) {
+    console.error("No editor with placeholders for", unknown, error);
+    return { unknown: [], failed: true };
+  }
+}
 
 /**
  * What a collaborative editor takes from the list of plugins: their blocks, on or off, and a stand-in (`unknown`) for each
- * block met in a page that neither they nor the app have. An editor can't change its blocks, so it is made again
+ * block met in this document that neither they nor the app have. An editor can't change its blocks, so it is made again
  * (`version`) when these are not the same any more: a plugin was installed, removed or updated, not just switched on or
- * off, or a page turned out to hold a block without one. `stuck`: the page holds something that can't have a stand-in.
+ * off, or the page turned out to hold a block without one. `stuck`: the page holds something that can't have a stand-in.
  */
-export function usePluginSchema(plugins: ClientPluginInfo[]) {
-  const met = useUnknownBlocks();
+export function usePluginSchema(plugins: ClientPluginInfo[], doc: Doc) {
+  const met = useUnknownBlocks(doc);
   const [stuck, onStuck] = useState(false);
   const blocks = useMemo(() => JSON.stringify(plugins.map(({ id, name, blocks }) => [id, name, blocks])), [plugins]);
-  const unknown = useMemo(() => {
-    const known = new Set(plugins.flatMap((p) => p.blocks.map((block) => pluginNodeName(p.id, block.id))));
-    return met.filter(({ name }) => !known.has(name));
-  }, [met, plugins]);
-  return { version: JSON.stringify(unknown) + blocks, unknown, stuck, onStuck };
+  const { unknown, failed } = useMemo(() => standIns(met, plugins), [met, plugins]);
+  return { version: JSON.stringify(unknown) + blocks, unknown, stuck: stuck || failed, onStuck };
 }
 
 /**
@@ -30,7 +45,13 @@ export function usePluginSchema(plugins: ClientPluginInfo[]) {
  */
 export function sharedDocument(document: Doc, onStuck: (stuck: boolean) => void, kept: KeptEditing): AnyExtension[] {
   return [
-    Extension.create({ name: "keepUnknown", priority: 1100, addProseMirrorPlugins: () => [keepUnknown(onStuck)] }),
+    Extension.create({
+      name: "keepUnknown",
+      priority: 1100,
+      addProseMirrorPlugins() {
+        return [keepUnknown({ onStuck, taken: new Set(this.editor.extensionManager.extensions.map(({ name }) => name)) })];
+      },
+    }),
     Collaboration.extend({
       addProseMirrorPlugins() {
         const undoManager = kept.undo?.doc === document ? kept.undo : null;

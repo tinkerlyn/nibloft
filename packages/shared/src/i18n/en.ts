@@ -1358,7 +1358,7 @@ export const en = {
   "editor.people": "People",
   "editor.placeholder": "Write, or type “/” for commands…",
   "editor.pluginsFailed": "Couldn't load the plugins, so the page can't open. Reload the page.",
-  "editor.unknownContent": "Part of this page can't be shown by this version of Nibloft, so the page can't be edited here. Nothing is lost. Reload the page.",
+  "editor.unknownContent": "Part of this page can't be shown by this version of Nibloft, so the page can't be edited here. Nothing is lost. Reload the page. If this message stays, the server's version doesn't know this content either.",
   "editor.presence": "{name} is on the page",
   "editor.reconnecting": "Reconnecting: changes are kept on this device",
   "editor.saving": "Saving…",

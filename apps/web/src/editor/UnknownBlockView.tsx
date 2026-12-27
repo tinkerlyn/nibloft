@@ -10,7 +10,8 @@ const PATIENCE = 2000;
 export function UnknownBlockView({ node, extension }: NodeViewProps) {
   const qc = useQueryClient();
   const { live } = extension.options as { live: boolean };
-  const plugin = /^plugin_(.+?)__/.exec(node.type.name)?.[1];
+  const name = live ? node.type.name : (node.attrs.name as string);
+  const plugin = /^plugin_([a-z][a-z0-9_]{1,39}?)__/.exec(name)?.[1];
   const ask = live && !!plugin;
   const [asking, setAsking] = useState(ask);
   useEffect(() => {
@@ -27,13 +28,7 @@ export function UnknownBlockView({ node, extension }: NodeViewProps) {
   }, [ask, qc]);
   const inline = node.isInline;
   return (
-    <NodeViewWrapper
-      as={inline ? "span" : "div"}
-      className={inline ? undefined : "my-2"}
-      contentEditable={false}
-      data-drag-handle=""
-      data-unknown-shown={node.type.name}
-    >
+    <NodeViewWrapper as={inline ? "span" : "div"} className={inline ? undefined : "my-2"} contentEditable={false} data-drag-handle="" data-unknown-shown={name}>
       <span
         className={`rounded border border-dashed border-neutral-300 text-sm text-neutral-500 dark:border-neutral-700 ${inline ? "px-1" : "block px-3 py-2"}`}
         aria-busy={asking || undefined}

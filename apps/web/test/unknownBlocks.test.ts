@@ -4,7 +4,8 @@ import { redo, undo, ySyncPlugin, ySyncPluginKey, yUndoPlugin } from "@tiptap/y-
 import type { ClientPluginInfo, SyncedBlockInfo } from "@nibloft/shared";
 import * as Y from "yjs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { baseExtensions, readOnlyExtensions } from "../src/editor/extensions";
+import { baseExtensions, readOnly } from "../src/editor/extensions";
+import { standIns } from "../src/editor/pluginSchema";
 import { unsyncBlock } from "../src/editor/syncedBlock";
 import { acceptAnything, keepUnknown, unknownBlocksMet, type UnknownBlock } from "../src/editor/unknownBlocks";
 import { FakeView, schema } from "./documentModelHarness";
@@ -54,8 +55,9 @@ const stored = (doc: Y.Doc) => {
 };
 
 const open: FakeView[] = [];
+const TAKEN = new Set(["collaboration", "starterKit"]);
 const edit = (doc: Y.Doc, using = schema, onStuck?: (stuck: boolean) => void) => {
-  const plugins: Plugin[] = [keepUnknown(onStuck), ySyncPlugin(doc.getXmlFragment("default"), { onInvalidContent: () => {} }), yUndoPlugin()];
+  const plugins: Plugin[] = [keepUnknown({ onStuck, taken: TAKEN }), ySyncPlugin(doc.getXmlFragment("default"), { onInvalidContent: () => {} }), yUndoPlugin()];
   const view = new FakeView(EditorState.create({ schema: using, plugins }));
   open.push(view);
   return view;
@@ -76,7 +78,7 @@ describe("a block that the editor doesn't know", () => {
     add(doc, 1, [NOTE, { data: '{"text":"theirs"}' }], ["plugin_sketch__inline", {}]);
     const before = stored(doc);
     expect(before[1]).toEqual([NOTE, { data: '{"text":"theirs"}' }, []]);
-    expect(unknownBlocksMet()).toContainEqual({ name: NOTE, inline: false });
+    expect(unknownBlocksMet(doc)).toContainEqual({ name: NOTE, inline: false });
     // Until the editor is made again with it, nothing can be typed over the block.
     view.dispatch(view.state.tr.insertText("typed", 1));
     expect(stored(doc)).toEqual(before);
@@ -89,7 +91,7 @@ describe("a block that the editor doesn't know", () => {
     expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
     const rich = stored(doc)[1];
 
-    const view = edit(doc, withStandIns(unknownBlocksMet()));
+    const view = edit(doc, withStandIns(unknownBlocksMet(doc)));
     expect(paused(view)).toBe(false);
     expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
     view.dispatch(view.state.tr.insertText("More ", 1));
@@ -106,7 +108,7 @@ describe("a block that the editor doesn't know", () => {
   it("can be moved with all it holds, and deleted", () => {
     const doc = page(p("First"), RICH, p("Last"));
     edit(doc);
-    const view = edit(doc, withStandIns(unknownBlocksMet()));
+    const view = edit(doc, withStandIns(unknownBlocksMet(doc)));
     const rich = stored(doc)[1];
     const at = view.state.doc.child(0).nodeSize;
     const block = view.state.doc.child(1);
@@ -120,8 +122,8 @@ describe("a block that the editor doesn't know", () => {
   it("is told apart within a line of text", () => {
     const doc = page(["paragraph", {}, ["Text ", ["sparkle", { k: "v" }]]]);
     edit(doc);
-    expect(unknownBlocksMet()).toContainEqual({ name: "sparkle", inline: true });
-    const view = edit(doc, withStandIns(unknownBlocksMet()));
+    expect(unknownBlocksMet(doc)).toContainEqual({ name: "sparkle", inline: true });
+    const view = edit(doc, withStandIns(unknownBlocksMet(doc)));
     view.dispatch(view.state.tr.insertText("More ", 1));
     expect(stored(doc)).toEqual([["paragraph", {}, [[{ insert: "More Text " }], ["sparkle", { k: "v" }, []]]]]);
   });
@@ -154,7 +156,7 @@ describe("content that doesn't fit for another reason", () => {
   it("is tidied up beside an unknown block, but never with one in it", () => {
     const doc = page(p("First"), RICH, list);
     edit(doc);
-    const standIns = withStandIns(unknownBlocksMet());
+    const standIns = withStandIns(unknownBlocksMet(doc));
     const view = edit(doc, standIns);
     emptied(doc);
     expect(paused(view)).toBe(false);
@@ -211,18 +213,117 @@ it("lets a tab with the plugin and one without it edit together, without updates
   expect(JSON.stringify(stored(one))).toContain("theirs");
 });
 
-it("shows a published page or an older version with placeholders, not blank", () => {
-  const content = {
-    type: "doc",
-    content: [
-      { type: "paragraph", content: [{ type: "text", text: "First" }] },
-      { type: NOTE, attrs: { data: "{}" } },
-    ],
-  };
-  expect(() => schema.nodeFromJSON(content)).toThrow();
-  const shown = getSchema(readOnlyExtensions(content, { plugins: [], publicToken: "token" }));
-  acceptAnything(shown);
-  expect(shown.nodeFromJSON(content).toJSON()).toMatchObject(content);
+describe("a name that already means something to the editor", () => {
+  const GROUPS = ["inline", "block", "list"];
+  const MARKS = ["bold", "link", "code", "italic", "strike", "underline", "textColor", "highlight"];
+  const ODD = ["7", "42", "", "a b", "inline*", "(x|y)", "-x", "é", "x".repeat(101), "__proto__", "constructor", "toString", "collaboration", "starterKit"];
+  const bytes = (doc: Y.Doc) => Y.encodeStateAsUpdate(doc);
+  /** A page that nobody but its owner can see: what a changed schema would empty, fill or fail to show. */
+  const unrelated = () => page(p("Private"), ["bulletList", {}, [["listItem", {}, [p("Item")]]]], ["callout", { emoji: "x" }, [p("In")]], p(""), p("Last"));
+
+  it.each([...GROUPS, ...MARKS, ...ODD])("has no stand-in, and stops editing with nothing changed: %j", (name) => {
+    const doc = page(p("First"), [name, { data: "{}" }, [p("inside")]], ["paragraph", {}, ["Text ", [name, { k: "v" }]]]);
+    const before = bytes(doc);
+    const onStuck = vi.fn();
+    const view = edit(doc, schema, onStuck);
+    expect(onStuck.mock.calls).toEqual([[true]]);
+    expect(unknownBlocksMet(doc)).toEqual([]);
+    view.dispatch(view.state.tr.insertText("typed", 1));
+    expect(bytes(doc)).toEqual(before);
+    // The page opened next, by the same tab.
+    const next = unrelated();
+    const own = bytes(next);
+    const again = edit(next, withStandIns(standIns(unknownBlocksMet(next), []).unknown));
+    expect(paused(again)).toBe(false);
+    expect(again.state.doc.textContent).toBe("PrivateItemInLast");
+    expect(bytes(next)).toEqual(own);
+  });
+
+  it("stops editing beside a block that can have a stand-in, which is still shown", () => {
+    const doc = page(p("First"), RICH, ["inline", {}, [p("x")]]);
+    const before = bytes(doc);
+    const onStuck = vi.fn();
+    edit(doc, schema, onStuck);
+    expect(unknownBlocksMet(doc).map(({ name }) => name)).toEqual(["plugin_sketch__board", "plugin_sketch__leaf"]);
+    expect(onStuck.mock.calls).toEqual([[true]]);
+    const view = edit(doc, withStandIns(unknownBlocksMet(doc)), onStuck);
+    expect(onStuck.mock.calls).toEqual([[true], [true]]);
+    expect(view.state.doc.child(1).type.name).toBe("plugin_sketch__board");
+    view.dispatch(view.state.tr.insertText("typed", 1));
+    expect(bytes(doc)).toEqual(before);
+  });
+
+  it("makes no schema larger than any page needs", () => {
+    const doc = page(p("First"), ...Array.from({ length: 101 }, (_, i): Item => [`future${i}`]));
+    const onStuck = vi.fn();
+    edit(doc, schema, onStuck);
+    expect(onStuck.mock.calls).toEqual([[true]]);
+    expect(unknownBlocksMet(doc)).toEqual([]);
+  });
+
+  it("is noted for the page it is in alone", () => {
+    const [doc, other] = [page(p("First"), ["future"]), unrelated()];
+    edit(doc);
+    expect(unknownBlocksMet(doc)).toEqual([{ name: "future", inline: false }]);
+    expect(unknownBlocksMet(other)).toEqual([]);
+    edit(other);
+    expect(unknownBlocksMet(doc)).toHaveLength(1);
+  });
+
+  it("would end in an editor without stand-ins if one got through, never in an error", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const name of MARKS) expect(standIns([{ name, inline: false }], [])).toEqual({ unknown: [], failed: true });
+    expect(error).toHaveBeenCalledTimes(MARKS.length);
+    error.mockRestore();
+    const fine = [{ name: "future", inline: false }];
+    expect(standIns(fine, [])).toEqual({ unknown: fine, failed: false });
+    // Known by now: the plugin was installed.
+    expect(standIns([{ name: NOTE, inline: false }], [plugin])).toEqual({ unknown: [], failed: false });
+  });
+
+  it("is never what an empty place is filled with, whatever the name", () => {
+    // Digits come before every other name. They are refused; this is what holds without that.
+    const made = withStandIns([
+      { name: "7", inline: false },
+      { name: "aaa", inline: false },
+      { name: "8", inline: true },
+    ]);
+    for (const type of Object.values(made.nodes)) {
+      if (type.spec.unknown) expect(type.hasRequiredAttrs()).toBe(true);
+      else expect(type.contentMatch.defaultType?.name).toBe(schema.nodes[type.name]!.contentMatch.defaultType?.name);
+    }
+    expect(made.topNodeType.createAndFill()!.toJSON()).toEqual(schema.topNodeType.createAndFill()!.toJSON());
+    const doc = unrelated();
+    const before = bytes(doc);
+    const view = edit(doc, made);
+    expect(bytes(doc)).toEqual(before);
+    view.dispatch(view.state.tr.delete(0, view.state.doc.content.size));
+    expect(JSON.stringify(stored(doc))).not.toMatch(/"(7|8|aaa)"/);
+  });
+
+  it.each([NOTE, ...GROUPS, ...MARKS, ...ODD])("is shown as a placeholder in a published page or an older version: %j", (name) => {
+    const unknown = { type: name, attrs: { data: "{}" }, content: [{ type: "paragraph" }] };
+    const content = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "First", marks: [{ type: "bold" }, { type: "glow" }] }, { type: name }] },
+        { type: "callout", attrs: { emoji: "x" }, content: [unknown] },
+        unknown,
+      ],
+    };
+    const shown = readOnly(content, { plugins: [], publicToken: "token" });
+    const made = getSchema(shown.extensions);
+    expect(Object.keys(made.nodes)).toEqual([...Object.keys(schema.nodes), "unknownBlock", "unknownInline"]);
+    const doc = made.nodeFromJSON(shown.content);
+    doc.check();
+    expect(doc.textContent).toBe("First");
+    expect(doc.firstChild!.firstChild!.marks.map((mark) => mark.type.name)).toEqual(["bold"]);
+    expect(doc.firstChild!.lastChild!.type.name).toBe("unknownInline");
+    for (const block of [doc.child(1).firstChild!, doc.lastChild!]) {
+      expect(block.type.name).toBe("unknownBlock");
+      expect(block.attrs).toMatchObject({ name, attrs: { data: "{}" }, content: [{ type: "paragraph" }] });
+    }
+  });
 });
 
 it("leaves a synced block synced rather than turn it into blocks without the unknown one", async () => {

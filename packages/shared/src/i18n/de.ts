@@ -1374,7 +1374,7 @@ export const de: Catalogue = {
   "editor.people": "Personen",
   "editor.placeholder": "Schreibe oder tippe „/“ für Befehle…",
   "editor.pluginsFailed": "Die Plugins konnten nicht geladen werden, daher lässt sich die Seite nicht öffnen. Lade die Seite neu.",
-  "editor.unknownContent": "Diese Version von Nibloft kann einen Teil dieser Seite nicht anzeigen, daher lässt sie sich hier nicht bearbeiten. Es geht nichts verloren. Lade die Seite neu.",
+  "editor.unknownContent": "Diese Version von Nibloft kann einen Teil dieser Seite nicht anzeigen, daher lässt sie sich hier nicht bearbeiten. Es geht nichts verloren. Lade die Seite neu. Bleibt dieser Hinweis, kennt auch die Version des Servers diesen Inhalt nicht.",
   "editor.presence": "{name} ist auf der Seite",
   "editor.reconnecting": "Verbindung wird wiederhergestellt: Änderungen werden auf diesem Gerät gespeichert",
   "editor.saving": "Wird gespeichert…",

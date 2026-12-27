@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import type { JSONContent } from "@tiptap/core";
 import type { ClientPluginInfo } from "@nibloft/shared";
-import { readOnlyExtensions } from "./extensions";
+import { readOnly } from "./extensions";
 import { usePlugins } from "../plugins/registry";
 import type { EmbedProvider } from "../plugins/embeds";
 
@@ -23,18 +23,17 @@ export function PublicContent(props: Published) {
 }
 
 function PublicEditor({ content, token, pageId, embeds, plugins }: Published & { plugins: ClientPluginInfo[] }) {
-  const extensions = useMemo(
-    () => readOnlyExtensions(content, { plugins, pageLink: { live: false, hrefFor: (id) => `/p/${token}/${id}` }, publicToken: token, pageId, embeds }),
+  const shown = useMemo(
+    () => readOnly(content, { plugins, pageLink: { live: false, hrefFor: (id) => `/p/${token}/${id}` }, publicToken: token, pageId, embeds }),
     [content, token, pageId, embeds, plugins],
   );
   const editor = useEditor(
     {
       editable: false,
-      content,
-      extensions,
+      ...shown,
       editorProps: { attributes: { class: "nibloft-content" } },
     },
-    [extensions],
+    [shown],
   );
   return <EditorContent editor={editor} />;
 }

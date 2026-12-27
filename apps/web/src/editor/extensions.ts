@@ -26,7 +26,7 @@ import {
 } from "./nodes";
 import { pluginNodes } from "../plugins/nodes";
 import type { EmbedProvider } from "../plugins/embeds";
-import { AcceptUnknownBlocks, unknownBlocksIn, unknownNodes, type UnknownBlock } from "./unknownBlocks";
+import { AcceptUnknownBlocks, placeholderNodes, unknownNodes, withPlaceholders, type UnknownBlock } from "./unknownBlocks";
 import { BlockAttributes } from "./blockAttrs";
 import { HandleTargets } from "./handleTargets";
 import { ColumnResize } from "./columnResize";
@@ -142,7 +142,7 @@ export function baseExtensions(opts: {
       opts.pluginCanWrite,
       opts.embeds,
     ),
-    ...unknownNodes(opts.unknown ?? [], opts.collaborative),
+    ...unknownNodes(opts.unknown ?? []),
     AcceptUnknownBlocks,
     BlockAttributes,
     HandleTargets,
@@ -157,9 +157,8 @@ export function baseExtensions(opts: {
   ];
 }
 
-/** Extensions to show content that isn't edited. A block that nothing knows would leave all of it blank. */
-export function readOnlyExtensions(content: JSONContent, opts: Omit<Parameters<typeof baseExtensions>[0], "collaborative" | "unknown">): AnyExtension[] {
-  const known = baseExtensions({ ...opts, collaborative: false });
-  const unknown = unknownBlocksIn(content, getSchema(known));
-  return unknown.length ? baseExtensions({ ...opts, collaborative: false, unknown }) : known;
+/** What an editor needs to show content that isn't edited. A block that nothing knows would leave all of it blank. */
+export function readOnly(content: JSONContent, opts: Omit<Parameters<typeof baseExtensions>[0], "collaborative" | "unknown">) {
+  const extensions = [...baseExtensions({ ...opts, collaborative: false }), ...placeholderNodes];
+  return { extensions, content: withPlaceholders(content, getSchema(extensions)) };
 }

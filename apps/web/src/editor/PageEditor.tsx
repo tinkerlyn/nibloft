@@ -240,7 +240,7 @@ function CollabEditor({
   );
 
   // Kept while what it is made of stays the same. A new list alone doesn't make a new editor: that follows useEditor's own dependencies.
-  const { version, unknown, stuck, onStuck } = usePluginSchema(plugins);
+  const { version, unknown, stuck, onStuck } = usePluginSchema(plugins, doc);
   const editorRef = useMemo(() => ({ current: null as Editor | null }), []);
   const { kept, callbacks } = useKeptEditing(editorRef);
   const userId = user?.id;

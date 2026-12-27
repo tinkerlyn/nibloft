@@ -258,7 +258,7 @@ function InnerEditor({
     }),
     [id, plugins, pluginCanWrite, user?.id, qc, refreshPages],
   );
-  const { version, unknown, stuck, onStuck } = usePluginSchema(plugins);
+  const { version, unknown, stuck, onStuck } = usePluginSchema(plugins, doc);
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
   const { kept, callbacks } = useKeptEditing(editorRef);
   const editor = useEditor(

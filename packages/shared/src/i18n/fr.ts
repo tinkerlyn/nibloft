@@ -1369,7 +1369,7 @@ export const fr: Messages = {
   "editor.people": "Personnes",
   "editor.placeholder": "Écrivez, ou tapez « / » pour les commandes…",
   "editor.pluginsFailed": "Impossible de charger les plugins : la page ne peut pas s'ouvrir. Rechargez la page.",
-  "editor.unknownContent": "Cette version de Nibloft ne peut pas afficher une partie de cette page, qui n'est donc pas modifiable ici. Rien n'est perdu. Rechargez la page.",
+  "editor.unknownContent": "Cette version de Nibloft ne peut pas afficher une partie de cette page, qui n'est donc pas modifiable ici. Rien n'est perdu. Rechargez la page. Si ce message reste affiché, la version du serveur ne connaît pas non plus ce contenu.",
   "editor.presence": "{name} est sur la page",
   "editor.reconnecting": "Reconnexion : les modifications sont gardées sur cet appareil",
   "editor.saving": "Enregistrement…",
