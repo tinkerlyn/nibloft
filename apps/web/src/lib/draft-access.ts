@@ -1,6 +1,6 @@
 import { atLeast, type PageDetail } from "@nibloft/shared";
 import { apiWithSource, ApiError, checkStorageRetry } from "./api";
-import { refreshClientPolicy } from "./client-policy";
+import { answersNameAccount, refreshClientPolicy, renewClientPolicy } from "./client-policy";
 import {
   authorizedPageWorkspace,
   checkAuthorization,
@@ -29,8 +29,14 @@ export function mayUseDraft(pageId: string, editing = true, databaseId?: string)
   return mayUseLegacyPage(pageId, workspaceId) || (!!databaseId && pageAuthorization(databaseId, editing));
 }
 
-/** A fresh matching cookie, policy and resource grant must all survive this check. */
-export async function verifyDraftAccess(accountId: string, pageId: string, editing: boolean, signal?: AbortSignal, refresh = true) {
+/**
+ * A fresh matching cookie, policy and resource grant must all survive this check.
+ *
+ * "together", for the editor's connection: one read of the page says who is signed in and what they may do with it, and
+ * the policies that no longer count are asked for beside it. Where the server doesn't name the account, each waits for
+ * the one before.
+ */
+export async function verifyDraftAccess(accountId: string, pageId: string, editing: boolean, signal?: AbortSignal, refresh: boolean | "together" = true) {
   const requestSignal = AbortSignal.any([AbortSignal.timeout(8_000), ...(signal ? [signal] : [])]);
   const stamp = sessionStamp();
   const generation = resourceGeneration(pageId);
@@ -38,19 +44,28 @@ export async function verifyDraftAccess(accountId: string, pageId: string, editi
     checkAuthorization();
     return !requestSignal.aborted && stamp === sessionStamp() && generation === resourceGeneration(pageId);
   };
-  const session = await apiWithSource<{ user: { id: string } }>("/auth/me", requestSignal);
-  if (!current() || session.fromOffline || session.data.user.id !== accountId) throw draftAccessError();
-  if (refresh) await refreshClientPolicy();
-  if (!current()) throw draftAccessError();
+  const together = refresh === "together" && answersNameAccount();
+  const policies = together ? renewClientPolicy(authorizedPageWorkspace(pageId)) : undefined;
+  if (!together) {
+    const session = await apiWithSource<{ user: { id: string } }>("/auth/me", requestSignal);
+    if (!current() || session.fromOffline || session.data.user.id !== accountId) throw draftAccessError();
+    if (refresh) await refreshClientPolicy();
+    if (!current()) throw draftAccessError();
+  }
   const locks = lockGeneration(pageId);
   const result = await apiWithSource<{ page: PageDetail }>(`/pages/${encodeURIComponent(pageId)}?offline-access=1`, requestSignal);
+  await policies;
+  if (together && result.account && result.account !== accountId) throw draftAccessError();
   const page = result.data.page;
   if (!current() || result.fromOffline || page?.id !== pageId || !page.workspaceId || (editing && (page.locked !== false || !atLeast(page.role, "editor")))) {
     throw draftAccessError();
   }
   const canWrite = atLeast(page.role, "editor");
   const stillCurrent = (editing?: boolean) => current() && (!editing || locks === lockGeneration(pageId));
-  if (!(await admitPage(pageId, page.workspaceId, canWrite && !page.locked, stillCurrent, refresh, canWrite && page.locked))) throw draftAccessError();
+  const again = !together && !!refresh;
+  if (!(await admitPage(pageId, page.workspaceId, canWrite && !page.locked, stillCurrent, result.account ?? null, again, canWrite && page.locked))) {
+    throw draftAccessError();
+  }
   return page;
 }
 

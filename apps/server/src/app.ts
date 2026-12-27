@@ -201,6 +201,17 @@ const SESSION_ENDS: [methods: string, route: RegExp][] = [
   ["DELETE", /^\/api\/mobile\/v1\/account$/],
 ];
 
+/**
+ * Reads whose answer names the account it was made for, in `nibloft-account`: the web app checks it instead of asking
+ * who is signed in after each of them (docs/CLIENT-POLICY.md, "Whose answer it is"). Never a public link's answer.
+ */
+const NAMES_ACCOUNT = new Set([
+  "/api/pages/:id",
+  "/api/attachments/:id/info",
+  "/api/auth/me/policy",
+  "/api/auth/workspaces/:workspaceId/policy",
+]);
+
 /** Deletions that may leave attached files no page uses any more. */
 const FILE_DELETIONS: [methods: string, route: RegExp][] = [
   ["DELETE", /^\/api\/auth\/me$/],
@@ -477,13 +488,15 @@ export async function buildApp(opts: {
     }
     const token = req.cookies[SESSION_COOKIE];
     if (token) req.user = findSessionUser(opts.db, token);
+    // A browser's session only: every other credential has returned above.
+    if (req.user && NAMES_ACCOUNT.has(route ?? "")) reply.header("nibloft-account", req.user.id);
     // A session that ended (signed out elsewhere, expired, account disabled or deleted): the landing page's signed-in
     // hint goes too. The session cookie itself is left as it is, as before: a request sent just before a new sign-in
     // would otherwise sign that new session out.
     if (!req.user && (token || req.cookies[SIGNED_IN_HINT_COOKIE])) clearSignedInHint(app, reply);
   });
   // Guests: signed out while administrators have turned guests off, and refused what only members may do.
-  app.addHook("onRequest", async (req) => {
+  app.addHook("onRequest", async (req, reply) => {
     if (req.mobilePrincipal) return;
     if (!isGuest(req.user)) return;
     if (!guestsAllowed(opts.db)) {
@@ -494,6 +507,7 @@ export async function buildApp(opts: {
           withLocale(requestLocale(req), () => t("error.guestsOff")),
         );
       req.user = null;
+      reply.removeHeader("nibloft-account");
       return;
     }
     if (req.tokenScope || guestRefused(req.method, matchedRoute(req))) throw withLocale(requestLocale(req), () => guestForbidden());

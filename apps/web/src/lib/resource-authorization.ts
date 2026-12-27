@@ -29,6 +29,8 @@ const databasePath = /^\/databases\/([^/?#]+)/;
 const pageDetailPath = /^\/pages\/([^/?#]+)(?:\?|$)/;
 const accountData = /^\/(?:me\/reader-settings|home|plugins|users|groups)(?:[/?#]|$)/;
 const pageLists = new Set(["/favorites", "/pages/shared"]);
+/** Reads that `admitPage` checks, by the account their answer is for and the policy of the page's space. */
+export const admitsPage = (path: string) => pageDetailPath.test(path) || attachmentInfoPath.test(path);
 const files = new Map<string, { pageId: string; workspaceId: string }>();
 let mappedGeneration: string | undefined;
 
@@ -140,10 +142,21 @@ export function offlineResponse(path: string, data: unknown): { data: unknown } 
 /** Whether an answer still counts as it did when it was asked for: for reading, or also for editing. */
 type StillCurrent = (editing?: boolean) => boolean;
 
-/** A policy response is paired with live resource access before any local editor is opened. */
-export async function admitPage(id: string, workspaceId: string, editable: boolean, stillCurrent: StillCurrent, refresh = false, canUnlock?: boolean) {
+/**
+ * A policy response is paired with live resource access before any local editor is opened. `account`: the one the answer
+ * about the page was made for (answeredAccount).
+ */
+export async function admitPage(
+  id: string,
+  workspaceId: string,
+  editable: boolean,
+  stillCurrent: StillCurrent,
+  account: string | null,
+  refresh = false,
+  canUnlock?: boolean,
+) {
   await waitForAccountPolicy();
-  if (!stillCurrent() || !(await matchPolicyPrincipal())) return false;
+  if (!stillCurrent() || !(await matchPolicyPrincipal(account))) return false;
   await resolveWorkspacePolicy(workspaceId, refresh);
   return stillCurrent(editable) && recordPageAuthorization(id, workspaceId, editable, canUnlock);
 }
@@ -154,6 +167,7 @@ export async function admitLiveResource(
   data: unknown,
   stillCurrent: StillCurrent,
   readPage: (id: string) => Promise<PageDetail | undefined>,
+  account: string | null,
   unseen?: () => boolean,
 ) {
   if (!hasAuthorizationSession() || !data || typeof data !== "object") return true;
@@ -162,7 +176,7 @@ export async function admitLiveResource(
   if (page && page.id === requestedPage && page.workspaceId) {
     const canWrite = atLeast(page.role, "editor");
     if (unseen?.() && wouldTakeAccess(page.id, page.workspaceId, canWrite)) return false;
-    return admitPage(page.id, page.workspaceId, canWrite && !page.locked, stillCurrent, false, canWrite && page.locked);
+    return admitPage(page.id, page.workspaceId, canWrite && !page.locked, stillCurrent, account, false, canWrite && page.locked);
   }
   const workspace = workspacePath.exec(path)?.[1];
   if (workspace) {
@@ -179,7 +193,7 @@ export async function admitLiveResource(
     // Who may comment on the page annotates its files, unless the page is locked.
     const locked = !canAnnotate && atLeast(info.permissions?.role as PageRole | undefined, "commenter");
     if (unseen?.() && wouldTakeAccess(attachmentAccessId(file[1]!), info.workspace.id, canAnnotate || locked)) return false;
-    if (!(await admitPage(attachmentAccessId(file[1]!), info.workspace.id, canAnnotate, stillCurrent, false, locked))) return false;
+    if (!(await admitPage(attachmentAccessId(file[1]!), info.workspace.id, canAnnotate, stillCurrent, account, false, locked))) return false;
     resetMappings();
     mapFile(path, data);
   }

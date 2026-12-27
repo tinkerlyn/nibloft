@@ -8,11 +8,15 @@ import {
   authorizationContinuity,
   beginAuthorization,
   checkAuthorization,
+  elapsed,
   endAuthorization,
+  lossGeneration,
   subscribeAuthorization,
   workspaceAuthorization,
   workspaceDenialVersion,
+  type Clock,
 } from "./offline-authorization";
+import { liveStream } from "./live-stream";
 import { forgetServerIdentity } from "./server-identity";
 import { sessionStamp } from "./session-change";
 import { storageLimitMessage } from "./storage-limit";
@@ -67,6 +71,8 @@ interface Scope {
   storageViews?: number;
   /** Counts what can have changed the figures: a read that began before the last change can't bring them back. */
   storageChange?: number;
+  /** When the snapshot was asked for. Gone as soon as something can have changed it, or a newer read begins (isRecent). */
+  read?: Clock & { continuity: number; losses: string };
   unsupported?: boolean;
   /** Replaced by each read that got an answer, so a caller can tell a new answer from an interrupted read. */
   answered?: object;
@@ -77,7 +83,9 @@ interface Scope {
   request?: { controller: AbortController; done: Promise<void>; storageChange?: number };
 }
 
-const workspaces = new Map<string, { scope: Scope; views: number }>();
+/** `kept`: no longer shown, and dropped by this timer unless the next page is one of the same space. */
+type Tracked = { scope: Scope; views: number; kept?: ReturnType<typeof setTimeout> };
+const workspaces = new Map<string, Tracked>();
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((listen) => listen());
 export const subscribeClientPolicy = (listen: () => void) => {
@@ -91,12 +99,20 @@ interface PluginPolicy {
 }
 
 let pluginGeneration = 0;
-let session: { stamp: string; guest: boolean; live: boolean; account: Scope; plugins: PluginPolicy } | undefined;
+/** `named`: the server's last checked answer said which account it was for. */
+let session: { stamp: string; guest: boolean; live: boolean; account: Scope; plugins: PluginPolicy; named?: boolean } | undefined;
 let sessionLost = () => {};
 let recheckAccess: () => void | Promise<void> = () => {};
-let verifyPrincipal: (accountId: string) => Promise<boolean | undefined> = async () => true;
+let verifyPrincipal: (accountId: string, named: boolean) => Promise<boolean | undefined> = async () => true;
+let expectAnswer = () => {};
 const currentSession = () => (session?.stamp === sessionStamp() ? session : undefined);
 const scopes = () => (session && !session.guest ? [session.account, ...Array.from(workspaces.values(), ({ scope }) => scope)] : []);
+
+/** What is known of a space, except where it was kept for the next page (`kept`) and no longer counts. */
+function scopeOf(workspaceId: string) {
+  const entry = workspaces.get(workspaceId);
+  return entry && (!entry.kept || isRecent(entry.scope)) ? entry.scope : undefined;
+}
 
 const denialKey = (accountId: string) => `nibloft-plugin-denial:${accountId}`;
 
@@ -148,31 +164,78 @@ export function acceptPluginList(policy: PluginPolicy | undefined) {
   }
 }
 
-export function watchPolicyAccess(onSessionLost: () => void, onRecheckAccess: () => void | Promise<void>, onVerifyPrincipal?: typeof verifyPrincipal) {
+export function watchPolicyAccess(
+  onSessionLost: () => void,
+  onRecheckAccess: () => void | Promise<void>,
+  onVerifyPrincipal?: typeof verifyPrincipal,
+  onExpectAnswer = () => {},
+) {
   sessionLost = onSessionLost;
   recheckAccess = onRecheckAccess;
   if (onVerifyPrincipal) verifyPrincipal = onVerifyPrincipal;
+  expectAnswer = onExpectAnswer;
   return () => {
-    sessionLost = recheckAccess = () => {};
+    sessionLost = recheckAccess = expectAnswer = () => {};
     verifyPrincipal = async () => true;
   };
 }
 
-export async function matchPolicyPrincipal() {
+/** Before a read that `matchPolicyPrincipal` will check: what the check needs is asked for with it, not after it. */
+export function expectPrincipalCheck() {
+  if (currentSession()?.live) expectAnswer();
+}
+
+/**
+ * The account an answer was made for, which the server says of those checked here. Null from an older server, and where a
+ * proxy emptied or repeated the header: then who is signed in is asked for.
+ */
+export function answeredAccount(headers: Headers) {
+  const account = headers.get("nibloft-account");
+  return account && !account.includes(",") ? account : null;
+}
+/** Whether the server says so. Otherwise who is signed in is asked for after each answer. */
+export const answersNameAccount = () => currentSession()?.named === true;
+
+/**
+ * Whether an answer was for this session's account. If it doesn't say so itself, who is signed in now is asked for. An
+ * answer that names someone else is never this session's, whoever is signed in by now.
+ */
+export async function matchPolicyPrincipal(account: string | null) {
   const owner = currentSession();
   if (!owner?.live) return false;
-  const matches = await verifyPrincipal(owner.plugins.accountId);
+  const { accountId } = owner.plugins;
+  const named = (owner.named = account !== null);
+  const matches = await verifyPrincipal(accountId, account === accountId);
   if (owner !== currentSession()) return false;
   if (matches === false) {
     endPolicySession(true);
     sessionLost();
   }
-  return matches === true;
+  // By this answer alone: another one can have been checked meanwhile.
+  return matches === true && (!named || account === accountId);
+}
+
+/** How long a policy goes on counting for the next page of its space, the editor's connection and a return to the tab. */
+const RECENT = 30_000;
+
+/**
+ * Whether a policy needn't be asked for again yet. Only one asked for while the event stream was up, since an "access"
+ * event asks for all of them again at once, and before this tab learned of any loss. Limits and features change without
+ * an event, so they can be seen this much later; the server applies them either way.
+ */
+function isRecent({ workspaceId, read }: Scope) {
+  // First, since it also notices what other tabs lost.
+  const access = workspaceId ? workspaceAuthorization(workspaceId) : accountAuthorization();
+  if (!read || !["bounded", "legacy", "online"].includes(access)) return false;
+  if (!liveStream.connected || read.wall < liveStream.since) return false;
+  if (read.continuity !== authorizationContinuity() || read.losses !== lossGeneration()) return false;
+  return elapsed(read, authorizationClock()) < RECENT;
 }
 
 function cancelScopeRead(scope: Scope) {
   scope.request?.controller.abort();
   scope.request = undefined;
+  scope.read = undefined;
 }
 
 function clearScope(scope: Scope) {
@@ -198,6 +261,7 @@ export function cancelClientPolicyReads() {
 /** The figures may have changed. The ones shown go at once, until a read that begins after this. */
 function withdrawStorage(scope: Scope) {
   scope.storageChange = (scope.storageChange ?? 0) + 1;
+  scope.read = undefined;
   if (!scope.memberStorage || scope.memberStorage === "checking") return;
   scope.memberStorage = "checking";
   notify();
@@ -212,7 +276,7 @@ function dropStorage(scope: Scope) {
 
 export function endPolicySession(confirmedLoss = false) {
   // The next session can be on another server at the same address.
-  forgetServerIdentity();
+  if (session) forgetServerIdentity();
   scopes().forEach(clearScope);
   for (const [id, workspace] of workspaces) if (!workspace.views) workspaces.delete(id);
   session = undefined;
@@ -227,7 +291,10 @@ export function startPolicySession(accountId: string, guest: boolean, fromOfflin
       const recovered = !current.live;
       current.live = true;
       beginAuthorization(accountId, guest, false);
-      if (recovered) void refreshClientPolicy();
+      // Begun offline: what the server answered before it confirmed the session was refused, and is asked for again.
+      if (recovered) void refreshClientPolicy().then(() => recheckAccess());
+      // Still locked, for example after a read that was cut off: only a policy read now can open the app again.
+      else if (["unknown", "locked"].includes(accountAuthorization())) void refreshClientPolicy();
     }
     return;
   }
@@ -271,6 +338,32 @@ function isSnapshot(data: unknown): data is PolicySnapshot & { memberStorage?: u
   );
 }
 
+const accountPath = "/api/auth/me/policy";
+const askPolicy = (path: string, signal: AbortSignal) => fetch(path, { credentials: "same-origin", cache: "no-store", signal });
+
+/** The policy asked for before its session was known, for the first read of that session and no other. */
+let earlyPolicy: { stamp: string; continuity: number; sent: Clock; response: Promise<Response | undefined> } | undefined;
+
+/**
+ * Called as the app asks who is signed in: the account's policy and the server's identity come with the answer, not
+ * after it. They count only once the session is confirmed, and the policy only if it names the same account.
+ */
+export function expectPolicySession() {
+  if (currentSession() || !navigator.onLine) return;
+  // The session begins on whichever server answers now.
+  forgetServerIdentity();
+  const response = askPolicy(accountPath, AbortSignal.timeout(4_000)).catch(() => undefined);
+  earlyPolicy = { stamp: sessionStamp(), continuity: authorizationContinuity(), sent: authorizationClock(), response };
+  expectAnswer();
+}
+
+function takeEarlyPolicy() {
+  const taken = earlyPolicy;
+  earlyPolicy = undefined;
+  if (taken?.stamp !== sessionStamp() || taken.continuity !== authorizationContinuity()) return;
+  return elapsed(taken.sent, authorizationClock()) < 4_000 ? taken : undefined;
+}
+
 function refreshScope(scope: Scope, replace = false): Promise<void> {
   const owner = currentSession();
   if (!owner?.live || owner.guest || !navigator.onLine) {
@@ -278,29 +371,34 @@ function refreshScope(scope: Scope, replace = false): Promise<void> {
     return Promise.resolve();
   }
   if (scope.request && !replace) return scope.request.done;
-  scope.request?.controller.abort();
+  cancelScopeRead(scope);
   const { storageChange } = scope;
+  const early = scope === owner.account ? takeEarlyPolicy() : undefined;
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(4_000)]);
   const continuity = authorizationContinuity();
   checkAuthorization();
+  const losses = lossGeneration();
   const denialVersion = workspaceDenialVersion(scope.workspaceId);
   const isCurrent = () => currentSession() === owner && scope.request?.controller === controller;
   const applicable = () => {
     checkAuthorization();
     return isCurrent() && !signal.aborted && continuity === authorizationContinuity();
   };
-  const path = scope.workspaceId ? `/api/auth/workspaces/${encodeURIComponent(scope.workspaceId)}/policy` : "/api/auth/me/policy";
+  const path = scope.workspaceId ? `/api/auth/workspaces/${encodeURIComponent(scope.workspaceId)}/policy` : accountPath;
   const done = Promise.resolve().then(async () => {
-    const sent = authorizationClock();
+    let sent = authorizationClock();
     let read = false;
     try {
       if (controller.signal.aborted) return;
-      const response = await fetch(path, {
-        credentials: "same-origin",
-        cache: "no-store",
-        signal,
-      });
+      let response = early && (await early.response);
+      if (early && response && answeredAccount(response.headers) === owner.plugins.accountId) sent = early.sent;
+      else {
+        sent = authorizationClock();
+        const asked = askPolicy(path, signal);
+        expectPrincipalCheck();
+        response = await asked;
+      }
       const received = authorizationClock();
       if (!applicable() || response.headers.has("x-nibloft-offline")) return;
       if (response.status === 401) {
@@ -310,7 +408,7 @@ function refreshScope(scope: Scope, replace = false): Promise<void> {
       }
       const unsupported = [403, 404, 405].includes(response.status);
       if (!response.ok && !unsupported) return;
-      if (!(await matchPolicyPrincipal()) || !applicable()) return;
+      if (!(await matchPolicyPrincipal(answeredAccount(response.headers))) || !applicable()) return;
       if (scope.workspaceId && owner.account.request) await owner.account.request.done;
       if (!applicable()) return;
       if (unsupported) {
@@ -343,7 +441,8 @@ function refreshScope(scope: Scope, replace = false): Promise<void> {
           previous?.features.plugins !== data.features.plugins ||
           JSON.stringify(previous?.pluginAllowlist) !== JSON.stringify(data.pluginAllowlist) ||
           scope.pluginRefusals?.size
-        ) scope.pluginVersion = {};
+        )
+          scope.pluginVersion = {};
         scope.pluginRead = "current";
         scope.pluginChecked = {};
         scope.pluginRefusals?.clear();
@@ -355,6 +454,7 @@ function refreshScope(scope: Scope, replace = false): Promise<void> {
       scope.unsupported = false;
       scope.answered = {};
       if (scope.snapshot) acceptAuthorization(scope.workspaceId, { headers: response.headers, sent, received });
+      if (isCurrent() && scope.storageChange === storageChange) scope.read = { ...sent, continuity, losses };
       if (scope === owner.account && scope.snapshot) setPluginDenial(owner, scope.snapshot.features.plugins === false);
       notify();
     } catch {
@@ -374,6 +474,12 @@ export async function refreshClientPolicy(replace = false) {
   await Promise.all(scopes().map((scope) => refreshScope(scope, replace)));
 }
 
+/** The same, except for what still counts (isRecent). With a workspace, only for the account and that one. */
+export async function renewClientPolicy(workspaceId?: string) {
+  const asked = scopes().filter((scope) => !workspaceId || !scope.workspaceId || scope.workspaceId === workspaceId);
+  await Promise.all(asked.filter((scope) => !isRecent(scope)).map((scope) => refreshScope(scope)));
+}
+
 export function accountManagementUrl(accountId?: string) {
   const owner = currentSession();
   if (!owner?.live || owner.guest || (accountId !== undefined && owner.plugins.accountId !== accountId)) return;
@@ -382,7 +488,11 @@ export function accountManagementUrl(accountId?: string) {
 }
 
 export function useAccountManagementUrl(accountId: string) {
-  return useSyncExternalStore(subscribeClientPolicy, () => accountManagementUrl(accountId), () => undefined);
+  return useSyncExternalStore(
+    subscribeClientPolicy,
+    () => accountManagementUrl(accountId),
+    () => undefined,
+  );
 }
 
 /** Whether the server has teams: without any, their settings are left out. */
@@ -393,7 +503,11 @@ export function serverHasTeams(accountId?: string) {
 }
 
 export function useServerHasTeams(accountId: string) {
-  return useSyncExternalStore(subscribeClientPolicy, () => serverHasTeams(accountId), () => false);
+  return useSyncExternalStore(
+    subscribeClientPolicy,
+    () => serverHasTeams(accountId),
+    () => false,
+  );
 }
 
 /** Returning from the system browser can restore focus without changing document visibility. */
@@ -427,38 +541,66 @@ export async function resolveWorkspacePolicy(workspaceId: string, refresh = fals
     acceptAuthorization(workspaceId, "unsupported");
     return;
   }
-  const existing = workspaces.get(workspaceId);
-  const entry = existing ?? { scope: { workspaceId }, views: 0 };
+  const known = scopeOf(workspaceId);
+  const entry: Tracked = workspaces.get(workspaceId) ?? { scope: { workspaceId }, views: 0 };
   workspaces.set(workspaceId, entry);
-  if (refresh || (!owner.account.unsupported && (!existing || ["unknown", "locked"].includes(workspaceAuthorization(workspaceId))))) {
+  if (refresh || (!owner.account.unsupported && (!known || ["unknown", "locked"].includes(workspaceAuthorization(workspaceId))))) {
     await refreshScope(entry.scope);
   }
 }
 
+/** Until the policy stops counting. A read under way is waited for: the next page may be waiting for it too. */
+function keepUntilOld(workspaceId: string, entry: Tracked) {
+  const age = entry.scope.read ? elapsed(entry.scope.read, authorizationClock()) : 0;
+  entry.kept = setTimeout(
+    () => {
+      if (entry.scope.request) return keepUntilOld(workspaceId, entry);
+      clearScope(entry.scope);
+      if (workspaces.get(workspaceId) === entry) workspaces.delete(workspaceId);
+    },
+    Math.max(0, RECENT - age),
+  );
+}
+
 export function trackWorkspacePolicy(workspaceId: string) {
-  const existing = workspaces.get(workspaceId);
-  const entry = existing ?? { scope: { workspaceId }, views: 0 };
+  const entry: Tracked = workspaces.get(workspaceId) ?? { scope: { workspaceId }, views: 0 };
+  const recent = isRecent(entry.scope);
+  // Kept from the page before, and no longer good enough: nothing shows from it.
+  if (entry.kept && !recent && entry.scope.snapshot) clearScope(entry.scope);
+  clearTimeout(entry.kept);
+  entry.kept = undefined;
   const firstView = entry.views++ === 0;
   workspaces.set(workspaceId, entry);
-  if (firstView || !entry.scope.snapshot) void refreshScope(entry.scope);
+  if ((firstView && !recent) || !entry.scope.snapshot) void refreshScope(entry.scope);
   return () => {
     if (--entry.views) return;
-    clearScope(entry.scope);
-    workspaces.delete(workspaceId);
+    const known = !!entry.scope.read;
+    if (!isRecent(entry.scope)) clearScope(entry.scope);
+    if (!known) {
+      workspaces.delete(workspaceId);
+      return;
+    }
+    // The next page is most likely one of the same space. A policy too old for it is asked for with it, not after it.
+    if (!entry.scope.read) void refreshScope(entry.scope);
+    keepUntilOld(workspaceId, entry);
   };
 }
 
 export function workspacePolicy(workspaceId?: string | null) {
-  return currentSession() && workspaceId ? workspaces.get(workspaceId)?.scope.snapshot : undefined;
+  return currentSession() && workspaceId ? scopeOf(workspaceId)?.snapshot : undefined;
 }
 
 /** Availability is advisory and belongs to a verified workspace, never to the focused team. */
 export function workspacePluginDecision(workspaceId: string, pluginId: string): "allowed" | "denied" | "unknown" {
   const owner = currentSession();
-  const scope = owner && workspaces.get(workspaceId)?.scope;
+  const scope = owner && scopeOf(workspaceId);
   if (scope?.pluginRead === "unavailable" || workspaceAuthorization(workspaceId) === "unavailable") return "denied";
   const snapshot = scope?.snapshot;
-  if (scope?.pluginRefusals?.has(pluginId) || snapshot?.features.plugins === false || (snapshot?.pluginAllowlist && !snapshot.pluginAllowlist.includes(pluginId))) {
+  if (
+    scope?.pluginRefusals?.has(pluginId) ||
+    snapshot?.features.plugins === false ||
+    (snapshot?.pluginAllowlist && !snapshot.pluginAllowlist.includes(pluginId))
+  ) {
     return "denied";
   }
   if (!owner?.live || !navigator.onLine || workspaceAuthorization(workspaceId) === "locked") return "unknown";
@@ -467,7 +609,7 @@ export function workspacePluginDecision(workspaceId: string, pluginId: string): 
 }
 
 export function workspacePluginVersion(workspaceId: string) {
-  return workspaces.get(workspaceId)?.scope.pluginVersion;
+  return scopeOf(workspaceId)?.pluginVersion;
 }
 
 export async function refreshWorkspacePluginDecision(workspaceId: string, pluginId: string) {

@@ -4,13 +4,24 @@ import { useQuery, useQueryClient, type Query, type QueryClient } from "@tanstac
 import { currentLocale, setDateOrder, type FileInfo, type PublicUser } from "@nibloft/shared";
 import { api, instanceSettingsSaved } from "./api";
 import { applyLocale, loadLocale } from "./i18n";
-import { canUseOfflineOwner, clearOfflineData, flush, isOfflineDataPaused, setFlushedHandler, startOfflineSync, subscribeToOfflinePause } from "./offline";
+import {
+  canUseOfflineOwner,
+  clearOfflineData,
+  expectsSession,
+  flush,
+  isOfflineDataPaused,
+  setFlushedHandler,
+  startOfflineSync,
+  subscribeToOfflinePause,
+} from "./offline";
 import { discardSessionRead, hasPendingSignOut, readSession, subscribeToSignOut } from "./session-actions";
 import { startSurfaceOutbox } from "../surface/sync/outbox";
 import {
   cancelClientPolicyReads,
   endPolicySession,
+  expectPolicySession,
   refreshClientPolicy,
+  renewClientPolicy,
   suspendWorkspacePluginPolicies,
   watchAccountManagementFocus,
   watchPolicyAccess,
@@ -19,16 +30,21 @@ import { capabilitiesKey } from "./capabilities";
 import { brandingKey } from "./branding";
 import {
   accountAuthorization,
+  authorizationClock,
   authorizationGeneration,
   authorizationNetwork,
   checkAuthorization,
   confirmOfflineInstance,
+  elapsed,
   lossGeneration,
   subscribeAuthorizationFence,
   subscribePageLock,
   subscribeResourceLoss,
   suspendAuthorization,
+  type Clock,
 } from "./offline-authorization";
+import { liveStream } from "./live-stream";
+import { isPageView } from "./queries";
 import { forgetServerIdentity, isWaitingForServer, readServerIdentity, subscribeServerWait } from "./server-identity";
 import { mayServeOfflineAsset, mentions } from "./resource-authorization";
 import { sessionChanging, sessionStamp, subscribeToSessionChange } from "./session-change";
@@ -65,6 +81,28 @@ interface SessionState {
 
 const SessionContext = createContext<SessionState | null>(null);
 
+/**
+ * Whether the event stream told of each change since the tab was hidden (`left`): it was up before that and is up
+ * still, for a minute at most and with no sleep in between (the clocks agree). A connection that died without a word
+ * goes unnoticed, as it does for whoever stays in the tab: so the session, the policies and what is open are asked for
+ * all the same, and only lists that aren't due by their own rule (lib/queries.ts) are left out.
+ */
+function wasTold(left: Clock) {
+  const now = authorizationClock();
+  const [wall, monotonic] = [now.wall - left.wall, now.monotonic - left.monotonic];
+  return liveStream.connected && liveStream.since <= left.wall && elapsed(left, now) <= 60_000 && Math.abs(wall - monotonic) < 1_000;
+}
+
+/**
+ * The page on screen always is, and so are the files: a file open in the reader is asked for by nothing else. The rest
+ * goes by the clock: what a query says of itself waits for a timer, and those of a hidden tab are late.
+ */
+const isDue = (query: Query) =>
+  query.queryKey[0] === "file-info" ||
+  query.observers.some(
+    ({ options: { staleTime, meta } }) => isPageView(meta) || query.isStaleByTime(typeof staleTime === "function" ? staleTime(query) : staleTime),
+  );
+
 let sessionCache: QueryClient | null = null;
 /** Reads the current session from outside React, for plugin callbacks. */
 export const getSessionUser = () =>
@@ -79,9 +117,10 @@ export function watchSessionAccess(qc: QueryClient) {
       (id) => id ?? undefined,
       () => undefined,
     );
-  const verifyPrincipal = async (accountId: string) => {
+  const verifyPrincipal = async (accountId: string, named: boolean) => {
     const stamp = sessionStamp();
-    if (principalRead?.stamp !== stamp) {
+    // The answer itself said which account it is for: only the server behind it is left to check.
+    if (!named && principalRead?.stamp !== stamp) {
       const request = fetch("/api/auth/me?offline-access=1", {
         credentials: "same-origin",
         cache: "no-store",
@@ -102,7 +141,7 @@ export function watchSessionAccess(qc: QueryClient) {
         });
       principalRead = { stamp, done };
     }
-    const { userId, instanceId } = await principalRead.done;
+    const { userId, instanceId } = named ? { userId: accountId, instanceId: await instanceIdentity() } : await principalRead!.done;
     if (stamp !== sessionStamp() || userId === undefined) return;
     if (userId !== accountId) return false;
     return confirmOfflineInstance(accountId, instanceId) ? true : undefined;
@@ -115,6 +154,7 @@ export function watchSessionAccess(qc: QueryClient) {
       await qc.invalidateQueries(affected);
     },
     verifyPrincipal,
+    () => void instanceIdentity(),
   );
   const stopSession = subscribeToSessionChange(() => {
     endPolicySession();
@@ -178,12 +218,17 @@ export function watchSessionAccess(qc: QueryClient) {
   };
   const interactions = ["click", "auxclick", "pointerdown", "keydown", "beforeinput", "copy", "cut", "dragstart", "contextmenu"];
   for (const event of interactions) document.addEventListener(event, guardInteraction, true);
-  let policyRefresh: { stamp: string } | undefined;
-  const refreshPolicy = () => {
+  let policyRefresh: { stamp: string; left?: Clock } | undefined;
+  const refreshPolicy = (left?: Clock) => {
     checkAuthorization();
     const stamp = sessionStamp();
-    if (!navigator.onLine || policyRefresh?.stamp === stamp) return;
-    const pending = { stamp };
+    if (!navigator.onLine) return;
+    if (policyRefresh?.stamp === stamp) {
+      // Everything is asked for if either of the two needs it.
+      if (!left) policyRefresh.left = undefined;
+      return;
+    }
+    const pending = { stamp, left };
     policyRefresh = pending;
     // The session read can wait for policy. Detach reads that began before the return.
     cancelClientPolicyReads();
@@ -191,26 +236,34 @@ export function watchSessionAccess(qc: QueryClient) {
       .invalidateQueries({ queryKey: ["me"] })
       .then(() => {
         if (sessionStamp() !== stamp) return;
-        return refreshClientPolicy().then(() => {
+        // What was asked for since the return is recent enough.
+        return renewClientPolicy().then(() => {
           if (sessionStamp() !== stamp) return;
-          return qc.invalidateQueries({ predicate: (query) => resourceQueries.has(String(query.queryKey[0])) });
+          const predicate = (query: Query) => resourceQueries.has(String(query.queryKey[0]));
+          if (!pending.left || !wasTold(pending.left)) return qc.invalidateQueries({ predicate });
+          return qc.refetchQueries({ predicate: (query) => predicate(query) && isDue(query), type: "active" });
         });
       })
       .finally(() => {
         if (policyRefresh === pending) policyRefresh = undefined;
       });
   };
-  const stopAccountManagementFocus = watchAccountManagementFocus(refreshPolicy);
+  const refreshAll = () => refreshPolicy();
+  const stopAccountManagementFocus = watchAccountManagementFocus(refreshAll);
   // The server asked for a pause before it said who it is: access that couldn't be confirmed meanwhile is read again.
   const stopServerWait = subscribeServerWait(() => {
     if (!isWaitingForServer()) refreshPolicy();
   });
   // Away or without a network, another server can have taken the address.
-  const returned = () => {
+  const returned = (left?: Clock) => {
     forgetServerIdentity();
-    refreshPolicy();
+    refreshPolicy(left);
   };
+  const online = () => returned();
+  /** When the tab was hidden, unless it was frozen or without a network since. */
+  let left: Clock | undefined;
   const offline = () => {
+    left = undefined;
     suspendWorkspacePluginPolicies();
     authorizationNetwork(false);
   };
@@ -220,20 +273,24 @@ export function watchSessionAccess(qc: QueryClient) {
   };
   const visible = () => {
     checkAuthorization();
-    if (document.visibilityState === "visible") returned();
+    if (document.visibilityState === "visible") returned(left);
+    left = document.visibilityState === "hidden" ? authorizationClock() : undefined;
   };
   const pagehide = (event: PageTransitionEvent) => {
     if (event.persisted) suspendAuthorization();
   };
   const pageshow = (event: PageTransitionEvent) => (event.persisted ? returned() : refreshPolicy());
-  window.addEventListener("online", returned);
-  window.addEventListener(instanceSettingsSaved, refreshPolicy);
+  window.addEventListener("online", online);
+  window.addEventListener(instanceSettingsSaved, refreshAll);
   window.addEventListener("offline", offline);
   window.addEventListener("storage", storage);
   window.addEventListener("pageshow", pageshow);
   window.addEventListener("pagehide", pagehide);
   document.addEventListener("visibilitychange", visible);
-  const freeze = () => suspendAuthorization();
+  const freeze = () => {
+    left = undefined;
+    suspendAuthorization();
+  };
   document.addEventListener("freeze", freeze);
   window.addEventListener("beforeprint", guardInteraction);
   return () => {
@@ -248,8 +305,8 @@ export function watchSessionAccess(qc: QueryClient) {
     navigator.serviceWorker?.removeEventListener?.("message", authorizeCachedAsset);
     for (const event of interactions) document.removeEventListener(event, guardInteraction, true);
     stopSession();
-    window.removeEventListener("online", returned);
-    window.removeEventListener(instanceSettingsSaved, refreshPolicy);
+    window.removeEventListener("online", online);
+    window.removeEventListener(instanceSettingsSaved, refreshAll);
     window.removeEventListener("offline", offline);
     window.removeEventListener("storage", storage);
     window.removeEventListener("pageshow", pageshow);
@@ -261,7 +318,10 @@ export function watchSessionAccess(qc: QueryClient) {
 }
 
 /** The session, once the texts in its user's language are there: the app is never drawn in another one first. */
-const readSessionInLanguage = () => readSession((user) => loadLocale(user.locale));
+export const readSessionInLanguage = () => {
+  if (expectsSession()) expectPolicySession();
+  return readSession((user) => loadLocale(user.locale));
+};
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();

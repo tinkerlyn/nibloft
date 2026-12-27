@@ -44,7 +44,7 @@ export function authorizedCollab(url: string, pageId: string, doc: Y.Doc, accoun
         if (info.fromOffline || (editing && (!atLeast(info.data.block.role, "editor") || info.data.block.locked))) throw new Error("Access unavailable");
       }
       // Read access first: a lock found here turns this into a reader's connection (the fence below).
-      const page = await verifyDraftAccess(accountId, pageId, false);
+      const page = await verifyDraftAccess(accountId, pageId, false, undefined, "together");
       if (editing && (page.locked !== false || !atLeast(page.role, "editor"))) throw new Error("Access unavailable");
       if (!allowed() || attempt !== connection || generation !== resourceGeneration(pageId)) throw new Error("Access changed");
       approved = true;

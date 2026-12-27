@@ -1,7 +1,7 @@
 import { sessionStamp } from "./session-change";
 import { randomId } from "./browser";
 
-type Clock = { monotonic: number; wall: number };
+export type Clock = { monotonic: number; wall: number };
 export const authorizationClock = (): Clock => ({ monotonic: performance.now(), wall: Date.now() });
 
 function timestamp(value: string | null) {
@@ -10,7 +10,7 @@ function timestamp(value: string | null) {
   return Number.isSafeInteger(number) ? number : undefined;
 }
 
-function elapsed(start: Clock, end: Clock) {
+export function elapsed(start: Clock, end: Clock) {
   const monotonic = end.monotonic - start.monotonic;
   const wall = end.wall - start.wall;
   if (monotonic < 0 || wall < 0 || !Number.isFinite(monotonic + wall)) return Infinity;

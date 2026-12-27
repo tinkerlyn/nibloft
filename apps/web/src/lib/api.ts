@@ -26,8 +26,10 @@ import {
   watchLosses,
 } from "./offline-authorization";
 import { offlineAccessMessage } from "./offline-access-message";
-import { admitLiveResource, attachmentAccessId, attachmentInfoPath, mentions, offlineResponse, resourcesOf } from "./resource-authorization";
+import { admitLiveResource, admitsPage, attachmentAccessId, attachmentInfoPath, mentions, offlineResponse, resourcesOf } from "./resource-authorization";
 import {
+  answeredAccount,
+  expectPrincipalCheck,
   policyMessage,
   policyRequest,
   recheckStorage,
@@ -153,9 +155,10 @@ export async function api<T>(path: string, init: RequestOptions = {}): Promise<T
   return (await request<T>(path, init)).data as T;
 }
 
-export async function apiWithSource<T>(path: string, signal?: AbortSignal): Promise<{ data: T; fromOffline: boolean }> {
-  const { data, fromOffline } = await request<T>(path, { signal });
-  return { data: data as T, fromOffline };
+/** `account`: the one the server says the answer is for (answeredAccount). */
+export async function apiWithSource<T>(path: string, signal?: AbortSignal): Promise<{ data: T; fromOffline: boolean; account?: string | null }> {
+  const { data, fromOffline, account } = await request<T>(path, { signal });
+  return { data: data as T, fromOffline, account };
 }
 
 export function apiWithTag<T>(path: string, init: RequestOptions = {}) {
@@ -186,7 +189,7 @@ export function readAhead<T>(unseen: () => boolean, start: () => T): T {
   }
 }
 
-type Answer<T> = { data: T | null; etag: string | null; fromOffline: boolean };
+type Answer<T> = { data: T | null; etag: string | null; fromOffline: boolean; account?: string | null };
 
 async function request<T>(path: string, options: RequestOptions & { etag?: string | null; unseen?: () => boolean }): Promise<Answer<T>> {
   // Taken before anything is waited for: `ahead` is only set meanwhile.
@@ -237,7 +240,9 @@ async function request<T>(path: string, options: RequestOptions & { etag?: strin
         signal: init.signal,
         body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
       });
-    res = await (changesSession ? changingSession(send) : send());
+    const sent = changesSession ? changingSession(send) : send();
+    if (read && !unseen && admitsPage(path)) expectPrincipalCheck();
+    res = await sent;
   } catch {
     if (init.signal?.aborted) throw init.signal.reason;
     if (!unseen?.()) setReachable(false);
@@ -247,6 +252,7 @@ async function request<T>(path: string, options: RequestOptions & { etag?: strin
   const data = res.headers.get("content-type")?.includes("application/json") ? await (gateway ? res.json().catch(() => null) : res.json()) : null;
   // The service worker marks the answers it takes from its offline copy.
   const fromOffline = res.headers.has("x-nibloft-offline");
+  const account = answeredAccount(res.headers);
   if (unseen?.() && (fromOffline || (!res.ok && ![304, 401].includes(res.status)))) {
     throw [403, 404].includes(res.status) ? locked() : new ApiError(fromOffline ? 0 : res.status, "unavailable", t("offline.unavailable"));
   }
@@ -269,7 +275,7 @@ async function request<T>(path: string, options: RequestOptions & { etag?: strin
       const host = await request<{ page: PageDetail }>(`/pages/${encodeURIComponent(id)}?offline-access=1`, { signal: init.signal, unseen });
       return host.fromOffline ? undefined : host.data!.page;
     };
-    const allowed = await admitLiveResource(path, data, stillCurrent, readPage, unseen);
+    const allowed = await admitLiveResource(path, data, stillCurrent, readPage, account, unseen);
     // Locked since it was asked for: what the answer says of editing is out of date, and nothing else is.
     if (!allowed && stillCurrent() && !stillCurrent(true)) return request<T>(path, init);
     if (!allowed || !stillCurrent()) throw locked();
@@ -294,7 +300,7 @@ async function request<T>(path: string, options: RequestOptions & { etag?: strin
   }
   if (path === "/admin/settings" && init.method === "PUT") window.dispatchEvent(new Event(instanceSettingsSaved));
   if (changesStorage(path, init.method)) void storageChanged();
-  return { data: data as T, etag: res.headers.get("etag"), fromOffline };
+  return { data: data as T, etag: res.headers.get("etag"), fromOffline, account };
 }
 
 export type JsonPageType = Exclude<KnownPageType, "file">;
