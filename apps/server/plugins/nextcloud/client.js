@@ -142,7 +142,7 @@ const TEXTS = {
     notConfigured: "L'amministratore non ha ancora indicato l'indirizzo di Nextcloud in Amministrazione › Plugin.",
     connectIntro:
       "Collega il tuo account Nextcloud per scegliere i tuoi file. Nibloft vede solo ciò che il tuo account può vedere e puoi scollegarlo in qualsiasi momento.",
-    connect: "Collega a Nextcloud",
+    connect: "Collega Nextcloud",
     waiting: "Autorizza Nibloft nella scheda di Nextcloud che si è appena aperta, poi torna qui.",
     usePassword: "Usa invece una password per app",
     login: "Nome utente Nextcloud",

@@ -32,7 +32,7 @@
         "en": "Run test cases and record the results, per product",
         "fr": "Dérouler des cas de test et noter les résultats, par produit",
         "de": "Testfälle durchführen und die Ergebnisse je Produkt festhalten",
-        "es": "Ejecutar casos de prueba y anotar los resultados, por producto",
+        "es": "Ejecutar casos de prueba y registrar los resultados, por producto",
         "it": "Esegui i casi di test e registra i risultati, per prodotto"
       },
       "icon": "🧪",
@@ -59,9 +59,9 @@
       "help": {
         "en": "Its address, e.g. https://dev.azure.com/my-org. Results can then point to an Azure DevOps work item by its number.",
         "fr": "Son adresse, par ex. https://dev.azure.com/mon-org. Les résultats peuvent alors renvoyer à un ticket Azure DevOps par son numéro.",
-        "de": "Ihre Adresse, z. B. https://dev.azure.com/my-org. Ergebnisse können dann mit der Nummer auf ein Work Item in Azure DevOps verweisen.",
-        "es": "Su dirección, por ejemplo https://dev.azure.com/my-org. Así los resultados pueden remitir a un work item de Azure DevOps por su número.",
-        "it": "Il suo indirizzo, per esempio https://dev.azure.com/my-org. I risultati possono così rimandare a un work item di Azure DevOps tramite il suo numero."
+        "de": "Die Adresse der Organisation, z. B. https://dev.azure.com/my-org. Ergebnisse können dann mit der Nummer auf ein Work Item in Azure DevOps verweisen.",
+        "es": "La dirección de la organización, por ejemplo https://dev.azure.com/my-org. Así los resultados pueden remitir a un work item de Azure DevOps por su número.",
+        "it": "L'indirizzo dell'organizzazione, per esempio https://dev.azure.com/my-org. I risultati possono così rimandare a un work item di Azure DevOps tramite il suo numero."
       }
     },
     {
@@ -96,7 +96,7 @@
         "en": "Optional, with the \"Work Items (Read)\" scope: shows each ticket's title and state. Anyone who records results can then see the title and state of the work items they type.",
         "fr": "Facultatif, avec la portée « Work Items (Read) » : affiche le titre et l'état de chaque ticket. Toute personne qui note des résultats voit alors le titre et l'état des tickets qu'elle saisit.",
         "de": "Optional, mit dem Bereich „Work Items (Read)“: zeigt Titel und Status jedes Tickets. Alle, die Ergebnisse eintragen, sehen dann Titel und Status der Work Items, die sie eingeben.",
-        "es": "Opcional, con el ámbito «Work Items (Read)»: muestra el título y el estado de cada ticket. Cualquiera que anote resultados puede ver entonces el título y el estado de los work items que escriba.",
+        "es": "Opcional, con el ámbito «Work Items (Read)»: muestra el título y el estado de cada ticket. Cualquiera que registre resultados puede ver entonces el título y el estado de los work items que escriba.",
         "it": "Facoltativo, con l'ambito «Work Items (Read)»: mostra il titolo e lo stato di ogni ticket. Chiunque registri risultati può quindi vedere titolo e stato dei work item che digita."
       }
     }

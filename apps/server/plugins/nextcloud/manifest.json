@@ -65,7 +65,7 @@
       "help": {
         "en": "Only if people open Nextcloud at another address than the one above (e.g. the server uses an internal Docker address). Used for links and for connecting accounts.",
         "fr": "Seulement si les gens ouvrent Nextcloud à une autre adresse que celle du dessus (par exemple une adresse Docker interne côté serveur). Sert aux liens et à la connexion des comptes.",
-        "de": "Nur wenn man Nextcloud unter einer anderen Adresse als der obigen öffnet (z. B. nutzt der Server eine interne Docker-Adresse). Wird für Links und zum Verbinden von Konten verwendet.",
+        "de": "Nur wenn man Nextcloud unter einer anderen Adresse als der obigen öffnet (z. B. wenn der Server eine interne Docker-Adresse nutzt). Wird für Links und zum Verbinden von Konten verwendet.",
         "es": "Solo si la gente abre Nextcloud en una dirección distinta de la anterior (por ejemplo, el servidor usa una dirección interna de Docker). Se usa para los enlaces y para conectar cuentas.",
         "it": "Solo se le persone aprono Nextcloud a un indirizzo diverso da quello sopra (per esempio il server usa un indirizzo interno di Docker). Serve per i link e per collegare gli account."
       }

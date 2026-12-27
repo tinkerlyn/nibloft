@@ -170,7 +170,7 @@ const TEXTS = {
     intro:
       "Sincronizza un database con uno dei tuoi calendari Google, in entrambe le direzioni: le righe con una data diventano eventi, e gli eventi creati, spostati o eliminati in Google modificano il database.",
     notConfigured: "L'amministratore non ha ancora configurato Google Calendar in Amministrazione › Plugin.",
-    connect: "Collega a Google",
+    connect: "Collega Google",
     connectedAs: "Account Google: {email}",
     disconnect: "Scollega",
     confirmDisconnect: "Scollegare il tuo account Google? Le tue sincronizzazioni si fermeranno.",

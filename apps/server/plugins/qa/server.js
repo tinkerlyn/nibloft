@@ -138,7 +138,7 @@ const TEXTS = {
     p_medium: "Mittel",
     p_low: "Niedrig",
     r_open: "In Arbeit",
-    r_done: "Fertig",
+    r_done: "Abgeschlossen",
     noSet: "Diese Testdatenbanken sind nicht mehr eingerichtet (oder du kannst sie nicht öffnen).",
     noRun: "Diesen Testlauf gibt es nicht mehr.",
     noCases: "Kein passender Testfall: Füge zuerst welche zur Datenbank „{cases}“ hinzu.",

@@ -47,7 +47,7 @@ const TEXTS = {
   de: {
     notConfigured: "Der Administrator hat Google Kalender noch nicht eingerichtet (Administration › Plugins).",
     notConnected: "Verbinde zuerst dein Google-Konto.",
-    expired: "Die Verbindung zu Google hat zu lange gedauert oder wurde abgelehnt: Starte erneut.",
+    expired: "Die Verbindung zu Google hat zu lange gedauert oder wurde abgelehnt: Versuche es erneut.",
     google: "Google hat geantwortet: {error}",
     unreachable: "Google ist nicht erreichbar: {error}",
     noSync: "Diese Synchronisierung gibt es nicht mehr.",

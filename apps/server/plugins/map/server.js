@@ -43,8 +43,8 @@ const TEXTS = {
     address: "Adresse",
     country: "Land",
     status: "Status",
-    todo: "Zu sehen",
-    visited: "Gesehen",
+    todo: "Zu besuchen",
+    visited: "Besucht",
     needPage: "Setze die Karte in eine Seite, die du bearbeiten kannst, um die Datenbank dort zu erstellen.",
     noDatabase: "Diese Datenbank gibt es nicht mehr, oder du kannst sie nicht öffnen.",
     noCoords: "Diese Datenbank hat keine Spalte für die Koordinaten: Füge eine Spalte „Ort“ (Typ Ort) hinzu oder zwei Zahlenspalten namens Latitude und Longitude.",
@@ -155,11 +155,16 @@ export function detectColumns(properties, pluginId = "map") {
       .map((p) => ({ place: p.id })),
     ...(latCol && lngCol ? [{ lat: latCol, lng: lngCol }] : []),
   ];
-  // The names the plugin itself gave these columns, in every language it creates databases in.
-  const own = (p, key) => Object.values(TEXTS).some((texts) => norm(texts[key]) === norm(p.name));
-  const address = pick((p) => isText(p) && p.id !== place && (named(p, /adres|address|addr/) || own(p, "address")));
-  const country = pick((p) => (isText(p) || p.type === "select") && (named(p, /^(pays|country)/) || own(p, "country")));
-  const status = pick((p) => p.type === "select" && (named(p, /statu|etat|state/) || own(p, "status")), (p) => p.type === "select" && p.id !== country);
+  // The names the plugin itself gives these columns, in every language it creates databases in. Looked at last, and only
+  // beside a Place column: elsewhere "Land" may be a plot, not a country.
+  const ownPlace = properties.some((p) => p.type === "plugin" && p.config?.plugin?.id === pluginId && p.config.plugin.type === "place");
+  const own = (p, key) => ownPlace && Object.values(TEXTS).some((texts) => norm(texts[key]) === norm(p.name));
+  const isAddress = (p) => isText(p) && p.id !== place;
+  const isCountry = (p) => isText(p) || p.type === "select";
+  const isSelect = (p) => p.type === "select";
+  const address = pick((p) => isAddress(p) && named(p, /adres|address|addr/), (p) => isAddress(p) && own(p, "address"));
+  const country = pick((p) => isCountry(p) && named(p, /^(pays|country)/), (p) => isCountry(p) && own(p, "country"));
+  const status = pick((p) => isSelect(p) && named(p, /statu|etat|state/), (p) => isSelect(p) && own(p, "status"), (p) => isSelect(p) && p.id !== country);
   return { title, place, lat: lat && lng ? lat : null, lng: lat && lng ? lng : null, address, country, status, sources };
 }
 

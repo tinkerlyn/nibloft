@@ -18,7 +18,7 @@ const TEXTS = {
     invalid: "Adresse invalide.",
   },
   de: {
-    placeholder: "Link einfügen: YouTube, Vimeo, Spotify, Google Maps, Figma oder jede Seite",
+    placeholder: "Link einfügen: YouTube, Vimeo, Spotify, Google Maps, Figma oder eine beliebige Seite",
     label: "Link zum Einbetten",
     embed: "Einbetten",
     open: "Öffnen",

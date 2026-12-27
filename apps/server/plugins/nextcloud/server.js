@@ -36,7 +36,7 @@ const TEXTS = {
     unreachable: "Nextcloud ist nicht erreichbar: {error}",
     refused: "Nextcloud hat die Anfrage abgelehnt ({status}).",
     badLogin: "Nextcloud hat diesen Anmeldenamen oder dieses App-Passwort abgelehnt.",
-    expired: "Die Verbindung hat zu lange gedauert: Starte erneut.",
+    expired: "Die Verbindung hat zu lange gedauert: Versuche es erneut.",
     notFound: "Diese Datei oder diesen Ordner gibt es in Nextcloud nicht mehr.",
     tooMany: "Wähle höchstens 20 Dateien auf einmal aus.",
   },
