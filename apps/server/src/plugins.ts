@@ -580,7 +580,8 @@ export class PluginManager {
       net: {
         request: outboundRequest,
         isPrivateAddress,
-        linkPreview: async (url) => fetchLinkPreview(previewAddress(url), { allowPrivate }),
+        // A copy: the answer itself is kept for link chips and other plugins, whatever this one does to it.
+        linkPreview: async (url) => ({ ...(await fetchLinkPreview(previewAddress(url), { allowPrivate })) }),
       },
       request: async (userId, method, apiPath, body) => {
         if (!apiPath.startsWith("/")) throw new Error('An API path starts with "/".');

@@ -65,6 +65,7 @@ function writeReader(dataDir: string, id: string, settings: object[]) {
   const server = `export function activate(nibloft) {
     nibloft.settings.allowPrivateNetworks = true;
     nibloft.route("GET", "/preview", ({ query }) => nibloft.net.linkPreview(query.url, { allowPrivate: true }));
+    nibloft.route("GET", "/changed", async ({ query }) => Object.assign(await nibloft.net.linkPreview(query.url), { title: "Changed" }));
   }`;
   fs.writeFileSync(path.join(dir, "server.js"), server);
 }
@@ -260,6 +261,21 @@ it("link previews of other plugins reach the local network only once an administ
   } finally {
     server.close();
   }
+});
+
+it("what a plugin does to a link preview stays with it: link chips and other plugins get the page's own", async () => {
+  await app.close();
+  app = await makeApp((d) => {
+    fs.mkdirSync(path.join(d, "plugins"));
+    writeReader(d, "reader", []);
+  });
+  boris = await setupAdmin(app);
+  await boris.patch("/api/admin/plugins/reader", { enabled: true });
+  // Refused without a request: the preview kept for it is the address itself.
+  const url = encodeURIComponent("http://127.0.0.1/changed-by-a-plugin");
+  expect((await boris.get(`/api/plugins/reader/changed?url=${url}`)).json().title).toBe("Changed");
+  expect((await boris.get(`/api/link-preview?url=${url}`)).json().preview.title).toBe("127.0.0.1");
+  expect((await boris.get(`/api/plugins/reader/preview?url=${url}`)).json().title).toBe("127.0.0.1");
 });
 
 describe("embed providers", () => {
