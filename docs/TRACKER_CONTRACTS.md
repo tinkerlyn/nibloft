@@ -13,7 +13,7 @@ with it. A package that has to deviate changes this page in the same pull reques
 - [Meanings of columns](#meanings-of-columns)
 - [The presentation document](#the-presentation-document)
 - [Row keys](#row-keys)
-- [The event](#the-event)
+- [The change record and events](#the-change-record-and-events)
 - [The filter tree](#the-filter-tree)
 - [Device frames and commands](#device-frames-and-commands)
 - [Access to rows](#access-to-rows)
@@ -26,7 +26,7 @@ with it. A package that has to deviate changes this page in the same pull reques
 | Meanings of columns | `@nibloft/shared/property-meanings` | the column's settings, `database_properties.config` |
 | Presentation document | `@nibloft/shared/presentation` | table `database_presentations` (C3.1) |
 | Row keys | `@nibloft/shared/row-keys` | tables `id_counters` and `item_keys` (C1.1) |
-| Event | `@nibloft/shared/row-events` | tables of C9.1 and C22 |
+| Change record and events | `@nibloft/shared/row-events` | tables `row_changes` (C9.1) and `events` (C22) |
 | Filter tree | `@nibloft/shared/filter-tree` | the view's settings, `database_views.config` |
 
 - **An unknown field is refused, not dropped.** A field that is silently dropped is lost at the next save. The one
@@ -38,6 +38,9 @@ with it. A package that has to deviate changes this page in the same pull reques
 - **Not in the package's main entry.** Schemas are built when a file is loaded, so exporting them from `index.ts`
   would add them to what the web app loads at the start. Import them from the entries above; on the iPad through
   `apps/mobile/src/reuse/`. A package that needs one at the start says in its pull request what it costs.
+- **Backups.** A backup of the instance is the whole database file, so it contains everything here. Space backups and
+  ZIP exports carry content only: the package that adds a format names it in [SCOPED-BACKUPS.md](SCOPED-BACKUPS.md) as
+  missing there.
 
 ## Meanings of columns
 
@@ -245,81 +248,135 @@ is synced.
 **Filled in by** C1.1 (tables, `settleKeys`), C1.2 (`numberBy`, `keys`, all places that show an ID), C1.3 (find by key),
 C1.5 (change a project's key), C1.6 (imports, wished keys), C1.7 (iPad).
 
-## The event
+## The change record and events
 
-**For.** One description of what happened to a row, for everything that reacts: notices, automations, plugins, GitHub.
-What people see as "activity" is a separate, shortened copy (C9) with its own limit.
+**For.** A change is described once, with the same fields, whatever caused it, and written down in up to two places, in
+the transaction of the change:
 
-**Shape** (`rowEventSchema`)
+- **The change record** (`row_changes`, C9.1): always. Kept long, holds little. People see it as "activity".
+- **An event** (`events`, C22): only if a handler wants this change: notices, automations, plugins, GitHub. Holds what
+  the handlers need, and is deleted soon after.
 
-| Field | |
-| --- | --- |
-| `id` | UUID. Also the effect key of handlers |
-| `kind` | `row.created`, `row.changed`, `row.moved`, `row.trashed`, `row.restored`, `row.deleted` |
-| `at` | Time, ISO 8601 in UTC. For people; the order comes from the store |
-| `operationId` | The same for everything one action wrote. From an iPad: the command's id |
-| `actorId` | The person responsible, or null when nobody is known |
-| `executor` | `{ type, id }` of what carried it out for them, or null |
-| `source` | `web`, `ipad`, `api`, `agent`, `automation`, `button`, `form`, `recurrence`, `import`, `plugin`, `github`, `other_side`, `date_shift`, `copy`, `repair`, `unknown` |
-| `depth` | 0 for a person's action. It ends loops |
-| `causeId` | The event that led to this one, or null |
-| `spaceId`, `databaseId`, `rowId` | |
-| `projectId` | The row's project after the change, or null |
-| `changes` | Per column `{ kind: "value", propertyId, before, after }` or `{ kind: "links", propertyId, added, removed }` |
-| `values` | The row's stored cells after the change, not shortened |
+The table, the kinds of values and the rule for writing events follow the measurement of package 0.4.
 
-**Rules**
+**Shape** (`recordedChangeSchema`, `rowEventSchema`)
 
-- Written in the transaction of the change. A refused change leaves none.
-- The write functions are *told* who acts (actor, executor, source, operation, depth). Nobody guesses it from
-  `updated_by`, which is wrong for the other side of a link.
-- A target of a relation is a single `{ rowId, databaseId }`, never a title, so that each can be checked for each
-  reader later.
-- `kind` says what happened, `source` how it came about. An import makes `row.created` with the source `import`.
-- What the server tidies up in the same transaction (the other side of a link, moved dates) keeps the operation and
-  the depth and names the first event as its cause. What a handler writes has the depth of its event plus one.
-  Something started by a clock has depth 1 and no cause (decision: the plan doesn't say).
-- `projectId` is the entry of the access column; without one, of the relation that `numberBy` names; else null.
+| Field | In `row_changes` | |
+| --- | --- | --- |
+| `operationId` | `operation`, 16 bytes | UUID, the same for everything one operation wrote. From an iPad: the command's id |
+| `at` | `at` | Milliseconds since 1970 |
+| `kind` | `kind`, number | `row.created`, `row.changed`, `row.moved`, `row.trashed`, `row.restored` |
+| `source` | `source`, number | `web`, `ipad`, `api`, `agent`, `automation`, `button`, `form`, `recurrence`, `import`, `plugin`, `github`, `other_side`, `date_shift`, `column`, `copy`, `repair`, `unknown` |
+| `depth` | `depth` | 0 for a person's action. It ends loops |
+| `causeId` | `cause` | The line of the record that a handler reacted to, or null |
+| `actorId` | `actor_id` | The person responsible, or null when nobody is known |
+| `executor` | `executor`, `type:id` | What carried it out for them, or null |
+| `databaseId`, `rowId` | `database_id`, `row_id` | |
+| `cells` | `cells`, JSON | By column id, `[before, after, labels?]`; null for a new row |
 
-**Delivery** (C22)
+A line of the record has its number as `id` as well. An event has its own `id`, the line's number as `changeId`, and
+`snapshot`: cells of the row after the change, or null.
 
+```sql
+CREATE TABLE row_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,
+  operation BLOB NOT NULL,
+  kind INTEGER NOT NULL, source INTEGER NOT NULL, depth INTEGER NOT NULL, cause INTEGER,
+  actor_id TEXT, executor TEXT,
+  database_id TEXT NOT NULL,
+  row_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+  cells TEXT
+);
+CREATE INDEX row_changes_row ON row_changes(row_id, id);
+CREATE INDEX row_changes_database ON row_changes(database_id, id);
+```
+
+**What a cell holds**
+
+| Value | Record | Event |
+| --- | --- | --- |
+| Text, number, date, one option, checkbox | before and after | the same |
+| A text over 1,000 characters | `{ "length": 20000 }` | in full |
+| A list: relation, several options, people, files | `[removed ids, added ids]` | the same |
+| A column that got another type | whole values before and after, also when one is a list | the same |
+
+`labels` is `{ column, names?, databaseId? }`: the column's name, the names of options and files by id, and once per
+relation the other database. **Never the title of a row or the name of a person.**
+
+**Rules for the record**
+
+- **One line per changed row and operation.** Several writes to a cell become one entry, with the first "before" and
+  the last "after". Lines are never changed.
+- **Recording wraps the whole operation**: `recordChanges(tx, context, () => …)`. Whoever starts it gives the context
+  (`changeContextSchema`: operation, source, depth, cause, actor, executor), and everything written until its end is
+  noted. Small functions among the writers know neither the person nor the source, and nobody guesses them from
+  `updated_by`. The lines are written at the end, **inside the same savepoint**, so a part that is rolled back leaves
+  none.
+- A new row, an imported one too, has a line without cells. What it held at first follows from its present cells and
+  the later lines.
+- *An earlier state* is the present one with the "before" of every later line put back, newest first. No starting point
+  is stored, only since when a database is recorded. It can't give back long texts, the order inside a list, and what
+  is older than the oldest line.
+- *The net*: a trigger notes what no operation announced, with the source `unknown` and no actor. It compares nothing,
+  so **its lists are whole**, before and after. One function reads the record and evens this out.
+- A row deleted for good takes its lines with it. Otherwise they stay as long as the row, or as the history limit of
+  the space allows.
+- `kind` and `source` are stored as the position in their lists in `row-events.ts`. New ones are added at the end.
+
+**Rules for events** (C22)
+
+- *An event only if somebody wants it.* At the end of the operation each handler is asked once per changed row, in the
+  transaction: a short look at the change and its own tables, nothing outside, no code of third-party plugins.
+- `snapshot` holds the columns that handlers named, only for the row changed directly and never for the other side of
+  a link.
 - `event_deliveries` has one line per event and interested handler: waiting, taken until, attempts, next try, done,
   given up. A worker takes a line for a limited time. If the server stops, the line is taken again.
-- So a handler runs **at least once**. One that changes Nibloft stores its effect key in the same transaction and does
-  nothing the second time. One that calls something outside must bear a repetition.
+- So a handler runs **at least once**. One that changes Nibloft stores its effect key, the event's `id` with its own
+  name, in the same transaction and does nothing the second time. One that calls something outside must bear a
+  repetition.
 - Ten attempts, then the line is given up and listed for administrators. A failing handler delays no other.
 - Events of one row arrive in their order; different rows don't wait for each other.
-- Finished events are deleted after 14 days, given-up ones after 90. The history limit of a space doesn't touch them.
+- What a handler writes is an operation of its own, with the depth of its event plus one and `causeId` = `changeId`.
+- Finished events are deleted after 14 days, given-up ones after 90. The history limit doesn't touch them.
+- Work from outside (GitHub, P6.2) uses the same two tables with content of its own, not this shape.
 
 **Decisions**
 
-- *One event is about one row.* The plan has a field "rows". But the order is promised per row, rights are checked per
-  row, and a retry has to repeat one row and not an import of 5,000. What belongs together has the same
-  `operationId`.
-- *Relations are stored as added and removed.* The cell of a project with 1,000 items would otherwise be stored twice
-  for each new item.
-- *More sources than the plan names*: with `form` and `recurrence` nobody with an account acts at that moment, and
-  `unknown` is what the safety net of C9.1 writes.
-- *No column or option names.* The activity needs the names of that moment and keeps them in its own tables.
-- *Left open: how events are stored.* One line per event or per cell, and whether C9's record and C22's events share
-  lines, depends on the measurement of package 0.4, whose report isn't there yet. C9.1 decides it with that report and
-  writes it here. The fields above hold either way.
+- *`kind` says what happened, `source` how it came about.* The plan has "import", "copy" and "other side" in both lists.
+  An import makes `row.created` with the source `import`.
+- *What the server tidies up has a source of its own* (`other_side`, `date_shift`, `column`) in the operation of the
+  person, with the same actor, depth and cause. If a row is changed directly and tidied up in one operation, it has one
+  line, with the direct source.
+- *More sources than the plan names.* With `form` and `recurrence` nobody with an account acts at that moment, `column`
+  is the plan's "changed column", and `unknown` is the net.
+- *No kind for "deleted for good"*: the line would vanish with the row.
+- *Two lists mean removed and added; a list beside anything else is whole.* So one form is enough, and nobody has to
+  know the column's type at that time.
+- *Operations have a UUID of their own.* The id that the web sends with an edit (`x-nibloft-edit`) can be another text
+  and doesn't fit into 16 bytes.
+- *Neither a space nor a project is stored.* The space would be wrong after a database moves. The project at an earlier
+  time follows from the lines of its column, for rights from `row_scope_past` (C28.1).
 
-**Version.** None. Events live for days, so a changed field is handled by the package that changes it: it either reads
-both forms or converts what is waiting.
+**Version.** None. A new optional label needs nothing. Any other change of the stored form comes with a migration of
+the record, which is kept for years; waiting events are converted or read in both forms.
 
-**Copies and files.** Never copied or exported. A copied row starts with its own `row.created`, source `copy`. A backup
-of the instance contains waiting events. What happens to them after it is restored is left to C22: inside Nibloft the
+**Copies and files.** Never copied or exported: a copy starts with `row.created`, source `copy`. A backup of the
+instance contains both tables. What happens to waiting events after it is restored is left to C22: inside Nibloft the
 effect keys are restored with them, but an e-mail or a web request would go out a second time.
 
-**Partial readers** get no event, and neither does anybody else: it carries everything and stays in the server.
-Rights are checked at delivery, on the row as it is then. A notice, a line of activity or a plugin's call is made for
-one reader from what they may read; hidden targets are left out, and an entry with nothing left isn't sent.
+**Partial readers.** Nobody gets a line or an event as it is. An activity list is made for its reader: the role on the
+row; nothing before `historyStart`; each related row checked by itself. What they can't read is left out, an entry with
+nothing left isn't sent, and the line of a move doesn't name the former project. A target that no longer exists is
+shown to whole readers only. For events, rights are checked at delivery, on the row as it is then. An earlier state is
+calculated on the server only and never sent.
 
-**iPad.** Gets none. Its commands make the same events as the web.
+**iPad.** Gets neither. Its commands are recorded like changes on the web, with the source `ipad`. It loads the
+activity list online.
 
-**Filled in by** C9.1 (record, most ways of writing), C22 (delivery), C10.1 (watching), C9.4 (all remaining ways), E3.1
-(space features), C16.1 (automations).
+**Filled in by** C9.1 (table, `recordChanges`, everyday ways of writing, the net), C22 (events, delivery), C9.2 (the
+list), C9.3 (time in status), C10.1 (watching), C9.4 (all other ways of writing), E3.1 (space features), C16.1
+(automations).
 
 ## The filter tree
 
@@ -421,6 +478,12 @@ The server names the version it speaks and the lowest one it accepts; the app ha
 4. It counts against the size of the copy (`apps/server/src/mobile/database/limits.ts`: 8 MB, 500 KB per frame). A
    field for each row says how many bytes it adds.
 
+**Nothing is sent twice** (C18.7). Half of a copy is links, each of them sent in the row, as a computed value and as a
+related row. From C18.7 on a row's frame leaves out the computed value of a relation that equals the row's own, and
+empty cells. For a missing computed value the app takes the row's own, and a missing cell is empty. The two are
+compared after hidden ids were taken out of both, and nothing in the frame shows that they differed. A new field
+follows the same rule: what the app can work out from the frame isn't sent.
+
 **Adding a frame.** As above, and: its key in `mobileDatabaseFrameKey`, its kind in the app's list
 (`apps/mobile/src/database/model/selection.ts`), and it is always sent, with `null` for "none", so that "missing" never
 has to be interpreted.
@@ -436,9 +499,8 @@ has to be interpreted.
 5. An answer or a conflict names nothing the person can't read.
 
 **Revisions are proofs.** The server signs what it sent and compares it when a command arrives. If the way a value is
-stored, hashed or signed changes, all commands waiting on devices end in a conflict. *Decision:* a package that has to
-do that also accepts the old proofs for one release. The plan doesn't mention this case, and without it "changes that
-wait survive an update" would not hold.
+stored, hashed or signed changes, all commands waiting on devices end in a conflict. They aren't lost, but
+people have to enter them again from "Not sent". So this is avoided, and a package that can't avoid it says so.
 
 **Changes that wait on a device survive the update.** The queue stores commands in the form of the app that made them,
 and sends them after the update, to the new server. So:
@@ -550,9 +612,9 @@ same time.
 | View evaluation | `views.ts` (shared) | C1.2, C8.1, C2.3, C21, C8.2, C11, C14.1, C18.1 |
 | Device frames and commands | `mobile-database.ts`, `mobile-commands.ts`, `mobile-personal.ts` (shared), `mobile/database/store.ts` (server) | C20, C28.2, C3.1, C1.2, C2.1, C8.1, C18.7, C8.6, C18.9, C23.1, C10.1, C23.2, C23.3, C10.4, E1, C28.7, C28.8, C26, C19.1, C19.5, C13.3, C24.3, C14.1, C18.4, C18.10, C15.2, C16.3, C7, C14.6 |
 | Presentation document | `presentation.ts` (shared) | C3.1, C3.2, C4.2, C4.3, C5, C7 |
-| Events | the tables of C22 | C9.1, C22, C10.1, E3.1, C16.1 |
+| Events | `row-events.ts` (shared), the tables of C9.1 and C22 | C9.1, C22, C10.1, E3.1, C16.1 |
 | Item page and property editor of the iPad | `database/DatabaseRowPage.tsx`, `database/schema/` (iPad) | C20.2, C6.1, C1.7, C2.4, C21.2, C6.3, C6.2, C11.2, C24.4, C4.6, C5.2, C6.4, C12.5, P11.3, C28.10, P2.2 |
-| Text editor of the iPad | `document/edit/` (iPad), `apps/mobile/modules/document-input/`, `packages/document-model/` | C6.2, C1.8, C25.2, C29.1, C29.2, C5.3, C29.3, C29.4, C29.5, C29.6, C29.7 |
+| Text editor of the iPad | `document/edit/` (iPad), `apps/mobile/modules/document-input/`, `packages/document-model/` | C6.2, C1.8, C25.2, C29.1, C29.2, C5.3, C29.10, C29.8, C29.3, C29.4, C29.11, C29.9, C29.5, C29.6, C29.7, C29.12, C29.13, C29.14 |
 
 - **Migrations are merged one after another.** Drizzle skips a migration without any message if it is merged later but
   has an earlier `when`. So the later package generates its migration again after the earlier one is merged. The device

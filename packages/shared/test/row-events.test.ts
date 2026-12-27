@@ -1,72 +1,114 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { EVENT_SOURCES, ROW_EVENT_KINDS, type RowEvent, rowEventSchema } from "../src/row-events.js";
+import {
+  CHANGE_SOURCES,
+  type RecordedChange,
+  RECORD_MAX_TEXT,
+  recordedChangeSchema,
+  ROW_CHANGE_KINDS,
+  type RowEvent,
+  rowEventSchema,
+} from "../src/row-events.js";
 
-const event: RowEvent = {
-  id: "0199b0a0-0000-7000-8000-000000000001",
+const change: RecordedChange = {
+  id: 12,
+  operationId: "0199b0a0-0000-7000-8000-000000000001",
+  at: 1798363800000,
   kind: "row.changed",
-  at: "2026-12-27T09:30:00.000Z",
-  operationId: "edit-12345678",
-  actorId: "u1",
-  executor: { type: "automation", id: "a1" },
   source: "automation",
   depth: 1,
-  causeId: "0199b0a0-0000-7000-8000-000000000000",
-  spaceId: "s1",
+  causeId: 11,
+  actorId: "u1",
+  executor: { type: "automation", id: "a1" },
   databaseId: "db",
   rowId: "r1",
-  projectId: "p1",
-  changes: [
-    { kind: "value", propertyId: "status", before: null, after: "done" },
-    { kind: "links", propertyId: "project", added: [{ rowId: "p1", databaseId: "projects" }], removed: [] },
-  ],
-  values: { status: "done", project: ["p1"], due: { start: "2026-12-31" } },
+  cells: {
+    status: [null, "o2", { column: "Status", names: { o2: "Done" } }],
+    due: [{ start: "2026-12-27" }, { start: "2026-12-31" }],
+    project: [["p1"], ["p2"], { column: "Project", databaseId: "projects" }],
+    note: ["short", { length: 20_000 }],
+  },
 };
-const accepts = (extra: object) => rowEventSchema.safeParse({ ...event, ...extra }).success;
+const { id, ...shared } = change;
+const event: RowEvent = { ...shared, id: 3, changeId: id, cells: { note: ["short", "x".repeat(20_000)] }, snapshot: { status: "o2" } };
 
-test("an event comes back from JSON and parsing as it was", () => {
+const records = (extra: object) => recordedChangeSchema.safeParse({ ...change, ...extra }).success;
+const sends = (extra: object) => rowEventSchema.safeParse({ ...event, ...extra }).success;
+const long = "x".repeat(RECORD_MAX_TEXT + 1);
+
+test("a line of the record and an event come back from JSON and parsing as they were", () => {
+  assert.deepEqual(recordedChangeSchema.parse(JSON.parse(JSON.stringify(change))), change);
   assert.deepEqual(rowEventSchema.parse(JSON.parse(JSON.stringify(event))), event);
-  const byNobody: RowEvent = {
-    ...event,
-    kind: "row.created",
-    actorId: null,
-    executor: null,
-    source: "unknown",
-    depth: 0,
-    causeId: null,
-    projectId: null,
-    changes: [],
-  };
-  assert.deepEqual(rowEventSchema.parse(JSON.parse(JSON.stringify(byNobody))), byNobody);
+  const byNobody: RecordedChange = { ...change, kind: "row.created", source: "unknown", depth: 0, causeId: null, actorId: null, executor: null, cells: null };
+  assert.deepEqual(recordedChangeSchema.parse(JSON.parse(JSON.stringify(byNobody))), byNobody);
 });
 
-test("every kind and source is accepted, and no other", () => {
-  for (const kind of ROW_EVENT_KINDS) assert(accepts({ kind }));
-  for (const source of EVENT_SOURCES) assert(accepts({ source }));
-  assert(!accepts({ kind: "row.linked" }));
-  assert(!accepts({ source: "elsewhere" }));
+test("the stored numbers of kinds and sources stay what they are", () => {
+  assert.deepEqual(ROW_CHANGE_KINDS, ["row.created", "row.changed", "row.moved", "row.trashed", "row.restored"]);
+  assert.equal(
+    CHANGE_SOURCES.join(" "),
+    "unknown web ipad api agent automation button form recurrence import plugin github other_side date_shift column copy repair",
+  );
 });
 
 test("every field is there, and none is unknown", () => {
-  for (const key of Object.keys(event)) {
-    const { [key as keyof RowEvent]: _left, ...rest } = event;
-    assert(!rowEventSchema.safeParse(rest).success, key);
+  for (const [schema, value] of [
+    [recordedChangeSchema, change],
+    [rowEventSchema, event],
+  ] as const)
+    for (const key of Object.keys(value)) {
+      assert(!schema.safeParse({ ...value, [key]: undefined }).success, key);
+      assert(!schema.safeParse({ ...value, extra: 1 }).success);
+    }
+  assert(!records({ source: "elsewhere" }));
+  assert(!records({ kind: "row.deleted" }));
+  assert(!records({ cells: { project: [[], ["p2"], { column: "Project", databaseId: "projects", titles: { p2: "Secret" } }] } }));
+  assert(!records({ executor: { type: "automation", id: "a1", name: "Close the parent" } }));
+});
+
+test("a new row has no cells, and a changed one has some", () => {
+  assert(records({ kind: "row.created", cells: null }));
+  assert(!records({ kind: "row.created" }));
+  assert(!records({ cells: null }));
+  for (const kind of ["row.moved", "row.trashed", "row.restored"]) {
+    assert(records({ kind }));
+    assert(records({ kind, cells: null }));
+    assert(!records({ kind, cells: {} }));
   }
-  assert(!accepts({ extra: 1 }));
-  assert(!accepts({ executor: { type: "automation", id: "a1", name: "Close the parent" } }));
-  assert(!accepts({ changes: [{ ...event.changes[1], added: [{ rowId: "p1", databaseId: "projects", title: "Secret" }] }] }));
+  assert(!records({ cells: { status: ["o1", "o1"] } }));
 });
 
-test("only a change has to change something, each column once", () => {
-  assert(!accepts({ changes: [] }));
-  assert(accepts({ kind: "row.trashed", changes: [] }));
-  assert(!accepts({ changes: [event.changes[0], event.changes[0]] }));
-  assert(!accepts({ changes: [{ kind: "links", propertyId: "project", added: [], removed: [] }] }));
+test("two lists are the ids removed and added", () => {
+  const list = (before: unknown, after: unknown, extra: object = {}) => records({ ...extra, cells: { list: [before, after] } });
+  assert(list([], ["a"]));
+  assert(list(["a", "b"], []));
+  for (const [before, after] of [
+    [[], []],
+    [["a"], ["a", "b"]],
+    [["a", "a"], []],
+    [[{ id: "a" }], []],
+  ])
+    assert(!list(before, after));
+  // The column got another type, and what the net caught.
+  assert(list("a", ["a"]));
+  assert(list(["a"], ["a", "b"], { source: "unknown" }));
 });
 
-test("the numbers and times are checked", () => {
-  assert(accepts({ depth: 0 }));
-  for (const depth of [-1, 1.5, 101]) assert(!accepts({ depth }));
-  assert(!accepts({ at: "yesterday" }));
-  assert(!accepts({ id: "1" }));
+test("the record keeps the length of a long text, an event the text", () => {
+  assert(records({ cells: { note: [long.slice(1), null] } }));
+  assert(!records({ cells: { note: [long, null] } }));
+  // Another text of the same length is a change.
+  assert(records({ cells: { note: [{ length: 5000 }, { length: 5000 }] } }));
+  assert(sends({ cells: { note: [long, null] } }));
+  assert(!sends({ cells: { note: [{ length: 5000 }, null] } }));
+});
+
+test("only the row changed directly has a snapshot", () => {
+  assert(!sends({ source: "other_side" }));
+  assert(sends({ source: "other_side", snapshot: null }));
+});
+
+test("the numbers are checked", () => {
+  for (const extra of [{ depth: -1 }, { depth: 1.5 }, { depth: 101 }, { at: "2026-12-27" }, { id: 0 }, { causeId: "11" }, { operationId: "edit-12345678" }])
+    assert(!records(extra), JSON.stringify(extra));
 });

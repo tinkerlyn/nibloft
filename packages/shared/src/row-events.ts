@@ -1,16 +1,19 @@
 import { z } from "zod";
 
 /**
- * What happened to a row: one event per row and write, whatever caused it. Written in the transaction of the change, and
- * delivered to handlers at least once (package C22). It is for the server only and carries everything, so nobody receives
- * one as it is. See docs/TRACKER_CONTRACTS.md, "The event".
+ * What an operation did to one row, described once for two places: the change record (`row_changes`, C9.1), which has a line
+ * for every change, and events (C22), written only if a handler wants the change. Both are for the server only: neither
+ * reaches anybody as it is. See docs/TRACKER_CONTRACTS.md, "The change record and events".
  */
 
-export const ROW_EVENT_KINDS = ["row.created", "row.changed", "row.moved", "row.trashed", "row.restored", "row.deleted"] as const;
-export type RowEventKind = (typeof ROW_EVENT_KINDS)[number];
+/** What happened to the row. The record stores the position in this list: add at the end, never reorder. */
+export const ROW_CHANGE_KINDS = ["row.created", "row.changed", "row.moved", "row.trashed", "row.restored"] as const;
+export type RowChangeKind = (typeof ROW_CHANGE_KINDS)[number];
 
-/** By which way the change came. */
-export const EVENT_SOURCES = [
+/** By which way it came. The record stores the position in this list: add at the end, never reorder. */
+export const CHANGE_SOURCES = [
+  /** Caught by the safety net: no operation announced it. */
+  "unknown",
   "web",
   "ipad",
   /** A personal token. */
@@ -30,55 +33,107 @@ export const EVENT_SOURCES = [
   "other_side",
   /** Dates moved along with a row this one waits for. */
   "date_shift",
+  /** The column changed: another type, a deleted option, a deleted column. */
+  "column",
   "copy",
   "repair",
-  /** Caught by the safety net: no write function announced it. */
-  "unknown",
 ] as const;
-export type EventSource = (typeof EVENT_SOURCES)[number];
+export type ChangeSource = (typeof CHANGE_SOURCES)[number];
 
-export const EVENT_EXECUTORS = ["token", "automation", "button", "recurrence", "import", "plugin", "github"] as const;
+export const CHANGE_EXECUTORS = ["token", "automation", "button", "recurrence", "import", "plugin", "github"] as const;
+
+/** Of a text in the record. A longer one is kept as `{ length }`. Counted as JavaScript does. */
+export const RECORD_MAX_TEXT = 1000;
+export const longTextSchema = z.strictObject({
+  length: z.int().min(RECORD_MAX_TEXT + 1),
+});
+export type LongText = z.infer<typeof longTextSchema>;
 
 const id = z.string().min(1).max(64);
 const longId = z.string().min(1).max(128);
-/** A target of a relation, each on its own, so that each can be checked for each reader later. Never with a title. */
-export const eventTargetSchema = z.strictObject({ rowId: id, databaseId: id });
-export type EventTarget = z.infer<typeof eventTargetSchema>;
+const line = z.int().positive();
 
-/** One changed cell. The row's own title is the cell of its title column. */
-export const eventChangeSchema = z.discriminatedUnion("kind", [
-  /** Null: empty. Not shortened. */
-  z.strictObject({ kind: z.literal("value"), propertyId: id, before: z.json(), after: z.json() }),
-  z
-    .strictObject({ kind: z.literal("links"), propertyId: id, added: z.array(eventTargetSchema), removed: z.array(eventTargetSchema) })
-    .refine(({ added, removed }) => added.length + removed.length > 0),
-]);
-export type EventChange = z.infer<typeof eventChangeSchema>;
+/** What the ids of a cell meant at that moment. Never the title of a row or the name of a person. */
+const cellLabelsSchema = z.strictObject({
+  /** The column's name. */
+  column: z.string(),
+  /** Of options and files, by id. */
+  names: z.record(id, z.string()).optional(),
+  /** Relations: the database of the rows. */
+  databaseId: id.optional(),
+});
 
+/**
+ * `[before, after, labels?]`. Two lists are not before and after but the ids that were **removed and added** (relations,
+ * several options, people, files). A list beside something else is whole: the column got another type.
+ */
+export const cellChangeSchema = z.tuple([z.json(), z.json(), cellLabelsSchema.optional()]);
+export type CellChange = z.infer<typeof cellChangeSchema>;
+
+const isLongText = (value: unknown): value is LongText => longTextSchema.safeParse(value).success;
+const areIds = (list: unknown[]) => list.every((entry) => id.safeParse(entry).success) && new Set(list).size === list.length;
+
+type Change = { kind: RowChangeKind; source: ChangeSource; cells: Record<string, CellChange> | null };
+const checkCells = (place: "record" | "event") => (change: Change, ctx: z.RefinementCtx) => {
+  const refuse = (message: string, column?: string) => ctx.addIssue({ code: "custom", message, path: column ? ["cells", column] : ["cells"] });
+  const { kind, source, cells } = change;
+  if (kind === "row.created" ? cells : cells ? !Object.keys(cells).length : kind === "row.changed")
+    return refuse("A new row has no cells, a changed one at least one, and none is null.");
+  for (const [column, [before, after]] of Object.entries(cells ?? {})) {
+    if (Array.isArray(before) && Array.isArray(after)) {
+      // The net is SQL that compares nothing: its lists are whole.
+      if (source !== "unknown" && !(areIds(before) && areIds(after) && areIds([...before, ...after]) && before.length + after.length))
+        refuse("Two lists are the ids removed and added.", column);
+    } else if (!isLongText(before) && JSON.stringify(before) === JSON.stringify(after)) refuse("Nothing changed.", column);
+    for (const value of [before, after]) {
+      if (place === "record" && typeof value === "string" && value.length > RECORD_MAX_TEXT) refuse("The record keeps only the length of a long text.", column);
+      if (place === "event" && isLongText(value)) refuse("An event has long texts in full.", column);
+    }
+  }
+};
+
+/** Who does what by which way. Given by whoever starts an operation (`recordChanges`, C9.1), never guessed. */
+export const changeContextSchema = z.strictObject({
+  /** The same for everything one operation wrote. */
+  operationId: z.uuid(),
+  source: z.enum(CHANGE_SOURCES),
+  /** 0: a person's action. What a handler writes has the depth of its event plus one. */
+  depth: z.int().min(0).max(100),
+  /** The line of the record a handler reacted to. */
+  causeId: line.nullable(),
+  /** The person responsible. Null when nobody is known. */
+  actorId: longId.nullable(),
+  /** What carried it out for them. Null: they did it themselves. */
+  executor: z.strictObject({ type: z.enum(CHANGE_EXECUTORS), id: longId.nullable() }).nullable(),
+});
+export type ChangeContext = z.infer<typeof changeContextSchema>;
+
+const change = {
+  ...changeContextSchema.shape,
+  /** Milliseconds since 1970. */
+  at: z.int().nonnegative(),
+  kind: z.enum(ROW_CHANGE_KINDS),
+  databaseId: id,
+  rowId: id,
+  /** By column id; the title is a cell too. Null: none, always so for a new row. */
+  cells: z.record(id, cellChangeSchema).nullable(),
+};
+
+/** A line of the record: one per changed row and operation. `id` is its number, which only grows. */
+export const recordedChangeSchema = z.strictObject({ id: line, ...change }).superRefine(checkCells("record"));
+export type RecordedChange = z.infer<typeof recordedChangeSchema>;
+
+/** An event: the change as handlers need it. */
 export const rowEventSchema = z
   .strictObject({
-    id: z.uuid(),
-    kind: z.enum(ROW_EVENT_KINDS),
-    at: z.iso.datetime(),
-    /** The same for everything one action wrote: a drag, an import, a change and the other sides of its links. */
-    operationId: longId,
-    /** The person responsible. Null when nobody is known. */
-    actorId: longId.nullable(),
-    /** What carried it out for them. Null: they did it themselves. */
-    executor: z.strictObject({ type: z.enum(EVENT_EXECUTORS), id: longId.nullable() }).nullable(),
-    source: z.enum(EVENT_SOURCES),
-    /** 0: a person's action. What a handler writes has the depth of its event plus one. */
-    depth: z.int().min(0).max(100),
-    /** The event that led to this one, if any. */
-    causeId: z.uuid().nullable(),
-    spaceId: id,
-    databaseId: id,
-    rowId: id,
-    /** The row's project after the change: its entry in the access column, else in the relation that `numberBy` names. */
-    projectId: id.nullable(),
-    changes: z.array(eventChangeSchema).refine((changes) => new Set(changes.map((change) => change.propertyId)).size === changes.length),
-    /** The row's stored cells after the change, by column id. Computed cells are not among them. */
-    values: z.record(id, z.json()),
+    /** Its number, which only grows. With the handler's name, the effect key. */
+    id: line,
+    /** The line of the record. It may be gone before the event is. */
+    changeId: line,
+    ...change,
+    /** Cells of the row after the change: the columns that handlers asked for. Null: none did. */
+    snapshot: z.record(id, z.json()).nullable(),
   })
-  .refine(({ kind, changes }) => kind !== "row.changed" || changes.length > 0, { path: ["changes"] });
+  .superRefine(checkCells("event"))
+  .refine(({ source, snapshot }) => !snapshot || source !== "other_side", { path: ["snapshot"], message: "Only the row changed directly has a snapshot." });
 export type RowEvent = z.infer<typeof rowEventSchema>;
