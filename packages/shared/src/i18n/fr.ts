@@ -2179,6 +2179,8 @@ export const fr: Messages = {
   "invite.title": "Rejoindre Nibloft",
   "command.webLink": "Lien vers une page web",
   "command.linkCards": "Cartes de liens vers des pages web",
+  "command.linkCardsTitle": "Cartes de liens",
+  "command.linkTitle": "Lien vers une page",
   "link.add": "Ajouter un lien",
   "link.addCard": "Ajouter une carte",
   "link.chooseIcon": "Choisir une icône",

@@ -31,7 +31,7 @@ import { Popover } from "../database/Popover";
 import { baseExtensions } from "./extensions";
 import { useKeptCursor, usePluginSchema, useTrustedSchema } from "./pluginSchema";
 import { createSuggestionExtension } from "./suggestion";
-import { mentionItems, mentionRowItems, slashItems, type CommandContext } from "./commands";
+import { mentionItems, mentionRowItems, NOT_IN_SYNCED_BLOCK, slashItems, type CommandContext } from "./commands";
 import { BlockShortcuts } from "./blockActions";
 import { insertFiles } from "./upload";
 import { UploadRecoveryActions, useEditorUploads } from "./UploadRecovery";
@@ -224,9 +224,6 @@ function SyncedEditor({
   return <InnerEditor key={id} id={id} editable={editing} {...inner} doc={collab.doc} provider={collab.provider} />;
 }
 
-/** Blocks of the "/" menu left out inside a synced block: they would make pages under its hidden page. */
-const NOT_INSIDE = new Set(["Page", "Database", "Synced block"]);
-
 function InnerEditor({
   id,
   editable,
@@ -291,7 +288,7 @@ function InnerEditor({
         }),
         Collaboration.configure({ document: doc, ySyncOptions: pluginSchema.sync }),
         CollaborationCaret.configure({ provider, user: { name: user?.name ?? "?", color: colorFor(user?.id ?? "") } }),
-        createSuggestionExtension("slashCommands", "/", slashItems(ctx, NOT_INSIDE), t("editor.noCommand"), undefined, subscribeToAppPlugins),
+        createSuggestionExtension("slashCommands", "/", slashItems(ctx, NOT_IN_SYNCED_BLOCK), t("editor.noCommand"), undefined, subscribeToAppPlugins),
         createSuggestionExtension("pageMentions", "@", mentionItems(ctx), t("editor.noPage"), mentionRowItems(ctx)),
         BlockShortcuts,
       ],

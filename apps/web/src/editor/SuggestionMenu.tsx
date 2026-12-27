@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useState, type ReactNode } from "react";
+import { forwardRef, useImperativeHandle, useState, type ReactNode } from "react";
 
 export interface MenuItem {
   title: string;
@@ -13,20 +13,23 @@ export interface SuggestionMenuHandle {
 
 /** Keyboard-driven popup list used by the "/" and "@" menus. */
 export const SuggestionMenu = forwardRef<SuggestionMenuHandle, { items: MenuItem[]; empty: string }>(function SuggestionMenu({ items, empty }, ref) {
-  const [selected, setSelected] = useState(0);
-  // Appending row results for the same query preserves keyboard selection.
+  // The chosen entry, for as long as the list starts with the same one: appending row results for the same query
+  // preserves keyboard selection. Worked out while drawing: an effect would update again after every keystroke, which
+  // React stops as a loop when a long name is typed fast.
   const first = items[0];
-  useEffect(() => setSelected(0), [first]);
+  const [chosen, setChosen] = useState({ first, index: 0 });
+  const selected = chosen.first === first ? chosen.index : 0;
+  const setSelected = (index: number) => setChosen({ first, index });
 
   useImperativeHandle(ref, () => ({
     onKeyDown(event) {
       if (!items.length) return false;
       if (event.key === "ArrowDown") {
-        setSelected((s) => (s + 1) % items.length);
+        setSelected((selected + 1) % items.length);
         return true;
       }
       if (event.key === "ArrowUp") {
-        setSelected((s) => (s - 1 + items.length) % items.length);
+        setSelected((selected - 1 + items.length) % items.length);
         return true;
       }
       if (event.key === "Enter" || event.key === "Tab") {
