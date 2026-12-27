@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hashToken } from "../src/auth/tokens.js";
 import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
@@ -20,10 +20,10 @@ let row: string;
 type Credential = Parameters<FastifyInstance["liveEvents"]["connect"]>[2];
 
 /** A fake open tab: keeps what it is sent, word for word. */
-function tab(userId: string, credential?: Credential, id?: string) {
+function tab(userId: string, credential?: Credential) {
   const got: string[] = [];
   const res = { write: (chunk: string) => got.push(chunk) > 0, end() {}, destroy() {} } as unknown as ServerResponse;
-  app.liveEvents.connect(userId, res, credential, id);
+  app.liveEvents.connect(userId, res, credential);
   return got;
 }
 const frame = (type: string, pageId: string) => `data: ${JSON.stringify({ type, pageId })}\n\n`;
@@ -127,31 +127,40 @@ describe("who is told that a database changed", () => {
     expect(told(mine)).toEqual([]);
   });
 
-  it("not the tab that made the change and shows its answer, unless something else changed too", async () => {
-    const [here, there, stranger] = ["tab-aaaaaaaa", "tab-bbbbbbbb", "tab-cccccccc"];
+  it("by the ids of the edits whose answers show it all, unless something else changed too; no one else hears an id", async () => {
     ok(await boris.put(`/api/workspaces/${space}/members`, { userId: await alice.id(), role: "editor" }));
-    const mine = tab(await boris.id(), null, here);
-    const other = tab(await boris.id(), null, there);
-    // An id is only that of a tab of the same person.
-    const spoofed = tab(await alice.id(), null, here);
-    const as = (id: string) => ({ "x-nibloft-tab": id });
+    const [me, other] = [await boris.id(), await alice.id()];
+    const [mine, theirs] = [tab(me), tab(other)];
+    const as = (id: string) => ({ "x-nibloft-edit": id });
+    const named = (...edits: string[]) => `data: ${JSON.stringify({ type: "database", pageId: db, edits })}\n\n`;
+    const write = app.db.$client.prepare("UPDATE pages SET title = title || '.' WHERE id = ?");
+    /** What the two are told of these edits, made in one burst: without a request each, which could outlast it. */
+    const hear = (...edits: [id: string | null, userId?: string][]) => {
+      for (const [id, userId = me] of edits)
+        app.liveEvents.answeredTo({ user: { id: userId }, headers: id === null ? {} : as(id) } as unknown as FastifyRequest, db, () => write.run(row));
+      return [told(mine), told(theirs)];
+    };
+    const plain = frame("database", db);
     told(mine);
-    for (const got of [other, spoofed]) got.length = 0;
+    theirs.length = 0;
 
-    ok(await edit("a", boris, as(here!)));
-    ok(await edit("b", boris, as(here!)));
-    expect(told(mine)).toEqual([]);
-    expect(told(other)).toEqual([frame("database", db)]);
-    expect(told(spoofed)).toEqual([frame("database", db)]);
-
-    ok(await edit("c", boris, as(here!)));
-    ok(await edit("d", boris, as(there!)));
-    expect(told(mine)).toEqual([frame("database", db)]);
-    ok(await edit("e", boris, as(stranger!)));
-    expect(told(mine)).toEqual([frame("database", db)]);
+    ok(await edit("a", boris, as("edit-aaaa")));
+    expect([told(mine), told(theirs)]).toEqual([[named("edit-aaaa")], [plain]]);
+    expect(hear(["edit-aaaa"], ["edit-bbbb"])).toEqual([[named("edit-aaaa", "edit-bbbb")], [plain]]);
+    // Said twice, it stands for two edits: a tab knows each once.
+    expect(hear(["edit-aaaa"], ["edit-aaaa"])).toEqual([[named("edit-aaaa", "edit-aaaa")], [plain]]);
+    expect(hear(["edit-aaaa"], [null])).toEqual([[plain], [plain]]);
+    expect(hear([null], ["edit-aaaa"])).toEqual([[plain], [plain]]);
+    // An id is told to the person whose request brought it, and to no one when several people made the changes.
+    expect(hear(["edit-aaaa", other])).toEqual([[plain], [named("edit-aaaa")]]);
+    expect(hear(["edit-aaaa"], ["edit-aaaa", other])).toEqual([[plain], [plain]]);
+    for (const id of ["*", "short", "a".repeat(65), 'edit-a"},{"', "edit-aaaa, edit-bbbb"]) expect(hear([id])).toEqual([[plain], [plain]]);
     // Only a cell's answer says it all.
-    ok(await boris.post(`/api/databases/${db}/rows`, { title: "Deux" }, as(here!)));
-    expect(told(mine)).toEqual([frame("database", db)]);
+    ok(await boris.post(`/api/databases/${db}/rows`, { title: "Deux" }, as("edit-aaaa")));
+    expect([told(mine), told(theirs)]).toEqual([[plain], [plain]]);
+    // More than an event should hold.
+    const many = Array.from({ length: 101 }, (_, i): [string] => [`edit-${1000 + i}`]);
+    expect(hear(...many)).toEqual([[plain], [plain]]);
 
     // What an automation adds to the change is not in the answer.
     ok(
@@ -161,34 +170,34 @@ describe("who is told that a database changed", () => {
       }),
     );
     told(mine);
-    ok(await edit("f", boris, as(here!)));
+    ok(await edit("f", boris, as("edit-aaaa")));
     await app.automations.idle();
-    expect(told(mine)).toEqual([frame("database", db)]);
+    expect(told(mine)).toEqual([plain]);
   });
 
-  it("a stream the tabs of a browser share, with the tab that need not read; another person's isn't told which", async () => {
+  it("every tab, whichever another one says it is, as older versions of the app did", async () => {
+    const base = await app.listen({ port: 0, host: "127.0.0.1" });
+    const stream = async (client: Client, query = "") => {
+      const { body } = await fetch(`${base}/api/events${query}`, { headers: { cookie: client.cookie } });
+      const got: string[] = [];
+      void body!
+        .pipeThrough(new TextDecoderStream())
+        .pipeTo(new WritableStream({ write: (chunk) => void got.push(chunk) }))
+        .catch(() => {});
+      await expect.poll(() => got.join("")).toContain("event: hello");
+      return got;
+    };
     ok(await boris.put(`/api/workspaces/${space}/members`, { userId: await alice.id(), role: "editor" }));
-    const [mine, theirs] = [tab(await boris.id(), null, "*"), tab(await alice.id(), null, "*")];
-    const as = { "x-nibloft-tab": "tab-aaaaaaaa" };
-    told(mine);
-    theirs.length = 0;
-    const named = `data: ${JSON.stringify({ type: "database", pageId: db, tab: "tab-aaaaaaaa" })}\n\n`;
-
-    ok(await edit("a", boris, as));
-    expect(told(mine)).toEqual([named]);
-    expect(told(theirs)).toEqual([frame("database", db)]);
-    // Something else changed too: every tab reads.
-    ok(await edit("b", boris, as));
-    ok(await edit("c", alice));
-    expect(told(mine)).toEqual([frame("database", db)]);
-    // "*" names no tab.
-    ok(await edit("d", boris, { "x-nibloft-tab": "*" }));
-    expect(told(mine)).toEqual([frame("database", db)]);
+    told([]);
+    const streams = [await stream(boris, "?tab=tab-aaaaaaaa"), await stream(boris, "?tab=*"), await stream(boris), await stream(alice, "?tab=*")];
+    for (const got of streams) got.length = 0;
+    ok(await edit("a", boris, { "x-nibloft-tab": "tab-aaaaaaaa" }));
+    for (const got of streams) await expect.poll(() => got).toEqual([frame("database", db)]);
   });
 
   it("the tab that made the change too, when other rows are computed from it", async () => {
-    const as = { "x-nibloft-tab": "tab-aaaaaaaa" };
-    const mine = tab(await boris.id(), null, as["x-nibloft-tab"]);
+    const as = { "x-nibloft-edit": "edit-aaaa" };
+    const mine = tab(await boris.id());
     const path = `/api/databases/${db}`;
     const { properties } = ok(await boris.put(`${path}/structure`, { subItems: true }));
     const relation = (role: string) => properties.find((p: any) => p.config.role === role).id;
@@ -197,7 +206,7 @@ describe("who is told that a database changed", () => {
     told(mine);
     // A relation alone shows nothing of the cell.
     ok(await edit("a", boris, as));
-    expect(told(mine)).toEqual([]);
+    expect(told(mine)).toEqual([`data: ${JSON.stringify({ type: "database", pageId: db, edits: ["edit-aaaa"] })}\n\n`]);
     const config = { relationPropertyId: relation("children"), targetPropertyId: text, rollupFunction: "show_original" };
     const rollup = ok(await boris.post(`${path}/properties`, { name: "Notes", type: "rollup", config })).property.id;
     told(mine);

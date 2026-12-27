@@ -2,9 +2,10 @@ import { MutationObserver, QueryClient, QueryObserver } from "@tanstack/react-qu
 import type { CellValue, DatabaseData, DatabaseRow } from "@nibloft/shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { commentsKey } from "../src/comments/queries";
+import { api } from "../src/lib/api";
 import { cellMutation, databaseQuery, dbKey, pendingCells } from "../src/database/hooks";
 import { useLiveEvents } from "../src/lib/live";
-import { liveTab, useChangePolling } from "../src/lib/live-stream";
+import { nameEdit, useChangePolling } from "../src/lib/live-stream";
 import { sendOrQueue } from "../src/lib/offline";
 
 /*
@@ -65,8 +66,8 @@ class Stream extends EventTarget {
   beat() {
     this.dispatchEvent(new MessageEvent("ping", { data: "1" }));
   }
-  tell(type: string, pageId: string) {
-    this.onmessage!({ data: JSON.stringify({ type, pageId }) });
+  tell(type: string, pageId: string, more?: object) {
+    this.onmessage!({ data: JSON.stringify({ type, pageId, ...more }) });
   }
 }
 
@@ -180,7 +181,10 @@ it("takes a stream that fell silent for lost: often again, and a new stream", as
 
 it("reads the databases that read it through a relation too", async () => {
   const relation = { id: "r", name: "Task", type: "relation", config: { databaseId: "db" }, position: 1 };
-  const read = { projects: vi.fn(async () => ({ properties: [relation] })), apart: vi.fn(async () => ({ properties: [{ ...relation, config: { databaseId: "x" } }] })) };
+  const read = {
+    projects: vi.fn(async () => ({ properties: [relation] })),
+    apart: vi.fn(async () => ({ properties: [{ ...relation, config: { databaseId: "x" } }] })),
+  };
   const leave = Object.entries(read).map(([id, queryFn]) => new QueryObserver<unknown>(qc, { queryKey: dbKey(id), queryFn }).subscribe(() => {}));
   Stream.last.hello();
   await pass(2000);
@@ -288,8 +292,46 @@ it("an edit on its way doesn't flicker when an event comes, whatever the order",
   expect(shown()).toBe("mine");
   expect(pendingCells(qc, "db")).toEqual([]);
   expect(new Set(seen)).toEqual(new Set(["mine"]));
-  // Sent so that this tab isn't told to read what the answer brought.
+  // Sent so that this tab doesn't read what the answer brought.
   expect(vi.mocked(sendOrQueue).mock.calls[0]!.at(-1)).toBe(true);
-  expect(Stream.last.url).toBe(`/api/events?tab=${liveTab()}`);
   cache();
+});
+
+it("knows its own edit by the id it went with: once, for half a minute, and only as long as the same person is signed in", async () => {
+  Stream.last.hello();
+  await pass(2000);
+  const reads = async (more?: object) => {
+    asked = [];
+    Stream.last.tell("database", "db", more);
+    await pass(1500);
+    return asked.length;
+  };
+  // The id is made for each request, and goes with no other.
+  for (const showsAnswer of [true, true, false]) void api("/databases/db/rows/a", { method: "PATCH", body: {}, showsAnswer });
+  await pass(20);
+  const sent = vi
+    .mocked(fetch)
+    .mock.calls.slice(-3)
+    .map(([, init]) => (init!.headers as Record<string, string>)["x-nibloft-edit"]);
+  expect(sent).toEqual([expect.stringMatching(/^[\w-]{36}$/), expect.stringMatching(/^[\w-]{36}$/), undefined]);
+  expect(sent[0]).not.toBe(sent[1]);
+  expect(await reads({ edits: [sent[0]] })).toBe(0);
+  expect(await reads({ edits: [sent[0]] })).toBe(1);
+
+  // What an older server sends, or one that says nothing of the edits, is read.
+  expect(await reads({ tab: sent[1] })).toBe(1);
+  expect(await reads({ edits: [] })).toBe(1);
+  expect(await reads()).toBe(1);
+
+  await pass(20_000);
+  expect(await reads({ edits: [sent[1]] })).toBe(0);
+  const late = nameEdit();
+  await pass(30_000);
+  expect(await reads({ edits: [late] })).toBe(1);
+
+  const before = nameEdit();
+  page.leave!();
+  useLiveEvents(true);
+  Stream.last.onopen!();
+  expect(await reads({ edits: [before] })).toBe(1);
 });

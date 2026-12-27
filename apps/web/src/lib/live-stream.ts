@@ -7,9 +7,30 @@ import { randomId } from "./browser";
  */
 export const liveStream = { connected: false, since: 0, tells: [] as string[] };
 
-let tab: string | undefined;
-/** Names this tab to the server. */
-export const liveTab = () => (tab ??= randomId());
+/**
+ * The edits this tab sent whose answer shows them, by a fresh id each, and until when (ms) they are known. Kept here
+ * alone: the event that tells of an edit is the first to name it to other tabs, and this one knows it only once. So no
+ * other code can pass a change off as this tab's. One that is forgotten costs a read.
+ */
+const edits = new Map<string, number>();
+const KNOWN = 30_000;
+const MOST = 100;
+
+export function nameEdit() {
+  const now = Date.now();
+  for (const [id, until] of edits) if (until <= now || edits.size >= MOST) edits.delete(id);
+  const id = randomId();
+  edits.set(id, now + KNOWN);
+  return id;
+}
+
+/** Whether everything an event tells of is an edit of this tab, which it shows already. */
+export function isOwnEdit(ids: string[] = []) {
+  const own = ids.filter((id) => (edits.get(id) ?? 0) > Date.now() && edits.delete(id));
+  return !!ids.length && own.length === ids.length;
+}
+
+export const forgetEdits = () => edits.clear();
 
 const listeners = new Set<() => void>();
 export function setLiveTells(tells: string[]) {
