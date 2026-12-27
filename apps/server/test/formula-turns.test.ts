@@ -3,7 +3,7 @@ import type { DatabaseData, DatabaseProperty, FormulaResult } from "@nibloft/sha
 import type { EvaluationRow } from "@nibloft/shared/server/database-evaluation";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { pages } from "../src/db/schema.js";
-import { computedCells, inTurns, startedOver, turnNow } from "../src/formula-turns.js";
+import { computedCells, requireFormulas, startedOver, TURN_LIMITS, Turns, turnNow, type Asked } from "../src/formula-turns.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 /** Computes for that long, as a formula does. */
@@ -11,14 +11,16 @@ function busy(ms: number) {
   const until = performance.now() + ms;
   while (performance.now() < until);
 }
+/** A read as the routes ask for it, in a queue of its own unless one is given. */
+const inTurns = <T>(read: () => T, asked: Partial<Asked<unknown, T>> = {}, turns = new Turns()) => turns.ask({ owner: "one", access: () => undefined, read, ...asked });
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const rowsOf = (length: number): EvaluationRow[] => Array.from({ length }, (_, i) => ({ id: `row-${i}`, title: `Row ${i}`, values: {} }));
 
-describe("a read that computes for long", () => {
+describe("a read that computes for long", { timeout: 30_000 }, () => {
   /** Reads a table of rows, each with one cell that takes 20 ms. `computed` gets the rows whose cell was computed. */
   function table(rows: EvaluationRow[], computed: string[], surroundings = () => "") {
     return () => {
-      const { cells } = computedCells("table", surroundings, (row) => row.title);
+      const { cells } = computedCells("answer", "table", surroundings, (row) => row.title);
       return rows.map((row) => {
         const known = cells!.known(row, "p");
         if (known) return known.value?.value;
@@ -97,7 +99,7 @@ describe("a read that computes for long", () => {
     await inTurns(() => {
       const told: string[] = [];
       runs.push(told);
-      const { cells, readRelated } = computedCells("table", () => "", (row) => row.title, (databaseId, rowId) => told.push(`${databaseId} ${rowId}`));
+      const { cells, readRelated } = computedCells("answer", "table", () => "", (row) => row.title, (databaseId, rowId) => told.push(`${databaseId} ${rowId}`));
       for (const row of rows) {
         if (cells!.known(row, "outer")) continue;
         // Another formula of the row, read by this one.
@@ -117,11 +119,11 @@ describe("a read that computes for long", () => {
 
   it("stops when nobody waits for the answer, and passes on errors", async () => {
     const computed: string[] = [];
-    const socket = { destroyed: false };
-    const reading = inTurns(table(rowsOf(200), computed), { raw: { socket } } as never);
+    let gone = false;
+    const reading = inTurns(table(rowsOf(200), computed), { gone: () => gone });
     const stopped = expect(reading).rejects.toMatchObject({ code: "gone" });
     while (computed.length < 25) await wait(1);
-    socket.destroyed = true;
+    gone = true;
     await stopped;
     expect(computed.length).toBeLessThan(60);
 
@@ -147,7 +149,145 @@ describe("a read that computes for long", () => {
       }),
     ).toHaveLength(3);
     expect(runs).toBe(1);
-    expect(computedCells("table", () => "", () => "").cells).toBeUndefined();
+    expect(computedCells("answer", "table", () => "", () => "").cells).toBeUndefined();
+  });
+});
+
+describe("reads that wait for each other", { timeout: 30_000 }, () => {
+  const limits = { ...TURN_LIMITS };
+  afterEach(() => {
+    Object.assign(TURN_LIMITS, limits);
+  });
+
+  /** Reads that compute for that long in cells of 10 ms, all in one queue. `order` gets their names as they are done. */
+  function queue() {
+    const turns = new Turns();
+    const order: string[] = [];
+    const runs = new Map<string, number>();
+    const read = (name: string, ms: number, asked: Partial<Asked<unknown, string>> = {}) =>
+      turns
+        .ask({
+          owner: name,
+          access: () => undefined,
+          read: () => {
+            runs.set(name, (runs.get(name) ?? 0) + 1);
+            const { cells } = computedCells("answer", "table", () => "", () => "");
+            for (const row of rowsOf(ms / 10)) {
+              if (cells!.known(row, "p")) continue;
+              busy(10);
+              cells!.keep(row, "p", { value: null }, 200_000);
+            }
+            return name;
+          },
+          ...asked,
+        })
+        .finally(() => order.push(name));
+    return { turns, order, runs, read };
+  }
+
+  it("go round by person, so that one who asks for a lot holds up only themselves", async () => {
+    const { order, read } = queue();
+    const many = Array.from({ length: 6 }, (_, i) => read(`many ${i}`, 500, { owner: "many" }));
+    const few = read("few", 20);
+    const other = read("other", 200);
+    await Promise.all([...many, few, other]);
+    expect(order[0]).toBe("few");
+    expect(order.indexOf("other")).toBeLessThan(2);
+  });
+
+  it("of one person: a quick one passes those that take long, which are finished one by one", async () => {
+    const { order, read } = queue();
+    await Promise.all([read("long", 1_000, { owner: "one" }), read("longer", 1_200, { owner: "one" }), read("quick", 20, { owner: "one" })]);
+    expect(order).toEqual(["quick", "long", "longer"]);
+  });
+
+  it("leave time for other requests, however many there are", async () => {
+    const { read } = queue();
+    let longest = 0;
+    let last = performance.now();
+    const others = setInterval(() => {
+      longest = Math.max(longest, performance.now() - last);
+      last = performance.now();
+    }, 1);
+    await Promise.all(Array.from({ length: 20 }, (_, i) => read(`person ${i}`, i % 5 ? 30 : 300)));
+    clearInterval(others);
+    expect(longest).toBeLessThan(1_000);
+  });
+
+  it("are computed once if they are the same, for those who still have access when it is done", async () => {
+    const { runs, read } = queue();
+    const first = read("first", 300);
+    let open = true;
+    const visitors = Array.from({ length: 50 }, (_, i) =>
+      read("link", 600, {
+        same: "table",
+        access: () => {
+          // The first of them, who it is computed for at first, and another one.
+          if (!open && i % 25 === 0) throw new Error("closed");
+        },
+      }),
+    );
+    const settled = Promise.allSettled(visitors);
+    await first;
+    open = false;
+    const answers = await settled;
+    expect(answers.map(({ status }) => status)).toEqual(answers.map((_, i) => (i % 25 ? "fulfilled" : "rejected")));
+    expect(runs.get("link")).toBeLessThan(8);
+    // Someone without access doesn't join.
+    const long = read("first", 600);
+    const joining = read("link", 20, { same: "table" });
+    await expect(read("link", 20, { same: "table", access: () => { throw new Error("no access"); } })).rejects.toThrow("no access");
+    await Promise.all([long, joining]);
+  });
+
+  it("are refused with a time to ask again if one person has too many, except for what is saved already", async () => {
+    TURN_LIMITS.waiting = 3;
+    TURN_LIMITS.sharing = 2;
+    const { read } = queue();
+    const waiting = [read("other", 600), ...Array.from({ length: 3 }, () => read("one", 20))];
+    await expect(read("one", 20)).rejects.toMatchObject({ statusCode: 429, code: "too_many_requests", data: { retryAfter: 5 } });
+    waiting.push(read("one", 20, { saved: true }), read("two", 20, { same: "table" }), read("two", 20, { same: "table" }));
+    await expect(read("two", 20, { same: "table" })).rejects.toMatchObject({ statusCode: 429 });
+    await Promise.all(waiting);
+    expect(await read("one", 20)).toBe("one");
+  });
+
+  it("end, also if all they compute is of no use each time", async () => {
+    TURN_LIMITS.lost = 3;
+    let state = 0;
+    let runs = 0;
+    const read = () => {
+      runs++;
+      const withheld = (() => {
+        try {
+          requireFormulas();
+        } catch {
+          return true;
+        }
+      })();
+      const { cells } = computedCells("answer", "table", () => String(state++), () => "");
+      for (const row of rowsOf(100)) {
+        if (cells!.known(row, "p")) continue;
+        busy(10);
+        cells!.keep(row, "p", { value: null }, 200_000);
+      }
+      return withheld ? "without" : "with";
+    };
+    expect(await inTurns(read, { without: ["text", "long"] })).toBe("without");
+    expect(runs).toBeLessThan(10);
+    await expect(inTurns(read)).rejects.toMatchObject({ statusCode: 503, code: "try_again", data: { retryAfter: 60 } });
+  });
+
+  it("end when the server stops", async () => {
+    const { turns, read } = queue();
+    const reading = Array.from({ length: 20 }, (_, i) => read(`person ${i % 5}`, 5_000));
+    const settled = Promise.allSettled(reading);
+    await wait(300);
+    const start = performance.now();
+    turns.close();
+    for (const answer of await settled) expect(answer).toMatchObject({ status: "rejected", reason: { statusCode: 503 } });
+    expect(performance.now() - start).toBeLessThan(600);
+    await expect(read("late", 5_000)).rejects.toMatchObject({ statusCode: 503 });
   });
 });
 
@@ -184,7 +324,7 @@ describe("a database with formulas that take long", () => {
     expect(res.statusCode, res.body.slice(0, 300)).toBe(200);
     return new Map((res.json().database as DatabaseData).rows.map((row) => [row.id, row.values]));
   };
-  // Some 8 million of the 10 million units of a cell, then the number of the row.
+  // Some 7 million units a cell, then the number of the row.
   const heavy = 'split(repeat("x,", 700)).map(split(repeat("y,", 200)).length()).sum() * 0 + prop("Times") * 2';
 
   it("answers others meanwhile, and gives each cell the same result as on its own", async () => {

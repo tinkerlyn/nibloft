@@ -109,6 +109,8 @@ interface Runtime {
   functions: FormulaFunctionRegistry;
   now: () => number;
   personName: (id: string) => string;
+  /** The dates of cells as formulas use them: one that goes through a list for each item reads them again and again. */
+  dates: WeakMap<object, ReturnType<FormulaOperations["makeDate"]>>;
 }
 
 function runtime(input: EvaluationEnvironment, parse?: Runtime["parse"]): Runtime {
@@ -130,6 +132,7 @@ function runtime(input: EvaluationEnvironment, parse?: Runtime["parse"]): Runtim
     functions: input.functions,
     now: input.now,
     personName: input.personName,
+    dates: new WeakMap(),
   };
 }
 
@@ -171,7 +174,9 @@ function cellToFormulaValue(prop: DatabaseProperty, value: CellValue, ctx: Coerc
       return value === true;
     case "date": {
       const d = value as { start: string; end?: string | null };
-      return ctx.operations.makeDate(d.start, d.end);
+      let date = ctx.dates.get(d);
+      if (date === undefined) ctx.dates.set(d, (date = ctx.operations.makeDate(d.start, d.end)));
+      return date;
     }
     case "created_time":
     case "last_edited_time":
@@ -415,6 +420,24 @@ export function relatedFormulas(properties: readonly DatabaseProperty[], databas
   }
   // Which formula of a loop gets which error depends on the first one computed.
   return needed.size && cycleReaders(plan, parse).size ? new Set(plan.ordered.map((p) => p.id)) : needed;
+}
+
+/** Those of `ids` that are formulas or rollups, with the ones they read in turn. */
+export function computedColumns(properties: readonly DatabaseProperty[], ids: Iterable<string>, parse: Runtime["parse"]): ReadonlySet<string> {
+  const byName = new Map(properties.map((p) => [p.name, p]));
+  const needed = new Set<string>();
+  const need = (p: DatabaseProperty | undefined) => {
+    if ((p?.type !== "formula" && p?.type !== "rollup") || needed.has(p.id)) return;
+    needed.add(p.id);
+    if (p.type !== "formula" || !p.config.expression?.trim()) return;
+    try {
+      for (const name of formulaReferences(parse(p.config.expression))) need(byName.get(name));
+    } catch (error) {
+      if (!(error instanceof FormulaError)) throw error;
+    }
+  };
+  for (const id of ids) need(properties.find((p) => p.id === id));
+  return needed;
 }
 
 /** A target formula may read any of its local raw inputs but its own related rows are outside this projection. */

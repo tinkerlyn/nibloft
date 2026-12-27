@@ -25,7 +25,7 @@ export const exportRoutes: FastifyPluginAsync = async (app) => {
     const { page } = requirePageRole(db, user.id, req.params.id, "viewer");
     await app.collab.flushPendingStores();
     mobile?.authorize();
-    const zip = await exportPagesZip(db, app.config.dataDir, user.id, [page], mobile);
+    const zip = await exportPagesZip(db, app.config.dataDir, user.id, [page], (read) => app.reads.member(req, (id) => requirePageRole(db, id, page.id, "viewer"), read, { without: ["text"] }), mobile);
     audit(db, req, { action: "export.page", target: { type: "page", id: page.id, label: page.title } });
     reply.raw.once("close", () => zip.stream.destroy());
     if (reply.raw.destroyed) zip.stream.destroy();
@@ -54,6 +54,7 @@ export const exportRoutes: FastifyPluginAsync = async (app) => {
       app.config.dataDir,
       user.id,
       roots,
+      (read) => app.reads.member(req, (id) => requireWorkspaceRole(db, id, ws.id, WORKSPACE_ROLES), read, { without: ["text"] }),
       mobile && {
         ...mobile,
         authorize: () => {

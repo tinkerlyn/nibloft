@@ -12,9 +12,10 @@ import { HttpError, isNotModified, parseBody } from "../../http.js";
 import { recheckMobileAccess } from "../access.js";
 import { catalogPublicationError } from "../changes/publication.js";
 import type { MobileArea } from "../index.js";
-import { inTurns, turnNow } from "../../formula-turns.js";
+import { turnNow } from "../../formula-turns.js";
 import { databaseMembership } from "./membership.js";
 import { databasePeople } from "./people.js";
+import { selectionAccess } from "./projection.js";
 import { createDatabaseStore } from "./store.js";
 
 const id = z.string().min(1).max(100);
@@ -99,13 +100,16 @@ export const mobileArea: MobileArea = {
         const { databaseId, pageId, blockId, views } = parseBody(mobileDatabaseMembershipQuery, req.query);
         await budget.call(app, req, reply);
         const owner = pageId && blockId ? { pageId, blockId } : undefined;
-        const { membership, tag } = await inTurns(
+        const selection = { databaseId, owner };
+        const { membership, tag } = await app.reads.member(
+          req,
+          (userId) => selectionAccess(app.db, userId, selection),
           () =>
             app.db.transaction((tx) => {
               recheckMobileAccess(tx, req);
-              return databaseMembership(tx, req.mobilePrincipal!, { databaseId, owner }, views, app.config.appSecret, turnNow());
+              return databaseMembership(tx, req.mobilePrincipal!, selection, views, app.config.appSecret, turnNow());
             }),
-          req,
+          { without: ["text"] },
         );
         // Unlike elsewhere, "*" gets the whole answer: only a tag made for this account says what the device has.
         const condition = req.headers["if-none-match"];
@@ -140,7 +144,10 @@ export const mobileArea: MobileArea = {
           if (mode === "changes" && !position) throw new HttpError(400, "invalid_input", t("error.invalidInput"));
           await budget.call(app, req, reply);
           try {
-            return await inTurns(
+            return await app.reads.member(
+              req,
+              // The store asks for access, in its transaction: it also says what became of a cursor.
+              () => undefined,
               () =>
                 store.read(
                   (tx) => {
@@ -153,7 +160,7 @@ export const mobileArea: MobileArea = {
                   generation && position ? { stream: "database", generation, position } : undefined,
                   pendingCommands,
                 ),
-              req,
+              { without: ["text"] },
             );
           } catch (error) {
             if (error instanceof HttpError && error.statusCode === 429) reply.header("retry-after", error.data?.retryAfter ?? 60);

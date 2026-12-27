@@ -30,7 +30,6 @@ import { fileStore } from "./files.js";
 import { getOriginalPdf, verifyOriginalPdf } from "./file-page-assets.js";
 import type { ProseMirrorNode } from "./collab.js";
 import { canReadAs, collectPeople, enrichRows, getRowPage, listProperties, loadDatabase, toRow } from "./databases.js";
-import { inTurns } from "./formula-turns.js";
 import { stageSurfaceArchive, SURFACE_ARCHIVE_SUFFIX } from "./surface-export.js";
 import {
   SURFACE_ASSET_FOLDER,
@@ -47,6 +46,7 @@ import { canReadSynced, inlineSyncedBlocks } from "./synced-blocks.js";
 import { listDescendants, type PageMeta } from "./pages.js";
 import { checkDatabaseExport, type mobileExport } from "./mobile/parity/content-admin/interchange.js";
 import { documentPageReader, pageReader, pageRolesForReaders } from "./permissions.js";
+import { requireDatabase, requireRow } from "./row-creation.js";
 import { zipSources } from "./zip-sources.js";
 
 // --- Cell values ------------------------------------------------------------------------------
@@ -210,6 +210,8 @@ export async function exportPagesZip(
   dataDir: string,
   userId: string,
   roots: PageMeta[],
+  /** Runs a read that computes formulas, once whoever exports has been checked anew (database-reads.ts). */
+  inTurn: <T>(read: () => T) => Promise<T>,
   mobile?: ReturnType<typeof mobileExport>,
   scope: "page" | "workspace" = "page",
 ) {
@@ -343,7 +345,11 @@ export async function exportPagesZip(
   // Computed first, one at a time: the formulas of a large one take turns with other requests.
   for (const p of readable.values()) {
     const id = p.kind === "database" ? p.id : p.kind === "row" ? p.parentId : null;
-    if (paths.has(p.id) && id && readable.has(id)) await inTurns(() => databaseOf(id));
+    if (!paths.has(p.id) || !id || !readable.has(id) || databases.has(id)) continue;
+    await inTurn(() => {
+      requireDatabase(db, userId, id, "viewer");
+      return databaseOf(id);
+    });
   }
   for (const p of readable.values()) {
     if (!paths.has(p.id)) continue;
@@ -392,7 +398,8 @@ export async function exportPagesZip(
     } else if (typed && p.kind === "row" && p.parentId) {
       // A row exported on its own can show the same cells as its directly shared page.
       const databaseId = p.parentId;
-      const found = await inTurns(() => {
+      const found = await inTurn(() => {
+        requireRow(db, userId, databaseId, p.id, "viewer");
         const source = getRowPage(db, databaseId, p.id);
         if (!source) return undefined;
         const properties = listProperties(db, databaseId);
@@ -504,11 +511,6 @@ export async function exportPagesZip(
         mobile?.countBytes(bytes.length, true);
         entries.push(() => zip.addBuffer(bytes, SURFACE_ASSET_MANIFEST));
       }
-      // A revoked archive member, synced block or relation invalidates the prepared export.
-      mobile?.authorize();
-      const archiveIds = [...new Set([...ids, ...referenced])];
-      const canStillRead = pageReader(db, userId, archiveIds);
-      if (archiveIds.some((id) => !canStillRead(id))) throw notFound();
       for (const { entry, original } of originals) {
         const staged = path.join(staging, original.id);
         entries.push(() => sources.addFile(staged, entry.path, { compress: false }));
@@ -518,6 +520,11 @@ export async function exportPagesZip(
         entries.push(() => zip.addBuffer(manifest, FILE_INTERCHANGE_MANIFEST));
       }
     }
+    // A revoked archive member, synced block or relation invalidates the prepared export.
+    mobile?.authorize();
+    const archiveIds = [...new Set([...ids, ...referenced])];
+    const canStillRead = pageReader(db, userId, archiveIds);
+    if (archiveIds.some((id) => !canStillRead(id))) throw notFound();
     // A label is optional. Render it against current grants after staging, without adding it to the archive's page cap.
     const canReadPage = documentPageReader(db, userId, documents.values());
     for (const addEntry of entries) addEntry(canReadPage);

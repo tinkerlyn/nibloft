@@ -2,8 +2,7 @@ import { createPageInput, createRowInput, t, type PageRole } from "@nibloft/shar
 import { SURFACE_LIMITS } from "@nibloft/surface";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { rowResponse } from "../../databases.js";
-import { inTurns } from "../../formula-turns.js";
+import { savedRow } from "../../database-reads.js";
 import type { DbLike } from "../../db/index.js";
 import { forbidden, HttpError, parseBody } from "../../http.js";
 import { declaredPageType } from "../../page-creation.js";
@@ -198,15 +197,15 @@ export const mobileArea: MobileArea = {
       async (req, reply) => {
         limitWrite(req, reply);
         const { databaseId, ...body } = parseBody(rowDestination, req.body);
-        const { replayed, actor, id } = db.transaction((tx) => {
+        const { replayed, id } = db.transaction((tx) => {
           recheckMobileAccess(tx, req);
           const actor = writeActor(req);
           const intent = createIntent(req, body, actor, databaseId);
           const input = parseBody(createRowInput, body);
           const { id, replayed } = createOfflineSurfaceRow(tx, intent, databaseId, input, true);
-          return { replayed, actor, id };
+          return { replayed, id };
         }, immediate);
-        const response = await inTurns(() => rowResponse(db, actor, databaseId, id));
+        const response = await savedRow(req, databaseId, id, replayed);
         if (!replayed) await dispatchSurfaceRowCreation(app, req);
         return response;
       },

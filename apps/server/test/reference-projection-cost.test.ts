@@ -44,7 +44,8 @@ it("bounds permission statements for hundreds of distinct page references", asyn
       [viewer, `/api/pages/${target}/backlinks`, 18],
       [viewer, `/api/pages/${source}/content`, 18],
       [owner, `/api/pages/${source}/content`, 18],
-      [viewer, `/api/pages/${source}/export`, 24],
+      // Three of them check once more, at the end, that all of the archive may still be read.
+      [viewer, `/api/pages/${source}/export`, 27],
     ] as const) {
       const { response, statements } = await measure(() => reader.get(url));
       expect(response.statusCode).toBe(200);

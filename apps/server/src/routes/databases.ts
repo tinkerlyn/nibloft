@@ -39,7 +39,6 @@ import {
   enrichRows,
   listProperties,
   listRowPages,
-  rowResponse,
   findView,
   findRowTemplate,
   loadDatabase,
@@ -47,10 +46,12 @@ import {
   toRow,
   canReadAs,
   databaseVersion,
+  ordersByFormulas,
 } from "../databases.js";
 import type { DbLike } from "../db/index.js";
 import { databaseCsv, databaseJson, safeName } from "../export.js";
-import { inTurns } from "../formula-turns.js";
+import { savedRow, TABLE_WITHOUT } from "../database-reads.js";
+import { formulasWithheld, requireFormulas, turnNow } from "../formula-turns.js";
 import { IMPORT_MAX_ROWS, parseCsv, planImport, preparePageInsert } from "../import.js";
 import { t } from "@nibloft/shared";
 import { fromAutomation, rowSnapshot } from "../automations.js";
@@ -140,77 +141,93 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       position: nextPosition(db, input.workspaceId, input.parentId),
       userId: user.id,
     });
-    const { page, role } = requireDatabase(db, user.id, id, "viewer");
     // Rows added another way (synced from a device, moved in…) get their number when the database is read.
-    assignUniqueIds(db, page.id);
-    return { database: await inTurns(() => loadDatabase(db, page, role, canReadAs(db, user.id))) };
+    assignUniqueIds(db, id);
+    const database = await app.reads.member(
+      req,
+      (userId) => requireDatabase(db, userId, id, "viewer"),
+      ({ page, role }, userId) => loadDatabase(db, page, role, canReadAs(db, userId)),
+      { without: TABLE_WITHOUT, saved: true },
+    );
+    return { database };
   });
 
   // `page` and `block`: shown in a linked view, with that block's own views.
-  app.get<{ Params: { id: string }; Querystring: { page?: string; block?: string } }>("/:id", async (req, reply) => inTurns(() => {
-    const user = requireUser(req);
-    const { page, role } = requireDatabase(db, user.id, req.params.id, "viewer");
-    const canRead = canReadAs(db, user.id);
-    let linked: DatabaseData["linked"];
-    if (req.query.page && req.query.block) {
-      const owner = parseBody(viewOwnerSchema, { pageId: req.query.page, blockId: req.query.block });
-      const host = requirePageRole(db, user.id, owner.pageId, "viewer");
-      linked = { ...owner, canEditViews: (atLeast(role, "editor") || atLeast(host.role, "editor")) && !host.page.locked };
-    }
-    // The app asks again now and then: answered "not modified" in a few queries while nothing changed.
-    let version = databaseVersion(db, page, role, canRead);
-    if (linked) version = `${version.slice(0, -1)}:${createHash("sha1").update(JSON.stringify(linked)).digest("base64url").slice(0, 10)}"`;
-    // Whoever may change the views is told which ones a public link shows.
-    const publicViews = atLeast(role, "editor") || linked?.canEditViews ? publishedViewIds(db, page.id, linked) : [];
-    if (publicViews.length) version = `${version.slice(0, -1)}:${createHash("sha1").update(publicViews.join()).digest("base64url").slice(0, 10)}"`;
-    reply.header("etag", version).header("cache-control", "private, no-cache");
-    if (req.headers["if-none-match"] === version) return reply.code(304).send();
-    return { database: { ...loadDatabase(db, page, role, canRead, linked), ...(publicViews.length && { publicViews }) } };
-  }, req));
+  app.get<{ Params: { id: string }; Querystring: { page?: string; block?: string } }>("/:id", async (req, reply) => {
+    requireUser(req);
+    const owner = req.query.page && req.query.block ? parseBody(viewOwnerSchema, { pageId: req.query.page, blockId: req.query.block }) : undefined;
+    const { version, database } = await app.reads.member(
+      req,
+      (userId) => ({ ...requireDatabase(db, userId, req.params.id, "viewer"), host: owner && requirePageRole(db, userId, owner.pageId, "viewer") }),
+      ({ page, role, host }, userId) => {
+        const canRead = canReadAs(db, userId);
+        const linked: DatabaseData["linked"] =
+          owner && host && { ...owner, canEditViews: (atLeast(role, "editor") || atLeast(host.role, "editor")) && !host.page.locked };
+        // The app asks again now and then: answered "not modified" in a few queries while nothing changed.
+        let version = databaseVersion(db, page, role, canRead);
+        if (linked) version = `${version.slice(0, -1)}:${createHash("sha1").update(JSON.stringify(linked)).digest("base64url").slice(0, 10)}"`;
+        // Whoever may change the views is told which ones a public link shows.
+        const publicViews = atLeast(role, "editor") || linked?.canEditViews ? publishedViewIds(db, page.id, linked) : [];
+        if (publicViews.length) version = `${version.slice(0, -1)}:${createHash("sha1").update(publicViews.join()).digest("base64url").slice(0, 10)}"`;
+        if (req.headers["if-none-match"] === version) return { version };
+        const database = { ...loadDatabase(db, page, role, canRead, linked), ...(publicViews.length && { publicViews }) };
+        // Formulas that took too long this time may not the next: the answer isn't one to keep.
+        return { version: formulasWithheld() === "long" ? undefined : version, database };
+      },
+      { without: TABLE_WITHOUT },
+    );
+    reply.header("cache-control", "private, no-cache");
+    if (version) reply.header("etag", version);
+    return database ? { database } : reply.code(304).send();
+  });
 
   // Rows filtered and sorted (by a view's settings, or by the ones given), a page at a time. For the API.
-  app.post<{ Params: { id: string } }>("/:id/query", async (req) => inTurns(() => {
-    const user = requireUser(req);
+  app.post<{ Params: { id: string } }>("/:id/query", async (req) => {
+    requireUser(req);
     const input = parseBody(queryInput, req.body ?? {});
-    const { page } = requireDatabase(db, user.id, req.params.id, "viewer");
-    const canRead = canReadAs(db, user.id);
-    const properties = listProperties(db, page.id);
-    const view = input.viewId ? findView(db, user.id, page.id, input.viewId) : undefined;
-    if (input.viewId && !view) throw notFound();
-    const idOf = (key: string) => {
-      const prop = findProperty(properties, key);
-      if (!prop) throw new HttpError(400, "unknown_property", t("error.unknownColumnName", { name: key }));
-      return prop.id;
-    };
-    // Options may be named too ("Done" for its id).
-    const filters =
-      input.filters?.map((f) => {
-        if (f.propertyId === PAGE_TYPE_FILTER_ID) return f;
-        const propertyId = idOf(f.propertyId);
-        const multi = properties.find((p) => p.id === propertyId)?.type === "multi_select";
-        const named = typeof f.value === "string" ? valuesByIds(properties, { [propertyId]: multi ? [f.value] : f.value })[propertyId] : f.value;
-        const value = multi && Array.isArray(named) ? named[0] : named;
-        return { ...f, propertyId, value: value as typeof f.value };
-      }) ?? view?.config.filters;
-    const sorts = input.sorts?.map((s) => ({ ...s, propertyId: idOf(s.propertyId) })) ?? view?.config.sorts;
-    const all = listRowPages(db, page.id).map((r) => toRow(r, properties));
-    const { related, rollupTargets } = enrichRows(db, properties, all, canRead);
-    const people = collectPeople(db, properties, all, rollupTargets);
-    const rows = applyView(
-      { properties, rows: all, people, related, rollupTargets, me: user.id },
-      {
-        filters,
-        filterMode: input.filterMode ?? view?.config.filterMode,
-        // Filters sent with the query replace the view's, chips included.
-        simpleFilters: input.filters ? undefined : view?.config.simpleFilters,
-        sorts,
+    return app.reads.member(
+      req,
+      (userId) => requireDatabase(db, userId, req.params.id, "viewer"),
+      ({ page }, userId) => {
+        const canRead = canReadAs(db, userId);
+        const properties = listProperties(db, page.id);
+        const view = input.viewId ? findView(db, userId, page.id, input.viewId) : undefined;
+        if (input.viewId && !view) throw notFound();
+        const idOf = (key: string) => {
+          const prop = findProperty(properties, key);
+          if (!prop) throw new HttpError(400, "unknown_property", t("error.unknownColumnName", { name: key }));
+          return prop.id;
+        };
+        // Options may be named too ("Done" for its id).
+        const filters =
+          input.filters?.map((f) => {
+            if (f.propertyId === PAGE_TYPE_FILTER_ID) return f;
+            const propertyId = idOf(f.propertyId);
+            const multi = properties.find((p) => p.id === propertyId)?.type === "multi_select";
+            const named = typeof f.value === "string" ? valuesByIds(properties, { [propertyId]: multi ? [f.value] : f.value })[propertyId] : f.value;
+            const value = multi && Array.isArray(named) ? named[0] : named;
+            return { ...f, propertyId, value: value as typeof f.value };
+          }) ?? view?.config.filters;
+        const config = {
+          filters,
+          filterMode: input.filterMode ?? view?.config.filterMode,
+          // Filters sent with the query replace the view's, chips included.
+          simpleFilters: input.filters ? undefined : view?.config.simpleFilters,
+          sorts: input.sorts?.map((s) => ({ ...s, propertyId: idOf(s.propertyId) })) ?? view?.config.sorts,
+        };
+        const all = listRowPages(db, page.id).map((r) => toRow(r, properties));
+        const { related, rollupTargets } = enrichRows(db, properties, all, canRead);
+        if (ordersByFormulas(properties, rollupTargets, config)) requireFormulas();
+        const people = collectPeople(db, properties, all, rollupTargets);
+        const rows = applyView({ properties, rows: all, people, related, rollupTargets, me: userId }, config, new Date(turnNow()));
+        const start = Number(input.cursor ?? 0);
+        const slice = rows.slice(start, start + input.limit);
+        const next = start + input.limit < rows.length ? String(start + input.limit) : null;
+        return { properties, rows: slice, total: rows.length, nextCursor: next, people, related };
       },
+      { without: ["text"] },
     );
-    const start = Number(input.cursor ?? 0);
-    const slice = rows.slice(start, start + input.limit);
-    const next = start + input.limit < rows.length ? String(start + input.limit) : null;
-    return { properties, rows: slice, total: rows.length, nextCursor: next, people, related };
-  }, req));
+  });
 
   // --- Columns ---
 
@@ -292,23 +309,28 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     );
   });
 
-  app.get<{ Params: { id: string; rowId: string } }>("/:id/rows/:rowId", async (req) => inTurns(() => {
-    const user = requireUser(req);
-    // Reading a row only needs access to the row (it may have been shared on its own).
-    const { role } = requireRow(db, user.id, req.params.id, req.params.rowId, "viewer");
-    const properties = listProperties(db, req.params.id);
-    const row = db.select().from(pages).where(eq(pages.id, req.params.rowId)).get()!;
-    const data = toRow(row, properties);
-    const { related, rollupTargets } = enrichRows(db, properties, [data], canReadAs(db, user.id));
-    return {
-      properties,
-      row: data,
-      role,
-      people: collectPeople(db, properties, [data], rollupTargets),
-      related,
-      rollupTargets,
-    };
-  }, req));
+  app.get<{ Params: { id: string; rowId: string } }>("/:id/rows/:rowId", async (req) =>
+    app.reads.member(
+      req,
+      // Reading a row only needs access to the row (it may have been shared on its own).
+      (userId) => requireRow(db, userId, req.params.id, req.params.rowId, "viewer"),
+      ({ role }, userId) => {
+        const properties = listProperties(db, req.params.id);
+        const row = db.select().from(pages).where(eq(pages.id, req.params.rowId)).get()!;
+        const data = toRow(row, properties);
+        const { related, rollupTargets } = enrichRows(db, properties, [data], canReadAs(db, userId));
+        return {
+          properties,
+          row: data,
+          role,
+          people: collectPeople(db, properties, [data], rollupTargets),
+          related,
+          rollupTargets,
+        };
+      },
+      { without: TABLE_WITHOUT },
+    ),
+  );
 
   app.patch<{ Params: { id: string; rowId: string } }>("/:id/rows/:rowId", async (req) => {
     const user = requireUser(req);
@@ -321,7 +343,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         if (before && after && !fromAutomation(req))
           await app.automations.rowChanged({ databaseId: req.params.id, rowId: req.params.rowId, before, after });
       }
-      return { ...(await inTurns(() => rowResponse(db, user.id, req.params.id, req.params.rowId))), fileUploadsCommitted: true };
+      return { ...(await savedRow(req, req.params.id, req.params.rowId)), fileUploadsCommitted: true };
     }
     const input = parseBody(rowInput, req.body);
     const { page: row } = requireRow(db, user.id, req.params.id, req.params.rowId, "editor");
@@ -339,7 +361,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const after = rowSnapshot(db, req.params.id, req.params.rowId);
     if (snapshot && after && !fromAutomation(req))
       await app.automations.rowChanged({ databaseId: req.params.id, rowId: req.params.rowId, before: snapshot, after });
-    return inTurns(() => rowResponse(db, user.id, req.params.id, req.params.rowId));
+    return savedRow(req, req.params.id, req.params.rowId);
   });
 
   // Copies a row (cells, content, subpages, files) right after the original.
@@ -352,7 +374,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       const after = rowSnapshot(db, req.params.id, id);
       if (after) await app.automations.rowChanged({ databaseId: req.params.id, rowId: id, before: null, after });
     }
-    return inTurns(() => rowResponse(db, user.id, req.params.id, id));
+    return savedRow(req, req.params.id, id);
   });
 
   // Changes the manual order of the rows (used by views without a sort).
@@ -404,18 +426,28 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   // --- Export / import ---
 
   app.get<{ Params: { id: string }; Querystring: { viewId?: string; format?: string; sep?: string } }>("/:id/export", async (req, reply) => {
-    const user = requireUser(req);
+    requireUser(req);
     const mobile = mobileExport(req, reply);
-    const { page, role } = requireDatabase(db, user.id, req.params.id, "viewer");
-    if (mobile) checkDatabaseExport(db, page.id);
-    const data = await inTurns(() => loadDatabase(db, page, role, canReadAs(db, user.id)), req);
-    // A linked view's view is exported as well. A view that isn't there, or that one can't read, is not found.
-    if (req.query.viewId && !data.views.some((v) => v.id === req.query.viewId)) {
-      const extra = findView(db, user.id, page.id, req.query.viewId);
-      if (!extra) throw notFound();
-      data.views.push(extra);
-    }
-    const name = safeName(page.title);
+    const data = await app.reads.member(
+      req,
+      (userId) => requireDatabase(db, userId, req.params.id, "viewer"),
+      ({ page, role }, userId) => {
+        if (mobile) checkDatabaseExport(db, page.id);
+        const data = loadDatabase(db, page, role, canReadAs(db, userId));
+        // A linked view's view is exported as well. A view that isn't there, or that one can't read, is not found.
+        if (req.query.viewId && !data.views.some((v) => v.id === req.query.viewId)) {
+          const extra = findView(db, userId, page.id, req.query.viewId);
+          if (!extra) throw notFound();
+          data.views.push(extra);
+        }
+        // A file with the wrong rows would say nothing of it.
+        const view = data.views.find((v) => v.id === req.query.viewId);
+        if (view && ordersByFormulas(data.properties, data.rollupTargets, view.config)) requireFormulas();
+        return data;
+      },
+      { without: ["text"] },
+    );
+    const name = safeName(data.title);
     if (req.query.format === "json") {
       const body = JSON.stringify(databaseJson(data, req.query.viewId), null, 2);
       mobile?.countBytes(Buffer.byteLength(body), true);
@@ -513,7 +545,7 @@ export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply
   const receipt = key ? creationReceipt(user.id, key, { route: "row", databaseId, ...input, pageType: type, markdown }) : undefined;
   const replay = (page: { id: string; parentId: string | null }) => {
     req.creationReplay = true;
-    return inTurns(() => rowResponse(db, user.id, page.parentId ?? databaseId, page.id));
+    return savedRow(req, page.parentId ?? databaseId, page.id);
   };
 
   if (offline) {
@@ -523,7 +555,7 @@ export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply
     });
     req.creationReplay = response.replayed;
     if (!response.replayed && notify) await dispatchSurfaceRowCreation(app, req);
-    return inTurns(() => rowResponse(db, user.id, databaseId, response.id));
+    return savedRow(req, databaseId, response.id);
   }
 
   const saved = mobile?.readCommitted(db);
@@ -573,5 +605,5 @@ export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply
   if (req.creationReplay) return replay(result);
   if (notify) await dispatchStandardRowCreation(app, req);
   if (key) reply.code(201);
-  return inTurns(() => rowResponse(db, user.id, databaseId, result.id));
+  return savedRow(req, databaseId, result.id);
 }

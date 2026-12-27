@@ -14,7 +14,13 @@ import { bearer, signInDevice } from "./mobile-session-helpers.js";
 import { applyPage, deviceDatabase, responsePage } from "./mobile-database-fixture.js";
 
 // What a read takes when it runs once. formula-turns.test.ts is about those that take turns with others.
-vi.mock("../src/formula-turns.js", async (original) => ({ ...(await original<typeof import("../src/formula-turns.js")>()), inTurns: async <T>(read: () => T) => read() }));
+vi.mock("../src/formula-turns.js", async (original) => {
+  const turns = await original<typeof import("../src/formula-turns.js")>();
+  class Turns extends turns.Turns {
+    override ask: InstanceType<typeof turns.Turns>["ask"] = async ({ access, read }) => read(access());
+  }
+  return { ...turns, Turns };
+});
 
 const instant = new Date("2026-03-08T06:30:01Z");
 const selector = { databaseId: "A" };

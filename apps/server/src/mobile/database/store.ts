@@ -136,14 +136,16 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
     for (const [session, budget] of buildLimits) if (budget.until <= now) buildLimits.delete(session);
   }
 
-  function chargeBuild(session: string, now: number) {
+  function chargeBuild(session: string) {
+    const now = Date.now();
     const budget = buildLimits.get(session) ?? { count: 0, until: now + 60_000 };
     if (budget.count >= BUILDS_PER_MINUTE) throw throttled(budget.until, now);
     budget.count++;
     buildLimits.set(session, budget);
   }
 
-  function cache(batch: Batch, now: number) {
+  function cache(batch: Batch) {
+    const now = Date.now();
     const evictions = new Set<string>();
     function fit(match: (other: Batch) => boolean, maxStates: number, maxBytes: number) {
       const pool = [...batches].filter(([id, other]) => !evictions.has(id) && match(other));
@@ -209,7 +211,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
     key: [string, string],
     previous?: { id: string; checkpoint: Checkpoint },
   ): Batch {
-    if (!startedOver()) chargeBuild(principal.sessionId, now);
+    if (!startedOver()) chargeBuild(principal.sessionId);
     const head = index.details(key);
     const expectedHead = head?.cursor;
     const candidate =
@@ -358,8 +360,8 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
       session: principal.sessionId,
       selection: key[1],
       from: previous?.id,
-      startedAt: now,
-      expires: now + ACTIVE_TTL,
+      startedAt: Date.now(),
+      expires: Date.now() + ACTIVE_TTL,
       bytes: operationBytes + indexBytes + Math.max(2, parentBytes + 1) + checkpointBytes + byteLength(visibleDependencies) + (delta ? byteLength(delta) : 0),
       visibleDependencies,
       pending: { operations, rowParents: parents, changed, removed, expectedHead, full, delta, ...(sparse ? { sparse: true } : {}) },
@@ -377,6 +379,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
   ): MobileDatabasePage {
     return db.transaction((tx) => {
       const principal = authorize(tx);
+      // The time of the values. How long a batch is kept counts from when it is ready: a read can take a while.
       const now = turnNow();
       expire();
       const catalog = versions.clock();
@@ -448,7 +451,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
             );
           }
         }
-        if (cached) cached.expires = cached.pending ? Math.min(now + ACTIVE_TTL, cached.startedAt + ACTIVE_MAX_AGE) : now + RETRY_TTL;
+        if (cached) cached.expires = cached.pending ? Math.min(Date.now() + ACTIVE_TTL, cached.startedAt + ACTIVE_MAX_AGE) : Date.now() + RETRY_TTL;
         return live;
       }
 
@@ -495,7 +498,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
               if (batch) batch.checkpoint = advanced;
               return withReceipts(replyPage(advanced, cursor!), position.seq);
             }
-            id = cache(built, now);
+            id = cache(built);
             batch = built;
           }
           after = 0;
@@ -503,7 +506,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
       } else {
         batch = build(tx, principal, selection, scope, watermark, position, now, mode, key);
         observeMobileWatermark(db, catalog);
-        id = cache(batch, now);
+        id = cache(batch);
       }
 
       const selected = batch!;
@@ -543,7 +546,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
           bytes -= selected.bytes;
           selected.bytes = pageBytes + Buffer.byteLength(payload) + byteLength(selected.visibleDependencies);
           bytes += selected.bytes;
-          selected.expires = now + RETRY_TTL;
+          selected.expires = Date.now() + RETRY_TTL;
         }
       } else {
         if (selected.last?.offset !== after || index.head(key) !== id) throw reset("projection_unavailable", generation);

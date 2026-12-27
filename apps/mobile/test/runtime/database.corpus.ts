@@ -74,8 +74,8 @@ export const databaseCorpus = defineCorpus("Database", (test) => {
   }
   // What a cell may compute is counted the same everywhere: these are just within the allowance, and just beyond.
   const demanding: [string, Value][] = [
-    ['split(repeat("x,", 1092), ",").map(split(repeat("y,", 200), ",").length()).sum()', { kind: "number", value: 219_693 }],
-    ['split(repeat("x,", 1093), ",").map(split(repeat("y,", 200), ",").length()).sum()', { kind: "error", value: "This formula has too much to compute in one cell: its lists or texts are too long." }],
+    ['split(repeat("x,", 3279), ",").map(split(repeat("y,", 200), ",").length()).sum()', { kind: "number", value: 659_280 }],
+    ['split(repeat("x,", 3280), ",").map(split(repeat("y,", 200), ",").length()).sum()', { kind: "error", value: "This formula has too much to compute in one cell: its lists or texts are too long." }],
     ['sort(split(repeat("éa,ea,", 3), ","))', { kind: "list", value: ["ea", "ea", "ea", "éa", "éa", "éa", ""] }],
     ['replace("a-b-c", "-", "[$&$$$`]")', { kind: "text", value: "a[-$a]b-c" }],
     [`replaceAll("${"ab".repeat(80)}", "${"ab".repeat(40)}", "$&")`, { kind: "text", value: "$&$&" }],

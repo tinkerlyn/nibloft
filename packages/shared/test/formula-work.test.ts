@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { evaluateDatabaseRows, type ComputedCells } from "../src/database-evaluation.js";
 import type { DatabaseProperty } from "../src/databases.js";
 import { computeFormula, evaluateFormula, formulaReferences, parseFormula, renameFormulaReference, type FPage, type FValue } from "../src/formula.js";
-import { CELL_WORK, compareWork, splitText, textFinder } from "../src/formula-work.js";
+import { CELL_WORK, compareWork, PATTERNS_WORK, splitText, textFinder } from "../src/formula-work.js";
 
 const cell = (expression: string, columns: Record<string, FValue> = {}) => {
   const taken = { units: 0 };
@@ -20,6 +20,7 @@ const cell = (expression: string, columns: Record<string, FValue> = {}) => {
 const formula = (expression: string, columns: Record<string, FValue> = {}) => evaluateFormula(parseFormula(expression), (name) => columns[name] ?? null);
 const numbers = (length: number) => Array.from({ length }, (_, i) => i);
 const TOO_MUCH = /too much to compute/;
+const TOO_MUCH_FOR_PATTERNS = /regular expression .* too much work/;
 
 function randomNumbers(seed: number) {
   return (below: number) => {
@@ -47,13 +48,14 @@ function tasks(length: number): FPage[] {
 }
 
 const heavy: [string, string, number][] = [
-  ["total", 'sum(map(prop("Tasks"), current.prop("Hours") * current.prop("Price")))', 2_000],
-  ["overdue", 'filter(prop("Tasks"), current.prop("Due") < now() && current.prop("Status") != "Done").length()', 2_000],
-  ["report", 'prop("Tasks").filter(current.prop("Status") != "Done").sort(current.prop("Due")).map(current.prop("Name") + " (" + current.prop("Owner") + ", " + current.prop("Hours") + ")").join("\\n")', 2_000],
-  ["search in long texts", 'prop("Tasks").filter(current.prop("Notes").lower().contains("invoice")).length()', 2_000],
-  ["totals by owner", 'prop("Tasks").map(current.prop("Owner")).unique().map(let("who", current, who + ": " + prop("Tasks").filter(current.prop("Owner") == who).map(current.prop("Hours")).sum())).join(", ")', 2_000],
-  ["dates as text", 'prop("Tasks").map(formatDate(current.prop("Due"), "DD MMMM YYYY")).join(", ")', 2_000],
-  ["duplicates in a list", 'prop("Tasks").filter(let("one", current, prop("Tasks").filter(current == one).length() > 1)).length()', 100],
+  ["total", 'sum(map(prop("Tasks"), current.prop("Hours") * current.prop("Price")))', 5_000],
+  ["overdue", 'filter(prop("Tasks"), current.prop("Due") < now() && current.prop("Status") != "Done").length()', 5_000],
+  ["report", 'prop("Tasks").filter(current.prop("Status") != "Done").sort(current.prop("Due")).map(current.prop("Name") + " (" + current.prop("Owner") + ", " + current.prop("Hours") + ")").join("\\n")', 5_000],
+  ["search in long texts", 'prop("Tasks").filter(current.prop("Notes").lower().contains("invoice")).length()', 5_000],
+  ["totals by owner", 'prop("Tasks").map(current.prop("Owner")).unique().map(let("who", current, who + ": " + prop("Tasks").filter(current.prop("Owner") == who).map(current.prop("Hours")).sum())).join(", ")', 5_000],
+  ["dates as text", 'prop("Tasks").map(formatDate(current.prop("Due"), "DD MMMM YYYY")).join(", ")', 5_000],
+  ["duplicates in a list", 'prop("Tasks").filter(let("one", current, prop("Tasks").filter(current == one).length() > 1)).length()', 300],
+  ["running total by date", 'prop("Tasks").sort(current.prop("Due")).map(let("day", current.prop("Due"), prop("Tasks").filter(current.prop("Due") <= day).map(current.prop("Price")).sum())).join(", ")', 200],
 ];
 
 test("heavy formulas that people write fit in the allowance of a cell", () => {
@@ -92,6 +94,8 @@ const endless: Record<string, string> = {
   "numbers as text": 'prop("List").map(prop("List").map(format(current / 7)))',
   "patterns": 'prop("List").map(prop("Text").replaceAllRegex("[aeiou]", "-"))',
   "numbers in texts": 'prop("List").map(toNumber(prop("Text")))',
+  "dates in texts": 'prop("List").map(parseDate(prop("Text")))',
+  "letters of other scripts": 'prop("List").map(prop("Greek").lower().upper())',
   "pages": 'prop("Tasks").map(prop("Tasks").map(current.prop("Hours")))',
   "titles": 'prop("Tasks").map(prop("Tasks").join(", "))',
   "variables": 'prop("List").map(let("a", current, prop("List").map(let("b", current, prop("List").map(a + b)))))',
@@ -100,6 +104,7 @@ const columns = (): Record<string, FValue> => ({
   List: numbers(5_000),
   Texts: numbers(5_000).map((i) => `A text with the number ${i}`),
   Text: text,
+  Greek: "Η γρήγορη αλεπού. ".repeat(250),
   Same: "ab".repeat(2_400),
   Tasks: tasks(3_000),
 });
@@ -111,16 +116,18 @@ test("every way to compute without end stops at the allowance, after about the s
     const before = process.cpuUsage();
     const { error, units } = cell(expression, values);
     const { user, system } = process.cpuUsage(before);
-    assert.match(error ?? "a result", TOO_MUCH, name);
-    assert.ok(units >= CELL_WORK, name);
-    // Processor time, some 10 to 50 ms: the bound is for slow and busy computers.
-    assert.ok(user + system < 500_000, `${name}: ${(user + system) / 1000} ms`);
+    // Regular expressions have a smaller allowance, within that of the cell.
+    const patterns = name === "patterns";
+    assert.match(error ?? "a result", patterns ? TOO_MUCH_FOR_PATTERNS : TOO_MUCH, name);
+    assert.ok(units >= (patterns ? PATTERNS_WORK : CELL_WORK), name);
+    // Processor time, up to 100 ms: the bound is for slow and busy computers.
+    assert.ok(user + system < 1_000_000, `${name}: ${(user + system) / 1000} ms`);
   }
 });
 
 test("what a formula takes depends on nothing else", () => {
   const values = columns();
-  const few = { ...values, List: numbers(40), Texts: (values.Texts as FValue[]).slice(0, 40), Tasks: (values.Tasks as FValue[]).slice(0, 40) };
+  const few: Record<string, FValue> = { ...values, List: numbers(40), Texts: (values.Texts as FValue[]).slice(0, 40), Tasks: (values.Tasks as FValue[]).slice(0, 40) };
   const all = Object.values(endless);
   const first = all.map((expression) => cell(expression, few));
   assert.ok(first.filter(({ error }) => !error).length > 20);
@@ -171,6 +178,17 @@ test("a cell of a database has the same result whatever the other rows and colum
     assert.deepEqual(reversed.get(n), together.get(n));
     assert.deepEqual(results([n]).get(n), together.get(n));
   }
+});
+
+test("reading a date again takes less, whichever cell has read it before", () => {
+  const Tasks = tasks(200);
+  const once = 'prop("Tasks").map(current.prop("Due")).length()';
+  const twice = `${once} + ${once}`;
+  const first = cell(once, { Tasks }).units;
+  const both = cell(twice, { Tasks }).units;
+  assert.ok(both < first * 1.5, `${first}, ${both}`);
+  assert.equal(cell(once, { Tasks }).units, first);
+  assert.equal(cell(twice, { Tasks: tasks(200) }).units, both);
 });
 
 test("cells computed before are used instead of computing them", () => {

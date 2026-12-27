@@ -391,6 +391,15 @@ const NUMBER_AS_TEXT = 400;
 const HUGE_NUMBER_AS_TEXT = 2_500;
 const DATE_AS_TEXT = 1_200;
 const DATE_STEP = 400;
+/** Reading a date from a column, when the cell has read the same one before. */
+const DATE_AGAIN = 60;
+/** Each character of a text with a date in it: the engine can read it word by word. */
+const DATE_IN_TEXT = 8;
+/** Each character whose case is changed: of a text with Latin letters only, of any other, and if letters become several. */
+const LOWER_CASE = 1;
+const UPPER_CASE = 3;
+const OTHER_CASE = 15;
+const LONGER_CASE = 30;
 /** Finding the time difference of days it hasn't met yet. */
 const NEW_DAYS = 10_000;
 const DAYS = 4 * 86_400_000;
@@ -724,13 +733,15 @@ function createFormulaOperations(
       return l[1]!({ current, index });
     });
 
-  /** Changes the case of a text. Letters that become several are rare, and take longer. */
-  function cased(text: string, change: (s: string) => string, work: FormulaWork): string {
-    const s = change(whole(text, work));
-    if (s.length !== text.length) spend(work, 10 * text.length);
+  /** Changes the case of a text. Outside Latin-1, letters are looked up one by one; those that become several are rare. */
+  function cased(v: FValue, work: FormulaWork, latin: number, change: (s: string) => string): string {
+    const text = toText(v, work);
+    spend(work, text.length * (/[^\0-\xff]/.test(text) ? OTHER_CASE : latin));
+    const s = change(text);
+    if (s.length !== text.length) spend(work, LONGER_CASE * text.length);
     return s;
   }
-  const lowerCase = (v: FValue, work: FormulaWork) => cased(toText(v, work), (s) => s.toLowerCase(), work);
+  const lowerCase = (v: FValue, work: FormulaWork) => cased(v, work, LOWER_CASE, (s) => s.toLowerCase());
   function hasText(text: string, search: string, work: FormulaWork): boolean {
     spend(work, searchWork(text, search));
     return textFinder(text, search)(0) >= 0;
@@ -788,7 +799,7 @@ function createFormulaOperations(
       run: (a, _, work) => (Array.isArray(a[0]) ? a[0].some((v) => equals(v, a[1]!, work)) : hasText(lowerCase(a[0]!, work), lowerCase(a[1]!, work), work)),
     },
     lower: { min: 1, max: 1, run: (a, _, work) => lowerCase(a[0]!, work) },
-    upper: { min: 1, max: 1, run: (a, _, work) => cased(toText(a[0]!, work), (s) => s.toUpperCase(), work) },
+    upper: { min: 1, max: 1, run: (a, _, work) => cased(a[0]!, work, UPPER_CASE, (s) => s.toUpperCase()) },
     trim: { min: 1, max: 1, run: (a, _, work) => whole(toText(a[0]!, work), work).trim() },
     replace: { min: 3, max: 3, run: (a, _, work) => replaceText(toText(a[0]!, work), toText(a[1]!, work), toText(a[2]!, work), work) },
     replaceAll: { min: 3, max: 3, run: (a, _, work) => joined(split(toText(a[0]!, work), toText(a[1]!, work), work), toText(a[2]!, work), work) },
@@ -886,7 +897,9 @@ function createFormulaOperations(
       min: 1,
       max: 1,
       run: (a, _, work) => {
-        const s = whole(toText(a[0]!, work), work).trim();
+        const text = toText(a[0]!, work);
+        spend(work, DATE_IN_TEXT * text.length);
+        const s = text.trim();
         const fr = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
         const read = makeDate(fr ? `${fr[3]}-${fr[2]!.padStart(2, "0")}-${fr[1]!.padStart(2, "0")}` : s);
         if (read) partsOf(read, work);
@@ -1021,7 +1034,15 @@ function createFormulaOperations(
   function readValue(v: FValue, work: FormulaWork): FValue {
     spend(work, ITEM);
     if (Array.isArray(v)) for (const item of v) readValue(item, work);
-    else if (isDate(v)) partsOf(v, work);
+    else if (isDate(v)) {
+      const time = v.date.getTime();
+      const dates = (work.dates ??= new Set());
+      if (dates.has(time)) spend(work, DATE_AGAIN);
+      else {
+        dates.add(time);
+        partsOf(v, work);
+      }
+    }
     return v;
   }
   function readColumn(name: string, getProp: ReadProperty, ctx: Running): FValue {
@@ -1223,6 +1244,10 @@ export function registeredFormulaFunction(name: string): ReturnType<FormulaFunct
   return fn && !builtinName(fn) && Object.hasOwn(FUNCTIONS, fn) ? { name: fn, spec: FUNCTIONS[fn]! } : undefined;
 }
 
+let functionsRevision = 0;
+/** Changes whenever a plugin adds or removes a function: what was computed before may have used another one. */
+export const formulaFunctionsRevision = () => functionsRevision;
+
 /** Adds a function from a plugin. Built-in functions can't be replaced. Returns a function that removes it. */
 export function registerFormulaFunction(name: string, spec: Omit<FunctionSpec, "lazy">): () => void {
   if (!/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(name)) throw new Error(`Invalid function name: ${name}`);
@@ -1230,9 +1255,11 @@ export function registerFormulaFunction(name: string, spec: Omit<FunctionSpec, "
   if (Object.hasOwn(FUNCTION_ALIASES, key)) throw new Error(`The function ${name}() already exists.`);
   FUNCTIONS[name] = { ...spec, lazy: false };
   FUNCTION_ALIASES[key] = name;
+  functionsRevision++;
   return () => {
     if (FUNCTIONS[name]?.run !== spec.run) return;
     delete FUNCTIONS[name];
     delete FUNCTION_ALIASES[key];
+    functionsRevision++;
   };
 }

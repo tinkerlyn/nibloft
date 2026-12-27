@@ -48,6 +48,14 @@ export function requirePluginRequestDescendants(db: DbLike, pageId: string): voi
   for (const workspaceId of spaces) if (!pluginRequestAllowsWorkspace(db, workspaceId)) throw notFound();
 }
 
+/** What a page's space allows of the formula functions of plugins: another result is due when it changes. */
+export function pluginFormulaPolicy(db: DbLike, pageId: string | undefined) {
+  return withPluginFormulaScope(db, pageId, () => {
+    const { features, pluginAllowlist } = formulaPolicy.getStore()!();
+    return [features.plugins, pluginAllowlist];
+  });
+}
+
 const formulaPolicy = new AsyncLocalStorage<() => ReturnType<typeof effectivePolicy>>();
 
 export function withPluginFormulaScope<T>(db: DbLike, pageId: string | undefined, run: () => T): T {

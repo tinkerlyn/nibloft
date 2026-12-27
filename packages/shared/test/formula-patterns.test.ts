@@ -151,9 +151,9 @@ const usual: [string, string][] = [
 test("usual patterns work on the longest texts, and leave room for many more", () => {
   const text = fill('The quick "brown" fox, order 1234-56 for jane.doe@example.com on 2026-12-27; total total 1.250,00 EUR.\n');
   const work = formulaWork();
-  const allowance = work.left;
+  const allowance = work.patternsLeft;
   for (const [pattern, by] of usual) assert.equal(patternReplace(pattern, text, by, true, work), text.replace(new RegExp(pattern, "g"), by), pattern);
-  assert.ok(work.left > allowance / 2, `${allowance - work.left} used`);
+  assert.ok(work.patternsLeft > allowance / 2, `${allowance - work.patternsLeft} used`);
   // One cell going through the titles of ten thousand related pages.
   const titles = Array.from({ length: 10_000 }, (_, i) => `Invoice ${i} of 2026, paid`);
   assert.equal(formula('filter(prop("Titles"), test(current, "^Invoice \\\\d*7 .*paid$")).length()', { Titles: titles }), 1_000);
@@ -295,7 +295,7 @@ test("a cell that is refused leaves the results of others as they are", () => {
 test("a cell can go through any number of texts that differ in what a pattern asks", () => {
   const pattern = `${sixteenAhead}|b`;
   const work = formulaWork();
-  work.left = 1e12;
+  work.left = work.patternsLeft = 1e12;
   for (let i = 0; i < 24; i++) {
     const text = mixed("ab", 1_500, 500 + i);
     assert.deepEqual(patternMatches(pattern, text, work), text.match(new RegExp(pattern, "g")));

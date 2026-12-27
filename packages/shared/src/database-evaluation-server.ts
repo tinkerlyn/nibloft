@@ -1,4 +1,5 @@
 export {
+  computedColumns,
   evaluateServerDatabaseRows,
   evaluateServerRelatedFormulas,
   relatedFormulas,
@@ -7,4 +8,4 @@ export {
   type EvaluationRow,
   type ServerEvaluationEnvironment,
 } from "./database-evaluation.js";
-export { registeredFormulaFunction, UnknownFormulaFunction } from "./formula.js";
+export { formulaFunctionsRevision, registeredFormulaFunction, UnknownFormulaFunction } from "./formula.js";

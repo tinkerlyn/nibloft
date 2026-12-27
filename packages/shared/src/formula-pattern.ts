@@ -1241,15 +1241,25 @@ function patternFor(src: string, captures: boolean, work: PatternWork): Pattern 
 }
 
 function read<T>(src: string, text: string, captures: boolean, work: PatternWork, use: (reading: Reading, pattern: Pattern) => T): T {
-  const pattern = patternFor(src, captures, work);
-  const reserve = Math.max(0, work.left - CALL_WORK);
-  work.left -= reserve;
+  // What the pattern may take is set apart: to prepare it, all that is left for patterns, and to use it, a part of that.
+  const before = work.left;
+  const all = Math.min(before, work.patternsLeft);
+  let apart = before - all;
+  work.left = all;
   try {
-    const groups = captures || pattern.hasReference ? new Int32Array((pattern.groups + 1) * 2) : undefined;
-    return use(new Reading(pattern, text, work, groups), pattern);
+    const pattern = patternFor(src, captures, work);
+    const more = Math.max(0, work.left - CALL_WORK);
+    work.left -= more;
+    apart += more;
+    try {
+      const groups = captures || pattern.hasReference ? new Int32Array((pattern.groups + 1) * 2) : undefined;
+      return use(new Reading(pattern, text, work, groups), pattern);
+    } finally {
+      for (const program of programs(pattern)) if (program.automaton?.largeForCell) program.automaton = undefined;
+    }
   } finally {
-    work.left += reserve;
-    for (const program of programs(pattern)) if (program.automaton?.largeForCell) program.automaton = undefined;
+    work.left += apart;
+    work.patternsLeft -= before - work.left;
   }
 }
 

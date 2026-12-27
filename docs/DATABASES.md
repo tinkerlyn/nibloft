@@ -75,7 +75,7 @@ that a formula gives the same result everywhere and no pattern can hold up the s
 characters, a text at most 5,000.
 
 The work for a text is in proportion to its length and the size of the pattern, and is taken from the cell's allowance
-(below). One use of a pattern can take a fifth of it. That is enough for a hundred usual patterns on texts of 5,000
+(below): 10 million units for all patterns of a cell together, 2 million for one use of a pattern. That is enough for a hundred usual patterns on texts of 5,000
 characters, or for one on the titles of several thousand related pages. These patterns can go over it:
 
 - a group repeated hundreds of times, such as `(\d\d,){500}` (a single character can be repeated any number of times);
@@ -88,47 +88,68 @@ characters, or for one on the titles of several thousand related pages. These pa
 
 ### What a formula may compute
 
-One thread serves everybody, so each formula cell has an allowance (`packages/shared/src/formula-work.ts`): 10 million
-units for everything it does. Each step, each item of a list, each comparison of a sort and each character of a text
-takes some; a unit is about a nanosecond on a server. Units are counted from the formula and its values only, never from
-time, from other cells or from what was computed before. A cell therefore has the same result on the server, in the
-browser and on the iPad, whatever the other rows of its table. A cell that goes over the allowance shows an error. A
-column that a formula reads has an allowance of its own.
+One thread serves everybody, so each formula cell has an allowance (`packages/shared/src/formula-work.ts`): 30 million
+units for everything it does, of which regular expressions can take 10 million. Each step, each item of a list, each
+comparison of a sort and each character of a text takes some; a unit is about a nanosecond on a server. Units are counted
+from the formula and its values only, never from time, from other cells or from what was computed before. A cell therefore
+has the same result on the server, in the browser and on the iPad, whatever the other rows of its table. A cell that goes
+over the allowance shows an error. A column that a formula reads has an allowance of its own.
 
 These take, in millions of units, for a cell with as many related pages:
 
 | Formula | 500 pages | 2,000 | 5,000 |
 | --- | --- | --- | --- |
-| Total of price times hours | 0.2 | 0.6 | 1.6 |
-| Number of overdue tasks | 0.8 | 2.9 | 7.0 |
-| Report: open tasks, sorted by date, a line for each | 0.9 | 3.6 | 9.3 |
-| Tasks whose description, of 400 characters, has a word | 1.3 | 5.4 | over |
-| Dates of all tasks, written out | 1.4 | 5.3 | over |
-| Hours of each of 12 people, by going through the list for each | 2.1 | 8.3 | over |
+| Total of price times hours | 0.2 | 0.7 | 1.8 |
+| Number of overdue tasks | 1.2 | 2.0 | 3.6 |
+| Report: open tasks, sorted by date, a line for each | 1.6 | 3.8 | 8.2 |
+| Tasks whose description, of 400 characters, has a word | 0.7 | 2.9 | 7.3 |
+| Dates of all tasks, written out | 2.0 | 5.1 | 11.3 |
+| Hours of each of 12 people, by going through the list for each | 1.8 | 7.1 | 17.7 |
 
-Comparing every item of a list with every other one works up to about 200 items. For duplicates, `unique()` does it in
-one pass.
+Formulas that go through the whole list for each of its items take the square of its length:
 
-Units and prices were set by measuring: no function takes much more time for its units than another. The worst cells found
-take 10 to 50 ms. Change the allowance, a price or how work is counted only together with
-`DATABASE_EVALUATOR_REVISION`: they decide which cells show an error.
+| Formula | 100 pages | 200 | 300 |
+| --- | --- | --- | --- |
+| Items that occur more than once, comparing every item with every other | 1.9 | 7.7 | 17.2 |
+| Running total by date | 4.5 | 16.3 | over |
+
+For duplicates, `unique()` does it in one pass.
+
+Units and prices were set by measuring. A cell that uses up its allowance takes, on a development Mac: 98 ms going through
+all related pages for each of them, 76 ms writing numbers as text, 69 ms reading numbers from texts, 59 ms looking for long
+texts, 48 ms sorting texts, 44 ms joining lists, and 30 ms or less with everything else, regular expressions included.
+Change the allowance, a price or how work is counted only together with `DATABASE_EVALUATOR_REVISION`: they decide which
+cells show an error.
 
 ### Large tables
 
-The allowance bounds a cell, not a table: 10,000 rows of the costliest formulas are minutes of work. The server does it in
-turns with other requests (`apps/server/src/formula-turns.ts`). A read whose formulas take more than 0.4 seconds gives way,
-then runs again from its start; it takes over what it has computed for rows, linked rows and columns that are still the
-same. Each run reads the database without a pause, so an answer never mixes values from before and after a change, and
-access is checked anew. Most tables are read in one run, as if this didn't exist.
+The allowance bounds a cell, not a table: 10,000 rows of the costliest formulas are minutes of work. All reads that compute
+formulas therefore go through one queue (`apps/server/src/formula-turns.ts`), which leaves time for other requests:
 
-A read that computes formulas goes through `inTurns(() => …, req)`. The function must be synchronous and may run several
-times: anything it writes belongs in a transaction inside it, and limits that count requests are applied before it, or
-only `if (!startedOver())`. Take the time from `turnNow()`.
+- A read runs at once when nothing waits. Most tables are done after that, as if there were no queue.
+- A read whose formulas take more than 0.4 seconds gives way, then runs again from its start. It takes over what it has
+  computed for rows, linked rows and columns that are still the same. Each run reads the database without a pause, so an
+  answer never mixes values from before and after a change. All runs of a read have the same `now()`.
+- Reads that wait take turns by person, and by public link whoever opens it. Of one person, those that have just come get a
+  short run first; the ones that take longer are finished one by one.
+- Visitors who ask for the same page of a public link while it is computed share the result.
+- A person or a link can have 100 reads waiting; further ones get `429 too_many_requests` with `Retry-After`. The answer to
+  a change that is saved is never refused for that.
+- A read ends after 2,000 runs, or when all it had computed was of no use 20 times because columns kept changing. Tables
+  then open with a message in place of their formulas, so that these can be changed; other reads get `503 try_again`.
+- When the server stops, waiting reads end with `503 try_again`.
+
+A route reads formulas through `app.reads` (`apps/server/src/database-reads.ts`): `member(req, access, read)` for someone
+with an account, `visitor(req, token, same, access, read)` for a public link. Before every run the session, token or device
+and the account are checked, then `access`, whose result `read` gets: checks belong there, and nowhere before it. `read`
+must be synchronous and may run several times: anything it writes belongs in a transaction inside it, and limits that count
+requests are applied before it, or only `if (!startedOver())`. Take the time from `turnNow()`.
 
 Formulas that give more than 30 million characters together show a message instead of their results, in all rows of that
-answer. Sorting reads the first 1,000 characters of a text.
+answer. What would filter or sort by them, such as a query or the export of a view, is refused instead
+(`422 formulas_too_long`). Sorting reads the first 1,000 characters of a text.
 
-Not in turns: a formula in a button or an automation, which reads one row. It can hold up others when that row links to
+Not in the queue: a formula in a button or an automation, which reads one row. It can hold up others when that row links to
 hundreds of pages whose own formulas are among the costliest.
 
 ### Loading

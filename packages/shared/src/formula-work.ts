@@ -8,18 +8,26 @@
  */
 export interface FormulaWork<Pattern = unknown> {
   left: number;
+  /** How much of it regular expressions may still take. */
+  patternsLeft: number;
   /** The regular expressions this cell has used. */
   patterns?: Map<string, Pattern>;
+  /** The dates this cell has read. */
+  dates?: Set<number>;
   /** The days whose time difference this cell has looked up, in blocks of four. */
   days?: Set<number>;
   /** The cell is computed: others can take over its patterns, with what was learnt about them. */
   done: boolean;
 }
 
-/** The allowance of a cell. docs/DATABASES.md says what it is measured on. */
-export const CELL_WORK = 10_000_000;
+/**
+ * The allowance of a cell, and how much of it all its regular expressions may take together. docs/DATABASES.md says what
+ * it is measured on.
+ */
+export const CELL_WORK = 30_000_000;
+export const PATTERNS_WORK = 10_000_000;
 
-export const formulaWork = (): FormulaWork<never> => ({ left: CELL_WORK, patterns: undefined, days: undefined, done: false });
+export const formulaWork = (): FormulaWork<never> => ({ left: CELL_WORK, patternsLeft: PATTERNS_WORK, patterns: undefined, dates: undefined, days: undefined, done: false });
 
 export function endFormulaWork(work: FormulaWork) {
   work.done = true;
