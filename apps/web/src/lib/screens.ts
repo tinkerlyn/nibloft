@@ -106,11 +106,15 @@ export const AdminPage = screen(admin, ([m]) => m.AdminPage);
 export const SetupAssistantPage = screen(admin, ([, m]) => m.SetupAssistantPage);
 
 /** The places with code of their own, by the first part of their path (routes.tsx). The others are in places.ts. */
-const OWN_CODE = new Map<string, { preload: () => Promise<void> }>([
+const OWN_CODE = new Map<string, { loaded: () => unknown; preload: () => Promise<void> }>([
   ["account", account],
   ["graph", graph],
   ["admin", admin],
 ]);
+const ownCode = (path: string) => (moduleOn(path) ? OWN_CODE.get(path.split(/[/?#]/)[1] ?? "") : undefined);
+
+/** Whether the app's frame and the place at this path can be drawn at once. */
+export const placeLoaded = (path: string) => [places, ownCode(path)].every((part) => !part || !!part.loaded());
 
 /**
  * Loads the code of a place of the app before it is opened, given its path: "/page/<id>" (a page or a database),
@@ -118,7 +122,7 @@ const OWN_CODE = new Map<string, { preload: () => Promise<void> }>([
  * off with its module is never loaded, here or below.
  */
 export async function preloadPlace(path: string): Promise<void> {
-  await Promise.all([places.preload(), moduleOn(path) && OWN_CODE.get(path.split(/[/?#]/)[1] ?? "")?.preload()]);
+  await Promise.all([places.preload(), ownCode(path)?.preload()]);
 }
 
 const idle = () =>
