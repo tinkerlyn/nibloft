@@ -5,6 +5,8 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 declare const __PDFJS_ASSETS__: string;
 
 GlobalWorkerOptions.workerSrc = workerUrl;
+// The larger half of PDF.js, which otherwise is only asked for once the file's information is there. The browser keeps it.
+void fetch(workerUrl).catch(() => {});
 
 /** A page at 100% is as large as on paper: 96 CSS pixels for 72 PDF points. */
 export const CSS_UNITS = 96 / 72;

@@ -28,7 +28,7 @@ import { Backlinks } from "../components/Backlinks";
 import { FavoriteButton } from "../components/FavoriteButton";
 import { IconPicker } from "../components/IconPicker";
 import { MoveDialog, PageMenuItem } from "../components/PageMenu";
-import { ShareDialog } from "../components/ShareDialog";
+import { ShareDialog } from "../components/LateDialogs";
 import { MenuButton } from "../components/SidebarLayout";
 import { SyncStatus } from "../components/SyncStatus";
 import { Button, ErrorText } from "../components/ui";

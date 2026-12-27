@@ -11,7 +11,6 @@ import {
   availableTemplates,
   canBrowse,
   filters,
-  galleryCandidate,
   galleryError,
   galleryMatches,
   galleryRequest,
@@ -24,28 +23,10 @@ import {
 import { pageIcon } from "../lib/icons";
 import { canUseOfflineOwner } from "../lib/offline";
 import { keys, useRefreshPages, useWorkspaces } from "../lib/queries";
-import { getSessionUser, useSession } from "../lib/session";
+import { getSessionUser } from "../lib/session";
 import { sessionStamp, subscribeToSessionChange } from "../lib/session-change";
 import { pageTitle } from "../lib/tree";
 import { Button, Select } from "./ui";
-
-/** Independent of the custom template list. A direct page grant can also allow a fill. */
-export function usePageGallery(page: PageDetail, blank: boolean) {
-  const { user } = useSession();
-  const account = user && canBrowse(user.role) ? user.id : undefined;
-  const candidate = !!account && galleryCandidate(page, blank);
-  const check = useQuery({
-    queryKey: [...keys.galleryDestinations, page.id, account, page.workspaceId, page.parentId, page.role],
-    enabled: candidate,
-    queryFn: ({ signal }) => api<{ eligible: boolean }>(`/gallery/destination/${encodeURIComponent(page.id)}`, { signal }),
-    gcTime: 0,
-    retry: false,
-    refetchOnWindowFocus: true,
-  });
-  // A refetch keeps the last successful data even after access has changed.
-  const eligible = candidate && check.isSuccess && check.fetchStatus === "idle" && check.data?.eligible === true;
-  return { account, eligible, checking: candidate && check.isFetching, recheck: check.refetch };
-}
 
 type Props = {
   account: string;

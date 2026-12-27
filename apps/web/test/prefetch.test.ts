@@ -245,6 +245,8 @@ describe("what is loaded", () => {
   let asked: { path: string; method: string }[];
   /** What the server says instead: a status, or no answer at all. */
   let failing: number | "network" | undefined;
+  /** What the person may do with the PDF. */
+  let actions: string[];
   const summary = (id: string, more: Partial<PageSummary> = {}) =>
     ({ id, title: id, icon: null, kind: "page", pageType: "document", workspaceId: "w1", parentId: null, position: 0, ...more }) as PageSummary;
   const unlisted: Record<string, PageSummary> = { row: summary("row", { kind: "row", parentId: "db" }) };
@@ -265,6 +267,7 @@ describe("what is loaded", () => {
     warm = createWarmer(qc);
     asked = [];
     failing = undefined;
+    actions = ["download"];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string, init: RequestInit) => {
@@ -273,6 +276,7 @@ describe("what is loaded", () => {
         if (failing) return Response.json({ error: "failed" }, { status: failing });
         const [, , kind, id = "", part] = url.split("/");
         if (kind === "databases") return Response.json(part ? { role: "owner" } : { database: { id, rows: [], properties: [] } });
+        if (part === "body") return Response.json({ pageType: "file", schemaVersion: 1, revision: 1, attachmentId: "a1", actions });
         if (part) return Response.json({ threads: [], pages: [] });
         return Response.json({ page: { ...(unlisted[id] ?? summary(id, /^db/.test(id) ? { kind: "database" } : {})), role: "owner" }, tasks: [], done: [] });
       }),
@@ -322,6 +326,18 @@ describe("what is loaded", () => {
     expect(paths()).toEqual(["/tasks"]);
     await warm("/trash");
     expect(paths()).toEqual([]);
+  });
+
+  it("which PDF a File page shows and what is known of it, not the PDF", async () => {
+    unlisted.pdf = summary("pdf", { pageType: "file" });
+    await warm("/page/pdf");
+    expect(preloadSurface).toHaveBeenCalledWith("file");
+    expect(paths()).toEqual(["/attachments/a1/info", "/pages/pdf", "/pages/pdf/backlinks", "/pages/pdf/body", "/pages/pdf/comments"]);
+    // Someone who may not have the file is not asked about it.
+    actions = [];
+    qc.clear();
+    await warm("/page/pdf");
+    expect(paths()).not.toContain("/attachments/a1/info");
   });
 
   it("nothing of a page that is open", async () => {

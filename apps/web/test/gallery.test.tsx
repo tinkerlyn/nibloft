@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BUILTIN_TEMPLATES, LOCALES, t, tIn, type GalleryTemplate, type PageDetail, type WorkspaceSummary } from "@nibloft/shared";
-import { TemplateGallery, usePageGallery } from "../src/components/TemplateGallery";
+import { TemplateGallery } from "../src/components/TemplateGallery";
 import { ApiError } from "../src/lib/api";
 import {
   applyGallery,
@@ -17,6 +17,7 @@ import {
   galleryRequest,
   pendingGallery,
   startGallery,
+  usePageGallery,
   writableSpace,
 } from "../src/lib/gallery";
 import { useAppActions } from "../src/components/appActions";

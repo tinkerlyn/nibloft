@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import {
   atLeast,
   hasDocumentBody,
@@ -13,6 +14,8 @@ import {
 } from "@nibloft/shared";
 import { api, ApiError, apiWithSource, creationError } from "./api";
 import { randomId } from "./browser";
+import { keys } from "./queries";
+import { useSession } from "./session";
 import { sessionChanging, sessionStamp, stableSession } from "./session-change";
 import { pageTitle } from "./tree";
 
@@ -26,6 +29,24 @@ export function blankDocument(doc: { childCount: number; firstChild: { type: { n
 /** Local prerequisites only. The server checks the full ancestry, children and live content. */
 export function galleryCandidate(page: PageDetail, blank: boolean) {
   return blank && page.kind === "page" && hasDocumentBody(page) && atLeast(page.role, "editor") && !page.home && !page.template && !page.locked;
+}
+
+/** Independent of the custom template list. A direct page grant can also allow a fill. */
+export function usePageGallery(page: PageDetail, blank: boolean) {
+  const { user } = useSession();
+  const account = user && canBrowse(user.role) ? user.id : undefined;
+  const candidate = !!account && galleryCandidate(page, blank);
+  const check = useQuery({
+    queryKey: [...keys.galleryDestinations, page.id, account, page.workspaceId, page.parentId, page.role],
+    enabled: candidate,
+    queryFn: ({ signal }) => api<{ eligible: boolean }>(`/gallery/destination/${encodeURIComponent(page.id)}`, { signal }),
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: true,
+  });
+  // A refetch keeps the last successful data even after access has changed.
+  const eligible = candidate && check.isSuccess && check.fetchStatus === "idle" && check.data?.eligible === true;
+  return { account, eligible, checking: candidate && check.isFetching, recheck: check.refetch };
 }
 
 export const filters = ["all", "builtin", "work", "personal", "space"] as const;

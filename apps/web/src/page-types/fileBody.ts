@@ -1,5 +1,9 @@
-import type { FileBody, MessageKey, PageBody } from "@nibloft/shared";
-import { ApiError } from "../lib/api";
+import { queryOptions } from "@tanstack/react-query";
+import type { FileBody, MessageKey, PageBody, PageDetail } from "@nibloft/shared";
+import { api, ApiError } from "../lib/api";
+
+export const pageBodyQuery = ({ id, role }: Pick<PageDetail, "id" | "role">) =>
+  queryOptions({ queryKey: ["page", id, "body", role], queryFn: () => api<PageBody>(`/pages/${id}/body`), retry: false });
 
 export function isFileBody(body: PageBody): body is FileBody {
   return body.pageType === "file" && body.schemaVersion === 1 && "attachmentId" in body && body.revision === 1;

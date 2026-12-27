@@ -3,7 +3,6 @@ import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate, useSearchPar
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus, Settings, Share2, Users, Download, Search, Star, X, FileUp } from "lucide-react";
 import { createPortal } from "react-dom";
-import { FileImportDialog } from "./FileImport";
 import { Toasts } from "./Toasts";
 import { ChunkErrorBoundary } from "./ChunkErrorBoundary";
 import { useReminderNotifications, useReminders } from "../lib/reminders";
@@ -13,8 +12,6 @@ import { api } from "../lib/api";
 import { captureContentAccess, contentLinkEvents } from "../lib/content-access";
 import { keys, useFavorites, useRefreshPages, useSharedPages, useWorkspacePages, useWorkspaces } from "../lib/queries";
 import { useSession } from "../lib/session";
-import { WhatsNewDialog } from "./WhatsNew";
-import { OnboardingTour } from "./OnboardingTour";
 import { pageTitle } from "../lib/tree";
 import { DRAG_TYPE, FAVORITE_TYPE, PageTree } from "./PageTree";
 import { TabBar, useTabsSync } from "./TabBar";
@@ -31,8 +28,7 @@ import { useTeamWorkspaces } from "../team-workspaces/queries";
 import { usePlugins } from "../plugins/registry";
 import { PluginAppWidgets } from "../plugins/AppContributions";
 import { usePluginPageCache } from "../plugins/currentPage";
-import { SearchDialog, useSearchShortcut } from "./SearchDialog";
-import { TemplateGallery } from "./TemplateGallery";
+import { FileImportDialog, OnboardingTour, SearchDialog, TemplateGallery, preloadDialogs, useSearchShortcut, WhatsNew } from "./LateDialogs";
 import { canBrowse, writableSpace } from "../lib/gallery";
 import { useAppActions } from "./appActions";
 import { SpaceHeading, TreeActions } from "./TreeRow";
@@ -76,6 +72,7 @@ export function AppShell() {
   useLiveEvents(!!user);
   useTabsSync(user?.id);
   usePrefetch();
+  useEffect(preloadDialogs, []);
   const [creatingWorkspace, setCreatingWorkspace] = useState<string>();
   const [unconfirmedWorkspace, setUnconfirmedWorkspace] = useState<{ scope: string; outcome?: UnconfirmedWorkspace }>();
   const [searching, setSearching] = useState(false);
@@ -211,7 +208,7 @@ export function AppShell() {
           />
         )}
         {searching && <SearchDialog onClose={() => setSearching(false)} />}
-        <WhatsNewDialog />
+        <WhatsNew />
         <Toasts />
         <OnboardingTour />
         {creationDialog}

@@ -218,7 +218,10 @@ the same list, naming the routes and places that go away when an administrator s
 - A visitor downloads what they need (`lib/screens.ts`): the sign-in page and public forms come with the app itself; public
   pages, the signed-in app (`places.ts`), settings, administration and the graph are loaded when opened, or ahead of time
   with `preloadPlace(path)`. Of the languages, only English is in the app's code; `lib/i18n.ts` loads the person's own
-  before anything is drawn. `vite.chunks.ts` keeps the number of files the app starts with small.
+  before anything is drawn. Dialogs opened now and then are a file of their own too (`components/LateDialogs.tsx`).
+  `vite.chunks.ts` keeps the number of files the app starts with small, and the libraries in files of their own, which most
+  changes to the app leave alone, so that an update needn't download them again. They do change when a library is updated,
+  or when the app uses another part of one or imports them in another order.
 - Data comes through TanStack Query (`lib/queries.ts`, `lib/api.ts`); the server pushes "this changed" events
   (`lib/live.ts`) that refresh what is on screen. They come from triggers of the SQLite database (`events.ts`), so a new
   way of changing something needs nothing for it. Databases and comments are also asked for every minute, for what no
