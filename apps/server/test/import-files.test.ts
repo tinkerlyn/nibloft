@@ -776,6 +776,28 @@ describe("converters", () => {
     expect(columns).toMatchObject({ type: "columns", content: [{ type: "column" }, { type: "column" }] });
   });
 
+  it("keeps the text of tables in tables, and of what a table holds outside its cells", () => {
+    const shape = (n: ProseMirrorNode): unknown => (n.type === "text" ? n.text : n.type === "paragraph" ? (n.content ?? []).map(shape).join("") : [n.type, ...(n.content ?? []).map(shape)]);
+    const read = (html: string) => parseHtml(html).doc.content!.map(shape);
+    // The cells of the inner table are lines of the cell around it, each once.
+    expect(read("<table><tr><td>a<table><tr><th>b</th><td>c<table><tr><td>d</td></tr></table></td></tr></table>e</td><td>f</td></tr></table>")).toEqual([
+      ["table", ["tableRow", ["tableCell", "a", "b", "c", "d", "e"], ["tableCell", "f"]]],
+    ]);
+    expect(read("<table><caption>Title</caption><thead><tr><th>a</th></tr></thead><tbody><tr><td>b</td></tr></tbody></table>")).toEqual([
+      "Title",
+      ["table", ["tableRow", ["tableHeader", "a"]], ["tableRow", ["tableCell", "b"]]],
+    ]);
+    expect(read("<table><tr><div>a</div><td>b</td></tr></table><table><tbody><p>c</p></tbody></table>")).toEqual([
+      ["table", ["tableRow", ["tableCell", "a"], ["tableCell", "b"]]],
+      "c",
+    ]);
+    // One wide row among many short ones: every cell's text, and the report says so.
+    const told: string[] = [];
+    const { doc } = parseHtml(`<table><tr>${"<td>a</td>".repeat(1000)}</tr>${"<tr><td>b</td></tr>".repeat(1000)}</table><p>after</p>`, { simplified: (text) => told.push(text) });
+    expect(doc.content!.map(shape)).toEqual([...Array(1000).fill("a"), ...Array(1000).fill("b"), "after"]);
+    expect(told).toHaveLength(1);
+  });
+
   it("names pages after their files and keeps paths inside the archive", () => {
     expect(cleanName("Ma page 0123456789abcdef0123456789abcdef.md", true)).toBe("Ma page");
     expect(safeEntryPath("a/../../b")).toBeNull();

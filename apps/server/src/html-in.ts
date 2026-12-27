@@ -348,20 +348,45 @@ function list(el: HTMLElement, ordered: boolean, o: HtmlInOptions): ProseMirrorN
   ];
 }
 
+/** Cells added to the short rows of a table; past that, its cells are paragraphs (one wide row alone could ask for millions). */
+const MAX_ADDED_CELLS = 100_000;
+
+/** The rows in an element: not those of the tables in its cells, so that each is looked for once. */
+function rowsIn(node: Node): HTMLElement[] {
+  const tag = node instanceof HTMLElement ? node.rawTagName.toLowerCase() : "table";
+  if (tag === "table") return [];
+  const inside = node.childNodes.flatMap(rowsIn);
+  return tag === "tr" ? [node as HTMLElement, ...inside] : inside;
+}
+
 function table(el: HTMLElement, o: HtmlInOptions): ProseMirrorNode[] {
-  const rows = el.querySelectorAll("tr").filter((tr) => tr.closest("table") === el);
-  if (!rows.length) return [];
+  // What a table holds outside its rows, its caption first of all, goes before it.
+  const outside: Node[] = [];
+  const rows = el.childNodes.flatMap((child) => {
+    const own = rowsIn(child);
+    if (!own.length) outside.push(child);
+    return own;
+  });
+  const before = toBlocks(convert(outside, [], o));
+  if (!rows.length) return before;
   const cells = rows.map((tr) =>
-    tr.childNodes
-      .filter((c): c is HTMLElement => c instanceof HTMLElement && /^t[hd]$/i.test(c.rawTagName ?? ""))
-      .map((cell) => {
-        // Cells hold paragraphs: lists and other blocks become their lines of text.
-        const blocks = toBlocks(convert(cell.childNodes, [], o)).flatMap(flattenToParagraphs);
-        return { header: cell.rawTagName.toLowerCase() === "th", content: blocks.length ? blocks : [{ type: "paragraph" }] };
-      }),
+    tr.childNodes.flatMap((child) => {
+      const tag = child instanceof HTMLElement ? child.rawTagName.toLowerCase() : "";
+      const isCell = tag === "td" || tag === "th";
+      // Cells hold paragraphs: lists, tables and other blocks become their lines of text.
+      const blocks = tag === "tr" ? [] : toBlocks(convert(isCell ? child.childNodes : [child], [], o)).flatMap(flattenToParagraphs);
+      if (!isCell && !blocks.length) return [];
+      return [{ header: tag === "th", content: blocks.length ? blocks : [{ type: "paragraph" }] }];
+    }),
   );
-  const width = Math.max(1, ...cells.map((r) => r.length));
+  const width = cells.reduce((most, r) => Math.max(most, r.length), 1);
+  if (cells.reduce((added, r) => added + width - r.length, 0) > MAX_ADDED_CELLS) {
+    const content = cells.flatMap((r) => r.flatMap((c) => c.content));
+    o.simplified?.(passageOf(content.slice(0, 20).map(plain).join(" ")));
+    return [...before, ...content];
+  }
   return [
+    ...before,
     {
       type: "table",
       content: cells.map((r) => ({

@@ -176,10 +176,19 @@ describe("files and other services", () => {
     ["links never closed", "", '<a href="x">a'],
     ["lists never closed", "", "<ul><li>a"],
     ["figures never closed", "", "<figure>a"],
+    ["tables never closed", "", "<table><tr><td>a"],
     ["tags opened over and over", "", "<a "],
     ["tags closed over and over", "", "<b></i>"],
     ["text ending with spaces", "<p>a", " ", "b</p>"],
   ]);
+  it("tables in tables, as many as a file holds", { timeout: 120_000 }, () => {
+    staysQuick(parseHtml, (size) => "<table><tr><td>a".repeat(size / 38) + "</td></tr></table>".repeat(size / 38));
+    // As deep as they are read as tables, around everything else.
+    staysQuick(parseHtml, (size) => `${"<table><tr><td>a".repeat(60)}${fill("<p>b</p>", size)}${"</td></tr></table>".repeat(60)}`);
+  });
+  it("a table with one wide row and many short ones", { timeout: 120_000 }, () => {
+    staysQuick(parseHtml, (size) => `<table><tr>${fill("<td>a", size / 2)}${fill("<tr><td>b", size / 2)}</table>`);
+  });
   cases((name) => cleanName(name, true), [["a file's name with spaces", "a", " ", "b.md"]]);
   cases(
     (text) => {
