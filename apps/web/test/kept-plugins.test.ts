@@ -6,6 +6,7 @@ import * as Y from "yjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { baseExtensions } from "../src/editor/extensions";
 import { slashItems, type CommandContext } from "../src/editor/commands";
+import { trustSchema } from "../src/editor/pluginSchema";
 import { endPolicySession, startPolicySession, trackWorkspacePolicy, waitForClientPolicy } from "../src/lib/client-policy";
 import { claimOfflineData, clearOfflineData } from "../src/lib/offline";
 import { moduleOn, setModulesOff } from "../src/lib/modules";
@@ -137,6 +138,20 @@ describe("the list of plugins kept on the device", () => {
     expect(keptBy("bob")).toBeNull();
   });
 
+  it("counts as none when it isn't what this version of the app keeps", async () => {
+    await signIn("alice");
+    await loadPlugins();
+    const kept = keptBy("alice");
+    for (const plugins of [[null], [{ ...plugin("sketch"), blocks: undefined }], [{ id: "sketch" }], {}]) {
+      stored.set("nibloft-plugins:alice", JSON.stringify({ ...kept, plugins }));
+      expect(startFromKept()).toBeUndefined();
+    }
+    server.asked = [];
+    await expect(loadPlugins()).resolves.toEqual(server.plugins);
+    expect(server.asked).toEqual([null]);
+    expect(keptBy("alice").plugins).toHaveLength(1);
+  });
+
   it("stops offering a plugin switched off elsewhere, and a module, once the server has answered", async () => {
     await signIn("alice");
     let untrack = trackWorkspacePolicy("team");
@@ -220,6 +235,27 @@ describe("a page with a block of a plugin that the kept list doesn't have", () =
     const again = open(doc, known);
     expect(again.state.doc.lastChild!.toJSON()).toMatchObject({ type: "plugin_sketch__note", attrs: { data: '{"text":"mine"}' } });
     again.destroy();
+  });
+
+  it("goes on through a page emptied by undo once the server's list is in, but not past an unknown block", () => {
+    const { known, doc } = page();
+    const unknown = vi.fn();
+    const view = open(doc, known, unknown);
+    trustSchema(view.state);
+    const shared = doc.getXmlFragment("default");
+    shared.delete(0, shared.length);
+    view.dispatch(view.state.tr.insertText("typed", 1));
+    expect(unknown).not.toHaveBeenCalled();
+    expect(shared.toString()).toContain("typed");
+    view.destroy();
+
+    const other = page().doc;
+    const paused = open(other, schema, unknown);
+    trustSchema(paused.state);
+    paused.dispatch(paused.state.tr.insertText("typed", 1));
+    expect(other.getXmlFragment("default").toString()).not.toContain("typed");
+    expect(other.getXmlFragment("default").length).toBe(2);
+    paused.destroy();
   });
 
   it("keeps the block's content through edits while its plugin is off", () => {

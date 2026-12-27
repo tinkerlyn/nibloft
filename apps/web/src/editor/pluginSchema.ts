@@ -1,7 +1,7 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Editor } from "@tiptap/core";
 import type { ClientPluginInfo } from "@nibloft/shared";
-import { TextSelection } from "@tiptap/pm/state";
+import { TextSelection, type EditorState } from "@tiptap/pm/state";
 import { absolutePositionToRelativePosition, relativePositionToAbsolutePosition, ySyncPluginKey, type SyncPluginOptions } from "@tiptap/y-tiptap";
 import { useQueryClient } from "@tanstack/react-query";
 import type { RelativePosition } from "yjs";
@@ -32,6 +32,22 @@ export function usePluginSchema(plugins: ClientPluginInfo[], confirmed: boolean)
     [confirmed, qc],
   );
   return { version: `${confirmed && unknown}${blocks}`, sync };
+}
+
+/**
+ * Ends the watch for unknown blocks in an editor that needs it no longer: it does with the page what every other editor
+ * does. The watch pauses for anything that doesn't fit, also for a new page whose first words are undone.
+ */
+export function trustSchema(state: EditorState) {
+  const binding = ySyncPluginKey.getState(state)?.binding;
+  if (binding && !binding.invalidContentError) Object.assign(binding, { reportInvalidContent: undefined, deferTextMerge: undefined });
+}
+
+/** Once the server's list is in and changed nothing. Call it after `useEditor`, which makes the editor again if it did. */
+export function useTrustedSchema(editor: Editor | null, confirmed: boolean) {
+  useEffect(() => {
+    if (confirmed && editor && !editor.isDestroyed) trustSchema(editor.state);
+  }, [editor, confirmed]);
 }
 
 /** Puts the cursor back where it was when an editor is made again on the same document (`useEditor`'s own callbacks). */

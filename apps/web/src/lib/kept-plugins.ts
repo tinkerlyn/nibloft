@@ -21,10 +21,13 @@ export interface KeptPlugins extends PluginList {
  */
 const PREFIX = "nibloft-plugins:";
 
+/** What the app reads of each plugin without asking whether it is there. */
+const isPlugin = (p: Partial<ClientPluginInfo> | null) => typeof p?.id === "string" && [p.blocks, p.propertyTypes, p.formulaFunctions].every(Array.isArray);
+
 export function readKeptPlugins(accountId: string): KeptPlugins | undefined {
   try {
     const kept = JSON.parse(localStorage.getItem(PREFIX + accountId) ?? "null") as KeptPlugins | null;
-    if (kept && typeof kept.etag === "string" && Array.isArray(kept.plugins) && Array.isArray(kept.drawnIn)) return kept;
+    if (kept && typeof kept.etag === "string" && Array.isArray(kept.plugins) && kept.plugins.every(isPlugin) && Array.isArray(kept.drawnIn)) return kept;
   } catch {
     // As if nothing was kept.
   }

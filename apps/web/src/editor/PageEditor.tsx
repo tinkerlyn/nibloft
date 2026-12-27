@@ -16,7 +16,7 @@ import { atLeast, type GroupSummary, type PageDetail, type PageSummary, type Use
 import { useSession } from "../lib/session";
 import { cachedPageTitle, keys, useGroups, useRefreshPages, useUserDirectory } from "../lib/queries";
 import { baseExtensions } from "./extensions";
-import { useKeptCursor, usePluginSchema } from "./pluginSchema";
+import { useKeptCursor, usePluginSchema, useTrustedSchema } from "./pluginSchema";
 import { createSuggestionExtension } from "./suggestion";
 import { mentionItems, mentionRowItems, slashItems, type CommandContext } from "./commands";
 import { insertFiles } from "./upload";
@@ -300,6 +300,7 @@ function CollabEditor({
     [doc, provider, page.workspaceId, pluginSchema.version],
   );
   editorRef.current = editor;
+  useTrustedSchema(editor, pluginsConfirmed);
   // Image blocks offer "Comment" and open their threads from their badge.
   if (editor?.storage.image) {
     editor.storage.image.onComment = comments?.canComment ? (pos) => commentsRef.current && commentBlock(editor, pos, commentsRef.current) : null;

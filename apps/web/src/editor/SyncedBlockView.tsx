@@ -29,7 +29,7 @@ import { subscribeToAppPlugins, usePlugins } from "../plugins/registry";
 import { usePluginResourceWorkspace } from "../plugins/resourceScope";
 import { Popover } from "../database/Popover";
 import { baseExtensions } from "./extensions";
-import { useKeptCursor, usePluginSchema } from "./pluginSchema";
+import { useKeptCursor, usePluginSchema, useTrustedSchema } from "./pluginSchema";
 import { createSuggestionExtension } from "./suggestion";
 import { mentionItems, mentionRowItems, slashItems, type CommandContext } from "./commands";
 import { BlockShortcuts } from "./blockActions";
@@ -308,6 +308,7 @@ function InnerEditor({
     [doc, provider, pluginSchema.version],
   );
   editorRef.current = editor;
+  useTrustedSchema(editor, pluginsConfirmed);
   const uploads = useEditorUploads(editor, id, editable);
   useEffect(() => {
     editor?.setEditable(editable);
