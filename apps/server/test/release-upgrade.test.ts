@@ -473,6 +473,11 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
       const outline = news.documents[imported.outline as keyof typeof news.documents];
       for (const text of ["Level 30", "After the list", "The innermost quote", "The last line"]) expect(outline).toContain(text);
       expect(ok(await admin.get(`/api/pages/${imported.language}`)).page.title).toBe("About C#");
+      // The two pictures of the web page and the Word file kept as it was
+      const files = [...JSON.stringify(news.documents).matchAll(/\/api\/attachments\/([\w-]+)/g)].map(([, id]) => id!);
+      expect(files).toHaveLength(3);
+      for (const id of files)
+        expect((await admin.get(`/api/attachments/${id}`)).rawPayload, id).toEqual(fs.readFileSync(path.join(release, "files/uploads", id)));
       const { row } = ok(await admin.get(`/api/databases/${ideas.id}/rows/${ideas.row}`));
       const { byVariable, byFormula, editedBy } = ideas.columns;
       expect(row.values).toMatchObject({ [byVariable]: ideas.braces, [byFormula]: ideas.braces, [editedBy]: [users.editor] });
