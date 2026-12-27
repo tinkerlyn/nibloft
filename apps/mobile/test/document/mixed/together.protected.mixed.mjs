@@ -141,8 +141,8 @@ for (const order of ORDERS) {
   });
 }
 
-// Today's browser deletes what its own schema lacks (pinned in `families.web`), so the other side is a client of a newer
-// version here, whose saves the server stores: no browser takes part.
+// The browser takes no typing on a page with formatting its own schema lacks (`families.web`), so the other side is a
+// client of a newer version here, whose saves the server stores: no browser takes part.
 it("a newer client edits inside a block, a mark and attributes the iPad does not know while the iPad edits around them", async () => {
   // Without live rooms (MIXED_LIVE): the newer client's save is stored while the page's room is closed, and the iPad's would keep it open.
   const { w, ipad, pageId, pane } = await futureContent({ live: false });

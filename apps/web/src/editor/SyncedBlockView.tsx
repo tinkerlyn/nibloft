@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EditorContent, NodeViewWrapper, useEditor, type NodeViewProps } from "@tiptap/react";
-import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import * as Y from "yjs";
@@ -29,7 +28,7 @@ import { subscribeToAppPlugins, usePlugins } from "../plugins/registry";
 import { usePluginResourceWorkspace } from "../plugins/resourceScope";
 import { Popover } from "../database/Popover";
 import { baseExtensions } from "./extensions";
-import { useKeptCursor, usePluginSchema, useTrustedSchema } from "./pluginSchema";
+import { sharedDocument, useKeptEditing, usePluginSchema } from "./pluginSchema";
 import { createSuggestionExtension } from "./suggestion";
 import { mentionItems, mentionRowItems, NOT_IN_SYNCED_BLOCK, slashItems, type CommandContext } from "./commands";
 import { BlockShortcuts } from "./blockActions";
@@ -178,14 +177,7 @@ function SyncedContent({
           </div>
         </Popover>
       )}
-      <SyncedEditor
-        id={id}
-        canEdit={canEdit}
-        canWrite={atLeast(block.role, "editor")}
-        ancestors={[...ancestors, id]}
-        plugins={plugins.data}
-        pluginsConfirmed={plugins.dataUpdatedAt > 0}
-      />
+      <SyncedEditor id={id} canEdit={canEdit} canWrite={atLeast(block.role, "editor")} ancestors={[...ancestors, id]} plugins={plugins.data} />
     </div>
   );
 }
@@ -202,7 +194,6 @@ function SyncedEditor({
   canWrite: boolean;
   ancestors: string[];
   plugins: ClientPluginInfo[];
-  pluginsConfirmed: boolean;
 }) {
   const [collab, setCollab] = useState<(ReturnType<typeof authorizedCollab> & { doc: Y.Doc }) | null>(null);
   const accountId = useSession().user?.id;
@@ -229,7 +220,6 @@ function InnerEditor({
   editable,
   ancestors,
   plugins,
-  pluginsConfirmed,
   doc,
   provider,
 }: {
@@ -237,7 +227,6 @@ function InnerEditor({
   editable: boolean;
   ancestors: string[];
   plugins: ClientPluginInfo[];
-  pluginsConfirmed: boolean;
   doc: Y.Doc;
   provider: HocuspocusProvider;
 }) {
@@ -269,12 +258,12 @@ function InnerEditor({
     }),
     [id, plugins, pluginCanWrite, user?.id, qc, refreshPages],
   );
-  const pluginSchema = usePluginSchema(plugins, pluginsConfirmed);
+  const { version, unknown, stuck, onStuck } = usePluginSchema(plugins);
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
-  const keptCursor = useKeptCursor(editorRef);
+  const { kept, callbacks } = useKeptEditing(editorRef);
   const editor = useEditor(
     {
-      ...keptCursor,
+      ...callbacks,
       editable,
       extensions: [
         ...baseExtensions({
@@ -285,8 +274,9 @@ function InnerEditor({
           pluginCanWrite,
           navigate: (path) => navigateRef.current(path),
           syncedAncestors: ancestors,
+          unknown,
         }),
-        Collaboration.configure({ document: doc, ySyncOptions: pluginSchema.sync }),
+        ...sharedDocument(doc, onStuck, kept),
         CollaborationCaret.configure({ provider, user: { name: user?.name ?? "?", color: colorFor(user?.id ?? "") } }),
         createSuggestionExtension("slashCommands", "/", slashItems(ctx, NOT_IN_SYNCED_BLOCK), t("editor.noCommand"), undefined, subscribeToAppPlugins),
         createSuggestionExtension("pageMentions", "@", mentionItems(ctx), t("editor.noPage"), mentionRowItems(ctx)),
@@ -302,10 +292,9 @@ function InnerEditor({
         },
       },
     },
-    [doc, provider, pluginSchema.version],
+    [doc, provider, version],
   );
   editorRef.current = editor;
-  useTrustedSchema(editor, pluginsConfirmed);
   const uploads = useEditorUploads(editor, id, editable);
   useEffect(() => {
     editor?.setEditable(editable);
@@ -319,6 +308,11 @@ function InnerEditor({
   return (
     <div data-synced-inner="">
       <UploadRecoveryActions recovery={uploads} progress />
+      {stuck && (
+        <p className="text-xs text-amber-600" role="status">
+          {t("editor.unknownContent")}
+        </p>
+      )}
       <EditorContent editor={editor} />
       {editor && editable && <LinkEditorHost editor={editor} pageId={id} />}
     </div>

@@ -373,6 +373,39 @@ describe("embed providers", () => {
   });
 });
 
+describe("a block of a plugin that isn't there", () => {
+  it("keeps all it holds when the server writes, copies or restores the page", async () => {
+    const block = {
+      type: "plugin_gone__board",
+      attrs: { data: '{"text":"mine"}', size: 3, deep: { list: [1, { x: "y" }] } },
+      content: [{ type: "paragraph", content: [{ type: "text", text: "inside", marks: [{ type: "bold" }] }] }],
+    };
+    const text = (words: string) => ({ type: "paragraph", content: [{ type: "text", text: words }] });
+    const workspaceId = await boris.personalWorkspace();
+    const made = await boris.post("/api/pages", { workspaceId, title: "Board", content: { type: "doc", content: [text("First"), block] } });
+    const id = made.json().page.id as string;
+    const content = async (page: string) => (await boris.get(`/api/pages/${page}/content`)).json().content.content;
+    expect(await content(id)).toEqual([text("First"), block]);
+
+    await boris.post(`/api/pages/${id}/content`, { markdown: "Added" });
+    await boris.createPage(workspaceId, "Child", id);
+    const after = await content(id);
+    expect(after[1]).toEqual(block);
+    expect(after.length).toBeGreaterThan(2);
+    const copy = (await boris.post(`/api/pages/${id}/duplicate`)).json().page.id as string;
+    expect((await content(copy))[1]).toEqual(block);
+
+    await boris.put(`/api/pages/${id}/content`, { markdown: "Replaced" });
+    const version = (await boris.get(`/api/pages/${id}/history`)).json().versions[0].id as string;
+    expect((await boris.post(`/api/pages/${id}/history/${version}/restore`)).statusCode).toBe(200);
+    expect((await content(id))[1]).toEqual(block);
+
+    await boris.patch(`/api/pages/${id}`, { template: true });
+    const fromTemplate = await boris.post("/api/pages", { workspaceId, title: "New", templateId: id });
+    expect((await content(fromTemplate.json().page.id))[1]).toEqual(block);
+  });
+});
+
 describe("plugin column types", () => {
   it("adds columns whose cells keep a text, only while the plugin is on", async () => {
     const ws = await boris.personalWorkspace();

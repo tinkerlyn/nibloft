@@ -181,6 +181,8 @@ export const EditTracking = Extension.create<{ user: { id: string; name: string 
               for (const { newRange } of getChangedRanges(tr)) {
                 state.doc.nodesBetween(Math.max(0, Math.min(newRange.from, size)), Math.max(0, Math.min(newRange.to, size)), (n, pos) => {
                   if (TRACKED.includes(n.type.name)) next.add(pos);
+                  // What a block unknown here holds isn't this editor's to change.
+                  return !n.type.spec.unknown;
                 });
               }
             }

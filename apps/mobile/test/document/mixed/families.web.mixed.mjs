@@ -1,6 +1,4 @@
 import { expect, it } from "vitest";
-import * as Y from "yjs";
-import { pinnedFault } from "./expect.mjs";
 import {
   at,
   atomsJson,
@@ -938,59 +936,30 @@ it("content of a newer web version: the iPad types around it, its edits on it ar
   expect(ipad.modelText(pageId)).toBe(w.storedText(pageId));
 });
 
-// Today's web, opening a body that holds content of a newer web version, rewrites it: y-tiptap deletes the nodes and
-// marked text its schema lacks (the unknown inline node, the text under the unknown mark, the unknown block) and the
-// web's attribution then writes edit attributes. This is the web editor (apps/web, y-tiptap's handling of content that
-// does not fit the schema), not the iPad: the iPad and the server kept it item for item in the scenario above.
-it.fails(
-  "content of a newer web version: today's web opens the iPad's result without changing it",
-  pinnedFault(
-    {
-      what: "today's web rewrites content of a newer web version when it opens it",
-      // Whether the web wrote, and what became of the unknown inline node, the paragraph of unknown marks and the
-      // unknown block, each found by its Yjs ID in the stored body: "same" (every item below it unchanged), "changed"
-      // or "deleted". The paragraph with an unknown attribute is left out: today's web rewrites it in some runs and not
-      // in others (once in six), depending on how its first sync arrives; the list item with one it leaves alone.
-      correct: { wrote: false, kept: ["same", "same", "same"] },
-      observed: { wrote: true, kept: ["deleted", "changed", "deleted"] },
-    },
-    async (check) => {
-      const { w, ipad, pageId, pane, kept } = await futureContent();
-      expect(statuses(pane.batch([{ type: "insert", at: at(pane, "clean item"), text: " iclean" }]))).toEqual(["applied"]);
-      await ipad.flush();
-      const before = kept();
-      const ids = keptIds(w.storedDoc(pageId));
-      const person = await w.freshWeb();
-      const tab = await person.open(pageId);
-      const wrote = await tab.wrote();
-      // The web's edit attribution is written by a transaction of its own after the rewrite (`EditTracking` in
-      // apps/web/src/editor/blockAttrs.ts): observe once the body stops changing.
-      for (let quiet = 0, last; quiet < 2;) {
-        await w.converge(pageId, ipad, tab);
-        const now = seen(w.serverDoc(pageId));
-        quiet = last && sameSeen(last, now) ? quiet + 1 : 0;
-        last = now;
-        if (quiet < 2) await new Promise((resolve) => setTimeout(resolve, 250));
-      }
-      expect(pane.text()).toContain("clean item iclean");
-      const doc = w.storedDoc(pageId);
-      try {
-        check({
-          wrote,
-          kept: [0, 1, 4].map((index) => {
-            const id = ids[index];
-            const struct = Y.getItem(doc.store, id);
-            if (!(struct instanceof Y.Item) || !(struct.content instanceof Y.ContentType)) return "deleted";
-            if (fingerprint(struct.content.type) === before[index]) return "same";
-            return struct.deleted ? "deleted" : "changed";
-          }),
-        });
-      } finally {
-        doc.destroy();
-      }
-    },
-  ),
-);
+// The web cannot show formatting it does not know, so it takes no typing on such a page and writes nothing
+// (apps/web/src/editor/unknownBlocks.ts). Up to 0.4.0 it deleted the unknown nodes and marked text, for everyone.
+it("content of a newer web version: the web opens the iPad's result without changing it", async () => {
+  const { w, ipad, pageId, pane, kept } = await futureContent();
+  expect(statuses(pane.batch([{ type: "insert", at: at(pane, "clean item"), text: " iclean" }]))).toEqual(["applied"]);
+  await ipad.flush();
+  const before = kept();
+  const ids = keptIds(w.storedDoc(pageId));
+  const person = await w.freshWeb();
+  const tab = await person.open(pageId);
+  // The web's edit attribution is written by a transaction of its own (`EditTracking` in
+  // apps/web/src/editor/blockAttrs.ts): observe once the body stops changing.
+  for (let quiet = 0, last; quiet < 2;) {
+    await w.converge(pageId, ipad, tab);
+    const now = seen(w.serverDoc(pageId));
+    quiet = last && sameSeen(last, now) ? quiet + 1 : 0;
+    last = now;
+    if (quiet < 2) await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  expect(await tab.wrote()).toBe(false);
+  expect(pane.text()).toContain("clean item iclean");
+  expect(kept()).toEqual(before);
+  expect(keptIds(w.storedDoc(pageId))).toEqual(ids);
+});
 
 /** The Yjs IDs of the five items `futureContent`'s `kept` fingerprints, in the same order. */
 function keptIds(doc) {
