@@ -99,8 +99,11 @@ export function authorizedCollab(url: string, pageId: string, doc: Y.Doc, accoun
   }, pageId);
   return {
     provider,
-    /** The server has the page open here, and it is the newest text. */
-    isLive: () => approved && provider.isSynced && !doc.isDestroyed && allowed(),
+    /**
+     * The server has the page open here, and it is the newest text. A connection the server closes, as it does when access
+     * is lost, is "closing" for a while before anyone is told that it closed.
+     */
+    isLive: () => approved && provider.isSynced && socket.webSocket?.readyState === 1 && !doc.isDestroyed && allowed(),
     /** Locked or unlocked: the document and its connection stay. */
     setEditable: (next: boolean) => {
       if (aside) return;

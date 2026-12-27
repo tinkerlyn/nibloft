@@ -656,9 +656,11 @@ describe("the connection of a page nobody looks at", () => {
       const editor = editorOf("two", false, true);
       await editor.token();
       editor.provider.isSynced = true;
+      const line = editor.provider.configuration.websocketProvider.webSocket as { readyState: number };
+      line.readyState = 1;
       const lost = vi.fn();
       editor.provider.on("close", lost);
-      return { ...editor, lost };
+      return { ...editor, line, lost };
     };
 
     it("checks who is signed in and the page, as a new connection does, and stays", async () => {
@@ -667,6 +669,13 @@ describe("the connection of a page nobody looks at", () => {
       expect(await calls(() => setAside(true))).toEqual([]);
       expect(isLive()).toBe(true);
       expect(lost).not.toHaveBeenCalled();
+    });
+
+    it("doesn't count from the moment the server closes its connection", async () => {
+      const { isLive, line } = await shown();
+      expect(isLive()).toBe(true);
+      line.readyState = 2;
+      expect(isLive()).toBe(false);
     });
 
     it("sends nothing more after the answer that someone else is signed in", async () => {
