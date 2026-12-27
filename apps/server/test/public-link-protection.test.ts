@@ -177,7 +177,7 @@ describe("public link with an end date", () => {
 });
 
 describe.each(["the data folder", "a bucket", "a bucket that browsers are sent to"])("files behind a public link, kept in %s", (store) => {
-  const HOUR = "private, max-age=3600";
+  const ASKED = "private, no-cache";
   const PASSWORD = "sésame-1234";
 
   async function publishedImage() {
@@ -218,8 +218,8 @@ describe.each(["the data folder", "a bucket", "a bucket that browsers are sent t
 
   const redirected = store === "a bucket that browsers are sent to";
   const asBefore = redirected
-    ? { answers: [302, 302, 200], keep: ["private, no-store", "private, no-store", HOUR] }
-    : { answers: [200, 206, 200], keep: [HOUR, HOUR, HOUR] };
+    ? { answers: [302, 302, 200], keep: ["private, no-store", "private, no-store", ASKED] }
+    : { answers: [200, 206, 200], keep: [ASKED, ASKED, ASKED] };
   const never = { answers: [200, 206, 200], keep: Array(3).fill("private, no-store") };
 
   it("are not kept by browsers when the link has a password", async () => {
@@ -246,7 +246,7 @@ describe.each(["the data folder", "a bucket", "a bucket that browsers are sent t
     expect(seen.whole.rawPayload.equals(png)).toBe(true);
   });
 
-  it("are kept for an hour as before when the link has neither, or no longer has", async () => {
+  it("are kept, and asked about before each use, when the link has neither, or no longer has", async () => {
     const { page, shared } = await publishedImage();
     expect(await kept(shared)).toMatchObject(asBefore);
     await boris.put(`/api/pages/${page}/public-link`, { password: PASSWORD, expiresAt: new Date(Date.now() + 60_000).toISOString() });

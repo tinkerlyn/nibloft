@@ -424,6 +424,11 @@ export function CarouselView({ node, updateAttributes, editor, extension, getPos
   const count = a.images.length;
   const current = count ? ((index % count) + count) % count : 0;
   const go = (d: number) => setIndex((i) => i + d);
+  // All images lie on top of each other, so the browser takes them all for visible: only the one shown and its
+  // neighbours are loaded. Those shown before stay, to fade out.
+  const [opened, setOpened] = useState<string[]>([]);
+  const near = count ? [current, (current + 1) % count, (current + count - 1) % count].map((i) => a.images[i]!) : [];
+  if (near.some((src) => !opened.includes(src))) setOpened([...new Set([...opened, ...near])]);
   const reduced = useRef(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
   useEffect(() => {
     if (!a.interval || count < 2 || paused || reduced.current) return;
@@ -489,8 +494,8 @@ export function CarouselView({ node, updateAttributes, editor, extension, getPos
           {a.images.map((src, i) => (
             <img
               key={`${src}-${i}`}
-              src={src}
-              srcSet={imageSrcSet(src)}
+              src={opened.includes(src) ? src : undefined}
+              srcSet={opened.includes(src) ? imageSrcSet(src) : undefined}
               sizes="(max-width: 768px) 100vw, 768px"
               alt=""
               loading="lazy"

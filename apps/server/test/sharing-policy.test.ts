@@ -111,7 +111,7 @@ describe("public links", () => {
     const p = await published();
     const download = await anon.get(`/api/public/${p.link.token}/attachments/${p.file}`);
     expect(download.statusCode).toBe(200);
-    expect(download.headers["cache-control"]).toBe("private, max-age=3600");
+    expect(download.headers["cache-control"]).toBe("private, no-cache");
     expect((await anon.get(`/api/public/${p.link.token}`)).statusCode).toBe(200);
     expect(readPolicy(app.db, workspaceScope(app.db, borisSpace)).features).toEqual({});
   });
@@ -309,12 +309,12 @@ describe("public links", () => {
       return res.headers["cache-control"];
     };
     const below = [`${address}/attachments/${file}`, `${address}/attachments/${file}?w=64`];
-    for (const url of below) expect(await kept(url), url).toBe("private, max-age=3600");
+    for (const url of below) expect(await kept(url), url).toBe("private, no-cache");
 
     // Only the space of the page below says something.
     setFeatures(space, { publicLinks: true });
     for (const url of [...below, `${address}/pages/${p.sub}`, address]) expect(await kept(url), url).toBe("private, no-store");
-    expect(await kept(`${address}/attachments/${p.file}`)).toBe("private, max-age=3600");
+    expect(await kept(`${address}/attachments/${p.file}`)).toBe("private, no-cache");
 
     // Only the space of the public page does.
     setFeatures(space, { publicLinks: null });

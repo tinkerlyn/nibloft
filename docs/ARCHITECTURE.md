@@ -225,6 +225,8 @@ the same list, naming the routes and places that go away when an administrator s
   else that opens a place says which with `data-prefetch="/page/<id>"`.
 - Offline (`lib/offline.ts` and the service worker): pages already opened are kept in the browser, page content
   merges when the connection returns (Yjs for Documents), and ordinary database changes wait in a queue and are replayed in order.
+  Images and other files are asked for each time, so that access is checked, but an `ETag` spares sending them again
+  (`isNotModified` in the server's `http.ts`). The service worker removes the app's files of older versions after an update.
 - `page-types/registry.ts` maps type strings to lazy authenticated and public bodies. `TypedPage.tsx` picks the body and
   keeps the shared `SurfaceFrame.tsx` visible during loading or fallback. The frame handles title and icon, row properties,
   comments, navigation and actions. File and Notebook bodies are registered here.
