@@ -8,6 +8,18 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-27
+
+- **Pages open faster**: The app downloads much less when it starts. Rest the pointer on a link and the page starts loading before you click, and going back to a Document you just left shows it at once. PDFs, Notebooks and Whiteboards open without a loading flash.
+- **Other people's changes show within about a second**: An open database used to look for changes every five seconds, and comments every twenty. Your own edits in a database show at once and no longer jump back while they are saved.
+- **Many tabs, and pages offline**: Pages keep loading with many tabs open, also on home servers where six were too many. A Document you can edit and have opened before shows its text after a reload without a connection. Images you have already seen are not downloaded again.
+- **Imports keep everything on a page**: Deeply nested lists, images of a gallery and extra cells of a CSV file are no longer left out, and a file too large for one page is attached to it. The import report says where something was simplified.
+- **Large files and texts no longer stall the server**: Large or malformed files, texts and link previews could make Nibloft unresponsive for everyone. Buttons and automations also insert a row's text as it is, without filling in placeholders found inside it. If you run a server, we recommend updating.
+- **More in your language**: The "/" menu names its blocks in French, German, Spanish and Italian, and the English words still work. The plugins that come with Nibloft now also speak German, Spanish and Italian.
+- **Embeds and built-in features**: Paste a Spotify, Figma or CodePen link and choose Embed, and visitors of public pages see embeds again. Administrators can allow their own sites, and switch off the graph, the Notion import and calendar feeds.
+
+[All changes in 0.4.0](https://github.com/tinkerlyn/nibloft/releases/tag/v0.4.0)
+
 ## [0.3.1] - 2026-12-26
 
 - **Images no longer restart the server**: A server that keeps its files in an S3 bucket could restart when someone opened a page with images, which reconnected everyone's editors and broke off uploads. 0.3.0 and 0.2.0 are affected, so update if you use a bucket.
