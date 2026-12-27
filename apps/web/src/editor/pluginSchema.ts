@@ -1,12 +1,14 @@
-import { useMemo, useState } from "react";
-import { Extension, getSchema, type AnyExtension, type Editor } from "@tiptap/core";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useEditor, type UseEditorOptions } from "@tiptap/react";
+import { Extension, flattenExtensions, getSchema, type AnyExtension, type Editor } from "@tiptap/core";
 import Collaboration from "@tiptap/extension-collaboration";
-import { pluginNodeName, type ClientPluginInfo } from "@nibloft/shared";
+import { pluginNodeName, t, type ClientPluginInfo } from "@nibloft/shared";
 import { TextSelection } from "@tiptap/pm/state";
 import { getRelativeSelection, relativePositionToAbsolutePosition, ySyncPluginKey, yUndoPluginKey } from "@tiptap/y-tiptap";
 import type { Doc, RelativePosition, UndoManager } from "yjs";
 import { baseExtensions } from "./extensions";
-import { cursorBeforePause, keepUnknown, useUnknownBlocks, type UnknownBlock } from "./unknownBlocks";
+import { toast } from "../components/Toasts";
+import { cursorBeforePause, keepUnknown, lookThrough, useUnknownBlocks, type KeepUnknown, type UnknownBlock } from "./unknownBlocks";
 
 /**
  * The stand-ins an editor is made with: `met`, less what the plugins have by now. None if they make no schema, which the
@@ -25,40 +27,127 @@ export function standIns(met: readonly UnknownBlock[], plugins: ClientPluginInfo
   }
 }
 
+/** Whether an editor of a component shows a page it can't edit. Told by editor: one that goes must not take back what the next one says. */
+function stuckEditors() {
+  const stuck = new Set<object>();
+  const listeners = new Set<() => void>();
+  return {
+    get: () => stuck.size > 0,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    tell(editor: object, isStuck: boolean) {
+      if (isStuck) stuck.add(editor);
+      else stuck.delete(editor);
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+/** What the editor on screen was made of. */
+const madeOf = (editor: Editor) => (editor.storage as unknown as { sharedDocument?: { version: string } }).sharedDocument?.version;
+
 /**
- * What a collaborative editor takes from the list of plugins: their blocks, on or off, and a stand-in (`unknown`) for each
- * block met in this document that neither they nor the app have. An editor can't change its blocks, so it is made again
- * (`version`) when these are not the same any more: a plugin was installed, removed or updated, not just switched on or
- * off, or the page turned out to hold a block without one. `stuck`: the page holds something that can't have a stand-in.
+ * The editor of a shared document (a page, a synced block). Its blocks are those of the app, those of the plugins in the
+ * list, on or off, and a stand-in for each other block that the page holds. An editor can't change its blocks, so it is
+ * made again when they are not the same any more: a plugin was installed, removed or updated, not just switched on or off,
+ * or the page turned out to hold a block without one. `stuck`: it holds something that can't have a stand-in, and takes
+ * no typing.
+ *
+ * The editor is made while the component is drawn for the first time, and shows a page that is there already at once.
+ * React doesn't count on anything being told that early, and useEditor compares nothing before its first effect. So the
+ * page is looked through before, what the editor finds is kept outside of React's state, and what the editor on screen
+ * was made of is compared once it is there.
  */
-export function usePluginSchema(plugins: ClientPluginInfo[], doc: Doc) {
-  const met = useUnknownBlocks(doc);
-  const [stuck, onStuck] = useState(false);
+export function useSharedEditor({
+  page,
+  doc,
+  plugins,
+  make,
+  options,
+  deps,
+  current,
+}: {
+  page: string;
+  doc: Doc;
+  plugins: ClientPluginInfo[];
+  /** All the extensions: with these stand-ins, and with the shared document. */
+  make: (unknown: readonly UnknownBlock[], shared: AnyExtension[]) => AnyExtension[];
+  options: Omit<UseEditorOptions, "extensions">;
+  /** What else it is made again for. */
+  deps: unknown[];
+  current: RefObject<Editor | null>;
+}) {
+  const latest = useRef(make);
+  latest.current = make;
   const blocks = useMemo(() => JSON.stringify(plugins.map(({ id, name, blocks }) => [id, name, blocks])), [plugins]);
+  useMemo(() => {
+    void blocks;
+    // With the shared document's own: a name counts as taken whichever extension has it.
+    const extensions = latest.current([], sharedDocument({ page, doc, version: "", kept: { undo: null, cursor: null }, tell: () => {} }));
+    lookThrough(page, doc, { schema: getSchema(extensions), taken: new Set(flattenExtensions(extensions).map(({ name }) => name)) });
+  }, [page, doc, blocks]);
+  const met = useUnknownBlocks(page);
   const { unknown, failed } = useMemo(() => standIns(met, plugins), [met, plugins]);
-  return { version: JSON.stringify(unknown) + blocks, unknown, stuck: stuck || failed, onStuck };
+  const [stuckHere] = useState(stuckEditors);
+  const stuck = useSyncExternalStore(stuckHere.subscribe, stuckHere.get);
+  const [again, makeAgain] = useState(0);
+  const version = `${again} ${JSON.stringify(unknown)} ${blocks}`;
+  const { kept, callbacks } = useKeptEditing(current);
+  const extensions = useMemo(
+    () => make(unknown, sharedDocument({ page, doc, version, kept, tell: stuckHere.tell })),
+    [make, unknown, page, doc, version, kept, stuckHere],
+  );
+  const editor = useEditor({ ...options, ...callbacks, extensions }, [doc, version, ...deps]);
+  current.current = editor;
+  useEffect(() => {
+    if (editor && !editor.isDestroyed && madeOf(editor) !== version) makeAgain((times) => times + 1);
+  }, [editor, version]);
+  return { editor, stuck: stuck || failed };
 }
 
 /**
  * The shared document in an editor: `Collaboration`, without its deletion of what the editor doesn't know, and with the
  * undo history of the editor before it on the same document (`kept`, from `useKeptEditing`).
  */
-export function sharedDocument(document: Doc, onStuck: (stuck: boolean) => void, kept: KeptEditing): AnyExtension[] {
+function sharedDocument({
+  page,
+  doc,
+  version,
+  kept,
+  tell,
+}: {
+  page: string;
+  doc: Doc;
+  version: string;
+  kept: KeptEditing;
+  tell: (editor: object, stuck: boolean) => void;
+}): AnyExtension[] {
   return [
     Extension.create({
-      name: "keepUnknown",
+      name: "sharedDocument",
       priority: 1100,
+      addStorage: () => ({ version }),
       addProseMirrorPlugins() {
-        return [keepUnknown({ onStuck, taken: new Set(this.editor.extensionManager.extensions.map(({ name }) => name)) })];
+        const { editor } = this;
+        const taken = new Set(editor.extensionManager.extensions.map(({ name }) => name));
+        const keep: KeepUnknown = {
+          page,
+          taken,
+          onStuck: (stuck) => tell(editor, stuck),
+          onLost: () => void toast({ text: t("editor.blockNotPasted"), tone: "error" }),
+        };
+        return [keepUnknown(keep)];
       },
     }),
     Collaboration.extend({
       addProseMirrorPlugins() {
-        const undoManager = kept.undo?.doc === document ? kept.undo : null;
+        const undoManager = kept.undo?.doc === doc ? kept.undo : null;
         this.options.yUndoOptions = { undoManager };
         return this.parent?.() ?? [];
       },
-    }).configure({ document, ySyncOptions: { onInvalidContent: () => {} } }),
+    }).configure({ document: doc, ySyncOptions: { onInvalidContent: () => {} } }),
   ];
 }
 
@@ -71,7 +160,7 @@ interface KeptEditing {
  * What goes on when an editor is made again on the same document: the cursor is put back where it was, by `callbacks` for
  * `useEditor`, and changes made before can still be undone.
  */
-export function useKeptEditing(current: { current: Editor | null }) {
+function useKeptEditing(current: { current: Editor | null }) {
   const [kept] = useState<KeptEditing>(() => ({ undo: null, cursor: null }));
   const callbacks = useMemo(
     () => ({

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
+import { EditorContent, useEditorState, type Editor } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
+import type { AnyExtension } from "@tiptap/core";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import type * as Y from "yjs";
@@ -16,7 +17,8 @@ import { atLeast, type GroupSummary, type PageDetail, type PageSummary, type Use
 import { useSession } from "../lib/session";
 import { cachedPageTitle, keys, useGroups, useRefreshPages, useUserDirectory } from "../lib/queries";
 import { baseExtensions } from "./extensions";
-import { sharedDocument, useKeptEditing, usePluginSchema } from "./pluginSchema";
+import { useSharedEditor } from "./pluginSchema";
+import type { UnknownBlock } from "./unknownBlocks";
 import { createSuggestionExtension } from "./suggestion";
 import { mentionItems, mentionRowItems, slashItems, type CommandContext } from "./commands";
 import { insertFiles } from "./upload";
@@ -239,14 +241,12 @@ function CollabEditor({
     [page.id, page.workspaceId, qc, refreshPages, plugins, pluginCanWrite, user?.id],
   );
 
-  // Kept while what it is made of stays the same. A new list alone doesn't make a new editor: that follows useEditor's own dependencies.
-  const { version, unknown, stuck, onStuck } = usePluginSchema(plugins, doc);
   const editorRef = useMemo(() => ({ current: null as Editor | null }), []);
-  const { kept, callbacks } = useKeptEditing(editorRef);
   const userId = user?.id;
   const userName = user?.name;
-  const extensions = useMemo(
-    () => [
+  // A new list of plugins alone doesn't make a new editor: useSharedEditor decides.
+  const make = useCallback(
+    (unknown: readonly UnknownBlock[], shared: AnyExtension[]) => [
       ...baseExtensions({
         collaborative: true,
         plugins,
@@ -257,7 +257,7 @@ function CollabEditor({
         unknown,
         navigate: (path) => navigateRef.current(path),
       }),
-      ...sharedDocument(doc, onStuck, kept),
+      ...shared,
       CollaborationCaret.configure({ provider, user: { name: userName ?? "?", color: colorFor(userId ?? "") } }),
       createSuggestionExtension("slashCommands", "/", slashItems(ctx), t("editor.noCommand"), undefined, subscribeToAppPlugins),
       createSuggestionExtension("pageMentions", "@", mentionItems(ctx), t("editor.noPage"), mentionRowItems(ctx)),
@@ -270,13 +270,17 @@ function CollabEditor({
       BlockFlash,
       EditTracking.configure({ user: userId ? { id: userId, name: userName! } : null }),
     ],
-    [ctx, plugins, unknown, onStuck, kept, qc, page.id, page.workspaceId, pluginCanWrite, doc, provider, userId, userName],
+    [ctx, plugins, qc, page.id, page.workspaceId, pluginCanWrite, provider, userId, userName],
   );
-  const editor = useEditor(
-    {
-      ...callbacks,
+  const { editor, stuck } = useSharedEditor({
+    page: page.id,
+    doc,
+    plugins,
+    make,
+    current: editorRef,
+    deps: [provider, page.workspaceId],
+    options: {
       editable: canEdit,
-      extensions,
       editorProps: {
         attributes: { class: "nibloft-content", "aria-label": t("editor.content") },
         handlePaste: (view, event) => {
@@ -294,9 +298,7 @@ function CollabEditor({
         },
       },
     },
-    [doc, provider, page.workspaceId, version],
-  );
-  editorRef.current = editor;
+  });
   // Image blocks offer "Comment" and open their threads from their badge.
   if (editor?.storage.image) {
     editor.storage.image.onComment = comments?.canComment ? (pos) => commentsRef.current && commentBlock(editor, pos, commentsRef.current) : null;

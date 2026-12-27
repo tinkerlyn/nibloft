@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { EditorContent, NodeViewWrapper, useEditor, type NodeViewProps } from "@tiptap/react";
+import { EditorContent, NodeViewWrapper, type Editor, type NodeViewProps } from "@tiptap/react";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import * as Y from "yjs";
@@ -28,7 +28,7 @@ import { subscribeToAppPlugins, usePlugins } from "../plugins/registry";
 import { usePluginResourceWorkspace } from "../plugins/resourceScope";
 import { Popover } from "../database/Popover";
 import { baseExtensions } from "./extensions";
-import { sharedDocument, useKeptEditing, usePluginSchema } from "./pluginSchema";
+import { useSharedEditor } from "./pluginSchema";
 import { createSuggestionExtension } from "./suggestion";
 import { mentionItems, mentionRowItems, NOT_IN_SYNCED_BLOCK, slashItems, type CommandContext } from "./commands";
 import { BlockShortcuts } from "./blockActions";
@@ -258,30 +258,32 @@ function InnerEditor({
     }),
     [id, plugins, pluginCanWrite, user?.id, qc, refreshPages],
   );
-  const { version, unknown, stuck, onStuck } = usePluginSchema(plugins, doc);
-  const editorRef = useRef<ReturnType<typeof useEditor>>(null);
-  const { kept, callbacks } = useKeptEditing(editorRef);
-  const editor = useEditor(
-    {
-      ...callbacks,
+  const editorRef = useRef<Editor | null>(null);
+  const { editor, stuck } = useSharedEditor({
+    page: id,
+    doc,
+    plugins,
+    current: editorRef,
+    deps: [provider],
+    make: (unknown, shared) => [
+      ...baseExtensions({
+        collaborative: true,
+        plugins,
+        pageLink: { titleFor: (target) => cachedPageTitle(qc, target) },
+        pageId: id,
+        pluginCanWrite,
+        navigate: (path) => navigateRef.current(path),
+        syncedAncestors: ancestors,
+        unknown,
+      }),
+      ...shared,
+      CollaborationCaret.configure({ provider, user: { name: user?.name ?? "?", color: colorFor(user?.id ?? "") } }),
+      createSuggestionExtension("slashCommands", "/", slashItems(ctx, NOT_IN_SYNCED_BLOCK), t("editor.noCommand"), undefined, subscribeToAppPlugins),
+      createSuggestionExtension("pageMentions", "@", mentionItems(ctx), t("editor.noPage"), mentionRowItems(ctx)),
+      BlockShortcuts,
+    ],
+    options: {
       editable,
-      extensions: [
-        ...baseExtensions({
-          collaborative: true,
-          plugins,
-          pageLink: { titleFor: (target) => cachedPageTitle(qc, target) },
-          pageId: id,
-          pluginCanWrite,
-          navigate: (path) => navigateRef.current(path),
-          syncedAncestors: ancestors,
-          unknown,
-        }),
-        ...sharedDocument(doc, onStuck, kept),
-        CollaborationCaret.configure({ provider, user: { name: user?.name ?? "?", color: colorFor(user?.id ?? "") } }),
-        createSuggestionExtension("slashCommands", "/", slashItems(ctx, NOT_IN_SYNCED_BLOCK), t("editor.noCommand"), undefined, subscribeToAppPlugins),
-        createSuggestionExtension("pageMentions", "@", mentionItems(ctx), t("editor.noPage"), mentionRowItems(ctx)),
-        BlockShortcuts,
-      ],
       editorProps: {
         attributes: { class: "nibloft-content synced-block-content", "aria-label": t("synced.name") },
         handlePaste: (_view, event) => {
@@ -292,9 +294,7 @@ function InnerEditor({
         },
       },
     },
-    [doc, provider, version],
-  );
-  editorRef.current = editor;
+  });
   const uploads = useEditorUploads(editor, id, editable);
   useEffect(() => {
     editor?.setEditable(editable);

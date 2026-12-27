@@ -1369,6 +1369,7 @@ export const es: Catalogue = {
   "editor.placeholder": "Escribe, o teclea «/» para los comandos…",
   "editor.pluginsFailed": "No se pudieron cargar los plugins, así que la página no puede abrirse. Recarga la página.",
   "editor.unknownContent": "Esta versión de Nibloft no puede mostrar una parte de esta página, así que aquí no se puede editar. No se pierde nada. Recarga la página. Si este aviso sigue ahí, la versión del servidor tampoco conoce este contenido.",
+  "editor.blockNotPasted": "No se pudo pegar un bloque aquí. Pégalo de nuevo en su propia página o recupéralo desde el historial de la página.",
   "editor.presence": "{name} está en la página",
   "editor.reconnecting": "Reconectando: los cambios se guardan en este dispositivo",
   "editor.saving": "Guardando…",
