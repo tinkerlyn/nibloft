@@ -1103,8 +1103,9 @@ it("queues the browser automation effect once for a sub-item parent change", asy
   );
   const spy = vi.spyOn(app.automations, "runCommandEvent").mockResolvedValue();
   try {
-    await applied(command("row.move", { id, databaseId: db, parentId }, bases(await positionRevision(id, db), "position")));
-    expect(spy).toHaveBeenCalledExactlyOnceWith(expect.any(String), db, id, expect.arrayContaining([expect.anything()]));
+    const move = command("row.move", { id, databaseId: db, parentId }, bases(await positionRevision(id, db), "position"));
+    await applied(move);
+    expect(spy).toHaveBeenCalledExactlyOnceWith(expect.any(String), move.id, db, id, expect.arrayContaining([expect.anything()]));
   } finally {
     spy.mockRestore();
   }

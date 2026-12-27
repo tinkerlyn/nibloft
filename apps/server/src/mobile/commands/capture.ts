@@ -7,6 +7,7 @@ import type { DbLike } from "../../db/index.js";
 import { pages, users } from "../../db/schema.js";
 import { HttpError } from "../../http.js";
 import { insertCapturePage, planCapture, retryWithoutCapturePresets } from "../../capture.js";
+import { newOperation } from "../../change-context.js";
 import { parseMarkdown } from "../../markdown-in.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
 import { standardRowTemplate, withStandardRowCreation, writeStandardBlankRow, type StandardRow, type StandardRowWrite } from "../../standard-row-creation.js";
@@ -37,6 +38,7 @@ export async function prepareCaptureCommand(
     await withStandardRowCreation(
       app,
       stage.row,
+      newOperation("ipad", stage.row.userId, { operationId: command.id }),
       false,
       (write) => {
         committing = true;

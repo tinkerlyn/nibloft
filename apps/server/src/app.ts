@@ -101,6 +101,7 @@ import type { MobilePrincipal } from "./mobile/sessions/store.js";
 import { oauthDiscoveryRoutes, oauthRoutes } from "./routes/oauth.js";
 import { mcpRoutes } from "./mcp.js";
 import { ACT_AS_HEADER, INTERNAL_HEADER, INTERNAL_SECRET } from "./internal.js";
+import { withChangeOrigin } from "./change-context.js";
 import { attachments, users } from "./db/schema.js";
 import { eq } from "drizzle-orm";
 import { buttonRoutes, publicFormRoutes } from "./routes/buttons.js";
@@ -717,12 +718,14 @@ export async function buildApp(opts: {
     onSidebarChanged: sidebarStatus.savePlugins,
     inject: (pluginId, userId, method, apiPath, body) =>
       withPluginRequest(pluginId, async () => {
-        const res = await app.inject({
-          method,
-          url: `/api${apiPath}`,
-          headers: { [ACT_AS_HEADER]: userId, [INTERNAL_HEADER]: INTERNAL_SECRET, ...(body === undefined ? {} : { "content-type": "application/json" }) },
-          ...(body === undefined ? {} : { payload: JSON.stringify(body) }),
-        });
+        const res = await withChangeOrigin({ source: "plugin", executor: { type: "plugin", id: pluginId } }, () =>
+          app.inject({
+            method,
+            url: `/api${apiPath}`,
+            headers: { [ACT_AS_HEADER]: userId, [INTERNAL_HEADER]: INTERNAL_SECRET, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+            ...(body === undefined ? {} : { payload: JSON.stringify(body) }),
+          }),
+        );
         return { status: res.statusCode, json: res.body ? JSON.parse(res.body) : null };
       }),
   });

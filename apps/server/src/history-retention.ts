@@ -8,7 +8,7 @@ import type { DbLike } from "./db/index.js";
 import { auditEvents, historyRetentionReviews, pageSnapshots, users } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
 import { requireWorkspaceRole } from "./permissions.js";
-import { effectivePolicy, readPolicy, workspaceScope } from "./policy.js";
+import { effectivePolicy, readPolicy, workspaceScope, type PolicyScope } from "./policy.js";
 import { activeTeamRole } from "./team-workspaces.js";
 
 const DAY = 86_400_000;
@@ -45,6 +45,11 @@ function reviewContext(db: DbLike, workspaceId: string, userId: string, graceDay
   if (scope.kind === "team" && activeTeamRole(db, scope.id, userId) !== "owner") throw notFound();
   if (scope.kind === "instance" && user.role !== "admin") throw notFound();
 
+  return { user, ...currentReview(db, workspaceId, scope, graceDays) };
+}
+
+/** The limit in force in a space, and the review begun under it. A changed limit needs a new review. */
+function currentReview(db: DbLike, workspaceId: string, scope: PolicyScope, graceDays: number) {
   const policy = effectivePolicy(db, scope);
   const policyKey = JSON.stringify({
     historyDays: policy.limits.historyDays,
@@ -56,7 +61,16 @@ function reviewContext(db: DbLike, workspaceId: string, userId: string, graceDay
   const workspace = eq(historyRetentionReviews.workspaceId, workspaceId);
   const stored = db.select().from(historyRetentionReviews).where(workspace).get();
   const review = stored && stored.policyKey === policyKey && stored.eligibleAt - stored.startedAt === graceDays * DAY ? stored : undefined;
-  return { user, historyDays: policy.limits.historyDays, policyKey, review, workspace };
+  return { historyDays: policy.limits.historyDays, policyKey, review, workspace };
+}
+
+/** Even a zero-day limit leaves the last day intact. */
+const cutoffOf = (historyDays: number, now: number) => Math.max(MIN_DATE, now - Math.max(1, historyDays) * DAY);
+
+/** Changes of rows older than this may go (row-change-log.ts). Null: no limit, no review of it, or its grace period runs. */
+export function recordCutoff(db: DbLike, workspaceId: string, graceDays: number, now: number): number | null {
+  const { historyDays, review } = currentReview(db, workspaceId, workspaceScope(db, workspaceId), graceDays);
+  return historyDays === undefined || !review || now < review.eligibleAt ? null : cutoffOf(historyDays, now);
 }
 
 interface RetentionVersion {
@@ -170,8 +184,8 @@ export function previewHistoryRetention(
       const expiresAt = now + PREVIEW_TTL;
       if (!Number.isSafeInteger(now) || now < review.startedAt || !Number.isFinite(new Date(expiresAt).getTime())) throw stalePreview();
 
-      // Even a zero-day limit leaves the last day intact. Expiry is strictly before the displayed cutoff.
-      const cutoff = Math.max(MIN_DATE, now - Math.max(1, historyDays) * DAY);
+      // Expiry is strictly before the displayed cutoff.
+      const cutoff = cutoffOf(historyDays, now);
       const batch = retentionBatch(tx, workspaceId, cutoff);
       const id = randomUUID();
       const preview = { id, ownerUserId, createdAt: now, cutoff, expiresAt, ...batch };

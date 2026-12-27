@@ -59,6 +59,7 @@ import { settleKeys } from "./item-keys.js";
 import { getChain, getPageRole, isTrashed, requirePageRole } from "./permissions.js";
 import { pluginFormulaPolicy, requirePluginRequestPage, withPluginFormulaScope } from "./plugin-policy.js";
 import { effectivePolicy, workspaceScope } from "./policy.js";
+import { tidying } from "./row-changes.js";
 import type { PageMeta } from "./pages.js";
 import { currentLocale, t } from "@nibloft/shared";
 import { holdsOne } from "@nibloft/shared/property-meanings";
@@ -1013,6 +1014,10 @@ function takeOutOfLists(db: DbLike, databaseId: string, propertyId: string, rowI
  * replaces the one there, whose own cell loses the row: it moves, and never has two.
  */
 export function syncTwin(db: DbLike, prop: DatabaseProperty, rowId: string, before: string[], after: string[]) {
+  tidying("other_side", () => writeTwin(db, prop, rowId, before, after));
+}
+
+function writeTwin(db: DbLike, prop: DatabaseProperty, rowId: string, before: string[], after: string[]) {
   const { databaseId, twinPropertyId: twin } = prop.config;
   if (!twin || !databaseId) return;
   const added = after.filter((id) => !before.includes(id));

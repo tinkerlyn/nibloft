@@ -317,7 +317,7 @@ The table, the kinds of values and the rule for writing events follow the measur
 | `source` | `source`, number | `web`, `ipad`, `api`, `agent`, `automation`, `button`, `form`, `recurrence`, `import`, `plugin`, `github`, `other_side`, `date_shift`, `column`, `copy`, `repair`, `unknown` |
 | `depth` | `depth` | 0 for a person's action. It ends loops |
 | `causeId` | `cause` | The line of the record that a handler reacted to, or null |
-| `actorId` | `actor_id` | The person responsible, or null when nobody is known |
+| `actorId` | `actor_id` | The person responsible, or null when nobody is known or the account was deleted |
 | `executor` | `executor`, `type:id` | What carried it out for them, or null |
 | `databaseId`, `rowId` | `database_id`, `row_id` | |
 | `cells` | `cells`, JSON | By column id, `[before, after, labels?]`; null for a new row |
@@ -331,7 +331,7 @@ CREATE TABLE row_changes (
   at INTEGER NOT NULL,
   operation BLOB NOT NULL,
   kind INTEGER NOT NULL, source INTEGER NOT NULL, depth INTEGER NOT NULL, cause INTEGER,
-  actor_id TEXT, executor TEXT,
+  actor_id TEXT REFERENCES users(id) ON DELETE SET NULL, executor TEXT,
   database_id TEXT NOT NULL,
   row_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
   cells TEXT
@@ -363,20 +363,40 @@ relation the other database. **Never the title of a row or the name of a person.
   none.
 - A new row, an imported one too, has a line without cells. What it held at first follows from its present cells and
   the later lines.
+- The title of the row is a cell as well, under the id of the database's title column. Row templates have no lines.
 - *An earlier state* is the present one with the "before" of every later line put back, newest first. No starting point
-  is stored, only since when a database is recorded. It can't give back long texts, the order inside a list, and what
-  is older than the oldest line.
-- *The net*: a trigger notes what no operation announced, with the source `unknown` and no actor. It is SQL that compares
-  nothing. So in its lines **lists are whole**, before and after, and **cells that stayed the same are there too**. As
-  `operation` it writes `randomblob(16)`: each line is an operation of its own. Texts over 1,000 characters it shortens
-  like everybody else. One function reads the record and evens this out. What the net catches makes no event.
+  is stored, only since when a database is recorded (`recordedSince`, `row_change_starts`): since it was added here or
+  the record began, and later once old lines were deleted. The date of the database itself says less: the Notion import
+  brings the original one. An earlier state can't give back long texts, the order inside a list, and what is older than
+  that time.
+- *Formulas and rollups have no lines.* They aren't stored in the row and follow from its cells.
+- *Size*: 100,000 **lines** of the everyday mix (options, numbers, dates, people, one cell each) take at most 45 MB with
+  the indexes. Moving an item to another project writes three lines, for the item and both projects, so 100,000 such
+  moves take about 133 MB.
+- *How the lines come about.* Temporary triggers on `pages` tell the recorder the first time an operation touches a row,
+  and how it was. At the end the recorder compares that with how the row is then. So every write inside an operation is
+  noted, by whichever function, and `recordChanges` inside another one is a part of the outer one. What the server
+  tidies up in other rows runs in `tidying(source, …)`.
+- *The net*: triggers note what no operation announced, with the source `unknown` and no actor. They are SQL alone, and
+  silent while an operation is recorded, so a change is never written down twice. In their lines there are the cells
+  that changed, without `labels`, and **lists are whole**, before and after. As `operation` they write
+  `randomblob(16)`: each line is an operation of its own. Texts over 1,000 characters they shorten like everybody else.
+  The functions that read the record even this out. What the net catches makes no event.
+- *Writing many linked rows without an operation is expensive*: the net then keeps the whole list of the other side once
+  per row. An import belongs in `recordChanges`, and works in its transaction: a second one inside makes each import into
+  the same database slower than the last.
 - *Characters* are counted as SQLite's `length()` does (`textLength`), so an emoji is one and not two as in
   JavaScript. Otherwise a text the net keeps could be refused when it is read.
 - A change of order alone inside a list writes no line: nothing was added or removed. The recorder leaves the cell out,
   and the line if no cell is left.
 - A row deleted for good takes its lines with it. Otherwise they stay as long as the row, or as the history limit of
   the space allows.
+- *Old lines* go every hour (`cleanRowChanges`) in spaces with a history limit, under the same review and grace period as
+  page versions (HISTORY-RETENTION.md). Without a limit they stay.
 - `kind` and `source` are stored as the position in their lists in `row-events.ts`. New ones are added at the end.
+- *Reading*: only `changesOfRow` and `changesOfDatabase` (`row-change-log.ts`), which ask for the reader and check the
+  role on each row. There is no route. They give what is stored, so before anybody sees it, related rows the reader
+  can't open have to go (C9.2).
 
 **Rules for events** (C22)
 
@@ -412,6 +432,12 @@ relation the other database. **Never the title of a row or the name of a person.
 - *No kind for "deleted for good"*: the line would vanish with the row.
 - *Two lists mean removed and added; a list beside anything else is whole.* So one form is enough, and nobody has to
   know the column's type at that time.
+- *Each step of a button or an automation is an operation*, on the iPad as on the web, where each is a request. The
+  `executor` holds them together.
+- *An answer to a public form has no actor*: its steps run as the author of the form, who didn't fill it in.
+- *Requests can't say where they come from.* `requestChange` takes the source from the login or the token. For what the
+  server asks of itself (a button, an automation, a recurring template, a plugin) it is kept in the process
+  (`withChangeOrigin`).
 - *Operations have a UUID of their own.* The id that the web sends with an edit (`x-nibloft-edit`) can be another text
   and doesn't fit into 16 bytes.
 - *Neither a space nor a project is stored.* The space would be wrong after a database moves. The project at an earlier
@@ -420,8 +446,8 @@ relation the other database. **Never the title of a row or the name of a person.
 **Version.** None. A new optional label needs nothing. Any other change of the stored form comes with a migration of
 the record, which is kept for years; waiting events are converted or read in both forms.
 
-**Copies and files.** Never copied or exported: a copy starts with `row.created`, source `copy`. A backup of the
-instance contains both tables. What happens to waiting events after it is restored is left to C22: inside Nibloft the
+**Copies and files.** Never copied or exported: a copy starts with `row.created`, source `copy`. A backup of an account
+or a team (SCOPED-BACKUPS.md) doesn't have the record either. A backup of the instance contains both tables. What happens to waiting events after it is restored is left to C22: inside Nibloft the
 effect keys are restored with them, but an e-mail or a web request would go out a second time. Proposal: a restore gives
 up all waiting deliveries that go outside and lists them for administrators.
 
@@ -433,6 +459,12 @@ calculated on the server only and never sent.
 
 **iPad.** Gets neither. Its commands are recorded like changes on the web, with the source `ipad`. It loads the
 activity list online.
+
+**In use:** the change record, since C9.1: `row-changes.ts` (writing, the net), `row-change-log.ts` (reading, old lines),
+`change-context.ts` (who and by what) on the server. Announced so far are changes of cells and titles, new rows, CSV
+imports and "one entry only" on every way, automations, buttons, forms, recurring templates, plugins, the timer and every command of the
+iPad. The rest, for example trash, restore, copies, moves, changed columns and other imports on the web, is still left
+to the net (C9.4).
 
 **Filled in by** C9.1 (table, `recordChanges`, everyday ways of writing, the net), C22 (events, delivery), C9.2 (the
 list), C9.3 (time in status), C10.1 (watching), C9.4 (all other ways of writing), E3.1 (space features), C16.1

@@ -93,6 +93,8 @@ import {
 import { mobilePageTemplateReceipt, mobileTemplateApplication } from "../mobile/parity/content-admin/templates.js";
 import { expectSharingRole, sharingAudit, sharingLookupAndInviteLimit, sharingReceipt, sharingWrite } from "../mobile/parity/sharing/write.js";
 import { activeTeamRole, grantRestrictedTeam, groupScopeForWorkspace, requireTeamPageShareRecipient } from "../team-workspaces.js";
+import { requestChange } from "../change-context.js";
+import { recordChanges } from "../row-changes.js";
 
 const contentBody = markdownBody.extend({ content: z.unknown().optional() }).passthrough();
 
@@ -315,7 +317,8 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const rowBefore = current.kind === "row" && current.parentId && input.title !== undefined ? rowSnapshot(db, current.parentId, current.id) : null;
     // A credit goes with its cover: a cover changed without one has none.
     const set = input.cover !== undefined ? { ...input, coverCredit: input.coverCredit ?? null } : { ...input, coverCredit: undefined };
-    const page = writePageEdit(db, req.params.id, user.id, set);
+    const change = requestChange(req);
+    const page = recordChanges(db, change, () => writePageEdit(db, req.params.id, user.id, set));
     // The file of a cover tried and dropped doesn't stay in the storage.
     if (input.cover !== undefined && current.cover !== page.cover) await releaseCoverFile(db, app.config.dataDir, page.id, current.cover, page.cover);
     // Open editors of the page reconnect, and open it read-only (or editable again).
@@ -326,7 +329,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     }
     if (rowBefore && current.parentId && !fromAutomation(req)) {
       const after = rowSnapshot(db, current.parentId, current.id);
-      if (after) await app.automations.rowChanged({ databaseId: current.parentId, rowId: current.id, before: rowBefore, after });
+      if (after) await app.automations.rowChanged({ databaseId: current.parentId, rowId: current.id, before: rowBefore, after, operationId: change.operationId });
     }
     return { page: toSummary(page) };
   });

@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import type { CellValue } from "@nibloft/shared";
+import type { ChangeContext } from "@nibloft/shared/row-events";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { queueRowCreation } from "./automations.js";
 import type { DbLike } from "./db/index.js";
@@ -10,6 +11,7 @@ import { withoutNumbers } from "./item-keys.js";
 import { assertJsonPageType } from "./page-creation.js";
 import { initJsonBody } from "./page-types.js";
 import { nextPosition } from "./pages.js";
+import { recordChanges } from "./row-changes.js";
 import { finishRow, inaccessibleRelations, insertRow, prepareRow, requireDatabase, type NewRow } from "./row-creation.js";
 import { checkRoleLinks } from "./subitems.js";
 import { newUnreservedPageId } from "./page-ids.js";
@@ -58,6 +60,7 @@ export function templateRowValues(
 export async function withStandardRowCreation<T>(
   app: FastifyInstance,
   input: StandardRow,
+  change: ChangeContext,
   notify: boolean,
   commit: (write: StandardRowWrite) => Commit<T>,
   rootId?: string,
@@ -70,7 +73,7 @@ export async function withStandardRowCreation<T>(
     return id;
   };
   if (!template) {
-    return commit((tx) => finish(tx, writeStandardBlankRow(tx, input, rootId))).value;
+    return commit((tx) => recordChanges(tx, change, () => finish(tx, writeStandardBlankRow(tx, input, rootId)))).value;
   }
   prepareRow(db, { ...input, id: rootId ?? newUnreservedPageId(db) });
   let result!: Commit<T>;
@@ -97,10 +100,12 @@ export async function withStandardRowCreation<T>(
       createdId = finish(tx, copiedId);
     },
     commitCopy(writeCopy) {
-      result = commit((tx) => {
-        writeCopy(tx);
-        return createdId;
-      });
+      result = commit((tx) =>
+        recordChanges(tx, change, () => {
+          writeCopy(tx);
+          return createdId;
+        }),
+      );
       return result.created;
     },
   });

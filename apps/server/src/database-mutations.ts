@@ -27,6 +27,7 @@ import { databaseProperties, databaseViews, pages } from "./db/schema.js";
 import { checkFormula, convertColumn, defaultConfig, findView, listProperties, listRowPages, toRow, viewScope } from "./databases.js";
 import { HttpError, notFound } from "./http.js";
 import { clearNumbers, settleKeys } from "./item-keys.js";
+import { tidying } from "./row-changes.js";
 import { assertUnlocked } from "./locks.js";
 import { requirePageRole } from "./permissions.js";
 import { requirePluginRequestPage, requirePlugins } from "./plugin-policy.js";
@@ -128,7 +129,7 @@ export function createDatabaseProperty(
         })
         .run();
     }
-    if (input.type === "unique_id") settleKeys(tx, databaseId);
+    if (input.type === "unique_id") tidying("column", () => settleKeys(tx, databaseId));
   });
   return {
     property: listProperties(db, databaseId).find((p) => p.id === id),

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createRowInput, rowInput, t, type MobileActionSource, type RunButtonInput } from "@nibloft/shared";
+import type { ChangeContext } from "@nibloft/shared/row-events";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import {
@@ -14,6 +15,7 @@ import {
   type AutomationRow,
   type RowChange,
 } from "../../../automations.js";
+import { newOperation, reactionTo } from "../../../change-context.js";
 import { buttonExecution, readButton, type ButtonContext, type ButtonOperation } from "../../../buttons.js";
 import { writeInitialContent, type Collab } from "../../../collab.js";
 import type { DbLike } from "../../../db/index.js";
@@ -25,6 +27,7 @@ import { assertUnlocked } from "../../../locks.js";
 import { markdownBody, parseMarkdown } from "../../../markdown-in.js";
 import { insertPage, requireNewPageDestination } from "../../../page-creation.js";
 import { isTrashed, requirePageRole } from "../../../permissions.js";
+import { recordChanges } from "../../../row-changes.js";
 import { insertRow, prepareRowEdit, requireDatabase, requireRow, writeRowEdit } from "../../../row-creation.js";
 import { newUnreservedPageId } from "../../../page-ids.js";
 import type { UserRow } from "../../../users.js";
@@ -88,7 +91,11 @@ export function actionHandler(app: {
     const pressedAt = press >= issued - 60_000 && press <= now ? press : Math.min(issued, now);
     const input = "source" in payload ? { now: pressWallClock(pressedAt, payload.now), form: payload.form } : { now: localNow(new Date(pressedAt)), form: {} };
     const execution = new ActionExecution(app.config.appUrl, now, pressedAt);
-    const run = () => execution.run(tx, user, context, input, automation && { automation, rowId });
+    const button = "source" in payload && (payload.source.kind === "block" ? payload.source.blockId : payload.source.propertyId);
+    const change: StepChange = button
+      ? { source: "button", executor: { type: "button", id: button } }
+      : { source: "automation", executor: { type: "automation", id: automation!.id } };
+    const run = () => execution.run(tx, user, context, input, automation && { automation, rowId }, change);
     const result = app.liveEvents ? app.liveEvents.routePageCreationSeparately(run) : run();
     if (execution.deliveries.length) enqueueEffect(tx, actor, command.id, { type: "action", deliveries: execution.deliveries });
     return {
@@ -101,6 +108,8 @@ export function actionHandler(app: {
 function assertLive(access: { chain: Parameters<typeof isTrashed>[0] }) {
   if (isTrashed(access.chain)) throw trashedActionTarget();
 }
+
+type StepChange = Pick<ChangeContext, "source" | "executor"> & Partial<Pick<ChangeContext, "depth" | "causeId">>;
 
 /** Resolves row subscriptions at the step that matches them, before later steps can change their inputs. */
 class ActionExecution {
@@ -118,6 +127,7 @@ class ActionExecution {
     context: ButtonContext,
     input: Pick<RunButtonInput, "form" | "now">,
     run: { automation: AutomationRow; rowId: string | null } | null,
+    change: StepChange,
   ) {
     if (queueAvailability(tx, user.id, context.config.steps) === "online_only") throw onlineOnly();
     const runId = run && randomUUID();
@@ -133,7 +143,7 @@ class ActionExecution {
           pendingWebhook = true;
         } else {
           // A failed step rolls back its writes before an automation handles its error.
-          result = tx.transaction((write) => this.perform(write, user.id, operation, run !== null));
+          result = tx.transaction((write) => this.perform(write, newOperation(change.source, user.id, change), user.id, operation, run !== null));
         }
       } catch (error) {
         if (!(error instanceof HttpError)) throw error;
@@ -149,12 +159,15 @@ class ActionExecution {
     return next.value;
   }
 
-  private perform(tx: DbLike, userId: string, operation: Exclude<ButtonOperation, { type: "webhook" }>, fromAutomation: boolean) {
+  /** Each step is an operation of its own in the change record, as on the web, where it is a request. */
+  private perform(tx: DbLike, change: ChangeContext, userId: string, operation: Exclude<ButtonOperation, { type: "webhook" }>, fromAutomation: boolean) {
     switch (operation.type) {
       case "add_row": {
         const { databaseId } = operation;
         assertLive(requireDatabase(tx, userId, databaseId, "editor", { includeTrashed: true }));
-        const row = insertRow(tx, { ...parseBody(createRowInput, { values: operation.values }), id: newUnreservedPageId(tx), databaseId, userId });
+        const row = recordChanges(tx, change, () =>
+          insertRow(tx, { ...parseBody(createRowInput, { values: operation.values }), id: newUnreservedPageId(tx), databaseId, userId }),
+        );
         if (operation.markdown) this.body(tx, userId, row.id, operation.markdown);
         this.deliveries.push({ type: "row_created", rowId: row.id });
         if (!fromAutomation) this.rowChanged(tx, { databaseId, rowId: row.id, before: null, after: rowSnapshot(tx, databaseId, row.id)! });
@@ -168,9 +181,9 @@ class ActionExecution {
         const input = parseBody(rowInput, { values: operation.values });
         const edit = prepareRowEdit(tx, userId, databaseId, rowId, input);
         const before = !fromAutomation && rowSnapshot(tx, databaseId, rowId);
-        writeRowEdit(tx, userId, databaseId, rowId, edit);
+        recordChanges(tx, change, () => writeRowEdit(tx, userId, databaseId, rowId, edit));
         const after = before && rowSnapshot(tx, databaseId, rowId);
-        if (before && after) this.rowChanged(tx, { databaseId, rowId, before, after });
+        if (before && after) this.rowChanged(tx, { databaseId, rowId, before, after, operationId: change.operationId });
         return;
       }
       case "create_page": {
@@ -209,7 +222,18 @@ class ActionExecution {
       }
       const ctx = automationButton(automation, change.rowId);
       try {
-        this.run(tx, author, ctx, { now: localNow(new Date(this.pressedAt)), form: {} }, { automation, rowId: change.rowId });
+        this.run(
+          tx,
+          author,
+          ctx,
+          { now: localNow(new Date(this.pressedAt)), form: {} },
+          { automation, rowId: change.rowId },
+          {
+            source: "automation",
+            executor: { type: "automation", id: automation.id },
+            ...reactionTo(tx, change.rowId, change.operationId),
+          },
+        );
       } catch (error) {
         if (!(error instanceof HttpError) || error.code === "online_only" || error.statusCode >= 500) throw error;
         this.recordRun(tx, automation, change.rowId, error.message);

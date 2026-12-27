@@ -27,6 +27,7 @@ import { workspaceScope } from "../../policy.js";
 import { prepareRow, requireDatabase } from "../../row-creation.js";
 import { standardRowTemplate, templateRowValues, withStandardRowCreation } from "../../standard-row-creation.js";
 import { activeTeamRole } from "../../team-workspaces.js";
+import { newOperation } from "../../change-context.js";
 import { enqueueEffect } from "../commands/effects.js";
 import type { CommandContext } from "../commands/handlers.js";
 import { CommandConflict, commandTime, invalidCommand, type Actor, type createRevisions } from "../commands/revisions.js";
@@ -275,7 +276,8 @@ export async function writeBrowserTimerLog(app: FastifyInstance, userId: string,
   const existing = previous(db);
   if (existing) return { rowId: existing.rowId };
   const plan = boundPlan(db);
-  const saved = await withPluginRequest("timer", () => withStandardRowCreation(app, plan.row, true, (write) =>
+  const change = newOperation("plugin", userId, { executor: { type: "plugin", id: "timer" } });
+  const saved = await withPluginRequest("timer", () => withStandardRowCreation(app, plan.row, change, true, (write) =>
     db.transaction(
       (tx) => {
         const existing = previous(tx);
@@ -322,7 +324,8 @@ export async function withTimerLog<T>(
     }
     const plan = logPlan(app, app.db, userId, mobileLogInput(command), true);
     const hash = canonicalPayloadHash(plan);
-    return await withPluginRequest("timer", () => withStandardRowCreation(app, plan.row, true, (write) => {
+    const change = newOperation("ipad", userId, { operationId: command.id, executor: { type: "plugin", id: "timer" } });
+    return await withPluginRequest("timer", () => withStandardRowCreation(app, plan.row, change, true, (write) => {
       invoked = true;
       let created = false;
       const value = run((tx, live) => {

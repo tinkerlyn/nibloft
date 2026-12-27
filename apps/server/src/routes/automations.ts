@@ -9,6 +9,7 @@ import { getPageRole } from "../permissions.js";
 import { listProperties } from "../databases.js";
 import { AUTOMATION_HEADER, localNow, manualAutomationButton, pruneAutomationRuns, readAutomation, setAutomationEnabled, toAutomation } from "../automations.js";
 import { requestRunner, runButton } from "../buttons.js";
+import { withChangeOrigin } from "../change-context.js";
 import { INTERNAL_HEADER, INTERNAL_SECRET } from "../internal.js";
 import { requireDatabase } from "../row-creation.js";
 
@@ -119,11 +120,13 @@ export const automationRoutes: FastifyPluginAsync = async (app) => {
     const runner = requestRunner(req);
     runner.headers[AUTOMATION_HEADER] = "1";
     runner.headers[INTERNAL_HEADER] = INTERNAL_SECRET;
-    const result = await runButton(app, runner, context, {
-      source: { kind: "block", pageId: context.pageId, blockId: "" },
-      form: {},
-      now: localNow(new Date()),
-    });
+    const result = await withChangeOrigin({ source: "automation", executor: { type: "automation", id: current.id } }, () =>
+      runButton(app, runner, context, {
+        source: { kind: "block", pageId: context.pageId, blockId: "" },
+        form: {},
+        now: localNow(new Date()),
+      }),
+    );
     if (readAutomation(db, current.id)) {
       db.insert(automationRuns).values({ id: randomUUID(), automationId: current.id, rowId, error: null }).run();
       pruneAutomationRuns(db, current.id);

@@ -85,7 +85,7 @@ const checkCells = (place: "record" | "event") => (change: Change, ctx: z.Refine
   const { kind, source, cells } = change;
   if (kind === "row.created" ? cells : cells ? !Object.keys(cells).length : kind === "row.changed")
     return refuse("A new row has no cells, a changed one at least one, and none is null.");
-  // The net is SQL that compares nothing: its lists are whole, and it has the cells that stayed the same too.
+  // The net is SQL: it has the cells that changed, but its lists are whole.
   const fromNet = source === "unknown";
   for (const [column, [before, after]] of Object.entries(cells ?? {})) {
     if (Array.isArray(before) && Array.isArray(after)) {

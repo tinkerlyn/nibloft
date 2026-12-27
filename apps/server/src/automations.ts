@@ -20,6 +20,7 @@ import { getPageRole } from "./permissions.js";
 import { actingAs, cellText, runButton, type ButtonContext } from "./buttons.js";
 import { INTERNAL_HEADER, INTERNAL_SECRET } from "./internal.js";
 import { withoutTokenScope } from "./api-tokens.js";
+import { reactionTo, withChangeOrigin } from "./change-context.js";
 import { canonicalPayloadHash } from "./page-creation.js";
 import { requireRow } from "./row-creation.js";
 import { HttpError } from "./http.js";
@@ -132,6 +133,8 @@ export interface RowChange {
   /** Values by column id; null for a new row. */
   before: Record<string, unknown> | null;
   after: Record<string, unknown>;
+  /** The operation in the change record that did it, so that what follows names its cause. A new row needs none. */
+  operationId?: string;
 }
 
 /** Captures the enabled row-added subscriptions on the same commit as the row. */
@@ -190,8 +193,11 @@ export function createAutomations(app: FastifyInstance) {
   const { db } = app;
   let queue: Promise<void> = Promise.resolve();
 
-  /** Runs an automation's steps on a row, or on none (on a schedule). `key` makes it run once for that key. */
-  async function run(matched: AutomationRow, rowId: string | null, key: string | null = null) {
+  /**
+   * Runs an automation's steps on a row, or on none (on a schedule). `key` makes it run once for that key. `reaction`:
+   * the change that set it off; none for a time that came.
+   */
+  async function run(matched: AutomationRow, rowId: string | null, key: string | null = null, reaction?: ReturnType<typeof reactionTo>) {
     // A queued trigger may outlive a pause, edit, or deletion of the automation it matched.
     const a = db.select().from(automations).where(eq(automations.id, matched.id)).get();
     if (
@@ -230,12 +236,14 @@ export function createAutomations(app: FastifyInstance) {
       const runner = actingAs(author, author.locale);
       runner.anonymous = false;
       runner.headers[AUTOMATION_HEADER] = "1";
-      await runButton(
-        app,
-        runner,
-        automationButton(a, rowId),
-        { source: { kind: "block", pageId: rowId ?? a.databaseId, blockId: "" }, form: {}, now: localNow(new Date()) },
-        key?.startsWith("mobile-command:") ? `${key}:${a.id}` : undefined,
+      await withChangeOrigin({ source: "automation", executor: { type: "automation", id: a.id }, ...reaction }, () =>
+        runButton(
+          app,
+          runner,
+          automationButton(a, rowId),
+          { source: { kind: "block", pageId: rowId ?? a.databaseId, blockId: "" }, form: {}, now: localNow(new Date()) },
+          key?.startsWith("mobile-command:") ? `${key}:${a.id}` : undefined,
+        ),
       );
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -258,20 +266,29 @@ export function createAutomations(app: FastifyInstance) {
   async function rowChanged(change: RowChange, wait = 2000) {
     const list = matchingRowAutomations(db, change);
     if (!list.length) return;
+    const reaction = change.before === null || change.operationId ? reactionTo(db, change.rowId, change.operationId) : { depth: 1, causeId: null };
     const done = (queue = queue.then(async () => {
-      for (const a of list) await run(a, change.rowId);
+      for (const a of list) await run(a, change.rowId, null, reaction);
     }));
     await Promise.race([done, new Promise((resolve) => setTimeout(resolve, wait).unref())]);
   }
 
-  async function runCommandEvent(eventId: string, databaseId: string, rowId: string, subscriptions: ReturnType<typeof captureRowCommand>) {
+  /** `commandId`: the command of the device, which is the operation in the change record. */
+  async function runCommandEvent(
+    eventId: string,
+    commandId: string | undefined,
+    databaseId: string,
+    rowId: string,
+    subscriptions: ReturnType<typeof captureRowCommand>,
+  ) {
     const done = (queue = queue
       .catch((err) => app.log.warn({ err }, "An automation dispatch failed"))
       .then(async () => {
         if (!getRowPage(db, databaseId, rowId)) return;
+        const reaction = reactionTo(db, rowId, commandId);
         for (const { id, configuration } of subscriptions) {
           const a = db.select().from(automations).where(eq(automations.id, id)).get();
-          if (a?.databaseId === databaseId && automationConfiguration(a) === configuration) await run(a, rowId, `mobile-command:${eventId}`);
+          if (a?.databaseId === databaseId && automationConfiguration(a) === configuration) await run(a, rowId, `mobile-command:${eventId}`, reaction);
         }
       }));
     await done;
@@ -290,7 +307,7 @@ export function createAutomations(app: FastifyInstance) {
               for (const id of event.automationIds) {
                 const a = db.select().from(automations).where(eq(automations.id, id)).get();
                 if (a?.databaseId === event.databaseId && automationTriggerSchema.safeParse(a.trigger).data?.type === "row_added")
-                  await run(a, event.rowId, `row-added:${event.rowId}`);
+                  await run(a, event.rowId, `row-added:${event.rowId}`, reactionTo(db, event.rowId));
               }
             }
             db.delete(rowCreationEvents).where(eq(rowCreationEvents.rowId, event.rowId)).run();

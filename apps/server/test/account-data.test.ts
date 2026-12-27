@@ -3,7 +3,7 @@ import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
-import { attachments, auditEvents, pages, users, workspaces } from "../src/db/schema.js";
+import { attachments, auditEvents, pages, rowChanges, users, workspaces } from "../src/db/schema.js";
 import { uploadsDir } from "../src/attachments.js";
 import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, PATH, signInDevice } from "./mobile-session-helpers.js";
@@ -32,6 +32,8 @@ describe("emptying a space", () => {
     const db = await boris.post("/api/databases", { workspaceId: ws, parentId: null, title: "Bills" });
     await boris.post(`/api/databases/${db.json().database.id}/rows`, { values: {} });
     expect(pageCount(ws)).toBe(5);
+    const recorded = () => ["row_changes", "row_change_starts"].map((table) => app.db.$client.prepare(`SELECT count(*) FROM ${table}`).pluck().get());
+    expect(recorded()).toEqual([1, 1]);
     const file = path.join(uploadsDir(dataDir), "file-1");
     fs.mkdirSync(uploadsDir(dataDir), { recursive: true });
     fs.writeFileSync(file, "pdf");
@@ -41,6 +43,7 @@ describe("emptying a space", () => {
     const res = await boris.delete(`/api/workspaces/${ws}/content`);
     expect(res.statusCode, res.body).toBe(200);
     expect(pageCount(ws)).toBe(0);
+    expect(recorded()).toEqual([0, 0]);
     // The attached files go too.
     expect(fs.existsSync(file)).toBe(false);
     // The space is still there, empty.
@@ -66,6 +69,11 @@ describe("deleting one's account", () => {
     const family = await sharedSpace(boris, "Family");
     await boris.put(`/api/workspaces/${family}/members`, { userId: aliceId, role: "editor" });
     const recipe = await alice.createPage(family, "Recipe");
+    const bills = (await boris.post("/api/databases", { workspaceId: family, parentId: null, title: "Bills" })).json().database.id;
+    const bill = (await alice.post(`/api/databases/${bills}/rows`, { title: "Water" })).json().row.id;
+    expect((await alice.patch(`/api/databases/${bills}/rows/${bill}`, { title: "Water and heating" })).statusCode).toBe(200);
+    const actors = () => app.db.select({ row: rowChanges.rowId, actor: rowChanges.actorId }).from(rowChanges).all();
+    expect(actors()).toEqual([1, 2].map(() => ({ row: bill, actor: aliceId })));
 
     expect((await alice.request("DELETE", "/api/auth/me", { password: "wrong-password" })).statusCode).toBe(400);
     const res = await alice.request("DELETE", "/api/auth/me", { password: "alice-password" });
@@ -76,6 +84,8 @@ describe("deleting one's account", () => {
     expect(app.db.select().from(workspaces).where(eq(workspaces.id, alone)).get()).toBeUndefined();
     expect(pageCount(personal) + pageCount(alone)).toBe(0);
     expect((await boris.get(`/api/pages/${recipe}`)).statusCode).toBe(200);
+    // What was changed in rows stays too, without saying who did it.
+    expect(actors()).toEqual([1, 2].map(() => ({ row: bill, actor: null })));
     // Signed out.
     expect((await alice.get("/api/auth/me")).statusCode).toBe(401);
     expect((await new Client(app).post("/api/auth/login", { email: "alice@example.com", password: "alice-password" })).statusCode).toBe(401);
