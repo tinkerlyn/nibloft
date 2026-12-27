@@ -128,7 +128,11 @@ export function presign(
   return `${url.origin}${url.pathname}?${canonicalQuery(query)}&X-Amz-Signature=${signature}`;
 }
 
-const xmlValue = (xml: string, tag: string) => new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(xml)?.[1];
+const xmlValue = (xml: string, tag: string) => {
+  const start = xml.indexOf(`<${tag}>`);
+  const end = start < 0 ? -1 : xml.indexOf(`</${tag}>`, start);
+  return end < 0 ? undefined : xml.slice(start + tag.length + 2, end);
+};
 const unescapeXml = (s: string) =>
   s
     .replace(/&lt;/g, "<")
@@ -270,12 +274,15 @@ export class S3Client {
       const res = await this.send("GET", null, { query });
       if (!res.ok) await this.fail(res, "Listing the bucket");
       const xml = await res.text();
-      for (const m of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
-        const key = unescapeXml(xmlValue(m[1]!, "Key") ?? "");
+      for (const part of xml.split("</Contents>").slice(0, -1)) {
+        const start = part.indexOf("<Contents>");
+        if (start < 0) continue;
+        const entry = part.slice(start);
+        const key = unescapeXml(xmlValue(entry, "Key") ?? "");
         yield {
           key: key.slice(this.settings.prefix.length),
-          size: Number(xmlValue(m[1]!, "Size") ?? 0),
-          modified: new Date(xmlValue(m[1]!, "LastModified") ?? 0),
+          size: Number(xmlValue(entry, "Size") ?? 0),
+          modified: new Date(xmlValue(entry, "LastModified") ?? 0),
         };
       }
       token = xmlValue(xml, "IsTruncated") === "true" ? unescapeXml(xmlValue(xml, "NextContinuationToken") ?? "") || undefined : undefined;

@@ -341,7 +341,7 @@ function identity(p: JWTPayload, issuer: string): SsoIdentity {
     typeof v === "string" && v.trim() ? v.trim() : null;
   const address = (v: unknown) => {
     const value = str(v);
-    return value && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value) ? value.toLowerCase() : null;
+    return value && /^[^@\s]+@(?=[^@\s]+$)[^@\s]+\.[^@\s]/.test(value) ? value.toLowerCase() : null;
   };
   const claimedEmail = address(p.email);
   const email = claimedEmail ?? address(p.preferred_username) ?? address(p.upn);

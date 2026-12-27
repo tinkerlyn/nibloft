@@ -136,12 +136,23 @@ export function planImport(
     }
     return map.get(name.toLowerCase());
   };
+  /** Ids of a column's options, by name in lower case. */
+  const optionIds = new Map<string, Map<string, string>>();
   const option = (prop: DatabaseProperty, name: string) => {
     let list = plan.options.get(prop.id);
     if (!list) plan.options.set(prop.id, (list = [...(prop.config.options ?? [])]));
-    let o = list.find((x) => x.name.toLowerCase() === name.toLowerCase());
-    if (!o) list.push((o = { id: randomUUID().slice(0, 8), name: name.slice(0, 100), color: OPTION_COLORS[list.length % OPTION_COLORS.length]! }));
-    return o.id;
+    let ids = optionIds.get(prop.id);
+    // Reversed: of two options with the same name, the first one is kept.
+    if (!ids) optionIds.set(prop.id, (ids = new Map(list.map((o): [string, string] => [o.name.toLowerCase(), o.id]).reverse())));
+    let id = ids.get(name.toLowerCase());
+    if (!id) {
+      const o = { id: randomUUID().slice(0, 8), name: name.slice(0, 100), color: OPTION_COLORS[list.length % OPTION_COLORS.length]! };
+      list.push(o);
+      id = o.id;
+      const key = o.name.toLowerCase();
+      if (!ids.has(key)) ids.set(key, id);
+    }
+    return id;
   };
   const split = (s: string) => [
     ...new Set(
@@ -185,7 +196,7 @@ export function planImport(
           : { type: "number" },
       );
     } else if (every((v) => BOOLEAN_WORDS.has(v.toLowerCase()))) c.type = "checkbox";
-    else if (every((v) => !!parseDate(v.split(/\s*(?:→|->)\s*/)[0]!))) c.type = "date";
+    else if (every((v) => !!parseDate(v.split(/→|->/)[0]!))) c.type = "date";
     if (c.type === "text") continue;
     const prop = { id: key, name: c.name, type: c.type, config: c.config, position: 0 } as DatabaseProperty;
     for (const row of plan.rows) {
@@ -211,7 +222,7 @@ export function planImport(
       case "checkbox":
         return TRUE_WORDS.has(raw.toLowerCase());
       case "date": {
-        const [start, end] = raw.split(/\s*(?:→|->)\s*/).map(parseDate);
+        const [start, end] = raw.split(/→|->/).map(parseDate);
         return start ? { start, end: end ?? null } : null;
       }
       case "select":

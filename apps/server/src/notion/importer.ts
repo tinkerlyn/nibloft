@@ -511,7 +511,7 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
           const v = r.props?.[current.id];
           if (v === undefined) continue;
           const props = { ...r.props };
-          const n = typeof v === "string" ? /(\d+)$/.exec(v)?.[1] : undefined;
+          const n = typeof v === "string" ? /(?<!\d)\d+$/.exec(v)?.[0] : undefined;
           if (n) props[current.id] = Number(n);
           else delete props[current.id];
           tx.update(pages).set({ props }).where(eq(pages.id, r.id)).run();

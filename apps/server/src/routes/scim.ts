@@ -267,7 +267,7 @@ export const scimRoutes: FastifyPluginAsync = async (app) => {
   app.post("/Users", async (req: FastifyRequest<{ Body: ScimUser }>, reply) => {
     const body = req.body ?? {};
     const address = email(body);
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address))
+    if (!/^[^@\s]+@(?=[^@\s]+$)[^@\s]+\.[^@\s]/.test(address))
       throw new ScimError(
         400,
         "userName or emails must hold an e-mail address.",

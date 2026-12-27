@@ -257,7 +257,7 @@ export async function importSurfaceWorkspace(
     const legacy = new Map<string, ImportedFile>();
     const resolve = (target: string, wiki: boolean) => {
       if (wiki || /^(?:[a-z][a-z0-9+.-]*:|[\\/])/i.test(target)) return null;
-      const clean = target.trim().replace(/[#?].*$/, "");
+      const clean = target.trim().split(/[#?]/, 1)[0]!;
       const dir = path.posix.dirname(node.file.path);
       try {
         const decoded = path.posix.normalize(path.posix.join(dir, decodeURIComponent(clean)));

@@ -299,6 +299,29 @@ it("what a plugin does to a link preview stays with it: link chips and other plu
   expect((await boris.get(`/api/plugins/reader/preview?url=${url}`)).json().title).toBe("127.0.0.1");
 });
 
+it("each person has sixty link previews a minute, all plugins together", async () => {
+  await app.close();
+  app = await makeApp((d) => {
+    fs.mkdirSync(path.join(d, "plugins"));
+    writeReader(d, "reader", []);
+  });
+  boris = await setupAdmin(app);
+  alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
+  await boris.patch("/api/admin/plugins/reader", { enabled: true });
+  // Refused without a request, as it is on this machine.
+  const url = encodeURIComponent("http://127.0.0.1/");
+  const preview = (client: Client, id: string) => client.get(`/api/plugins/${id}/preview?url=${url}`);
+  for (let i = 0; i < 60; i++) expect((await preview(alice, i % 2 ? "embed" : "reader")).statusCode).toBe(200);
+  for (const id of ["embed", "reader"]) {
+    const refused = await preview(alice, id);
+    expect(refused.statusCode).toBe(429);
+    expect(refused.json()).toMatchObject({ error: "too_many_requests" });
+  }
+  // Someone else at the same address has their own, and so do link chips.
+  expect((await preview(boris, "embed")).statusCode).toBe(200);
+  expect((await alice.get(`/api/link-preview?url=${url}`)).statusCode).toBe(200);
+});
+
 describe("embed providers", () => {
   const embeds = async (id: string, client = alice) =>
     ((await client.get("/api/plugins")).json().plugins as { id: string; embeds: { id: string; origins: string[] }[] }[]).find((p) => p.id === id)!.embeds;

@@ -114,8 +114,9 @@ function styleMarks(el: HTMLElement): Mark[] {
   const weight = /font-weight\s*:\s*(\w+)/.exec(style)?.[1];
   if (weight && (weight === "bold" || weight === "bolder" || Number(weight) >= 600)) out.push({ type: "bold" });
   if (/font-style\s*:\s*italic/.test(style)) out.push({ type: "italic" });
-  if (/text-decoration[\w-]*\s*:[^;]*underline/.test(style)) out.push({ type: "underline" });
-  if (/text-decoration[\w-]*\s*:[^;]*line-through/.test(style)) out.push({ type: "strike" });
+  const decorations = style.split(";").flatMap((d) => (d.slice(0, d.indexOf(":") + 1).includes("text-decoration") ? [d.slice(d.indexOf(":"))] : []));
+  if (decorations.some((d) => d.includes("underline"))) out.push({ type: "underline" });
+  if (decorations.some((d) => d.includes("line-through"))) out.push({ type: "strike" });
   return out;
 }
 
@@ -484,7 +485,7 @@ function trimInline(nodes: ProseMirrorNode[]): ProseMirrorNode[] {
   for (let i = out.length - 1; i >= 0; i--) {
     const n = out[i]!;
     if (n.type === "text") {
-      n.text = n.text!.replace(/\s+$/, "");
+      n.text = n.text!.trimEnd();
       if (n.text) break;
     } else break;
   }
