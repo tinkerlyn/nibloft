@@ -14,6 +14,7 @@ import { Popover } from "./Popover";
 import { toElement, type MenuAnchor } from "../components/PageMenu";
 import { IconPanel, remember } from "../components/IconPicker";
 import type { useDatabaseActions } from "./hooks";
+import { toastError } from "../components/Toasts";
 
 type Actions = ReturnType<typeof useDatabaseActions>;
 
@@ -69,7 +70,7 @@ export function RowMenu({
 
   const close = (action: () => unknown) => () => {
     onClose();
-    void Promise.resolve(action()).catch((e: Error) => alert(e.message));
+    void Promise.resolve(action()).catch(toastError);
   };
 
   function trash() {

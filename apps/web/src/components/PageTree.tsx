@@ -1,16 +1,18 @@
-import { useState, type DragEvent } from "react";
-import { NavLink, useNavigate } from "react-router-dom";
+import { createContext, memo, useMemo, useRef, useState, type DragEvent, type RefObject } from "react";
+import { createPath, useLocation, useMatch, useNavigate } from "react-router-dom";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import { MoreHorizontal } from "lucide-react";
 import type { PageSummary } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useRefreshPages } from "../lib/queries";
-import { pageTitle, type TreeNode } from "../lib/tree";
-import { hasDocumentBody, t } from "@nibloft/shared";
+import { buildTree, pageTitle, type TreeNode } from "../lib/tree";
+import { currentLocale, hasDocumentBody, t } from "@nibloft/shared";
 import { PageMenu, type MenuAnchor } from "./PageMenu";
 import { TreeActions, TreeArrow } from "./TreeRow";
 import { NewPageControl } from "./TypedCreation";
 import { isTypedBody, PageGlyph } from "../lib/icons";
 import { DRAG_SPACE_TYPE, PendingSpaceMoveDialog, readDraggedSpace, type PendingSpaceMove } from "./SpaceMove";
+import { toastError } from "./Toasts";
 
 export const DRAG_TYPE = "application/x-nibloft-page";
 /** A starred page dragged from the favorites. */
@@ -19,24 +21,58 @@ export const FAVORITE_TYPE = "application/x-nibloft-favorite";
 type DropZone = "before" | "inside" | "after";
 
 interface TreeProps {
-  nodes: TreeNode[];
+  /** Pages of the whole tree. */
+  pages: PageSummary[];
   workspaceId: string;
   /** False for read-only trees (no add, trash or drag). */
   editable: boolean;
-  /** Pages of the whole tree, used to forbid dropping a page into its own subtree. */
-  all: PageSummary[];
 }
 
-export function PageTree(props: TreeProps) {
-  if (props.nodes.length === 0) return <p className="px-2.5 py-1.5 text-xs text-neutral-400">{t("tree.empty")}</p>;
+interface ItemProps extends Omit<TreeProps, "pages"> {
+  node: TreeNode;
+  depth: number;
+  breadcrumb: readonly PageSummary[];
+  /** The page on screen, when it is this one or one below it. */
+  current?: string;
+  /** The language: the session can bring another one, chosen in another tab or on another device. */
+  locale: string;
+  /** What only handlers need: always the latest, without drawing the entries again when it changes. */
+  tree: RefObject<{ pages: PageSummary[]; go: (id: string) => void }>;
+}
+
+/** The pages of the tree, for the open menu. */
+const TreePages = createContext<PageSummary[]>([]);
+
+const currentIn = (node: TreeNode, id?: string): string | undefined =>
+  id && (node.page.id === id || node.children.some((child) => currentIn(child, id))) ? id : undefined;
+
+/**
+ * A space's pages. The tree itself is drawn on every navigation and change to the pages; an entry only when something it
+ * shows changed. So an entry must not use the router's hooks (`Link` and `useNavigate` included): each one follows the
+ * address.
+ */
+export function PageTree({ pages, ...props }: TreeProps) {
+  const nodes = useMemo(() => buildTree(pages), [pages]);
+  const current = useMatch("/page/:id/*")?.params.id;
+  const here = createPath(useLocation());
+  const navigate = useNavigate();
+  const tree = useRef<ItemProps["tree"]["current"]>(null!);
+  // As a link does: the page already on screen is not added to the history again.
+  tree.current = { pages, go: (id) => navigate(`/page/${id}`, { replace: here === `/page/${id}` }) };
+  if (nodes.length === 0) return <p className="px-2.5 py-1.5 text-xs text-neutral-400">{t("tree.empty")}</p>;
   return (
-    <ul className="space-y-0.5">
-      {props.nodes.map((n) => (
-        <PageTreeItem key={n.page.id} node={n} depth={0} {...props} />
-      ))}
-    </ul>
+    <TreePages.Provider value={pages}>
+      <ul className="space-y-0.5">
+        {nodes.map((n) => (
+          <TreeItem key={n.page.id} node={n} depth={0} breadcrumb={[]} current={currentIn(n, current)} locale={currentLocale()} tree={tree} {...props} />
+        ))}
+      </ul>
+    </TreePages.Provider>
   );
 }
+
+/** Each read of the list brings new objects: what they say is compared. */
+const TreeItem = memo(PageTreeItem, (before, after) => replaceEqualDeep(before, after) === before);
 
 function isInside(all: PageSummary[], pageId: string, ancestorId: string): boolean {
   const byId = new Map(all.map((p) => [p.id, p]));
@@ -48,20 +84,12 @@ function isInside(all: PageSummary[], pageId: string, ancestorId: string): boole
   return false;
 }
 
-function PageTreeItem({
-  node,
-  depth,
-  workspaceId,
-  editable,
-  all,
-  breadcrumb = [],
-}: TreeProps & { node: TreeNode; depth: number; breadcrumb?: readonly PageSummary[] }) {
+function PageTreeItem({ node, depth, workspaceId, editable, breadcrumb, current, locale, tree }: ItemProps) {
   const [open, setOpen] = useState(false);
   const [drop, setDrop] = useState<DropZone | null>(null);
   const [menu, setMenu] = useState<MenuAnchor | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [pending, setPending] = useState<PendingSpaceMove | null>(null);
-  const navigate = useNavigate();
   const refresh = useRefreshPages();
   const { page, children } = node;
   const canHaveSubpages = hasDocumentBody(page);
@@ -70,7 +98,7 @@ function PageTreeItem({
   async function rename(title: string) {
     setRenaming(false);
     if (title === page.title) return;
-    await api(`/pages/${page.id}`, { method: "PATCH", body: { title } }).catch((err) => alert(err.message));
+    await api(`/pages/${page.id}`, { method: "PATCH", body: { title } }).catch(toastError);
     await refresh();
   }
 
@@ -86,7 +114,7 @@ function PageTreeItem({
     const zone = zoneFor(e);
     setDrop(null);
     const draggedId = e.dataTransfer.getData(DRAG_TYPE);
-    if (!draggedId || draggedId === page.id || isInside(all, page.id, draggedId)) return;
+    if (!draggedId || draggedId === page.id || isInside(tree.current.pages, page.id, draggedId)) return;
     // From another space's tree: asked first, since who can see it changes.
     const source = readDraggedSpace(e.dataTransfer);
     const crossing = !!source && source.workspaceId !== workspaceId;
@@ -95,7 +123,7 @@ function PageTreeItem({
       body = { parentId: page.id };
       setOpen(true);
     } else {
-      const siblings = all.filter((p) => p.parentId === page.parentId && p.id !== draggedId).sort((a, b) => a.position - b.position);
+      const siblings = tree.current.pages.filter((p) => p.parentId === page.parentId && p.id !== draggedId).sort((a, b) => a.position - b.position);
       const idx = siblings.findIndex((p) => p.id === page.id);
       body = { parentId: page.parentId, index: zone === "before" ? idx : idx + 1 };
     }
@@ -103,7 +131,7 @@ function PageTreeItem({
       setPending({ page: { id: draggedId, title: source.title, workspaceId: source.workspaceId }, to: workspaceId, ...body });
       return;
     }
-    await api(`/pages/${draggedId}/move`, { method: "POST", body }).catch((err) => alert(err.message));
+    await api(`/pages/${draggedId}/move`, { method: "POST", body }).catch(toastError);
     await refresh();
   }
 
@@ -164,15 +192,19 @@ function PageTreeItem({
             >
               {glyph}
             </button>
-            <NavLink
-              to={`/page/${page.id}`}
-              className={({ isActive }) =>
-                `flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-1.5 py-1.5 text-sm touch:min-h-11 ${isActive ? "font-medium" : ""}`
-              }
+            <a
+              href={`/page/${page.id}`}
+              aria-current={current === page.id ? "page" : undefined}
+              onClick={(e) => {
+                if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                e.preventDefault();
+                tree.current.go(page.id);
+              }}
+              className={`flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-1.5 py-1.5 text-sm touch:min-h-11 ${current === page.id ? "font-medium" : ""}`}
             >
               <span className={`shrink-0 text-center touch:hidden ${page.icon && isTypedBody(page.pageType) ? "min-w-4" : "w-4"}`}>{glyph}</span>
               <span className="truncate">{pageTitle(page.title)}</span>
-            </NavLink>
+            </a>
           </>
         )}
         <TreeActions>
@@ -194,26 +226,31 @@ function PageTreeItem({
               parentBreadcrumb={breadcrumb}
               onCreated={(id) => {
                 setOpen(true);
-                navigate(`/page/${id}`);
+                tree.current.go(id);
               }}
             />
           )}
         </TreeActions>
       </div>
       {pending && <PendingSpaceMoveDialog move={pending} onClose={() => setPending(null)} />}
-      {menu && <PageMenu page={page} all={all} anchor={menu} editable={editable} onClose={() => setMenu(null)} onRename={() => setRenaming(true)} />}
+      {menu && (
+        <TreePages.Consumer>
+          {(all) => <PageMenu page={page} all={all} anchor={menu} editable={editable} onClose={() => setMenu(null)} onRename={() => setRenaming(true)} />}
+        </TreePages.Consumer>
+      )}
       {open && children.length > 0 && (
         <ul className="nt-unfold mt-0.5 space-y-0.5">
           {children.map((c) => (
-            <PageTreeItem
+            <TreeItem
               key={c.page.id}
               node={c}
               depth={depth + 1}
               workspaceId={workspaceId}
               editable={editable}
-              all={all}
-              nodes={[]}
               breadcrumb={[...breadcrumb, page]}
+              current={currentIn(c, current)}
+              locale={locale}
+              tree={tree}
             />
           ))}
         </ul>

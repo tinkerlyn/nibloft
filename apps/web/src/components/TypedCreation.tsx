@@ -19,6 +19,7 @@ import { ActionMenu, actionItem } from "./ActionMenu";
 import { TemplateGallery } from "./TemplateGallery";
 import { Button, Field, Modal } from "./ui";
 import { YourStorage } from "./YourStorage";
+import { toastError } from "./Toasts";
 
 type Destination = { workspaceId: string; parentId?: string } | { databaseId: string; prefill: NewRowValues };
 type OptionalType = (typeof OPTIONAL_PAGE_TYPES)[number];
@@ -67,7 +68,7 @@ export function useTypedCreation(enabled = true) {
             );
       created(id, destination, onCreated);
     } catch (error) {
-      alert(error instanceof Error ? error.message : String(error));
+      toastError(error);
     } finally {
       working.current = false;
     }

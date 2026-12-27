@@ -2,6 +2,7 @@ import { actionSections, type ActionSection } from "@nibloft/shared";
 export { matchActions, normalize } from "@nibloft/shared";
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { getFocusedPane, usePane, type PaneId } from "./panes";
+import { toastError } from "../components/Toasts";
 
 /**
  * The actions of the command palette (Ctrl+K). Each part of the app registers the ones it offers where it is
@@ -83,7 +84,5 @@ export function rememberAction(id: string) {
 /** Does the action and remembers it as the most recent. */
 export function runAction(action: Action) {
   rememberAction(action.id);
-  void Promise.resolve()
-    .then(action.run)
-    .catch((e: unknown) => alert(e instanceof Error ? e.message : String(e)));
+  void Promise.resolve().then(action.run).catch(toastError);
 }

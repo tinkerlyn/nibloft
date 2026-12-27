@@ -1,12 +1,14 @@
 import { MutationObserver, QueryClient, QueryObserver } from "@tanstack/react-query";
 import type { CellValue, DatabaseData, DatabaseRow } from "@nibloft/shared";
 import { beforeEach, expect, it, vi } from "vitest";
+import { toastError } from "../src/components/Toasts";
 import { cellMutation, databaseQuery, dbKey, pendingCells, rowFromDatabase, rowKey, type RowData } from "../src/database/hooks";
 import { ApiError } from "../src/lib/api";
 import { sendOrQueue } from "../src/lib/offline";
 import { showSavedPage } from "../src/lib/queries";
 
 vi.hoisted(() => vi.stubGlobal("document", { querySelector: () => null, documentElement: { style: {} }, visibilityState: "visible" }));
+vi.mock("../src/components/Toasts", () => ({ toastError: vi.fn() }));
 vi.mock("../src/lib/offline", async (importOriginal) => ({ ...(await importOriginal<typeof import("../src/lib/offline")>()), sendOrQueue: vi.fn() }));
 vi.mock("../src/lib/resource-authorization", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/lib/resource-authorization")>()),
@@ -54,7 +56,7 @@ beforeEach(async () => {
   offline = false;
   patches = [];
   const offlineRows = server.rows;
-  vi.stubGlobal("alert", vi.fn());
+  vi.mocked(toastError).mockClear();
   vi.stubGlobal(
     "fetch",
     vi.fn(async (_url: string, init: RequestInit) => {
@@ -154,10 +156,23 @@ it("puts the old value back, with the message, when the server refuses", async (
   expect(shown("a")).toBe("done");
   patches[0]!.refuse(new ApiError(423, "locked", "This page is locked"));
   await settled();
-  expect(alert).toHaveBeenCalledExactlyOnceWith("This page is locked");
+  expect(toastError).toHaveBeenCalledOnce();
+  expect(vi.mocked(toastError).mock.calls[0]![0]).toMatchObject({ message: "This page is locked" });
   expect(shown("a")).toBe("todo");
   expect(kept().rows[0]!.values.state).toBe("todo");
   expect(qc.getQueryState(rowKey("a"))!.isInvalidated).toBe(true);
+});
+
+it("keeps the same objects for what an edit doesn't change, so that only its row is drawn again", async () => {
+  const before = kept();
+  edit("done");
+  await settled();
+  patches[0]!.answer(change("a", { state: "done" }));
+  await settled();
+  const after = kept();
+  expect(after.rows[0]).not.toBe(before.rows[0]);
+  expect(after.rows[1]).toBe(before.rows[1]);
+  for (const key of ["properties", "people", "related", "rollupTargets"] as const) expect(after[key]).toBe(before[key]);
 });
 
 it("leaves an edit kept offline to the queue", async () => {
@@ -168,7 +183,7 @@ it("leaves an edit kept offline to the queue", async () => {
   await settled();
   expect(pendingCells(qc, "db")).toEqual([]);
   expect(kept()).toBe(before);
-  expect(alert).not.toHaveBeenCalled();
+  expect(toastError).not.toHaveBeenCalled();
 });
 
 it("keeps the last of two edits of a cell, in whatever order they are answered", async () => {

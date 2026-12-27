@@ -29,6 +29,7 @@ import { atLeast } from "@nibloft/shared";
 import { api, apiIfChanged, apiWithSource, createRow, jsonRowType } from "../lib/api";
 import { isQueuedAccessRefusal, observeQueuedPageAccess, sendOrQueue, useOfflineQueue, withQueuedChanges } from "../lib/offline";
 import { hasPageAccessLoss } from "../lib/offline-authorization";
+import { toastError } from "../components/Toasts";
 
 export const dbKey = (id: string) => ["database", id] as const;
 /** A linked view's copy: the same database with that block's views (refreshed along with the database's key). */
@@ -192,10 +193,11 @@ export const cellMutation = (qc: QueryClient, id: string) =>
       if (!res) return;
       const { row, related, people } = res;
       const later = answeredLater(cellMutations(qc, id), edit);
+      // The same objects when the answer names nobody and nothing new: every cell on screen is given them.
       const merge = <T extends Pick<DatabaseData, "related" | "people">>(d: T) => ({
         ...d,
-        related: { ...d.related, ...related },
-        people: { ...d.people, ...people },
+        related: replaceEqualDeep(d.related, { ...d.related, ...related }),
+        people: replaceEqualDeep(d.people, { ...d.people, ...people }),
       });
       // The answers can come in another order than the edits: an older one only brings its own cell, if still current.
       const updated = (r: DatabaseRow, properties: DatabaseProperty[]) =>
@@ -222,7 +224,7 @@ export const cellMutation = (qc: QueryClient, id: string) =>
       void qc.invalidateQueries({ predicate: (q) => again(q) || (q.queryKey[0] === "database" && (q.queryKey[1] !== id || touchesOtherRows)) });
     },
     onError: (err, { rowId }) => {
-      alert(err instanceof Error ? err.message : String(err));
+      toastError(err);
       void qc.invalidateQueries({ queryKey: dbKey(id) });
       void qc.invalidateQueries({ queryKey: rowKey(rowId) });
     },
@@ -260,7 +262,7 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
         rows.splice(after === null ? 0 : rows.findIndex((r) => r.id === after) + 1, 0, row);
         return { ...d, related: { ...d.related, ...related }, people: { ...d.people, ...people }, rows };
       }),
-    onError: (err) => alert(err instanceof Error ? err.message : String(err)),
+    onError: toastError,
   });
 
   /** Copies a row right after it. */
@@ -275,7 +277,7 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
       // Two-way relations show the copy in other databases.
       return qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === "database" });
     },
-    onError: (err) => alert(err instanceof Error ? err.message : String(err)),
+    onError: toastError,
   });
 
   /** Moves a row right after another one (null: first), in the manual order. */
@@ -290,7 +292,7 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
         return { ...d, rows };
       }),
     onError: (err) => {
-      alert(err instanceof Error ? err.message : String(err));
+      toastError(err);
       return refresh();
     },
   });
@@ -300,7 +302,7 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
     mutationFn: ({ rowId, icon }: { rowId: string; icon: string | null }) => api(`/pages/${rowId}`, { method: "PATCH", body: { icon } }),
     onMutate: ({ rowId, icon }) => patch((d) => ({ ...d, rows: d.rows.map((r) => (r.id === rowId ? { ...r, icon } : r)) })),
     onSettled: refresh,
-    onError: (err) => alert(err instanceof Error ? err.message : String(err)),
+    onError: toastError,
   });
 
   const addProperty = useMutation({
@@ -311,7 +313,7 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
       // Rollups are computed by the server; a two-way relation adds a column elsewhere.
       if (property.type === "rollup" || property.type === "relation") return qc.invalidateQueries({ queryKey: ["database"] });
     },
-    onError: (err) => alert(err instanceof Error ? err.message : String(err)),
+    onError: toastError,
   });
 
   const updateProperty = useMutation({
@@ -321,7 +323,7 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
       patch((d) => ({ ...d, properties: d.properties.map((p) => (p.id === propId ? { ...p, ...(name ? { name } : {}), ...(config ? { config } : {}) } : p)) })),
     // Type changes convert values on the server: reload everything.
     onSettled: refresh,
-    onError: (err) => alert(err instanceof Error ? err.message : String(err)),
+    onError: toastError,
   });
 
   const deleteProperty = useMutation({
@@ -335,7 +337,7 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
       api(`/databases/${id}/views/${viewId}`, { method: "PATCH", body }),
     onMutate: ({ viewId, ...changes }) => patch((d) => ({ ...d, views: d.views.map((v) => (v.id === viewId ? { ...v, ...changes } : v)) })),
     onError: (err) => {
-      alert(err instanceof Error ? err.message : String(err));
+      toastError(err);
       return refresh();
     },
   });
@@ -343,7 +345,7 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
   const createView = useMutation({
     mutationFn: (body: { name: string; type: ViewType; duplicateOf?: string }) => api<{ view: DatabaseViewInfo }>(`/databases/${id}/views`, { method: "POST", body: owner ? { ...body, owner } : body }),
     onSuccess: ({ view }) => patch((d) => ({ ...d, views: [...d.views, view] })),
-    onError: (err) => alert(err instanceof Error ? err.message : String(err)),
+    onError: toastError,
   });
 
   const deleteView = useMutation({
@@ -356,7 +358,7 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
   const setStructure = useMutation({
     mutationFn: (body: { subItems?: boolean; dependencies?: boolean }) => api(`/databases/${id}/structure`, { method: "PUT", body }),
     onSettled: refresh,
-    onError: (err) => alert(err instanceof Error ? err.message : String(err)),
+    onError: toastError,
   });
 
   return { setStructure, updateCell, addRow, insertRow, duplicateRow, moveRow, setRowIcon, deleteRows, addProperty, updateProperty, deleteProperty, updateView, createView, deleteView, refresh };

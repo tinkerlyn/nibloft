@@ -31,6 +31,7 @@ import { databaseQuery, dbKey, useDatabaseList } from "./hooks";
 import { Popover } from "./Popover";
 import { copyText } from "../lib/browser";
 import { pageIcon } from "../lib/icons";
+import { toastError } from "../components/Toasts";
 
 export interface Loaded {
   source: CalendarSource;
@@ -124,7 +125,7 @@ export function CalendarBlockView({ node, updateAttributes, editor, extension }:
     try {
       await sendOrQueue(`/databases/${item.data.id}/rows/${entry.row.id}`, { values: { [prop.id]: next } });
     } catch (err) {
-      alert(err instanceof Error ? err.message : String(err));
+      toastError(err);
     }
     await qc.invalidateQueries({ queryKey: dbKey(item.data.id) });
   };

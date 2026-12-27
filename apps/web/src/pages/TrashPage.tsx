@@ -6,6 +6,7 @@ import { useRefreshPages, useWorkspaces } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
 import { Button } from "../components/ui";
 import { RowGlyph } from "../lib/icons";
+import { toastError } from "../components/Toasts";
 
 const dateFmt = () => new Intl.DateTimeFormat(intlLocale(), { dateStyle: "medium", timeStyle: "short" });
 
@@ -26,7 +27,7 @@ export function TrashPage() {
 
   async function restore(id: string) {
     // A row comes back only into its database: the server says to restore that first.
-    await api(`/pages/${id}/restore`, { method: "POST" }).catch((err: Error) => alert(err.message));
+    await api(`/pages/${id}/restore`, { method: "POST" }).catch(toastError);
     await refresh();
   }
   async function destroy(p: TrashedPage) {

@@ -1,0 +1,97 @@
+import { QueryClient, QueryClientProvider, replaceEqualDeep } from "@tanstack/react-query";
+import { setDateOrder, setLocaleResolver, type DatabaseData, type PageSummary } from "@nibloft/shared";
+import type { ComponentType } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, expect, it, vi } from "vitest";
+import { PageTree } from "../src/components/PageTree";
+import { TableView } from "../src/database/DatabaseTable";
+
+// What the entries of the sidebar, and the rows and cells of a table, are given each time they could be drawn again.
+const { given } = vi.hoisted(() => ({ given: [] as { name: string; props: Record<string, unknown> }[] }));
+vi.mock("react", async (importOriginal) => {
+  const react = await importOriginal<typeof import("react")>();
+  const memo = (Component: ComponentType<Record<string, unknown>>) => (props: Record<string, unknown>) => {
+    given.push({ name: Component.name, props });
+    return react.createElement(Component, props);
+  };
+  return { ...react, memo };
+});
+vi.mock("../src/lib/branding", () => ({}));
+vi.mock("../src/lib/i18n", () => ({ setLocale: () => {} }));
+vi.mock("../src/lib/mobile", () => ({ useIsMobile: () => false, useIsTouch: () => false }));
+vi.mock("../src/lib/print", () => ({ usePrinting: () => false }));
+vi.mock("../src/lib/session", () => ({ useSession: () => ({ user: null }) }));
+vi.mock("../src/plugins/registry", () => ({ usePluginPropertyTypes: () => [] }));
+vi.mock("../src/components/PageMenu", () => ({ PageMenu: () => null }));
+vi.mock("../src/components/SpaceMove", () => ({ DRAG_SPACE_TYPE: "space", PendingSpaceMoveDialog: () => null, readDraggedSpace: () => null }));
+vi.mock("../src/components/TypedCreation", () => ({ NewPageControl: () => null }));
+vi.mock("../src/database/NewRowControl", () => ({ NewRowControl: () => null }));
+
+const row = { id: "a", title: "First", pageType: "document", icon: null, values: { name: "First", day: { start: "2026-03-04" } }, cover: null, coverPosition: 0, createdAt: "", updatedAt: "", createdBy: null };
+const data: DatabaseData = {
+  id: "db",
+  title: "Roadmap",
+  icon: null,
+  role: "editor",
+  locked: false,
+  properties: [
+    { id: "name", name: "Name", type: "title", config: {}, position: 0 },
+    { id: "day", name: "Day", type: "date", config: {}, position: 1 },
+  ],
+  views: [{ id: "v", name: "All", type: "table", config: {}, position: 0 }],
+  rows: [row],
+  people: {},
+  related: {},
+  rollupTargets: {},
+  templates: [],
+  defaultTemplateId: null,
+};
+const page = (): PageSummary => ({ id: "a", pageType: "document", kind: "page", workspaceId: "space", parentId: null, title: "Page", icon: null, position: 0 });
+const rowHref = () => "/page/a";
+const ctx = { ...data, me: null };
+const screens = {
+  // Each read of the list of pages brings new objects.
+  "the sidebar": () => <PageTree pages={[page()]} workspaceId="space" editable />,
+  "a table": () => <TableView data={data} actions={{} as never} rowHref={rowHref} view={data.views[0]} ctx={ctx} rows={data.rows} />,
+};
+
+function draw(screen: keyof typeof screens) {
+  given.length = 0;
+  renderToStaticMarkup(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>{screens[screen]()}</MemoryRouter>
+    </QueryClientProvider>,
+  );
+  return given.filter(({ name }) => ["PageTreeItem", "TableRow", "TableCell"].includes(name));
+}
+/** The props that say something else from one drawing to the next (a function is only equal to itself). */
+function changed(screen: keyof typeof screens, between = () => {}) {
+  const before = draw(screen);
+  between();
+  const after = draw(screen);
+  expect(after.length).toBe(before.length);
+  return after.map(({ name, props }, i) => [name, Object.keys(props).filter((key) => replaceEqualDeep(before[i]!.props[key], props[key]) !== before[i]!.props[key])]);
+}
+
+afterEach(() => {
+  setLocaleResolver(() => "en");
+  setDateOrder(null);
+});
+
+// `tree` and `on` are refs: the same objects for as long as the sidebar or the table is on screen.
+it("gives entries, rows and cells nothing new when nothing changed", () => {
+  expect(changed("the sidebar")).toEqual([["PageTreeItem", ["tree"]]]);
+  expect(changed("a table")).toEqual([["TableRow", ["on"]], ["TableCell", ["on"]], ["TableCell", ["on"]]]);
+});
+
+it("draws them again in a language chosen in another tab", () => {
+  const french = () => setLocaleResolver(() => "fr");
+  expect(changed("the sidebar", french)).toEqual([["PageTreeItem", ["locale", "tree"]]]);
+  setLocaleResolver(() => "en");
+  expect(changed("a table", french)).toEqual([["TableRow", ["locale", "on"]], ["TableCell", ["locale", "on"]], ["TableCell", ["locale", "on"]]]);
+});
+
+it("draws rows and cells again with an order of dates chosen in another tab", () => {
+  expect(changed("a table", () => setDateOrder("dmy"))).toEqual([["TableRow", ["locale", "on"]], ["TableCell", ["locale", "on"]], ["TableCell", ["locale", "on"]]]);
+});

@@ -8,6 +8,7 @@ import type { useDatabaseActions } from "./hooks";
 import { RowTitle } from "../lib/icons";
 import { NewRowControl } from "./NewRowControl";
 import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progressive";
+import { toastError } from "../components/Toasts";
 
 /**
  * Table view on phones: one card per row with its filled-in properties. A tap opens the row,
@@ -48,7 +49,7 @@ export function RowCards({
       const { row } = await actions!.addRow.mutateAsync(newRowValues(ctx, view?.config ?? {}, group));
       navigate(rowHref(row));
     } catch (e) {
-      alert(e instanceof Error ? e.message : String(e));
+      toastError(e);
     }
   }
 
