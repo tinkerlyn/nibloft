@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import type { ProseMirrorNode } from "./collab.js";
 import { fitContent, MAX_CONTENT_DEPTH, MAX_LATEX, passageOf, type Simplified } from "./import-fit.js";
 import { seeker } from "./scan.js";
@@ -600,6 +601,9 @@ const isPluginBlock = (type: string) => /^plugin_[\w-]+$/.test(type) && type.sli
 /** Marks whose only attribute is one of the blocks' colors, never a free CSS value. */
 const COLOR_MARKS = new Set(["textColor", "highlight"]);
 const isOptionColor = (c: unknown) => typeof c === "string" && (OPTION_COLORS as readonly string[]).includes(c);
+
+/** Markdown written to a page by a request or a button: more is refused, as nobody would see that a part is missing. */
+export const markdownBody = z.object({ markdown: z.string().max(2_000_000).optional() });
 
 export class ContentError extends Error {}
 

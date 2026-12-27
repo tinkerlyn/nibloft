@@ -31,7 +31,7 @@ import { commitFileCellUploads, isFileCellCommit, prepareFileCellUpload } from "
 import { duplicateRow } from "../row-duplication.js";
 import { writeInitialContent, type ProseMirrorNode } from "../collab.js";
 import { recordAgentVersion } from "../history.js";
-import { parseMarkdown } from "../markdown-in.js";
+import { markdownBody, parseMarkdown } from "../markdown-in.js";
 import {
   collectPeople,
   assignUniqueIds,
@@ -505,6 +505,7 @@ export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply
   const type = declaredPageType(raw);
   const input = parseBody(createRowInput, type === "file" ? { ...raw, pageType: undefined } : raw);
   const markdown = typeof raw?.markdown === "string" && raw.markdown.trim() ? raw.markdown : undefined;
+  parseBody(markdownBody, { markdown });
   const databaseId = (req.params as { id?: string }).id ?? parseBody(z.object({ databaseId: z.string().min(1).max(200) }), req.query).databaseId;
   const offline = offlineSurfaceCreate(req, type, user.id, databaseId);
   const mobile = contentAdmin ? mobileRowTemplateReceipt(req, reply, databaseId) : undefined;
