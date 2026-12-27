@@ -30,6 +30,7 @@ import { api, apiIfChanged, apiWithSource, createRow, jsonRowType } from "../lib
 import { isQueuedAccessRefusal, observeQueuedPageAccess, sendOrQueue, useOfflineQueue, withQueuedChanges } from "../lib/offline";
 import { hasPageAccessLoss } from "../lib/offline-authorization";
 import { toastError } from "../components/Toasts";
+import { useChangePolling } from "../lib/live-stream";
 
 export const dbKey = (id: string) => ["database", id] as const;
 /** A linked view's copy: the same database with that block's views (refreshed along with the database's key). */
@@ -113,6 +114,7 @@ export const databaseQuery = (id: string, owner?: ViewOwner | null) =>
 export function useDatabase(id: string, owner?: ViewOwner | null) {
   const { pending, locked } = useOfflineQueue();
   const withEdits = useCellEdits(id);
+  const polling = useChangePolling("database", 5000);
   return useQuery({
     ...databaseQuery(id, owner),
     // Cells on their way to the server, or changed offline, show their new value until the server has them.
@@ -122,7 +124,7 @@ export function useDatabase(id: string, owner?: ViewOwner | null) {
         : undefined,
     enabled: !!id,
     // Picks up changes made by other people.
-    refetchInterval: () => (document.visibilityState === "visible" ? 5000 : false),
+    ...polling,
   });
 }
 
@@ -188,7 +190,7 @@ export const cellMutation = (qc: QueryClient, id: string) =>
     mutationKey: cellEditKey(id),
     // Kept for later when the server can't be reached.
     mutationFn: ({ rowId, propId, value, pluginId }: CellEdit) =>
-      sendOrQueue<RowResponse>(`/databases/${id}/rows/${rowId}`, { values: { [propId]: value } }, pluginId),
+      sendOrQueue<RowResponse>(`/databases/${id}/rows/${rowId}`, { values: { [propId]: value } }, pluginId, true),
     onSuccess: (res, edit) => {
       if (!res) return;
       const { row, related, people } = res;

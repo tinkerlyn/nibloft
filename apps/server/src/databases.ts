@@ -313,7 +313,7 @@ const READS_CLOCK = /\b(now|today)\s*\(/i;
 /**
  * A short tag that changes whenever what loadDatabase answers may change: the database, its columns, views, rows and
  * row templates, the databases its relations read, the names of people, the reader's access and language. Computed
- * with a few aggregate queries (no row is loaded), so that the app's refresh every few seconds costs almost nothing
+ * with a few aggregate queries (no row is loaded), so that asking again now and then costs almost nothing
  * when nothing changed, whatever the number of rows.
  */
 export function databaseVersion(db: DbLike, page: Pick<PageMeta, "id">, role: PageRole, canRead: CanRead): string {

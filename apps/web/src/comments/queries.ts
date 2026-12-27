@@ -1,6 +1,7 @@
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CommentNotification, CommentThread } from "@nibloft/shared";
 import { api } from "../lib/api";
+import { useChangePolling } from "../lib/live-stream";
 
 export const commentsKey = (pageId: string) => ["comments", pageId] as const;
 export const commentNotificationsKey = ["comment-notifications"] as const;
@@ -11,11 +12,11 @@ export const commentsQuery = (pageId: string) =>
     queryFn: async () => (await api<{ threads: CommentThread[] }>(`/pages/${pageId}/comments`)).threads,
   });
 
-/** A page's comment threads, refreshed now and then to see the others' comments. */
+/** A page's comment threads, refreshed when others comment. */
 export function useComments(pageId: string, enabled = true) {
   return useQuery({
     ...commentsQuery(pageId),
-    refetchInterval: 20_000,
+    ...useChangePolling("comments", 20_000),
     enabled,
   });
 }

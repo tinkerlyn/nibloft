@@ -236,7 +236,7 @@ describe("answers of the API", () => {
     expect(res.headers.get("content-type")).toBe("text/event-stream");
     expect(res.headers.get("content-encoding")).toBeNull();
     const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
-    expect((await reader.read()).value).toBe("retry: 5000\n\n");
+    expect((await reader.read()).value).toMatch(/^retry: 5000\n\n/);
     await boris.createPage(await boris.personalWorkspace(), "New");
     app.liveEvents.flush();
     // An event still waiting from the account's creation may come first.

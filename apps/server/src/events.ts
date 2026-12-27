@@ -1,8 +1,9 @@
-import type { FastifyInstance, FastifyPluginAsync } from "fastify";
+import type { FastifyInstance, FastifyPluginAsync, FastifyRequest } from "fastify";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { ServerResponse } from "node:http";
 import type { Db } from "./db/index.js";
 import { requireUser, unauthorized } from "./http.js";
-import { getChain, getPageRole, isTrashed, roleFromChain, type ChainEntry } from "./permissions.js";
+import { getChain, getPageRole, isTrashed, pageRolesFromChains, roleFromChain, type ChainEntry } from "./permissions.js";
 import { requestCredential, resolveCredential } from "./request-credentials.js";
 import { guestsAllowed, isGuest } from "./guests.js";
 import { guestPolicyJournalScope, installGuestPolicyJournal } from "./guest-policy-sql.js";
@@ -17,6 +18,8 @@ const MAX_STREAMS = 32;
  * - "pages": the page tree of a space changed (a page added, renamed, moved, trashed…);
  * - "access": the spaces or the pages shared with you changed;
  * - "page": a page was locked or unlocked, so that open tabs show it read-only (or editable) at once;
+ * - "database": the rows, cells, columns or views of a database changed (what is typed in a row's page doesn't count);
+ * - "comments": the comments of a page changed;
  * - "annotations": the annotations of an attached file changed: readers showing it ask what changed (GET …?since=).
  * The tab asks for the changes with its usual access checks. Plugins can also send their own data to one user.
  */
@@ -24,19 +27,27 @@ export type LiveEvent =
   | { type: "pages"; workspaceId: string }
   | { type: "access" }
   | { type: "page"; pageId: string }
+  | { type: "database"; pageId: string }
+  | { type: "comments"; pageId: string }
   | { type: "surface"; pageId: string; seq: number }
   | { type: "annotations"; attachmentId: string }
   | { type: "plugin"; pluginId: string; data: unknown };
+
+type Reach = { chain: ChainEntry[]; roleOf: ReturnType<typeof pageRolesFromChains> };
+
+/** A tab, by the id it gives itself: only ever compared with the tabs of the same person. */
+const tabOf = (userId: string | undefined, id: unknown) => (userId && typeof id === "string" && /^[\w-]{8,64}$/.test(id) ? `${userId} ${id}` : null);
 
 /**
  * Tells the people concerned when the page tree changes. The changes are caught by triggers of the database itself,
  * so every way of changing pages (the interface, the API, agents, buttons, automations, imports) is covered.
  */
-export function createLiveEvents(db: Db) {
+export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: string) => void }) {
   const sqlite = db.$client;
   type Connection = {
     res: ServerResponse;
     credential: ReturnType<typeof requestCredential>;
+    tab: string | null;
     close(force?: boolean): void;
   };
   const clients = new Map<string, Set<Connection>>();
@@ -48,13 +59,21 @@ export function createLiveEvents(db: Db) {
   const createdRows = new Set<string>();
   const changedFiles = new Set<string>();
   const changedSurfaces = new Set<string>();
+  const changedComments = new Set<string>();
+  // With the tab that made all the changes of the burst and was answered with their result (`answeredTo`), if any. For
+  // the views of a linked view, the id of the page showing it follows the database's.
+  const changedDatabases = new Map<string, string | null>();
+  let answered: { databaseId: string; tab: string } | null = null;
   let timer: NodeJS.Timeout | null = null;
+  // The timer starts in the request that makes the first change of a burst: what its token or plugin may reach says
+  // nothing of the people told.
+  const outside = AsyncLocalStorage.snapshot();
 
   // A credential is checked once per flush, however many hints and open tabs it has.
   let admitted: Map<string, { scope: TokenScope | null } | null> | null = null;
   // Who could read a page: the members of its space and the people it or an ancestor is shared with (directly or
-  // through a group). `send` then checks each of their connections exactly, so a hint about one page costs a few
-  // queries per reader rather than per open stream on the instance.
+  // through a group). Their roles are read together for those signed in; `send` checks each connection exactly, so a hint
+  // about one page costs a few queries, and one per session or token, rather than some per open stream on the instance.
   const readers = sqlite.prepare(
     `SELECT user_id AS userId FROM effective_workspace_members WHERE workspace_id = ?
      UNION SELECT user_id FROM effective_page_permissions WHERE page_id IN (SELECT value FROM json_each(?))`,
@@ -63,7 +82,8 @@ export function createLiveEvents(db: Db) {
     const chain = getChain(db, pageId);
     if (!chain.length || isTrashed(chain)) return null;
     const ids = (readers.all(chain[0].workspaceId, JSON.stringify(chain.map((entry) => entry.id))) as { userId: string }[]).map((r) => r.userId);
-    return { chain, users: ids.filter((userId) => clients.has(userId)) };
+    const users = ids.filter((userId) => clients.has(userId));
+    return { chain, users, roleOf: withoutTokenScope(() => pageRolesFromChains(db, users, new Map([[pageId, chain]]))) };
   };
 
   const flush = () => {
@@ -92,6 +112,10 @@ export function createLiveEvents(db: Db) {
     renamedSpaces.clear();
     changedPages.clear();
     changedFiles.clear();
+    const databaseChanges = [...changedDatabases];
+    changedDatabases.clear();
+    const commented = [...changedComments];
+    changedComments.clear();
     if (!clients.size) return changedUsers.clear();
     const audience = sqlite.prepare(
       `SELECT user_id AS userId FROM effective_workspace_members WHERE workspace_id = ?
@@ -130,13 +154,13 @@ export function createLiveEvents(db: Db) {
     for (const userId of users) send(userId, { type: "access" });
     for (const pageId of lockedPages) {
       const found = reach(pageId);
-      for (const userId of found?.users ?? []) send(userId, { type: "page", pageId }, true, found!.chain);
+      for (const userId of found?.users ?? []) send(userId, { type: "page", pageId }, true, found!);
     }
     const surfaceOf = sqlite.prepare("SELECT seq FROM surface_heads WHERE page_id = ?");
     for (const pageId of surfaces) {
       const row = surfaceOf.get(pageId) as { seq: number } | undefined;
       const found = row && reach(pageId);
-      for (const userId of found ? found.users : []) send(userId, { type: "surface", pageId, seq: row!.seq }, false, found!.chain);
+      for (const userId of found ? found.users : []) send(userId, { type: "surface", pageId, seq: row!.seq }, false, found!);
     }
     // A typed row added by any path (upload, copy, import): the "page" hint invalidates the database query too.
     // The trigger fires before commit: check that the row survived, and the reader's access, at delivery.
@@ -150,7 +174,22 @@ export function createLiveEvents(db: Db) {
     // `send` checks each connection's reach of the page it names.
     for (const databaseId of databases) {
       const found = reach(databaseId);
-      for (const userId of found?.users ?? []) send(userId, { type: "page", pageId: databaseId }, false, found!.chain);
+      for (const userId of found?.users ?? []) send(userId, { type: "page", pageId: databaseId }, false, found!);
+    }
+    for (const [changedId, tab] of databaseChanges) {
+      const [databaseId, hostId] = changedId.split(" ") as [string, string?];
+      // The "page" hint just sent has the database read again too.
+      if (databases.has(databaseId) || lockedPages.includes(databaseId)) continue;
+      const found = reach(databaseId);
+      // A linked view belongs to the page showing it: nothing is said of it to who can't read that page.
+      const host = hostId ? reach(hostId) : null;
+      if (hostId && !host) continue;
+      for (const userId of found?.users ?? [])
+        if (!host || host.roleOf(userId, hostId!)) send(userId, { type: "database", pageId: databaseId }, false, found!, tab);
+    }
+    for (const pageId of commented) {
+      const found = reach(pageId);
+      for (const userId of found?.users ?? []) send(userId, { type: "comments", pageId }, false, found!);
     }
     // Annotations: only to the people connected who can read the file's page.
     const pageOf = sqlite.prepare("SELECT page_id AS pageId FROM attachments WHERE id = ?");
@@ -183,8 +222,26 @@ export function createLiveEvents(db: Db) {
     }
   }
 
+  /**
+   * Runs a write (synchronous) whose answer brings the tab that sent it the new state of that database: this tab isn't
+   * told to read it again. Only for a request whose sender puts the whole answer in what it shows.
+   */
+  function answeredTo<T>(req: FastifyRequest, databaseId: string, run: () => T): T {
+    const tab = tabOf(req.user?.id, req.headers["x-nibloft-tab"]);
+    answered = tab ? { databaseId, tab } : null;
+    try {
+      return run();
+    } finally {
+      answered = null;
+    }
+  }
+
   const changed = (kind: string, id: string | null) => {
     if (!id || (kind === "row" && separateRowCreation) || (kind === "new-page" && separatePageCreation)) return null;
+    if (kind === "database") {
+      const tab = answered?.databaseId === id ? answered.tab : null;
+      changedDatabases.set(id, changedDatabases.has(id) && changedDatabases.get(id) !== tab ? null : tab);
+    }
     const queues: Record<string, Set<string>> = {
       space: changedSpaces,
       "new-page": changedSpaces,
@@ -194,11 +251,19 @@ export function createLiveEvents(db: Db) {
       "file-page": createdFiles,
       file: changedFiles,
       surface: changedSurfaces,
+      comments: changedComments,
       user: changedUsers,
     };
     queues[kind]?.add(id);
     // A burst of changes (an import, a copied template) makes one message.
-    timer ??= setTimeout(flush, 150);
+    timer ??= setTimeout(() => {
+      try {
+        outside(flush);
+      } catch (err) {
+        // Nobody waits for it: an error here would end the server. The tabs find what they missed when they next ask.
+        log?.error({ err }, "live events");
+      }
+    }, 150);
     return null;
   };
   sqlite.function("nibloft_changed", { deterministic: false, varargs: false }, changed);
@@ -206,7 +271,40 @@ export function createLiveEvents(db: Db) {
 
   // Temporary triggers: they live with this connection, and need no migration.
   const tree = "title, icon, parent_id, position, deleted_at, workspace_id, kind";
+  // What a database shows of its rows, and of itself. Not the text of a row's page, saved every few seconds while typing.
+  const cells = ["title", "icon", "cover", "cover_position", "props", "position", "parent_id", "deleted_at", "template"];
+  const own = ["title", "icon", "default_template_id", "deleted_at"];
+  const differ = (columns: string[]) => columns.map((c) => `OLD.${c} IS NOT NEW.${c}`).join(" OR ");
+  const parts = { database_properties: "", database_views: "|| coalesce(' ' || #.owner_page_id, '')" };
+  const shown = ["name", "type", "config", "position"];
   sqlite.exec(`
+    CREATE TEMP TRIGGER IF NOT EXISTS live_row_insert AFTER INSERT ON main.pages WHEN NEW.kind = 'row'
+      BEGIN SELECT nibloft_changed('database', NEW.parent_id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_row_update AFTER UPDATE OF ${cells} ON main.pages WHEN NEW.kind = 'row' AND (${differ(cells)})
+      BEGIN SELECT nibloft_changed('database', OLD.parent_id), nibloft_changed('database', NEW.parent_id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_row_delete AFTER DELETE ON main.pages WHEN OLD.kind = 'row' AND OLD.deleted_at IS NULL
+      BEGIN SELECT nibloft_changed('database', OLD.parent_id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_database_update AFTER UPDATE OF ${own} ON main.pages WHEN NEW.kind = 'database' AND (${differ(own)})
+      BEGIN SELECT nibloft_changed('database', NEW.id); END;
+    ${Object.entries(parts)
+      .map(([table, host]) => {
+        const tell = (row: string) => `BEGIN SELECT nibloft_changed('database', ${row}.database_id ${host.replace("#", row)}); END;`;
+        return `
+    CREATE TEMP TRIGGER IF NOT EXISTS live_${table}_insert AFTER INSERT ON main.${table} ${tell("NEW")}
+    CREATE TEMP TRIGGER IF NOT EXISTS live_${table}_update AFTER UPDATE OF ${shown} ON main.${table} WHEN ${differ(shown)} ${tell("NEW")}
+    CREATE TEMP TRIGGER IF NOT EXISTS live_${table}_delete AFTER DELETE ON main.${table} ${tell("OLD")}`;
+      })
+      .join("")}
+    ${(["INSERT", "UPDATE", "DELETE"] as const)
+      .map((op) => {
+        const row = op === "DELETE" ? "OLD" : "NEW";
+        return `
+    CREATE TEMP TRIGGER IF NOT EXISTS live_thread_${op.toLowerCase()} AFTER ${op} ON main.comment_threads
+      BEGIN SELECT nibloft_changed('comments', ${row}.page_id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_comment_${op.toLowerCase()} AFTER ${op} ON main.comments
+      BEGIN SELECT nibloft_changed('comments', page_id) FROM main.comment_threads WHERE id = ${row}.thread_id; END;`;
+      })
+      .join("")}
     CREATE TEMP TRIGGER IF NOT EXISTS live_guest_policy AFTER INSERT ON main.mobile_catalog_changes
       WHEN NEW.entity = 'user_grants' AND NEW.scope_id = '${guestPolicyJournalScope}'
       BEGIN SELECT nibloft_changed('user', NEW.entity_id); END;
@@ -272,21 +370,25 @@ export function createLiveEvents(db: Db) {
     return found;
   }
 
-  /** `chain`: the page's chain when the caller already read it (the page named by a "surface" or "page" event). */
-  function send(userId: string, event: LiveEvent, lock = false, chain?: ChainEntry[]) {
+  /** `known`: what `reach` already read of the page the event names. `except`: a tab not told. */
+  function send(userId: string, event: LiveEvent, lock = false, known?: Reach, except: string | null = null) {
     const tabs = clients.get(userId);
     if (!tabs) return;
     const frame = `data: ${JSON.stringify(event)}\n\n`;
     // Tabs of one session, or of one token, share their role.
     const roles = new Map<string, boolean>();
     for (const connection of tabs) {
+      if (except && connection.tab === except) continue;
       const found = admit(connection);
       if (!found || (found.scope && event.type !== "surface" && !lock)) continue;
-      if (event.type === "surface" || event.type === "page") {
+      if ("pageId" in event) {
         const key = found.scope?.tokenId ?? "";
         if (!roles.has(key)) {
           const role = withoutTokenScope(() =>
-            withTokenScope(found.scope, () => (chain ? roleFromChain(db, userId, chain) : getPageRole(db, userId, event.pageId))),
+            withTokenScope(found.scope, () => {
+              if (!known) return getPageRole(db, userId, event.pageId);
+              return found.scope ? roleFromChain(db, userId, known.chain) : known.roleOf(userId, event.pageId);
+            }),
           );
           roles.set(key, !!role);
         }
@@ -296,7 +398,7 @@ export function createLiveEvents(db: Db) {
     }
   }
 
-  function connect(userId: string, res: ServerResponse, credential: ReturnType<typeof requestCredential> = null) {
+  function connect(userId: string, res: ServerResponse, credential: ReturnType<typeof requestCredential> = null, tabId?: unknown) {
     const set = clients.get(userId) ?? new Set<Connection>();
     // Tabs a sleeping device left behind still count until a write to them fails: the oldest gives way to the newest.
     if (set.size >= MAX_STREAMS) set.values().next().value?.close();
@@ -307,6 +409,7 @@ export function createLiveEvents(db: Db) {
     const connection = {
       res,
       credential,
+      tab: tabOf(userId, tabId),
       close(force = false) {
         disconnect();
         if (force) res.destroy();
@@ -315,10 +418,12 @@ export function createLiveEvents(db: Db) {
     };
     set.add(connection);
     clients.set(userId, set);
+    // The app takes a stream that says nothing for a minute for lost (lib/live.ts); a comment never reaches its code.
+    const beat = credential?.kind === "session" ? "event: ping\ndata: 1\n\n" : ": ping\n\n";
     return {
       disconnect,
       ping() {
-        if (admit(connection) && res.write(": ping\n\n") === false) connection.close(true);
+        if (admit(connection) && res.write(beat) === false) connection.close(true);
       },
     };
   }
@@ -330,7 +435,7 @@ export function createLiveEvents(db: Db) {
   }
 
   return {
-    connect, send, stop, flush, routeRowCreationSeparately, routePageCreationSeparately,
+    connect, send, stop, flush, answeredTo, routeRowCreationSeparately, routePageCreationSeparately,
     accessChanged: (userId: string) => changed("user", userId),
     rowCreated: (id: string) => changed("row", id),
     pageCreated: (workspaceId: string) => changed("space", workspaceId),
@@ -341,12 +446,13 @@ export type LiveEvents = ReturnType<typeof createLiveEvents>;
 
 /** GET /api/events: a stream of server-sent events for the signed-in person. */
 export const liveEventRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
-  app.get("/events", (req, reply) => {
+  // `tab`: an id the tab makes up and repeats in X-Nibloft-Tab (see `answeredTo`).
+  app.get<{ Querystring: { tab?: string } }>("/events", (req, reply) => {
     const user = requireUser(req);
     const credential = requestCredential(req);
     if (!credential) throw unauthorized();
     const res = reply.raw;
-    const stream = app.liveEvents.connect(user.id, res, credential);
+    const stream = app.liveEvents.connect(user.id, res, credential, req.query.tab);
     reply.hijack();
     res.writeHead(200, {
       "content-type": "text/event-stream",
@@ -355,7 +461,9 @@ export const liveEventRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       // Tells nginx not to hold the stream back.
       "x-accel-buffering": "no",
     });
-    res.write("retry: 5000\n\n");
+    // A tab told of these changes need not ask for them every few seconds. A named event: nothing else listens to it.
+    const hello = credential.kind === "session" ? 'event: hello\ndata: {"events":["database","comments"]}\n\n' : "";
+    res.write("retry: 5000\n\n" + hello);
     // Keeps proxies from closing a quiet connection and ends revoked sessions.
     const ping = setInterval(stream.ping, 25_000);
     res.on("close", () => {

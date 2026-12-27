@@ -220,7 +220,9 @@ the same list, naming the routes and places that go away when an administrator s
   with `preloadPlace(path)`. Of the languages, only English is in the app's code; `lib/i18n.ts` loads the person's own
   before anything is drawn. `vite.chunks.ts` keeps the number of files the app starts with small.
 - Data comes through TanStack Query (`lib/queries.ts`, `lib/api.ts`); the server pushes "this changed" events
-  (`lib/live.ts`) that refresh what is on screen.
+  (`lib/live.ts`) that refresh what is on screen. They come from triggers of the SQLite database (`events.ts`), so a new
+  way of changing something needs nothing for it. Databases and comments are also asked for every minute, for what no
+  event tells (the time of the last edit), and more often while there is no stream (`lib/live-stream.ts`).
 - What a link opens is loaded ahead when the pointer rests on it (`lib/prefetch.ts`). Links need nothing for it; anything
   else that opens a place says which with `data-prefetch="/page/<id>"`.
 - Offline (`lib/offline.ts` and the service worker): pages already opened are kept in the browser, page content
