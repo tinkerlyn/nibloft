@@ -734,6 +734,25 @@ describe("import from files", () => {
     expect((await send(20_000)).json()).toMatchObject({ imported: 2 });
   });
 
+  it("names the columns an import into a database leaves out: a name used twice, and no name", async () => {
+    const database = (await boris.post("/api/databases", { workspaceId: ws, title: "Places" })).json().database.id;
+    const send = async (csv: string, createColumns = true) => (await boris.post(`/api/databases/${database}/import`, { csv, createColumns })).json();
+    const long = "c".repeat(150);
+    expect(await send(`Name,Note,note,,${long},${long}\nada,first,second,third,fourth,fifth,sixth`)).toEqual({
+      imported: 1,
+      createdColumns: ["Note", "c".repeat(100)],
+      ignoredColumns: ["note", "#4", long, "#7"],
+    });
+    expect(await send("Name,Note,Note,,Other\nbob,first,second,third,fourth", false)).toEqual({
+      imported: 1,
+      createdColumns: [],
+      ignoredColumns: ["Note", "#4", "Other"],
+    });
+    const { properties, rows } = (await boris.get(`/api/databases/${database}`)).json().database;
+    const note = properties.find((p: { name: string }) => p.name === "Note").id;
+    expect(rows.map((row: { values: Record<string, unknown> }) => row.values[note])).toEqual(["first", "first"]);
+  });
+
   it("imports HTML pages and loose Markdown files at the place chosen", async () => {
     const parent = await boris.createPage(ws, "Archives");
     const html = `<html><head><title>x</title></head><body><article><header><div class="page-header-icon"><span class="icon">🎯</span></div><h1 class="page-title">Objectifs</h1></header>

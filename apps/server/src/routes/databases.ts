@@ -448,6 +448,8 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         const properties = listProperties(connection, database.id);
         const plan = planImport(connection, properties, csv, {
           createColumns: input.createColumns,
+          // The iPad app shows before the import which columns it makes and which it leaves out.
+          namedOnly: true,
           canLink: (p) => canWriteRelation(connection, user.id, p),
         });
         // Named rather than cut: the answer has no place to say that a part of the cell is missing.

@@ -88,14 +88,17 @@ export function preparePageInsert(tx: DbLike, kind: "page" | "row", workspaceId:
  * Turns CSV rows into row values for a database. Columns are matched by name; when no column has the
  * title column's name, the first one is the title. Unknown options are created; people and related
  * rows are found by name (unknown ones are left out). With `createColumns`, a second column of the same name and cells
- * without a column name get columns of their own.
+ * without a column name get columns of their own, unless `namedOnly`.
  */
 export function planImport(
   db: DbLike,
   properties: DatabaseProperty[],
   csv: string[][],
-  /** canLink: whether the user may fill a relation column (sees the other database, may edit it for two-way links). */
-  opts: { createColumns: boolean; canLink: (prop: DatabaseProperty) => boolean },
+  /**
+   * canLink: whether the user may fill a relation column (sees the other database, may edit it for two-way links).
+   * namedOnly: a second column of the same name and cells without a column name are ignored and named as such.
+   */
+  opts: { createColumns: boolean; namedOnly?: boolean; canLink: (prop: DatabaseProperty) => boolean },
 ): ImportPlan {
   const [header = [], ...lines] = csv;
   const byName = new Map(properties.map((p) => [p.name.trim().toLowerCase(), p]));
@@ -129,7 +132,7 @@ export function planImport(
       plan.ignored.push(prop.name);
       return null;
     }
-    if (!opts.createColumns) {
+    if (!opts.createColumns || (opts.namedOnly && (!header[i]?.trim() || byName.has(name.toLowerCase())))) {
       plan.ignored.push(name);
       return null;
     }
@@ -138,7 +141,7 @@ export function planImport(
     const free = freeName(rest ? `#${i + 1}…` : name);
     if (!rest) names[i] = free;
     plan.newColumns.push({ index: i, name: free, type: "text", config: {} });
-    byName.set(free.toLowerCase(), title);
+    for (const known of [name, free]) byName.set(known.toLowerCase(), title);
     return rest ? "rest" : "new";
   });
 
