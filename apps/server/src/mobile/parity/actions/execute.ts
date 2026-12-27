@@ -155,7 +155,7 @@ class ActionExecution {
         const { databaseId } = operation;
         assertLive(requireDatabase(tx, userId, databaseId, "editor", { includeTrashed: true }));
         const row = insertRow(tx, { ...parseBody(createRowInput, { values: operation.values }), id: newUnreservedPageId(tx), databaseId, userId });
-        if (operation.markdown) this.body(tx, userId, row.id, operation.markdown.slice(0, 2_000_000));
+        if (operation.markdown) this.body(tx, userId, row.id, operation.markdown);
         this.deliveries.push({ type: "row_created", rowId: row.id });
         if (!fromAutomation) this.rowChanged(tx, { databaseId, rowId: row.id, before: null, after: rowSnapshot(tx, databaseId, row.id)! });
         const title = tx.select({ title: pages.title }).from(pages).where(eq(pages.id, row.id)).get()!.title;

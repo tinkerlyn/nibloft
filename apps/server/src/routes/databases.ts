@@ -504,7 +504,7 @@ export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply
   const raw = req.body as { pageType?: unknown; markdown?: unknown; content?: unknown } | null;
   const type = declaredPageType(raw);
   const input = parseBody(createRowInput, type === "file" ? { ...raw, pageType: undefined } : raw);
-  const markdown = typeof raw?.markdown === "string" && raw.markdown.trim() ? raw.markdown.slice(0, 2_000_000) : undefined;
+  const markdown = typeof raw?.markdown === "string" && raw.markdown.trim() ? raw.markdown : undefined;
   const databaseId = (req.params as { id?: string }).id ?? parseBody(z.object({ databaseId: z.string().min(1).max(200) }), req.query).databaseId;
   const offline = offlineSurfaceCreate(req, type, user.id, databaseId);
   const mobile = contentAdmin ? mobileRowTemplateReceipt(req, reply, databaseId) : undefined;

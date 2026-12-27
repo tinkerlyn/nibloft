@@ -224,6 +224,16 @@ describe("personal API tokens", () => {
 });
 
 describe("page content", () => {
+  it("of a new row is kept to its end, however long", async () => {
+    const database = (await boris.post("/api/databases", { workspaceId: personal, title: "Notes" })).json().database.id;
+    const markdown = `${`${"mot ".repeat(5000)}\n\n`.repeat(101)}La fin`;
+    expect(markdown.length).toBeGreaterThan(2_000_000);
+    const created = await boris.post(`/api/databases/${database}/rows`, { values: {}, markdown });
+    expect(created.statusCode, created.body).toBe(200);
+    const content = (await boris.get(`/api/pages/${created.json().row.id}/content`)).json();
+    expect(content.markdown.trim().endsWith("La fin")).toBe(true);
+  });
+
   it("is written and read as Markdown", async () => {
     const { client } = await makeToken([personal], false);
     const created = await client.post("/api/pages", {
