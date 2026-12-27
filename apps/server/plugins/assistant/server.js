@@ -27,6 +27,7 @@ const TEXTS = {
     noPage: "You can't read this page.",
     pageTooLong: "The page is too long to be sent (at most {max} characters).",
     noAccess: "You can't edit this page.",
+    unknownAction: "Unknown action.",
     empty: "Select some text first.",
     tooLong: "The selection is too long (at most {max} characters).",
     noQuestion: "Type a question.",
@@ -63,6 +64,7 @@ const TEXTS = {
     noPage: "Vous ne pouvez pas lire cette page.",
     pageTooLong: "La page est trop longue pour être envoyée ({max} caractères au plus).",
     noAccess: "Vous ne pouvez pas modifier cette page.",
+    unknownAction: "Action inconnue.",
     empty: "Sélectionnez d'abord du texte.",
     tooLong: "La sélection est trop longue ({max} caractères au plus).",
     noQuestion: "Tapez une question.",
@@ -101,6 +103,7 @@ const TEXTS = {
     noPage: "Sie können diese Seite nicht lesen.",
     pageTooLong: "Die Seite ist zu lang zum Senden (höchstens {max} Zeichen).",
     noAccess: "Sie können diese Seite nicht bearbeiten.",
+    unknownAction: "Unbekannte Aktion.",
     empty: "Wählen Sie zuerst Text aus.",
     tooLong: "Die Auswahl ist zu lang (höchstens {max} Zeichen).",
     noQuestion: "Geben Sie eine Frage ein.",
@@ -138,6 +141,7 @@ const TEXTS = {
     noPage: "No puede leer esta página.",
     pageTooLong: "La página es demasiado larga para enviarla ({max} caracteres como máximo).",
     noAccess: "No puede editar esta página.",
+    unknownAction: "Acción desconocida.",
     empty: "Seleccione primero un texto.",
     tooLong: "La selección es demasiado larga ({max} caracteres como máximo).",
     noQuestion: "Escriba una pregunta.",
@@ -174,6 +178,7 @@ const TEXTS = {
     noPage: "Non puoi leggere questa pagina.",
     pageTooLong: "La pagina è troppo lunga per essere inviata (al massimo {max} caratteri).",
     noAccess: "Non puoi modificare questa pagina.",
+    unknownAction: "Azione sconosciuta.",
     empty: "Seleziona prima del testo.",
     tooLong: "La selezione è troppo lunga (al massimo {max} caratteri).",
     noQuestion: "Scrivi una domanda.",
@@ -470,7 +475,7 @@ export function activate(nibloft) {
     if (!allowed(user)) throw fail(403, "forbidden", "guests");
     const b = body && typeof body === "object" ? body : {};
     const action = ACTIONS.includes(b.action) ? b.action : null;
-    if (!action) throw new nibloft.HttpError(400, "bad_action", "Unknown action.");
+    if (!action) throw fail(400, "bad_action", "unknownAction");
     const pageId = typeof b.pageId === "string" ? b.pageId : "";
     if (metered) pageOf(user, b);
     const role = pageId ? nibloft.pages.role(user.id, pageId) : null;

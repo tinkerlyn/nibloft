@@ -1,10 +1,13 @@
 {
   "id": "embed",
-  "name": { "en": "Embeds", "fr": "Intégrations (embed)" },
+  "name": { "en": "Embeds", "fr": "Intégrations (embed)", "de": "Einbettungen", "es": "Contenido incrustado", "it": "Contenuti incorporati" },
   "version": "1.1.0",
   "description": {
     "en": "Embeds a YouTube or Vimeo video, a Spotify track, a Google Maps map, a Figma design… in a page, or shows a preview of any link. Command \"/embed\".",
-    "fr": "Intègre une vidéo YouTube ou Vimeo, un son Spotify, une carte Google Maps, un design Figma… dans une page, ou affiche l'aperçu de n'importe quel lien. Commande « /embed »."
+    "fr": "Intègre une vidéo YouTube ou Vimeo, un son Spotify, une carte Google Maps, un design Figma… dans une page, ou affiche l'aperçu de n'importe quel lien. Commande « /embed ».",
+    "de": "Bettet ein YouTube- oder Vimeo-Video, einen Spotify-Titel, eine Google-Maps-Karte, ein Figma-Design… in eine Seite ein oder zeigt eine Vorschau eines beliebigen Links. Befehl „/embed“.",
+    "es": "Inserta en una página un vídeo de YouTube o Vimeo, una canción de Spotify, un mapa de Google Maps, un diseño de Figma… o muestra una vista previa de cualquier enlace. Comando «/embed».",
+    "it": "Incorpora in una pagina un video di YouTube o Vimeo, un brano di Spotify, una mappa di Google Maps, un design di Figma… oppure mostra l'anteprima di qualsiasi link. Comando «/embed»."
   },
   "author": "Nibloft",
   "server": "server.js",
@@ -13,10 +16,22 @@
   "blocks": [
     {
       "id": "embed",
-      "title": "Embed",
-      "description": { "en": "Video, map, link preview…", "fr": "Vidéo, carte, aperçu d'un lien…" },
+      "title": { "en": "Embed", "fr": "Intégration", "de": "Einbettung", "es": "Contenido incrustado", "it": "Contenuto incorporato" },
+      "description": {
+        "en": "Video, map, link preview…",
+        "fr": "Vidéo, carte, aperçu d'un lien…",
+        "de": "Video, Karte, Linkvorschau…",
+        "es": "Vídeo, mapa, vista previa de un enlace…",
+        "it": "Video, mappa, anteprima di un link…"
+      },
       "icon": "🔗",
-      "keywords": "youtube vimeo video spotify maps figma loom link url bookmark lien integration"
+      "keywords": {
+        "en": "youtube vimeo video spotify maps figma loom link url bookmark embed",
+        "fr": "lien integration intégration vidéo carte aperçu",
+        "de": "einbetten einbettung video karte vorschau lesezeichen",
+        "es": "insertar incrustar enlace vídeo mapa marcador",
+        "it": "incorpora incorporare link video mappa segnalibro"
+      }
     }
   ],
   "embeds": [
@@ -86,12 +101,21 @@
     },
     {
       "key": "allowPrivateNetworks",
-      "label": { "en": "Previews of local network links", "fr": "Aperçus des liens du réseau local" },
+      "label": {
+        "en": "Previews of local network links",
+        "fr": "Aperçus des liens du réseau local",
+        "de": "Vorschau für Links im lokalen Netzwerk",
+        "es": "Vistas previas de enlaces de la red local",
+        "it": "Anteprime dei link della rete locale"
+      },
       "type": "boolean",
       "default": false,
       "help": {
         "en": "Lets the server read pages at local addresses (192.168.x.x, nas.local…) to show their preview. Leave it off if people outside your home or team use your Nibloft.",
-        "fr": "Autorise le serveur à lire les pages d'adresses locales (192.168.x.x, nas.local…) pour en afficher l'aperçu. Laissez désactivé si des personnes extérieures utilisent votre Nibloft."
+        "fr": "Autorise le serveur à lire les pages d'adresses locales (192.168.x.x, nas.local…) pour en afficher l'aperçu. Laissez désactivé si des personnes extérieures utilisent votre Nibloft.",
+        "de": "Erlaubt dem Server, Seiten an lokalen Adressen (192.168.x.x, nas.local…) zu lesen, um ihre Vorschau anzuzeigen. Lass das ausgeschaltet, wenn Personen von außerhalb deines Zuhauses oder Teams dein Nibloft verwenden.",
+        "es": "Permite al servidor leer las páginas de direcciones locales (192.168.x.x, nas.local…) para mostrar su vista previa. Déjalo desactivado si personas ajenas a tu casa o a tu equipo usan tu Nibloft.",
+        "it": "Consente al server di leggere le pagine agli indirizzi locali (192.168.x.x, nas.local…) per mostrarne l'anteprima. Lascialo disattivato se persone esterne alla tua casa o al tuo team usano il tuo Nibloft."
       }
     }
   ]

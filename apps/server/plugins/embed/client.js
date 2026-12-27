@@ -17,6 +17,30 @@ const TEXTS = {
     change: "Changer le lien",
     invalid: "Adresse invalide.",
   },
+  de: {
+    placeholder: "Link einfügen: YouTube, Vimeo, Spotify, Google Maps, Figma oder jede Seite",
+    label: "Link zum Einbetten",
+    embed: "Einbetten",
+    open: "Öffnen",
+    change: "Link ändern",
+    invalid: "Ungültige Adresse.",
+  },
+  es: {
+    placeholder: "Pega un enlace: YouTube, Vimeo, Spotify, Google Maps, Figma o cualquier página",
+    label: "Enlace para insertar",
+    embed: "Insertar",
+    open: "Abrir",
+    change: "Cambiar el enlace",
+    invalid: "Dirección no válida.",
+  },
+  it: {
+    placeholder: "Incolla un link: YouTube, Vimeo, Spotify, Google Maps, Figma o qualsiasi pagina",
+    label: "Link da incorporare",
+    embed: "Incorpora",
+    open: "Apri",
+    change: "Cambia link",
+    invalid: "Indirizzo non valido.",
+  },
 };
 
 /** What every embed may do; providers add permissions from the closed list of docs/PLUGINS.md. */

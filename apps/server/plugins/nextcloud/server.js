@@ -30,6 +30,36 @@ const TEXTS = {
     notFound: "Ce fichier ou dossier n'existe plus dans Nextcloud.",
     tooMany: "Choisissez au plus 20 fichiers à la fois.",
   },
+  de: {
+    notConfigured: "Der Administrator hat die Adresse von Nextcloud noch nicht eingetragen (Administration › Plugins).",
+    notConnected: "Verbinde zuerst dein Nextcloud-Konto.",
+    unreachable: "Nextcloud ist nicht erreichbar: {error}",
+    refused: "Nextcloud hat die Anfrage abgelehnt ({status}).",
+    badLogin: "Nextcloud hat diesen Anmeldenamen oder dieses App-Passwort abgelehnt.",
+    expired: "Die Verbindung hat zu lange gedauert: Starte erneut.",
+    notFound: "Diese Datei oder diesen Ordner gibt es in Nextcloud nicht mehr.",
+    tooMany: "Wähle höchstens 20 Dateien auf einmal aus.",
+  },
+  es: {
+    notConfigured: "El administrador aún no ha indicado la dirección de Nextcloud (Administración › Plugins).",
+    notConnected: "Conecta primero tu cuenta de Nextcloud.",
+    unreachable: "No se puede acceder a Nextcloud: {error}",
+    refused: "Nextcloud rechazó la solicitud ({status}).",
+    badLogin: "Nextcloud rechazó este usuario o esta contraseña de aplicación.",
+    expired: "La conexión tardó demasiado: empieza de nuevo.",
+    notFound: "Este archivo o carpeta ya no existe en Nextcloud.",
+    tooMany: "Selecciona como máximo 20 archivos a la vez.",
+  },
+  it: {
+    notConfigured: "L'amministratore non ha ancora indicato l'indirizzo di Nextcloud (Amministrazione › Plugin).",
+    notConnected: "Collega prima il tuo account Nextcloud.",
+    unreachable: "Impossibile raggiungere Nextcloud: {error}",
+    refused: "Nextcloud ha rifiutato la richiesta ({status}).",
+    badLogin: "Nextcloud ha rifiutato questo nome utente o questa password per app.",
+    expired: "La connessione ha richiesto troppo tempo: ricomincia.",
+    notFound: "Questo file o questa cartella non esiste più in Nextcloud.",
+    tooMany: "Seleziona al massimo 20 file alla volta.",
+  },
 };
 
 const CELL_COPY_TOO_LARGE = {

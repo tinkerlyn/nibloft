@@ -58,6 +58,23 @@ describe("map plugin", () => {
     expect(detectColumns([{ id: "t", name: "Nom", type: "title" }])).toMatchObject({ place: null, lat: null, lng: null });
   });
 
+  it.each([
+    ["en", "Address", "Country", "Status"],
+    ["fr", "Adresse", "Pays", "Statut"],
+    ["de", "Adresse", "Land", "Status"],
+    ["es", "Dirección", "País", "Estado"],
+    ["it", "Indirizzo", "Paese", "Stato"],
+  ])("knows the columns it creates in %s", (_language, address, country, status) => {
+    const cols = detectColumns([
+      // A select the person added, ahead of the status one.
+      { id: "other", name: "Kind", type: "select", config: { options: [] } },
+      { id: "a", name: address, type: "text" },
+      { id: "c", name: country, type: "text" },
+      { id: "s", name: status, type: "select", config: { options: [] } },
+    ]);
+    expect(cols).toMatchObject({ address: "a", country: "c", status: "s" });
+  });
+
   it("creates a database of places, adds and moves places, and lists them", async () => {
     const created = await boris.post(`${M}/databases`, { pageId: page });
     expect(created.statusCode).toBe(200);

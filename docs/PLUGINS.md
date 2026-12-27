@@ -73,6 +73,12 @@ Each user sees the texts in their language, or in English when theirs is missing
 are searched in the `/` menu. In code, `nibloft.locale` (browser) and `nibloft.locale()` (server, during a request)
 give the user's language (`"en"`, `"fr"`…) to pick the plugin's own texts.
 
+The plugins that ship with Nibloft carry all five languages of the interface (`en`, `fr`, `de`, `es`, `it`), in their
+manifests and in their code, and a test keeps it so. To add a language to a plugin, give its two-letter code next to
+the others in each text of the manifest, and add its table to the texts of the code. A language the manifest misses is
+shown in English. In code the fallback is the plugin's own: write `TEXTS[nibloft.locale] ?? TEXTS.en`, and a person
+whose language has no table reads English.
+
 ## Adding an embed provider
 
 An embed provider tells Nibloft which addresses of a site can be shown in a page, and where that site's player is. It is

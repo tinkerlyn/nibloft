@@ -3,17 +3,20 @@ const MAX_BYTES = 512 * 1024;
 const TIMEOUT_MS = 6000;
 const cache = new Map();
 
+const TEXTS = {
+  en: { badUrl: "Invalid address (http or https only)." },
+  fr: { badUrl: "Adresse invalide (http ou https uniquement)." },
+  de: { badUrl: "Ungültige Adresse (nur http oder https)." },
+  es: { badUrl: "Dirección no válida (solo http o https)." },
+  it: { badUrl: "Indirizzo non valido (solo http o https)." },
+};
+
 export function activate(nibloft) {
   const allowPrivate = nibloft.settings.allowPrivateNetworks === true;
 
   nibloft.route("GET", "/preview", async ({ query }) => {
     const url = parseUrl(query.url);
-    if (!url)
-      throw new nibloft.HttpError(
-        400,
-        "bad_url",
-        nibloft.locale() === "fr" ? "Adresse invalide (http ou https uniquement)." : "Invalid address (http or https only).",
-      );
+    if (!url) throw new nibloft.HttpError(400, "bad_url", (TEXTS[nibloft.locale()] ?? TEXTS.en).badUrl);
     const hit = cache.get(url.href);
     if (hit && Date.now() - hit.at < 60 * 60 * 1000) return hit.data;
     const data = await preview(nibloft, url, allowPrivate);

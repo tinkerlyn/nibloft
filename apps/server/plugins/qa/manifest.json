@@ -2,12 +2,18 @@
   "id": "qa",
   "name": {
     "en": "Test management (QA)",
-    "fr": "Gestion des tests (QA)"
+    "fr": "Gestion des tests (QA)",
+    "de": "Testverwaltung (QA)",
+    "es": "Gestión de pruebas (QA)",
+    "it": "Gestione dei test (QA)"
   },
   "version": "1.1.0",
   "description": {
     "en": "Test cases, test runs and results, as in TestRail or Qase, kept in ordinary Nibloft databases. A run can cover several products at once (PC, Xbox, PlayStation…). Command \"/test run\".",
-    "fr": "Cas de test, campagnes (test runs) et résultats, comme dans TestRail ou Qase, rangés dans des bases Nibloft ordinaires. Un run peut couvrir plusieurs produits à la fois (PC, Xbox, PlayStation…). Commande « /test run »."
+    "fr": "Cas de test, campagnes (test runs) et résultats, comme dans TestRail ou Qase, rangés dans des bases Nibloft ordinaires. Un run peut couvrir plusieurs produits à la fois (PC, Xbox, PlayStation…). Commande « /test run ».",
+    "de": "Testfälle, Testläufe und Ergebnisse wie in TestRail oder Qase, in gewöhnlichen Nibloft-Datenbanken. Ein Testlauf kann mehrere Produkte auf einmal abdecken (PC, Xbox, PlayStation…). Befehl „/test run“.",
+    "es": "Casos de prueba, ejecuciones y resultados, como en TestRail o Qase, guardados en bases de datos normales de Nibloft. Una ejecución puede cubrir varios productos a la vez (PC, Xbox, PlayStation…). Comando «/test run».",
+    "it": "Casi di test, esecuzioni e risultati, come in TestRail o Qase, conservati in normali database di Nibloft. Un'esecuzione può coprire più prodotti insieme (PC, Xbox, PlayStation…). Comando «/test run»."
   },
   "author": "Nibloft",
   "server": "server.js",
@@ -17,16 +23,25 @@
       "id": "run",
       "title": {
         "en": "Test run",
-        "fr": "Test run"
+        "fr": "Test run",
+        "de": "Testlauf",
+        "es": "Ejecución de pruebas",
+        "it": "Esecuzione dei test"
       },
       "description": {
         "en": "Run test cases and record the results, per product",
-        "fr": "Dérouler des cas de test et noter les résultats, par produit"
+        "fr": "Dérouler des cas de test et noter les résultats, par produit",
+        "de": "Testfälle durchführen und die Ergebnisse je Produkt festhalten",
+        "es": "Ejecutar casos de prueba y anotar los resultados, por producto",
+        "it": "Esegui i casi di test e registra i risultati, per prodotto"
       },
       "icon": "🧪",
       "keywords": {
         "en": "qa test run case testrail qase campaign",
-        "fr": "qa test run cas recette campagne testrail qase"
+        "fr": "qa test run cas recette campagne testrail qase",
+        "de": "qa test run testlauf testfall testrail qase",
+        "es": "qa test run pruebas casos ejecución testrail qase",
+        "it": "qa test run casi prove esecuzione testrail qase"
       }
     }
   ],
@@ -35,36 +50,54 @@
       "key": "adoUrl",
       "label": {
         "en": "Azure DevOps organization",
-        "fr": "Organisation Azure DevOps"
+        "fr": "Organisation Azure DevOps",
+        "de": "Azure-DevOps-Organisation",
+        "es": "Organización de Azure DevOps",
+        "it": "Organizzazione Azure DevOps"
       },
       "type": "text",
       "help": {
         "en": "Its address, e.g. https://dev.azure.com/my-org. Results can then point to an Azure DevOps work item by its number.",
-        "fr": "Son adresse, par ex. https://dev.azure.com/mon-org. Les résultats peuvent alors renvoyer à un ticket Azure DevOps par son numéro."
+        "fr": "Son adresse, par ex. https://dev.azure.com/mon-org. Les résultats peuvent alors renvoyer à un ticket Azure DevOps par son numéro.",
+        "de": "Ihre Adresse, z. B. https://dev.azure.com/my-org. Ergebnisse können dann mit der Nummer auf ein Work Item in Azure DevOps verweisen.",
+        "es": "Su dirección, por ejemplo https://dev.azure.com/my-org. Así los resultados pueden remitir a un work item de Azure DevOps por su número.",
+        "it": "Il suo indirizzo, per esempio https://dev.azure.com/my-org. I risultati possono così rimandare a un work item di Azure DevOps tramite il suo numero."
       }
     },
     {
       "key": "adoProject",
       "label": {
         "en": "Azure DevOps project",
-        "fr": "Projet Azure DevOps"
+        "fr": "Projet Azure DevOps",
+        "de": "Azure-DevOps-Projekt",
+        "es": "Proyecto de Azure DevOps",
+        "it": "Progetto Azure DevOps"
       },
       "type": "text",
       "help": {
         "en": "Optional: the project of the work items, for the links.",
-        "fr": "Facultatif : le projet des tickets, pour les liens."
+        "fr": "Facultatif : le projet des tickets, pour les liens.",
+        "de": "Optional: das Projekt der Work Items, für die Links.",
+        "es": "Opcional: el proyecto de los work items, para los enlaces.",
+        "it": "Facoltativo: il progetto dei work item, per i link."
       }
     },
     {
       "key": "adoToken",
       "label": {
         "en": "Azure DevOps personal access token",
-        "fr": "Jeton d'accès personnel Azure DevOps"
+        "fr": "Jeton d'accès personnel Azure DevOps",
+        "de": "Persönliches Zugriffstoken für Azure DevOps",
+        "es": "Token de acceso personal de Azure DevOps",
+        "it": "Token di accesso personale di Azure DevOps"
       },
       "type": "password",
       "help": {
         "en": "Optional, with the \"Work Items (Read)\" scope: shows each ticket's title and state. Anyone who records results can then see the title and state of the work items they type.",
-        "fr": "Facultatif, avec la portée « Work Items (Read) » : affiche le titre et l'état de chaque ticket. Toute personne qui note des résultats voit alors le titre et l'état des tickets qu'elle saisit."
+        "fr": "Facultatif, avec la portée « Work Items (Read) » : affiche le titre et l'état de chaque ticket. Toute personne qui note des résultats voit alors le titre et l'état des tickets qu'elle saisit.",
+        "de": "Optional, mit dem Bereich „Work Items (Read)“: zeigt Titel und Status jedes Tickets. Alle, die Ergebnisse eintragen, sehen dann Titel und Status der Work Items, die sie eingeben.",
+        "es": "Opcional, con el ámbito «Work Items (Read)»: muestra el título y el estado de cada ticket. Cualquiera que anote resultados puede ver entonces el título y el estado de los work items que escriba.",
+        "it": "Facoltativo, con l'ambito «Work Items (Read)»: mostra il titolo e lo stato di ogni ticket. Chiunque registri risultati può quindi vedere titolo e stato dei work item che digita."
       }
     }
   ]

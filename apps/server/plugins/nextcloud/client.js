@@ -62,6 +62,99 @@ const TEXTS = {
     folder: "Dossier",
     selectFolder: "Choisir ce dossier",
   },
+  de: {
+    title: "Nextcloud",
+    files: "Dateien",
+    search: "In Nextcloud suchen",
+    empty: "Dieser Ordner ist leer.",
+    noResult: "Keine passende Datei.",
+    loading: "Wird geladen…",
+    insert: "Einfügen",
+    insertN: "{n} Dateien einfügen",
+    insertLink: "Link einfügen",
+    copying: "Wird kopiert…",
+    cancel: "Abbrechen",
+    close: "Schließen",
+    connectedAs: "Verbunden als {name}",
+    disconnect: "Trennen",
+    notConfigured: "Der Administrator hat die Adresse von Nextcloud noch nicht unter Administration › Plugins eingetragen.",
+    connectIntro:
+      "Verbinde dein Nextcloud-Konto, um deine Dateien auszuwählen. Nibloft sieht nur, was dein Konto sehen kann, und du kannst die Verbindung jederzeit trennen.",
+    connect: "Mit Nextcloud verbinden",
+    waiting: "Erlaube Nibloft den Zugriff in dem Nextcloud-Tab, der sich gerade geöffnet hat, und komm dann hierher zurück.",
+    usePassword: "Stattdessen ein App-Passwort verwenden",
+    login: "Nextcloud-Anmeldename",
+    appPassword: "App-Passwort",
+    appPasswordHelp: "Erstelle eines in Nextcloud: Einstellungen › Sicherheit › Geräte & Sitzungen.",
+    connectSubmit: "Verbinden",
+    choose: "Datei oder Ordner in Nextcloud auswählen",
+    change: "Ändern",
+    open: "In Nextcloud öffnen",
+    folder: "Ordner",
+    selectFolder: "Diesen Ordner auswählen",
+  },
+  es: {
+    title: "Nextcloud",
+    files: "Archivos",
+    search: "Buscar en Nextcloud",
+    empty: "Esta carpeta está vacía.",
+    noResult: "Ningún archivo coincide.",
+    loading: "Cargando…",
+    insert: "Insertar",
+    insertN: "Insertar {n} archivos",
+    insertLink: "Insertar el enlace",
+    copying: "Copiando…",
+    cancel: "Cancelar",
+    close: "Cerrar",
+    connectedAs: "Conectado como {name}",
+    disconnect: "Desconectar",
+    notConfigured: "El administrador aún no ha indicado la dirección de Nextcloud en Administración › Plugins.",
+    connectIntro:
+      "Conecta tu cuenta de Nextcloud para elegir tus archivos. Nibloft solo ve lo que tu cuenta puede ver, y puedes desconectarla en cualquier momento.",
+    connect: "Conectar con Nextcloud",
+    waiting: "Autoriza a Nibloft en la pestaña de Nextcloud que acaba de abrirse y vuelve aquí.",
+    usePassword: "Usar en su lugar una contraseña de aplicación",
+    login: "Usuario de Nextcloud",
+    appPassword: "Contraseña de aplicación",
+    appPasswordHelp: "Crea una en Nextcloud: Ajustes › Seguridad › Dispositivos y sesiones.",
+    connectSubmit: "Conectar",
+    choose: "Elegir un archivo o una carpeta en Nextcloud",
+    change: "Cambiar",
+    open: "Abrir en Nextcloud",
+    folder: "Carpeta",
+    selectFolder: "Elegir esta carpeta",
+  },
+  it: {
+    title: "Nextcloud",
+    files: "File",
+    search: "Cerca in Nextcloud",
+    empty: "Questa cartella è vuota.",
+    noResult: "Nessun file corrisponde.",
+    loading: "Caricamento…",
+    insert: "Inserisci",
+    insertN: "Inserisci {n} file",
+    insertLink: "Inserisci il link",
+    copying: "Copia in corso…",
+    cancel: "Annulla",
+    close: "Chiudi",
+    connectedAs: "Collegato come {name}",
+    disconnect: "Scollega",
+    notConfigured: "L'amministratore non ha ancora indicato l'indirizzo di Nextcloud in Amministrazione › Plugin.",
+    connectIntro:
+      "Collega il tuo account Nextcloud per scegliere i tuoi file. Nibloft vede solo ciò che il tuo account può vedere e puoi scollegarlo in qualsiasi momento.",
+    connect: "Collega a Nextcloud",
+    waiting: "Autorizza Nibloft nella scheda di Nextcloud che si è appena aperta, poi torna qui.",
+    usePassword: "Usa invece una password per app",
+    login: "Nome utente Nextcloud",
+    appPassword: "Password per app",
+    appPasswordHelp: "Creane una in Nextcloud: Impostazioni › Sicurezza › Dispositivi e sessioni.",
+    connectSubmit: "Collega",
+    choose: "Scegli un file o una cartella in Nextcloud",
+    change: "Modifica",
+    open: "Apri in Nextcloud",
+    folder: "Cartella",
+    selectFolder: "Scegli questa cartella",
+  },
 };
 
 const CELL_COPY_MAX_BYTES = 50 * 1024 * 1024;
@@ -119,9 +212,17 @@ function iconOf(entry) {
   return "📄";
 }
 
+const SIZE_UNITS = {
+  en: ["B", "KB", "MB", "GB"],
+  fr: ["o", "Ko", "Mo", "Go"],
+  de: ["B", "KB", "MB", "GB"],
+  es: ["B", "KB", "MB", "GB"],
+  it: ["B", "KB", "MB", "GB"],
+};
+
 function formatSize(bytes, locale) {
   if (!bytes) return "";
-  const units = locale === "fr" ? ["o", "Ko", "Mo", "Go"] : ["B", "KB", "MB", "GB"];
+  const units = SIZE_UNITS[locale] ?? SIZE_UNITS.en;
   let n = bytes;
   let i = 0;
   while (n >= 1024 && i < units.length - 1) ((n /= 1024), i++);
