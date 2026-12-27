@@ -6,7 +6,7 @@ import type { DatabaseData, PageDetail } from "@nibloft/shared";
 import { instanceSettingsSaved } from "./api";
 import { capabilitiesKey } from "./capabilities";
 import { joinStream } from "./live-share";
-import { liveStream, liveTab, setLiveTells } from "./live-stream";
+import { forgetEdits, isOwnEdit, liveStream, setLiveTells } from "./live-stream";
 import { isPageView, keys } from "./queries";
 import { readerKeys } from "./reader";
 import { dispatchPluginLive } from "../plugins/registry";
@@ -27,7 +27,8 @@ type LiveEvent =
   | { type: "pages"; workspaceId: string }
   | { type: "access" }
   | { type: "page"; pageId: string }
-  | { type: "database" | "comments"; pageId: string }
+  | { type: "database"; pageId: string; edits?: string[] }
+  | { type: "comments"; pageId: string }
   | { type: "annotations"; attachmentId: string }
   | { type: "plugin"; pluginId: string; data: unknown };
 
@@ -168,7 +169,7 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
     window.addEventListener("online", onOnline);
     const connect = (share = true) => {
       const shared = share && accountId ? joinStream(accountId, () => connect(false)) : undefined;
-      const stream = shared ?? new EventSource(`/api/events?tab=${liveTab()}`);
+      const stream = shared ?? new EventSource("/api/events");
       source = stream;
       stream.addEventListener("hello", onHello);
       stream.addEventListener("ping", () => (heard = Date.now()));
@@ -201,6 +202,8 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
       if (accountId && account && account !== accountId) return onError();
       heard = Date.now();
       setLiveTells(events);
+      // The events of these may have been missed, and named them to others. All is read now.
+      forgetEdits();
       void reread(qc, ["database"]);
       void reread(qc, ["comments"]);
     };
@@ -228,8 +231,9 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
           qc.invalidateQueries({ queryKey: ["database", event.pageId] }),
         ]);
       // Not the page: only what it lists.
-      else if (event.type === "database") rereadDatabase(qc, event.pageId);
-      else if (event.type === "comments") void reread(qc, commentsKey(event.pageId));
+      else if (event.type === "database") {
+        if (!isOwnEdit(event.edits)) rereadDatabase(qc, event.pageId);
+      } else if (event.type === "comments") void reread(qc, commentsKey(event.pageId));
       // Annotations of a file changed: a reader showing it asks for what changed since its cursor (reader/annotations.ts).
       else if (event.type === "annotations")
         void Promise.all([
@@ -247,6 +251,7 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
       source.close();
       liveStream.connected = false;
       setLiveTells([]);
+      forgetEdits();
       emitSurfaceEvent({ type: "disconnected" });
       window.removeEventListener(instanceSettingsSaved, refreshCapabilities);
     };

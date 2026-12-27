@@ -35,8 +35,10 @@ export type LiveEvent =
 
 type Reach = { chain: ChainEntry[]; roleOf: ReturnType<typeof pageRolesFromChains> };
 
-/** A tab, by the id it gives itself: only ever compared with the tabs of the same person. */
-const tabOf = (userId: string | undefined, id: unknown) => (userId && typeof id === "string" && /^[\w-]{8,64}$/.test(id) ? `${userId} ${id}` : null);
+/** One edit answered with its result, by the id its tab made up for it (X-Nibloft-Edit). */
+type Edit = { databaseId: string; userId: string; id: string };
+/** Of a burst with more edits, every tab reads the database again. */
+const MAX_EDITS = 100;
 
 /**
  * Tells the people concerned when the page tree changes. The changes are caught by triggers of the database itself,
@@ -47,9 +49,6 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
   type Connection = {
     res: ServerResponse;
     credential: ReturnType<typeof requestCredential>;
-    tab: string | null;
-    /** Of all tabs of a browser: an event says which tab made the change, where that tab needn't be told. */
-    shared: boolean;
     close(force?: boolean): void;
   };
   const clients = new Map<string, Set<Connection>>();
@@ -62,10 +61,10 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
   const changedFiles = new Set<string>();
   const changedSurfaces = new Set<string>();
   const changedComments = new Set<string>();
-  // With the tab that made all the changes of the burst and was answered with their result (`answeredTo`), if any. For
-  // the views of a linked view, the id of the page showing it follows the database's.
-  const changedDatabases = new Map<string, string | null>();
-  let answered: { databaseId: string; tab: string } | null = null;
+  // With the edits that made all the changes of the burst (`answeredTo`), or null when something else changed too. For the
+  // views of a linked view, the id of the page showing it follows the database's.
+  const changedDatabases = new Map<string, Set<Edit> | null>();
+  let answered: Edit | null = null;
   let timer: NodeJS.Timeout | null = null;
   // The timer starts in the request that makes the first change of a burst: what its token or plugin may reach says
   // nothing of the people told.
@@ -178,7 +177,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       const found = reach(databaseId);
       for (const userId of found?.users ?? []) send(userId, { type: "page", pageId: databaseId }, false, found!);
     }
-    for (const [changedId, tab] of databaseChanges) {
+    for (const [changedId, edits] of databaseChanges) {
       const [databaseId, hostId] = changedId.split(" ") as [string, string?];
       // The "page" hint just sent has the database read again too.
       if (databases.has(databaseId) || lockedPages.includes(databaseId)) continue;
@@ -187,7 +186,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       const host = hostId ? reach(hostId) : null;
       if (hostId && !host) continue;
       for (const userId of found?.users ?? [])
-        if (!host || host.roleOf(userId, hostId!)) send(userId, { type: "database", pageId: databaseId }, false, found!, tab);
+        if (!host || host.roleOf(userId, hostId!)) send(userId, { type: "database", pageId: databaseId }, false, found!, edits);
     }
     for (const pageId of commented) {
       const found = reach(pageId);
@@ -225,12 +224,12 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
   }
 
   /**
-   * Runs a write (synchronous) whose answer brings the tab that sent it the new state of that database: this tab isn't
-   * told to read it again. Only for a request whose sender puts the whole answer in what it shows.
+   * Runs a write (synchronous) whose answer brings the tab that sent it the new state of that database. The event then
+   * holds the id the request gave the edit, by which this tab, and no other, knows that it needn't read it again.
    */
   function answeredTo<T>(req: FastifyRequest, databaseId: string, run: () => T): T {
-    const tab = tabOf(req.user?.id, req.headers["x-nibloft-tab"]);
-    answered = tab ? { databaseId, tab } : null;
+    const id = req.headers["x-nibloft-edit"];
+    answered = req.user && typeof id === "string" && /^[\w-]{8,64}$/.test(id) ? { databaseId, userId: req.user.id, id } : null;
     try {
       return run();
     } finally {
@@ -241,8 +240,8 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
   const changed = (kind: string, id: string | null) => {
     if (!id || (kind === "row" && separateRowCreation) || (kind === "new-page" && separatePageCreation)) return null;
     if (kind === "database") {
-      const tab = answered?.databaseId === id ? answered.tab : null;
-      changedDatabases.set(id, changedDatabases.has(id) && changedDatabases.get(id) !== tab ? null : tab);
+      const edits = changedDatabases.has(id) ? changedDatabases.get(id) : new Set<Edit>();
+      changedDatabases.set(id, answered?.databaseId === id && edits && edits.size < MAX_EDITS ? edits.add(answered) : null);
     }
     const queues: Record<string, Set<string>> = {
       space: changedSpaces,
@@ -372,16 +371,15 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     return found;
   }
 
-  /** `known`: what `reach` already read of the page the event names. `except`: a tab not told. */
-  function send(userId: string, event: LiveEvent, lock = false, known?: Reach, except: string | null = null) {
+  /** `known`: what `reach` already read of the page the event names. `edits`: named only to the person who made them all. */
+  function send(userId: string, event: LiveEvent, lock = false, known?: Reach, edits: Set<Edit> | null = null) {
     const tabs = clients.get(userId);
     if (!tabs) return;
-    const frame = `data: ${JSON.stringify(event)}\n\n`;
-    const own = except?.startsWith(`${userId} `) ? `data: ${JSON.stringify({ ...event, tab: except.slice(userId.length + 1) })}\n\n` : frame;
+    const own = edits && [...edits].every((edit) => edit.userId === userId) ? { edits: [...edits].map((edit) => edit.id) } : {};
+    const frame = `data: ${JSON.stringify({ ...event, ...own })}\n\n`;
     // Tabs of one session, or of one token, share their role.
     const roles = new Map<string, boolean>();
     for (const connection of tabs) {
-      if (except && connection.tab === except) continue;
       const found = admit(connection);
       if (!found || (found.scope && event.type !== "surface" && !lock)) continue;
       if ("pageId" in event) {
@@ -397,11 +395,11 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
         }
         if (!roles.get(key)) continue;
       }
-      if (connection.res.write(connection.shared ? own : frame) === false) connection.close(true);
+      if (connection.res.write(frame) === false) connection.close(true);
     }
   }
 
-  function connect(userId: string, res: ServerResponse, credential: ReturnType<typeof requestCredential> = null, tabId?: unknown) {
+  function connect(userId: string, res: ServerResponse, credential: ReturnType<typeof requestCredential> = null) {
     const set = clients.get(userId) ?? new Set<Connection>();
     // Tabs a sleeping device left behind still count until a write to them fails: the oldest gives way to the newest.
     if (set.size >= MAX_STREAMS) set.values().next().value?.close();
@@ -412,8 +410,6 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     const connection = {
       res,
       credential,
-      tab: tabOf(userId, tabId),
-      shared: tabId === "*",
       close(force = false) {
         disconnect();
         if (force) res.destroy();
@@ -450,13 +446,12 @@ export type LiveEvents = ReturnType<typeof createLiveEvents>;
 
 /** GET /api/events: a stream of server-sent events for the signed-in person. */
 export const liveEventRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
-  // `tab`: an id the tab makes up and repeats in X-Nibloft-Tab (see `answeredTo`), or "*" for a stream its tabs share.
-  app.get<{ Querystring: { tab?: string } }>("/events", (req, reply) => {
+  app.get("/events", (req, reply) => {
     const user = requireUser(req);
     const credential = requestCredential(req);
     if (!credential) throw unauthorized();
     const res = reply.raw;
-    const stream = app.liveEvents.connect(user.id, res, credential, req.query.tab);
+    const stream = app.liveEvents.connect(user.id, res, credential);
     reply.hijack();
     res.writeHead(200, {
       "content-type": "text/event-stream",

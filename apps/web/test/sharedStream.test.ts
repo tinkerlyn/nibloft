@@ -136,7 +136,7 @@ async function openTab(account: string | undefined = "ada") {
   vi.stubGlobal("document", document);
   vi.resetModules();
   const { useLiveEvents } = await import("../src/lib/live");
-  const { liveStream, liveTab } = await import("../src/lib/live-stream");
+  const { liveStream, nameEdit } = await import("../src/lib/live-stream");
   const qc = new QueryClient();
   const heard: string[] = [];
   let caughtUp = 0;
@@ -153,7 +153,8 @@ async function openTab(account: string | undefined = "ada") {
   const tab = {
     window,
     document,
-    id: liveTab(),
+    /** Sends an edit whose answer it shows; returns the id it goes with. */
+    edit: nameEdit,
     stream: liveStream,
     heard,
     get caughtUp() {
@@ -186,7 +187,7 @@ afterEach(() => {
 
 it("opens one stream for all tabs, up in each once it is, also in one opened later", async () => {
   const [a, b] = [await openTab(), await openTab()];
-  expect(Stream.all.map((s) => s.url)).toEqual(["/api/events?tab=*"]);
+  expect(Stream.all.map((s) => s.url)).toEqual(["/api/events"]);
   expect(up(a, b)).toEqual([false, false]);
   Stream.all[0]!.hello();
   await pass(5);
@@ -201,14 +202,55 @@ it("opens one stream for all tabs, up in each once it is, also in one opened lat
   expect(Stream.all).toHaveLength(1);
 });
 
-it("tells every tab, but not the one that made the change and shows it", async () => {
+it("tells every tab, and the one that made the change and shows it doesn't read", async () => {
   const tabs = [await openTab(), await openTab(), await openTab()];
   Stream.all[0]!.hello();
   await pass(1500);
-  Stream.all[0]!.tell({ type: "database", pageId: "db", tab: tabs[1]!.id });
+  Stream.all[0]!.tell({ type: "database", pageId: "db", edits: [tabs[1]!.edit()] });
   Stream.all[0]!.tell({ type: "pages", workspaceId: "w" });
   await pass(5);
   expect(tabs.map((tab) => tab.heard)).toEqual([["db", "w"], ["w"], ["db", "w"]]);
+});
+
+it("hides no change from a tab that didn't make it, whatever another one says of its own edit", async () => {
+  const [a, b] = [await openTab(), await openTab()];
+  const stream = Stream.all[0]!;
+  stream.hello();
+  await pass(1500);
+  // All that can be learned of the other tabs: a port of the shared worker hears it.
+  const script = new FakeSharedWorker("", { name: "ada" }).port;
+  const learned: string[] = [];
+  script.onmessage = ({ data }) => learned.push(...((JSON.parse(data.data ?? "{}") as { edits?: string[] }).edits ?? []));
+  script.postMessage({ join: true });
+  await pass(5);
+  const change = async (...edits: string[]) => {
+    a.heard.length = b.heard.length = 0;
+    stream.tell({ type: "database", pageId: "db", edits });
+    await pass(1500);
+    return [a.heard, b.heard];
+  };
+  const id = a.edit();
+  expect(await change(id)).toEqual([[], ["db"]]);
+  expect(learned).toEqual([id]);
+  // Said again of another change, alone or with one that a makes at the same moment.
+  expect(await change(id)).toEqual([["db"], ["db"]]);
+  expect(await change(a.edit(), id)).toEqual([["db"], ["db"]]);
+  expect(await change(a.edit(), b.edit())).toEqual([["db"], ["db"]]);
+  const twice = a.edit();
+  expect(await change(twice, twice)).toEqual([["db"], ["db"]]);
+  // Several of its own at once.
+  expect(await change(a.edit(), a.edit())).toEqual([[], ["db"]]);
+
+  // Missed with the stream, and so perhaps known to others by the time it is back.
+  const missed = a.edit();
+  stream.onerror!();
+  await pass(5100);
+  Stream.open[0]!.hello();
+  await pass(1500);
+  a.heard.length = 0;
+  Stream.open[0]!.tell({ type: "database", pageId: "db", edits: [missed] });
+  await pass(5);
+  expect(a.heard).toEqual(["db"]);
 });
 
 it("goes on when any tab closes, the first one included, and ends with the last", async () => {
@@ -294,8 +336,8 @@ it("a worker that is stuck leaves each tab a stream of its own after a minute, u
   await pass(15_100);
   expect(up(...tabs)).toEqual([false, false]);
   await pass(71_000);
-  const own = Stream.open.filter((s) => !s.url.endsWith("*"));
-  expect(own.map((s) => s.url)).toEqual(tabs.map((tab) => `/api/events?tab=${tab.id}`));
+  const own = Stream.open;
+  expect(own).toHaveLength(2);
   own.forEach((stream) => stream.hello());
   await pass(5);
   expect(up(...tabs)).toEqual([true, true]);
@@ -304,7 +346,7 @@ it("a worker that is stuck leaves each tab a stream of its own after a minute, u
   own.forEach((stream) => stream.onerror!());
   await pass(20_000);
   expect(own.map((s) => s.readyState)).toEqual([Stream.CLOSED, Stream.CLOSED]);
-  expect(Stream.open.map((s) => s.url)).toEqual(["/api/events?tab=*"]);
+  expect(Stream.open.map((s) => s.url)).toEqual(["/api/events"]);
 });
 
 it("forgets a tab that crashed, so that the stream still ends with the last one, but not one whose timers hardly run", async () => {
@@ -380,8 +422,10 @@ it.each(["has none", "refuses it", "can't load it"])("a tab has a stream of its 
     );
   const tabs = [await openTab(), await openTab()];
   await pass(5);
-  expect(Stream.open.map((s) => s.url)).toEqual(tabs.map((tab) => `/api/events?tab=${tab.id}`));
+  expect(Stream.open.map((s) => s.url)).toEqual(["/api/events", "/api/events"]);
   Stream.open[0]!.hello();
+  await pass(1500);
+  Stream.open[0]!.tell({ type: "database", pageId: "db", edits: [tabs[0]!.edit()] });
   Stream.open[0]!.tell({ type: "pages", workspaceId: "w" });
   expect(up(...tabs)).toEqual([true, false]);
   expect(tabs[0]!.heard).toEqual(["w"]);

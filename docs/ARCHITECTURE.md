@@ -235,6 +235,8 @@ the same list, naming the routes and places that go away when an administrator s
   way of changing something needs nothing for it. Databases and comments are also asked for every minute, for what no
   event tells (the time of the last edit), and more often while there is no stream (`lib/live-stream.ts`). The tabs of a
   browser share one stream (`lib/live-worker.ts`), since without HTTP/2 a browser only opens six connections to a server.
+  A cell edit carries a new random id each time, which its event repeats to the same person only: the tab that finds it
+  among its own (`isOwnEdit`) shows the answer already and doesn't read again, and every other tab does.
 - What a link opens is loaded ahead when the pointer rests on it (`lib/prefetch.ts`). Links need nothing for it; anything
   else that opens a place says which with `data-prefetch="/page/<id>"`.
 - Offline (`lib/offline.ts` and the service worker): pages already opened are kept in the browser, page content

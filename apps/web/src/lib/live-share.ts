@@ -1,4 +1,3 @@
-import { liveTab } from "./live-stream";
 import LiveWorker from "./live-worker?sharedworker";
 
 /** How often (ms) a tab asks whether the worker is still there. Browsers slow this down in a hidden tab. */
@@ -38,7 +37,7 @@ class SharedStream {
     // A tab the browser puts away hears nothing until it is back: it leaves, and catches up then.
     window.addEventListener("pagehide", this.lose);
     document.addEventListener("freeze", this.lose);
-    this.port.postMessage({ join: liveTab() });
+    this.port.postMessage({ join: true });
   }
 
   addEventListener(name: string, listener: (e: MessageEvent<string>) => void) {

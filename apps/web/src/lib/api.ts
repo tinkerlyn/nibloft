@@ -40,7 +40,7 @@ import {
 } from "./client-policy";
 import { forgetServerIdentity } from "./server-identity";
 import { storageLimitReason } from "./storage-limit";
-import { liveTab } from "./live-stream";
+import { nameEdit } from "./live-stream";
 
 export class ApiError extends Error {
   constructor(
@@ -148,7 +148,7 @@ interface RequestOptions {
   syncIncarnation?: string;
   ifMatch?: string;
   signal?: AbortSignal;
-  /** The caller puts the answer in what is on screen: the server need not tell this tab of the change it makes. */
+  /** The caller puts the answer in what is on screen: this tab need not read again what the change tells of (`isOwnEdit`). */
   showsAnswer?: boolean;
 }
 
@@ -230,7 +230,7 @@ async function request<T>(path: string, options: RequestOptions & { etag?: strin
   if (init.syncIncarnation) headers["X-Nibloft-Sync-Incarnation"] = init.syncIncarnation;
   if (init.idempotencyKey) headers["Idempotency-Key"] = init.idempotencyKey;
   if (init.ifMatch) headers["If-Match"] = init.ifMatch;
-  if (init.showsAnswer) headers["x-nibloft-tab"] = liveTab();
+  if (init.showsAnswer) headers["x-nibloft-edit"] = nameEdit();
   if (init.etag) headers["if-none-match"] = init.etag;
   // For the service worker, which doesn't keep it for offline use before it is opened.
   if (unseen) headers["x-nibloft-ahead"] = "1";
