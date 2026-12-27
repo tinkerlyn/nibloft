@@ -1185,6 +1185,7 @@ export const es: Catalogue = {
   "common.save": "Guardar",
   "common.saved": "Guardado",
   "common.show": "Mostrar",
+  "common.tryAgain": "Volver a intentar",
   "common.untitled": "Sin título",
   "common.uploading": "Subiendo…",
   "common.yes": "Sí",

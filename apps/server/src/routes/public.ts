@@ -19,7 +19,7 @@ import { sendSurfaceManifest, surfaceItemsPage, surfaceManifest, surfaceRateLimi
 import { surfaceHead } from "../surface-store.js";
 import { getPageMeta, listDescendants, treePages, toSummary } from "../pages.js";
 import { listProperties } from "../databases.js";
-import { publicationOf, type PublicLink } from "../public-views.js";
+import { publicationOf, ViewsNeeded, type PublicLink } from "../public-views.js";
 import {
   calendarDateProp,
   calendarSources,
@@ -82,7 +82,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
    * Reads what a link publishes. That takes turns with others (database-reads.ts), and visitors who ask for the same
    * (`what`) while it is worked out get one answer: `read` must not look at the request.
    */
-  const visit = async <T>(req: FastifyRequest<{ Params: { token: string } }>, reply: FastifyReply, what: string, read: (link: PublicLink) => T): Promise<T> => {
+  const visit = async <T>(req: FastifyRequest<{ Params: { token: string } }>, reply: FastifyReply, what: string, read: (link: PublicLink) => T, options?: { always: true }): Promise<T> => {
     const answer = await app.reads.visitor(
       req,
       req.params.token,
@@ -92,9 +92,28 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
         const value = read(link);
         return { value, managed: managed.has(link) };
       },
+      options,
     );
     if (answer.managed) markManaged(req);
     return answer.value;
+  };
+  /**
+   * Finds a file the link gives out. A page can show hundreds, so they don't wait for turns: which rows the link shows is
+   * worked out once, for all of them and for the page. Access is checked for each file, after any wait.
+   */
+  const visitFile = async <T>(req: FastifyRequest<{ Params: { token: string } }>, reply: FastifyReply, find: (link: PublicLink) => T): Promise<T> => {
+    const known: Parameters<ReturnType<typeof publicationOf>["know"]>[] = [];
+    for (;;) {
+      const link = resolve(req, reply);
+      for (const views of known) publication(link).know(...views);
+      try {
+        return find(link);
+      } catch (error) {
+        if (!(error instanceof ViewsNeeded)) throw error;
+        const { databaseId } = error;
+        known.push([databaseId, await visit(req, reply, `views ${databaseId}`, (link) => publication(link).viewsOf(databaseId), { always: true })]);
+      }
+    }
   };
   /** Large answers are written out once for all who get them. */
   const sendJson = (reply: FastifyReply, json: string) => reply.type("application/json; charset=utf-8").send(json);
@@ -433,7 +452,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
   app.get<{ Params: { token: string; pageId: string } }>("/:token/pages/:pageId/file", async (req, reply) => {
     reply.header("cache-control", "private, no-store");
     const { pageId } = req.params;
-    const file = await visit(req, reply, `file ${pageId}`, (link) => {
+    const file = await visitFile(req, reply, (link) => {
       if (!inScope(link, pageId)) throw notFound();
       const page = getPageMeta(db, pageId);
       if (!page || resolvePageType(page.kind, page.pageType) !== "file") throw notFound();
@@ -459,7 +478,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
 
   app.get<{ Params: { token: string; id: string }; Querystring: { w?: string } }>("/:token/attachments/:id", async (req, reply) => {
     const { id } = req.params;
-    const { link, a } = await visit(req, reply, `attachment ${id}`, (link) => ({ link, a: servedAttachment(link, id) }));
+    const { link, a } = await visitFile(req, reply, (link) => ({ link, a: servedAttachment(link, id) }));
     if (!a) throw notFound();
     // Said again as the answer leaves: a file or a resized image sets a header of its own.
     const noStore = isProtected(link);

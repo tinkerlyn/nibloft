@@ -172,6 +172,10 @@ shared, commented and searched). Columns, cell values, views and relations are i
 computed by `packages/shared` (`formula.ts`, `views.ts`, `calculations.ts`), the same code on the server (API
 queries, exports, automations) and in the browser (instant display, offline).
 
+A route that returns formulas reads them through `app.reads` (`database-reads.ts`), never with `loadDatabase` or
+`enrichRows` directly: it puts the reads of costly tables in a queue, so that others are answered in between
+([DATABASES.md](DATABASES.md#large-tables)). Tests fail when a route forgets it.
+
 The schema changes through Drizzle migrations (`apps/server/migrations/`), generated with
 `pnpm --filter @nibloft/server db:generate` and applied at startup.
 

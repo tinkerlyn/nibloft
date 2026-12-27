@@ -16,6 +16,7 @@ export {
   computeFormula,
   evaluateFormula,
   formulaReferences,
+  isLimitError,
   makeDate,
   parseFormula,
   registerFormulaFunction,

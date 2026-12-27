@@ -130,11 +130,17 @@ formulas therefore go through one queue (`apps/server/src/formula-turns.ts`), wh
 - A read whose formulas take more than 0.4 seconds gives way, then runs again from its start. It takes over what it has
   computed for rows, linked rows and columns that are still the same. Each run reads the database without a pause, so an
   answer never mixes values from before and after a change. All runs of a read have the same `now()`.
-- Reads that wait take turns by person, and by public link whoever opens it. Of one person, those that have just come get a
-  short run first; the ones that take longer are finished one by one.
+- Reads that have just come go first, with a short run. A read that needed more goes on when none is waiting, and at the
+  latest after four turns of new ones. After a new read the queue waits 25 ms before it goes back to a long one: a page or
+  an iPad that asks for one database after the other is back by then.
+- Both kinds take turns by person, and by public link whoever opens it. In a turn, other new reads of the same person follow
+  while they are quick, as when a page shows many databases. Of a person's own new reads, the last and the first one that
+  came go in turn, so that a table just opened doesn't wait for all those before it. Long reads are finished one by one.
 - Visitors who ask for the same page of a public link while it is computed share the result.
 - A person or a link can have 100 reads waiting; further ones get `429 too_many_requests` with `Retry-After`. The answer to
   a change that is saved is never refused for that.
+- The pictures and files of a public link don't wait in the queue: they are looked up in what the link shows, which is
+  computed once for all of them, and kept until something changes. Whether the link still opens is checked for each file.
 - A read ends after 2,000 runs, or when all it had computed was of no use 20 times because columns kept changing. Tables
   then open with a message in place of their formulas, so that these can be changed; other reads get `503 try_again`.
 - When the server stops, waiting reads end with `503 try_again`.
@@ -143,7 +149,12 @@ A route reads formulas through `app.reads` (`apps/server/src/database-reads.ts`)
 with an account, `visitor(req, token, same, access, read)` for a public link. Before every run the session, token or device
 and the account are checked, then `access`, whose result `read` gets: checks belong there, and nowhere before it. `read`
 must be synchronous and may run several times: anything it writes belongs in a transaction inside it, and limits that count
-requests are applied before it, or only `if (!startedOver())`. Take the time from `turnNow()`.
+requests are applied before it, or only `if (!startedOver())`. Take the time from `turnNow()`. In the tests, computing
+formulas outside of it is an error, so a route that calls `loadDatabase` or `enrichRows` directly is noticed.
+
+The web app asks a server that answers `429` or `503` three more times, each time later and never before `Retry-After`. It
+then shows the server's message with a button to try again (`apps/web/src/lib/busy-read.ts`). A table already on screen
+stays.
 
 Formulas that give more than 30 million characters together show a message instead of their results, in all rows of that
 answer. What would filter or sort by them, such as a query or the export of a view, is refused instead
@@ -151,6 +162,15 @@ answer. What would filter or sort by them, such as a query or the export of a vi
 
 Not in the queue: a formula in a button or an automation, which reads one row. It can hold up others when that row links to
 hundreds of pages whose own formulas are among the costliest.
+
+### Filtering by a formula without a value
+
+An ordinary error, such as a date calculated from an empty one, counts as a cell without a value: "is empty" and "is not"
+let its row through. An error that comes from a limit (too much work, a pattern that is too complex, a text that is too
+long) says nothing about the row, so its result has `limit: true`. Formulas and rollups that read such a cell are in the
+same error, whatever they do with it. Where rows leave the server (public links, `/query`, exports of a view, view
+membership for the iPad), a condition on such a cell lets no row through; under "or", another condition still can. In the
+app itself the row stays on screen, with the message in its cell.
 
 ### Loading
 

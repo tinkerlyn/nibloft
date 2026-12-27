@@ -42,6 +42,7 @@ import {
   findView,
   findRowTemplate,
   loadDatabase,
+  loadDecided,
   syncTwin,
   toRow,
   canReadAs,
@@ -49,7 +50,7 @@ import {
   ordersByFormulas,
 } from "../databases.js";
 import type { DbLike } from "../db/index.js";
-import { databaseCsv, databaseJson, safeName } from "../export.js";
+import { databaseCsv, databaseJson, exportRows, safeName } from "../export.js";
 import { savedRow, TABLE_WITHOUT } from "../database-reads.js";
 import { formulasWithheld, requireFormulas, turnNow } from "../formula-turns.js";
 import { IMPORT_MAX_ROWS, parseCsv, planImport, preparePageInsert } from "../import.js";
@@ -147,7 +148,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       req,
       (userId) => requireDatabase(db, userId, id, "viewer"),
       ({ page, role }, userId) => loadDatabase(db, page, role, canReadAs(db, userId)),
-      { without: TABLE_WITHOUT, saved: true },
+      { without: TABLE_WITHOUT, always: true },
     );
     return { database };
   });
@@ -216,10 +217,10 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
           sorts: input.sorts?.map((s) => ({ ...s, propertyId: idOf(s.propertyId) })) ?? view?.config.sorts,
         };
         const all = listRowPages(db, page.id).map((r) => toRow(r, properties));
-        const { related, rollupTargets } = enrichRows(db, properties, all, canRead);
+        const { related, rollupTargets, undecided } = enrichRows(db, properties, all, canRead);
         if (ordersByFormulas(properties, rollupTargets, config)) requireFormulas();
         const people = collectPeople(db, properties, all, rollupTargets);
-        const rows = applyView({ properties, rows: all, people, related, rollupTargets, me: userId }, config, new Date(turnNow()));
+        const rows = applyView({ properties, rows: all, people, related, rollupTargets, me: userId, undecided }, config, new Date(turnNow()));
         const start = Number(input.cursor ?? 0);
         const slice = rows.slice(start, start + input.limit);
         const next = start + input.limit < rows.length ? String(start + input.limit) : null;
@@ -428,12 +429,12 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   app.get<{ Params: { id: string }; Querystring: { viewId?: string; format?: string; sep?: string } }>("/:id/export", async (req, reply) => {
     requireUser(req);
     const mobile = mobileExport(req, reply);
-    const data = await app.reads.member(
+    const { data, rows } = await app.reads.member(
       req,
       (userId) => requireDatabase(db, userId, req.params.id, "viewer"),
       ({ page, role }, userId) => {
         if (mobile) checkDatabaseExport(db, page.id);
-        const data = loadDatabase(db, page, role, canReadAs(db, userId));
+        const { data, undecided } = loadDecided(db, page, role, canReadAs(db, userId));
         // A linked view's view is exported as well. A view that isn't there, or that one can't read, is not found.
         if (req.query.viewId && !data.views.some((v) => v.id === req.query.viewId)) {
           const extra = findView(db, userId, page.id, req.query.viewId);
@@ -443,20 +444,20 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         // A file with the wrong rows would say nothing of it.
         const view = data.views.find((v) => v.id === req.query.viewId);
         if (view && ordersByFormulas(data.properties, data.rollupTargets, view.config)) requireFormulas();
-        return data;
+        return { data, rows: exportRows(data, req.query.viewId, undecided) };
       },
       { without: ["text"] },
     );
     const name = safeName(data.title);
     if (req.query.format === "json") {
-      const body = JSON.stringify(databaseJson(data, req.query.viewId), null, 2);
+      const body = JSON.stringify(databaseJson(data, req.query.viewId, rows), null, 2);
       mobile?.countBytes(Buffer.byteLength(body), true);
       return reply
         .header("content-type", "application/json; charset=utf-8")
         .header("content-disposition", attachmentHeader(`${name}.json`))
         .send(body);
     }
-    const csv = databaseCsv(data, req.query.viewId, req.query.sep === "semicolon" ? ";" : ",");
+    const csv = databaseCsv(data, req.query.viewId, req.query.sep === "semicolon" ? ";" : ",", rows);
     mobile?.countBytes(Buffer.byteLength(csv), true);
     return reply
       .header("content-type", "text/csv; charset=utf-8")

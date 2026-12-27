@@ -16,9 +16,12 @@ export function isUnavailable(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && ["not_found", "public_links_off", "public_forms_off"].includes(error.code);
 }
 
-/** The server couldn't answer for now (offline, too many requests, a failure), so nothing is known about the link. */
+/**
+ * The server couldn't answer for now (offline, too many requests, a failure, formulas with too much text), so nothing is
+ * known about the link.
+ */
 export function isTemporary(error: unknown): error is ApiError {
-  return error instanceof ApiError && (error.status === 0 || error.status === 429 || error.status >= 500);
+  return error instanceof ApiError && (error.status === 0 || error.status === 429 || error.status >= 500 || error.code === "formulas_too_long");
 }
 
 /** What the server last said for certain about a public link, page or form: its content, or why there is none. */

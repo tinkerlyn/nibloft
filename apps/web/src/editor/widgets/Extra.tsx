@@ -6,6 +6,7 @@ import { currentLocale, imageSrcSet, intlLocale, localDay, t } from "@nibloft/sh
 import { pageTitle } from "../../lib/tree";
 import { pickFiles } from "../upload";
 import { UploadRecoveryActions, useUploadRecovery, useUploadState } from "../UploadRecovery";
+import { ReadState } from "../../database/ReadState";
 import { Widget, empty, isPublic } from "../HomeWidgets";
 import { DatabaseFields, Field, OPTION_HEX, field, useNow, useSettings, useViewRows } from "./shared";
 
@@ -328,7 +329,7 @@ export function QuoteView({ node, updateAttributes, editor, extension }: NodeVie
   useNow(60 * 60_000);
   const [shift, setShift] = useState(0);
   const fromDb = !!a.databaseId && !isPublic(extension);
-  const { data, rows } = useViewRows(fromDb ? a.databaseId : null, a.viewId);
+  const { db, data, rows } = useViewRows(fromDb ? a.databaseId : null, a.viewId);
   const authorProp = data?.properties.find((p) => p.id === a.authorProp);
   const fr = currentLocale() === "fr";
   let text = "";
@@ -364,7 +365,9 @@ export function QuoteView({ node, updateAttributes, editor, extension }: NodeVie
         </>
       }
     >
-      {!text ? (
+      {fromDb && !data ? (
+        <ReadState read={db} lost={<p className={empty}>🔒 {t("database.private")}</p>} lines={2} />
+      ) : !text ? (
         <p className={empty}>{t("widget.rowsEmpty")}</p>
       ) : (
         <figure key={text} className={`${box} relative animate-[nt-fade-in_400ms_ease-out] pl-10`} data-quote>

@@ -44,7 +44,7 @@ import {
   type CanRead,
   type ProjectRow,
 } from "./databases.js";
-import { turnNow } from "./formula-turns.js";
+import { inTurn, turnNow } from "./formula-turns.js";
 import { getPageMeta, listDescendants, type PageMeta } from "./pages.js";
 import { getChain, isTrashed, roleFromChain, type ChainEntry } from "./permissions.js";
 import { featureAllowed, featureSetting } from "./sharing-policy.js";
@@ -115,11 +115,10 @@ export function shownColumns(view: DatabaseViewInfo, properties: DatabasePropert
 /**
  * Rows of a view, in its order. The app ignores a filter whose column is gone, or has a type its condition doesn't fit
  * any more, and "is not" an option that was deleted, or a person in a column that became text, is true of every row. Here
- * that would publish the rows the filter was there to leave out: it lets no row through. In the same way, the app takes a
- * formula in error for an empty text, which "does not contain" is true of. Here a row is only shown if every formula the
- * filters read has a value for it (`failed`).
+ * that would publish the rows the filter was there to leave out: it lets no row through. (What a limit
+ * kept from being computed lets none through either: `undecided`.)
  */
-function rowsShown(db: Db, ctx: ViewContext, config: ViewConfig, now: Date, failed: (row: DatabaseRow, propertyId: string) => boolean): DatabaseRow[] {
+function rowsShown(db: Db, ctx: ViewContext, config: ViewConfig, now: Date): DatabaseRow[] {
   const isPerson = (value: ViewFilter["value"]) =>
     value === "me" ||
     !!db
@@ -138,9 +137,7 @@ function rowsShown(db: Db, ctx: ViewContext, config: ViewConfig, now: Date, fail
   const filters = config.filters?.filter(works) ?? [];
   // With "or", the other filters still say what the view shows.
   if (filters.length < (config.filters?.length ?? 0) && !(config.filterMode === "or" && filters.some((f) => isActiveFilter(f, ctx)))) return [];
-  const read = [...filters, ...(config.simpleFilters ?? [])].filter((f) => isActiveFilter(f, ctx)).map((f) => f.propertyId);
-  const undecided = new Set(ctx.rows.filter((row) => read.some((id) => failed(row, id))));
-  return applyView(ctx, { ...config, filters }, now).filter((row) => !undecided.has(row));
+  return applyView(ctx, { ...config, filters }, now);
 }
 
 interface EvaluatedView {
@@ -162,6 +159,13 @@ interface Evaluated {
 const CACHE_SIZE = 50;
 const caches = new WeakMap<Db, Map<string, Evaluated>>();
 
+/** Which rows a link shows must be worked out first, in a read of its own: files are given out without one. */
+export class ViewsNeeded extends Error {
+  constructor(readonly databaseId: string) {
+    super();
+  }
+}
+
 function evaluateViews(db: Db, link: PublicLink, databaseId: string, reachable: CanRead): Map<string, EvaluatedView> {
   const author = link.createdBy;
   // Without an author any more, only what the link itself reaches.
@@ -178,6 +182,7 @@ function evaluateViews(db: Db, link: PublicLink, databaseId: string, reachable: 
     cache.set(key, known);
     return known.views;
   }
+  if (!inTurn()) throw new ViewsNeeded(databaseId);
 
   const properties = listProperties(db, databaseId);
   const rows = listRowPages(db, databaseId).map((r) => toRow(r, properties));
@@ -192,15 +197,15 @@ function evaluateViews(db: Db, link: PublicLink, databaseId: string, reachable: 
   );
   // Only what the views are filtered and sorted by: what else the database computes has no say in which rows they show.
   const columns = columnsToCompute(properties, saved.flatMap((view) => orderingColumns(view.config)));
-  const { related, rollupTargets, failed } = enrichRows(db, properties, rows, canRead, { pass: "published", columns });
+  const { related, rollupTargets, undecided } = enrichRows(db, properties, rows, canRead, { pass: "published", columns });
   const people = collectPeople(db, properties, rows, rollupTargets);
-  const ctx: ViewContext = { properties, rows, people, related, rollupTargets, me: author };
+  const ctx: ViewContext = { properties, rows, people, related, rollupTargets, me: author, undecided };
   const views = new Map<string, EvaluatedView>();
   for (const view of saved) {
     const { filters, simpleFilters } = view.config;
     // "Me" is nobody once the author's account is gone: a view that asks for them shows nothing.
     const lost = !author && [...(filters ?? []), ...(simpleFilters ?? [])].some((f) => f.value === "me");
-    const shown = lost ? [] : rowsShown(db, ctx, view.config, now, failed);
+    const shown = lost ? [] : rowsShown(db, ctx, view.config, now);
     views.set(view.id, { view, rowIds: shown.map((r) => r.id), columns: shownColumns(view, properties) });
   }
   cache.delete(key);
@@ -510,7 +515,9 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
   /** Columns the database's own published views show. */
   const showsColumn = (databaseId: string, id: string) => link.wholeDatabases || ownViews(databaseId).some((v) => v.columns.has(id));
 
-  return { inScope, allows, contentOf: (content: ProseMirrorNode) => contentOf(content), columnsOf, showsColumn, rowCells, database };
+  /** Rows shown by the views of a database that were worked out before (ViewsNeeded). */
+  const know = (databaseId: string, views: Map<string, EvaluatedView>) => void evaluated.set(databaseId, views);
+  return { know, viewsOf, inScope, allows, contentOf: (content: ProseMirrorNode) => contentOf(content), columnsOf, showsColumn, rowCells, database };
 }
 
 /**

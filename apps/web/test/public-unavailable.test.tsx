@@ -74,6 +74,11 @@ vi.mock("react-router-dom", async (importOriginal) => ({
 vi.mock("../src/lib/branding", () => ({ BrandLogo: () => null, useBranding: () => ({ name: "Nibloft" }) }));
 vi.mock("../src/lib/session", () => ({ useSession: () => ({ user: { id: "alice", role: "member" } }) }));
 vi.mock("../src/components/Credits", () => ({ Credits: () => null }));
+// Tried again as often as ever, but at once.
+vi.mock("../src/lib/busy-read", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../src/lib/busy-read")>();
+  return { ...original, busyRetry: { ...original.busyRetry, retryDelay: () => 0 } };
+});
 // What a public page shows of its content needs a document as soon as it is loaded: here its body and cover are plain text.
 vi.mock("../src/editor/PublicContent", () => ({ PublicContent: ({ content }: { content: unknown }) => JSON.stringify(content) }));
 vi.mock("../src/database/DatabaseBlockView", () => ({ PublicDatabase: () => null }));
@@ -139,6 +144,8 @@ const passing: [string, Answer, () => string][] = [
   ["too many requests", refuse(429, "too_many_requests", "Wait a minute."), () => "Wait a minute."],
   ["a server failure", refuse(500, "internal", "Something went wrong."), () => "Something went wrong."],
 ];
+/** A server that is busy is asked three more times. */
+const timesAsked = (name: string) => (name === "too many requests" ? 4 : 1);
 /** Asks again for exactly this query, answered this way from now on. */
 async function again(request: string, answer: Answer, ...queryKey: string[]) {
   clearApiCooldowns();
@@ -376,13 +383,13 @@ describe("a public link", () => {
   const refusals: typeof locks = [["unavailable", missing, () => t("public.unavailableHelp")], ...locks];
   it.each(refusals.flatMap(([state, refusal, message]) => passing.map(([name, failure]) => [state, name, refusal, failure, message] as const)))(
     "stays %s after %s, until the link can be read again",
-    async (_state, _name, refusal, failure, message) => {
+    async (_state, name, refusal, failure, message) => {
       await openSite();
       expect(screen()).toContain("Travel");
       await again(read, refusal, "public", "token");
       await until(message());
       await again(read, failure, "public", "token");
-      expect(requests(read)).toHaveLength(3);
+      expect(requests(read)).toHaveLength(2 + timesAsked(name));
       expect(screen()).toContain(message());
       for (const stale of ["Handbook", "Travel"]) expect(screen()).not.toContain(stale);
 
@@ -411,7 +418,7 @@ describe("a public link", () => {
     expect(screen()).not.toContain(t("page.notFound"));
   });
 
-  it.each(passing)("shows nothing of a page that went missing, also after %s, and keeps the others", async (_name, failure) => {
+  it.each(passing)("shows nothing of a page that went missing, also after %s, and keeps the others", async (name, failure) => {
     const gone = () => {
       expect(screen()).toContain(t("page.notFound"));
       for (const stale of ["Cover of Travel", "Body of Travel"]) expect(screen()).not.toContain(stale);
@@ -428,7 +435,7 @@ describe("a public link", () => {
     await again(readPage("sub"), missing, "public", "token", "sub");
     gone();
     await again(readPage("sub"), failure, "public", "token", "sub");
-    expect(requests(readPage("sub"))).toHaveLength(3);
+    expect(requests(readPage("sub"))).toHaveLength(2 + timesAsked(name));
     gone();
 
     view.params = { token: "token" };

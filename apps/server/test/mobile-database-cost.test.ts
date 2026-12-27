@@ -8,6 +8,7 @@ import { seedDatabaseCost } from "../bench/mobile-database-fixture.js";
 import { buildApp } from "../src/app.js";
 import { databaseProperties, pagePermissions, workspaceMembers } from "../src/db/schema.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { outsideReads } from "../src/formula-turns.js";
 import { newToken } from "../src/auth/tokens.js";
 import { INDEX_LIMITS } from "../src/mobile/database/frame-index.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
@@ -31,6 +32,8 @@ beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(instant);
   app = await makeApp();
+  // The queue is left out here (see above).
+  outsideReads.forbidden = false;
 });
 
 afterEach(async () => {

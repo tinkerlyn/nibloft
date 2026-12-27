@@ -1186,6 +1186,7 @@ export const fr: Messages = {
   "common.save": "Enregistrer",
   "common.saved": "Enregistré",
   "common.show": "Afficher",
+  "common.tryAgain": "Réessayer",
   "common.untitled": "Sans titre",
   "common.uploading": "Envoi…",
   "common.yes": "Oui",

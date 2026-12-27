@@ -5,6 +5,7 @@ import { DatabaseBlockView, PublicDatabase } from "../src/database/DatabaseBlock
 
 // Capture the boundary before rendering a database or making any requests.
 vi.mock("@tiptap/react", () => ({ NodeViewWrapper: vi.fn(() => null) }));
+vi.mock("../src/database/ReadState", () => ({ ReadState: () => null }));
 vi.mock("../src/database/DatabaseTable", () => ({}));
 vi.mock("../src/database/hooks", () => ({}));
 

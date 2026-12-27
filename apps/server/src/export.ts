@@ -24,6 +24,7 @@ import {
   type FileValue,
   type FormulaResult,
   type RollupValue,
+  type ViewContext,
 } from "@nibloft/shared";
 import { HttpError, notFound } from "./http.js";
 import { fileStore } from "./files.js";
@@ -45,6 +46,7 @@ import { frontMatter, toMarkdown } from "./markdown.js";
 import { canReadSynced, inlineSyncedBlocks } from "./synced-blocks.js";
 import { listDescendants, type PageMeta } from "./pages.js";
 import { checkDatabaseExport, type mobileExport } from "./mobile/parity/content-admin/interchange.js";
+import { turnNow } from "./formula-turns.js";
 import { documentPageReader, pageReader, pageRolesForReaders } from "./permissions.js";
 import { requireDatabase, requireRow } from "./row-creation.js";
 import { zipSources } from "./zip-sources.js";
@@ -117,9 +119,9 @@ export function exportJson(prop: DatabaseProperty, value: CellValue, data: Datab
 const cellOf = (prop: DatabaseProperty, row: DatabaseRow): CellValue => (prop.type === "title" ? row.title : (row.values[prop.id] ?? null));
 
 /** Rows of a database, filtered and sorted like a view when one is given. */
-export function exportRows(data: DatabaseData, viewId?: string): DatabaseRow[] {
+export function exportRows(data: DatabaseData, viewId?: string, undecided?: ViewContext["undecided"]): DatabaseRow[] {
   const view = viewId ? data.views.find((v) => v.id === viewId) : undefined;
-  return view ? applyView({ ...data }, view.config) : data.rows;
+  return view ? applyView({ ...data, undecided }, view.config, new Date(turnNow())) : data.rows;
 }
 
 /** Columns in the order of the view (or of the first view), hidden ones included unless a view is asked for. */
@@ -136,21 +138,21 @@ export function csvField(s: string, separator = ","): string {
 }
 
 /** CSV with a byte order mark, so spreadsheet software reads accents correctly. */
-export function databaseCsv(data: DatabaseData, viewId?: string, separator = ","): string {
+export function databaseCsv(data: DatabaseData, viewId?: string, separator = ",", rows = exportRows(data, viewId)): string {
   const columns = exportColumns(data, viewId);
   // Spreadsheets set to French read "12,5" as a number, not "12.5".
   const excel = (t: string) => (separator === ";" && /^-?\d+\.\d+$/.test(t) ? t.replace(".", ",") : t);
   const lines = [columns.map((p) => csvField(p.name, separator)).join(separator)];
-  for (const row of exportRows(data, viewId)) lines.push(columns.map((p) => csvField(excel(exportText(p, cellOf(p, row), data)), separator)).join(separator));
+  for (const row of rows) lines.push(columns.map((p) => csvField(excel(exportText(p, cellOf(p, row), data)), separator)).join(separator));
   return `﻿${lines.join("\r\n")}\r\n`;
 }
 
-export function databaseJson(data: DatabaseData, viewId?: string) {
+export function databaseJson(data: DatabaseData, viewId?: string, rows = exportRows(data, viewId)) {
   const columns = exportColumns(data, viewId);
   return {
     database: { id: data.id, title: data.title },
     properties: columns.map((p) => ({ id: p.id, name: p.name, type: p.type })),
-    rows: exportRows(data, viewId).map((row) => ({
+    rows: rows.map((row) => ({
       id: row.id,
       pageType: row.pageType,
       createdAt: row.createdAt,

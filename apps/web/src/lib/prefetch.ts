@@ -145,7 +145,10 @@ export function createWarmer(qc: QueryClient): Warm {
       ...options,
       staleTime,
       gcTime: KEPT,
+      // Only what was opened in the meantime is worth another try.
+      retry: (failures, error) => opened() && typeof options.retry === "function" && options.retry(failures, error),
       queryFn: async (context) => {
+        failure = undefined;
         try {
           return await readAhead(
             () => !opened(),

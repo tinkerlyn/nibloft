@@ -149,6 +149,11 @@ export interface ViewContext {
   weekStartsOn?: 0 | 1;
   /** The reader, for "me" in person filters. */
   me?: string | null;
+  /**
+   * Whether a limit kept a cell from having the value a filter asks for. Given where the filters decide who gets a row:
+   * then no condition on that cell is met. The app shows such a row like one with an empty cell, and the reason in it.
+   */
+  undecided?: (row: DatabaseRow, propertyId: string) => boolean;
 }
 
 const TEXT_TYPES: readonly PropertyType[] = ["title", "text", "url", "email", "phone", "plugin"];
@@ -538,7 +543,7 @@ export function prepareView(ctx: ViewContext, config: ViewOrderConfig, now = new
   const cells: FilteredCells = new Map();
   const makeFilter = (f: ViewFilter) => {
     const kind = kindOf(f.propertyId);
-    return isActiveFilter(f, ctx, kind) ? (r: DatabaseRow) => matchesFilter(r, f, ctx, now, kind, cells) : undefined;
+    return isActiveFilter(f, ctx, kind) ? (r: DatabaseRow) => !ctx.undecided?.(r, f.propertyId) && matchesFilter(r, f, ctx, now, kind, cells) : undefined;
   };
   const simple = (config.simpleFilters ?? []).flatMap((f) => makeFilter(f) ?? []);
   const filters = (config.filters ?? []).flatMap((f) => makeFilter(f) ?? []);

@@ -25,6 +25,9 @@ export class FormulaError extends Error {
   }
 }
 
+/** The value would be there but for a limit: the cell had too much to compute, or a text was too long. */
+export class FormulaLimitError extends FormulaError {}
+
 /** The expression is valid only when this function is supplied by the caller. */
 export class UnknownFormulaFunction extends FormulaError {
   constructor(readonly functionName: string, translate: typeof t, position?: number) {
@@ -429,7 +432,11 @@ export type FormulaResult =
   | { kind: "boolean"; value: boolean }
   | { kind: "date"; value: string }
   | { kind: "list"; value: string[] }
-  | { kind: "error"; value: string };
+  /** `limit`: for want of a value that a limit kept from being computed (FormulaLimitError), here or in a column it reads. */
+  | { kind: "error"; value: string; limit?: true };
+
+/** Whether a cell is that of a formula which a limit kept from having a value. */
+export const isLimitError = (value: unknown): boolean => !!value && typeof value === "object" && "kind" in value && value.kind === "error" && "limit" in value;
 
 const NUMBER_TEXT = { maximumFractionDigits: 10, useGrouping: false };
 
@@ -460,7 +467,7 @@ function createFormulaOperations(
 
   /** Takes units of the cell's allowance. */
   function spend(work: FormulaWork, units: number) {
-    if ((work.left -= units) < 0) throw new FormulaError(t("formula.error.tooMuchWork"));
+    if ((work.left -= units) < 0) throw new FormulaLimitError(t("formula.error.tooMuchWork"));
   }
   /** A date the formula reads or computes: its days are looked up in the calendar once per cell. */
   function onDay(time: number, work: FormulaWork, lookups = 1) {
@@ -545,7 +552,7 @@ function createFormulaOperations(
   const MAX_TEXT = 100_000;
   const MAX_PATTERN = 200;
   function checkLength(s: string, fn: string): string {
-    if (s.length > MAX_TEXT) throw new FormulaError(t("formula.error.tooLong", { fn }));
+    if (s.length > MAX_TEXT) throw new FormulaLimitError(t("formula.error.tooLong", { fn }));
     return s;
   }
   /**
@@ -555,13 +562,13 @@ function createFormulaOperations(
   function withPattern<T>(text: FValue, pattern: FValue, fn: string, work: FormulaWork, use: (src: string, input: string, work: PatternWork) => T): T {
     const src = toText(pattern, work);
     const input = toText(text, work);
-    if (src.length > MAX_PATTERN) throw new FormulaError(t("formula.error.regexTooComplex", { fn }));
-    if (input.length > MAX_PATTERN_TEXT) throw new FormulaError(t("formula.error.tooLong", { fn }));
+    if (src.length > MAX_PATTERN) throw new FormulaLimitError(t("formula.error.regexTooComplex", { fn }));
+    if (input.length > MAX_PATTERN_TEXT) throw new FormulaLimitError(t("formula.error.tooLong", { fn }));
     try {
       return use(src, input, work as PatternWork);
     } catch (error) {
       if (error instanceof PatternSyntaxError) throw new FormulaError(t("formula.error.badRegex", { fn, pattern: src }));
-      if (error instanceof PatternWorkError) throw new FormulaError(work.left < 0 ? t("formula.error.tooMuchWork") : t("formula.error.regexTooComplex", { fn }));
+      if (error instanceof PatternWorkError) throw new FormulaLimitError(work.left < 0 ? t("formula.error.tooMuchWork") : t("formula.error.regexTooComplex", { fn }));
       throw error;
     }
   }

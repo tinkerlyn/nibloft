@@ -11,10 +11,13 @@ import { HttpError } from "./http.js";
  * So all these reads go through one queue (Turns), which leaves time for other requests between them:
  *
  * - A read runs at once if the queue is empty and has nothing to make up for. Most do, and are done after that one run.
- * - Otherwise it waits. The queue goes round by whose read it is: a person's, or a public link's, whoever looks at it.
- *   Of one of them, a read that has just come gets a short run first; those that take longer are finished one by one.
- * - A read that computes for long gives way, and is later run again from its start. What it had computed is kept, and
- *   used again for the cells whose row, linked rows and columns are still the same, so that each run gets further.
+ * - Otherwise it waits for its turn. A read that has just come is fresh: most are quick, so these go first, with a short
+ *   run each. One that computes for longer gives way, and is later run again from its start. What it had computed is
+ *   kept, and used again for the cells whose row, linked rows and columns are still the same, so that each run gets
+ *   further. After a few turns of fresh reads there is one of a begun read, however many fresh ones come.
+ * - Both go round by whose read it is: a person's, or a public link's, whoever looks at it. A turn of fresh reads goes on
+ *   with others of the same person while they are quick, as when a page shows many databases. Begun ones of a person are
+ *   finished one by one.
  *
  * Every run asks for access first, then reads the database anew, without a pause, inside its own transaction if it has
  * one. The answer is that of the last run: it never mixes values from before and after a change, and nobody gets one
@@ -30,6 +33,10 @@ export const TURN_LIMITS = {
   freshRun: 50,
   run: 150,
   longestRun: 400,
+  /** Turns of fresh reads for each of a begun one, if both wait. */
+  freshTurns: 4,
+  /** How long to wait for the next fresh read after one, before a begun one goes on: who asks one by one is soon back. */
+  linger: 25,
   /** After runs of this long, others get a pause: at least this short, and up to as long as the runs while they need it. */
   owed: 50,
   pause: 10,
@@ -146,8 +153,8 @@ export interface Asked<A, T> {
   same?: string;
   /** For which reasons the answer may have a message in place of its formulas. Otherwise the read is refused. */
   without?: readonly Withheld[];
-  /** The answer to a change that is saved already: it is never refused because others wait. */
-  saved?: boolean;
+  /** Never refused because others wait: the answer to a change that is saved already, or what a link needs for its files. */
+  always?: boolean;
 }
 
 interface Waiter extends Pick<Asked<unknown, unknown>, "access" | "read" | "gone"> {
@@ -168,39 +175,67 @@ interface Job {
   withheld?: Withheld;
 }
 
-/** The waiting reads of one person or public link. */
-class Share {
-  /** Not run yet. */
-  readonly fresh: Job[] = [];
-  /** Only the first is run, until it is done: what they compute is kept in memory. */
-  readonly begun: Job[] = [];
-  private lastFresh = false;
+/** Reads that wait, by whose they are, in the order of their turns. */
+class Line {
+  private readonly lists = new Map<string, { jobs: Job[]; newest: boolean }>();
 
   get size() {
-    return this.fresh.length + this.begun.length;
+    return this.lists.size;
   }
-
-  /** The one whose turn it is: fresh and begun ones alternate. */
-  next(): Job | undefined {
-    this.lastFresh = this.fresh.length > 0 && !(this.lastFresh && this.begun.length);
-    return this.lastFresh ? this.fresh[0] : this.begun[0];
+  count(owner: string) {
+    return this.lists.get(owner)?.jobs.length ?? 0;
   }
-
-  ran(job: Job, done: boolean) {
-    const list = this.fresh[0] === job ? this.fresh : this.begun;
-    if (done || list === this.fresh) list.shift();
-    if (!done && list === this.fresh) this.begun.push(job);
+  add(owner: string, job: Job) {
+    const list = this.lists.get(owner);
+    if (list) list.jobs.push(job);
+    else this.lists.set(owner, { jobs: [job], newest: true });
+  }
+  /** Whose turn it is: they go to the end of the round. */
+  next(): string {
+    const [owner, list] = this.lists.entries().next().value!;
+    this.lists.delete(owner);
+    this.lists.set(owner, list);
+    return owner;
+  }
+  oldest(owner: string): Job {
+    return this.lists.get(owner)!.jobs[0]!;
+  }
+  /**
+   * The newest and the oldest in turn: what somebody asked for last is what they look at, even if much else of theirs
+   * waits, and what they asked for first has its turn too.
+   */
+  takeEither(owner: string): Job {
+    const list = this.lists.get(owner)!;
+    const job = list.newest ? list.jobs.at(-1)! : list.jobs[0]!;
+    list.newest = !list.newest;
+    this.remove(owner, job);
+    return job;
+  }
+  remove(owner: string, job: Job) {
+    const { jobs } = this.lists.get(owner)!;
+    jobs.splice(jobs.indexOf(job), 1);
+    if (!jobs.length) this.lists.delete(owner);
+  }
+  clear(): Job[] {
+    const all = [...this.lists.values()].flatMap(({ jobs }) => jobs);
+    this.lists.clear();
+    return all;
   }
 }
 
 /** The queue. A server has one. */
 export class Turns {
-  /** In the order of their turns. */
-  private readonly shares = new Map<string, Share>();
+  /** Not run yet. */
+  private readonly fresh = new Line();
+  /** Of each person only the first is run, until it is done: what they compute is kept in memory. */
+  private readonly begun = new Line();
+  /** Turns of fresh reads since the last one of a begun read. */
+  private freshTurns = 0;
   private readonly same = new Map<string, Job>();
   private working = false;
   private closed = false;
   private endPause: (() => void) | undefined;
+  private endLinger: (() => void) | undefined;
   /** How long runs have kept others waiting, less the time since. */
   private owed = 0;
   private ended = 0;
@@ -224,16 +259,15 @@ export class Turns {
       const same = asked.same === undefined ? undefined : `${asked.owner}\n${asked.same}`;
       const found = same === undefined ? undefined : this.same.get(same);
       if (found) {
-        if (found.waiters.length >= TURN_LIMITS.sharing) throw tooManyWaiting();
+        if (found.waiters.length >= TURN_LIMITS.sharing && !asked.always) throw tooManyWaiting();
         found.waiters.push(waiter);
         return;
       }
-      let share = this.shares.get(asked.owner);
-      if (share && share.size >= TURN_LIMITS.waiting && !asked.saved) throw tooManyWaiting();
-      if (!share) this.shares.set(asked.owner, (share = new Share()));
+      if (this.fresh.count(asked.owner) + this.begun.count(asked.owner) >= TURN_LIMITS.waiting && !asked.always) throw tooManyWaiting();
       const waiting: Job = { ...job, withheld, same, waiters: [waiter], runs: atOnce ? 1 : 0 };
       if (same !== undefined) this.same.set(same, waiting);
-      (atOnce ? share.begun : share.fresh).push(waiting);
+      (atOnce ? this.begun : this.fresh).add(asked.owner, waiting);
+      if (!atOnce) this.endLinger?.();
       void this.work();
     });
   }
@@ -241,38 +275,53 @@ export class Turns {
   /** Ends all that waits: the server stops. */
   close() {
     this.closed = true;
-    for (const share of this.shares.values())
-      for (const { waiters } of [...share.fresh, ...share.begun]) for (const waiter of waiters) waiter.reject(waiter.context(stopping));
-    this.shares.clear();
+    for (const { waiters } of [...this.fresh.clear(), ...this.begun.clear()]) for (const waiter of waiters) waiter.reject(waiter.context(stopping));
     this.same.clear();
     this.endPause?.();
+    this.endLinger?.();
   }
 
   private async work() {
     if (this.working) return;
     this.working = true;
     try {
-      while (this.shares.size) {
+      while (this.fresh.size || this.begun.size) {
         if (this.debt() >= TURN_LIMITS.owed) await this.pause();
-        for (const [owner, share] of this.shares) {
-          this.shares.delete(owner);
-          const job = share.next();
-          if (!job) continue;
-          // To the end of the round.
-          this.shares.set(owner, share);
-          const done = this.turn(job);
-          share.ran(job, done);
-          if (done && job.same !== undefined) this.same.delete(job.same);
-          break;
-        }
+        const more = this.freshTurns < TURN_LIMITS.freshTurns;
+        if (this.freshTurns && more && !this.fresh.size) await this.linger();
+        if (this.fresh.size && (more || !this.begun.size)) this.freshTurn();
+        else if (this.begun.size) this.begunTurn();
       }
     } finally {
       this.working = false;
     }
   }
 
+  private freshTurn() {
+    this.freshTurns++;
+    const owner = this.fresh.next();
+    const until = performance.now() + TURN_LIMITS.freshRun;
+    do {
+      const job = this.fresh.takeEither(owner);
+      if (!this.turn(job)) this.begun.add(owner, job);
+    } while (this.fresh.count(owner) && performance.now() < until);
+  }
+
+  private begunTurn() {
+    this.freshTurns = 0;
+    const owner = this.begun.next();
+    const job = this.begun.oldest(owner);
+    if (this.turn(job)) this.begun.remove(owner, job);
+  }
+
   /** Runs a read once more, and answers all who wait for it if that was enough. */
   private turn(job: Job): boolean {
+    const done = this.answered(job);
+    if (done && job.same !== undefined) this.same.delete(job.same);
+    return done;
+  }
+
+  private answered(job: Job): boolean {
     const fail = (error: unknown) => {
       for (const waiter of job.waiters) waiter.reject(error);
       return true;
@@ -343,6 +392,17 @@ export class Turns {
     return Math.max(0, this.owed - (performance.now() - this.ended));
   }
 
+  private async linger() {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, TURN_LIMITS.linger);
+      this.endLinger = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+    this.endLinger = undefined;
+  }
+
   private async pause() {
     const until = performance.now() + this.debt();
     let busy: number;
@@ -371,6 +431,25 @@ function withhold(job: Pick<Job, "without" | "withheld">, reason: Withheld): Wit
 /** The time for formulas, filters and what is told about them: the same for all runs of a read. */
 export const turnNow = () => running.getStore()?.now ?? Date.now();
 
+/** Whether formulas are computed in a read of the queue, and not in what holds up others for as long as it takes. */
+export const inTurn = () => running.getStore() !== undefined;
+
+/**
+ * What holds up others for as long as its formulas take. In tests, computing them outside a read is an error, so that a
+ * new route that forgets app.reads is noticed; `computingOutside` marks what does so knowingly.
+ */
+export const outsideReads = { forbidden: false };
+let outside = false;
+export function computingOutside<T>(compute: () => T): T {
+  const before = outside;
+  outside = true;
+  try {
+    return compute();
+  } finally {
+    outside = before;
+  }
+}
+
 /** Whether this is a later run of a read: what counts once for it has been counted. */
 export const startedOver = () => running.getStore()?.again === true;
 
@@ -398,9 +477,12 @@ export function computedCells(
   readRelated?: ReadRelated,
 ): { cells?: ComputedCells; readRelated?: ReadRelated } {
   const run = running.getStore();
-  if (!run) return { readRelated };
+  if (!run) {
+    if (outsideReads.forbidden && !outside) throw new Error("Formulas are computed outside a read of the queue: see app.reads (database-reads.ts).");
+    return { readRelated };
+  }
   const { kept, withheld } = run;
-  if (withheld && pass !== "published") return { cells: { known: () => ({ value: { kind: "error", value: messageOf(withheld) } }), keep: () => {} }, readRelated };
+  if (withheld && pass !== "published") return { cells: { known: () => ({ value: { kind: "error", value: messageOf(withheld), limit: true } }), keep: () => {} }, readRelated };
   if (!kept) return { cells: { known: () => undefined, keep: (_row, _id, cell, units) => run.computed(pass, cell, units) }, readRelated };
 
   const current = stamp();

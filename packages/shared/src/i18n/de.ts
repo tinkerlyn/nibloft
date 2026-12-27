@@ -1190,6 +1190,7 @@ export const de: Catalogue = {
   "common.save": "Speichern",
   "common.saved": "Gespeichert",
   "common.show": "Anzeigen",
+  "common.tryAgain": "Erneut versuchen",
   "common.untitled": "Ohne Titel",
   "common.uploading": "Wird hochgeladen…",
   "common.yes": "Ja",

@@ -5,6 +5,7 @@ import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { openDb } from "../src/db/index.js";
+import { outsideReads } from "../src/formula-turns.js";
 
 export async function makeApp(
   prepare?: (dataDir: string) => void,
@@ -13,6 +14,7 @@ export async function makeApp(
 ): Promise<FastifyInstance> {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "nibloft-test-"));
   prepare?.(dataDir);
+  outsideReads.forbidden = true;
   const config = loadConfig({ APP_SECRET: "test-secret-0123456789", APP_URL: "http://localhost:3000", DATA_DIR: dataDir, DEMO_PAGE: "false", UPDATE_CHECK: "false", ...env });
   return buildApp({ db: openDb(":memory:"), config, ...extra });
 }

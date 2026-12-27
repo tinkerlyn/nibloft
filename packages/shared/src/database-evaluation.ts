@@ -2,6 +2,8 @@ import { computeCalc, formulaCalcInput, type CalcFunction } from "./calculations
 import { uniqueIdText, type CellValue, type DatabaseProperty, type RollupValue } from "./databases.js";
 import {
   FormulaError,
+  FormulaLimitError,
+  isLimitError,
   UnknownFormulaFunction,
   formulaOperations,
   formulaReferences,
@@ -86,6 +88,8 @@ export type EvaluationIncomplete = { kind: "unavailable" } | { kind: "unknown-fu
 export interface EvaluationRowResult {
   values: Record<string, FormulaResult | RollupValue | null>;
   incomplete?: Record<string, EvaluationIncomplete>;
+  /** Rollups that passed over a cell which a limit kept from having a value: formulas can't go by them. */
+  limited?: Record<string, true>;
 }
 
 export interface DatabaseEvaluationResult {
@@ -206,13 +210,16 @@ function cellToFormulaValue(prop: DatabaseProperty, value: CellValue, ctx: Coerc
     }
     case "formula": {
       const f = value as FormulaResult;
-      if (f.kind === "error") throw new FormulaError(ctx.translate("formula.error.columnInError", { name: prop.name }));
+      if (f.kind === "error") throw columnInError(prop, f.limit, ctx);
       return f.kind === "date" ? ctx.operations.makeDate(f.value) : f.value;
     }
     default:
       return String(value);
   }
 }
+
+const columnInError = (prop: DatabaseProperty, limit: boolean | undefined, ctx: CoercionContext) =>
+  new (limit ? FormulaLimitError : FormulaError)(ctx.translate("formula.error.columnInError", { name: prop.name }));
 
 const noColumn = () => null;
 
@@ -304,6 +311,7 @@ function fillFormulas(
               return cellToFormulaValue(p, writeToRaw ? value : useResult(result, p.id, mark), ctx);
             }
             if (p.type === "title" && !row.cellAccess?.[p.id]) return row.title || null;
+            if (result.limited?.[p.id]) throw columnInError(p, true, ctx);
             if (p.type === "rollup" && relationPages) return cellToFormulaValue(p, useResult(result, p.id, mark), ctx);
             const raw = row.cellAccess ? valueOf(row, p.id) : (row.values[p.id] ?? null);
             if (p.type === "relation" && relationPages && raw !== null) return relationPages(p, raw as string[], read, mark);
@@ -315,7 +323,7 @@ function fillFormulas(
       }
     } catch (error) {
       if (!writeToRaw) issue = markIncomplete(error) ?? issue;
-      if (error instanceof FormulaError) value = { kind: "error", value: error.message };
+      if (error instanceof FormulaError) value = { kind: "error", value: error.message, ...(error instanceof FormulaLimitError && { limit: true }) };
       else if (!(error instanceof UnavailableCell)) throw error;
     }
     result.values[prop.id] = value;
@@ -682,7 +690,7 @@ function computeDatabase(input: DatabaseEvaluationInput, tracking?: Tracking, se
     const result: EvaluationRowResult = server
       ? serverResult(row)
       : cached
-        ? { values: { ...cached.values }, incomplete: cached.incomplete && { ...cached.incomplete } }
+        ? { values: { ...cached.values }, incomplete: cached.incomplete && { ...cached.incomplete }, limited: cached.limited && { ...cached.limited } }
         : { values: {} };
     const record =
       traces &&
@@ -709,6 +717,7 @@ function computeDatabase(input: DatabaseEvaluationInput, tracking?: Tracking, se
       if (relation) read?.(input.databaseId, row.id, relation.id);
       const fn = prop.config.rollupFunction as CalcFunction | "show_original" | undefined;
       let value: RollupValue | null = null;
+      let limited = false;
       let issue: EvaluationIncomplete | undefined;
       try {
         if (relation && fn && database.kind === "unavailable") throw new UnavailableCell();
@@ -741,6 +750,7 @@ function computeDatabase(input: DatabaseEvaluationInput, tracking?: Tracking, se
               values.push(relatedValue(database.value, databaseId, entry.value, id, target, read, mark));
             }
           }
+          limited = target.type === "formula" && values.some(isLimitError);
           if (fn === "show_original") {
             const shown = values.filter((v) => v !== null && !(Array.isArray(v) && v.length === 0));
             value = shown.length ? { kind: "list", values: shown } : null;
@@ -754,11 +764,14 @@ function computeDatabase(input: DatabaseEvaluationInput, tracking?: Tracking, se
         issue = { kind: "unavailable" };
       }
       result.values[prop.id] = value;
+      if (limited) (result.limited ??= {})[prop.id] = true;
+      else if (result.limited) delete result.limited[prop.id];
       if (!server) setIncomplete(result, prop.id, issue);
     }
     if (formulas.ordered.length)
       fillFormulas(input.databaseId, row, formulas, ctx, result, relationPages, server?.columns ?? (cached ? affected : undefined), record, !!server, input.cells);
     if (result.incomplete && !Object.keys(result.incomplete).length) delete result.incomplete;
+    if (result.limited && !Object.keys(result.limited).length) delete result.limited;
     if (!server) rows.set(row.id, result);
   }
   return { rows, rollupTargets, traces };

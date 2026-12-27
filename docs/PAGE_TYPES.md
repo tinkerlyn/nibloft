@@ -302,8 +302,8 @@ With `wholeDatabases`, it returns every row and column. Otherwise:
   and in a synced block made outside what the link publishes, they show published rows and columns only.
 - Views come without their filters and sorts. `rowIds` gives each view's rows in order.
 - A filter whose column or option was deleted, or whose column has a type its condition doesn't fit, lets no row through.
-- A row whose filters read a formula that has no value for it, because it is in error, is left out, whatever the condition.
-  This includes a formula with too much to compute in one cell.
+- A condition on a formula that a limit kept from having a value (too much to compute in one cell, for example) lets no row
+  through, whatever it asks for; under "or", another condition still can. Any other error counts as a cell without a value.
 - Select options come only when a sent cell has them, or a board shows a column for each. `groupOrder` and
   `collapsedGroups` name only the groups sent. The error of a formula comes without its text.
 - `position` is counted among what is sent, and is 0 for a row's page. `updatedAt` is empty for a row's page, and

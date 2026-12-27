@@ -54,8 +54,8 @@ export function databaseMembership(
     try {
       const context = evaluationContext(tx, user.id, databaseId, evaluatedAt);
       // An answer without its formulas can't say which rows they let through: as over a bound.
-      const undecided = (view: DatabaseViewInfo) => formulasWithheld() && ordersByFormulas(context.properties, context.rollupTargets, view.config);
-      applied = (view) => (undecided(view) ? undefined : applyView(context, view.config, new Date(evaluatedAt)).map((row) => row.id));
+      const withheld = (view: DatabaseViewInfo) => formulasWithheld() && ordersByFormulas(context.properties, context.rollupTargets, view.config);
+      applied = (view) => (withheld(view) ? undefined : applyView(context, view.config, new Date(evaluatedAt)).map((row) => row.id));
     } catch (error) {
       if (!(error instanceof OverBound)) throw error;
       // Over a bound the projection also refuses: every requested view is too_large, with no ids and no count.
@@ -108,7 +108,7 @@ function evaluationContext(tx: DbLike, userId: string, databaseId: string, evalu
   };
   count(properties, rows);
   let relatedRows = 0;
-  const { related, rollupTargets } = enrichRows(tx, properties, rows, canReadAs(tx, userId), {
+  const { related, rollupTargets, undecided } = enrichRows(tx, properties, rows, canReadAs(tx, userId), {
     now: () => evaluatedAt,
     relatedEvaluation: {
       load: (id, ids) => {
@@ -131,6 +131,7 @@ function evaluationContext(tx: DbLike, userId: string, databaseId: string, evalu
     related,
     rollupTargets,
     me: userId,
+    undecided,
     locale: currentLocale(),
     timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
   };

@@ -8,6 +8,7 @@ import {
   type ViewType,
   COMPUTED_TYPES,
   FormulaError,
+  isLimitError,
   computeFormula,
   type EvaluationInput,
   type EvaluationRelatedDatabase,
@@ -51,7 +52,7 @@ import {
 } from "@nibloft/shared/server/database-evaluation";
 import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages, users } from "./db/schema.js";
-import { computedCells, stampOf, turnNow, type Pass } from "./formula-turns.js";
+import { computedCells, computingOutside, stampOf, turnNow, type Pass } from "./formula-turns.js";
 import { HttpError, notFound } from "./http.js";
 import { getChain, getPageRole, isTrashed, requirePageRole } from "./permissions.js";
 import { pluginFormulaPolicy, requirePluginRequestPage, withPluginFormulaScope } from "./plugin-policy.js";
@@ -302,16 +303,20 @@ export function collectPeople(
 export type CanRead = ((pageId: string) => boolean) & { row?: (databaseId: string, rowId: string) => boolean };
 export type ProjectRow = (row: DatabaseRow, properties: DatabaseProperty[]) => void;
 
-export function loadDatabase(db: Db, page: PageMeta, role: PageRole, canRead: CanRead, linked?: DatabaseData["linked"], project?: ProjectRow): DatabaseData {
+export const loadDatabase = (...input: Parameters<typeof loadDecided>): DatabaseData => loadDecided(...input).data;
+
+/** With what decides on the rows of a view (ViewContext). */
+export function loadDecided(db: Db, page: PageMeta, role: PageRole, canRead: CanRead, linked?: DatabaseData["linked"], project?: ProjectRow) {
   const properties = listProperties(db, page.id);
   const rows = listRowPages(db, page.id).map((r) => toRow(r, properties));
   const views = linked ? ensureLinkedViews(db, page.id, linked) : listViews(db, page.id);
   if (views.some((v) => v.type === "gallery")) addImagePreviews(db, rows);
-  const { related, rollupTargets } = enrichRows(db, properties, rows, canRead, { project });
+  const { related, rollupTargets, undecided } = enrichRows(db, properties, rows, canRead, { project });
   const people = collectPeople(db, properties, rows, rollupTargets);
   const templates = listRowTemplates(db, page.id);
   const defaultTemplateId = templates.some((t) => t.id === page.defaultTemplateId) ? page.defaultTemplateId : null;
-  return { id: page.id, title: page.title, icon: page.icon, role, locked: page.locked, properties, views, rows, people, related, rollupTargets, templates, defaultTemplateId, ...(linked ? { linked } : {}) };
+  const data: DatabaseData = { id: page.id, title: page.title, icon: page.icon, role, locked: page.locked, properties, views, rows, people, related, rollupTargets, templates, defaultTemplateId, ...(linked ? { linked } : {}) };
+  return { data, undecided };
 }
 
 /** Formulas that read the clock give another result as time passes. */
@@ -436,8 +441,8 @@ export type RecomputeDatabaseClock = (
 
 /**
  * Fills relation, rollup and formula cells. Relations keep only live rows of databases the reader can see; rollups follow
- * a relation and compute a property of the related rows. `failed` tells whether a cell has no value it can be trusted
- * with: its formula is in error, or one that a rollup it reads has passed over.
+ * a relation and compute a property of the related rows. `undecided` tells whether a limit kept a cell from having its
+ * value (ViewContext).
  */
 export function enrichRows(
   db: DbLike,
@@ -449,7 +454,7 @@ export function enrichRows(
   if (project) for (const row of rows) project(row, properties);
   const related: Record<string, RelatedRow> = {};
   const rollupTargets: Record<string, DatabaseProperty | null> = {};
-  if (!properties.some((p) => p.type === "relation" || p.type === "rollup" || p.type === "formula")) return { related, rollupTargets, failed: () => false };
+  if (!properties.some((p) => p.type === "relation" || p.type === "rollup" || p.type === "formula")) return { related, rollupTargets, undecided: () => false };
 
   // Names this database among those one read may compute, with the databases it links to.
   const table = properties[0]!.id;
@@ -535,7 +540,7 @@ export function enrichRows(
       row.values[prop.id] = live.length ? live : null;
     }
   }
-  if (!derived.some((p) => p.type === "formula" || p.type === "rollup")) return { related, rollupTargets, failed: () => false };
+  if (!derived.some((p) => p.type === "formula" || p.type === "rollup")) return { related, rollupTargets, undecided: () => false };
 
   const relatedDatabase = (id: string): EvaluationInput<EvaluationRelatedDatabase> => {
     const found = target(id);
@@ -617,29 +622,19 @@ export function enrichRows(
     );
     return copied;
   });
-  // A rollup leaves out the cells without a value, those in error among them: it doesn't show that something is missing.
-  const passedOver = (row: DatabaseRow, { config }: DatabaseProperty) => {
+  // A rollup leaves out the cells without a value, and doesn't show that one is missing because of a limit.
+  const undecided = (row: DatabaseRow, propertyId: string): boolean => {
+    if (targets[propertyId]?.type !== "formula") return isLimitError(row.values[propertyId]);
+    const { config } = properties.find((p) => p.id === propertyId)!;
     const databaseId = properties.find((p) => p.id === config.relationPropertyId)?.config.databaseId;
     const found = databaseId ? targetCache.get(databaseId) : undefined;
     return (
       found?.kind === "available" &&
-      ((row.values[config.relationPropertyId!] as string[] | null) ?? []).some((id) => inError(found.value.rows.get(id)?.row.values[config.targetPropertyId!]))
+      ((row.values[config.relationPropertyId!] as string[] | null) ?? []).some((id) => isLimitError(found.value.rows.get(id)?.row.values[config.targetPropertyId!]))
     );
   };
-  const rollupsRead = new Map<string, DatabaseProperty[]>();
-  const failed = (row: DatabaseRow, propertyId: string): boolean => {
-    let rollups = rollupsRead.get(propertyId);
-    if (!rollups) {
-      const read = computedColumns(properties, [propertyId], parseCached);
-      rollupsRead.set(propertyId, (rollups = properties.filter((p) => read.has(p.id) && targets[p.id]?.type === "formula")));
-    }
-    return inError(row.values[propertyId]) || rollups.some((rollup) => passedOver(row, rollup));
-  };
-  return { related, rollupTargets: targets, failed };
+  return { related, rollupTargets: targets, undecided };
 }
-
-/** Whether a cell is that of a formula in error. */
-const inError = (value: CellValue | undefined) => !!value && typeof value === "object" && "kind" in value && value.kind === "error";
 
 /** The columns a view is filtered and sorted by. */
 export const orderingColumns = ({ filters, simpleFilters, sorts }: Pick<ViewConfig, "filters" | "simpleFilters" | "sorts">) =>
@@ -1035,7 +1030,8 @@ export function evaluateExpression(db: DbLike, expression: string, row: { databa
   const temporary: DatabaseProperty = { id, name: id, type: "formula", config: { expression }, position: properties.length };
   const rows = [toRow(page, properties)];
   const all = [...properties, temporary];
-  enrichRows(db, all, rows, canRead, { now, columns: columnsToCompute(all, [id]) });
+  // For buttons and automations, inside the transaction that carries out their steps.
+  computingOutside(() => enrichRows(db, all, rows, canRead, { now, columns: columnsToCompute(all, [id]) }));
   const result = (rows[0]!.values[id] as FormulaResult | null) ?? null;
   if (result?.kind === "error") throw new FormulaError(result.value);
   return result;

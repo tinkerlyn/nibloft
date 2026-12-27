@@ -29,7 +29,7 @@ export function createDatabaseReads(db: Db, turns: Turns) {
      * For someone with an account: in the browser, with a token, on a device, or the server itself in their name. Their
      * session, token or device must still be valid, and their account active. `access` checks the page.
      */
-    member<A, T>(req: FastifyRequest, access: (userId: string) => A, read: (access: A, userId: string) => T, options: Options & Pick<Asked<A, T>, "saved"> = {}): Promise<T> {
+    member<A, T>(req: FastifyRequest, access: (userId: string) => A, read: (access: A, userId: string) => T, options: Options & Pick<Asked<A, T>, "always"> = {}): Promise<T> {
       const check = <R>(then: (userId: string) => R): R => {
         if (!req.mobilePrincipal) return recheckRequest(db, req, then);
         recheckMobileAccess(db, req);
@@ -49,8 +49,8 @@ export function createDatabaseReads(db: Db, turns: Turns) {
      * For whoever opens a public link. `access` checks that the link is open to them. `same` names the answer among
      * those of the link: all who ask for it meanwhile get the same one, so it must not depend on the request.
      */
-    visitor<A, T>(req: FastifyRequest, token: string, same: string, access: () => A, read: (access: A) => T): Promise<T> {
-      return turns.ask({ owner: `link ${token}`, gone: gone(req), same: JSON.stringify([currentLocale(), same]), access, read, without: ["text"] });
+    visitor<A, T>(req: FastifyRequest, token: string, same: string, access: () => A, read: (access: A) => T, options: Pick<Asked<A, T>, "always"> = {}): Promise<T> {
+      return turns.ask({ ...options, owner: `link ${token}`, gone: gone(req), same: JSON.stringify([currentLocale(), same]), access, read, without: ["text"] });
     },
   };
 }
@@ -65,6 +65,6 @@ export function savedRow(req: FastifyRequest, databaseId: string, rowId: string,
     // Even if the row is in the trash by then.
     (userId) => requireRow(db, userId, databaseId, rowId, "viewer", { includeTrashed: replayed }),
     (_access, userId) => rowResponse(db, userId, databaseId, rowId),
-    { without: TABLE_WITHOUT, saved: true },
+    { without: TABLE_WITHOUT, always: true },
   );
 }

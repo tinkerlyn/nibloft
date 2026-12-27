@@ -185,20 +185,117 @@ describe("reads that wait for each other", { timeout: 30_000 }, () => {
     return { turns, order, runs, read };
   }
 
-  it("go round by person, so that one who asks for a lot holds up only themselves", async () => {
-    const { order, read } = queue();
-    const many = Array.from({ length: 6 }, (_, i) => read(`many ${i}`, 500, { owner: "many" }));
-    const few = read("few", 20);
-    const other = read("other", 200);
-    await Promise.all([...many, few, other]);
-    expect(order[0]).toBe("few");
-    expect(order.indexOf("other")).toBeLessThan(2);
+  /**
+   * The order of the runs, counted instead of timed: every run of a costly read computes one cell more, a quick one is
+   * done at once, and a turn of fresh reads has one.
+   */
+  function counted({ linger = 0 } = {}) {
+    Object.assign(TURN_LIMITS, { firstRun: 0, freshRun: 0, run: 0, longestRun: 0, lookAfter: 0, owed: 0, pause: 1, linger });
+    const { read } = queue();
+    const log: string[] = [];
+    const ask = (name: string, cells: number, owner = name) =>
+      read(name, 0, {
+        owner,
+        read: () => {
+          log.push(name);
+          const kept = computedCells("answer", "table", () => "", () => "").cells!;
+          for (const row of rowsOf(cells)) if (!kept.known(row, "p")) kept.keep(row, "p", { value: null }, 1);
+          return name;
+        },
+      });
+    /** Waits until there were that many runs. */
+    const after = async (runs: number) => {
+      while (log.length < runs) await wait(0);
+    };
+    return { log, ask, after };
+  }
+  const costly = (name: string) => name.startsWith("costly");
+
+  it("a new one goes before all that compute for long, whoever asked for these", async () => {
+    const { log, ask, after } = counted();
+    const long = Array.from({ length: 8 }, (_, i) => ask(`costly ${i}`, 30));
+    await after(20);
+    const before = log.length;
+    await ask("new", 0);
+    expect(log.indexOf("new") - before).toBeLessThanOrEqual(1);
+    // Those that compute for long take turns, so that none is ahead of the others.
+    await Promise.all(long);
+    const round = log.slice(log.indexOf("new") + 1).slice(0, 8);
+    expect(new Set(round).size).toBe(8);
   });
 
-  it("of one person: a quick one passes those that take long, which are finished one by one", async () => {
-    const { order, read } = queue();
-    await Promise.all([read("long", 1_000, { owner: "one" }), read("longer", 1_200, { owner: "one" }), read("quick", 20, { owner: "one" })]);
-    expect(order).toEqual(["quick", "long", "longer"]);
+  it("those of a page with many databases have one turn together while they are quick", async () => {
+    const { log, ask, after } = counted();
+    const long = ask("costly", 40);
+    await after(5);
+    TURN_LIMITS.freshRun = 5_000;
+    const page = Array.from({ length: 20 }, (_, i) => ask(`database ${i}`, 0, "one"));
+    await Promise.all(page);
+    const runs = log.slice(log.findIndex((name) => !costly(name)));
+    expect(runs.slice(0, 20).some(costly)).toBe(false);
+    await long;
+  });
+
+  it("one that computes for long gets on however many new ones come", async () => {
+    const { log, ask, after } = counted();
+    const long = ask("costly", 10);
+    await after(2);
+    let done = false;
+    void long.finally(() => (done = true));
+    const others: Promise<string>[] = [];
+    // Always more of them than there are turns.
+    for (let i = 0; !done && i < 1_000; i++) {
+      others.push(ask(`new ${i}`, 0), ask(`other ${i}`, 0));
+      await wait(0);
+    }
+    expect(done).toBe(true);
+    const runs = log.slice(0, log.lastIndexOf("costly") + 1);
+    let fresh = 0;
+    for (const name of runs) {
+      fresh = costly(name) ? 0 : fresh + 1;
+      expect(fresh).toBeLessThanOrEqual(TURN_LIMITS.freshTurns);
+    }
+    await Promise.all(others);
+  });
+
+  it("of one person: what they asked for last passes much else of theirs, and the first has its turn too", async () => {
+    const { log, ask } = counted();
+    const long = Array.from({ length: 30 }, (_, i) => ask(`costly ${i}`, 3, "one"));
+    const table = ask("table", 0, "one");
+    await table;
+    expect(log.indexOf("table")).toBeLessThanOrEqual(3);
+    await Promise.all(long);
+
+    // Who keeps asking doesn't keep the first from its turn.
+    log.length = 0;
+    const waiting = ["first", "second"].map((name) => ask(name, 0, "one"));
+    for (let i = 0; i < 10; i++) {
+      waiting.push(ask(`later ${i}`, 0, "one"));
+      await wait(0);
+    }
+    await Promise.all(waiting);
+    expect(log.indexOf("first")).toBeLessThanOrEqual(3);
+  });
+
+  it("who asks for one after the other isn't held up by a long one each time", async () => {
+    const { log, ask, after } = counted({ linger: 300 });
+    const long = ask("costly", 60);
+    await after(3);
+    for (let i = 0; i < 20; i++) await ask(`database ${i}`, 0, "one");
+    const runs = log.slice(log.indexOf("database 0"), log.indexOf("database 19") + 1);
+    expect(runs.filter(costly).length).toBeLessThanOrEqual(20 / TURN_LIMITS.freshTurns);
+    TURN_LIMITS.linger = 0;
+    await long;
+  });
+
+  it("of one person that take long are finished one by one", async () => {
+    const { log, ask } = counted();
+    await Promise.all([ask("costly 0", 6, "one"), ask("costly 1", 6, "one"), ask("quick", 0, "one")]);
+    expect(log.lastIndexOf("quick")).toBeLessThan(4);
+    expect(log.lastIndexOf("costly 0")).toBeLessThan(log.lastIndexOf("costly 1"));
+    expect(log.slice(log.lastIndexOf("costly 0") + 1).every((name) => name === "costly 1")).toBe(true);
+    // Once each to begin with, then the first until it is done.
+    expect(log.slice(0, log.lastIndexOf("costly 0")).filter((name) => name === "costly 1")).toHaveLength(1);
   });
 
   it("leave time for other requests, however many there are", async () => {
@@ -246,7 +343,7 @@ describe("reads that wait for each other", { timeout: 30_000 }, () => {
     const { read } = queue();
     const waiting = [read("other", 600), ...Array.from({ length: 3 }, () => read("one", 20))];
     await expect(read("one", 20)).rejects.toMatchObject({ statusCode: 429, code: "too_many_requests", data: { retryAfter: 5 } });
-    waiting.push(read("one", 20, { saved: true }), read("two", 20, { same: "table" }), read("two", 20, { same: "table" }));
+    waiting.push(read("one", 20, { always: true }), read("two", 20, { same: "table" }), read("two", 20, { same: "table" }));
     await expect(read("two", 20, { same: "table" })).rejects.toMatchObject({ statusCode: 429 });
     await Promise.all(waiting);
     expect(await read("one", 20)).toBe("one");

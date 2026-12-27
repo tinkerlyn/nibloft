@@ -5,12 +5,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, Link2 } from "lucide-react";
 import { atLeast, type DatabaseData, type ViewOwner } from "@nibloft/shared";
 import { api } from "../lib/api";
+import { busyRetry, isLost } from "../lib/busy-read";
 import { pageTitle } from "../lib/tree";
 import { pageIcon } from "../lib/icons";
 import { DatabaseTable, DatabaseViews } from "./DatabaseTable";
 import { dbKey, useDatabase, useDatabaseList } from "./hooks";
 import { BlockMenu, TitleRow, blockLook, titleTextProps, useBlockOpen, type Head } from "./BlockLook";
 import type { Chrome } from "./ViewBar";
+import { ReadState } from "./ReadState";
 import { t } from "@nibloft/shared";
 
 /** Database embedded in a page's content. */
@@ -127,7 +129,7 @@ function EditableHeading({ data, head }: { data: DatabaseData; head: Head }) {
  */
 function LinkedDatabase({ id, owner, chrome, head }: { id: string; owner: ViewOwner | null; chrome: Chrome; head: Head }) {
   const db = useDatabase(id, owner);
-  if (db.isError) return <div className="rounded border border-dashed border-neutral-300 px-3 py-2 text-sm text-neutral-500 dark:border-neutral-700">🔒 {t("linkedView.unavailable")}</div>;
+  if (isLost(db.error)) return <div className="rounded border border-dashed border-neutral-300 px-3 py-2 text-sm text-neutral-500 dark:border-neutral-700">🔒 {t("linkedView.unavailable")}</div>;
   return (
     <>
       {db.data && <LinkedHeading title={db.data.title} icon={db.data.icon} to={`/page/${id}`} head={head} />}
@@ -205,8 +207,10 @@ export function PublicDatabase({ id, token, owner, chrome, head }: { id: string;
   const q = useQuery({
     queryKey: ["public", token, "database", id, owner?.pageId ?? null, owner?.blockId ?? null],
     queryFn: async () => (await api<{ database: DatabaseData }>(`/public/${token}/databases/${id}${suffix}`)).database,
+    ...busyRetry,
   });
-  if (!q.data) return null;
+  // One the link doesn't show leaves no trace; what was already read stays.
+  if (!q.data) return <ReadState read={q} lost={null} className="py-4" />;
   // A database page shared on its own: its usual title, nothing to fold.
   const shown = head ?? { look: blockLook({}), fold: null };
   return (
