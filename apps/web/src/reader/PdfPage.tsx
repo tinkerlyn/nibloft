@@ -42,14 +42,17 @@ export const PdfPage = memo(function PdfPage({
   const r = useReader();
   // The context changes with every selection, highlight or popover: what draws the page depends only on these, which
   // stay the same while the file is open (else every page would be wiped and drawn again at each click).
-  const { getPage, textContent, textLayers, queue } = r;
+  const { getPage, textContent, textLayers, queue, onPageDrawn } = r;
   const rotation = r.rotations[index] ?? 0;
   const textHost = useRef<HTMLDivElement>(null);
   const layer = useRef<TextLayer | null>(null);
   /** The page's text as "Find" reads it, to place its matches on the drawn text. */
   const pieces = useRef<PageText | null>(null);
   const [drawn, setDrawn] = useState(false);
-  const onDrawn = useCallback(() => setDrawn(true), []);
+  const onDrawn = useCallback(() => {
+    setDrawn(true);
+    onPageDrawn();
+  }, [onPageDrawn]);
   const [textVersion, setTextVersion] = useState(0);
   const [links, setLinks] = useState<PdfLink[]>([]);
 

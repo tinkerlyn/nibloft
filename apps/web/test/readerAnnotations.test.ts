@@ -1128,7 +1128,10 @@ describe("reader: what a new try says when someone else got there first", () => 
   });
 });
 
-describe("reader: durable annotation drafts", () => {
+describe.each([
+  ["that names the account an answer is for", true],
+  ["that doesn't", false],
+])("reader: durable annotation drafts, with a server %s", (_server, names) => {
   const cleanups: (() => void)[] = [];
 
   afterEach(() => {
@@ -1215,6 +1218,7 @@ describe("reader: durable annotation drafts", () => {
           deadline === undefined
             ? { "nibloft-offline-authorization": "disabled" }
             : { "nibloft-offline-authorization": "enabled", "nibloft-server-time": "1000", "nibloft-offline-authorized-until": String(deadline) };
+        if (names) headers["nibloft-account"] = name;
         return Response.json(policy, { headers });
       }
       if (url.pathname.endsWith("/info")) {
@@ -1225,7 +1229,7 @@ describe("reader: durable annotation drafts", () => {
             workspace: { id: target.workspaceId },
             permissions: { canAnnotate, canEditAll },
           },
-          { status },
+          { status, headers: names ? { "nibloft-account": name } : undefined },
         );
       }
       return server.handle(input, init);
@@ -1875,5 +1879,77 @@ describe("reader: durable annotation drafts", () => {
     f.setAccess(200);
     const shared = await f.open();
     expect(shared.store.get(f.inkId)).toMatchObject({ id: f.inkId });
+  });
+
+  it("asks all its questions before a draft shows, together where the server says whose its answers are", async () => {
+    const f = await durableFixture();
+    const { store } = await f.open();
+    store.stage(f.inkId, f.inkOf(ink));
+    store.dispose();
+    // What is asked at the same moment is answered at the same moment.
+    const rounds: string[][] = [];
+    let round: Promise<void> | undefined;
+    f.intercept(async (url) => {
+      round ??= new Promise((answer) => {
+        rounds.push([]);
+        setTimeout(() => ((round = undefined), answer()), 5);
+      });
+      rounds.at(-1)!.push(url.pathname);
+      await round;
+      return undefined;
+    });
+    const { store: reopened } = await f.open();
+    // The last round is the recovery's, which starts once the draft shows.
+    rounds.pop();
+    const session = ["/api/auth/me"];
+    const policies = ["/api/auth/me/policy", `/api/auth/workspaces/${f.destination.workspaceId}/policy`];
+    const server = ["/api/mobile/discovery"];
+    const file = [`/api/attachments/${f.destination.attachmentId}/info`];
+    expect(rounds.map((paths) => paths.sort())).toEqual(
+      names ? [[...file, ...session, ...policies, ...server], session] : [session, policies, server, file, session],
+    );
+    expect(reopened.get(f.inkId)).toMatchObject({ id: f.inkId });
+  });
+
+  it.each([
+    ["the session is someone else's", "/api/auth/me", () => Response.json({ user: { id: "bob" } })],
+    ["the session ended", "/api/auth/me", () => Response.json({}, { status: 401 })],
+    ["the file is gone", "/info", () => Response.json({}, { status: 404 })],
+    [
+      "the file's answer is for someone else",
+      "/info",
+      (answer: Response) => new Response(answer.body, { headers: { ...Object.fromEntries(answer.headers), "nibloft-account": "bob" } }),
+    ],
+  ])("keeps a draft hidden when %s", async (_reason, path, refuse) => {
+    const f = await durableFixture();
+    const { store } = await f.open();
+    store.stage(f.inkId, f.inkOf(ink));
+    store.dispose();
+    const { fetch } = globalThis;
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      const answer = await fetch(input, init);
+      return new URL(input, "https://nibloft.test").pathname.endsWith(path) ? refuse(answer) : answer;
+    });
+    const store2 = annotationStore(new QueryClient(), f.destination.attachmentId, me, f.destination);
+    const seen: unknown[] = [];
+    store2.subscribe(() => seen.push(store2.get(f.inkId), ...store2.items()));
+    await store2.connect();
+    expect(store2.editable()).toBe(false);
+    expect(store2.get(f.inkId)).toBeNull();
+    expect(seen.filter(Boolean)).toEqual([]);
+    expect(f.persisted()).toHaveLength(1);
+    store2.dispose();
+  });
+
+  it("opens to read, with its drafts hidden, when a question can't be answered", async () => {
+    const f = await durableFixture();
+    const { store } = await f.open();
+    store.stage(f.inkId, f.inkOf(ink));
+    store.dispose();
+    f.intercept(async (url) => (url.pathname === "/api/mobile/discovery" ? Response.json({ error: "broken" }, { status: 500 }) : undefined));
+    const { store: reopened } = await f.open();
+    expect(reopened.status()).toMatchObject({ waiting: false, temporary: true });
+    expect(reopened.editable()).toBe(false);
+    expect(reopened.get(f.inkId)).toBeNull();
   });
 });

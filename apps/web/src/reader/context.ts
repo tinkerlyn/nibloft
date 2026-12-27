@@ -37,6 +37,8 @@ export interface ReaderContextValue {
   currentMatch: { page: number; index: number } | null;
   /** A page tells where the current match is, once its text is drawn (fractions of the page as shown). */
   onMatchRect: (page: number, rect: [number, number, number, number]) => void;
+  /** A page tells that it is drawn (renderScale.ts). */
+  onPageDrawn: () => void;
   /** Goes to a place of the document (a link inside the PDF). */
   goTo: (page: number, offset?: number) => void;
 }

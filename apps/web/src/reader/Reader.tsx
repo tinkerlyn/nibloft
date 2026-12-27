@@ -19,12 +19,14 @@ import { resourceGeneration, subscribeAuthorization } from "../lib/offline-autho
 import { sessionStamp, subscribeToSessionChange } from "../lib/session-change";
 import { surfaceLiveEvent, type SurfaceLiveEvent } from "../lib/live";
 import { mayUseDraft } from "../lib/draft-access";
+import { WaitContext, type Wait } from "../page-types/Opening";
 import { attachmentAccessId } from "../lib/resource-authorization";
 import { offlineAccessMessage } from "../lib/offline-access-message";
 import { ReaderContext, type ReaderContextValue, type Tool } from "./context";
 import { PdfPage } from "./PdfPage";
 import { clampScale, computeLayout, fitScale, leftOf, locate, PAGE_MARGIN, visibleRange, yOf, zoomStep, type PageSize } from "./layout";
 import { RenderQueue } from "./renderQueue";
+import { useRenderScale } from "./renderScale";
 import { TopBar } from "./TopBar";
 import { SidePanel, type PanelTab } from "./SidePanel";
 import { FindBar, useFind } from "./FindBar";
@@ -43,6 +45,7 @@ const DEFAULT_SETTINGS: ReaderSettings = {
   quoteTarget: "side-pane",
 };
 
+type Position = Pick<ReadingState, "page" | "offset" | "zoom">;
 type Zoom = { mode: "fit-width" | "fit-page" } | { mode: "custom"; value: number };
 const zoomOf = (z: ReaderZoom | null | undefined): Zoom | null =>
   z === "fit-width" || z === "fit-page" ? { mode: z } : typeof z === "number" ? { mode: "custom", value: clampScale(z) } : null;
@@ -82,6 +85,19 @@ function PdfReader({ info, embedded }: { info: FileInfo; embedded: boolean }) {
   const url = info.file.url;
   const { loaded, error, progress } = usePdfDocument(url);
   const online = useOnline();
+  // Both asked for with the file, so that it opens where the reader stopped instead of going there once it shows.
+  useReaderSettings();
+  const attachmentId = info.file.id;
+  const [reading, setReading] = useState<Position | null | undefined>(undefined);
+  useEffect(() => {
+    let alive = true;
+    api<{ readingState: ReadingState | null }>(`/attachments/${attachmentId}/reading-state`)
+      .then((r) => alive && setReading(r.readingState))
+      .catch(() => alive && setReading(null));
+    return () => {
+      alive = false;
+    };
+  }, [attachmentId]);
   if (error)
     return (
       <div className="flex h-full flex-col">
@@ -101,16 +117,29 @@ function PdfReader({ info, embedded }: { info: FileInfo; embedded: boolean }) {
       </div>
     );
   if (!loaded) return <ReaderSkeleton info={info} progress={progress} embedded={embedded} />;
-  return <ReaderSession info={info} loaded={loaded} embedded={embedded} />;
+  return <ReaderSession info={info} loaded={loaded} embedded={embedded} reading={reading} onRead={setReading} />;
 }
 
-function ReaderSession({ info, loaded, embedded }: { info: FileInfo; loaded: LoadedPdf; embedded: boolean }) {
+interface OpenPdf {
+  info: FileInfo;
+  loaded: LoadedPdf;
+  embedded: boolean;
+  /** Where the reader stopped, once known; null for a file not read before. */
+  reading: Position | null | undefined;
+  /** Kept for when the reader starts again with the file open (ReaderSession). */
+  onRead: (position: Position) => void;
+}
+
+function ReaderSession(props: OpenPdf) {
+  const { info } = props;
   const { user } = useSession();
   const id = user?.id ?? "";
   const name = user?.name ?? "";
   const qc = useQueryClient();
   const [store, setStore] = useState<AnnotationStore | null>(null);
   const [epoch, setEpoch] = useState(0);
+  // Of the checks before drafts may show. One for all stores: a check that starts again goes on with the same wait.
+  const [wait] = useState<Wait>({});
   const fileId = info.file.id;
   const pageId = info.page.id;
   const workspaceId = info.workspace.id;
@@ -142,16 +171,21 @@ function ReaderSession({ info, loaded, embedded }: { info: FileInfo; loaded: Loa
       next.dispose();
     };
   }, [epoch, qc, fileId, id, name, pageId, workspaceId, sha, filePage]);
-  return store ? <ReaderContent key={store.key.at(-1)} info={info} loaded={loaded} embedded={embedded} store={store} /> : null;
+  return store ? (
+    <WaitContext.Provider value={wait}>
+      <ReaderContent key={store.key.at(-1)} {...props} store={store} />
+    </WaitContext.Provider>
+  ) : null;
 }
 
-function ReaderContent({ info, loaded, embedded, store }: { info: FileInfo; loaded: LoadedPdf; embedded: boolean; store: AnnotationStore }) {
+function ReaderContent(props: OpenPdf & { store: AnnotationStore }) {
+  const { store } = props;
   const status = useAnnotationStatus(store);
   if (status.locked || !store.readable()) return <ReaderAccessLocked />;
-  return <ReaderView info={info} loaded={loaded} embedded={embedded} store={store} />;
+  return <ReaderView {...props} />;
 }
 
-function ReaderView({ info, loaded, embedded, store }: { info: FileInfo; loaded: LoadedPdf; embedded: boolean; store: AnnotationStore }) {
+function ReaderView({ info, loaded, embedded, reading, onRead, store }: OpenPdf & { store: AnnotationStore }) {
   const { doc } = loaded;
   const attachmentId = info.file.id;
   const { user } = useSession();
@@ -223,13 +257,7 @@ function ReaderView({ info, loaded, embedded, store }: { info: FileInfo; loaded:
   const scale = view.width ? (effectiveZoom.mode === "custom" ? effectiveZoom.value : fitScale(effectiveZoom.mode, typical, view)) : 1;
   const layout = useMemo(() => computeLayout(sizes, scale), [sizes, scale]);
   const layoutRef = useRef(layout);
-  // Canvases are drawn again once the zoom stops changing; meanwhile they are stretched.
-  const [renderScale, setRenderScale] = useState(scale);
-  useEffect(() => {
-    if (renderScale === scale) return;
-    const timer = window.setTimeout(() => setRenderScale(scale), 220);
-    return () => window.clearTimeout(timer);
-  }, [scale, renderScale]);
+  const { renderScale, onDrawn } = useRenderScale(scale);
 
   // Keeps the same place on screen through changes of zoom or of page sizes.
   const anchor = useRef<{ page: number; offset: number; py: number; fx: number; px: number } | null>(null);
@@ -301,30 +329,19 @@ function ReaderView({ info, loaded, embedded, store }: { info: FileInfo; loaded:
     window.setTimeout(() => setFlashId((f) => (f === id ? null : f)), 1800);
   }, []);
   const [restored, setRestored] = useState(false);
-  const [reading, setReading] = useState<ReadingState | null | undefined>(undefined);
-  useEffect(() => {
-    let alive = true;
-    api<{ readingState: ReadingState | null }>(`/attachments/${attachmentId}/reading-state`)
-      .then((r) => alive && setReading(r.readingState))
-      .catch(() => alive && setReading(null));
-    return () => {
-      alive = false;
-    };
-  }, [attachmentId]);
   useLayoutEffect(() => {
     if (restored || !view.width || reading === undefined || !settingsQuery.data) return;
     if (annotationTarget || pageTarget) return setRestored(true);
-    if (reading) {
+    const el = scroller.current;
+    if (reading && el) {
       const z = zoomOf(reading.zoom);
-      if (z) setZoom(z);
-      // Once laid out at that zoom.
-      requestAnimationFrame(() => {
-        const el = scroller.current;
-        if (el) el.scrollTop = Math.round(yOf(layoutRef.current, reading.page, reading.offset));
-        setRestored(true);
-      });
-    } else setRestored(true);
-  }, [restored, view.width, reading, settingsQuery.data, annotationTarget, pageTarget]);
+      // Comes back here once laid out at that zoom, still before anything shows.
+      if (z && JSON.stringify(z) !== JSON.stringify(zoom)) return setZoom(z);
+      el.scrollTop = Math.round(yOf(layoutRef.current, reading.page, reading.offset)) - PAGE_MARGIN;
+      setScroll({ top: el.scrollTop });
+    }
+    setRestored(true);
+  }, [restored, view.width, reading, zoom, settingsQuery.data, annotationTarget, pageTarget]);
   // A link to a page, or to an annotation (again when the same link is followed again).
   const measured = view.width > 0;
   useEffect(() => {
@@ -348,13 +365,12 @@ function ReaderView({ info, loaded, embedded, store }: { info: FileInfo; loaded:
     if (!restored || !layout.tops.length) return;
     const { page, offset } = locate(layout, scroll.top + PAGE_MARGIN);
     const timer = window.setTimeout(() => {
-      void api(`/attachments/${attachmentId}/reading-state`, {
-        method: "PUT",
-        body: { page, offset: Math.round(offset * 1000) / 1000, zoom: zoomSetting, at: new Date().toISOString() },
-      }).catch(() => undefined);
+      const position = { page, offset: Math.round(offset * 1000) / 1000, zoom: zoomSetting };
+      onRead(position);
+      void api(`/attachments/${attachmentId}/reading-state`, { method: "PUT", body: { ...position, at: new Date().toISOString() } }).catch(() => undefined);
     }, 1200);
     return () => window.clearTimeout(timer);
-  }, [scroll.top, zoomSetting, restored, attachmentId, layout]);
+  }, [scroll.top, zoomSetting, restored, attachmentId, layout, onRead]);
 
   // Tools, panels.
   const [chosenTool, setTool] = useState<Tool>("select");
@@ -433,6 +449,7 @@ function ReaderView({ info, loaded, embedded, store }: { info: FileInfo; loaded:
       matches: find.matches,
       currentMatch: find.current,
       onMatchRect,
+      onPageDrawn: onDrawn,
       goTo: (page, offset) => goTo(page, offset ?? 0),
     }),
     [
@@ -454,6 +471,7 @@ function ReaderView({ info, loaded, embedded, store }: { info: FileInfo; loaded:
       interactions.activeId,
       find,
       onMatchRect,
+      onDrawn,
       goTo,
     ],
   );
@@ -570,6 +588,7 @@ function ReaderView({ info, loaded, embedded, store }: { info: FileInfo; loaded:
           onZoom={zoomTo}
           tool={tool}
           onTool={setTool}
+          editable={canAnnotate}
           pen={interactions.pen}
           panel={!!panel}
           onPanel={() => setPanel((p) => (p ? null : "annotations"))}

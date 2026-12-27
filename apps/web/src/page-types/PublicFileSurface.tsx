@@ -6,6 +6,8 @@ import { PdfCanvas } from "../reader/PdfCanvas";
 import { computeLayout, fitScale, leftOf, locate, PAGE_MARGIN, visibleRange, yOf, zoomStep } from "../reader/layout";
 import { RenderQueue } from "../reader/renderQueue";
 import { usePdfDocument, usePdfPageMetrics, type LoadedPdf } from "../reader/usePdfDocument";
+import { useWaitSaid } from "./Opening";
+import { PublicFrame } from "./PublicFrame";
 import type { PublicFileBody, PublicSurfaceProps } from "./registry";
 import { SurfaceStatus } from "./SurfaceStatus";
 
@@ -20,18 +22,19 @@ export default function PublicFileSurface({ body, token, page }: PublicSurfacePr
 
 function PublicPdf({ url, filename }: { url: string; filename: string }) {
   const { loaded, error } = usePdfDocument(url);
+  const said = useWaitSaid(!!loaded || !!error);
 
   return (
-    <div className="nt-reader flex h-[min(80dvh,64rem)] flex-col overflow-hidden rounded-lg border border-neutral-200 dark:border-neutral-800" data-public-pdf>
-      {loaded ? (
+    <PublicFrame className="nt-reader" data-public-pdf>
+      {loaded && !said ? (
         <PublicPdfView loaded={loaded} url={url} filename={filename} />
       ) : (
         <>
           <PublicPdfToolbar url={url} filename={filename} />
-          <SurfaceStatus loading={!error}>{error ?? t("common.loading")}</SurfaceStatus>
+          <SurfaceStatus loading={said || !error}>{said ? t("common.loading") : error}</SurfaceStatus>
         </>
       )}
-    </div>
+    </PublicFrame>
   );
 }
 

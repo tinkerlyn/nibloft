@@ -1,4 +1,4 @@
-import { Suspense } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CellValue, CoverCredit, DatabaseProperty, PageSummary, PropertiesView, RelatedRow } from "@nibloft/shared";
@@ -16,7 +16,10 @@ import { PageGlyph } from "../lib/icons";
 import { ChunkErrorBoundary } from "../components/ChunkErrorBoundary";
 import type { EmbedProvider } from "../plugins/embeds";
 import { DatabasePluginWorkspace } from "../plugins/resourceScope";
-import { publicSurfaces } from "../page-types/registry";
+import { useCode } from "../lib/screens";
+import { Opening, WaitContext, type Wait } from "../page-types/Opening";
+import { PublicFrame } from "../page-types/PublicFrame";
+import { publicSurfaces, type PublicSurfaceCode, type PublicSurfaceProps } from "../page-types/registry";
 import { hasTypedBody } from "../page-types/type";
 import { answerOf, isTemporary, isUnavailable, lockOf, PublicLock, type Answer } from "./PublicLock";
 
@@ -65,6 +68,10 @@ export function PublicPage() {
     enabled: !!currentId,
   });
 
+  // The code of a Notebook, Whiteboard or PDF comes with its page, not after it.
+  const listedType = [listed?.root, ...(listed?.pages ?? [])].find((p) => p?.id === currentId)?.pageType;
+  useEffect(() => void publicSurfaces.get(listedType ?? "")?.preload(), [listedType]);
+
   if (site.isLoading) return null;
   const refusal = site.data?.refusal;
   const lock = lockOf(refusal);
@@ -103,13 +110,13 @@ export function PublicPage() {
   // A lock was the link's, which is open again by now: only what the page answers next counts.
   const pageProblem = !lockOf(page.refusal) ? (page.refusal ?? pageQuery.error) : pageQuery.isFetching ? null : (pageQuery.error ?? page.refusal);
 
-  const Surface = publicSurfaces.get(page.data?.pageType ?? "");
+  const surface = publicSurfaces.get(page.data?.pageType ?? "");
 
   const content = (
     <DatabasePluginWorkspace.Provider value={undefined}>
       {page.data?.cover && <CoverBanner cover={page.data.cover} position={page.data.coverPosition} credit={page.data.coverCredit} />}
       <div
-        className={`mx-auto pb-24 ${page.data?.cover ? "pt-6" : "pt-(--nt-gutter-y)"} ${page.data?.fullWidth ? "max-w-none px-(--nt-gutter-full)" : page.data?.kind === "database" || Surface ? "max-w-6xl px-(--nt-gutter)" : "max-w-3xl px-(--nt-gutter)"}`}
+        className={`mx-auto pb-24 ${page.data?.cover ? "pt-6" : "pt-(--nt-gutter-y)"} ${page.data?.fullWidth ? "max-w-none px-(--nt-gutter-full)" : page.data?.kind === "database" || surface ? "max-w-6xl px-(--nt-gutter)" : "max-w-3xl px-(--nt-gutter)"}`}
       >
         {page.data && (
           <>
@@ -130,17 +137,9 @@ export function PublicPage() {
             )}
             {hasTypedBody(page.data) && (
               <div className="mt-6">
-                {Surface ? (
+                {surface ? (
                   <ChunkErrorBoundary resetOn={page.data.id}>
-                    <Suspense
-                      fallback={
-                        <p role="status" className="text-sm text-neutral-500">
-                          {t("common.loading")}
-                        </p>
-                      }
-                    >
-                      <Surface key={page.data.id} page={page.data} token={token} body={page.data.body} />
-                    </Suspense>
+                    <PublicSurface key={page.data.id} code={surface} page={page.data} token={token} body={page.data.body} />
                   </ChunkErrorBoundary>
                 ) : (
                   <p className="text-sm text-neutral-500">{t("page.typeUnavailablePublic")}</p>
@@ -160,7 +159,7 @@ export function PublicPage() {
           pageProblem && !page.data && <p className="text-neutral-500">{t("page.notFound")}</p>
         )}
       </div>
-      <footer className="pb-8 text-center text-xs text-neutral-400">{t("public.footer")}</footer>
+      {(page.data || pageProblem) && <footer className="pb-8 text-center text-xs text-neutral-400">{t("public.footer")}</footer>}
     </DatabasePluginWorkspace.Provider>
   );
 
@@ -184,6 +183,23 @@ export function PublicPage() {
         {content}
       </div>
     </SidebarLayout>
+  );
+}
+
+/** A Notebook, Whiteboard or PDF. Its code isn't waited for with Suspense, which shows a loading state for 300 ms at least. */
+function PublicSurface({ code, ...props }: PublicSurfaceProps & { code: PublicSurfaceCode }) {
+  const [wait] = useState<Wait>(() => ({ since: performance.now() }));
+  const Surface = useCode(code)?.default;
+  return (
+    <WaitContext.Provider value={wait}>
+      {Surface ? (
+        <Surface {...props} />
+      ) : (
+        <PublicFrame>
+          <Opening type={props.page.pageType} />
+        </PublicFrame>
+      )}
+    </WaitContext.Provider>
   );
 }
 
