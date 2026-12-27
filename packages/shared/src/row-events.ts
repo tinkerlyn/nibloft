@@ -42,8 +42,14 @@ export type ChangeSource = (typeof CHANGE_SOURCES)[number];
 
 export const CHANGE_EXECUTORS = ["token", "automation", "button", "recurrence", "import", "plugin", "github"] as const;
 
-/** Of a text in the record. A longer one is kept as `{ length }`. Counted as JavaScript does. */
+/** Of a text in the record, in characters. A longer one is kept as `{ length }`. */
 export const RECORD_MAX_TEXT = 1000;
+/** Characters as SQLite's `length()` counts them, because the net shortens texts too: an emoji is one, not two. */
+export const textLength = (text: string) => {
+  let pairs = 0;
+  for (let i = 0; i < text.length; i++) if (text.codePointAt(i)! > 0xffff) (pairs++, i++);
+  return text.length - pairs;
+};
 export const longTextSchema = z.strictObject({
   length: z.int().min(RECORD_MAX_TEXT + 1),
 });
@@ -79,14 +85,16 @@ const checkCells = (place: "record" | "event") => (change: Change, ctx: z.Refine
   const { kind, source, cells } = change;
   if (kind === "row.created" ? cells : cells ? !Object.keys(cells).length : kind === "row.changed")
     return refuse("A new row has no cells, a changed one at least one, and none is null.");
+  // The net is SQL that compares nothing: its lists are whole, and it has the cells that stayed the same too.
+  const fromNet = source === "unknown";
   for (const [column, [before, after]] of Object.entries(cells ?? {})) {
     if (Array.isArray(before) && Array.isArray(after)) {
-      // The net is SQL that compares nothing: its lists are whole.
-      if (source !== "unknown" && !(areIds(before) && areIds(after) && areIds([...before, ...after]) && before.length + after.length))
+      if (!fromNet && !(areIds(before) && areIds(after) && areIds([...before, ...after]) && before.length + after.length))
         refuse("Two lists are the ids removed and added.", column);
-    } else if (!isLongText(before) && JSON.stringify(before) === JSON.stringify(after)) refuse("Nothing changed.", column);
+    } else if (!fromNet && !isLongText(before) && JSON.stringify(before) === JSON.stringify(after)) refuse("Nothing changed.", column);
     for (const value of [before, after]) {
-      if (place === "record" && typeof value === "string" && value.length > RECORD_MAX_TEXT) refuse("The record keeps only the length of a long text.", column);
+      if (place === "record" && typeof value === "string" && textLength(value) > RECORD_MAX_TEXT)
+        refuse("The record keeps only the length of a long text.", column);
       if (place === "event" && isLongText(value)) refuse("An event has long texts in full.", column);
     }
   }
@@ -94,8 +102,8 @@ const checkCells = (place: "record" | "event") => (change: Change, ctx: z.Refine
 
 /** Who does what by which way. Given by whoever starts an operation (`recordChanges`, C9.1), never guessed. */
 export const changeContextSchema = z.strictObject({
-  /** The same for everything one operation wrote. */
-  operationId: z.uuid(),
+  /** The same for everything one operation wrote. Any 16 bytes, written like a UUID: the net takes random ones. */
+  operationId: z.guid(),
   source: z.enum(CHANGE_SOURCES),
   /** 0: a person's action. What a handler writes has the depth of its event plus one. */
   depth: z.int().min(0).max(100),

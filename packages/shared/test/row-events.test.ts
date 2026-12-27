@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import {
   CHANGE_SOURCES,
@@ -8,6 +10,7 @@ import {
   ROW_CHANGE_KINDS,
   type RowEvent,
   rowEventSchema,
+  textLength,
 } from "../src/row-events.js";
 
 const change: RecordedChange = {
@@ -79,7 +82,7 @@ test("a new row has no cells, and a changed one has some", () => {
 });
 
 test("two lists are the ids removed and added", () => {
-  const list = (before: unknown, after: unknown, extra: object = {}) => records({ ...extra, cells: { list: [before, after] } });
+  const list = (before: unknown, after: unknown) => records({ cells: { list: [before, after] } });
   assert(list([], ["a"]));
   assert(list(["a", "b"], []));
   for (const [before, after] of [
@@ -89,9 +92,30 @@ test("two lists are the ids removed and added", () => {
     [[{ id: "a" }], []],
   ])
     assert(!list(before, after));
-  // The column got another type, and what the net caught.
+  // The column got another type.
   assert(list("a", ["a"]));
-  assert(list(["a"], ["a", "b"], { source: "unknown" }));
+});
+
+test("a line of the net is accepted as its SQL writes it", () => {
+  const net = { source: "unknown", actorId: null, executor: null, depth: 0, causeId: null };
+  // Every cell of the row, whole, those that stayed the same too.
+  assert(records({ ...net, cells: { a: [["x"], ["x", "y"]], b: [["x"], ["x"]], c: [1, 1], d: [null, null], e: ["o1", "o1"], f: [[{ id: "x" }], []] } }));
+  assert(!records({ cells: { c: [1, 1] } }));
+  // 16 random bytes.
+  for (let i = 0; i < 200; i++) {
+    const operationId = randomBytes(16)
+      .toString("hex")
+      .replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
+    assert(records({ ...net, operationId }), operationId);
+  }
+});
+
+test("a text's length is that of SQLite", () => {
+  const db = new DatabaseSync(":memory:");
+  const sqlite = (text: string) => db.prepare("SELECT length(?) AS n").get(text)!.n;
+  for (const text of ["", "abc", "é", "日本", "👍", "👩‍👩‍👧", "a👍b👍", "👍".repeat(1000)]) assert.equal(textLength(text), sqlite(text), text);
+  assert(records({ cells: { note: ["👍".repeat(1000), null] } }));
+  assert(!records({ cells: { note: ["👍".repeat(1001), null] } }));
 });
 
 test("the record keeps the length of a long text, an event the text", () => {

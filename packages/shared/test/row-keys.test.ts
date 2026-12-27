@@ -24,11 +24,20 @@ test("a column numbered by project shows the key, or the bare number", () => {
   const config = { prefix: "OLD", numberBy: { relationPropertyId: "project", keyPropertyId: "key" } };
   assert.equal(rowKeyText(config, 12, "WEB-12"), "WEB-12");
   assert.equal(rowKeyText(config, 12), "12");
-  assert.equal(rowKeyText(config, undefined, "WEB-12"), "");
+  assert.equal(rowKeyText(config, undefined), "");
 });
 
-test("any other column shows what it shows today", () => {
+test("a key is shown without the settings too, as on public pages", () => {
+  assert.equal(rowKeyText({}, 12, "WEB-12"), "WEB-12");
+  assert.equal(rowKeyText({ prefix: "OLD" }, 12, "WEB-12"), "WEB-12");
+});
+
+test("a finished text stays as it is, as in the list of a rollup", () => {
+  assert.equal(rowKeyText({ prefix: "OLD" }, "WEB-12"), "WEB-12");
+});
+
+test("without a key, any other column shows what it shows today", () => {
   for (const config of [{}, { prefix: "" }, { prefix: "TASK" }, { prefix: "Tâche" }])
-    for (const value of [12, 0, null, undefined, "12"])
-      assert.equal(rowKeyText(config, value, "WEB-12"), uniqueIdText({ config } as Parameters<typeof uniqueIdText>[0], value));
+    for (const value of [12, 0, null, undefined])
+      assert.equal(rowKeyText(config, value), uniqueIdText({ config } as Parameters<typeof uniqueIdText>[0], value));
 });

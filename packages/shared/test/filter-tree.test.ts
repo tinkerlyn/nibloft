@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { filterConditionSchema, type FilterTree, filterTreeSchema, isFilterGroup, THIS_PAGE } from "../src/filter-tree.js";
+import { MOBILE_COMMAND_BATCH_MAX_BYTES } from "../src/mobile-commands.js";
 import { FILTER_OPERATORS, viewFilterSchema } from "../src/views.js";
 
 const condition = (extra: object = {}) => ({ propertyId: "p", operator: "is", ...extra });
@@ -71,6 +72,16 @@ test("the limits count conditions, in groups too", () => {
   assert(!filterTreeSchema.safeParse({ mode: "and", items: conditions(101) }).success);
   assert(!filterTreeSchema.safeParse({ mode: "and", items: [{ mode: "or", items: conditions(51) }] }).success);
   assert(!filterTreeSchema.safeParse({ mode: "and", items: [...conditions(51), { mode: "or", items: conditions(50) }] }).success);
+});
+
+test("the ids of the whole tree are limited, and fit into a device's command", () => {
+  const ids = Array.from({ length: 100 }, (_, i) => `${"0".repeat(33)}${String(i).padStart(3, "0")}`);
+  const lists = (count: number) =>
+    Array.from({ length: count }, (_, i) => (i % 2 ? condition({ operator: "any_of", values: ids }) : condition({ operator: "contains", rowIds: ids })));
+  const full = { mode: "and", items: [...lists(5), { mode: "or", items: lists(5) }] };
+  assert(filterTreeSchema.safeParse(full).success);
+  assert(!filterTreeSchema.safeParse({ mode: "and", items: [...full.items, condition({ operator: "contains", rowIds: ["one more"] })] }).success);
+  assert(JSON.stringify(full).length < MOBILE_COMMAND_BATCH_MAX_BYTES);
 });
 
 test("equal trees give equal texts, whatever the order of their keys", () => {

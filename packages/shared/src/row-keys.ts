@@ -24,11 +24,13 @@ export const rowKeysSchema = z.record(z.string().min(1).max(64), rowKeySchema);
 export type RowKeys = z.infer<typeof rowKeysSchema>;
 
 /**
- * The text people see for an ID cell, everywhere. A column that numbers its rows by project shows the key; without one (which
- * the server doesn't send) the bare number, never a made-up key. Any other column shows its number after its own prefix.
+ * The text people see for an ID cell, everywhere. A key is shown whatever the settings say: public pages have the key and
+ * not `numberBy`. Without one, a column that numbers its rows by project shows the bare number, never a made-up key, and any
+ * other column its number after its own prefix. A text is finished already: rollups list the texts of keys.
  */
 export function rowKeyText(config: { prefix?: string; numberBy?: unknown }, value: unknown, key?: string): string {
+  if (key) return key;
+  if (typeof value === "string") return value;
   if (typeof value !== "number") return "";
-  if (config.numberBy) return key ?? String(value);
-  return config.prefix ? `${config.prefix}-${value}` : String(value);
+  return config.prefix && !config.numberBy ? `${config.prefix}-${value}` : String(value);
 }

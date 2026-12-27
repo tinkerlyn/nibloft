@@ -141,7 +141,7 @@ export const presentationDocumentSchema = z
   });
 export type PresentationDocument = z.infer<typeof presentationDocumentSchema>;
 
-/** Saving. `baseVersion`: the version that was read, 0 when there was none. `document` null: back to the standard page. */
+/** Saving by the route; a device command has the version in its `base`. `baseVersion`: the version that was read, 0 when there was none. `document` null: back to the standard page. */
 export const presentationInput = z.strictObject({ baseVersion: z.int().nonnegative(), document: presentationDocumentSchema.nullable() });
 
 /** What a reader gets. `version` is null for someone who can't read the whole database: they get a part, and can't save it. */
