@@ -20,8 +20,9 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { t, type MessageKey } from "@nibloft/shared";
+import { currentLocale, t, type Locale, type MessageKey } from "@nibloft/shared";
 import { api } from "../lib/api";
+import { useModuleOn } from "../lib/modules";
 import { onboardingKey, useOnboarding, useTourRequests } from "../lib/onboarding";
 import { useSession } from "../lib/session";
 import { useRefreshPages } from "../lib/queries";
@@ -279,15 +280,15 @@ function AssistantArt() {
   );
 }
 
-function MoreArt() {
-  const items: [string, string][] = [
+function MoreArt({ graph }: { graph: boolean }) {
+  const items = [
     ["📥", t("tour.art.import")],
     ["🖨️", t("tour.art.pdf")],
-    ["🗺️", t("tour.art.graph")],
+    graph && ["🗺️", t("tour.art.graph")],
     ["📱", t("tour.art.offline")],
     ["🧩", t("tour.art.widgets")],
     ["🔌", t("tour.art.plugins")],
-  ];
+  ].filter((item) => !!item);
   return (
     <div className="grid w-72 grid-cols-3 gap-2">
       {items.map(([icon, label]) => (
@@ -317,6 +318,8 @@ interface Step {
   tint: string;
   title: MessageKey;
   body: MessageKey;
+  /** Instead of the body, where that doesn't fit this server. */
+  text?: string;
   /** Short tips, each with the keys to press. */
   tips?: { keys?: string[]; text: MessageKey }[];
   art: () => ReactNode;
@@ -324,7 +327,16 @@ interface Step {
   action?: () => ReactNode;
 }
 
-function steps(assistant: boolean, wide: boolean): Step[] {
+/** "tour.more.body" for a server whose graph is switched off ("Administration › Plugins"). */
+const moreWithoutGraph = {
+  en: "A home page with widgets, page and row templates, automations and buttons, plugins chosen by your administrator.",
+  de: "Eine Startseite mit Widgets, Seiten- und Zeilenvorlagen, Automatisierungen und Schaltflächen, Plugins, die deine Administration auswählt.",
+  es: "Una página de inicio con widgets, plantillas de páginas y filas, automatizaciones y botones, plugins elegidos por tu administrador.",
+  fr: "Une page d'accueil avec des widgets, des modèles de pages et de lignes, des automatisations et des boutons, des plugins choisis par votre administrateur.",
+  it: "Una pagina iniziale con widget, modelli di pagine e righe, automazioni e pulsanti, plugin scelti dall'amministratore.",
+} satisfies Record<Locale, string>;
+
+export function steps(assistant: boolean, wide: boolean, graph: boolean): Step[] {
   const all: (Step | false)[] = [
     {
       id: "welcome",
@@ -437,8 +449,9 @@ function steps(assistant: boolean, wide: boolean): Step[] {
       tint: "from-lime-50 to-green-100 dark:from-lime-950 dark:to-green-950",
       title: "tour.more.title",
       body: "tour.more.body",
+      text: graph ? undefined : moreWithoutGraph[currentLocale()],
       tips: [{ text: "tour.more.tipImport" }, { keys: [isMac() ? "⌘ P" : "Ctrl P"], text: "tour.more.tipPrint" }, { text: "tour.more.tipApps" }],
-      art: () => <MoreArt />,
+      art: () => <MoreArt graph={graph} />,
     },
     {
       id: "done",
@@ -488,7 +501,7 @@ function TourDialog({ demoPageId, onClose }: { demoPageId: string | null; onClos
   const assistant = plugins.some((p) => p.id === "assistant" && p.enabled);
   // Read once: the cards don't change while the tour is open.
   const [wide] = useState(() => !!window.matchMedia?.("(min-width: 768px)").matches);
-  const list = steps(assistant, wide);
+  const list = steps(assistant, wide, useModuleOn("/graph"));
   const [index, setIndex] = useState(0);
   const step = list[Math.min(index, list.length - 1)]!;
   const last = index >= list.length - 1;
@@ -555,7 +568,7 @@ function TourDialog({ demoPageId, onClose }: { demoPageId: string | null; onClos
           </p>
           <h2 className="text-xl font-semibold">{t(step.title)}</h2>
           <p className="mt-2 text-sm leading-relaxed text-neutral-600 dark:text-neutral-300">
-            <Rich text={t(step.body)} />
+            <Rich text={step.text ?? t(step.body)} />
           </p>
           {step.tips && (
             <ul className="mt-4 space-y-2 text-sm">

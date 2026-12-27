@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { t } from "@nibloft/shared";
+import { LOCALES, setLocaleResolver, t, type Locale } from "@nibloft/shared";
 import { renderToReadableStream } from "react-dom/server.browser";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import type { ComponentProps, ReactNode } from "react";
@@ -11,6 +11,7 @@ import { createIntent } from "../src/lib/prefetch";
 import { graphQuery } from "../src/lib/queries";
 import { preloadPlace, preloadRest } from "../src/lib/screens";
 import { useAppActions } from "../src/components/appActions";
+import { steps } from "../src/components/OnboardingTour";
 import { CalendarBlockView } from "../src/database/CalendarBlockView";
 import { dbKey } from "../src/database/hooks";
 import { AccountPage } from "../src/pages/AccountPage";
@@ -133,6 +134,21 @@ it("take their command out of the palette", async () => {
   expect(commands()).toContain("go:library");
   // Those that had a condition of their own keep it.
   expect(commands()).not.toContain("go:admin");
+});
+
+it("leave the graph out of the welcome tour, in every language", async () => {
+  const more = (graph: boolean) => steps(false, true, graph).find((step) => step.id === "more")!;
+  expect(await draw("/", more(true).art())).toContain(t("tour.art.graph"));
+  expect(more(true).text).toBeUndefined();
+  expect(await draw("/", more(false).art())).not.toContain(t("tour.art.graph"));
+  let locale: Locale = "en";
+  setLocaleResolver(() => locale);
+  for (locale of LOCALES) {
+    expect(t("tour.more.body"), locale).toMatch(/gra(ph|fo)/i);
+    expect(more(false).text, locale).toMatch(/widget/i);
+    expect(more(false).text, locale).not.toMatch(/gra(ph|fo)/i);
+  }
+  setLocaleResolver(() => "en");
 });
 
 it("take the Notion import out of the import settings, and its code with it", async () => {
