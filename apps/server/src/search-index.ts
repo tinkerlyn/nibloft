@@ -1,5 +1,6 @@
 import { inArray } from "drizzle-orm";
 import { PEOPLE_TYPES, type DatabaseProperty, type PropertyType } from "@nibloft/shared";
+import { backgroundIndexer, type IndexerLog } from "./background-indexer.js";
 import type { Db } from "./db/index.js";
 import { users } from "./db/schema.js";
 import { listProperties } from "./databases.js";
@@ -114,33 +115,4 @@ export function refreshCellsText(db: Db, max = 500, workspaceIds?: string[]): nu
 }
 
 /** Keeps the index of database values up to date in the background, a batch at a time. */
-export function createSearchIndexer(db: Db, log?: { error: (obj: unknown, msg?: string) => void }) {
-  let timer: NodeJS.Timeout | null = null;
-  let stopped = false;
-  const run = () => {
-    timer = null;
-    if (stopped) return;
-    let more = false;
-    try {
-      more = refreshCellsText(db, 500) === 500;
-    } catch (err) {
-      log?.error({ err }, "search index");
-    }
-    // Right away while rows are waiting (first start after the upgrade), then every few seconds.
-    timer = setTimeout(run, more ? 0 : 5000);
-    timer.unref();
-  };
-  return {
-    wake() {
-      if (stopped) return;
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(run, 0);
-      timer.unref();
-    },
-    stop() {
-      stopped = true;
-      if (timer) clearTimeout(timer);
-      timer = null;
-    },
-  };
-}
+export const createSearchIndexer = (db: Db, log?: IndexerLog) => backgroundIndexer(() => refreshCellsText(db, 500) === 500, "search index", log);
