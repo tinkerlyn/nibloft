@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { parse, HTMLElement, TextNode, type Node } from "node-html-parser";
+import { HTMLElement, TextNode, type Node } from "node-html-parser";
 import { MAX_TAB_TITLE, safeHref } from "@nibloft/shared";
 import type { ProseMirrorNode } from "./collab.js";
-import { fitContent, type Simplified } from "./import-fit.js";
+import { readHtml } from "./html-tree.js";
+import { fitContent, passageOf, type Simplified } from "./import-fit.js";
 import type { ImportedFile, MarkdownLinks } from "./markdown-in.js";
 
 type Mark = { type: string; attrs?: Record<string, unknown> };
@@ -70,7 +71,7 @@ const hasClass = (el: HTMLElement, name: string) => el.classList.contains(name);
 
 /** An HTML page (another tool's export, a saved web page, a Word document once converted) as the editor's JSON. */
 export function parseHtml(html: string, o: HtmlInOptions = {}): HtmlPage {
-  const root = parse(html, { comment: false, blockTextElements: { script: true, style: true, noscript: true } });
+  const root = readHtml(html, (text) => o.simplified?.(passageOf(text)));
   const body = root.querySelector("body") ?? root;
 
   // Other tools' exports put the title and the icon in a header above the content (with the row's properties).
@@ -135,7 +136,8 @@ function convert(nodes: Node[], marks: Mark[], o: HtmlInOptions): ProseMirrorNod
       continue;
     }
     if (!(node instanceof HTMLElement)) continue;
-    out.push(...element(node, marks, o));
+    // Not as arguments of one call, which takes only so many.
+    for (const n of element(node, marks, o)) out.push(n);
   }
   return out;
 }

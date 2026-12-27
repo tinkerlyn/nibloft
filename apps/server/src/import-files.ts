@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import yauzl from "yauzl";
 import mammoth from "mammoth";
-import { parse as parseHtmlDom } from "node-html-parser";
 import { FILE_IMPORT_DETAILS_MAX, t, type CellValue, type FileImportJob, type NotionImportDetail } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages } from "./db/schema.js";
@@ -24,6 +23,7 @@ import { passageOf, type Simplified } from "./import-fit.js";
 import { toMarkdown } from "./markdown.js";
 import { checkContent, ContentError, parseMarkdown, splitFrontMatter, titleHeading, type ImportedFile, type MarkdownLinks } from "./markdown-in.js";
 import { parseHtml } from "./html-in.js";
+import { readHtml } from "./html-tree.js";
 import { beginStorageWrites, consumeStorage } from "./storage-quota.js";
 
 /** The job, with what only the server keeps: who started it and the pages it made at the top (for undoing it). */
@@ -588,7 +588,7 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
         return { title: fmTitle || h1 || n.name, icon };
       }
       if (ext === ".html" || ext === ".htm") {
-        const dom = parseHtmlDom(readText(n.file), { blockTextElements: { script: true, style: true } });
+        const dom = readHtml(readText(n.file));
         const iconText = dom.querySelector(".page-header-icon .icon")?.text.trim() ?? "";
         // As parseHtml finds it: the exported title, the <title>, or the first heading.
         const title = dom.querySelector(".page-title")?.text.trim() || dom.querySelector("title")?.text.trim() || dom.querySelector("h1")?.text.trim();

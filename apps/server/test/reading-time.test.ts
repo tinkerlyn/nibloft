@@ -169,6 +169,15 @@ describe("files and other services", () => {
     ["a style with many decorations", '<span style="', "text-decoration:", '">a</span>'],
     ["a tag full of quotes", "<a ", ' "'],
     ["paragraphs never closed", "", "<p>"],
+    ["bold never closed", "", "<b>a"],
+    ["bold and italic never closed", "", "<b>a<i>b"],
+    ["blocks never closed", "", "<div>a<section>b"],
+    ["blocks never closed, with line breaks", "", "<span>a<br>"],
+    ["links never closed", "", '<a href="x">a'],
+    ["lists never closed", "", "<ul><li>a"],
+    ["figures never closed", "", "<figure>a"],
+    ["tags opened over and over", "", "<a "],
+    ["tags closed over and over", "", "<b></i>"],
     ["text ending with spaces", "<p>a", " ", "b</p>"],
   ]);
   cases((name) => cleanName(name, true), [["a file's name with spaces", "a", " ", "b.md"]]);
