@@ -340,14 +340,14 @@ Still to set up:
 ## Rules
 
 - **Upgrades are tested from the last stable version.** `apps/server/test/release-upgrade.test.ts` upgrades the databases
-  that the released v0.2.0 and v0.3.0 servers wrote. After a stable release that adds a migration or changes how data is
-  written, make one with that version too. A patch that does neither needs none, because the previous release's database
-  still represents it (0.3.1 needed none). To tell, run `git diff --stat v0.3.0 v0.3.1 -- apps/server/migrations` with
-  the two tags: it covers the database's and the iPad's migrations and prints nothing when the patch has none. Then read
-  its pull requests for changes in what the server stores. `apps/server/test/fixtures/release-v0.3.0.ts` says how to
-  make one. It works mostly through that server's API, and calls the server's own history and collaboration helpers
-  directly for page versions and some page contents. The older databases stay as long as people may still upgrade from
-  them.
+  that the released v0.2.0, v0.3.0 and v0.4.0 servers wrote. After a stable release that adds a migration or changes how
+  data is written, make one with that version too. A patch that does neither needs none, because the previous release's
+  database still represents it (0.3.1 needed none). To tell, run
+  `git diff --stat v0.3.0 v0.3.1 -- apps/server/migrations` with the two tags: it covers the database's and the iPad's
+  migrations and prints nothing when the patch has none. Then read its pull requests for changes in what the server
+  stores. `apps/server/test/fixtures/release-v0.4.0.ts` says how to make one. It works mostly through that server's API,
+  and calls the server's own history and collaboration helpers directly for page versions and some page contents. The
+  older databases stay as long as people may still upgrade from them.
 - **A stable version is the last beta's commit**, and that beta already carries the version's changelog. Anything
   else becomes a new beta first.
 - **A beta is never "latest"** on GitHub, so that no server is offered it.

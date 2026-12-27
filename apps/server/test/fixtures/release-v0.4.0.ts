@@ -1,16 +1,19 @@
-// Makes the database in release-v0.3.0/ with the released server itself, through its own API. Kept to show what is in it and
-// to make the one of a later release. In a checkout of v0.3.0, copy this file to apps/server/test/fixtures/release.test.ts and
-// run `RELEASE_FIXTURE=/path/to/release-v0.3.0 pnpm vitest run fixtures/release.test` in apps/server. Every name and secret is made up.
-// Then rename this file after the new release, and keep the older folders: release-upgrade.test.ts upgrades each of them. The script
-// that made release-v0.2.0/ is this file as it was in v0.3.0 (release-v0.2.0.ts).
+// Makes the database in release-v0.4.0/ with the released server itself, through its own API. Kept to show what is in it and
+// to make the one of a later release. In a checkout of v0.4.0, copy this file to apps/server/test/fixtures/release.test.ts and
+// run `RELEASE_FIXTURE=/path/to/release-v0.4.0 pnpm vitest run fixtures/release.test` in apps/server. Every name and secret is made up.
+// Then rename this file after the new release, and keep the older folders: release-upgrade.test.ts upgrades each of them. The scripts
+// that made those are this file as it was in the release after each: release-v0.2.0.ts in v0.3.0, and release-v0.3.0.ts in v0.4.0.
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { buffer } from "node:stream/consumers";
 import { gzipSync } from "node:zlib";
 import type { MobileLibraryLinksPage, MobilePersonalPage } from "@nibloft/shared";
 import { bytesToBase64, encodeStroke } from "@nibloft/surface";
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fastify";
+import sharp from "sharp";
 import { expect, it } from "vitest";
+import yazl from "yazl";
 import * as Y from "yjs";
 import { bindDocument, type Block, type EditIntent } from "../../../../packages/document-model/src/index.js";
 import { makeTestTempDir } from "../../../../scripts/test-temp.mjs";
@@ -98,9 +101,10 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
   const mate = await join("Mate", elsewhere);
   const moved = await join("Moved", elsewhere);
   const applicant = await join("Applicant", elsewhere);
+  const greta = await inviteUser(elsewhere, admin, { name: "Greta", email: "greta@example.test", password: PASSWORD, locale: "de" });
   const id = Object.fromEntries(
     await Promise.all(
-      Object.entries({ admin, alice, editor, reader, linked, former, disabled, leaver, founder, mate, moved, applicant }).map(async ([name, client]) => [
+      Object.entries({ admin, alice, editor, reader, linked, former, disabled, leaver, founder, mate, moved, applicant, greta }).map(async ([name, client]) => [
         name,
         await client.id(),
       ]),
@@ -289,6 +293,101 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
   const agenda = await alice.createPage(starter, "Agenda");
   ok(await alice.put(`/api/pages/${agenda}/content`, { content: doc(calendar) }));
   const feed = ok(await alice.post(`/api/calendar-feeds/${agenda}/cal-1`)).feed.url as string;
+
+  // What 0.4.0 stores that 0.3.0 did not, or stored otherwise. An archive: a list nested deeper than a page goes, names with
+  // "#", a web page with a list right in a list, a gallery and a missing picture, a file that can't be read, extra CSV cells.
+  const outline = Array.from({ length: 30 }, (_, i) => `${"  ".repeat(i)}- Level ${i + 1}`).join("\n");
+  const quote = `${">".repeat(60)} The innermost quote`;
+  const web = [
+    "<title>Gallery</title><ul><li>One</li><ul><li>Right in the list</li></ul></ul>",
+    '<figure><img src="first.png"><img src="second.png"><figcaption>Two pictures</figcaption></figure>',
+    '<table><caption>Prices</caption><tr><td>Paint</td><td>12</td></tr></table><p><img src="gone.png" alt="A missing picture"></p>',
+  ].join("\n");
+  const archive = await zip({
+    "Outline.md": `${outline}\n\n## After the list\n\n[About the language](C%23.md)\n\n- [x] Done\n\n${quote}\n\nThe last line`,
+    "C#.md": "# About C#\n\n## Not F#\n\nBack to [the outline](Outline.md)",
+    "Gallery.html": web,
+    "first.png": image,
+    "second.png": image,
+    "Broken.docx": "Not a Word file",
+    "Stock.csv": "Name,Place,Place\nPaint,Shelf,Cellar,two tins\nBrushes,Drawer,,\n",
+  });
+  ok(await admin.post("/api/import/files", ...multipart("Import.zip", "application/zip", archive, { workspaceId: team })));
+  const importJob = async () => ok(await admin.get(`/api/import/files?workspaceId=${team}`)).job;
+  await expect.poll(async () => (await importJob()).status, { timeout: 60_000 }).toBe("done");
+  // They are below a page with the archive's name.
+  const importedPage = (title: string) =>
+    app.db.$client
+      .prepare("SELECT p.id FROM pages p JOIN pages folder ON folder.id = p.parent_id WHERE p.title = ? AND folder.title = 'Import'")
+      .pluck()
+      .get(title) as string;
+  const imported = {
+    outline: importedPage("Outline"),
+    language: importedPage("About C#"),
+    gallery: importedPage("Gallery"),
+    broken: importedPage("Broken"),
+    stock: importedPage("Stock"),
+  };
+  expect(Object.values(imported).every(Boolean), JSON.stringify((await importJob()).report)).toBe(true);
+
+  // One long line of many styles that overlap, and a passage of it discussed and settled
+  const formatted = await admin.createPage(team, "Much formatting");
+  const pieces = Array.from({ length: 15 }, (_, i) => `**bold ${i} *both* end** \`code ${i}\` ~~*gone ${i}* on~~ [link ${i}](https://example.test/${i}) plain`);
+  ok(await admin.put(`/api/pages/${formatted}/content`, { markdown: `${pieces.join(" ")}\n\nA short line` }));
+  const passage = { body: "Is this right?", anchor: { start: "AAAA", end: "BBBB" }, quote: "A short line" };
+  const { thread: settled } = ok(await alice.post(`/api/pages/${formatted}/comments`, passage));
+  ok(await admin.post(`/api/comments/threads/${settled.id}/replies`, { body: "It is" }));
+  ok(await admin.post(`/api/comments/threads/${settled.id}/resolve`, { resolved: true }));
+
+  // Double braces in a row's text, which an automation and a button copy as they are
+  const ideas = await database("Ideas");
+  const braces = "{{user}} {{user.email}} {{row.title}} {{= 1 + 1}}";
+  const [noteColumn, byVariable, byFormula] = [
+    await property(ideas, { name: "Note", type: "text" }),
+    await property(ideas, { name: "By variable", type: "text" }),
+    await property(ideas, { name: "By formula", type: "text" }),
+  ];
+  const editedAt = await property(ideas, { name: "Edited", type: "last_edited_time" });
+  const editedBy = await property(ideas, { name: "Edited by", type: "last_edited_by" });
+  const copies = { title: '{{= prop("Note")}}', content: "{{row.Note}}" };
+  const copy = await property(ideas, { name: "Copy", type: "button", config: { button: { label: "Copy", steps: [{ type: "create_page", ...copies }] } } });
+  const { automation } = ok(
+    await admin.post(`/api/databases/${ideas}/automations`, {
+      name: "Copy the note",
+      trigger: { type: "row_added" },
+      steps: [{ type: "update_row", values: { [byVariable]: "{{row.Note}}", [byFormula]: '{{= prop("Note")}}' } }],
+    }),
+  );
+  const ideaTitle = ok(await admin.get(`/api/databases/${ideas}`)).database.properties[0].id as string;
+  const newIdea = { values: { [ideaTitle]: "Braces", [noteColumn]: braces }, markdown: "# About F#\n\nThe body of a row" };
+  const braceRow = ok(await admin.post(`/api/databases/${ideas}/rows`, newIdea)).row.id as string;
+  const automationRuns = async () =>
+    (ok(await admin.get(`/api/databases/${ideas}/automations`)).automations as { id: string; runs: { error: string | null }[] }[]).find(
+      ({ id }) => id === automation.id,
+    )!.runs;
+  await expect.poll(automationRuns, { timeout: 60_000 }).toMatchObject([{ error: null }]);
+  const pressed = { source: { kind: "column", databaseId: ideas, propertyId: copy, rowId: braceRow }, now: "2030-01-01T12:00" };
+  const copied = ok(await admin.post("/api/buttons/run", pressed)).created[0].id as string;
+  ok(await editor.patch(`/api/pages/${braceRow}`, { title: "Double braces" }));
+
+  // Embeds on a published page, one of a site the administrator allowed; features and plugins switched; the map's database in German
+  const site = "https://charts.example.test";
+  ok(await admin.patch("/api/admin/plugins/embed", { values: { allowedSites: `${site}/\nhttps://boards.example.test` } }));
+  for (const [plugin, enabled] of Object.entries({ core_graph: false, core_notion_import: false, map: true }))
+    ok(await admin.patch(`/api/admin/plugins/${plugin}`, { enabled }));
+  const embeds = await admin.createPage(team, "Embeds", plan);
+  const embed = (url: string): ProseMirrorNode => ({ type: "plugin_embed__embed", attrs: { data: { url } } });
+  const embedded = doc(embed(`${site}/d/visitors`), embed("https://open.spotify.com/track/0000000000000000000000"));
+  ok(await admin.put(`/api/pages/${embeds}/content`, { content: embedded }));
+  const trips = await greta.createPage(await greta.personalWorkspace(), "Reisen");
+  const places = ok(await greta.post("/api/plugins/map/databases", { pageId: trips })).databaseId as string;
+  ok(await greta.post("/api/plugins/map/places", { db: places, title: "Leuchtturm", lat: 10.5, lng: 20.25 }));
+
+  // An icon larger than any screen shows it: stored smaller, in another format
+  const large = await sharp({ create: { width: 600, height: 600, channels: 3, background: "#3366cc" } })
+    .png()
+    .toBuffer();
+  const { icon } = ok(await alice.post("/api/icons", ...multipart("large.png", "image/png", large)));
 
   // Each person's own things
   ok(await alice.put(`/api/favorites/${plan}`, {}));
@@ -551,7 +650,7 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
   const db = openDb(path.join(dataDir, "nibloft.db"));
   const again = await buildApp({ db, config, mailSender: async () => undefined });
   const cookies = Object.fromEntries(
-    Object.entries({ admin, alice, editor, reader, linked, disabled, leaver, guest, founder, mate, moved, applicant }).map(([name, client]) => [
+    Object.entries({ admin, alice, editor, reader, linked, disabled, leaver, guest, founder, mate, moved, applicant, greta }).map(([name, client]) => [
       name,
       client.cookie,
     ]),
@@ -577,6 +676,39 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
       pages: roles,
     };
   }
+  // How this release reads what is new in it
+  const reads = new Client(again);
+  const read = async (name: keyof typeof cookies, url: string) => {
+    reads.cookie = cookies[name]!;
+    return ok(await reads.get(url));
+  };
+  const documents: Record<string, string> = {};
+  for (const page of [imported.outline, imported.language, imported.gallery, imported.broken, formatted, braceRow, copied, embeds])
+    documents[page] = JSON.stringify((await read("admin", `/api/pages/${page}/content`)).content);
+  const databases: Record<string, unknown> = {};
+  for (const [name, list] of [
+    ["admin", imported.stock],
+    ["admin", ideas],
+    ["greta", places],
+  ] as const) {
+    const { database } = await read(name, `/api/databases/${list}`);
+    databases[list] = {
+      reader: name,
+      columns: database.properties.map((column: { id: string; name: string; type: string }) => [column.id, column.name, column.type]),
+      rows: database.rows.map((made: { id: string; title: string; values: object }) => [made.id, made.title, made.values]),
+    };
+  }
+  const news = {
+    imported,
+    formatted,
+    settled: settled.id,
+    ideas: { id: ideas, row: braceRow, copied, braces, automation: automation.id, columns: { byVariable, byFormula, editedAt, editedBy, copy } },
+    embeds: { page: embeds, site },
+    places,
+    icon,
+    documents,
+    databases,
+  };
   const pagesMade = {
     plan,
     child,
@@ -641,6 +773,7 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
     },
     ssoIdentity: identity,
     oauth: { clientId, access: oauth.access_token, refresh: oauth.refresh_token },
+    news,
     access,
   };
   await again.close();
@@ -657,6 +790,13 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
   fs.writeFileSync(path.join(output, "nibloft.db.gz"), gzipSync(fs.readFileSync(path.join(dataDir, "nibloft.db")), { level: 9 }));
   fs.writeFileSync(path.join(output, "facts.json"), JSON.stringify(facts, null, 2) + "\n");
 });
+
+function zip(entries: Record<string, string | Buffer>) {
+  const archive = new yazl.ZipFile();
+  for (const [name, data] of Object.entries(entries)) archive.addBuffer(Buffer.from(data as string), name);
+  archive.end();
+  return buffer(archive.outputStream);
+}
 
 function uuidv7(now = Date.now()) {
   const time = now.toString(16).padStart(12, "0");

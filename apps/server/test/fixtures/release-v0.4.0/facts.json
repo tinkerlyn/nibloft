@@ -1,0 +1,2657 @@
+{
+  "generatedAt": 1798362489225,
+  "users": {
+    "admin": "019f1203-853a-40ad-9b1d-4920ff0b1524",
+    "alice": "f7e54c07-f5eb-410e-9e70-e0fa4ad7c7a8",
+    "editor": "e37fc13e-453f-4381-8b68-895877081fa6",
+    "reader": "8536144c-9718-4043-a6de-dfdf58c0d5ef",
+    "linked": "646dd9c1-88eb-4571-a008-42a4a1e7fe72",
+    "former": "cd61d871-0bb4-48d6-bcf4-9e0f8ecf0c0b",
+    "disabled": "afa00e55-eabc-47a5-ac78-9e99ffb27982",
+    "leaver": "23323fd1-556d-4944-a1dd-da3491386acf",
+    "founder": "1328870a-4323-4f08-bc75-a99706dc851e",
+    "mate": "8a9e18fb-6fb5-4d28-8bf3-13f430aec7c9",
+    "moved": "e041c59d-2c2a-493c-8a45-753cc420221a",
+    "applicant": "0129c597-bb80-4076-b1d2-6af762d9cd6c",
+    "greta": "b8745d8d-0914-4205-83d8-3bed512855bd",
+    "guest": "d76eb387-d401-4b64-8446-61e0fd14a2a2"
+  },
+  "spaces": {
+    "team": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+    "left": "db275015-b64d-4a33-86e4-01377f4f3e5d",
+    "orphan": "f6165ec8-de42-49bf-9760-2aa5c7171596",
+    "held": "3d5e2318-15d8-4020-9449-c0f781311596",
+    "secret": "dbac3f52-458d-4192-b312-872fb365d91b",
+    "starter": "ffd99b23-d495-4556-b3a5-3e3d1986b691",
+    "adminStarter": "3ee148a5-6f7a-459a-a1e0-8ccc716115ae"
+  },
+  "pages": {
+    "plan": "78df7a7f-6a7b-4933-bfd8-7253ccecb6af",
+    "child": "b43fc5da-9dd9-4018-8f35-0df22aea20b2",
+    "own": "2a583ba4-5fbb-480b-92cd-1f155b06ba9f",
+    "ownLeaver": "69bef73f-1527-441c-946d-5e2de873d6bb",
+    "ownFormer": "87b58ab3-11f9-4c37-93e6-5720e98c9aa2",
+    "ownHeld": "734a8068-e921-42f8-b742-11180cb90db5",
+    "confidential": "892119f4-8cb5-4480-9115-02f121287e19",
+    "shared": "32f5ab38-b9b1-4099-bed0-3d8b3f87ba7b",
+    "locked": "6ed5a308-adc0-4ae3-9634-04389bb54866",
+    "template": "4cdffc33-14b1-4118-83c7-767679ea9bbc",
+    "trashed": "a0a5b526-fd7b-4f67-97b2-fc4eec9cdcee",
+    "suppliers": "d5fa61f7-2ec4-4f18-9e0f-f15597510602",
+    "invoices": "490009cc-cab6-4b6f-83d8-89af5ce5befe",
+    "supplier": "36dbed87-2a59-47dd-9125-ffd486109f9c",
+    "invoice": "df92361f-ffce-4389-bc1f-f18b7a9fde14",
+    "filePage": "8027fcd1-2d58-4905-9d6e-371e30270043",
+    "formPage": "8a826aa3-5ca3-47dc-be62-20c09bba73e6",
+    "agenda": "e6f2607f-d203-44c0-beb1-3ed785ca7cc8",
+    "synced": "5401616d-282b-41ae-8041-a21bcbaa130b",
+    "logs": "835fef7c-c252-4235-bc5b-2da293aaf652"
+  },
+  "notebook": {
+    "page": "5aecd862-f02b-4ffe-abc3-44bd3a307654",
+    "scopeId": "78162816-c44e-4445-99be-78650313a886"
+  },
+  "whiteboard": {
+    "page": "b8cc6641-6fad-4a2e-bda4-3e7fc425fe96",
+    "scopeId": "b8cc6641-6fad-4a2e-bda4-3e7fc425fe96"
+  },
+  "group": "87cf16e7-88c2-42d8-91ca-85334f5fd7a8",
+  "columns": {
+    "amount": "00914c4a-617f-4e9d-8137-49b7219e21de",
+    "files": "46e116a2-4cc1-4339-8368-ed6dce177d1f",
+    "relation": "fe42eb0c-6d00-421e-9c68-66e97652dda3",
+    "title": "8dc14fe5-50d0-476b-9a26-84762f1ad2ac"
+  },
+  "attachments": {
+    "note": "d4c06e52-7919-43bb-b997-888164cf3d21",
+    "receipt": "70c9af45-492a-4e80-9ac9-5f49abed494a",
+    "original": "ec104a9a-0a80-4a0c-8bc0-fcdf6b99ef92"
+  },
+  "cookies": {
+    "admin": "nibloft_session=1g-2u1gtPjCcwOiNGbwpox08AjQvIeSwu9Dx0Snzv8E",
+    "alice": "nibloft_session=A1f5tKPizn6fHufjYNmES66TeCIxENwosh2ueXrqf2g",
+    "editor": "nibloft_session=P1ZGQiXHiVxRsjQwmTYL_Yipw97i4FBazt9IlNHUTL8",
+    "reader": "nibloft_session=bJGzFTIwZVjh95brVl0pPLtMlluxtmxXILo8cgYyTV4",
+    "linked": "nibloft_session=Q0TGJOK4KNb2GGX-eDg05eelJBKeMhLAw_1WR-hDtKw",
+    "disabled": "nibloft_session=Da4x9tNOqTtz1FrCyesNxYI37j9BNwFzQu5_8fLzq3M",
+    "leaver": "nibloft_session=2HLOz0k-sjnrXDpY_epxgczZ5f5NoF5LZ9oRoyOCwAA",
+    "guest": "nibloft_session=z90dLHQplT5YNDxSFhKuoeqSQ-DQrW5V9tNApf5DsAY",
+    "founder": "nibloft_session=vIpDORdgeODOoir8UYnbBh_Lo8kzfK1WipcK9FkDHCI",
+    "mate": "nibloft_session=fHfn_Hoc9MAYY8O0eDZwfwRPPd0X2MnDpwBszDX-Njs",
+    "moved": "nibloft_session=sqNL68oYbH5SNkiQOf8FAj1s8AP_O1P7MRr_ToH9nZY",
+    "applicant": "nibloft_session=ONIJJFOtRIPWW36hcBwGjv1_N4FOiEVvArQu5r8In9k",
+    "greta": "nibloft_session=aUnkC4a1Q4rmLs2Hcq8XAY_j5jGEBlRAXEXHm-EK8LQ"
+  },
+  "tokens": {
+    "write": "nt_4TrkIWC8yzKAbCAVphnmYLQx5PuKCnD2jMlBl4Dlloo",
+    "read": "nt_ZdPpbJ5UVY26MJRytXa9UsoFTK0LSbop0axiAo5e1t4"
+  },
+  "publicLinks": {
+    "open": "WyFe_pqi5quPRmO340lB25T7DRDDOltTpD9NRGTI5e8",
+    "guarded": "v4FTHHutQEqtY3WP3XdadXKehw2KeGOf9EMHWxcXy-U",
+    "password": "link-password",
+    "form": "2Ym746hfh1qq9wZ7nZLjbOZg"
+  },
+  "pending": {
+    "invitation": "A5n7fXsOnD859dnlipP2wnEj_hOY0rtXaqQyZweriZg",
+    "guestInvitation": "Ef8XmfUN0pFphkbpp3VCfrvQ5jYyj5BDJphBTrpVrOM",
+    "reset": "46oNdmBH6-d3T3moYYNS6ZlRYwsTex8z7bvStS-wIak",
+    "confirmation": "AGLzAzBuikLJ4Uv9F2z5-c-XUf4IAOHyULEdqWubswA"
+  },
+  "password": "fixture-password",
+  "devices": {
+    "admin": {
+      "tokens": {
+        "access_token": "nm_at_qbNb20AbtzMMVTe0th2c-1zVRklo2MOkBcO1zMLQl4w",
+        "token_type": "Bearer",
+        "expires_in": 720,
+        "refresh_token": "nm_rt_70VO-r0lWOFmGGrosqC9EMQzAbwPnXJAYswVmDHoxnc"
+      },
+      "catalog": {
+        "entries": [
+          {
+            "type": "sidebar",
+            "hidden": [],
+            "homePageId": null,
+            "inboxPageId": null,
+            "captureTargetPageId": null
+          },
+          {
+            "type": "space",
+            "id": "3ee148a5-6f7a-459a-a1e0-8ccc716115ae",
+            "name": "Espace personnel",
+            "kind": "shared",
+            "icon": null,
+            "role": "owner",
+            "order": 0
+          },
+          {
+            "type": "space",
+            "id": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "name": "Team",
+            "kind": "shared",
+            "icon": null,
+            "role": "owner",
+            "order": 1
+          },
+          {
+            "type": "space",
+            "id": "dbac3f52-458d-4192-b312-872fb365d91b",
+            "name": "Private",
+            "kind": "shared",
+            "icon": null,
+            "role": "owner",
+            "order": 2
+          },
+          {
+            "type": "page",
+            "id": "17365461-dfbf-4ff9-8632-eb310534e4cd",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+            "kind": "page",
+            "pageType": "document",
+            "title": "",
+            "icon": null,
+            "position": 5,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+              "createdAt": 1798362487878,
+              "spaceRow": 30,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "32f5ab38-b9b1-4099-bed0-3d8b3f87ba7b",
+            "workspaceId": "dbac3f52-458d-4192-b312-872fb365d91b",
+            "parentId": "892119f4-8cb5-4480-9115-02f121287e19",
+            "kind": "page",
+            "pageType": "document",
+            "title": "Shared alone",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": "892119f4-8cb5-4480-9115-02f121287e19",
+              "createdAt": 1798362487680,
+              "spaceRow": 9,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "3e48b99b-afe9-4339-be75-bb87dc24b18e",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+            "kind": "page",
+            "pageType": "document",
+            "title": "Outline",
+            "icon": null,
+            "position": 3,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+              "createdAt": 1798362487875,
+              "spaceRow": 26,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "490009cc-cab6-4b6f-83d8-89af5ce5befe",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "database",
+            "pageType": null,
+            "title": "Invoices",
+            "icon": null,
+            "position": 5,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487706,
+              "spaceRow": 14,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "49f1cdc3-26b2-4b1b-bcd4-740b95481a49",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+            "kind": "database",
+            "pageType": null,
+            "title": "Stock",
+            "icon": null,
+            "position": 4,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+              "createdAt": 1798362487876,
+              "spaceRow": 27,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "4cdffc33-14b1-4118-83c7-767679ea9bbc",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Template",
+            "icon": null,
+            "position": 2,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487687,
+              "spaceRow": 11,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "578195c0-506e-46d9-ace7-595dba7b980e",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+            "kind": "page",
+            "pageType": "document",
+            "title": "About C#",
+            "icon": null,
+            "position": 1,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+              "createdAt": 1798362487873,
+              "spaceRow": 24,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "5aecd862-f02b-4ffe-abc3-44bd3a307654",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "notebook",
+            "title": "Sketches",
+            "icon": null,
+            "position": 7,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487780,
+              "spaceRow": 18,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "6ed5a308-adc0-4ae3-9634-04389bb54866",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Locked",
+            "icon": "🔒",
+            "position": 1,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487683,
+              "spaceRow": 10,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "712672d5-73a8-4a4a-a87f-e6ddd8e41a17",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Much formatting",
+            "icon": null,
+            "position": 11,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487923,
+              "spaceRow": 31,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "78df7a7f-6a7b-4933-bfd8-7253ccecb6af",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Plan",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487642,
+              "spaceRow": 1,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "8027fcd1-2d58-4905-9d6e-371e30270043",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "file",
+            "title": "Rent",
+            "icon": null,
+            "position": 6,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487770,
+              "spaceRow": 17,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "81652d47-b438-41dc-aaed-c3e9f2044671",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Import",
+            "icon": null,
+            "position": 10,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487873,
+              "spaceRow": 22,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "81b93107-9dce-4588-8f9f-428d297da79e",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+            "kind": "page",
+            "pageType": "document",
+            "title": "Broken",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+              "createdAt": 1798362487873,
+              "spaceRow": 23,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "892119f4-8cb5-4480-9115-02f121287e19",
+            "workspaceId": "dbac3f52-458d-4192-b312-872fb365d91b",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Confidential",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487678,
+              "spaceRow": 8,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "8a826aa3-5ca3-47dc-be62-20c09bba73e6",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Form",
+            "icon": null,
+            "position": 9,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487845,
+              "spaceRow": 20,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "a294732e-a4a8-447d-8eaa-e1cd351b44d8",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+            "kind": "page",
+            "pageType": "document",
+            "title": "Gallery",
+            "icon": null,
+            "position": 2,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+              "createdAt": 1798362487875,
+              "spaceRow": 25,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "a7cad1ca-7081-48d6-b9ef-b692d5d7c2ec",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "78df7a7f-6a7b-4933-bfd8-7253ccecb6af",
+            "kind": "page",
+            "pageType": "document",
+            "title": "Embeds",
+            "icon": null,
+            "position": 2,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": "78df7a7f-6a7b-4933-bfd8-7253ccecb6af",
+              "createdAt": 1798362487995,
+              "spaceRow": 35,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "b43fc5da-9dd9-4018-8f35-0df22aea20b2",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "78df7a7f-6a7b-4933-bfd8-7253ccecb6af",
+            "kind": "page",
+            "pageType": "document",
+            "title": "Plan details",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": "78df7a7f-6a7b-4933-bfd8-7253ccecb6af",
+              "createdAt": 1798362487645,
+              "spaceRow": 2,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "b8cc6641-6fad-4a2e-bda4-3e7fc425fe96",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "whiteboard",
+            "title": "Ideas",
+            "icon": null,
+            "position": 8,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487788,
+              "spaceRow": 19,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "d5fa61f7-2ec4-4f18-9e0f-f15597510602",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "database",
+            "pageType": null,
+            "title": "Suppliers",
+            "icon": null,
+            "position": 4,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487703,
+              "spaceRow": 13,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "f5c7eb64-48b9-4513-bc16-55194c191c12",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "database",
+            "pageType": null,
+            "title": "Ideas",
+            "icon": null,
+            "position": 12,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487936,
+              "spaceRow": 32,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "fa4bba15-204a-4184-ae76-ec5c9efc33cb",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "{{user}} {{user.email}} {{row.title}} {{= 1 + 1}}",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": null
+          }
+        ],
+        "watermark": {
+          "incarnation": "21cb6114d7f9ef248122d3a5adca7faa",
+          "seq": "1",
+          "frameCount": 27,
+          "proof": "wg92UdHiFEXcs9OJm-7CnTxEN1wUoEPYlye_ynC-t7c"
+        }
+      },
+      "personal": {
+        "cursor": {
+          "stream": "personal",
+          "generation": "21cb6114d7f9ef248122d3a5adca7faa",
+          "position": "c.14.n3FwzMRH8ywbQwBlBLV47s.0.0.NoSo7FgTTa4auyN85vm08v.TuKK3qTZZpQpkv8pbeQOX-vFWGZfCfj-PoOCYlhbwUI"
+        },
+        "baseline": "wA277T5o96Ml4JvKlleNsR5eTQHVJXIgE2U-ibCPDaJ_EralaRgnGAnSNk5-z0O1RQSTDvZ7e5TMPs8bN4zSeozNjIWZCGsLLqrs1TK5QGP0w3QaACoFox-rMbB-hi3HFL4CdkOKCzWEIlg-eW-HOv0mg3krYFt9u-jk3F7c33HELqQlN_VdoAK7ZglqYX3bskPKse5u5berZDJr46chW2wx8zGkePhhmjcW8C4wkDnPAkjcc2UCaPHrkNn95dRAc0s8tY3MCWCrDnjIR34swCLTjoQHdIJBou29pF0pzr5xN4D0G9BuZ_jQ3e57PTK-tt6gEsQQSLJH9eKyT81rZkTelmGqxbgaF6xxprAfLoZsT7KmbqZ7zVad-vxhcicyc3s--ENLUcbF0VUYaNDpsE-rcaqgf7IrxNpzNAyjvgR1BIUcb5U4qFYguaZdvgEtX8ndcFwr1wuQkIzz9aZXzlh4-HTdwvjJC6L2lGuBc--ix1HBA-NHKU6zZPvp7KE1sqizWRz2b_Y1uRZFaRGlW7SDRIbv2cYwUgJ6T9lNgriub53rtKxmdUpjppRXm04AwnBu_1yZdHNelRVV6XmHAw"
+      },
+      "links": {
+        "stream": "libraryLinks",
+        "generation": "21cb6114d7f9ef248122d3a5adca7faa",
+        "position": "6F6rGRIeaBbB-pUinm99iw.iyTVaauFMSoQp64HA1x9mjf_4SLaTaucMhS-A3jmSK0"
+      }
+    },
+    "alice": {
+      "tokens": {
+        "access_token": "nm_at_n5v4ZYBi56LJRwz7VGgUT9lMSdD6XCpHJ4jCwhfb_V0",
+        "token_type": "Bearer",
+        "expires_in": 720,
+        "refresh_token": "nm_rt_EdZl53gxrzSjZ0QDW2ner2VvPTOIg82olU-R6zZKh3c"
+      },
+      "catalog": {
+        "entries": [
+          {
+            "type": "sidebar",
+            "hidden": ["capture"],
+            "homePageId": null,
+            "inboxPageId": null,
+            "captureTargetPageId": "2a583ba4-5fbb-480b-92cd-1f155b06ba9f"
+          },
+          {
+            "type": "space",
+            "id": "ffd99b23-d495-4556-b3a5-3e3d1986b691",
+            "name": "Personal space",
+            "kind": "shared",
+            "icon": null,
+            "role": "owner",
+            "order": 0
+          },
+          {
+            "type": "space",
+            "id": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "name": "Team",
+            "kind": "shared",
+            "icon": null,
+            "role": "owner",
+            "order": 1
+          },
+          {
+            "type": "space",
+            "id": "db275015-b64d-4a33-86e4-01377f4f3e5d",
+            "name": "Left by its maker",
+            "kind": "shared",
+            "icon": null,
+            "role": "owner",
+            "order": 2
+          },
+          {
+            "type": "space",
+            "id": "f6165ec8-de42-49bf-9760-2aa5c7171596",
+            "name": "Maker deleted",
+            "kind": "shared",
+            "icon": null,
+            "role": "owner",
+            "order": 3
+          },
+          {
+            "type": "space",
+            "id": "3d5e2318-15d8-4020-9449-c0f781311596",
+            "name": "Owner disabled",
+            "kind": "shared",
+            "icon": null,
+            "role": "viewer",
+            "order": 4
+          },
+          {
+            "type": "page",
+            "id": "17365461-dfbf-4ff9-8632-eb310534e4cd",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+            "kind": "page",
+            "pageType": "document",
+            "title": "",
+            "icon": null,
+            "position": 5,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+              "createdAt": 1798362487878,
+              "spaceRow": 30,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "2a583ba4-5fbb-480b-92cd-1f155b06ba9f",
+            "workspaceId": "ffd99b23-d495-4556-b3a5-3e3d1986b691",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Alice's notes",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487666,
+              "spaceRow": 4,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "3e48b99b-afe9-4339-be75-bb87dc24b18e",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+            "kind": "page",
+            "pageType": "document",
+            "title": "Outline",
+            "icon": null,
+            "position": 3,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+              "createdAt": 1798362487875,
+              "spaceRow": 26,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "490009cc-cab6-4b6f-83d8-89af5ce5befe",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "database",
+            "pageType": null,
+            "title": "Invoices",
+            "icon": null,
+            "position": 5,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487706,
+              "spaceRow": 14,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "49f1cdc3-26b2-4b1b-bcd4-740b95481a49",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+            "kind": "database",
+            "pageType": null,
+            "title": "Stock",
+            "icon": null,
+            "position": 4,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+              "createdAt": 1798362487876,
+              "spaceRow": 27,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "4cdffc33-14b1-4118-83c7-767679ea9bbc",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Template",
+            "icon": null,
+            "position": 2,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487687,
+              "spaceRow": 11,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "578195c0-506e-46d9-ace7-595dba7b980e",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+            "kind": "page",
+            "pageType": "document",
+            "title": "About C#",
+            "icon": null,
+            "position": 1,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+              "createdAt": 1798362487873,
+              "spaceRow": 24,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "5aecd862-f02b-4ffe-abc3-44bd3a307654",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "notebook",
+            "title": "Sketches",
+            "icon": null,
+            "position": 7,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487780,
+              "spaceRow": 18,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "69bef73f-1527-441c-946d-5e2de873d6bb",
+            "workspaceId": "db275015-b64d-4a33-86e4-01377f4f3e5d",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Written before leaving",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487672,
+              "spaceRow": 5,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "6ed5a308-adc0-4ae3-9634-04389bb54866",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Locked",
+            "icon": "🔒",
+            "position": 1,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487683,
+              "spaceRow": 10,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "712672d5-73a8-4a4a-a87f-e6ddd8e41a17",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Much formatting",
+            "icon": null,
+            "position": 11,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487923,
+              "spaceRow": 31,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "734a8068-e921-42f8-b742-11180cb90db5",
+            "workspaceId": "3d5e2318-15d8-4020-9449-c0f781311596",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Of a disabled owner",
+            "icon": null,
+            "position": 0,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487676,
+              "spaceRow": 7,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "78df7a7f-6a7b-4933-bfd8-7253ccecb6af",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Plan",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487642,
+              "spaceRow": 1,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "8027fcd1-2d58-4905-9d6e-371e30270043",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "file",
+            "title": "Rent",
+            "icon": null,
+            "position": 6,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487770,
+              "spaceRow": 17,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "81652d47-b438-41dc-aaed-c3e9f2044671",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Import",
+            "icon": null,
+            "position": 10,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487873,
+              "spaceRow": 22,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "81b93107-9dce-4588-8f9f-428d297da79e",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+            "kind": "page",
+            "pageType": "document",
+            "title": "Broken",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+              "createdAt": 1798362487873,
+              "spaceRow": 23,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "87b58ab3-11f9-4c37-93e6-5720e98c9aa2",
+            "workspaceId": "f6165ec8-de42-49bf-9760-2aa5c7171596",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Written by a deleted account",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487674,
+              "spaceRow": 6,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "8a826aa3-5ca3-47dc-be62-20c09bba73e6",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Form",
+            "icon": null,
+            "position": 9,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487845,
+              "spaceRow": 20,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "a294732e-a4a8-447d-8eaa-e1cd351b44d8",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+            "kind": "page",
+            "pageType": "document",
+            "title": "Gallery",
+            "icon": null,
+            "position": 2,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+              "createdAt": 1798362487875,
+              "spaceRow": 25,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "a7cad1ca-7081-48d6-b9ef-b692d5d7c2ec",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "78df7a7f-6a7b-4933-bfd8-7253ccecb6af",
+            "kind": "page",
+            "pageType": "document",
+            "title": "Embeds",
+            "icon": null,
+            "position": 2,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": "78df7a7f-6a7b-4933-bfd8-7253ccecb6af",
+              "createdAt": 1798362487995,
+              "spaceRow": 35,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "b43fc5da-9dd9-4018-8f35-0df22aea20b2",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "78df7a7f-6a7b-4933-bfd8-7253ccecb6af",
+            "kind": "page",
+            "pageType": "document",
+            "title": "Plan details",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": "78df7a7f-6a7b-4933-bfd8-7253ccecb6af",
+              "createdAt": 1798362487645,
+              "spaceRow": 2,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "b8cc6641-6fad-4a2e-bda4-3e7fc425fe96",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "whiteboard",
+            "title": "Ideas",
+            "icon": null,
+            "position": 8,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487788,
+              "spaceRow": 19,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "d5fa61f7-2ec4-4f18-9e0f-f15597510602",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "database",
+            "pageType": null,
+            "title": "Suppliers",
+            "icon": null,
+            "position": 4,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487703,
+              "spaceRow": 13,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "e6f2607f-d203-44c0-beb1-3ed785ca7cc8",
+            "workspaceId": "ffd99b23-d495-4556-b3a5-3e3d1986b691",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Agenda",
+            "icon": null,
+            "position": 1,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487857,
+              "spaceRow": 21,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "f5c7eb64-48b9-4513-bc16-55194c191c12",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "database",
+            "pageType": null,
+            "title": "Ideas",
+            "icon": null,
+            "position": 12,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487936,
+              "spaceRow": 32,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "fa4bba15-204a-4184-ae76-ec5c9efc33cb",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "{{user}} {{user.email}} {{row.title}} {{= 1 + 1}}",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": null
+          },
+          {
+            "type": "favorite",
+            "pageId": "78df7a7f-6a7b-4933-bfd8-7253ccecb6af",
+            "order": 0
+          }
+        ],
+        "watermark": {
+          "incarnation": "21cb6114d7f9ef248122d3a5adca7faa",
+          "seq": "1",
+          "frameCount": 33,
+          "proof": "ugHlnmS29e5Klhrt6wLc7DLJ--IsH-82fj0FR1pvp2U"
+        }
+      },
+      "personal": {
+        "cursor": {
+          "stream": "personal",
+          "generation": "21cb6114d7f9ef248122d3a5adca7faa",
+          "position": "c.16.BIfYjA-WCgpo3J1mLTAjEP.1894276800000.0.-SM9pobY1yEPq40oBCO2Ru.PbXnsxTa6cw2M4UM8yx8xk_zZXayilQX_PrW-JivH44"
+        },
+        "baseline": "B2OreOB8d3sNAYIJr6K_fIkNhW0tSJIy3MH7btvRW_59nHSs53fFdfNZxMQXJYN3a7eccKNM_20jZLJhWLgfwPcZc8LcNz8gqtCmgTFBjCgudUj0horKCBtrQ2xhDN8HuuelT_i5w2O1OSJWMikJM2BCbNu-y_1_UWjDTgU0m83whmSkwuZPMHbBGxs04er70JBKMcbCFnpTQG9lDkUL1sQupCU39V2gArtmCWphfduyQ8qx7m7lt6tkMmvjpyFbbDHzMaR4-GGaNxbwLjCQOc8CSNxzZQJo8euQ2f3l1EBzSzy1jcwJYKsOeMhHfizAItOOhAd0gkGi7b2kXSnOvsMEFD31pXRDv0Qrn3IHSNJemR_sD1cO-PPvgbcmQY1wdDbAhDbR2L1QNpJtmo2cCq79j6K9YdKUkDM_TRUaumv69GDNNMBIRJxEEgnzeG6n4L1j66FH0S_hqJrG95QXd3UEhRxvlTioViC5pl2-AS1fyd1wXCvXC5CQjPP1plfOsqizWRz2b_Y1uRZFaRGlW7SDRIbv2cYwUgJ6T9lNgrhbfHrGRvfsKqWMynF6kpCRZzCh9VnFpNp-ykvRhXHDv61VT4aQHg5P-syiz43fjyPAOgwGmlfw-22W7GkLQQiHUp1njnI1nW6fcKvkLUftOTSEsxbQp1dTkZEpbFJ2ShY"
+      },
+      "links": {
+        "stream": "libraryLinks",
+        "generation": "21cb6114d7f9ef248122d3a5adca7faa",
+        "position": "40Z8xvPaebLYYlcDhhh3Pg.VDCJjTTlaJdymIfQEoAZHXkC1NZbO5wQmkZ4eP4RK0I"
+      }
+    },
+    "reader": {
+      "tokens": {
+        "access_token": "nm_at_Eowsf_Ukqto22ukgdHsfxMMLVqHUNR1HgTipV8c3OfI",
+        "token_type": "Bearer",
+        "expires_in": 720,
+        "refresh_token": "nm_rt_bMdm3rP9oYRmB2V-l6XCtnRq36dHamzeuz-WlmJ61Jo"
+      },
+      "catalog": {
+        "entries": [
+          {
+            "type": "sidebar",
+            "hidden": [],
+            "homePageId": null,
+            "inboxPageId": null,
+            "captureTargetPageId": null
+          },
+          {
+            "type": "space",
+            "id": "953a6c9f-387c-4240-b750-68e42f6c482a",
+            "name": "Personal space",
+            "kind": "shared",
+            "icon": null,
+            "role": "owner",
+            "order": 0
+          },
+          {
+            "type": "space",
+            "id": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "name": "Team",
+            "kind": "shared",
+            "icon": null,
+            "role": "viewer",
+            "order": 1
+          },
+          {
+            "type": "page",
+            "id": "17365461-dfbf-4ff9-8632-eb310534e4cd",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+            "kind": "page",
+            "pageType": "document",
+            "title": "",
+            "icon": null,
+            "position": 5,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+              "createdAt": 1798362487878,
+              "spaceRow": 30,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "32f5ab38-b9b1-4099-bed0-3d8b3f87ba7b",
+            "workspaceId": "dbac3f52-458d-4192-b312-872fb365d91b",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Shared alone",
+            "icon": null,
+            "position": 0,
+            "role": "editor",
+            "tree": {
+              "section": "shared",
+              "parentId": null,
+              "createdAt": 1798362487680,
+              "spaceRow": null,
+              "sharedGrant": "1:0000000000000000001:0000000000000000001"
+            }
+          },
+          {
+            "type": "page",
+            "id": "3e48b99b-afe9-4339-be75-bb87dc24b18e",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+            "kind": "page",
+            "pageType": "document",
+            "title": "Outline",
+            "icon": null,
+            "position": 3,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+              "createdAt": 1798362487875,
+              "spaceRow": 26,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "490009cc-cab6-4b6f-83d8-89af5ce5befe",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "database",
+            "pageType": null,
+            "title": "Invoices",
+            "icon": null,
+            "position": 5,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487706,
+              "spaceRow": 14,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "49f1cdc3-26b2-4b1b-bcd4-740b95481a49",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+            "kind": "database",
+            "pageType": null,
+            "title": "Stock",
+            "icon": null,
+            "position": 4,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+              "createdAt": 1798362487876,
+              "spaceRow": 27,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "4cdffc33-14b1-4118-83c7-767679ea9bbc",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Template",
+            "icon": null,
+            "position": 2,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487687,
+              "spaceRow": 11,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "578195c0-506e-46d9-ace7-595dba7b980e",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+            "kind": "page",
+            "pageType": "document",
+            "title": "About C#",
+            "icon": null,
+            "position": 1,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+              "createdAt": 1798362487873,
+              "spaceRow": 24,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "5aecd862-f02b-4ffe-abc3-44bd3a307654",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "notebook",
+            "title": "Sketches",
+            "icon": null,
+            "position": 7,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487780,
+              "spaceRow": 18,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "6ed5a308-adc0-4ae3-9634-04389bb54866",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Locked",
+            "icon": "🔒",
+            "position": 1,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487683,
+              "spaceRow": 10,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "712672d5-73a8-4a4a-a87f-e6ddd8e41a17",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Much formatting",
+            "icon": null,
+            "position": 11,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487923,
+              "spaceRow": 31,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "78df7a7f-6a7b-4933-bfd8-7253ccecb6af",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Plan",
+            "icon": null,
+            "position": 0,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487642,
+              "spaceRow": 1,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "8027fcd1-2d58-4905-9d6e-371e30270043",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "file",
+            "title": "Rent",
+            "icon": null,
+            "position": 6,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487770,
+              "spaceRow": 17,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "81652d47-b438-41dc-aaed-c3e9f2044671",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Import",
+            "icon": null,
+            "position": 10,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487873,
+              "spaceRow": 22,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "81b93107-9dce-4588-8f9f-428d297da79e",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+            "kind": "page",
+            "pageType": "document",
+            "title": "Broken",
+            "icon": null,
+            "position": 0,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+              "createdAt": 1798362487873,
+              "spaceRow": 23,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "8a826aa3-5ca3-47dc-be62-20c09bba73e6",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Form",
+            "icon": null,
+            "position": 9,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487845,
+              "spaceRow": 20,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "a294732e-a4a8-447d-8eaa-e1cd351b44d8",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+            "kind": "page",
+            "pageType": "document",
+            "title": "Gallery",
+            "icon": null,
+            "position": 2,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": "81652d47-b438-41dc-aaed-c3e9f2044671",
+              "createdAt": 1798362487875,
+              "spaceRow": 25,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "a7cad1ca-7081-48d6-b9ef-b692d5d7c2ec",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "78df7a7f-6a7b-4933-bfd8-7253ccecb6af",
+            "kind": "page",
+            "pageType": "document",
+            "title": "Embeds",
+            "icon": null,
+            "position": 2,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": "78df7a7f-6a7b-4933-bfd8-7253ccecb6af",
+              "createdAt": 1798362487995,
+              "spaceRow": 35,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "b43fc5da-9dd9-4018-8f35-0df22aea20b2",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": "78df7a7f-6a7b-4933-bfd8-7253ccecb6af",
+            "kind": "page",
+            "pageType": "document",
+            "title": "Plan details",
+            "icon": null,
+            "position": 0,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": "78df7a7f-6a7b-4933-bfd8-7253ccecb6af",
+              "createdAt": 1798362487645,
+              "spaceRow": 2,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "b8cc6641-6fad-4a2e-bda4-3e7fc425fe96",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "whiteboard",
+            "title": "Ideas",
+            "icon": null,
+            "position": 8,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487788,
+              "spaceRow": 19,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "d5fa61f7-2ec4-4f18-9e0f-f15597510602",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "database",
+            "pageType": null,
+            "title": "Suppliers",
+            "icon": null,
+            "position": 4,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487703,
+              "spaceRow": 13,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "f5c7eb64-48b9-4513-bc16-55194c191c12",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "database",
+            "pageType": null,
+            "title": "Ideas",
+            "icon": null,
+            "position": 12,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798362487936,
+              "spaceRow": 32,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "fa4bba15-204a-4184-ae76-ec5c9efc33cb",
+            "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "{{user}} {{user.email}} {{row.title}} {{= 1 + 1}}",
+            "icon": null,
+            "position": 0,
+            "role": "viewer",
+            "tree": null
+          }
+        ],
+        "watermark": {
+          "incarnation": "21cb6114d7f9ef248122d3a5adca7faa",
+          "seq": "1",
+          "frameCount": 25,
+          "proof": "lHCQ7nzQYcwBNlhQGApsSE8VMablV89yp_hrOn4_ql0"
+        }
+      },
+      "personal": {
+        "cursor": {
+          "stream": "personal",
+          "generation": "21cb6114d7f9ef248122d3a5adca7faa",
+          "position": "c.1.dFfBfOLznqJ9iggjZEJNCK.0.0.GovRkC2LZ3CIH22iM7ziKJ.1Pl67DigzWx55FFXQNr9WW2Jfrit0ikn6yTyCh6e0e8"
+        },
+        "baseline": "EuTJvTd5qgaAlhNKqBv5NdlG8aCw7COu1rPhKgDRj20"
+      },
+      "links": {
+        "stream": "libraryLinks",
+        "generation": "21cb6114d7f9ef248122d3a5adca7faa",
+        "position": "KC_Zggzzf-NFyd9RjSThyQ.tr9tcxMk4NVkJ-kxCwAWXtk9iNou6LnwDPdjK_Cr0l0"
+      }
+    },
+    "guest": {
+      "tokens": {
+        "access_token": "nm_at_ejQSN1eoCgD06earU6io8KA66LDEEVqivEGiBOq5MEI",
+        "token_type": "Bearer",
+        "expires_in": 720,
+        "refresh_token": "nm_rt_zRDlHG3EXsFSNLWSY2z035w6gvsksYQmvt25SR8u6pI"
+      },
+      "catalog": {
+        "entries": [
+          {
+            "type": "sidebar",
+            "hidden": [],
+            "homePageId": null,
+            "inboxPageId": null,
+            "captureTargetPageId": null
+          },
+          {
+            "type": "page",
+            "id": "32f5ab38-b9b1-4099-bed0-3d8b3f87ba7b",
+            "workspaceId": "dbac3f52-458d-4192-b312-872fb365d91b",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Shared alone",
+            "icon": null,
+            "position": 0,
+            "role": "commenter",
+            "tree": {
+              "section": "shared",
+              "parentId": null,
+              "createdAt": 1798362487680,
+              "spaceRow": null,
+              "sharedGrant": "0:0000000000000000001"
+            }
+          }
+        ],
+        "watermark": {
+          "incarnation": "21cb6114d7f9ef248122d3a5adca7faa",
+          "seq": "1",
+          "frameCount": 2,
+          "proof": "wtbr8OC6JA9q3NvT1ROwo4z3uRWMMIXuC2xYB_Sq4XQ"
+        }
+      },
+      "personal": {
+        "cursor": {
+          "stream": "personal",
+          "generation": "21cb6114d7f9ef248122d3a5adca7faa",
+          "position": "c.0.FjK25nwHygB5NctyEQiBKV.0.0.47DEQpj8HBSa-_TImW-5JC.mpKA8CiI2_e_fHf_sUjTz05d0qUu12d1TI2jJbFMrnw"
+        },
+        "baseline": ""
+      },
+      "links": {
+        "stream": "libraryLinks",
+        "generation": "21cb6114d7f9ef248122d3a5adca7faa",
+        "position": "9ToyN9d9A4_GpmEGVQdDEw.V1roiSaLs7TNPtyvph86kPcR4dlv_LDNt2yz7XEkQHU"
+      }
+    }
+  },
+  "document": {
+    "id": "78df7a7f-6a7b-4933-bfd8-7253ccecb6af",
+    "incarnation": "21cb6114d7f9ef248122d3a5adca7faa",
+    "sequence": "17",
+    "update": "BATt05nvDADHy7y38woE78eQhgUAAwlwYXJhZ3JhcGgHAO3Tme8MAAMIcGFnZUxpbmsoAO3Tme8MAQZwYWdlSWQBdyRhN2NhZDFjYS03MDgxLTQ4ZDYtYjllZi1iNjkyZDVkN2MyZWMoAO3Tme8MAQV0aXRsZQF3BkVtYmVkcwKU0JLADAABAQdkZWZhdWx0AQADGsu8t_MKAEfvx5CGBQADCXBhcmFncmFwaMfLvLfzCgDvx5CGBQADC3N5bmNlZEJsb2Nrx8u8t_MKAe_HkIYFAAMIdGFza0xpc3THy7y38woC78eQhgUAAwlwYXJhZ3JhcGjHy7y38woD78eQhgUAAwlwYXJhZ3JhcGgHAMu8t_MKAAaHy7y38woFAwtwYWdlTWVudGlvbgQAy7y38woFE0ZpbmFsIHZlcnNpb24sIHNlZSAoAMu8t_MKBgZwYWdlSWQBdyRiNDNmYzVkYS05ZGQ5LTQwMTgtOGYzNS0wZGYyMmFlYTIwYjIoAMu8t_MKAQhzb3VyY2VJZAF3JDU0MDE2MTZkLTI4MmItNDFhZS04MDQxLWEyMWJjYmFhMTMwYgcAy7y38woCAwh0YXNrSXRlbSgAy7y38wocB2Jsb2NrSWQBdwZ0YXNrLTEoAMu8t_MKHAdjaGVja2VkAXkHAMu8t_MKHAMJcGFyYWdyYXBoBwDLvLfzCh8GBADLvLfzCiANQm9vayB0aGUgcm9vbQcAy7y38woDAwtkYXRlTWVudGlvbigAy7y38wouAmlkAXcDZHVlKADLvLfzCi4EZGF0ZQF3CjIwMzAtMDEtMTAoAMu8t_MKLghyZW1pbmRBdAF3GDIwMzAtMDEtMTBUMTI6MDA6MDAuMDAwWigAy7y38wouCnJlbWluZFVzZXIBdyRmN2U1NGMwNy1mNWViLTQxMGUtOWU3MC1lMGZhNGFkN2M3YTgoAMu8t_MKLghyZW1pbmRlcgF9AAcAy7y38woEAwt1c2VyTWVudGlvbigAy7y38wo0AmlkAXcJbWVudGlvbi0xKADLvLfzCjQGdXNlcklkAXckZjdlNTRjMDctZjVlYi00MTBlLTllNzAtZTBmYTRhZDdjN2E4KADLvLfzCjQEbmFtZQF3BUFsaWNlAu_HkIYFAEGU0JLADAABAAwClNCSwAwBAATvx5CGBQEADQ"
+  },
+  "rows": {
+    "stream": "database",
+    "generation": "21cb6114d7f9ef248122d3a5adca7faa",
+    "position": "p.QEPiQZqQgH4LbNqGVxoAgQ.7.ri38omVS_wMtJd3TAIUadpv0uLOqyISjV_SQh90-bwc"
+  },
+  "commands": {
+    "incarnation": "21cb6114d7f9ef248122d3a5adca7faa",
+    "commands": [
+      {
+        "id": "01a2b6c1-df3d-75fd-aa7d-e2cea0fd9ec8",
+        "type": "page.rename",
+        "payload": {
+          "id": "b43fc5da-9dd9-4018-8f35-0df22aea20b2",
+          "title": "Renamed on the iPad"
+        },
+        "base": {
+          "title": "1798362487645.1798362487645.5c1bb604dde7f22da982d84dd46eeb9993193dfde1b8258d4c756a050b65dab4.3dfa3d0c2803bb74920cb6d4dfdb69b9f9127788bd806cda9f51efb6d8c6d46e"
+        },
+        "dependsOn": []
+      }
+    ]
+  },
+  "commandOutcome": {
+    "incarnation": "21cb6114d7f9ef248122d3a5adca7faa",
+    "outcomes": [
+      {
+        "id": "01a2b6c1-df3d-75fd-aa7d-e2cea0fd9ec8",
+        "outcome": "applied",
+        "target": {
+          "id": "b43fc5da-9dd9-4018-8f35-0df22aea20b2",
+          "revision": "1798362488643.1798362487645.dbd0a06cba16c07696a3d06b80ad92fcdbe91dbbd3906ccfb7cd4fb1f1d535bb.1279b1070de9b253937c54c5f0b81e3eb7d67685ffa843dce93af2c651b026f8",
+          "fields": {
+            "title": {
+              "revision": "1798362488637.1798362487645.20325ac06527756c4d3698f52a0b4e8845d010c5a8483379bbd8148e32a4b478.a80d4efbfa7f673c9a155d063eddee3f6af40d33883c5a527d28bb00caa1d87c",
+              "value": "Renamed on the iPad"
+            },
+            "icon": {
+              "revision": "1798362487645.1798362487645.74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b.db74cce5aa371e40dd16ee2438d1bda5e9d2659764a58163fea7b01170483e90",
+              "value": null
+            },
+            "pageType": {
+              "revision": "0.1798362487645.64ac8e615520cd1ae43ab0d47cfc9e750a82d13f9c47d468dab7cd8c982b7859.5a3296efd9ebf550d9241236ced656f7a996c21b09323923ac425f394f1428cb",
+              "value": "document"
+            },
+            "location": {
+              "revision": "1798362487645.1798362487645.8531ad8096807475f1931534ae9a59c4b4f1103afc1b45ee56fd21c1c2c0592f.6a1b203bcbf5da4272ea122566bc854842f6a0a272d92f3cacf63ce13f907647",
+              "value": {
+                "parentId": "78df7a7f-6a7b-4933-bfd8-7253ccecb6af",
+                "workspaceId": "df34a74b-97c4-48af-aeb8-3f70217bc8d9",
+                "position": 0
+              }
+            },
+            "lifecycle": {
+              "revision": "1798362487645.1798362487645.74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b.dddfaae2587bd372e346f343bf8c89d6e4322eaee20e4e8ad8ddc18aff40a687",
+              "value": null
+            }
+          }
+        }
+      }
+    ]
+  },
+  "timerLog": {
+    "incarnation": "21cb6114d7f9ef248122d3a5adca7faa",
+    "command": {
+      "id": "01a2b6c1-df54-7293-ac58-f677ee9cffad",
+      "type": "timer.log",
+      "payload": {
+        "id": "01a2b6c1-df54-7293-ac58-f677ee9cffad",
+        "input": {
+          "trackerId": "work",
+          "mode": "stopwatch",
+          "start": "2026-12-08T09:00",
+          "end": "2026-12-08T09:25",
+          "focusMs": 1500000
+        }
+      },
+      "base": {},
+      "dependsOn": []
+    }
+  },
+  "timerOutcome": {
+    "incarnation": "21cb6114d7f9ef248122d3a5adca7faa",
+    "outcomes": [
+      {
+        "id": "01a2b6c1-df54-7293-ac58-f677ee9cffad",
+        "outcome": "applied",
+        "target": {
+          "id": "01a2b6c1-df54-7293-ac58-f677ee9cffad",
+          "revision": "0.0.71cc48e215f60680b4b09163f3b1340f15a6ba03639adfa481c0b1ee913f971c.247cbc8e1ca95ee1cbd445dd3e4ec0bcb1ac8f1e207221316cceabc62fb379f6",
+          "fields": {
+            "rowId": {
+              "revision": "0.0.bcbfc8627e0a331efd8726c863d58bf79f462acb97763f2e88452f0af2bb2959.98bf101b503aa97404847a966b89d9c499b7352f449ad22572286c498612a7ff",
+              "value": "1605e4cb-654c-4425-a416-864cd2a00650"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "cover": "/api/attachments/f4474cdd-2236-4f30-9939-fb8b4931c84f",
+  "feed": "http://localhost:3000/api/ical/cmKbxyN7p7SROFfinU9vHBfgEGyZ3P2ah84fbQoJmSw.ics",
+  "studio": {
+    "id": "e15c68b3-5b43-4188-9f6f-22a48f5789e9",
+    "space": "501f4ad2-7ff9-49ed-ab2a-406196a55429",
+    "group": "2a75393a-8a0f-4e20-91cb-ccd89d391ca9",
+    "staged": "89702f95-15e1-49ab-b508-50f24888c034",
+    "policy": {
+      "limits": {
+        "activeMembers": 5,
+        "storageBytes": 50000000,
+        "historyDays": 30,
+        "aiRequestsPerDay": 40
+      },
+      "features": {
+        "memberApproval": true,
+        "publicForms": false
+      },
+      "pluginAllowlist": ["timer"]
+    },
+    "accountPolicy": {
+      "limits": {
+        "apiCallsPerMinute": 120,
+        "storageBytes": 10000000
+      },
+      "features": {
+        "publicLinks": false
+      }
+    },
+    "provisioning": "nmk_Ph1OjB_FXK31DnCFvd2J-fng_PH5A5kYRth-OExXgWM",
+    "key": "nmk_h9YlX-HbiAwjLMOPemrW5icNywXhu_s5-PqhVAnfylQ",
+    "waiting": {
+      "waitingId": "9837ca3b-d0d7-4434-bd59-389291a5a0e8",
+      "accountId": "0129c597-bb80-4076-b1d2-6af762d9cd6c",
+      "role": "member",
+      "validMinutes": 1440
+    },
+    "draft": {
+      "instanceId": "a8766e4c4fcfcdc7803e6b5cb33943f0",
+      "teamId": "e15c68b3-5b43-4188-9f6f-22a48f5789e9",
+      "workspaceId": "501f4ad2-7ff9-49ed-ab2a-406196a55429",
+      "scopeId": "55ac07ae-d96f-4130-9920-ab2c73a0abdd",
+      "draftRef": "685a764f-1682-40c5-ad11-5cde782861eb"
+    },
+    "draftRequest": "46710c63-f58c-4638-8b6f-e50c6df4dfa2",
+    "roadmap": {
+      "id": "f9cbbb03-b078-4d4a-9138-eed70050a4a9",
+      "row": "cd249b32-eced-4f64-bba3-1d94b5ea2e9f",
+      "budget": "635ccacf-4b0f-4ee0-a032-bd8039287cc4",
+      "evidence": "553e17d5-4133-4570-9afb-75577f81cbd3",
+      "file": "1a003e83-9036-4a51-8be2-4f88a53e4a33",
+      "publicView": "1a9575bb-e1ca-4c13-8ae8-3cd204000994",
+      "link": "gShFnWG7HVBPZNXeaDixKNANIxLadVjLnX9Z8CI2vZk"
+    },
+    "guide": "a1382a80-3584-4c53-9013-4141df1b1380",
+    "backup": "619e0224-67fc-4901-90ac-036009e98828"
+  },
+  "ssoIdentity": {
+    "issuer": "http://127.0.0.1:56441/tenant-1/v2.0",
+    "subject": "linked-subject"
+  },
+  "oauth": {
+    "clientId": "0ab350a5-1a90-46da-9515-40e7f57d6729",
+    "access": "nt_wShAuTWzVZF5snGeYoa4r2ShIuYiqCOmNEztP4dp7wo",
+    "refresh": "3IVYnRGjPw3X68Qv3KnKn8BSaR0K0CG72TCIez0dZko"
+  },
+  "news": {
+    "imported": {
+      "outline": "3e48b99b-afe9-4339-be75-bb87dc24b18e",
+      "language": "578195c0-506e-46d9-ace7-595dba7b980e",
+      "gallery": "a294732e-a4a8-447d-8eaa-e1cd351b44d8",
+      "broken": "81b93107-9dce-4588-8f9f-428d297da79e",
+      "stock": "49f1cdc3-26b2-4b1b-bcd4-740b95481a49"
+    },
+    "formatted": "712672d5-73a8-4a4a-a87f-e6ddd8e41a17",
+    "settled": "4312779b-2ebe-4049-9f11-77b20ab7f18c",
+    "ideas": {
+      "id": "f5c7eb64-48b9-4513-bc16-55194c191c12",
+      "row": "a7f42c62-8b9e-47c8-b47f-e2643575aaf1",
+      "copied": "fa4bba15-204a-4184-ae76-ec5c9efc33cb",
+      "braces": "{{user}} {{user.email}} {{row.title}} {{= 1 + 1}}",
+      "automation": "02ca4498-d220-4b61-a33f-fdc02d9b2ade",
+      "columns": {
+        "byVariable": "403d120e-55a0-4d87-b91d-41f310942bde",
+        "byFormula": "ba8ae4d6-b0b8-4340-9f48-89765e0ac0be",
+        "editedAt": "941cbe8b-4dfe-4a51-afad-207759f3fbd2",
+        "editedBy": "a5424a46-9528-4c99-802b-3b857ab2e40a",
+        "copy": "e866776e-cb05-45b1-83cb-99730fcc6b7e"
+      }
+    },
+    "embeds": {
+      "page": "a7cad1ca-7081-48d6-b9ef-b692d5d7c2ec",
+      "site": "https://charts.example.test"
+    },
+    "places": "767fb682-21c7-47de-8b34-dc3aac4f775f",
+    "icon": {
+      "id": "7fcee5d3-45b6-4ad0-a97b-45abc71e1edc",
+      "name": "large",
+      "url": "/api/icons/7fcee5d3-45b6-4ad0-a97b-45abc71e1edc/image",
+      "canDelete": true
+    },
+    "documents": {
+      "3e48b99b-afe9-4339-be75-bb87dc24b18e": "{\"type\":\"doc\",\"content\":[{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 1\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 2\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 3\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 4\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 5\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 6\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 7\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 8\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 9\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 10\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 11\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 12\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 13\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 14\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 15\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 16\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 17\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 18\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 19\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 20\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 21\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 22\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 23\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Level 24\"}]},{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"- Level 25\"}]},{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"  - Level 26\"}]},{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"    - Level 27\"}]},{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"      - Level 28\"}]},{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"        - Level 29\"}]},{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"          - Level 30\"}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]},{\"type\":\"heading\",\"attrs\":{\"level\":2},\"content\":[{\"type\":\"text\",\"text\":\"After the list\"}]},{\"type\":\"paragraph\",\"content\":[{\"type\":\"pageLink\",\"attrs\":{\"pageId\":\"578195c0-506e-46d9-ace7-595dba7b980e\",\"title\":\"About C#\"}}]},{\"type\":\"taskList\",\"content\":[{\"type\":\"taskItem\",\"attrs\":{\"checked\":true},\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Done\"}]}]}]},{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"blockquote\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\">>>>>>>>>>>> The innermost quote\"}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]},{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"The last line\"}]}]}",
+      "578195c0-506e-46d9-ace7-595dba7b980e": "{\"type\":\"doc\",\"content\":[{\"type\":\"heading\",\"attrs\":{\"level\":2},\"content\":[{\"type\":\"text\",\"text\":\"Not F#\"}]},{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Back to \"},{\"type\":\"pageLink\",\"attrs\":{\"pageId\":\"3e48b99b-afe9-4339-be75-bb87dc24b18e\",\"title\":\"Outline\"}}]}]}",
+      "a294732e-a4a8-447d-8eaa-e1cd351b44d8": "{\"type\":\"doc\",\"content\":[{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"One\"}]},{\"type\":\"bulletList\",\"content\":[{\"type\":\"listItem\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Right in the list\"}]}]}]}]}]},{\"type\":\"image\",\"attrs\":{\"src\":\"/api/attachments/ca839af2-768b-48ec-9dd3-fa08374627ba\"}},{\"type\":\"image\",\"attrs\":{\"src\":\"/api/attachments/c046a915-b8a4-4488-96e4-30aaddf0b3be\"}},{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Two pictures\"}]},{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Prices\"}]},{\"type\":\"table\",\"content\":[{\"type\":\"tableRow\",\"content\":[{\"type\":\"tableCell\",\"attrs\":{\"colspan\":1,\"rowspan\":1},\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Paint\"}]}]},{\"type\":\"tableCell\",\"attrs\":{\"colspan\":1,\"rowspan\":1},\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"12\"}]}]}]}]},{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"A missing picture\"}]}]}",
+      "81b93107-9dce-4588-8f9f-428d297da79e": "{\"type\":\"doc\",\"content\":[{\"type\":\"fileAttachment\",\"attrs\":{\"url\":\"/api/attachments/6776cf2d-e197-4b39-9e7f-090a8cbda616\",\"name\":\"Broken.docx\",\"size\":15,\"mimeType\":\"application/vnd.openxmlformats-officedocument.wordprocessingml.document\"}}]}",
+      "712672d5-73a8-4a4a-a87f-e6ddd8e41a17": "{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"bold 0 \",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\"both\",\"marks\":[{\"type\":\"bold\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" end\",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"code 0\",\"marks\":[{\"type\":\"code\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"gone 0\",\"marks\":[{\"type\":\"strike\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" on\",\"marks\":[{\"type\":\"strike\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"link 0\",\"marks\":[{\"type\":\"link\",\"attrs\":{\"href\":\"https://example.test/0\",\"target\":\"_blank\",\"rel\":\"noopener noreferrer nofollow\",\"class\":null,\"title\":null,\"icon\":null}}]},{\"type\":\"text\",\"text\":\" plain \"},{\"type\":\"text\",\"text\":\"bold 1 \",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\"both\",\"marks\":[{\"type\":\"bold\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" end\",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"code 1\",\"marks\":[{\"type\":\"code\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"gone 1\",\"marks\":[{\"type\":\"strike\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" on\",\"marks\":[{\"type\":\"strike\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"link 1\",\"marks\":[{\"type\":\"link\",\"attrs\":{\"href\":\"https://example.test/1\",\"target\":\"_blank\",\"rel\":\"noopener noreferrer nofollow\",\"class\":null,\"title\":null,\"icon\":null}}]},{\"type\":\"text\",\"text\":\" plain \"},{\"type\":\"text\",\"text\":\"bold 2 \",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\"both\",\"marks\":[{\"type\":\"bold\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" end\",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"code 2\",\"marks\":[{\"type\":\"code\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"gone 2\",\"marks\":[{\"type\":\"strike\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" on\",\"marks\":[{\"type\":\"strike\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"link 2\",\"marks\":[{\"type\":\"link\",\"attrs\":{\"href\":\"https://example.test/2\",\"target\":\"_blank\",\"rel\":\"noopener noreferrer nofollow\",\"class\":null,\"title\":null,\"icon\":null}}]},{\"type\":\"text\",\"text\":\" plain \"},{\"type\":\"text\",\"text\":\"bold 3 \",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\"both\",\"marks\":[{\"type\":\"bold\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" end\",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"code 3\",\"marks\":[{\"type\":\"code\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"gone 3\",\"marks\":[{\"type\":\"strike\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" on\",\"marks\":[{\"type\":\"strike\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"link 3\",\"marks\":[{\"type\":\"link\",\"attrs\":{\"href\":\"https://example.test/3\",\"target\":\"_blank\",\"rel\":\"noopener noreferrer nofollow\",\"class\":null,\"title\":null,\"icon\":null}}]},{\"type\":\"text\",\"text\":\" plain \"},{\"type\":\"text\",\"text\":\"bold 4 \",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\"both\",\"marks\":[{\"type\":\"bold\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" end\",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"code 4\",\"marks\":[{\"type\":\"code\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"gone 4\",\"marks\":[{\"type\":\"strike\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" on\",\"marks\":[{\"type\":\"strike\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"link 4\",\"marks\":[{\"type\":\"link\",\"attrs\":{\"href\":\"https://example.test/4\",\"target\":\"_blank\",\"rel\":\"noopener noreferrer nofollow\",\"class\":null,\"title\":null,\"icon\":null}}]},{\"type\":\"text\",\"text\":\" plain \"},{\"type\":\"text\",\"text\":\"bold 5 \",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\"both\",\"marks\":[{\"type\":\"bold\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" end\",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"code 5\",\"marks\":[{\"type\":\"code\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"gone 5\",\"marks\":[{\"type\":\"strike\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" on\",\"marks\":[{\"type\":\"strike\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"link 5\",\"marks\":[{\"type\":\"link\",\"attrs\":{\"href\":\"https://example.test/5\",\"target\":\"_blank\",\"rel\":\"noopener noreferrer nofollow\",\"class\":null,\"title\":null,\"icon\":null}}]},{\"type\":\"text\",\"text\":\" plain \"},{\"type\":\"text\",\"text\":\"bold 6 \",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\"both\",\"marks\":[{\"type\":\"bold\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" end\",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"code 6\",\"marks\":[{\"type\":\"code\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"gone 6\",\"marks\":[{\"type\":\"strike\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" on\",\"marks\":[{\"type\":\"strike\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"link 6\",\"marks\":[{\"type\":\"link\",\"attrs\":{\"href\":\"https://example.test/6\",\"target\":\"_blank\",\"rel\":\"noopener noreferrer nofollow\",\"class\":null,\"title\":null,\"icon\":null}}]},{\"type\":\"text\",\"text\":\" plain \"},{\"type\":\"text\",\"text\":\"bold 7 \",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\"both\",\"marks\":[{\"type\":\"bold\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" end\",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"code 7\",\"marks\":[{\"type\":\"code\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"gone 7\",\"marks\":[{\"type\":\"strike\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" on\",\"marks\":[{\"type\":\"strike\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"link 7\",\"marks\":[{\"type\":\"link\",\"attrs\":{\"href\":\"https://example.test/7\",\"target\":\"_blank\",\"rel\":\"noopener noreferrer nofollow\",\"class\":null,\"title\":null,\"icon\":null}}]},{\"type\":\"text\",\"text\":\" plain \"},{\"type\":\"text\",\"text\":\"bold 8 \",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\"both\",\"marks\":[{\"type\":\"bold\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" end\",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"code 8\",\"marks\":[{\"type\":\"code\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"gone 8\",\"marks\":[{\"type\":\"strike\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" on\",\"marks\":[{\"type\":\"strike\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"link 8\",\"marks\":[{\"type\":\"link\",\"attrs\":{\"href\":\"https://example.test/8\",\"target\":\"_blank\",\"rel\":\"noopener noreferrer nofollow\",\"class\":null,\"title\":null,\"icon\":null}}]},{\"type\":\"text\",\"text\":\" plain \"},{\"type\":\"text\",\"text\":\"bold 9 \",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\"both\",\"marks\":[{\"type\":\"bold\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" end\",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"code 9\",\"marks\":[{\"type\":\"code\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"gone 9\",\"marks\":[{\"type\":\"strike\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" on\",\"marks\":[{\"type\":\"strike\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"link 9\",\"marks\":[{\"type\":\"link\",\"attrs\":{\"href\":\"https://example.test/9\",\"target\":\"_blank\",\"rel\":\"noopener noreferrer nofollow\",\"class\":null,\"title\":null,\"icon\":null}}]},{\"type\":\"text\",\"text\":\" plain \"},{\"type\":\"text\",\"text\":\"bold 10 \",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\"both\",\"marks\":[{\"type\":\"bold\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" end\",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"code 10\",\"marks\":[{\"type\":\"code\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"gone 10\",\"marks\":[{\"type\":\"strike\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" on\",\"marks\":[{\"type\":\"strike\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"link 10\",\"marks\":[{\"type\":\"link\",\"attrs\":{\"href\":\"https://example.test/10\",\"target\":\"_blank\",\"rel\":\"noopener noreferrer nofollow\",\"class\":null,\"title\":null,\"icon\":null}}]},{\"type\":\"text\",\"text\":\" plain \"},{\"type\":\"text\",\"text\":\"bold 11 \",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\"both\",\"marks\":[{\"type\":\"bold\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" end\",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"code 11\",\"marks\":[{\"type\":\"code\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"gone 11\",\"marks\":[{\"type\":\"strike\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" on\",\"marks\":[{\"type\":\"strike\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"link 11\",\"marks\":[{\"type\":\"link\",\"attrs\":{\"href\":\"https://example.test/11\",\"target\":\"_blank\",\"rel\":\"noopener noreferrer nofollow\",\"class\":null,\"title\":null,\"icon\":null}}]},{\"type\":\"text\",\"text\":\" plain \"},{\"type\":\"text\",\"text\":\"bold 12 \",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\"both\",\"marks\":[{\"type\":\"bold\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" end\",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"code 12\",\"marks\":[{\"type\":\"code\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"gone 12\",\"marks\":[{\"type\":\"strike\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" on\",\"marks\":[{\"type\":\"strike\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"link 12\",\"marks\":[{\"type\":\"link\",\"attrs\":{\"href\":\"https://example.test/12\",\"target\":\"_blank\",\"rel\":\"noopener noreferrer nofollow\",\"class\":null,\"title\":null,\"icon\":null}}]},{\"type\":\"text\",\"text\":\" plain \"},{\"type\":\"text\",\"text\":\"bold 13 \",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\"both\",\"marks\":[{\"type\":\"bold\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" end\",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"code 13\",\"marks\":[{\"type\":\"code\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"gone 13\",\"marks\":[{\"type\":\"strike\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" on\",\"marks\":[{\"type\":\"strike\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"link 13\",\"marks\":[{\"type\":\"link\",\"attrs\":{\"href\":\"https://example.test/13\",\"target\":\"_blank\",\"rel\":\"noopener noreferrer nofollow\",\"class\":null,\"title\":null,\"icon\":null}}]},{\"type\":\"text\",\"text\":\" plain \"},{\"type\":\"text\",\"text\":\"bold 14 \",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\"both\",\"marks\":[{\"type\":\"bold\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" end\",\"marks\":[{\"type\":\"bold\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"code 14\",\"marks\":[{\"type\":\"code\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"gone 14\",\"marks\":[{\"type\":\"strike\"},{\"type\":\"italic\"}]},{\"type\":\"text\",\"text\":\" on\",\"marks\":[{\"type\":\"strike\"}]},{\"type\":\"text\",\"text\":\" \"},{\"type\":\"text\",\"text\":\"link 14\",\"marks\":[{\"type\":\"link\",\"attrs\":{\"href\":\"https://example.test/14\",\"target\":\"_blank\",\"rel\":\"noopener noreferrer nofollow\",\"class\":null,\"title\":null,\"icon\":null}}]},{\"type\":\"text\",\"text\":\" plain\"}]},{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"A short line\"}]}]}",
+      "a7f42c62-8b9e-47c8-b47f-e2643575aaf1": "{\"type\":\"doc\",\"content\":[{\"type\":\"heading\",\"attrs\":{\"level\":1},\"content\":[{\"type\":\"text\",\"text\":\"About F#\"}]},{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"The body of a row\"}]},{\"type\":\"paragraph\",\"content\":[{\"type\":\"pageLink\",\"attrs\":{\"pageId\":\"fa4bba15-204a-4184-ae76-ec5c9efc33cb\",\"title\":\"{{user}} {{user.email}} {{row.title}} {{= 1 + 1}}\"}}]}]}",
+      "fa4bba15-204a-4184-ae76-ec5c9efc33cb": "{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"{{user}} {{user.email}} {{row.title}} {{= 1 + 1}}\"}]}]}",
+      "a7cad1ca-7081-48d6-b9ef-b692d5d7c2ec": "{\"type\":\"doc\",\"content\":[{\"type\":\"plugin_embed__embed\",\"attrs\":{\"data\":{\"url\":\"https://charts.example.test/d/visitors\"}}},{\"type\":\"plugin_embed__embed\",\"attrs\":{\"data\":{\"url\":\"https://open.spotify.com/track/0000000000000000000000\"}}}]}"
+    },
+    "databases": {
+      "49f1cdc3-26b2-4b1b-bcd4-740b95481a49": {
+        "reader": "admin",
+        "columns": [
+          ["162410d3-30c6-4cdc-9b1e-26293be08ff1", "Name", "title"],
+          ["98f172c3-ec28-4e53-8be6-698a0cfc59db", "Place", "text"],
+          ["e055317f-ac3c-4d66-871b-e55ac7d3ffdb", "Place (2)", "text"],
+          ["b4e84340-caa8-490d-ab6a-441da051e99a", "#4", "text"]
+        ],
+        "rows": [
+          [
+            "58a05cce-c639-44fe-a538-00311dfb2b66",
+            "Paint",
+            {
+              "162410d3-30c6-4cdc-9b1e-26293be08ff1": "Paint",
+              "98f172c3-ec28-4e53-8be6-698a0cfc59db": "Shelf",
+              "e055317f-ac3c-4d66-871b-e55ac7d3ffdb": "Cellar",
+              "b4e84340-caa8-490d-ab6a-441da051e99a": "two tins"
+            }
+          ],
+          [
+            "6a8a58fb-518c-453b-949b-b0d2f8f895ff",
+            "Brushes",
+            {
+              "162410d3-30c6-4cdc-9b1e-26293be08ff1": "Brushes",
+              "98f172c3-ec28-4e53-8be6-698a0cfc59db": "Drawer",
+              "e055317f-ac3c-4d66-871b-e55ac7d3ffdb": null,
+              "b4e84340-caa8-490d-ab6a-441da051e99a": null
+            }
+          ]
+        ]
+      },
+      "f5c7eb64-48b9-4513-bc16-55194c191c12": {
+        "reader": "admin",
+        "columns": [
+          ["9dd3b64e-0d0f-4fa5-acbd-929f90b39f9b", "Nom", "title"],
+          ["eca91516-97a3-411a-83c7-abd8e2a71f2a", "Étiquettes", "multi_select"],
+          ["2bfeee80-54c2-466f-9f60-d7a8b2b9ce4f", "Note", "text"],
+          ["403d120e-55a0-4d87-b91d-41f310942bde", "By variable", "text"],
+          ["ba8ae4d6-b0b8-4340-9f48-89765e0ac0be", "By formula", "text"],
+          ["941cbe8b-4dfe-4a51-afad-207759f3fbd2", "Edited", "last_edited_time"],
+          ["a5424a46-9528-4c99-802b-3b857ab2e40a", "Edited by", "last_edited_by"],
+          ["e866776e-cb05-45b1-83cb-99730fcc6b7e", "Copy", "button"]
+        ],
+        "rows": [
+          [
+            "a7f42c62-8b9e-47c8-b47f-e2643575aaf1",
+            "Double braces",
+            {
+              "9dd3b64e-0d0f-4fa5-acbd-929f90b39f9b": "Double braces",
+              "eca91516-97a3-411a-83c7-abd8e2a71f2a": null,
+              "2bfeee80-54c2-466f-9f60-d7a8b2b9ce4f": "{{user}} {{user.email}} {{row.title}} {{= 1 + 1}}",
+              "403d120e-55a0-4d87-b91d-41f310942bde": "{{user}} {{user.email}} {{row.title}} {{= 1 + 1}}",
+              "ba8ae4d6-b0b8-4340-9f48-89765e0ac0be": "{{user}} {{user.email}} {{row.title}} {{= 1 + 1}}",
+              "941cbe8b-4dfe-4a51-afad-207759f3fbd2": "2026-12-27T09:08:07.974Z",
+              "a5424a46-9528-4c99-802b-3b857ab2e40a": ["e37fc13e-453f-4381-8b68-895877081fa6"],
+              "e866776e-cb05-45b1-83cb-99730fcc6b7e": null
+            }
+          ]
+        ]
+      },
+      "767fb682-21c7-47de-8b34-dc3aac4f775f": {
+        "reader": "greta",
+        "columns": [
+          ["712ddb1f-676b-4702-a43a-8e1a6dc07067", "Name", "title"],
+          ["3db6935f-4579-4a28-bbff-8fa37875613b", "Schlagwörter", "multi_select"],
+          ["a22974ea-18fb-4627-becb-1b2f614ff180", "Status", "select"],
+          ["7a52adff-0636-4336-8bfc-85b45f0079d2", "Ort", "plugin"],
+          ["4c6ed64a-bdeb-4b8e-9648-acdb37512d50", "Adresse", "text"],
+          ["96f9b4c3-fae3-4b09-9c17-22544f1f0a0e", "Land", "text"]
+        ],
+        "rows": [
+          [
+            "eca539f9-4938-474a-b0d6-b17d609061aa",
+            "Leuchtturm",
+            {
+              "712ddb1f-676b-4702-a43a-8e1a6dc07067": "Leuchtturm",
+              "3db6935f-4579-4a28-bbff-8fa37875613b": null,
+              "a22974ea-18fb-4627-becb-1b2f614ff180": null,
+              "7a52adff-0636-4336-8bfc-85b45f0079d2": "10.5, 20.25",
+              "4c6ed64a-bdeb-4b8e-9648-acdb37512d50": null,
+              "96f9b4c3-fae3-4b09-9c17-22544f1f0a0e": null
+            }
+          ]
+        ]
+      }
+    }
+  },
+  "access": {
+    "admin": {
+      "spaces": [
+        ["3ee148a5-6f7a-459a-a1e0-8ccc716115ae", "owner"],
+        ["df34a74b-97c4-48af-aeb8-3f70217bc8d9", "owner"],
+        ["dbac3f52-458d-4192-b312-872fb365d91b", "owner"]
+      ],
+      "pages": {
+        "1605e4cb-654c-4425-a416-864cd2a00650": "full",
+        "17365461-dfbf-4ff9-8632-eb310534e4cd": "full",
+        "2a583ba4-5fbb-480b-92cd-1f155b06ba9f": 404,
+        "32f5ab38-b9b1-4099-bed0-3d8b3f87ba7b": "full",
+        "36dbed87-2a59-47dd-9125-ffd486109f9c": "full",
+        "3e48b99b-afe9-4339-be75-bb87dc24b18e": "full",
+        "45973792-e888-40a9-bb67-a66f9308efca": 404,
+        "490009cc-cab6-4b6f-83d8-89af5ce5befe": "full",
+        "49f1cdc3-26b2-4b1b-bcd4-740b95481a49": "full",
+        "4cdffc33-14b1-4118-83c7-767679ea9bbc": "full",
+        "5401616d-282b-41ae-8041-a21bcbaa130b": "full",
+        "578195c0-506e-46d9-ace7-595dba7b980e": "full",
+        "58a05cce-c639-44fe-a538-00311dfb2b66": "full",
+        "5aecd862-f02b-4ffe-abc3-44bd3a307654": "full",
+        "69bef73f-1527-441c-946d-5e2de873d6bb": 404,
+        "6a8a58fb-518c-453b-949b-b0d2f8f895ff": "full",
+        "6ed5a308-adc0-4ae3-9634-04389bb54866": "full",
+        "712672d5-73a8-4a4a-a87f-e6ddd8e41a17": "full",
+        "734a8068-e921-42f8-b742-11180cb90db5": 404,
+        "767fb682-21c7-47de-8b34-dc3aac4f775f": 404,
+        "78df7a7f-6a7b-4933-bfd8-7253ccecb6af": "full",
+        "8027fcd1-2d58-4905-9d6e-371e30270043": "full",
+        "81652d47-b438-41dc-aaed-c3e9f2044671": "full",
+        "81b93107-9dce-4588-8f9f-428d297da79e": "full",
+        "835fef7c-c252-4235-bc5b-2da293aaf652": "full",
+        "87b58ab3-11f9-4c37-93e6-5720e98c9aa2": 404,
+        "892119f4-8cb5-4480-9115-02f121287e19": "full",
+        "8a826aa3-5ca3-47dc-be62-20c09bba73e6": "full",
+        "a0a5b526-fd7b-4f67-97b2-fc4eec9cdcee": 404,
+        "a1382a80-3584-4c53-9013-4141df1b1380": 404,
+        "a294732e-a4a8-447d-8eaa-e1cd351b44d8": "full",
+        "a7cad1ca-7081-48d6-b9ef-b692d5d7c2ec": "full",
+        "a7f42c62-8b9e-47c8-b47f-e2643575aaf1": "full",
+        "b43fc5da-9dd9-4018-8f35-0df22aea20b2": "full",
+        "b8cc6641-6fad-4a2e-bda4-3e7fc425fe96": "full",
+        "cd249b32-eced-4f64-bba3-1d94b5ea2e9f": 404,
+        "d5fa61f7-2ec4-4f18-9e0f-f15597510602": "full",
+        "df92361f-ffce-4389-bc1f-f18b7a9fde14": "full",
+        "e6f2607f-d203-44c0-beb1-3ed785ca7cc8": 404,
+        "eca539f9-4938-474a-b0d6-b17d609061aa": 404,
+        "f5c7eb64-48b9-4513-bc16-55194c191c12": "full",
+        "f9cbbb03-b078-4d4a-9138-eed70050a4a9": 404,
+        "fa4bba15-204a-4184-ae76-ec5c9efc33cb": "full"
+      }
+    },
+    "alice": {
+      "spaces": [
+        ["ffd99b23-d495-4556-b3a5-3e3d1986b691", "owner"],
+        ["df34a74b-97c4-48af-aeb8-3f70217bc8d9", "owner"],
+        ["db275015-b64d-4a33-86e4-01377f4f3e5d", "owner"],
+        ["f6165ec8-de42-49bf-9760-2aa5c7171596", "owner"],
+        ["3d5e2318-15d8-4020-9449-c0f781311596", "viewer"]
+      ],
+      "pages": {
+        "1605e4cb-654c-4425-a416-864cd2a00650": "full",
+        "17365461-dfbf-4ff9-8632-eb310534e4cd": "full",
+        "2a583ba4-5fbb-480b-92cd-1f155b06ba9f": "full",
+        "32f5ab38-b9b1-4099-bed0-3d8b3f87ba7b": 404,
+        "36dbed87-2a59-47dd-9125-ffd486109f9c": "full",
+        "3e48b99b-afe9-4339-be75-bb87dc24b18e": "full",
+        "45973792-e888-40a9-bb67-a66f9308efca": 404,
+        "490009cc-cab6-4b6f-83d8-89af5ce5befe": "full",
+        "49f1cdc3-26b2-4b1b-bcd4-740b95481a49": "full",
+        "4cdffc33-14b1-4118-83c7-767679ea9bbc": "full",
+        "5401616d-282b-41ae-8041-a21bcbaa130b": "full",
+        "578195c0-506e-46d9-ace7-595dba7b980e": "full",
+        "58a05cce-c639-44fe-a538-00311dfb2b66": "full",
+        "5aecd862-f02b-4ffe-abc3-44bd3a307654": "full",
+        "69bef73f-1527-441c-946d-5e2de873d6bb": "full",
+        "6a8a58fb-518c-453b-949b-b0d2f8f895ff": "full",
+        "6ed5a308-adc0-4ae3-9634-04389bb54866": "full",
+        "712672d5-73a8-4a4a-a87f-e6ddd8e41a17": "full",
+        "734a8068-e921-42f8-b742-11180cb90db5": "viewer",
+        "767fb682-21c7-47de-8b34-dc3aac4f775f": 404,
+        "78df7a7f-6a7b-4933-bfd8-7253ccecb6af": "full",
+        "8027fcd1-2d58-4905-9d6e-371e30270043": "full",
+        "81652d47-b438-41dc-aaed-c3e9f2044671": "full",
+        "81b93107-9dce-4588-8f9f-428d297da79e": "full",
+        "835fef7c-c252-4235-bc5b-2da293aaf652": "full",
+        "87b58ab3-11f9-4c37-93e6-5720e98c9aa2": "full",
+        "892119f4-8cb5-4480-9115-02f121287e19": 404,
+        "8a826aa3-5ca3-47dc-be62-20c09bba73e6": "full",
+        "a0a5b526-fd7b-4f67-97b2-fc4eec9cdcee": 404,
+        "a1382a80-3584-4c53-9013-4141df1b1380": 404,
+        "a294732e-a4a8-447d-8eaa-e1cd351b44d8": "full",
+        "a7cad1ca-7081-48d6-b9ef-b692d5d7c2ec": "full",
+        "a7f42c62-8b9e-47c8-b47f-e2643575aaf1": "full",
+        "b43fc5da-9dd9-4018-8f35-0df22aea20b2": "full",
+        "b8cc6641-6fad-4a2e-bda4-3e7fc425fe96": "full",
+        "cd249b32-eced-4f64-bba3-1d94b5ea2e9f": 404,
+        "d5fa61f7-2ec4-4f18-9e0f-f15597510602": "full",
+        "df92361f-ffce-4389-bc1f-f18b7a9fde14": "full",
+        "e6f2607f-d203-44c0-beb1-3ed785ca7cc8": "full",
+        "eca539f9-4938-474a-b0d6-b17d609061aa": 404,
+        "f5c7eb64-48b9-4513-bc16-55194c191c12": "full",
+        "f9cbbb03-b078-4d4a-9138-eed70050a4a9": 404,
+        "fa4bba15-204a-4184-ae76-ec5c9efc33cb": "full"
+      }
+    },
+    "editor": {
+      "spaces": [
+        ["67cfc7fb-ea4f-4ae1-b0f3-f94207ba13b9", "owner"],
+        ["df34a74b-97c4-48af-aeb8-3f70217bc8d9", "editor"],
+        ["f6165ec8-de42-49bf-9760-2aa5c7171596", "owner"]
+      ],
+      "pages": {
+        "1605e4cb-654c-4425-a416-864cd2a00650": "full",
+        "17365461-dfbf-4ff9-8632-eb310534e4cd": "full",
+        "2a583ba4-5fbb-480b-92cd-1f155b06ba9f": 404,
+        "32f5ab38-b9b1-4099-bed0-3d8b3f87ba7b": 404,
+        "36dbed87-2a59-47dd-9125-ffd486109f9c": "full",
+        "3e48b99b-afe9-4339-be75-bb87dc24b18e": "full",
+        "45973792-e888-40a9-bb67-a66f9308efca": 404,
+        "490009cc-cab6-4b6f-83d8-89af5ce5befe": "full",
+        "49f1cdc3-26b2-4b1b-bcd4-740b95481a49": "full",
+        "4cdffc33-14b1-4118-83c7-767679ea9bbc": "full",
+        "5401616d-282b-41ae-8041-a21bcbaa130b": "full",
+        "578195c0-506e-46d9-ace7-595dba7b980e": "full",
+        "58a05cce-c639-44fe-a538-00311dfb2b66": "full",
+        "5aecd862-f02b-4ffe-abc3-44bd3a307654": "full",
+        "69bef73f-1527-441c-946d-5e2de873d6bb": 404,
+        "6a8a58fb-518c-453b-949b-b0d2f8f895ff": "full",
+        "6ed5a308-adc0-4ae3-9634-04389bb54866": "full",
+        "712672d5-73a8-4a4a-a87f-e6ddd8e41a17": "full",
+        "734a8068-e921-42f8-b742-11180cb90db5": 404,
+        "767fb682-21c7-47de-8b34-dc3aac4f775f": 404,
+        "78df7a7f-6a7b-4933-bfd8-7253ccecb6af": "full",
+        "8027fcd1-2d58-4905-9d6e-371e30270043": "full",
+        "81652d47-b438-41dc-aaed-c3e9f2044671": "full",
+        "81b93107-9dce-4588-8f9f-428d297da79e": "full",
+        "835fef7c-c252-4235-bc5b-2da293aaf652": "full",
+        "87b58ab3-11f9-4c37-93e6-5720e98c9aa2": "full",
+        "892119f4-8cb5-4480-9115-02f121287e19": 404,
+        "8a826aa3-5ca3-47dc-be62-20c09bba73e6": "full",
+        "a0a5b526-fd7b-4f67-97b2-fc4eec9cdcee": 404,
+        "a1382a80-3584-4c53-9013-4141df1b1380": 404,
+        "a294732e-a4a8-447d-8eaa-e1cd351b44d8": "full",
+        "a7cad1ca-7081-48d6-b9ef-b692d5d7c2ec": "full",
+        "a7f42c62-8b9e-47c8-b47f-e2643575aaf1": "full",
+        "b43fc5da-9dd9-4018-8f35-0df22aea20b2": "full",
+        "b8cc6641-6fad-4a2e-bda4-3e7fc425fe96": "full",
+        "cd249b32-eced-4f64-bba3-1d94b5ea2e9f": 404,
+        "d5fa61f7-2ec4-4f18-9e0f-f15597510602": "full",
+        "df92361f-ffce-4389-bc1f-f18b7a9fde14": "full",
+        "e6f2607f-d203-44c0-beb1-3ed785ca7cc8": 404,
+        "eca539f9-4938-474a-b0d6-b17d609061aa": 404,
+        "f5c7eb64-48b9-4513-bc16-55194c191c12": "full",
+        "f9cbbb03-b078-4d4a-9138-eed70050a4a9": 404,
+        "fa4bba15-204a-4184-ae76-ec5c9efc33cb": "full"
+      }
+    },
+    "reader": {
+      "spaces": [
+        ["953a6c9f-387c-4240-b750-68e42f6c482a", "owner"],
+        ["df34a74b-97c4-48af-aeb8-3f70217bc8d9", "viewer"]
+      ],
+      "pages": {
+        "1605e4cb-654c-4425-a416-864cd2a00650": "viewer",
+        "17365461-dfbf-4ff9-8632-eb310534e4cd": "viewer",
+        "2a583ba4-5fbb-480b-92cd-1f155b06ba9f": 404,
+        "32f5ab38-b9b1-4099-bed0-3d8b3f87ba7b": "editor",
+        "36dbed87-2a59-47dd-9125-ffd486109f9c": "viewer",
+        "3e48b99b-afe9-4339-be75-bb87dc24b18e": "viewer",
+        "45973792-e888-40a9-bb67-a66f9308efca": 404,
+        "490009cc-cab6-4b6f-83d8-89af5ce5befe": "viewer",
+        "49f1cdc3-26b2-4b1b-bcd4-740b95481a49": "viewer",
+        "4cdffc33-14b1-4118-83c7-767679ea9bbc": "viewer",
+        "5401616d-282b-41ae-8041-a21bcbaa130b": "viewer",
+        "578195c0-506e-46d9-ace7-595dba7b980e": "viewer",
+        "58a05cce-c639-44fe-a538-00311dfb2b66": "viewer",
+        "5aecd862-f02b-4ffe-abc3-44bd3a307654": "viewer",
+        "69bef73f-1527-441c-946d-5e2de873d6bb": 404,
+        "6a8a58fb-518c-453b-949b-b0d2f8f895ff": "viewer",
+        "6ed5a308-adc0-4ae3-9634-04389bb54866": "viewer",
+        "712672d5-73a8-4a4a-a87f-e6ddd8e41a17": "viewer",
+        "734a8068-e921-42f8-b742-11180cb90db5": 404,
+        "767fb682-21c7-47de-8b34-dc3aac4f775f": 404,
+        "78df7a7f-6a7b-4933-bfd8-7253ccecb6af": "viewer",
+        "8027fcd1-2d58-4905-9d6e-371e30270043": "viewer",
+        "81652d47-b438-41dc-aaed-c3e9f2044671": "viewer",
+        "81b93107-9dce-4588-8f9f-428d297da79e": "viewer",
+        "835fef7c-c252-4235-bc5b-2da293aaf652": "viewer",
+        "87b58ab3-11f9-4c37-93e6-5720e98c9aa2": 404,
+        "892119f4-8cb5-4480-9115-02f121287e19": 404,
+        "8a826aa3-5ca3-47dc-be62-20c09bba73e6": "viewer",
+        "a0a5b526-fd7b-4f67-97b2-fc4eec9cdcee": 404,
+        "a1382a80-3584-4c53-9013-4141df1b1380": 404,
+        "a294732e-a4a8-447d-8eaa-e1cd351b44d8": "viewer",
+        "a7cad1ca-7081-48d6-b9ef-b692d5d7c2ec": "viewer",
+        "a7f42c62-8b9e-47c8-b47f-e2643575aaf1": "viewer",
+        "b43fc5da-9dd9-4018-8f35-0df22aea20b2": "viewer",
+        "b8cc6641-6fad-4a2e-bda4-3e7fc425fe96": "viewer",
+        "cd249b32-eced-4f64-bba3-1d94b5ea2e9f": 404,
+        "d5fa61f7-2ec4-4f18-9e0f-f15597510602": "viewer",
+        "df92361f-ffce-4389-bc1f-f18b7a9fde14": "viewer",
+        "e6f2607f-d203-44c0-beb1-3ed785ca7cc8": 404,
+        "eca539f9-4938-474a-b0d6-b17d609061aa": 404,
+        "f5c7eb64-48b9-4513-bc16-55194c191c12": "viewer",
+        "f9cbbb03-b078-4d4a-9138-eed70050a4a9": 404,
+        "fa4bba15-204a-4184-ae76-ec5c9efc33cb": "viewer"
+      }
+    },
+    "linked": {
+      "spaces": [
+        ["e9ec4ae3-515e-46a5-ae33-978c9bf37dd6", "owner"],
+        ["df34a74b-97c4-48af-aeb8-3f70217bc8d9", "commenter"]
+      ],
+      "pages": {
+        "1605e4cb-654c-4425-a416-864cd2a00650": "commenter",
+        "17365461-dfbf-4ff9-8632-eb310534e4cd": "commenter",
+        "2a583ba4-5fbb-480b-92cd-1f155b06ba9f": 404,
+        "32f5ab38-b9b1-4099-bed0-3d8b3f87ba7b": "viewer",
+        "36dbed87-2a59-47dd-9125-ffd486109f9c": "commenter",
+        "3e48b99b-afe9-4339-be75-bb87dc24b18e": "commenter",
+        "45973792-e888-40a9-bb67-a66f9308efca": 404,
+        "490009cc-cab6-4b6f-83d8-89af5ce5befe": "commenter",
+        "49f1cdc3-26b2-4b1b-bcd4-740b95481a49": "commenter",
+        "4cdffc33-14b1-4118-83c7-767679ea9bbc": "commenter",
+        "5401616d-282b-41ae-8041-a21bcbaa130b": "commenter",
+        "578195c0-506e-46d9-ace7-595dba7b980e": "commenter",
+        "58a05cce-c639-44fe-a538-00311dfb2b66": "commenter",
+        "5aecd862-f02b-4ffe-abc3-44bd3a307654": "commenter",
+        "69bef73f-1527-441c-946d-5e2de873d6bb": 404,
+        "6a8a58fb-518c-453b-949b-b0d2f8f895ff": "commenter",
+        "6ed5a308-adc0-4ae3-9634-04389bb54866": "commenter",
+        "712672d5-73a8-4a4a-a87f-e6ddd8e41a17": "commenter",
+        "734a8068-e921-42f8-b742-11180cb90db5": 404,
+        "767fb682-21c7-47de-8b34-dc3aac4f775f": 404,
+        "78df7a7f-6a7b-4933-bfd8-7253ccecb6af": "commenter",
+        "8027fcd1-2d58-4905-9d6e-371e30270043": "commenter",
+        "81652d47-b438-41dc-aaed-c3e9f2044671": "commenter",
+        "81b93107-9dce-4588-8f9f-428d297da79e": "commenter",
+        "835fef7c-c252-4235-bc5b-2da293aaf652": "commenter",
+        "87b58ab3-11f9-4c37-93e6-5720e98c9aa2": 404,
+        "892119f4-8cb5-4480-9115-02f121287e19": "viewer",
+        "8a826aa3-5ca3-47dc-be62-20c09bba73e6": "commenter",
+        "a0a5b526-fd7b-4f67-97b2-fc4eec9cdcee": 404,
+        "a1382a80-3584-4c53-9013-4141df1b1380": 404,
+        "a294732e-a4a8-447d-8eaa-e1cd351b44d8": "commenter",
+        "a7cad1ca-7081-48d6-b9ef-b692d5d7c2ec": "commenter",
+        "a7f42c62-8b9e-47c8-b47f-e2643575aaf1": "commenter",
+        "b43fc5da-9dd9-4018-8f35-0df22aea20b2": "commenter",
+        "b8cc6641-6fad-4a2e-bda4-3e7fc425fe96": "commenter",
+        "cd249b32-eced-4f64-bba3-1d94b5ea2e9f": 404,
+        "d5fa61f7-2ec4-4f18-9e0f-f15597510602": "commenter",
+        "df92361f-ffce-4389-bc1f-f18b7a9fde14": "commenter",
+        "e6f2607f-d203-44c0-beb1-3ed785ca7cc8": 404,
+        "eca539f9-4938-474a-b0d6-b17d609061aa": 404,
+        "f5c7eb64-48b9-4513-bc16-55194c191c12": "commenter",
+        "f9cbbb03-b078-4d4a-9138-eed70050a4a9": 404,
+        "fa4bba15-204a-4184-ae76-ec5c9efc33cb": "commenter"
+      }
+    },
+    "disabled": {
+      "spaces": 401,
+      "pages": {
+        "1605e4cb-654c-4425-a416-864cd2a00650": 401,
+        "17365461-dfbf-4ff9-8632-eb310534e4cd": 401,
+        "2a583ba4-5fbb-480b-92cd-1f155b06ba9f": 401,
+        "32f5ab38-b9b1-4099-bed0-3d8b3f87ba7b": 401,
+        "36dbed87-2a59-47dd-9125-ffd486109f9c": 401,
+        "3e48b99b-afe9-4339-be75-bb87dc24b18e": 401,
+        "45973792-e888-40a9-bb67-a66f9308efca": 401,
+        "490009cc-cab6-4b6f-83d8-89af5ce5befe": 401,
+        "49f1cdc3-26b2-4b1b-bcd4-740b95481a49": 401,
+        "4cdffc33-14b1-4118-83c7-767679ea9bbc": 401,
+        "5401616d-282b-41ae-8041-a21bcbaa130b": 401,
+        "578195c0-506e-46d9-ace7-595dba7b980e": 401,
+        "58a05cce-c639-44fe-a538-00311dfb2b66": 401,
+        "5aecd862-f02b-4ffe-abc3-44bd3a307654": 401,
+        "69bef73f-1527-441c-946d-5e2de873d6bb": 401,
+        "6a8a58fb-518c-453b-949b-b0d2f8f895ff": 401,
+        "6ed5a308-adc0-4ae3-9634-04389bb54866": 401,
+        "712672d5-73a8-4a4a-a87f-e6ddd8e41a17": 401,
+        "734a8068-e921-42f8-b742-11180cb90db5": 401,
+        "767fb682-21c7-47de-8b34-dc3aac4f775f": 401,
+        "78df7a7f-6a7b-4933-bfd8-7253ccecb6af": 401,
+        "8027fcd1-2d58-4905-9d6e-371e30270043": 401,
+        "81652d47-b438-41dc-aaed-c3e9f2044671": 401,
+        "81b93107-9dce-4588-8f9f-428d297da79e": 401,
+        "835fef7c-c252-4235-bc5b-2da293aaf652": 401,
+        "87b58ab3-11f9-4c37-93e6-5720e98c9aa2": 401,
+        "892119f4-8cb5-4480-9115-02f121287e19": 401,
+        "8a826aa3-5ca3-47dc-be62-20c09bba73e6": 401,
+        "a0a5b526-fd7b-4f67-97b2-fc4eec9cdcee": 401,
+        "a1382a80-3584-4c53-9013-4141df1b1380": 401,
+        "a294732e-a4a8-447d-8eaa-e1cd351b44d8": 401,
+        "a7cad1ca-7081-48d6-b9ef-b692d5d7c2ec": 401,
+        "a7f42c62-8b9e-47c8-b47f-e2643575aaf1": 401,
+        "b43fc5da-9dd9-4018-8f35-0df22aea20b2": 401,
+        "b8cc6641-6fad-4a2e-bda4-3e7fc425fe96": 401,
+        "cd249b32-eced-4f64-bba3-1d94b5ea2e9f": 401,
+        "d5fa61f7-2ec4-4f18-9e0f-f15597510602": 401,
+        "df92361f-ffce-4389-bc1f-f18b7a9fde14": 401,
+        "e6f2607f-d203-44c0-beb1-3ed785ca7cc8": 401,
+        "eca539f9-4938-474a-b0d6-b17d609061aa": 401,
+        "f5c7eb64-48b9-4513-bc16-55194c191c12": 401,
+        "f9cbbb03-b078-4d4a-9138-eed70050a4a9": 401,
+        "fa4bba15-204a-4184-ae76-ec5c9efc33cb": 401
+      }
+    },
+    "leaver": {
+      "spaces": [["d6493c64-ce9c-424b-bb69-7fc6ae3b2e97", "owner"]],
+      "pages": {
+        "1605e4cb-654c-4425-a416-864cd2a00650": 404,
+        "17365461-dfbf-4ff9-8632-eb310534e4cd": 404,
+        "2a583ba4-5fbb-480b-92cd-1f155b06ba9f": 404,
+        "32f5ab38-b9b1-4099-bed0-3d8b3f87ba7b": 404,
+        "36dbed87-2a59-47dd-9125-ffd486109f9c": 404,
+        "3e48b99b-afe9-4339-be75-bb87dc24b18e": 404,
+        "45973792-e888-40a9-bb67-a66f9308efca": 404,
+        "490009cc-cab6-4b6f-83d8-89af5ce5befe": 404,
+        "49f1cdc3-26b2-4b1b-bcd4-740b95481a49": 404,
+        "4cdffc33-14b1-4118-83c7-767679ea9bbc": 404,
+        "5401616d-282b-41ae-8041-a21bcbaa130b": 404,
+        "578195c0-506e-46d9-ace7-595dba7b980e": 404,
+        "58a05cce-c639-44fe-a538-00311dfb2b66": 404,
+        "5aecd862-f02b-4ffe-abc3-44bd3a307654": 404,
+        "69bef73f-1527-441c-946d-5e2de873d6bb": 404,
+        "6a8a58fb-518c-453b-949b-b0d2f8f895ff": 404,
+        "6ed5a308-adc0-4ae3-9634-04389bb54866": 404,
+        "712672d5-73a8-4a4a-a87f-e6ddd8e41a17": 404,
+        "734a8068-e921-42f8-b742-11180cb90db5": 404,
+        "767fb682-21c7-47de-8b34-dc3aac4f775f": 404,
+        "78df7a7f-6a7b-4933-bfd8-7253ccecb6af": 404,
+        "8027fcd1-2d58-4905-9d6e-371e30270043": 404,
+        "81652d47-b438-41dc-aaed-c3e9f2044671": 404,
+        "81b93107-9dce-4588-8f9f-428d297da79e": 404,
+        "835fef7c-c252-4235-bc5b-2da293aaf652": 404,
+        "87b58ab3-11f9-4c37-93e6-5720e98c9aa2": 404,
+        "892119f4-8cb5-4480-9115-02f121287e19": 404,
+        "8a826aa3-5ca3-47dc-be62-20c09bba73e6": 404,
+        "a0a5b526-fd7b-4f67-97b2-fc4eec9cdcee": 404,
+        "a1382a80-3584-4c53-9013-4141df1b1380": 404,
+        "a294732e-a4a8-447d-8eaa-e1cd351b44d8": 404,
+        "a7cad1ca-7081-48d6-b9ef-b692d5d7c2ec": 404,
+        "a7f42c62-8b9e-47c8-b47f-e2643575aaf1": 404,
+        "b43fc5da-9dd9-4018-8f35-0df22aea20b2": 404,
+        "b8cc6641-6fad-4a2e-bda4-3e7fc425fe96": 404,
+        "cd249b32-eced-4f64-bba3-1d94b5ea2e9f": 404,
+        "d5fa61f7-2ec4-4f18-9e0f-f15597510602": 404,
+        "df92361f-ffce-4389-bc1f-f18b7a9fde14": 404,
+        "e6f2607f-d203-44c0-beb1-3ed785ca7cc8": 404,
+        "eca539f9-4938-474a-b0d6-b17d609061aa": 404,
+        "f5c7eb64-48b9-4513-bc16-55194c191c12": 404,
+        "f9cbbb03-b078-4d4a-9138-eed70050a4a9": 404,
+        "fa4bba15-204a-4184-ae76-ec5c9efc33cb": 404
+      }
+    },
+    "guest": {
+      "spaces": [],
+      "pages": {
+        "1605e4cb-654c-4425-a416-864cd2a00650": 404,
+        "17365461-dfbf-4ff9-8632-eb310534e4cd": 404,
+        "2a583ba4-5fbb-480b-92cd-1f155b06ba9f": 404,
+        "32f5ab38-b9b1-4099-bed0-3d8b3f87ba7b": "commenter",
+        "36dbed87-2a59-47dd-9125-ffd486109f9c": 404,
+        "3e48b99b-afe9-4339-be75-bb87dc24b18e": 404,
+        "45973792-e888-40a9-bb67-a66f9308efca": 404,
+        "490009cc-cab6-4b6f-83d8-89af5ce5befe": 404,
+        "49f1cdc3-26b2-4b1b-bcd4-740b95481a49": 404,
+        "4cdffc33-14b1-4118-83c7-767679ea9bbc": 404,
+        "5401616d-282b-41ae-8041-a21bcbaa130b": 404,
+        "578195c0-506e-46d9-ace7-595dba7b980e": 404,
+        "58a05cce-c639-44fe-a538-00311dfb2b66": 404,
+        "5aecd862-f02b-4ffe-abc3-44bd3a307654": 404,
+        "69bef73f-1527-441c-946d-5e2de873d6bb": 404,
+        "6a8a58fb-518c-453b-949b-b0d2f8f895ff": 404,
+        "6ed5a308-adc0-4ae3-9634-04389bb54866": 404,
+        "712672d5-73a8-4a4a-a87f-e6ddd8e41a17": 404,
+        "734a8068-e921-42f8-b742-11180cb90db5": 404,
+        "767fb682-21c7-47de-8b34-dc3aac4f775f": 404,
+        "78df7a7f-6a7b-4933-bfd8-7253ccecb6af": 404,
+        "8027fcd1-2d58-4905-9d6e-371e30270043": 404,
+        "81652d47-b438-41dc-aaed-c3e9f2044671": 404,
+        "81b93107-9dce-4588-8f9f-428d297da79e": 404,
+        "835fef7c-c252-4235-bc5b-2da293aaf652": 404,
+        "87b58ab3-11f9-4c37-93e6-5720e98c9aa2": 404,
+        "892119f4-8cb5-4480-9115-02f121287e19": 404,
+        "8a826aa3-5ca3-47dc-be62-20c09bba73e6": 404,
+        "a0a5b526-fd7b-4f67-97b2-fc4eec9cdcee": 404,
+        "a1382a80-3584-4c53-9013-4141df1b1380": 404,
+        "a294732e-a4a8-447d-8eaa-e1cd351b44d8": 404,
+        "a7cad1ca-7081-48d6-b9ef-b692d5d7c2ec": 404,
+        "a7f42c62-8b9e-47c8-b47f-e2643575aaf1": 404,
+        "b43fc5da-9dd9-4018-8f35-0df22aea20b2": 404,
+        "b8cc6641-6fad-4a2e-bda4-3e7fc425fe96": 404,
+        "cd249b32-eced-4f64-bba3-1d94b5ea2e9f": 404,
+        "d5fa61f7-2ec4-4f18-9e0f-f15597510602": 404,
+        "df92361f-ffce-4389-bc1f-f18b7a9fde14": 404,
+        "e6f2607f-d203-44c0-beb1-3ed785ca7cc8": 404,
+        "eca539f9-4938-474a-b0d6-b17d609061aa": 404,
+        "f5c7eb64-48b9-4513-bc16-55194c191c12": 404,
+        "f9cbbb03-b078-4d4a-9138-eed70050a4a9": 404,
+        "fa4bba15-204a-4184-ae76-ec5c9efc33cb": 404
+      }
+    },
+    "founder": {
+      "spaces": [
+        ["ac6597a2-0c21-45e2-bbb4-3a9f22b82d4c", "owner"],
+        ["501f4ad2-7ff9-49ed-ab2a-406196a55429", "owner"]
+      ],
+      "pages": {
+        "1605e4cb-654c-4425-a416-864cd2a00650": 404,
+        "17365461-dfbf-4ff9-8632-eb310534e4cd": 404,
+        "2a583ba4-5fbb-480b-92cd-1f155b06ba9f": 404,
+        "32f5ab38-b9b1-4099-bed0-3d8b3f87ba7b": 404,
+        "36dbed87-2a59-47dd-9125-ffd486109f9c": 404,
+        "3e48b99b-afe9-4339-be75-bb87dc24b18e": 404,
+        "45973792-e888-40a9-bb67-a66f9308efca": 404,
+        "490009cc-cab6-4b6f-83d8-89af5ce5befe": 404,
+        "49f1cdc3-26b2-4b1b-bcd4-740b95481a49": 404,
+        "4cdffc33-14b1-4118-83c7-767679ea9bbc": 404,
+        "5401616d-282b-41ae-8041-a21bcbaa130b": 404,
+        "578195c0-506e-46d9-ace7-595dba7b980e": 404,
+        "58a05cce-c639-44fe-a538-00311dfb2b66": 404,
+        "5aecd862-f02b-4ffe-abc3-44bd3a307654": 404,
+        "69bef73f-1527-441c-946d-5e2de873d6bb": 404,
+        "6a8a58fb-518c-453b-949b-b0d2f8f895ff": 404,
+        "6ed5a308-adc0-4ae3-9634-04389bb54866": 404,
+        "712672d5-73a8-4a4a-a87f-e6ddd8e41a17": 404,
+        "734a8068-e921-42f8-b742-11180cb90db5": 404,
+        "767fb682-21c7-47de-8b34-dc3aac4f775f": 404,
+        "78df7a7f-6a7b-4933-bfd8-7253ccecb6af": 404,
+        "8027fcd1-2d58-4905-9d6e-371e30270043": 404,
+        "81652d47-b438-41dc-aaed-c3e9f2044671": 404,
+        "81b93107-9dce-4588-8f9f-428d297da79e": 404,
+        "835fef7c-c252-4235-bc5b-2da293aaf652": 404,
+        "87b58ab3-11f9-4c37-93e6-5720e98c9aa2": 404,
+        "892119f4-8cb5-4480-9115-02f121287e19": 404,
+        "8a826aa3-5ca3-47dc-be62-20c09bba73e6": 404,
+        "a0a5b526-fd7b-4f67-97b2-fc4eec9cdcee": 404,
+        "a1382a80-3584-4c53-9013-4141df1b1380": "full",
+        "a294732e-a4a8-447d-8eaa-e1cd351b44d8": 404,
+        "a7cad1ca-7081-48d6-b9ef-b692d5d7c2ec": 404,
+        "a7f42c62-8b9e-47c8-b47f-e2643575aaf1": 404,
+        "b43fc5da-9dd9-4018-8f35-0df22aea20b2": 404,
+        "b8cc6641-6fad-4a2e-bda4-3e7fc425fe96": 404,
+        "cd249b32-eced-4f64-bba3-1d94b5ea2e9f": "full",
+        "d5fa61f7-2ec4-4f18-9e0f-f15597510602": 404,
+        "df92361f-ffce-4389-bc1f-f18b7a9fde14": 404,
+        "e6f2607f-d203-44c0-beb1-3ed785ca7cc8": 404,
+        "eca539f9-4938-474a-b0d6-b17d609061aa": 404,
+        "f5c7eb64-48b9-4513-bc16-55194c191c12": 404,
+        "f9cbbb03-b078-4d4a-9138-eed70050a4a9": "full",
+        "fa4bba15-204a-4184-ae76-ec5c9efc33cb": 404
+      }
+    },
+    "mate": {
+      "spaces": [
+        ["06ecab82-ba80-4c91-b6c4-8096a25aee26", "owner"],
+        ["501f4ad2-7ff9-49ed-ab2a-406196a55429", "editor"]
+      ],
+      "pages": {
+        "1605e4cb-654c-4425-a416-864cd2a00650": 404,
+        "17365461-dfbf-4ff9-8632-eb310534e4cd": 404,
+        "2a583ba4-5fbb-480b-92cd-1f155b06ba9f": 404,
+        "32f5ab38-b9b1-4099-bed0-3d8b3f87ba7b": 404,
+        "36dbed87-2a59-47dd-9125-ffd486109f9c": 404,
+        "3e48b99b-afe9-4339-be75-bb87dc24b18e": 404,
+        "45973792-e888-40a9-bb67-a66f9308efca": 404,
+        "490009cc-cab6-4b6f-83d8-89af5ce5befe": 404,
+        "49f1cdc3-26b2-4b1b-bcd4-740b95481a49": 404,
+        "4cdffc33-14b1-4118-83c7-767679ea9bbc": 404,
+        "5401616d-282b-41ae-8041-a21bcbaa130b": 404,
+        "578195c0-506e-46d9-ace7-595dba7b980e": 404,
+        "58a05cce-c639-44fe-a538-00311dfb2b66": 404,
+        "5aecd862-f02b-4ffe-abc3-44bd3a307654": 404,
+        "69bef73f-1527-441c-946d-5e2de873d6bb": 404,
+        "6a8a58fb-518c-453b-949b-b0d2f8f895ff": 404,
+        "6ed5a308-adc0-4ae3-9634-04389bb54866": 404,
+        "712672d5-73a8-4a4a-a87f-e6ddd8e41a17": 404,
+        "734a8068-e921-42f8-b742-11180cb90db5": 404,
+        "767fb682-21c7-47de-8b34-dc3aac4f775f": 404,
+        "78df7a7f-6a7b-4933-bfd8-7253ccecb6af": 404,
+        "8027fcd1-2d58-4905-9d6e-371e30270043": 404,
+        "81652d47-b438-41dc-aaed-c3e9f2044671": 404,
+        "81b93107-9dce-4588-8f9f-428d297da79e": 404,
+        "835fef7c-c252-4235-bc5b-2da293aaf652": 404,
+        "87b58ab3-11f9-4c37-93e6-5720e98c9aa2": 404,
+        "892119f4-8cb5-4480-9115-02f121287e19": 404,
+        "8a826aa3-5ca3-47dc-be62-20c09bba73e6": 404,
+        "a0a5b526-fd7b-4f67-97b2-fc4eec9cdcee": 404,
+        "a1382a80-3584-4c53-9013-4141df1b1380": "full",
+        "a294732e-a4a8-447d-8eaa-e1cd351b44d8": 404,
+        "a7cad1ca-7081-48d6-b9ef-b692d5d7c2ec": 404,
+        "a7f42c62-8b9e-47c8-b47f-e2643575aaf1": 404,
+        "b43fc5da-9dd9-4018-8f35-0df22aea20b2": 404,
+        "b8cc6641-6fad-4a2e-bda4-3e7fc425fe96": 404,
+        "cd249b32-eced-4f64-bba3-1d94b5ea2e9f": "full",
+        "d5fa61f7-2ec4-4f18-9e0f-f15597510602": 404,
+        "df92361f-ffce-4389-bc1f-f18b7a9fde14": 404,
+        "e6f2607f-d203-44c0-beb1-3ed785ca7cc8": 404,
+        "eca539f9-4938-474a-b0d6-b17d609061aa": 404,
+        "f5c7eb64-48b9-4513-bc16-55194c191c12": 404,
+        "f9cbbb03-b078-4d4a-9138-eed70050a4a9": "full",
+        "fa4bba15-204a-4184-ae76-ec5c9efc33cb": 404
+      }
+    },
+    "moved": {
+      "spaces": [["ab7afa32-ed45-484a-b5b2-752e01267044", "owner"]],
+      "pages": {
+        "1605e4cb-654c-4425-a416-864cd2a00650": 404,
+        "17365461-dfbf-4ff9-8632-eb310534e4cd": 404,
+        "2a583ba4-5fbb-480b-92cd-1f155b06ba9f": 404,
+        "32f5ab38-b9b1-4099-bed0-3d8b3f87ba7b": 404,
+        "36dbed87-2a59-47dd-9125-ffd486109f9c": 404,
+        "3e48b99b-afe9-4339-be75-bb87dc24b18e": 404,
+        "45973792-e888-40a9-bb67-a66f9308efca": 404,
+        "490009cc-cab6-4b6f-83d8-89af5ce5befe": 404,
+        "49f1cdc3-26b2-4b1b-bcd4-740b95481a49": 404,
+        "4cdffc33-14b1-4118-83c7-767679ea9bbc": 404,
+        "5401616d-282b-41ae-8041-a21bcbaa130b": 404,
+        "578195c0-506e-46d9-ace7-595dba7b980e": 404,
+        "58a05cce-c639-44fe-a538-00311dfb2b66": 404,
+        "5aecd862-f02b-4ffe-abc3-44bd3a307654": 404,
+        "69bef73f-1527-441c-946d-5e2de873d6bb": 404,
+        "6a8a58fb-518c-453b-949b-b0d2f8f895ff": 404,
+        "6ed5a308-adc0-4ae3-9634-04389bb54866": 404,
+        "712672d5-73a8-4a4a-a87f-e6ddd8e41a17": 404,
+        "734a8068-e921-42f8-b742-11180cb90db5": 404,
+        "767fb682-21c7-47de-8b34-dc3aac4f775f": 404,
+        "78df7a7f-6a7b-4933-bfd8-7253ccecb6af": 404,
+        "8027fcd1-2d58-4905-9d6e-371e30270043": 404,
+        "81652d47-b438-41dc-aaed-c3e9f2044671": 404,
+        "81b93107-9dce-4588-8f9f-428d297da79e": 404,
+        "835fef7c-c252-4235-bc5b-2da293aaf652": 404,
+        "87b58ab3-11f9-4c37-93e6-5720e98c9aa2": 404,
+        "892119f4-8cb5-4480-9115-02f121287e19": 404,
+        "8a826aa3-5ca3-47dc-be62-20c09bba73e6": 404,
+        "a0a5b526-fd7b-4f67-97b2-fc4eec9cdcee": 404,
+        "a1382a80-3584-4c53-9013-4141df1b1380": 404,
+        "a294732e-a4a8-447d-8eaa-e1cd351b44d8": 404,
+        "a7cad1ca-7081-48d6-b9ef-b692d5d7c2ec": 404,
+        "a7f42c62-8b9e-47c8-b47f-e2643575aaf1": 404,
+        "b43fc5da-9dd9-4018-8f35-0df22aea20b2": 404,
+        "b8cc6641-6fad-4a2e-bda4-3e7fc425fe96": 404,
+        "cd249b32-eced-4f64-bba3-1d94b5ea2e9f": 404,
+        "d5fa61f7-2ec4-4f18-9e0f-f15597510602": 404,
+        "df92361f-ffce-4389-bc1f-f18b7a9fde14": 404,
+        "e6f2607f-d203-44c0-beb1-3ed785ca7cc8": 404,
+        "eca539f9-4938-474a-b0d6-b17d609061aa": 404,
+        "f5c7eb64-48b9-4513-bc16-55194c191c12": 404,
+        "f9cbbb03-b078-4d4a-9138-eed70050a4a9": 404,
+        "fa4bba15-204a-4184-ae76-ec5c9efc33cb": 404
+      }
+    },
+    "applicant": {
+      "spaces": [["4cf29e72-a53f-4207-9605-437eda6b4359", "owner"]],
+      "pages": {
+        "1605e4cb-654c-4425-a416-864cd2a00650": 404,
+        "17365461-dfbf-4ff9-8632-eb310534e4cd": 404,
+        "2a583ba4-5fbb-480b-92cd-1f155b06ba9f": 404,
+        "32f5ab38-b9b1-4099-bed0-3d8b3f87ba7b": 404,
+        "36dbed87-2a59-47dd-9125-ffd486109f9c": 404,
+        "3e48b99b-afe9-4339-be75-bb87dc24b18e": 404,
+        "45973792-e888-40a9-bb67-a66f9308efca": 404,
+        "490009cc-cab6-4b6f-83d8-89af5ce5befe": 404,
+        "49f1cdc3-26b2-4b1b-bcd4-740b95481a49": 404,
+        "4cdffc33-14b1-4118-83c7-767679ea9bbc": 404,
+        "5401616d-282b-41ae-8041-a21bcbaa130b": 404,
+        "578195c0-506e-46d9-ace7-595dba7b980e": 404,
+        "58a05cce-c639-44fe-a538-00311dfb2b66": 404,
+        "5aecd862-f02b-4ffe-abc3-44bd3a307654": 404,
+        "69bef73f-1527-441c-946d-5e2de873d6bb": 404,
+        "6a8a58fb-518c-453b-949b-b0d2f8f895ff": 404,
+        "6ed5a308-adc0-4ae3-9634-04389bb54866": 404,
+        "712672d5-73a8-4a4a-a87f-e6ddd8e41a17": 404,
+        "734a8068-e921-42f8-b742-11180cb90db5": 404,
+        "767fb682-21c7-47de-8b34-dc3aac4f775f": 404,
+        "78df7a7f-6a7b-4933-bfd8-7253ccecb6af": 404,
+        "8027fcd1-2d58-4905-9d6e-371e30270043": 404,
+        "81652d47-b438-41dc-aaed-c3e9f2044671": 404,
+        "81b93107-9dce-4588-8f9f-428d297da79e": 404,
+        "835fef7c-c252-4235-bc5b-2da293aaf652": 404,
+        "87b58ab3-11f9-4c37-93e6-5720e98c9aa2": 404,
+        "892119f4-8cb5-4480-9115-02f121287e19": 404,
+        "8a826aa3-5ca3-47dc-be62-20c09bba73e6": 404,
+        "a0a5b526-fd7b-4f67-97b2-fc4eec9cdcee": 404,
+        "a1382a80-3584-4c53-9013-4141df1b1380": 404,
+        "a294732e-a4a8-447d-8eaa-e1cd351b44d8": 404,
+        "a7cad1ca-7081-48d6-b9ef-b692d5d7c2ec": 404,
+        "a7f42c62-8b9e-47c8-b47f-e2643575aaf1": 404,
+        "b43fc5da-9dd9-4018-8f35-0df22aea20b2": 404,
+        "b8cc6641-6fad-4a2e-bda4-3e7fc425fe96": 404,
+        "cd249b32-eced-4f64-bba3-1d94b5ea2e9f": 404,
+        "d5fa61f7-2ec4-4f18-9e0f-f15597510602": 404,
+        "df92361f-ffce-4389-bc1f-f18b7a9fde14": 404,
+        "e6f2607f-d203-44c0-beb1-3ed785ca7cc8": 404,
+        "eca539f9-4938-474a-b0d6-b17d609061aa": 404,
+        "f5c7eb64-48b9-4513-bc16-55194c191c12": 404,
+        "f9cbbb03-b078-4d4a-9138-eed70050a4a9": 404,
+        "fa4bba15-204a-4184-ae76-ec5c9efc33cb": 404
+      }
+    },
+    "greta": {
+      "spaces": [["35772b02-fe74-42ba-96cc-6440d9e9fbab", "owner"]],
+      "pages": {
+        "1605e4cb-654c-4425-a416-864cd2a00650": 404,
+        "17365461-dfbf-4ff9-8632-eb310534e4cd": 404,
+        "2a583ba4-5fbb-480b-92cd-1f155b06ba9f": 404,
+        "32f5ab38-b9b1-4099-bed0-3d8b3f87ba7b": 404,
+        "36dbed87-2a59-47dd-9125-ffd486109f9c": 404,
+        "3e48b99b-afe9-4339-be75-bb87dc24b18e": 404,
+        "45973792-e888-40a9-bb67-a66f9308efca": "full",
+        "490009cc-cab6-4b6f-83d8-89af5ce5befe": 404,
+        "49f1cdc3-26b2-4b1b-bcd4-740b95481a49": 404,
+        "4cdffc33-14b1-4118-83c7-767679ea9bbc": 404,
+        "5401616d-282b-41ae-8041-a21bcbaa130b": 404,
+        "578195c0-506e-46d9-ace7-595dba7b980e": 404,
+        "58a05cce-c639-44fe-a538-00311dfb2b66": 404,
+        "5aecd862-f02b-4ffe-abc3-44bd3a307654": 404,
+        "69bef73f-1527-441c-946d-5e2de873d6bb": 404,
+        "6a8a58fb-518c-453b-949b-b0d2f8f895ff": 404,
+        "6ed5a308-adc0-4ae3-9634-04389bb54866": 404,
+        "712672d5-73a8-4a4a-a87f-e6ddd8e41a17": 404,
+        "734a8068-e921-42f8-b742-11180cb90db5": 404,
+        "767fb682-21c7-47de-8b34-dc3aac4f775f": "full",
+        "78df7a7f-6a7b-4933-bfd8-7253ccecb6af": 404,
+        "8027fcd1-2d58-4905-9d6e-371e30270043": 404,
+        "81652d47-b438-41dc-aaed-c3e9f2044671": 404,
+        "81b93107-9dce-4588-8f9f-428d297da79e": 404,
+        "835fef7c-c252-4235-bc5b-2da293aaf652": 404,
+        "87b58ab3-11f9-4c37-93e6-5720e98c9aa2": 404,
+        "892119f4-8cb5-4480-9115-02f121287e19": 404,
+        "8a826aa3-5ca3-47dc-be62-20c09bba73e6": 404,
+        "a0a5b526-fd7b-4f67-97b2-fc4eec9cdcee": 404,
+        "a1382a80-3584-4c53-9013-4141df1b1380": 404,
+        "a294732e-a4a8-447d-8eaa-e1cd351b44d8": 404,
+        "a7cad1ca-7081-48d6-b9ef-b692d5d7c2ec": 404,
+        "a7f42c62-8b9e-47c8-b47f-e2643575aaf1": 404,
+        "b43fc5da-9dd9-4018-8f35-0df22aea20b2": 404,
+        "b8cc6641-6fad-4a2e-bda4-3e7fc425fe96": 404,
+        "cd249b32-eced-4f64-bba3-1d94b5ea2e9f": 404,
+        "d5fa61f7-2ec4-4f18-9e0f-f15597510602": 404,
+        "df92361f-ffce-4389-bc1f-f18b7a9fde14": 404,
+        "e6f2607f-d203-44c0-beb1-3ed785ca7cc8": 404,
+        "eca539f9-4938-474a-b0d6-b17d609061aa": "full",
+        "f5c7eb64-48b9-4513-bc16-55194c191c12": 404,
+        "f9cbbb03-b078-4d4a-9138-eed70050a4a9": 404,
+        "fa4bba15-204a-4184-ae76-ec5c9efc33cb": 404
+      }
+    }
+  }
+}
