@@ -375,11 +375,14 @@ export function createRevisions(actor: Actor, secret: string) {
     id: string,
     scope: readonly unknown[],
     identity: number,
-    values: Record<string, { value: FieldState["value"]; basis?: FieldState["value"]; version?: number }>,
+    values: Record<string, ExactValue>,
   ) {
     const binding = databaseBinding(id, scope);
     const cells = new Map(
-      Object.entries(values).map(([field, { value, basis = value, version }]) => [field, { value, clock: version ?? 0, hash: canonicalPayloadHash(basis) }]),
+      Object.entries(values).map(([field, { value, basis = value, version, counters }]) => [
+        field,
+        { value, clock: version ?? 0, hash: counters ? counterHash(counters) : canonicalPayloadHash(basis) },
+      ]),
     );
     const state = project(id, identity, 0, cells, binding);
     return {
@@ -389,7 +392,13 @@ export function createRevisions(actor: Actor, secret: string) {
         const lost = fields.filter((field) => {
           const revision = base[field];
           if (!revision || !verified(binding, field, revision)) throw invalidCommand("The base revision is invalid for this field.");
-          return !cells.has(field) || revision !== state.fieldState(field).revision;
+          if (!cells.has(field)) return true;
+          if (revision === state.fieldState(field).revision) return false;
+          const [clock, created, hash] = revision.split(".") as [string, string, string];
+          const { counters, ownSince } = values[field]!;
+          const seen = counters && readCounters(hash);
+          // A digest instead of the counters says nothing about what was seen since.
+          return Number(created) !== identity || (!!counters && !seen) || !ownSince?.({ version: Number(clock), counters: seen ?? [0, 0] });
         });
         if (lost.length) throw new CommandConflict(state.snapshot(lost.every((field) => cells.has(field)) ? lost : undefined));
       },
@@ -430,6 +439,21 @@ export function createRevisions(actor: Actor, secret: string) {
     privateTaskHash,
   };
 }
+
+type ExactValue = {
+  value: FieldState["value"];
+  basis?: FieldState["value"];
+  version?: number;
+  /** Two change counters, kept readable in the signed proof instead of a digest. */
+  counters?: [number, number];
+  /** Whether every change since this older proof was made by the same session, so that it still knows the current state. */
+  ownSince?: (proof: { version: number; counters: [number, number] }) => boolean;
+};
+
+const counterHash = (counters: [number, number]) => counters.map((count) => count.toString(16).padStart(32, "0")).join("");
+/** The counters of a proof, or nothing if it holds a digest: counters are safe integers, so each starts with zeros. */
+const readCounters = (hash: string): [number, number] | undefined =>
+  /^(?:0{18}[0-9a-f]{14}){2}$/.test(hash) ? [parseInt(hash.slice(0, 32), 16), parseInt(hash.slice(32), 16)] : undefined;
 
 // Keep the existing wire format and cell merge clocks. A changed column type
 // stamps the value digest so a signed edit to an old type can be identified.

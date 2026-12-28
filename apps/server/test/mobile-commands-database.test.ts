@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import {
   MOBILE_CLIENT_ID,
   MOBILE_COMMAND_BATCH_MAX_BYTES,
@@ -309,7 +309,8 @@ it("fences both sides of a column type race and reports a browser-deleted column
   const cell = `p:${field}`;
   const cellState = await revise(id);
   const convert = command("property.update", { ...p, type: "number" }, bases(initial, "property", "cells"));
-  await applied(command("row.setCells", { id, databaseId: db, values: { [field]: "3" } }, bases(cellState, cell)));
+  ok(await owner.patch(web(db, `/rows/${id}`), { values: { [field]: "3" } }));
+  expect((await outcomes([command("row.setCells", { id, databaseId: db, values: { [field]: "4" } }, bases(cellState, cell))]))[0]!.outcome).toBe("applied");
   expect((await outcomes([convert]))[0]).toMatchObject({ outcome: "conflicted", current: { fields: { cells: {} } } });
   const oldType = await revise(id);
   const oldTypeEdit = {
@@ -319,7 +320,7 @@ it("fences both sides of a column type race and reports a browser-deleted column
   ok(await owner.patch(web(db, `/properties/${field}`), { type: "number" }));
   expect((await outcomes([oldTypeEdit]))[0]).toMatchObject({
     outcome: "conflicted",
-    current: { fields: { [cell]: { value: 3 } } },
+    current: { fields: { [cell]: { value: 4 } } },
   });
   const fresh = await propertyRevision(field, db);
   ok(await owner.delete(web(db, `/properties/${field}`)));
@@ -327,6 +328,157 @@ it("fences both sides of a column type race and reports a browser-deleted column
     outcome: "conflicted",
     current: { fields: { property: { value: null } } },
   });
+});
+
+it("keeps a device's proof of the cells and the column order good through its own changes, and nobody else's", async () => {
+  const db = await database();
+  const options = ["Open", "Closed"].map((name) => ({ id: name.toLowerCase(), name, color: "gray" }));
+  const field = await property(db, { name: "State", type: "select", config: { options } });
+  const other = await property(db, { name: "Other", type: "text" });
+  const [a, b] = [await row(db, "A", { [field]: "open" }), await row(db, "B", { [field]: "open" })];
+  const p = { id: field, databaseId: db };
+  const setCell = async (id: string, value: string, auth = headers) =>
+    command("row.setCells", { id, databaseId: db, values: { [field]: value } }, bases(await revise(id, {}, auth), `p:${field}`));
+  const seen = await propertyRevision(field, db);
+  const order = await orderRevision(db);
+  // Two edits of the device's own come first, in one case from the same batch.
+  await applied(await setCell(a, "closed"));
+  const dropOption = command("property.update", { ...p, config: { options: options.slice(0, 1) } }, bases(seen, "property", "cells"));
+  expect(await outcomes([await setCell(b, "closed"), dropOption])).toMatchObject([{ outcome: "applied" }, { outcome: "applied" }]);
+  expect((await webDatabase(db)).rows.map((entry) => entry.values[field] ?? null)).toEqual([null, null]);
+  // The device deletes a column and then sends the order it chose with the proof from before that.
+  await applied(command("property.delete", { id: other, databaseId: db }, bases(await propertyRevision(other, db), "property", "cells")));
+  const reversed = (await properties(db)).map(({ id }) => id).reverse();
+  await applied(command("properties.reorder", { id: db, propertyIds: reversed }, bases(order, "order")));
+
+  // An edit by a browser or by another device of the same person, before or after an own one, is not the device's.
+  const second = await device(owner);
+  for (const change of [
+    async () => ok(await owner.patch(web(db, `/rows/${a}`), { values: { [field]: "open" } })),
+    async () => expect((await outcomes([await setCell(a, "open", second)], second))[0]!.outcome).toBe("applied"),
+  ]) {
+    ok(await owner.patch(web(db, `/rows/${a}`), { values: { [field]: null } }));
+    const proof = await propertyRevision(field, db);
+    await change();
+    expect((await outcomes([command("property.delete", p, bases(proof, "property", "cells"))]))[0]!.outcome).toBe("conflicted");
+    await applied(await setCell(b, "open"));
+    expect((await outcomes([command("property.delete", p, bases(proof, "property", "cells"))]))[0]!.outcome).toBe("conflicted");
+    ok(await owner.patch(web(db, `/rows/${b}`), { values: { [field]: null } }));
+  }
+  const stale = await orderRevision(db);
+  const added = await property(db, { name: "Added", type: "text" });
+  expect((await outcomes([command("properties.reorder", { id: db, propertyIds: [added, ...reversed] }, bases(stale, "order"))]))[0]!.outcome).toBe(
+    "conflicted",
+  );
+});
+
+it("refuses a proof of the cells that holds a digest instead of their counters, whoever changed them since", async () => {
+  const db = await database();
+  const field = await property(db, { name: "Note", type: "text" });
+  const [a, b] = [await row(db, "A", { [field]: "a" }), await row(db, "B", { [field]: "b" })];
+  const p = { id: field, databaseId: db };
+  const { user, sessionId } = deviceCredential(app.db, headers.authorization!.slice("Bearer ".length)).principal!;
+  const binding = JSON.stringify(["database-command", ["property", db], field]);
+  // Signed as the server signs, over the digest that such a proof used to have.
+  const digest = (proof: string) => {
+    const [clock, created] = proof.split(".");
+    const body = `${clock}.${created}.${createHash("sha256").update("cells").digest("hex")}`;
+    const signature = createHmac("sha256", app.config.appSecret)
+      .update(JSON.stringify(["mobile-command-revision-v2", user.id, sessionId, incarnation, binding, "cells", body]))
+      .digest("hex");
+    return `${body}.${signature}`;
+  };
+  const seen = await propertyRevision(field, db);
+  const old = digest(seen.fields.cells!.revision);
+  const refused = async () => {
+    const now = await propertyRevision(field, db);
+    const [outcome] = await outcomes([command("property.delete", p, { ...bases(now, "property"), cells: old })]);
+    expect(outcome).toMatchObject({ outcome: "conflicted", current: { fields: { cells: {} } } });
+  };
+  await refused();
+  ok(await owner.patch(web(db, `/rows/${a}`), { values: { [field]: "by somebody else" } }));
+  await refused();
+  await applied(command("row.setCells", { id: b, databaseId: db, values: { [field]: "own" } }, bases(await revise(b), `p:${field}`)));
+  await refused();
+  expect((await properties(db)).some(({ id }) => id === field)).toBe(true);
+});
+
+it("needs the cells only for options that go, and keeps the name and colour of one sent without them", async () => {
+  const db = await database();
+  const options = [
+    { id: "a", name: "Alpha", color: "red" },
+    { id: "b", name: "Beta", color: "blue" },
+  ];
+  const field = await property(db, { name: "Kind", type: "select", config: { options } });
+  const p = { id: field, databaseId: db };
+  const seen = await propertyRevision(field, db);
+  await row(db, "By somebody else", { [field]: "a" });
+  // The cells changed, but nothing is taken from them.
+  const next = [options[1], { id: "a" }, { id: "c", name: "New", color: "green" }];
+  await applied(command("property.update", { ...p, config: { options: next } }, bases(seen, "property")));
+  const stored = () => app.db.select().from(databaseProperties).where(eq(databaseProperties.id, field)).get()!.config.options as { id: string }[];
+  expect(stored()).toEqual([options[1], options[0], next[2]]);
+  const fresh = await propertyRevision(field, db);
+  for (const change of [
+    command("property.update", { ...p, config: { options: next.slice(1) } }, bases(fresh, "property")),
+    command("property.update", { ...p, config: { options: [...stored(), { id: "unknown" }] } }, bases(fresh, "property")),
+  ]) {
+    expect((await outcomes([change]))[0]).toMatchObject({ outcome: "refused", reason: "validation" });
+  }
+});
+
+it("sends the proofs of the columns with the database, to a device that may change them", async () => {
+  const db = await database();
+  const field = await property(db, { name: "Note", type: "text" });
+  const other = await property(db, { name: "Other", type: "text" });
+  const rowId = await row(db, "Row", { [field]: "x" });
+  const read = deviceDatabase(app, headers);
+  const { page } = await collect(read, { databaseId: db });
+  const expected = async () => ({
+    order: (await orderRevision(db)).fields.order!.revision,
+    properties: Object.fromEntries(
+      await Promise.all(
+        (await properties(db)).map(async ({ id }) => {
+          const { property, cells } = (await propertyRevision(id, db)).fields;
+          return [id, { property: property!.revision, cells: cells!.revision }] as const;
+        }),
+      ),
+    ),
+  });
+  expect(page.propertyRevisions).toEqual(await expected());
+  // Without a change they come only on request.
+  expect(responsePage(await read("changes", { databaseId: db }, page.cursor)).propertyRevisions).toBeUndefined();
+  expect(responsePage(await read("changes", { databaseId: db, propertyRevisions: "1" }, page.cursor)).propertyRevisions).toEqual(await expected());
+  ok(await owner.patch(web(db, `/rows/${rowId}`), { values: { [field]: "y" } }));
+  const changed = responsePage(await read("changes", { databaseId: db }, page.cursor));
+  // An edit brings those that are new, also when the page is asked for again.
+  const { properties: now } = await expected();
+  expect(now[field]!.cells).not.toBe(page.propertyRevisions!.properties[field]!.cells);
+  expect(changed.propertyRevisions).toEqual({ properties: { [field]: now[field] } });
+  expect(responsePage(await read("changes", { databaseId: db }, page.cursor)).propertyRevisions).toEqual(changed.propertyRevisions);
+  ok(await owner.patch(web(db, `/properties/${other}`), { name: "Another" }));
+  const renamed = responsePage(await read("changes", { databaseId: db }, changed.cursor));
+  expect(renamed.propertyRevisions).toEqual({ properties: { [other]: (await expected()).properties[other] } });
+  await applied(
+    command(
+      "properties.reorder",
+      { id: db, propertyIds: (await properties(db)).map(({ id }) => id).reverse() },
+      { order: (await orderRevision(db)).fields.order!.revision },
+    ),
+  );
+  const moved = responsePage(await read("changes", { databaseId: db }, renamed.cursor));
+  expect(moved.propertyRevisions).toEqual({ order: (await expected()).order, properties: {} });
+  // Not for a single row, a locked database or a reader.
+  expect((await collect(read, { databaseId: db, rowId })).page.propertyRevisions).toBeUndefined();
+  ok(await owner.patch(`/api/pages/${db}`, { locked: true }));
+  expect((await collect(read, { databaseId: db, propertyRevisions: "1" })).page.propertyRevisions).toBeUndefined();
+  ok(await owner.patch(`/api/pages/${db}`, { locked: false }));
+  const reader = await inviteUser(app, owner, { name: "Reader", email: "reader@example.test", password: "reader-passphrase" });
+  app.db
+    .insert(workspaceMembers)
+    .values({ workspaceId: space, userId: await reader.id(), role: "viewer" })
+    .run();
+  expect((await collect(deviceDatabase(app, await device(reader)), { databaseId: db, propertyRevisions: "1" })).page.propertyRevisions).toBeUndefined();
 });
 
 it("invalidates the projection and returns applied IDs only to the sender on a final page", async () => {
@@ -1408,9 +1560,19 @@ it("asks before cells are cut down to one entry, needs the cells the person saw,
   const p = { id: who, databaseId: db };
   const cell = () => (app.db.select().from(pages).where(eq(pages.id, rowId)).get()!.props as Record<string, unknown>)[who];
   const seen = await propertyRevision(who, db);
+  // The refusal says how many rows have several, and names those this person can read, a template marked.
+  const template = ok<{ template: { id: string } }>(await owner.post(web(db, "/templates"), {})).template.id;
+  ok(await owner.patch(web(db, `/rows/${template}`), { values: { [who]: [me, await guest.id()] } }));
   expect((await outcomes([command("property.setMeaning", { ...p, single: true }, bases(seen, "property"))]))[0]).toMatchObject({
     outcome: "refused",
     reason: "validation",
+    severalEntries: {
+      total: 2,
+      rows: expect.arrayContaining([
+        { id: rowId, title: "Task", entries: 2 },
+        { id: template, title: expect.any(String), entries: 2, template: true },
+      ]),
+    },
   });
   // Without the cells' revision, or with an old one, nothing is cut.
   expect((await outcomes([command("property.setMeaning", { ...p, single: true, keep: "first" }, bases(seen, "property"))]))[0]!.outcome).not.toBe("applied");

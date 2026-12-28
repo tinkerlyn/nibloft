@@ -2,7 +2,8 @@ import { isSavedSearchCommand, savedSearchRefusalMessage } from "../library/save
 import { MINUTE } from "../plugins/timer/core/clock";
 import { previewLogCandidate } from "../plugins/timer/tracking/model";
 import { canRetryTimerLog, savedTimerEntry } from "../plugins/timer/tracking/journal";
-import { canWriteProperties } from "../database/schema/choices";
+import { isPropertyCommand, propertyDatabase } from "../database/schema/definition";
+import { describePropertyFailure } from "../database/schema/notSent";
 import { isPresentationCommand } from "../database/presentation/command";
 import { describeViewFailure } from "../database/view-config/notSent";
 import { isViewCommand } from "../database/view-config/command";
@@ -31,13 +32,6 @@ function location(catalog: Catalog, value: Value | undefined, t: Translate) {
 
 function objectValue(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
-}
-
-function formSummary(value: unknown) {
-  const form = objectValue(value);
-  if (!form) return;
-  const labels = Array.isArray(form.fields) ? form.fields.map((field) => objectValue(field)?.label) : [];
-  return [form.title, ...labels].filter((label): label is string => typeof label === "string" && !!label.trim()).join("\n") || undefined;
 }
 
 export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Catalog, t: Translate, format?: FailureFormat) {
@@ -173,39 +167,7 @@ export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Cata
       copyText: body,
     };
   }
-  if (command.type === "property.create" || command.type === "property.update") {
-    const source = catalog.pages.get(command.payload.databaseId);
-    const current = values.property?.current;
-    const { name, config } = command.payload;
-    const button = config?.button;
-    const currentProperty = source ? objectValue(current) : undefined;
-    const currentName = currentProperty?.name;
-    const currentForm = objectValue(objectValue(currentProperty?.config)?.button)?.form;
-    const message =
-      outcome?.outcome === "refused" && outcome.reason === "validation"
-        ? outcome.message
-        : t(
-            reason === "conflicted"
-              ? "mobileSidebar.syncConflicted"
-              : reason === "locked" || (reason === "access_changed" && source?.locked)
-                ? "error.pageLocked"
-                : reason === "clock_skew"
-                  ? "mobileAccount.checkClock"
-                  : reason === "dependency_failed"
-                    ? "mobileView.dependencyFailed"
-                    : "mobileSidebar.editFailed",
-          );
-    return {
-      title: source ? pageTitle(source, t) : t(button ? "button.form" : "common.untitled"),
-      label: button ? (typeof currentName === "string" ? currentName : (record.propertyName ?? name ?? t("button.form"))) : (name ?? t("row.properties")),
-      intent: button ? formSummary(button.form) : config?.expression,
-      current: button ? formSummary(currentForm) : currentProperty && JSON.stringify(current, null, 2),
-      message,
-      canRetry: reason === "clock_skew" || (command.type === "property.update" && reason === "conflicted" && !!current && canWriteProperties(source)),
-      copyLabel: button ? ("mobileForm.copy" as const) : undefined,
-      copyText: JSON.stringify(button ? button.form : { name, config }, null, 2),
-    };
-  }
+  if (isPropertyCommand(command)) return describePropertyFailure(record, command, catalog.pages.get(propertyDatabase(command)), t);
   const id = "id" in command.payload && typeof command.payload.id === "string" ? command.payload.id : undefined;
   const page = id ? catalog.pages.get(id) : undefined;
   const database = describeDatabaseFailure(record, page && pageTitle(page, t), t, format);

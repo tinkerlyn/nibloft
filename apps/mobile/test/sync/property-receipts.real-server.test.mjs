@@ -17,8 +17,7 @@ it.each([
   const { f, db, model, engine, selection, credentials, workspaceId, replica } = await cells(cleanup, { member: change === "demoted" });
   const { property: original } = ok(await f.browser.post(db + "/properties", { name: "Original", type: "formula", config: { expression: "1" } }));
   expect(await model.refresh(selection)).toBe("current");
-  const proof = await model.schemaRevision(selection, original);
-  const id = await model.saveProperty(selection, original.id, "formula", { ...original, name: "Renamed" }, original, proof);
+  const id = await model.changeProperty(selection, { kind: "update", expected: original, name: "Renamed" });
   const wire = () => replica.read("SELECT wire_command FROM sync_outbox WHERE id = ?", [id]);
   if (delivery === "applied") f.dropReply();
   else f.dropRequest();
@@ -50,13 +49,16 @@ it.each([
 });
 
 it("refuses a property update whose revision has an invalid signature", async () => {
-  const { f, db, model, engine, selection } = await cells(cleanup);
+  const { f, db, model, engine, selection, replica } = await cells(cleanup);
   const { property: original } = ok(await f.browser.post(db + "/properties", { name: "Original", type: "formula", config: { expression: "1" } }));
   expect(await model.refresh(selection)).toBe("current");
-  const proof = await model.schemaRevision(selection, original);
-  const revision = proof.target.fields.property.revision;
-  proof.target.fields.property.revision = revision.replace(/[0-9a-f]$/, (digit) => (digit === "0" ? "1" : "0"));
-  const id = await model.saveProperty(selection, original.id, "formula", { ...original, name: "Forged" }, original, proof);
+  const id = await model.changeProperty(selection, { kind: "update", expected: original, name: "Forged" });
+  const [{ command }] = await replica.read("SELECT command FROM sync_outbox WHERE id = ?", [id]);
+  const forged = JSON.parse(command);
+  forged.base.property = forged.base.property.replace(/[0-9a-f]$/, (digit) => (digit === "0" ? "1" : "0"));
+  await replica.write(function* (tx) {
+    yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET command = ? WHERE id = ?", [JSON.stringify(forged), id]);
+  });
   expect(await engine.sync()).toEqual({ phase: "idle" });
   expect(f.calls.at(-1).response.outcomes).toMatchObject([{ id, outcome: "refused", reason: "validation" }]);
   expect(await engine.readNotSent()).toMatchObject([{ command: { id }, reason: "validation" }]);

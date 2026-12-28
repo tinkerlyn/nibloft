@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   atLeast,
+  defaultPropertyConfig,
   hasOptions,
   isSingleOption,
   normalizeOptions,
@@ -24,7 +25,7 @@ import { and, eq, max } from "drizzle-orm";
 import type { z } from "zod";
 import type { DbLike } from "./db/index.js";
 import { databaseProperties, databaseViews, pages } from "./db/schema.js";
-import { checkFormula, convertColumn, defaultConfig, findView, listProperties, listRowPages, toRow, viewScope } from "./databases.js";
+import { checkFormula, convertColumn, findView, listProperties, listRowPages, toRow, viewScope } from "./databases.js";
 import { HttpError, notFound } from "./http.js";
 import { clearNumbers, settleKeys } from "./item-keys.js";
 import { tidying } from "./row-changes.js";
@@ -77,7 +78,7 @@ export function createDatabaseProperty(
   pluginType: PluginTypeLookup,
 ) {
   const { page: database } = requireDatabase(db, userId, databaseId, "editor", { structure: true });
-  const config = withStoredMeaning({ ...defaultConfig(input.type), ...input.config });
+  const config = withStoredMeaning({ ...defaultPropertyConfig(input.type), ...input.config });
   delete config.twinPropertyId;
   // Sub-items and dependencies are turned on with PUT /:id/structure.
   delete config.role;
@@ -211,7 +212,7 @@ export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: s
       const current = rows.map((r) => toRow(r, properties).values[prop.id]);
       const target = input.type as PropertyType;
       const { values, config } = convertColumn(current, prop, target, {
-        ...defaultConfig(target),
+        ...defaultPropertyConfig(target),
         ...(input.config ?? {}),
       });
       rows.forEach((r, i) => {

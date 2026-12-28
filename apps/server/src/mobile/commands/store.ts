@@ -9,6 +9,7 @@ import {
   type MobileDeviceCommand,
   type MobileCommandOutcome,
 } from "@nibloft/shared";
+import { severalEntriesSchema } from "@nibloft/shared/property-meanings";
 import { eq, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { withoutTokenScope } from "../../api-tokens.js";
@@ -77,6 +78,9 @@ function outcomeForError(id: string, error: unknown): MobileCommandOutcome {
   )
     return refuse(id, error.code, error.message);
   if (error.statusCode === 403 || error.statusCode === 404) return refuse(id, "no_permission", t("error.forbidden"));
+  if (error.code === "several_entries") {
+    return { id, outcome: "refused", reason: "validation", message: error.message, severalEntries: severalEntriesSchema.parse(error.data) };
+  }
   return refuse(id, "validation", error.message);
 }
 
@@ -357,8 +361,19 @@ export function createScopedCommandStore<C extends Command>(db: Db, secret: stri
   return { execute, expire: (now = Date.now()) => db.transaction((tx) => advanceCommandRetention(tx, now), { behavior: "immediate" }) };
 }
 
+/**
+ * Names the session while its command writes, for the triggers that keep apart a device's own changes to a column's cells
+ * and to the column order. A command that throws takes the name back with its savepoint.
+ */
+function asWriter<T>({ tx, actor }: CommandContext, write: () => T): T {
+  tx.run(sql`INSERT INTO mobile_command_writer VALUES (1, ${actor.sessionId})`);
+  const result = write();
+  tx.run(sql`DELETE FROM mobile_command_writer`);
+  return result;
+}
+
 export function createCommandStore(db: Db, secret: string, action?: ActionHandler) {
-  return createScopedCommandStore<MobileDeviceCommand>(db, secret, (ctx, command) => applyCommand(ctx, command, action), {
+  return createScopedCommandStore<MobileDeviceCommand>(db, secret, (ctx, command) => asWriter(ctx, () => applyCommand(ctx, command, action)), {
     signedRelationBases,
     accountCaptures: true,
     recoverCreate: recoverDatabaseCreate,

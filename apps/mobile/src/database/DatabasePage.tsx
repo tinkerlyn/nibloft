@@ -5,7 +5,7 @@ import { viewField } from "./view-config/command";
 import { ViewControls } from "./view-config/ViewControls";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActionSheetIOS, Alert, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
-import { subItemProps, type CellValue, type DatabaseRow, type ViewConfig } from "../reuse/database";
+import { orderedColumns, subItemProps, type CellValue, type DatabaseRow, type ViewConfig } from "../reuse/database";
 import { usePluginCatalog } from "../plugins/usePluginCatalog";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
@@ -108,7 +108,12 @@ function DatabaseView({
   const foreground = { color: colors.labelPrimary[scheme] };
   const secondary = { color: colors.labelSecondary[scheme] };
   const [panel, setPanel] = useState<Panel>();
-  const closePanel = useCallback(() => setPanel(undefined), []);
+  /** The column whose header opened the Properties sheet. */
+  const [editedColumn, setEditedColumn] = useState<string>();
+  const closePanel = useCallback(() => {
+    setPanel(undefined);
+    setEditedColumn(undefined);
+  }, []);
   const retainDraft = useCallback(() => model?.protectViewing(selection) ?? (() => undefined), [model, selection]);
   const latestInfo = useRef(info);
   latestInfo.current = info;
@@ -230,13 +235,26 @@ function DatabaseView({
           send();
         }
       : undefined;
+  const viewType = info.view?.type;
+  const showsColumns = viewType === "table" || viewType === "board" || viewType === "list" || viewType === "gallery";
+  const viewColumns = orderedColumns(info.schema.properties, info.view?.config.columns).map(({ col }) => col);
+  const visibility = configureView && showsColumns ? {
+    hidden: (id: string) => !!viewColumns.find(({ propertyId }) => propertyId === id)?.hidden,
+    setHidden: (id: string, hidden: boolean) =>
+      configureView({ columns: viewColumns.map((col) => (col.propertyId === id ? { ...col, hidden } : col)) })
+        .catch(() => Alert.alert(t("mobileSidebar.editFailed"))),
+  } : undefined;
   const canEditForms = !!(model?.supportsPropertyCommands() && canConfigureForms(selection, info.schema));
+  const canEditColumns = !!model && canEditProperties(model, selection, info);
+  const editColumn = canEditColumns ? (id: string) => {
+    setEditedColumn(id);
+    setPanel("properties");
+  } : undefined;
   const moreMenu = JSON.stringify(
     [
       canChangeViews && info.view && { id: "settings", title: t("mobileView.settings"), symbol: "slider.horizontal.3", group: "view" },
       canChangeViews && { id: "create", title: t("view.add"), symbol: "plus.rectangle.on.rectangle", group: "view", disabled: info.views.length >= 64 },
-      model &&
-        canEditProperties(model, selection, info) && { id: "properties", title: t("row.properties"), symbol: "list.bullet.rectangle", group: "database" },
+      canEditColumns && { id: "properties", title: t("row.properties"), symbol: "list.bullet.rectangle", group: "database" },
       canEditForms && { id: "forms", title: t("mobileForm.title"), symbol: "doc.text", group: "database" },
     ].filter(Boolean) satisfies (NativeMenuItem | false | undefined | null)[],
   );
@@ -263,7 +281,9 @@ function DatabaseView({
         moreMenu={moreMenu}
         showPanel={(id) => setPanel(id as Panel)}
       />
-      {model && <PropertySettings {...{ model, selection, info, online, send }} open={panel === "properties"} onClose={closePanel} />}
+      {model && (
+        <PropertySettings {...{ model, selection, info, online, send, visibility, openRow }} column={editedColumn} open={panel === "properties"} onClose={closePanel} />
+      )}
       {canChangeViews && model && (
         <ViewControls
           info={info}
@@ -354,6 +374,7 @@ function DatabaseView({
             subItemFolded={subFolds}
             rowActions={actions}
             scale={fontScale}
+            editColumn={editColumn}
           />
         )}
         </View>

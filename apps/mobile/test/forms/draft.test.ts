@@ -1,8 +1,7 @@
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import type { DatabaseSchema, DatabaseSelection } from "../../src/database/model/types";
-import { parsePropertyInput, propertyDefinition, propertyChoicesPermit } from "../../src/database/schema/definition";
+import { parsePropertyInput, propertyChoicesPermit } from "../../src/database/schema/definition";
 import { formPayload, moveFormField, splitOptions, type FormEdit } from "../../src/forms/admin/draft";
-import { capturePropertyRevisions, type PropertyRevisionReader } from "../../src/database/schema/projection";
 import { canConfigureForms } from "../../src/forms/admin/projection";
 import type { DatabaseProperty, FormField } from "../../src/reuse/database";
 
@@ -34,10 +33,10 @@ const creation = (change: Partial<Extract<FormEdit, { kind: "create" }>> = {}): 
 const using = (fields: FormField[]) => creation({ form: { ...form, fields } });
 
 it("validates a button form through the shared property editor without relation choices", () => {
-  const value = parsePropertyInput({ type: "button", name: button.name, config: button.config }, "button");
+  const value = parsePropertyInput({ type: "button", name: button.name, config: button.config });
   expect(value?.config).toEqual(button.config);
   expect(propertyChoicesPermit(value!, { databases: [], relations: [] })).toBe(true);
-  expect(parsePropertyInput({ type: "button", name: button.name }, "button")).toBeUndefined();
+  expect(parsePropertyInput({ type: "button", name: button.name })).toBeUndefined();
 });
 
 it("preserves field order when moving a field", () => {
@@ -154,27 +153,4 @@ it("requires a database-wide source rather than a linked placement or a single s
   ];
   for (const scope of scoped) expect(canConfigureForms(scope, schema)).toBe(false);
   expect(canConfigureForms(selection, { ...schema, database: undefined })).toBe(false);
-});
-
-it("keeps a property revision only when ID, session, generation and value match the projection", async () => {
-  const context = { session: "session", generation: "current" };
-  const target = {
-    id: button.id,
-    fields: {
-      property: { revision: "exact-proof", value: propertyDefinition(button) },
-    },
-  };
-  const observation = { ...context, target };
-  const read = vi.fn<PropertyRevisionReader>();
-  const capture = () => capturePropertyRevisions(async () => read, selection, context, new AbortController().signal, schema);
-  read.mockResolvedValue(observation);
-  expect(await capture()).toEqual({ [button.id]: "exact-proof" });
-  read.mockResolvedValue({ ...observation, target: { ...target, id: "unrelated" } });
-  expect(await capture()).toEqual({});
-  read.mockResolvedValue({ ...observation, session: "other-session" });
-  expect(await capture()).toEqual({});
-  read.mockResolvedValue({ ...observation, generation: "old" });
-  expect(await capture()).toEqual({});
-  read.mockResolvedValue({ ...observation, target: { ...target, fields: { property: { ...target.fields.property, value: null } } } });
-  expect(await capture()).toEqual({});
 });

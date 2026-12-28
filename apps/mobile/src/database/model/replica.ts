@@ -3,10 +3,10 @@ import { pinRoots, planDownloads, recentWindow, sourceVersion, type BodyKind } f
 import { suspendPageAssets } from "../../downloads/purge";
 import { bodyBeforeSend, DownloadFailure, type Body, type BodyDownloader, type BodyRequest } from "../../downloads/wire";
 import { completeCopy, DownloadFenced, readData, readableRows, sourceBytes } from "../../downloads/store";
-import { canConfigureProperties, canWriteProperties } from "../schema/choices";
+import { canConfigureProperties } from "../schema/choices";
 import { presentationCommandSql, type PresentationRevision } from "../presentation/command";
 import { propertyCommandSql } from "../schema/definition";
-import { capturePropertyRevisions, retainedPropertyRevisions, uncachedProperties, type OpenPropertyRevisionReader, type PropertyRevisions } from "../schema/projection";
+import { mergedPropertyRevisions, provesColumns, type PropertyRevisions } from "../schema/projection";
 import { MOBILE_COMMAND_RETENTION_MS, type MobileCommandTarget } from "../../reuse/contracts";
 import { viewCommandSql, viewScopeSql, type ViewRevisions } from "../view-config/command";
 import { canConfigureViews, capturedViewRevisions, storedViews } from "../view-config/projection";
@@ -23,7 +23,7 @@ import {
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../../storage";
 import { guardCommit } from "../../storage/transaction";
 import { isGenerationReset, readCatalogState } from "../../sync/catalog";
-import type { CommandContext, PageFrame } from "../../sync/types";
+import type { CommandContext } from "../../sync/types";
 import { recoveryLocked } from "../../sync/outbox";
 import { fenceReferencedInk, purgeSourceInk } from "../../ink/sync/cache";
 import { endRowBodies } from "../../document/edit/rows";
@@ -46,7 +46,6 @@ export const layoutSelectionKey = (key: string) => JSON.stringify(["layout", key
 type Environment = Pick<MobileDatabasePage, "watermark" | "evaluatorRevision" | "locale" | "timeZone" | "evaluatedAt" | "staleDependencies"> & {
   viewRevisions?: ViewRevisions;
   propertyRevisions?: PropertyRevisions;
-  pendingPropertyRevisions?: string[];
   presentationRevision?: PresentationRevision;
 };
 type StateRow = {
@@ -62,7 +61,15 @@ export type ProjectionState = StateRow & { environment: Environment | null; curs
 type PresentationFrame = Extract<MobileDatabaseFrame, { type: "presentation" }>;
 type FrameRow = { key: string; kind: string; subject: string; source: string; predecessor: string | null; body: string; bytes: number };
 export type RowLink = { id: string; after: string | null };
-type Batch = { environment: Environment; cursor: MobileDatabaseCursor; replace: boolean; changes: Map<string, MobileDatabaseChange>; settled: readonly string[] };
+type Batch = {
+  environment: Environment;
+  cursor: MobileDatabaseCursor;
+  replace: boolean;
+  changes: Map<string, MobileDatabaseChange>;
+  settled: readonly string[];
+  /** Those that came with the pages, to be merged with the kept ones. */
+  proofs?: MobileDatabasePage["propertyRevisions"];
+};
 
 const encoder = new TextEncoder();
 const lostSession = (error: ConnectionError) => isTerminal(error) || error.details.status === 401;
@@ -169,11 +176,11 @@ function connectionFrame(selection: DatabaseSelection, key: string, frame: Mobil
   return { key, kind: frame.type, subject, source, predecessor, body, bytes: encoder.encode(body).length };
 }
 
-type SettledReceipt = { id: string; view: number; property: string | null };
+type SettledReceipt = { id: string; view: number };
 
 function* settledReceipts(tx: ReadTransaction, selection: DatabaseSelection, state: Pick<ProjectionState, "key" | "generation">, session: string, generation = state.generation): Task<SettledReceipt[]> {
   return yield* tx.all<SettledReceipt>(
-    `SELECT id, ${viewCommandSql} AS view, CASE WHEN ${propertyCommandSql} THEN ${ROW} END AS property FROM sync_outbox
+    `SELECT id, ${viewCommandSql} AS view FROM sync_outbox
       WHERE ((${commands} AND ${DB} = ? AND (? IS NULL OR ${ROW} = ?)) OR (${definitionCommandSql} AND ${viewScopeSql} = ?))
       AND (state = 'applied' OR receipt_visible = 1)
       AND (? IS NULL OR generation = ?) AND session = ?
@@ -206,11 +213,11 @@ function* discardUnusedApplied(tx: WriteTransaction, selection: DatabaseSelectio
   yield* tx.run({ table: "sync_outbox" }, `UPDATE sync_outbox SET receipt_visible = 0 WHERE receipt_visible = 1 AND state = 'not_sent' AND ${match}`, args);
 }
 
-type PendingDefinitionReceipt = { id: string; wire: string; target: string; property: number };
+type PendingDefinitionReceipt = { id: string; wire: string; target: string };
 
 function* pendingDefinitionReceipts(tx: ReadTransaction, state: ProjectionState, session: string): Task<PendingDefinitionReceipt[]> {
   return yield* tx.all<PendingDefinitionReceipt>(
-    `SELECT id, wire_command->>'id' AS wire, coalesce(${ROW}, ${DB}) AS target, ${propertyCommandSql} AS property FROM sync_outbox
+    `SELECT id, wire_command->>'id' AS wire, coalesce(${ROW}, ${DB}) AS target FROM sync_outbox
      WHERE ${definitionCommandSql} AND ${viewScopeSql} = ? AND generation = ? AND session = ?
        AND state = 'sent' AND receipt IS NULL AND wire_command IS NOT NULL ORDER BY sequence LIMIT 16`,
     [state.key, state.generation, session],
@@ -243,8 +250,6 @@ export type RefreshGuard = CommandContext & {
   controller?: AbortController;
   beforeSend: BeforeSend;
   check: () => undefined;
-  retry?: ProjectionState;
-  revisionsOnly?: (published: ProjectionState) => void;
 };
 
 function guardRefreshCommit(tx: WriteTransaction, guard: RefreshGuard, signal: AbortSignal) {
@@ -548,6 +553,7 @@ async function pullPages(
   start?: MobileDatabaseCursor,
   pendingCommands?: readonly string[],
   guard?: Pick<RefreshGuard, "beforeSend" | "generation">,
+  proofs = false,
 ): Promise<Batch> {
   const beforeSend = guard?.beforeSend;
   const mode = start ? "changes" : "projection";
@@ -557,7 +563,7 @@ async function pullPages(
   const visited = new Set<string>();
   for (let i = 0; i < maxPages; i++) {
     if (beforeSend) await beforeSend();
-    const page = await transport.page(selection, mode, session, cursor, signal, pendingCommands, beforeSend);
+    const page = await transport.page(selection, mode, session, cursor, signal, pendingCommands, beforeSend, proofs);
     if (signal.aborted || (guard && page.cursor.generation !== guard.generation)) throw new ConnectionError("cancelled");
     if (page.cursor.generation !== page.watermark.incarnation || (start && start.generation !== page.cursor.generation)) throw invalidProjection();
     const { evaluatorRevision, locale, timeZone, evaluatedAt, watermark } = page;
@@ -600,6 +606,7 @@ async function pullPages(
     if (!page.more) {
       if (page.settledCommands?.some((id) => !pendingCommands?.includes(id))) throw invalidProjection();
       batch.settled = page.settledCommands ?? [];
+      batch.proofs = page.propertyRevisions;
       return batch;
     }
     cursor = page.cursor;
@@ -910,7 +917,7 @@ export class DatabaseReplica {
   constructor(
     readonly replica: Replica,
     private readonly transport: DatabaseTransport,
-    private readonly openPropertyRevisionReader?: () => OpenPropertyRevisionReader | undefined,
+    private readonly changesProperties: () => boolean = () => false,
   ) {}
 
   async follow(selection: DatabaseSelection): Promise<void> {
@@ -1161,7 +1168,7 @@ export class DatabaseReplica {
     const key = selectionKey(selection);
     const beforeSend = bodyBeforeSend(input);
     if (!beforeSend) throw new DownloadFenced();
-    const open = this.openPropertyRevisionReader?.();
+    const changesProperties = this.changesProperties();
     const { old, session, receipts, pending, previous } = await replica.readSnapshot(function* (tx) {
       const catalog = yield* readCatalogState(tx);
       if (!catalog || catalog.reset || catalog.watermark.incarnation !== generation || (yield* recoveryLocked(tx))) throw new DownloadFenced();
@@ -1172,7 +1179,7 @@ export class DatabaseReplica {
         "SELECT 1 FROM database_selections WHERE key = ? AND database_id = ? AND row_scope IS NULL AND owner_page IS NULL", [key, databaseId],
       )).length) throw new DownloadFailure("integrity");
       if (old && ((old.session && old.session !== session) || (old.generation && old.generation !== generation))) throw new DownloadFailure("body_unavailable");
-      return { old, session, ...(yield* refreshInputs(tx, selection, old, session, generation, !!transport.supportsViews?.(), !!open)) };
+      return { old, session, ...(yield* refreshInputs(tx, selection, old, session, generation, !!transport.supportsViews?.(), changesProperties)) };
     });
     await beforeSend();
     if (await transport.session(signal, beforeSend) !== session) {
@@ -1180,7 +1187,9 @@ export class DatabaseReplica {
     }
     const start = receipts.length || !previous.schema ? undefined : old?.cursor;
     const pull = (cursor?: MobileDatabaseCursor) =>
-      pullPages(transport, selection, session, signal, cursor, pending.map(({ wire }) => wire), { beforeSend, generation });
+      pullPages(
+        transport, selection, session, signal, cursor, pending.map(({ wire }) => wire), { beforeSend, generation }, this.lacksProofs(selection, old, previous.schema),
+      );
     let batch: Batch;
     try {
       batch = await pull(start).catch((error) => {
@@ -1212,16 +1221,9 @@ export class DatabaseReplica {
       capturePresentationRevision(transport, selection, session, signal, batch, previous, false, beforeSend),
     ]);
     const context = { generation, session };
-    const prior = { ...context, schema: previous.schema, revisions: old?.environment?.propertyRevisions };
-    batch.environment.propertyRevisions = (await capturePropertyRevisions(
-      open && (() => open(beforeSend, session, signal)), selection, context, signal, schema, prior,
-    )) ?? retainedPropertyRevisions(schema, context, prior);
-    // A failed observation must not consume account sync's one recovery read.
-    const authored = new Set(old?.environment?.pendingPropertyRevisions);
-    for (const { property } of receipts) if (property) authored.add(property);
-    for (const { wire, target, property } of pending) if (property && batch.settled.includes(wire)) authored.add(target);
-    const missing = uncachedProperties(schema, batch.environment.propertyRevisions).map(({ id }) => id).filter((id) => authored.has(id));
-    if (missing.length) batch.environment.pendingPropertyRevisions = missing;
+    batch.environment.propertyRevisions = mergedPropertyRevisions(batch.proofs, schema, context, {
+      ...context, schema: previous.schema, revisions: old?.environment?.propertyRevisions,
+    });
     await beforeSend();
     const files = fileColumns(schema);
     const assets = new Set<string>();
@@ -1312,45 +1314,28 @@ export class DatabaseReplica {
       );
       for (const { key, registration, fence, trim, session, generation, downloadOwned } of registrations) {
         const selection = selectionFromKey(key);
-        const supportsProperties = !selection.rowId && !selection.owner && !!this.openPropertyRevisionReader?.();
+        const supportsProperties = !selection.rowId && !selection.owner && this.changesProperties();
         const supportsDefinitions = supportsProperties || (!selection.rowId && transport.supportsViews?.());
         let checked = -1;
         let expires = Infinity;
-        let revisionBase: ProjectionState | undefined;
-        const revisionsOnly = (published: ProjectionState) => {
-          revisionBase = published;
-          checked = -1;
-          expires = Infinity;
-        };
         function* eligible(tx: ReadTransaction): Task<boolean> {
           const catalog = yield* readCatalogState(tx);
           if (!catalog || catalog.reset || catalog.session !== session || catalog.watermark.incarnation !== generation || (yield* recoveryLocked(tx))) return false;
           const state = yield* projectionState(tx, key);
           if (!state || state.registration !== registration || state.fence !== fence) return false;
-          if (revisionBase && !sameReadBase(state, revisionBase)) return false;
           // Only loaded projections owe coverage. An empty registration must
           // not widen a row receipt to a previously unseen database.
           if (state.state !== null) {
             if (state.session !== session || state.generation !== generation) return false;
-            // Only initial admission can choose a retry. A page request that
-            // loses its pin cannot borrow a new projection's outstanding work.
-            if (revisionBase || (checked === -1 && supportsProperties && state.environment?.pendingPropertyRevisions?.length)) {
-              const [page] = yield* tx.all<{ frame: string }>("SELECT frame FROM sync_frames WHERE key = ?", ["page:" + selection.databaseId]);
-              if (page && canWriteProperties(JSON.parse(page.frame) as PageFrame)) {
-                revisionBase = state;
-                return true;
-              }
-              if (revisionBase) return false;
-            }
             if (
               (yield* settledReceipts(tx, selection, state, session)).length ||
               (supportsDefinitions && (yield* pendingDefinitionReceipts(tx, state, session)).length)
             ) {
-                  expires = Infinity;
+              expires = Infinity;
               return true;
             }
           }
-          // Receipt and revision recovery above still belong to account sync.
+          // Receipt recovery above still belongs to account sync.
           if (queueOwnsSources() && ((!selection.rowId && !selection.owner) || downloadOwned)) return false;
           const at = now();
           if (!pins || at >= pins.expires) {
@@ -1407,7 +1392,7 @@ export class DatabaseReplica {
         try {
           await beforeSend();
           const guarded = Object.assign(beforeSend, { checkAtDispatch });
-          yield { selection, trim, guard: { session, generation, beforeSend: guarded, check, retry: revisionBase, revisionsOnly } };
+          yield { selection, trim, guard: { session, generation, beforeSend: guarded, check } };
         } catch {
           // A changed or unavailable selection must not starve other registrations.
         }
@@ -1417,43 +1402,9 @@ export class DatabaseReplica {
     }
   }
 
-  // Publication and receipt coverage atomically record only missing authored
-  // bases. A restart can finish those reads without pulling the projection.
-  private async finishPropertyRevisions(
-    selection: DatabaseSelection, published: ProjectionState, schema: DatabaseSchema | undefined,
-    signal: AbortSignal, guard?: RefreshGuard, retryIds?: string[],
-  ) {
-    const { replica } = this;
-    const { key, environment, session, generation } = published;
-    const open = this.openPropertyRevisionReader?.();
-    if (signal.aborted || !open || !schema || !environment || !session || !generation) return;
-    const ids = retryIds ?? environment.pendingPropertyRevisions;
-    if (ids) guard?.revisionsOnly?.(published);
-    const beforeSend = guard?.beforeSend;
-    const context = { session, generation };
-    let revisions: PropertyRevisions | undefined;
-    try {
-      revisions = await capturePropertyRevisions(
-        () => open(beforeSend, guard?.session, signal), selection, context, signal, schema,
-        { ...context, schema, revisions: environment.propertyRevisions }, ids,
-      );
-    } catch (error) {
-      if (!signal.aborted && error instanceof ConnectionError && lostSession(error)) {
-        await replica.write(function* (tx) {
-          if (sameReadBase(yield* readableProjection(tx, key), published)) yield* clearDatabaseProjections(tx);
-        });
-      }
-      throw error;
-    }
-    if (!revisions || Object.keys(revisions).length === Object.keys(environment.propertyRevisions ?? {}).length) return;
-    const pending = environment.pendingPropertyRevisions?.filter((id) => !Object.hasOwn(revisions, id));
-    const state = JSON.stringify({ ...environment, propertyRevisions: revisions, pendingPropertyRevisions: pending?.length ? pending : undefined });
-    if (beforeSend) await beforeSend();
-    await replica.write(function* (tx) {
-      if (guard) guardRefreshCommit(tx, guard, signal);
-      if (signal.aborted || replica.restoredFromBackup || !sameReadBase(yield* readableProjection(tx, key), published)) return;
-      yield* tx.run({ ...selectTable, key }, "UPDATE database_selections SET state = ? WHERE key = ?", [state, key]);
-    });
+  /** Whether the kept copy misses proofs of its columns: the next pull asks for them even when nothing changed. */
+  private lacksProofs(selection: DatabaseSelection, old: ProjectionState | undefined, schema: DatabaseSchema | undefined) {
+    return !!schema && this.changesProperties() && canConfigureProperties(selection, schema) && !provesColumns(old?.environment?.propertyRevisions, schema);
   }
 
   async foregroundRead(
@@ -1517,21 +1468,6 @@ export class DatabaseReplica {
     const { replica, transport } = this;
     const key = selectionKey(selection);
     const beforeSend = guard?.beforeSend;
-    if (guard?.retry) {
-      // Spend the single recovery attempt before dispatch, including on failure.
-      const base = guard.retry;
-      const retry = await replica.write(function* (tx) {
-        guardRefreshCommit(tx, guard, signal);
-        if (signal.aborted || !sameReadBase(yield* readableProjection(tx, key), base)) return;
-        const [schema] = yield* frameBodies(tx, key, ["schema"]);
-        if (schema?.type !== "schema") return;
-        yield* tx.run({ ...selectTable, key }, "UPDATE database_selections SET state = json_remove(state, '$.pendingPropertyRevisions') WHERE key = ?", [key]);
-        return { published: (yield* projectionState(tx, key))!, schema };
-      });
-      if (!retry) return "superseded";
-      await this.finishPropertyRevisions(selection, retry.published, retry.schema, signal, guard, base.environment!.pendingPropertyRevisions);
-      return "current";
-    }
     let session: string;
     try {
       if (beforeSend) await beforeSend();
@@ -1541,7 +1477,7 @@ export class DatabaseReplica {
       if (error instanceof ConnectionError && lostSession(error)) await replica.write(clearDatabaseProjections);
       throw error;
     }
-    const openPropertyRevisions = this.openPropertyRevisionReader?.();
+    const changesProperties = this.changesProperties();
     let recheckedDefinitions = false;
     for (let attempt = 0; attempt < 2; attempt++) {
       if (beforeSend) await beforeSend();
@@ -1562,7 +1498,7 @@ export class DatabaseReplica {
           yield* clearDatabaseProjections(tx);
           old = (yield* projectionState(tx, key))!;
         }
-        return { old, ...(yield* refreshInputs(tx, selection, old, session, guard?.generation, !!transport.supportsViews?.(), !!openPropertyRevisions)) };
+        return { old, ...(yield* refreshInputs(tx, selection, old, session, guard?.generation, !!transport.supportsViews?.(), changesProperties)) };
       });
       if (!request) return "superseded";
       const { old, receipts, pending, previous } = request;
@@ -1578,6 +1514,7 @@ export class DatabaseReplica {
           receipts.length || renewViewRevisions || attempt ? undefined : old.cursor,
           pending.map(({ wire }) => wire),
           guard,
+          this.lacksProofs(selection, old, previous.schema),
         );
         await Promise.all([
           captureRevisions(this.transport, selection, session, signal, batch, previous, renewViewRevisions, beforeSend),
@@ -1613,18 +1550,7 @@ export class DatabaseReplica {
         !renewViewRevisions && old.session && old.generation
           ? { session: old.session, generation: old.generation, schema: previous.schema, revisions: old.environment?.propertyRevisions }
           : undefined;
-      if (openPropertyRevisions && nextSchema) {
-        const retained = retainedPropertyRevisions(nextSchema, propertyContext, previousProperties);
-        batch.environment.propertyRevisions = retained;
-        if (guard && canConfigureProperties(selection, nextSchema)) {
-          // A second pull for a concurrent receipt precedes the first capture.
-          const authored = new Set(recheckedDefinitions ? old.environment?.pendingPropertyRevisions : undefined);
-          for (const { property } of receipts) if (property) authored.add(property);
-          for (const { wire, target, property } of pending) if (property && batch.settled.includes(wire)) authored.add(target);
-          const missing = uncachedProperties(nextSchema, retained).map(({ id }) => id).filter((id) => authored.has(id));
-          if (missing.length) batch.environment.pendingPropertyRevisions = missing;
-        }
-      }
+      batch.environment.propertyRevisions = mergedPropertyRevisions(batch.proofs, nextSchema, propertyContext, previousProperties);
       try {
         if (beforeSend) await beforeSend();
         const result = await replica.write(function* (tx) {
@@ -1646,12 +1572,8 @@ export class DatabaseReplica {
           if (!selection.rowId && !recheckedDefinitions && (yield* hasUncoveredAppliedDefinition(tx, key, watermark.incarnation, session))) {
             return "recheck-definitions";
           }
-          return { published: (yield* projectionState(tx, key))! };
-        });
-        if (typeof result === "object") {
-          await this.finishPropertyRevisions(selection, result.published, nextSchema, signal, guard);
           return "current";
-        }
+        });
         if (result !== "recheck-definitions") return result;
         // The first pull cannot cover a receipt that arrived after it started.
         recheckedDefinitions = true;

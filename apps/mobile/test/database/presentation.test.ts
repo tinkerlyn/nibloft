@@ -15,7 +15,8 @@ import { replaceCatalog } from "../../src/sync/catalog";
 import { acknowledge, planBatch, readOutbox } from "../../src/sync/outbox";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { testIdentity } from "../storage/storage.corpus";
-import { at, dataset, fakeProjection, generation, selection, session } from "./fixture";
+import { Viewport } from "../../src/database/table/window";
+import { at, dataset, device, fakeProjection, generation, selection, session } from "./fixture";
 
 vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
@@ -104,6 +105,21 @@ async function setup(initial: MobileDatabaseFrame[] = frames(frame(3, named("sav
       planBatch(f.replica, { session: currentSession, generation }, async () => true, new Set(), services, observe),
   };
 }
+
+it("shows a database that is open while it is downloaded for the first time, with the arrangement of its row pages", async () => {
+  const projection = fakeProjection(frames(frame(3, named("saved"))));
+  const { model, close } = await device(projection.transport);
+  cleanup.push(close);
+  const release = await model.retainForViewing(selection);
+  const viewport = new Viewport(model.openView(selection));
+  cleanup.push(async () => viewport.close());
+  await viewport.settled();
+  expect(viewport.getSnapshot().info).toBeUndefined();
+  expect(await model.refreshForViewing(selection)).toBe("current");
+  await viewport.settled();
+  expect(viewport.getSnapshot().info?.count).toBe(2);
+  release();
+});
 
 it("keeps the document of a database for reading without a connection, through a restart", async () => {
   const f = await setup();

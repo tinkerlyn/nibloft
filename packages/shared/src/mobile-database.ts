@@ -113,6 +113,12 @@ export type MobileDatabaseFrame =
 
 export type MobileDatabaseChange = { op: "upsert"; key: string; frame: MobileDatabaseFrame } | { op: "remove"; key: string };
 
+/** Signed proofs that a column change is based on: its settings, its cells, and the order of the columns. */
+export interface MobileDatabasePropertyRevisions {
+  order: string;
+  properties: Record<string, { property: string; cells: string }>;
+}
+
 export interface MobileDatabasePage {
   evaluatorRevision: number;
   locale: Locale;
@@ -127,6 +133,11 @@ export interface MobileDatabasePage {
   changes: MobileDatabaseChange[];
   /** Applied IDs from the caller's pendingCommands query, present on the final page. */
   settledCommands?: string[];
+  /**
+   * On a final page, for a database whose columns this device may change, and as its frames show them: the proofs that
+   * differ from those at the cursor. All of them in a projection, a replacement and on request.
+   */
+  propertyRevisions?: Partial<Pick<MobileDatabasePropertyRevisions, "order">> & Pick<MobileDatabasePropertyRevisions, "properties">;
 }
 
 export function mobileDatabaseRows(frames: Iterable<MobileDatabaseFrame>): Extract<MobileDatabaseFrame, { type: "row" }>[] {

@@ -159,6 +159,29 @@ it.each([TableView, ListView])("keeps the row overflow and long-press menu in sy
   expect(createBelow).not.toHaveBeenCalled();
 });
 
+it("opens the editor for a column from its header, where columns can be edited", () => {
+  const editColumn = vi.fn();
+  const header = (input: object) => {
+    hooks.values[0] = 800; // Wide enough for both columns.
+    const found: Record<string, unknown>[] = [];
+    const walk = (node: ReactNode) => {
+      if (!isValidElement<{ children?: ReactNode; accessibilityLabel?: string }>(node) || (node.type as unknown) === "RecyclingRows") return;
+      if (node.type === "Pressable") found.push(node.props as Record<string, unknown>);
+      for (const child of Children.toArray(node.props.children)) walk(child);
+    };
+    walk(grid(input as never));
+    return found;
+  };
+  expect(header(props)).toEqual([]);
+  const buttons = header({ ...props, editColumn });
+  expect(buttons.map(({ accessibilityLabel, accessibilityRole }) => [accessibilityLabel, accessibilityRole])).toEqual([
+    ["Name", "button"],
+    ["Rating", "button"],
+  ]);
+  (buttons[1]!.onPress as () => void)();
+  expect(editColumn).toHaveBeenCalledExactlyOnceWith("stars");
+});
+
 it("opens an advanced editor from the grid and shares navigation, Escape, and Tab with rating cells", async () => {
   const date = property("date", "date", "Observed");
   const input = { ...props, info: { ...props.info, schema: { properties: [title, rating, date] } } };

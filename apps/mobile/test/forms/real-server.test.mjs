@@ -13,7 +13,7 @@ import { describeNotSent } from "../../src/sidebar/notSent";
 import { moveFormField, splitOptions } from "../../src/forms/admin/draft";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine } from "../../src/sync";
-import { markReset, readCatalogState, readFrames } from "../../src/sync/catalog";
+import { readCatalogState, readFrames } from "../../src/sync/catalog";
 import { pendingSyncWork, readOutbox, uuid7 } from "../../src/sync/outbox";
 import { connectionTransport } from "../../src/sync/wire";
 import { startConnectionServers } from "../connection/real-server.mjs";
@@ -287,7 +287,8 @@ it.each([false, true])("queues another offline form edit after unpinned reconcil
   f.requests.length = 0;
   await a.model.refreshFollowed();
   expect(await a.outbox()).toEqual([]);
-  expect(f.requests.filter((url) => url.searchParams.get("kind") === "property").map((url) => url.searchParams.get("id"))).toEqual([f.original.id]);
+  // The new proof came with the changes.
+  expect(f.requests.filter((url) => url.searchParams.get("kind") === "property")).toEqual([]);
   f.requests.length = 0;
   await a.model.refreshFollowed();
   expect(f.requests).toEqual([]);
@@ -304,65 +305,27 @@ it.each([false, true])("queues another offline form edit after unpinned reconcil
   expect((await f.server(f.original.id)).config.button.form.title).toBe("Second offline edit");
 });
 
-it.each(["cancel", "offline", "permanent"])("bounds revision recovery after %s at publication, even across a restart", async (failure) => {
+it("goes on offline from the proofs of the last download, also after a restart", async () => {
   const f = await fixture();
   const a = await f.account();
   await a.ready();
   await a.model.changeForm(f.selection, edit(f.original, { ...definition, title: "Saved" }));
   expect(await a.engine.sync()).toEqual({ phase: "idle" });
-  const stop = a.replica.subscribe(({ changes }) => {
-    if (failure === "cancel" && changes.some(({ table }) => table === "database_frames")) a.model.cancelRefresh(f.selection);
-  });
-  const fail = () => vi.spyOn(a.engine, "propertyRevisionReader").mockRejectedValue(new ConnectionError("offline"));
-  const reader = failure === "cancel" ? vi.spyOn(a.engine, "propertyRevisionReader") : fail();
   await a.model.refreshFollowed();
-  stop();
-  expect(reader).toHaveBeenCalledTimes(failure === "cancel" ? 0 : 1);
-  expect(await a.outbox()).toEqual([]);
+  // The proofs came with the changes: none of the columns is asked about on its own.
+  expect(f.propertyRevisionsStarted()).toBe(0);
+  f.requests.length = 0;
+  await a.model.refreshFollowed();
+  expect(f.requests).toEqual([]);
   await a.replica.close();
   await a.open();
-  f.requests.length = 0;
-  const retry = failure === "permanent" ? fail() : vi.spyOn(a.engine, "propertyRevisionReader");
-  await a.model.refreshFollowed();
-  expect(retry).toHaveBeenCalledOnce();
-  expect(f.requests.some(({ pathname }) => pathname.includes("/database/"))).toBe(false);
-  f.requests.length = 0;
-  await a.model.refreshFollowed();
-  expect(retry).toHaveBeenCalledOnce();
-  expect(f.requests).toEqual([]);
   f.offline(true);
   const [saved] = (await a.read()).properties;
-  const second = a.model.changeForm(f.selection, edit(saved, { ...definition, title: "Next" }));
-  if (failure === "permanent") await expect(second).rejects.toThrow("mobileForm.refresh");
-  else {
-    await second;
-    expect(await a.outbox()).toMatchObject([{ state: "queued" }]);
-  }
-});
-
-it("discards a matching property proof if grants are revoked during unpinned capture", async () => {
-  const f = await fixture();
-  const a = await f.account();
-  await a.ready();
-  await a.model.changeForm(f.selection, edit(f.original, { ...definition, title: "Saved" }));
+  await a.model.changeForm(f.selection, edit(saved, { ...definition, title: "Next" }));
+  f.offline(false);
+  f.advanceClock();
   expect(await a.engine.sync()).toEqual({ phase: "idle" });
-  const open = a.engine.propertyRevisionReader.bind(a.engine);
-  const revoke = vi.fn(() => a.replica.write((tx) => markReset(tx, "grants_changed")));
-  vi.spyOn(a.engine, "propertyRevisionReader").mockImplementation(async (...args) => {
-    const read = await open(...args);
-    return async (...target) => {
-      const proof = await read(...target);
-      await revoke();
-      return proof;
-    };
-  });
-  await a.model.refreshFollowed();
-  expect(revoke).toHaveBeenCalledOnce();
-  expect(await a.replica.read("SELECT state FROM database_selections")).toEqual([{ state: null }]);
-  expect(await a.read()).toBeUndefined();
-  f.requests.length = 0;
-  await a.model.refreshFollowed();
-  expect(f.requests).toEqual([]);
+  expect((await f.server(f.original.id)).config.button.form.title).toBe("Next");
 });
 
 it("recovers a lost reply using projection coverage and preserves the dependent edit", async () => {
@@ -670,7 +633,9 @@ it.each(process.env.NIBLOFT_FORM_MEASUREMENT_FILE ? [0, 90] : [5])(
       expect(await a.model.refresh(f.selection)).toBe("current");
       expect(firstStore?.revisionReads).toBe(0);
       const recorded = (await a.replica.read("SELECT json_extract(state, '$.propertyRevisions') AS revisions FROM database_selections"))[0];
-      expect(Object.keys(JSON.parse(recorded.revisions))).toHaveLength(60);
+      const { properties } = ok(await f.browser.get(f.db)).database;
+      expect(properties.length).toBeGreaterThanOrEqual(60);
+      expect(Object.keys(JSON.parse(recorded.revisions).properties).sort()).toEqual(properties.map(({ id }) => id).sort());
       if (process.env.NIBLOFT_FORM_MEASUREMENT_FILE) {
         appendFileSync(
           process.env.NIBLOFT_FORM_MEASUREMENT_FILE,
@@ -756,10 +721,12 @@ it("does not allow a device command to introduce unknown property settings", asy
   const f = await fixture();
   const a = await f.account();
   await a.ready();
-  const proof = await a.model.schemaRevision(f.selection, f.original);
+  const [{ proof }] = await a.replica.read(
+    `SELECT json_extract(state, '$.propertyRevisions.properties."${f.original.id}".property') AS proof FROM database_selections`,
+  );
   const draft = update(f, f.original, { ...definition, title: "Future settings" });
   draft.payload.config.unknownExtension = "must not be stored";
-  const { outcomes } = await a.post({ ...draft, base: { property: proof.target.fields.property.revision } });
+  const { outcomes } = await a.post({ ...draft, base: { property: proof } });
   expect(outcomes[0]).toMatchObject({ outcome: "refused", reason: "validation" });
   expect((await f.server(f.original.id)).config).toEqual(f.original.config);
 });
@@ -772,7 +739,7 @@ it("checks the property proof again inside the form write transaction", async ()
   vi.spyOn(a.engine, "enqueue").mockImplementationOnce(async (...args) => {
     await a.replica.write(function* (tx) {
       yield* tx.run({ table: "database_selections" }, "UPDATE database_selections SET state = json_set(state, ?, 'different signed base')", [
-        '$.propertyRevisions."' + f.original.id + '"',
+        '$.propertyRevisions.properties."' + f.original.id + '".property',
       ]);
     });
     return enqueue(...args);
@@ -826,19 +793,9 @@ it("blocks a 129th column and refuses saving through a different property type",
   const f = await fixture();
   const a = await f.account();
   await a.ready();
-  await expect(
-    a.model.saveProperty(
-      f.selection,
-      f.original.id,
-      "formula",
-      {
-        name: f.original.name,
-        type: "formula",
-        config: { expression: "1" },
-      },
-      f.original,
-    ),
-  ).rejects.toThrow("The property changed.");
+  await expect(a.model.changeProperty(f.selection, { kind: "update", expected: f.original, type: "formula" })).rejects.toThrow(
+    "does not permit property changes",
+  );
   const properties = Array.from({ length: 128 }, (_, index) => ({ id: "p" + index, type: "text", name: String(index), config: {}, position: index }));
   await a.replica.write(function* (tx) {
     yield* tx.run({ table: "database_frames" }, "UPDATE database_frames SET body = json_set(body, '$.properties', json(?)) WHERE kind = 'schema'", [
@@ -871,22 +828,19 @@ it("holds an edit when its applied prerequisite has no proof", async () => {
   expect((await a.describe(held)).message).toBe(translate("mobileView.dependencyFailed"));
 });
 
-it("requires a fresh proof for Replace and stops new revision reads when frozen", async () => {
+it("asks again before Replace when the column changed after the conflict was shown", async () => {
   const f = await fixture();
   const a = await f.account();
   await a.ready();
   await a.model.changeForm(f.selection, edit(f.original, { ...definition, title: "Draft" }));
-  await f.patch({ config: { button: { ...f.original.config.button, form: { ...definition, title: "Web update" } } } });
+  const web = (title) => f.patch({ config: { button: { ...f.original.config.button, form: { ...definition, title } } } });
+  await web("Web update");
   expect(await a.engine.sync()).toEqual({ phase: "idle" });
   const [held] = await a.engine.readNotSent();
-  const proof = vi.spyOn(a.model, "schemaRevision").mockResolvedValueOnce(undefined);
+  await web("Another web update");
   await expect(a.model.replacePropertyFailure(held)).rejects.toThrow("The property changed again.");
   expect((await a.engine.readNotSent())[0].command.id).toBe(held.command.id);
-  proof.mockRestore();
-  const read = await a.engine.propertyRevisionReader();
-  a.engine.freeze();
-  await expect(a.engine.propertyRevisionReader()).rejects.toThrow("Property revisions are unavailable.");
-  await expect(read(f.selection.databaseId, f.original.id)).rejects.toMatchObject({ code: "cancelled" });
+  expect((await f.server(f.original.id)).config.button.form.title).toBe("Another web update");
 });
 
 it("offers retry for a clock-skew form edit and sends it after the clock is corrected", async () => {
@@ -909,7 +863,7 @@ it("offers retry for a clock-skew form edit and sends it after the clock is corr
   expect((await f.server(draft.id)).config.button.form.title).toBe(definition.title);
 });
 
-it("finishes a cancelled foreground form acknowledgment once and still honors a tap during revision-only recovery", async () => {
+it("goes on offline after a cancelled foreground acknowledgment and a restart", async () => {
   const f = await fixture();
   const a = await f.account();
   await a.ready();
@@ -926,31 +880,9 @@ it("finishes a cancelled foreground form acknowledgment once and still honors a 
   await a.replica.close();
   await a.open();
   f.requests.length = 0;
-  const started = Promise.withResolvers();
-  const resume = Promise.withResolvers();
-  const open = a.engine.propertyRevisionReader.bind(a.engine);
-  const reader = vi.spyOn(a.engine, "propertyRevisionReader").mockImplementationOnce(async (...args) => {
-    started.resolve();
-    await resume.promise;
-    return open(...args);
-  });
-  const explicit = vi.spyOn(a.model, "refreshForViewing");
-  const pass = a.model.refreshFollowed();
-  await started.promise;
-  const tap = a.model.loadForViewing(f.selection, new AbortController(), () => true);
-  try {
-    await vi.waitFor(() => expect(explicit).toHaveBeenCalledOnce());
-  } finally {
-    resume.resolve();
-  }
-  await pass;
-  expect(await tap).toBe("current");
-  expect(reader).toHaveBeenCalledOnce();
-  expect(f.requests.filter(({ pathname }) => pathname.includes("/database/"))).toHaveLength(1);
-  expect(f.requests.filter((url) => url.searchParams.get("kind") === "property").map((url) => url.searchParams.get("id"))).toEqual([f.original.id]);
-  f.requests.length = 0;
   await a.model.refreshFollowed();
-  expect(f.requests).toEqual([]);
+  // Whatever had to be read again, the columns are not asked about one by one.
+  expect(f.requests.filter((url) => url.searchParams.get("kind") === "property")).toEqual([]);
   f.offline(true);
   const [saved] = (await a.read()).properties;
   await a.model.changeForm(f.selection, edit(saved, { ...definition, title: "Second" }));

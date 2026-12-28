@@ -26,6 +26,7 @@ import {
   type ViewFilter,
 } from "../../reuse/database";
 import type { ViewEditorOptions } from "../model/types";
+import { optionName } from "../schema/options";
 import { Action, ChoiceField, Field, Heading, InputDraft, styles, type OpenPicker } from "./controls";
 
 const day = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
@@ -161,7 +162,8 @@ function FilterValue({
         label: PAGE_TYPES.find((type) => type === id) ? t(`pageType.${id as (typeof PAGE_TYPES)[number]}`) : id,
       })),
     );
-  if (kind === "select" || kind === "multi_select") return choose(prop ? orderedOptions(prop).map(({ id, name }) => ({ id, label: name })) : []);
+  if (kind === "select" || kind === "multi_select")
+    return choose(prop ? orderedOptions(prop).map((option) => ({ id: option.id, label: optionName(option, t) })) : []);
   if (kind === "date") {
     if (rule.operator === "within") {
       const current = parseRelativePeriod(value) ?? { direction: "this", unit: "week", count: 1 };

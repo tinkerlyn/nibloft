@@ -22,6 +22,7 @@ import {
   type RollupValue,
 } from "../../../reuse/database";
 import type { CellMark, ViewInfo, ViewRow } from "../../model";
+import type { ProjectedProperty } from "../../schema/projection";
 import { advancedCells } from "../advanced/registry";
 import type { AccountConnection } from "../../../connection/types";
 
@@ -183,7 +184,10 @@ export function writeReason(info: ViewInfo, rowCanEdit = true): MessageKey | und
 }
 
 export function cellWriteReason(info: ViewInfo, rowCanEdit: boolean, prop: DatabaseProperty, value: CellValue, mark?: CellMark): MessageKey | undefined {
-  return writeReason(info, rowCanEdit) ?? (mark || (!advancedCells.has(prop.type) && !editKind(prop, value)) ? "mobileDatabase.propertyReadOnly" : undefined);
+  return (
+    writeReason(info, rowCanEdit) ??
+    (mark || (prop as ProjectedProperty).pending || (!advancedCells.has(prop.type) && !editKind(prop, value)) ? "mobileDatabase.propertyReadOnly" : undefined)
+  );
 }
 
 export function createReason(info: ViewInfo): MessageKey | undefined {

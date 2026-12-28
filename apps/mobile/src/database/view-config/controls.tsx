@@ -1,5 +1,5 @@
-import { createContext, useContext, useEffect, useId, useState, type ReactNode } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View, type TextInputProps } from "react-native";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { AppState, Pressable, StyleSheet, Switch, Text, TextInput, View, type TextInputProps } from "react-native";
 import { NativeShellSymbol } from "../../../modules/shell";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { colors, hitTarget, radius, space } from "../../design/tokens";
@@ -91,6 +91,107 @@ export function SettingsRow({
       )}
       {chevron && !disabled && <NativeShellSymbol name="chevron.right" color={colors.labelTertiary[scheme]} style={styles.chevron} />}
     </Pressable>
+  );
+}
+
+export function SwitchRow({
+  label,
+  value,
+  change,
+  disabled,
+  last,
+}: {
+  label: string;
+  value: boolean;
+  change: (value: boolean) => void;
+  disabled?: boolean;
+  last?: boolean;
+}) {
+  const { scheme } = useAccountPresentation();
+  return (
+    <View style={[styles.settingsRow, !last && { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.separator[scheme] }]}>
+      <Text accessible={false} style={[styles.settingsLabel, { color: colors.labelPrimary[scheme] }]}>
+        {label}
+      </Text>
+      <Switch accessibilityLabel={label} accessibilityRole="switch" value={value} disabled={disabled} onValueChange={change} />
+    </View>
+  );
+}
+
+/** A short explanation under a setting, or with `alert` something that went wrong. */
+export function Note({ children, alert }: { children: string; alert?: boolean }) {
+  const { scheme } = useAccountPresentation();
+  return (
+    <Text
+      accessibilityRole={alert ? "alert" : undefined}
+      accessibilityLiveRegion={alert ? "polite" : undefined}
+      style={{ color: alert ? colors.danger[scheme] : colors.labelSecondary[scheme] }}
+    >
+      {children}
+    </Text>
+  );
+}
+
+/**
+ * A text saved when the person is done with it: on Return, when the field loses the keyboard, and when it goes away with
+ * the sheet or the app. `save` gets what it said when they began, so another person's change is not written over unseen.
+ */
+export function SavedField({
+  value,
+  save,
+  clean = (text) => text.trim(),
+  ...input
+}: {
+  label: string;
+  value: string;
+  /** Resolves to whether it was saved. */
+  save: (text: string, before: string) => Promise<boolean>;
+  /** The text as it can be saved. */
+  clean?: (text: string) => string;
+} & Pick<TextInputProps, "placeholder" | "maxLength" | "autoFocus" | "autoCapitalize" | "autoCorrect" | "editable">) {
+  const [text, setText] = useState(value);
+  const edit = useRef<{ before: string; text: string } | undefined>(undefined);
+  const saved = useRef(value);
+  useEffect(() => {
+    saved.current = value;
+    if (!edit.current) setText(value);
+  }, [value]);
+  const flush = () => {
+    const done = edit.current;
+    edit.current = undefined;
+    if (!done) return;
+    const next = clean(done.text);
+    setText(next);
+    if (next !== done.before)
+      void save(next, done.before).then((done) => {
+        if (!done && !edit.current) setText(saved.current);
+      });
+  };
+  const latest = useRef(flush);
+  useLayoutEffect(() => {
+    latest.current = flush;
+  });
+  useEffect(() => {
+    const app = AppState.addEventListener("change", (state) => {
+      if (state !== "active") latest.current();
+    });
+    return () => {
+      app.remove();
+      latest.current();
+    };
+  }, []);
+  return (
+    <Field
+      {...input}
+      value={text}
+      returnKeyType="done"
+      onChangeText={(next) => {
+        edit.current = { before: edit.current?.before ?? value, text: next };
+        setText(next);
+      }}
+      onBlur={flush}
+      onSubmitEditing={flush}
+    />
   );
 }
 

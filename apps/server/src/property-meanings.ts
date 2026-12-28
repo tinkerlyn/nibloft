@@ -4,6 +4,7 @@ import {
   holdsOne,
   meaningProblem,
   rolesOf,
+  setMeaning,
   SEVERAL_ENTRIES_MAX,
   type SetPropertyMeaning,
   type SeveralEntries,
@@ -49,11 +50,7 @@ export function setPropertyMeaning(db: DbLike, userId: string, databaseId: strin
   if (meaning.includes("number.key") !== had.includes("number.key")) throw unfit();
   if (input.single && !canHoldOne(prop)) throw unfit();
 
-  const { single: _single, meaning: _meaning, ...rest } = prop.config;
-  const next: DatabaseProperty = {
-    ...prop,
-    config: { ...rest, ...((input.single ?? prop.config.single) && { single: true as const }), ...(meaning.length && { meaning }) },
-  };
+  const next: DatabaseProperty = { ...prop, config: setMeaning(prop.config, input) };
   const cleared: DatabaseProperty[] = [];
   for (const name of meaning) {
     const problem = meaningProblem(next, name, database.workspaceId, spaceOf(db));

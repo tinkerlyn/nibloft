@@ -98,10 +98,12 @@ async function device() {
   const anon = new Client(app);
   const headers = bearer((await signInDevice(anon, boris)).access_token);
   const { incarnation } = ok(await anon.request("GET", "/api/mobile/v1/catalog/snapshot", undefined, headers)).watermark;
-  /** `field`: the one of the page `payload.id` that the command changes. */
-  return async (type: string, payload: { id: string } & Record<string, unknown>, field?: string) => {
+  /** `fields`: those of the page `payload.id` that the command changes, or of a column with `selector`. */
+  return async (type: string, payload: { id: string } & Record<string, unknown>, fields: string | string[] = [], selector = "") => {
     const base: Record<string, string> = {};
-    if (field) base[field] = ok(await anon.request("GET", `/api/mobile/v1/commands/revisions?id=${payload.id}`, undefined, headers)).fields[field].revision;
+    for (const field of [fields].flat()) {
+      base[field] = ok(await anon.request("GET", `/api/mobile/v1/commands/revisions?id=${payload.id}${selector}`, undefined, headers)).fields[field].revision;
+    }
     const command = { id: uuid(), type, payload, base, dependsOn: [] };
     const answer = await anon.post("/api/mobile/v1/commands", { incarnation, commands: [command] }, headers);
     expect(mobileCommandResultsSchema.parse(ok(answer)).outcomes, answer.body).toMatchObject([{ outcome: "applied" }]);
@@ -175,6 +177,30 @@ describe("a change of a cell is one line, with the person, the way and what it w
       command = await send("row.create", { id: randomUUID(), databaseId: items, title: "Offline", values: {} });
     });
     expect(made).toMatchObject([{ kind: "row.created", source: "ipad", actorId: borisId, operationId: command, cells: null }]);
+  });
+
+  it("from the iPad's changes to a column that change its cells: the person's, one operation each", async () => {
+    const people = (await column("Who", "person")).id;
+    const other = await (await inviteUser(app, boris, { name: "Ada", email: "ada@example.test", password: "ada-passphrase" })).id();
+    const row = await add("A", { [status]: "open", [labels]: ["web", "api"], [note]: "12", [people]: [borisId, other] });
+    const send = await device();
+    const change = async (type: string, id: string, patch: object) => {
+      let operationId = "";
+      const made = await recorded(async () => {
+        operationId = await send(type, { id, databaseId: items, ...patch }, ["property", "cells"], `&kind=property&databaseId=${items}`);
+      });
+      expect(made).toHaveLength(1);
+      expect(made[0]).toMatchObject({ kind: "row.changed", rowId: row, actorId: borisId, executor: null, operationId });
+      return made[0]!;
+    };
+    expect(await change("property.update", note, { type: "number" })).toMatchObject({ source: "ipad", cells: { [note]: from("12", 12) } });
+    const kept = [{ id: "api", name: "Api", color: "gray" }];
+    expect(await change("property.update", labels, { config: { options: kept } })).toMatchObject({ source: "ipad", cells: { [labels]: from(["web"], []) } });
+    const single = await change("property.setMeaning", people, { single: true, keep: "first" });
+    expect(single).toMatchObject({ source: "column", cells: { [people]: from([other], []) } });
+    const gone = await change("property.delete", status, {});
+    expect(gone.source).toBe("ipad");
+    expect(gone.cells![status]!.slice(0, 2)).toEqual(["open", null]);
   });
 
   it("the title is a cell too: in the table, in the page's header and on the iPad", async () => {

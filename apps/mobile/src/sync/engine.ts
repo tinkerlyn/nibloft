@@ -13,9 +13,8 @@ import { coverAssetLimit, type CoverImage } from "../connection/assets";
 import type { SearchFilters } from "../reuse/search";
 import { SavedSearches } from "../library/savedSearches";
 import { LibraryLinkSync } from "../library/links";
-import type { BeforeSend } from "../database/model/types";
 import type { PresentationDraft } from "../database/presentation/command";
-import type { PropertyRevisionReader } from "../database/schema/projection";
+import { isPropertyCommand, propertyDatabase } from "../database/schema/definition";
 import { TIMER_COMMENT_LIMIT, timerLogLongEnough, trackerFieldsReady, trackerFieldsSchema, validateTimerReview } from "../reuse/timer";
 import type { TimerLogReview } from "../plugins/timer/tracking/model";
 import { DiscoveryReplica } from "../library/replica";
@@ -679,8 +678,7 @@ export class SyncEngine {
     if (
       command.type === "button.press" ||
       command.type === "form.submit" ||
-      command.type === "property.create" ||
-      command.type === "property.update" ||
+      isPropertyCommand(command) ||
       command.type === "presentation.update" ||
       command.type.startsWith("automation.") ||
       isTimerCommand(command) ||
@@ -842,7 +840,7 @@ export class SyncEngine {
     if (isPageActionCommand(command) && !this.services.transport.supportsPageAction?.(pageActionCapabilities[command.type])) {
       return Promise.reject(new Error("This page action is unavailable."));
     }
-    if ((command.type === "property.create" || command.type === "property.update") && !this.supportsPropertyCommands()) {
+    if (isPropertyCommand(command) && !this.supportsPropertyCommands()) {
       return Promise.reject(new Error("Property commands are unavailable on this server."));
     }
     return enqueue(this.replica, this.services, command, effect, context, supersedes, project, guard);
@@ -1399,24 +1397,6 @@ export class SyncEngine {
 
   supportsPropertyCommands() {
     return this.services.transport.supportsPropertyCommands?.() === true;
-  }
-
-  async propertyRevisionReader(beforeSend?: BeforeSend, expectedSession?: string, signal?: AbortSignal): Promise<PropertyRevisionReader> {
-    const { transport } = this.services;
-    if (this.frozen || !this.supportsPropertyCommands() || !transport.propertyRevision) throw new Error("Property revisions are unavailable.");
-    if (beforeSend) await beforeSend();
-    const session = await transport.session({ beforeSend, signal });
-    if (expectedSession && session !== expectedSession) throw new ConnectionError("cancelled");
-    return async (databaseId, id, signal) => {
-      if (beforeSend) await beforeSend();
-      if (this.frozen) throw new ConnectionError("cancelled");
-      const target = await transport.propertyRevision!(databaseId, id, session, signal, beforeSend);
-      return { session, generation: target.incarnation, target };
-    };
-  }
-
-  async propertyRevision(databaseId: string, id: string): Promise<RevisionObservation> {
-    return (await this.propertyRevisionReader())(databaseId, id);
   }
 
   async revisions(id: string, field?: "location" | "icon" | "cover") {
@@ -2176,8 +2156,8 @@ export class SyncEngine {
               ? await this.services.transport.viewRevisions?.(entry.command.payload, session)
               : entry.command.type === "presentation.update"
                 ? await this.services.transport.presentationRevision?.(id, session)
-              : entry.command.type === "property.update"
-                ? await this.services.transport.propertyRevision?.(entry.command.payload.databaseId, id, session)
+              : isPropertyCommand(entry.command)
+                ? await this.services.transport.propertyRevision?.(propertyDatabase(entry.command), id, session)
                 : await reader.revisions(id, session);
             if (!target) return undefined;
             if (target.incarnation !== context.generation) throw new ResetRequired("generation_changed");

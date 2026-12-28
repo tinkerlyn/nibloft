@@ -1,21 +1,32 @@
-import { calcFunctionsFor, createPropertyInput, preservingButtonUpdateInput, type DatabaseProperty, type PropertyConfig } from "../../reuse/database";
+import type { NotSent, PropertyCommand } from "../../sync/types";
+import {
+  calcFunctionsFor,
+  createPropertyInput,
+  CREATABLE_TYPES,
+  STRUCTURAL_TYPES,
+  type DatabaseProperty,
+  type PropertyConfig,
+  type PropertyType,
+  type SeveralEntries,
+} from "../../reuse/database";
 
-export const schemaTypes = ["formula", "relation", "rollup"] as const;
-export type SchemaType = (typeof schemaTypes)[number];
-export type EditablePropertyType = SchemaType | "button" | OptionPropertyType;
-/** Option properties change on iPad only by gaining an option typed into a cell, as on the web. */
-export const optionPropertyTypes = ["select", "multi_select", "status"] as const;
-export type OptionPropertyType = (typeof optionPropertyTypes)[number];
+export type OptionPropertyType = "select" | "multi_select" | "status";
 export const maxProperties = 128;
-export const propertyCommandSql = "json_extract(command, '$.type') IN ('property.create', 'property.update')";
+const propertyCommands = ["property.create", "property.update", "property.setMeaning", "property.delete", "properties.reorder"] as const;
+export const propertyCommandSql = `json_extract(command, '$.type') IN (${propertyCommands.map((type) => `'${type}'`).join(", ")})`;
+export const isPropertyCommand = <C extends { type: string }>(command: C): command is C & PropertyCommand =>
+  propertyCommands.some((type) => type === command.type);
+export const propertyDatabase = (command: PropertyCommand) => (command.type === "properties.reorder" ? command.payload.id : command.payload.databaseId);
+
 export class PropertyEditError extends Error {
   constructor(
-    readonly reason: "unavailable" | "changed" | "base" | "limit",
+    readonly reason: "unavailable" | "changed" | "base" | "limit" | "waiting",
     message: string,
   ) {
     super(message);
   }
 }
+/** A column to make. */
 export type PropertyInput = ReturnType<typeof createPropertyInput.parse>;
 export type SchemaChoices = {
   databases: { id: string; title: string; twoWay: boolean }[];
@@ -27,39 +38,61 @@ export function propertyDefinition(property: Pick<DatabaseProperty, "id" | "name
   return { id, name, type, config };
 }
 
-export function parsePropertyInput(value: unknown, type: EditablePropertyType, existing?: DatabaseProperty): PropertyInput | undefined {
-  if (type === "button" && existing) {
-    const parsed = preservingButtonUpdateInput.safeParse(value);
-    if (!parsed.success || !parsed.data.config.button) return;
-    return { type, name: existing.name, config: (value as { config: PropertyConfig }).config };
-  }
+/** The types a column can change to and from: the others are fixed when it is made. */
+export const convertibleTypes = CREATABLE_TYPES.filter((type) => !STRUCTURAL_TYPES.includes(type));
+export const canRetype = ({ type }: Pick<DatabaseProperty, "type">) => type !== "title" && !STRUCTURAL_TYPES.includes(type);
+
+/** A new column with settings the server would take, or nothing. */
+export function parsePropertyInput(value: unknown): PropertyInput | undefined {
   const parsed = createPropertyInput.safeParse(value);
-  if (!parsed.success || parsed.data.type !== type) return;
-  if (type === "button" && !parsed.data.config.button) return;
-  const { config, twoWay } = parsed.data;
-  if (type === "relation") {
-    if (!config.databaseId) return;
-    if (existing && (twoWay || config.databaseId !== existing.config.databaseId || config.twinPropertyId !== existing.config.twinPropertyId)) return;
-    if (twoWay && config.twinPropertyId) return;
-  }
-  if (type === "rollup" && (!config.relationPropertyId || !config.targetPropertyId || !config.rollupFunction)) return;
+  if (!parsed.success) return;
+  const { type, config, twoWay } = parsed.data;
+  if (type === "button" && !config.button) return;
+  if (type === "plugin" && !config.plugin) return;
+  if (type === "relation" && (!config.databaseId || (twoWay && config.twinPropertyId))) return;
+  if (type === "rollup" && !completeRollup(config)) return;
   return parsed.data;
+}
+
+export const completeRollup = (config: PropertyConfig) => !!config.relationPropertyId && !!config.targetPropertyId && !!config.rollupFunction;
+
+/** Settings as sent: an option whose name this iPad wasn't given goes without one, and the server keeps what it has. */
+export function sentConfig(config: PropertyConfig): PropertyConfig {
+  if (!config.options) return config;
+  return {
+    ...config,
+    options: config.options.map((option) =>
+      option.name ? option : { id: option.id, ...(option.group && { group: option.group }) },
+    ) as PropertyConfig["options"],
+  };
 }
 
 export function rollupFunctions(target: DatabaseProperty) {
   return ["show_original", ...calcFunctionsFor(target.type)] as const;
 }
 
-export function propertyChoicesPermit(input: PropertyInput, choices: SchemaChoices, existing?: DatabaseProperty) {
-  const { config } = input;
-  if (input.type === "relation") {
-    if (existing) return true; // Renaming uses the existing relation, including its server-owned twin.
-    return choices.databases.some((database) => database.id === config.databaseId && (!input.twoWay || database.twoWay));
-  }
-  if (input.type === "rollup") {
-    const relation = choices.relations.find(({ property }) => property.id === config.relationPropertyId);
-    const target = relation?.targets.find((property) => property.id === config.targetPropertyId);
-    return !!target && rollupFunctions(target).some((fn) => fn === config.rollupFunction);
-  }
-  return input.type === "formula" || input.type === "button";
+export function propertyChoicesPermit({ type, config, twoWay }: { type: PropertyType; config: PropertyConfig; twoWay?: boolean }, choices: SchemaChoices) {
+  if (type === "relation") return choices.databases.some((database) => database.id === config.databaseId && (!twoWay || database.twoWay));
+  if (type !== "rollup") return true;
+  const relation = choices.relations.find(({ property }) => property.id === config.relationPropertyId);
+  const target = relation?.targets.find((property) => property.id === config.targetPropertyId);
+  return !!target && rollupFunctions(target).some((fn) => fn === config.rollupFunction);
+}
+
+/** The rows named when "one entry only" was refused because some have more. */
+export const severalEntries = ({ outcome }: Pick<NotSent, "outcome">): SeveralEntries | undefined =>
+  outcome?.outcome === "refused" && "severalEntries" in outcome ? outcome.severalEntries : undefined;
+
+/** Whether a change was refused only because values in the column's cells are others than the person saw. */
+export const cellsChanged = ({ outcome }: Pick<NotSent, "outcome">) =>
+  outcome?.outcome === "conflicted" && !!outcome.current.fields.cells && !outcome.current.fields.property;
+/** The column as the server has it, from a refused change. */
+export const refusedProperty = (record: NotSent) => (cellsChanged(record) ? record.values.property?.base : record.values.property?.current);
+
+/** A name for a new column that no other one has, as on the web. */
+export function uniqueName(properties: readonly Pick<DatabaseProperty, "name">[], base: string) {
+  const names = new Set(properties.map(({ name }) => name));
+  let name = base.slice(0, 100);
+  for (let count = 2; names.has(name); count++) name = `${base.slice(0, 95)} ${count}`;
+  return name;
 }

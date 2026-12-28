@@ -33,6 +33,8 @@ const query = z
       .transform((ids) => ids.split(","))
       .pipe(z.array(mobileCommandIdSchema).max(16))
       .optional(),
+    /** Asks for the proofs of the columns also when nothing changed: the device has none, or not all. */
+    propertyRevisions: z.literal("1").optional(),
     limit: z
       .string()
       .regex(/^[1-9]\d{0,2}$/)
@@ -140,7 +142,7 @@ export const mobileArea: MobileArea = {
         async (req, reply) => {
           if (req.url.length > 1024 + (Object.hasOwn(req.query as object, "pendingCommands") ? 640 : 0))
             throw new HttpError(400, "invalid_input", t("error.invalidInput"));
-          const { databaseId, rowId, pageId, blockId, generation, position, limit, pendingCommands } = parseBody(query, req.query);
+          const { databaseId, rowId, pageId, blockId, generation, position, limit, pendingCommands, propertyRevisions } = parseBody(query, req.query);
           if (mode === "changes" && !position) throw new HttpError(400, "invalid_input", t("error.invalidInput"));
           await budget.call(app, req, reply);
           try {
@@ -158,7 +160,7 @@ export const mobileArea: MobileArea = {
                   mode,
                   limit,
                   generation && position ? { stream: "database", generation, position } : undefined,
-                  pendingCommands,
+                  { pendingCommands, provesProperties: !!propertyRevisions },
                 ),
               { without: ["text"] },
             );

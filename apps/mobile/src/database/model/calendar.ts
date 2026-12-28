@@ -1,4 +1,5 @@
 import { calendarDateProp, localDay, rowDays, shiftDate, type DatabaseProperty, type DatabaseRow, type DateValue, type ViewConfig } from "../../reuse/database";
+import type { ProjectedProperty } from "../schema/projection";
 
 /**
  * Calendar views, as on the web (apps/web/src/database/Calendar.tsx): each row is placed on the days of one date
@@ -25,7 +26,8 @@ export const isCalendarDayKey = (key: string) => key.startsWith(DAY);
 export const calendarDays = (prop: DatabaseProperty, row: DatabaseRow) => rowDays(prop, row);
 
 /** Only rows of a date property can move to another day; created and edited times can't change (web: `movable`). */
-export const canReschedule = (prop: DatabaseProperty | undefined): prop is DatabaseProperty => prop?.type === "date";
+/** Not while a new type of the column waits to be sent: its cells can't be written until then. */
+export const canReschedule = (prop: ProjectedProperty | undefined): prop is DatabaseProperty => prop?.type === "date" && !prop.pending;
 
 export const dateOf = (day: string) => new Date(`${day}T00:00:00`);
 

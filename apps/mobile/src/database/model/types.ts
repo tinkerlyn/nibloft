@@ -51,6 +51,8 @@ export type DatabaseTransport = {
     signal?: AbortSignal,
     pendingCommands?: readonly string[],
     beforeSend?: BeforeSend,
+    /** Asks for the proofs of the columns also when nothing changed. */
+    proofs?: boolean,
   ): Promise<MobileDatabasePage>;
 };
 

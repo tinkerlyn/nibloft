@@ -1,6 +1,7 @@
 import type { DateDraftPayload, PopoverConfiguration, PopoverListItem } from "../../../../modules/popover";
 import { optionChip } from "../../../design/tokens";
-import { orderedOptions, type DatabaseProperty, type MessageKey } from "../../../reuse/database";
+import { orderedOptions, STATUS_GROUPS, statusGroupOf, type DatabaseProperty, type MessageKey } from "../../../reuse/database";
+import { optionName } from "../../schema/options";
 import type { DateDraft } from "../advanced/date";
 
 type T = (key: MessageKey, values?: Record<string, string | number>) => string;
@@ -10,7 +11,6 @@ type ListContent = Extract<PopoverConfiguration, { kind: "list" }>["list"];
 /** Cells edited in an anchored native popover. Text-like cells edit inline; files keep their sheet. */
 export const popoverCells: ReadonlySet<string> = new Set(["date", "select", "status", "multi_select", "person", "relation"]);
 
-const statusGroups = ["todo", "in_progress", "done"] as const;
 /** Show a search field once a list is longer than this, as in components.md. */
 export const searchThreshold = 7;
 
@@ -29,12 +29,13 @@ export function nativeColor(color: string): string {
 
 /** Select, status and multi-select options as coloured chips. Status options are grouped by category, as on the web. */
 export function optionContent(prop: DatabaseProperty, selected: readonly string[], scheme: Scheme, t: T, canCreate: boolean): ListContent {
-  const options = orderedOptions(prop);
+  // One whose name isn't known here can't be chosen, only be there already.
+  const options = orderedOptions(prop).filter(({ id, name }) => name || selected.includes(id));
   const item = (option: (typeof options)[number]): PopoverListItem => {
     const chip = optionChip[option.color ?? "gray"] ?? optionChip.gray;
     return {
       id: option.id,
-      title: option.name,
+      title: optionName(option, t),
       selected: selected.includes(option.id),
       fill: nativeColor(chip.fill[scheme]),
       label: nativeColor(chip.label[scheme]),
@@ -42,9 +43,10 @@ export function optionContent(prop: DatabaseProperty, selected: readonly string[
   };
   const sections =
     prop.type === "status"
-      ? statusGroups
-          .map((group) => ({ title: t(`status.group.${group}`), items: options.filter((option) => (option.group ?? "todo") === group).map(item) }))
-          .filter((section) => section.items.length)
+      ? STATUS_GROUPS.map((group) => ({
+          title: t(`status.group.${group}`),
+          items: options.filter((option) => statusGroupOf(option) === group).map(item),
+        })).filter((section) => section.items.length)
       : [{ items: options.map(item) }];
   const multiple = prop.type === "multi_select";
   return {

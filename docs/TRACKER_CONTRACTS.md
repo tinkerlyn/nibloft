@@ -128,7 +128,8 @@ readable row uses it. The prefixes and "next number" of an ID column only for re
 `numberBy`, `meaning` and `when`, but the keys: see [Row keys](#row-keys).
 
 **iPad.** Part of the schema frame. Changed offline by the command `property.setMeaning` (C20), based on the column's
-revision. Switching on `numberBy` needs a connection, because its preview comes from the server.
+revision, in the column editor (C20.2). A refusal of "one entry only" carries the rows that have more
+(`severalEntries`), as the route's answer does. Switching on `numberBy` needs a connection, because its preview comes from the server.
 
 **State.** In use since C20: `single`, `meaning`, the route, the command, `rolesOf` (on the server `databaseRoles`), and
 the device contract's version 3 for them. The route refuses `numberBy`, `role` and `number.key` until their packages.
@@ -598,6 +599,10 @@ has to be interpreted.
 stored, hashed or signed changes, all commands waiting on devices end in a conflict. They aren't lost, but
 people have to enter them again from "Not sent". So this is avoided, and a package that can't avoid it says so.
 
+The proofs of a database's columns (settings, cells, order) come with its copy, only the changed ones in a small change
+(`propertyRevisions`, C20.2), so every column can be changed offline. The proofs of cells and order stay good through the
+same device's own later changes.
+
 **Changes that wait on a device survive the update.** The queue stores commands in the form of the app that made them,
 and sends them after the update, to the new server. So:
 
@@ -684,7 +689,7 @@ interface DatabaseAccess {
 | Part | A partial reader gets |
 | --- | --- |
 | Columns | All, except those limited to other projects, unless a readable row has a value there |
-| Options | Those a readable row uses, and those they may choose. If a condition of a view names another one, that option is sent **without name and colour**; an editor shows it as "hidden option" and keeps it (C20.2) |
+| Options | Those a readable row uses, and those they may choose. If a condition of a view names another one, that option is sent **without name and colour**; an editor shows it as "hidden option" and keeps it: the iPad sends it back as `{ id, group? }`, and the server leaves name and colour as stored (C20.2) |
 | ID column | Current keys of readable rows. Prefixes and "next number" of readable projects only |
 | Views of the database | None, not even their names. Views on a page they can read: see [the filter tree](#the-filter-tree) |
 | Order and folding of groups | Groups that readable rows have |

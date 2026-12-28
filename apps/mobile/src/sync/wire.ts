@@ -185,10 +185,11 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
         throw error;
       }
     },
-    async propertyRevision(databaseId, id, session, signal, beforeSend) {
-      const query = new URLSearchParams({ kind: "property", databaseId, id });
-      const target = mobileCommandRevisionSchema.parse(await request(pinned(session), "/commands/revisions?" + query, { signal, beforeSend }));
-      if (target.id !== id || !target.fields.property) throw new ConnectionError("malformed");
+    async propertyRevision(databaseId, id, session) {
+      const order = id === databaseId;
+      const query = new URLSearchParams(order ? { kind: "propertyOrder", id } : { kind: "property", databaseId, id });
+      const target = mobileCommandRevisionSchema.parse(await request(pinned(session), "/commands/revisions?" + query));
+      if (target.id !== id || !target.fields[order ? "order" : "property"]) throw new ConnectionError("malformed");
       return target;
     },
     personal: personalTransport(

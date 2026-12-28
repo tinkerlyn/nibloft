@@ -339,32 +339,22 @@ it("rechecks a concurrent foreground source's growth under the writer lock", asy
   expect(f.calls.bodies).toEqual([]);
 });
 
-it("keeps a pin read-only through guarded view and property revision dispatch", async () => {
+it("keeps a pin read-only through guarded view revision dispatch", async () => {
   const f = await setup();
   const observed: string[] = [];
-  const source = new DatabaseReplica(
-    f.replica,
-    {
-      ...f.transport,
-      supportsViews: () => true,
-      async viewRevisions(_, __, ___, guard) {
-        await guard!();
-        guard!.checkAtDispatch!();
-        observed.push("view");
-        throw new ConnectionError("offline");
-      },
-    },
-    () => async (guard) => async () => {
+  const source = new DatabaseReplica(f.replica, {
+    ...f.transport,
+    supportsViews: () => true,
+    async viewRevisions(_, __, ___, guard) {
       await guard!();
       guard!.checkAtDispatch!();
-      observed.push("property");
+      observed.push("view");
       throw new ConnectionError("offline");
     },
-  );
+  });
   f.wire.bodies = new Map(f.wire.bodies).set("database", source.downloadAdapter());
   await f.pinAndWait();
   expect(observed).toContain("view");
-  expect(observed).toContain("property");
   expect(f.queue.getSnapshot().account.ready).toBe(2);
   expect(await f.replica.read("SELECT id FROM sync_outbox")).toEqual([]);
 });

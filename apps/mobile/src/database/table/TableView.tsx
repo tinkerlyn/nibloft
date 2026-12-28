@@ -32,13 +32,15 @@ export type RendererProps = {
   subItemFolded: ReadonlySet<string>;
   rowActions: RowActions;
   scale: number;
+  /** Opens the editor for a column. Only a table has headers to open it from. */
+  editColumn?: (propertyId: string) => void;
 };
 type Focus = GridPosition & { rowId?: string };
 type Editing = { rowId: string; propertyId: string };
 type Columns = ReturnType<typeof tableColumns>;
 type Column = Columns[number];
 
-export function TableView({ info, source, rows, range, anchor, onRange, groupFold, subItemFold, subItemFolded, rowActions, scale }: RendererProps) {
+export function TableView({ info, source, rows, range, anchor, onRange, groupFold, subItemFold, subItemFolded, rowActions, scale, editColumn }: RendererProps) {
   const { scheme, t, locale, dateOrder } = useAccountPresentation();
   const plugins = usePluginCatalog();
   const [width, setWidth] = useState(375);
@@ -364,14 +366,27 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
       >
         <View style={[styles.flex, { width: tableWidth }]}>
           <View style={{ height: rowHeight }}>
-            {renderColumns(
-              ({ prop }) => (
+            {renderColumns(({ prop }) => {
+              const name = (
                 <Text accessibilityRole="header" numberOfLines={1} style={[styles.header, { color: colors.labelSecondary[scheme] }]}>
                   {prop.name}
                 </Text>
-              ),
-              colors.fillSecondary[scheme],
-            )}
+              );
+              if (!editColumn) return name;
+              return (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={prop.name}
+                  onPress={() => {
+                    stopEditing();
+                    editColumn(prop.id);
+                  }}
+                  style={({ pressed }) => [styles.headerButton, pressed && { backgroundColor: colors.fillPressed[scheme] }]}
+                >
+                  {name}
+                </Pressable>
+              );
+            }, colors.fillSecondary[scheme])}
           </View>
           <RecyclingRows
             source={source}
@@ -527,6 +542,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     justifyContent: "center",
   },
+  headerButton: { flex: 1, justifyContent: "center" },
   header: { paddingHorizontal: space[2], fontSize: typography.contentBody.size, fontWeight: "600" },
   rowContent: { flex: 1, flexDirection: "row", alignItems: "stretch" },
   disclosure: { width: hitTarget.min, alignItems: "center", justifyContent: "center" },

@@ -62,6 +62,7 @@ describe("calendar days", () => {
     expect(calendarProperty([title, notes], {})).toBeUndefined();
     expect(canReschedule(due)).toBe(true);
     expect(canReschedule(created)).toBe(false);
+    expect(canReschedule({ ...due, pending: true })).toBe(false);
     expect(isCalendarDayKey(calendarDayKey("2026-12-19"))).toBe(true);
     expect(isCalendarDayKey("2026-12-19")).toBe(false);
   });

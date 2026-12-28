@@ -97,11 +97,22 @@ export type SetPropertyMeaning = z.infer<typeof setPropertyMeaningInput>;
 
 /** The most rows named when `single` is refused; `total` counts them all. */
 export const SEVERAL_ENTRIES_MAX = 100;
-/** Sent with the 409 `several_entries`: the rows that have more than one entry. */
-export interface SeveralEntries {
-  total: number;
-  rows: { id: string; title: string; entries: number; template?: true; trashed?: true }[];
-}
+/** Sent when it is refused (409 `several_entries`, or the refusal of a device command): the rows that have more than one entry. */
+export const severalEntriesSchema = z.strictObject({
+  total: z.number().int().positive(),
+  rows: z
+    .array(
+      z.strictObject({
+        id,
+        title: z.string(),
+        entries: z.number().int().min(2),
+        template: z.literal(true).optional(),
+        trashed: z.literal(true).optional(),
+      }),
+    )
+    .max(SEVERAL_ENTRIES_MAX),
+});
+export type SeveralEntries = z.infer<typeof severalEntriesSchema>;
 
 /** The settings changed in that way only. A package that adds one (`numberBy`, `role`) adds it here. */
 const MEANING_SETTINGS = ["single", "meaning"] as const satisfies readonly (keyof PropertyMeaningSettings)[];
@@ -114,6 +125,13 @@ export function withStoredMeaning(config: PropertyConfig, stored?: PropertyConfi
     else next[key] = stored[key];
   }
   return next as PropertyConfig;
+}
+
+/** A column's settings with another limit or other meanings, as `setPropertyMeaningInput` describes them. */
+export function setMeaning(config: PropertyConfig, change: Pick<SetPropertyMeaning, "single" | "meaning">): PropertyConfig {
+  const { single: stored, meaning: had = [], ...rest } = config;
+  const meaning = change.meaning ?? had;
+  return { ...rest, ...((change.single ?? stored) && { single: true as const }), ...(meaning.length && { meaning }) };
 }
 
 type Column = Pick<DatabaseProperty, "type" | "config">;

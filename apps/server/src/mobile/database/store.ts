@@ -7,6 +7,7 @@ import {
   type MobileDatabaseChange,
   type MobileDatabaseCursor,
   type MobileDatabasePage,
+  type MobileDatabasePropertyRevisions,
   type MobileDatabaseReset,
 } from "@nibloft/shared";
 import type { Db, DbLike } from "../../db/index.js";
@@ -19,6 +20,8 @@ import type { MobilePrincipal } from "../sessions/store.js";
 import { databaseCheckpoints } from "./checkpoints.js";
 import { canSlice, databaseDeltaProjection, eventFrameKeys, frameDelta } from "./delta.js";
 import { settledDatabaseCommands } from "../commands/database-receipts.js";
+import { propertyRevisions } from "../commands/database.js";
+import { createRevisions } from "../commands/revisions.js";
 import { databaseFrameIndex, type DeltaHead, type FrameDelta, type IndexedFrame } from "./frame-index.js";
 import { MAX_BYTES, MAX_DATABASES, PAGE_BYTES, tooLarge } from "./limits.js";
 import { projectDatabase, selectionAccess, selectionPresentation, type DatabaseSelection } from "./projection.js";
@@ -62,7 +65,12 @@ interface Checkpoint extends Environment {
   permissions: [string, boolean][];
   revisions: Revisions;
   journal?: string;
+  /** Short digests of the column proofs the device has once it applied this. */
+  proofs?: ProofDigests;
 }
+
+type Proofs = NonNullable<MobileDatabasePage["propertyRevisions"]>;
+type ProofDigests = { order?: string; properties: Record<string, string> };
 
 interface Batch {
   checkpoint: Checkpoint;
@@ -86,6 +94,8 @@ interface Batch {
     full: boolean;
     delta?: DeltaHead;
   };
+  /** The proofs that go with the last page, also when it is asked for again. */
+  proofs?: Proofs;
   last?: { offset: number; changes: MobileDatabaseChange[] };
 }
 
@@ -109,6 +119,19 @@ function replyPage(checkpoint: Checkpoint, cursor: MobileDatabaseCursor, changes
     more: false,
     changes,
   };
+}
+
+const shortDigest = (value: string) => createHash("sha256").update(value).digest("base64url").slice(0, 12);
+
+/** The proofs that aren't the ones already sent, and what the device has with them. */
+function changedProofs({ order, properties }: MobileDatabasePropertyRevisions, sent?: ProofDigests) {
+  const digests: ProofDigests = { order: shortDigest(order), properties: {} };
+  const changed: Proofs = { ...(digests.order !== sent?.order && { order }), properties: {} };
+  for (const [id, proof] of Object.entries(properties)) {
+    digests.properties[id] = shortDigest(proof.property + proof.cells);
+    if (digests.properties[id] !== sent?.properties[id]) changed.properties[id] = proof;
+  }
+  return { digests, changed: changed.order || Object.keys(changed.properties).length ? changed : undefined };
 }
 
 interface StoreOptions {
@@ -383,7 +406,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
     mode: Mode,
     limit: number,
     cursor?: MobileDatabaseCursor,
-    pendingCommands?: string[],
+    { pendingCommands, provesProperties }: { pendingCommands?: string[]; provesProperties?: boolean } = {},
   ): MobileDatabasePage {
     return db.transaction((tx) => {
       const principal = authorize(tx);
@@ -401,6 +424,19 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
         if (!pendingCommands || page.more) return page;
         const { user, sessionId } = principal;
         return { ...page, settledCommands: settledDatabaseCommands(tx, selection, user.id, sessionId, generation, seq, [...new Set(pendingCommands)]) };
+      }
+      function currentProofs({ revisions }: Checkpoint) {
+        if (selection.rowId || selection.owner) return;
+        // A change after these frames were read would make the proofs newer than what the device shows. The next pull brings both.
+        if (versions.version(selection.databaseId) !== revisions.source) return;
+        const actor = { userId: principal.user.id, sessionId: principal.sessionId, incarnation: generation };
+        return propertyRevisions({ tx, actor, revisions: createRevisions(actor, secret) }, selection.databaseId);
+      }
+      function finish(page: MobileDatabasePage, checkpoint: Checkpoint, changed?: Proofs, seq = checkpoint.watermark.seq) {
+        const final = withReceipts(page, seq);
+        if (page.more) return final;
+        const proofs = (provesProperties && currentProofs(checkpoint)) || changed;
+        return proofs ? { ...final, propertyRevisions: proofs } : final;
       }
       let batch: Batch | undefined;
       let checkpoint: Checkpoint | undefined;
@@ -493,7 +529,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
               checkpoint.locale === currentLocale() &&
               checkpoint.timeZone === new Intl.DateTimeFormat().resolvedOptions().timeZone
             )
-              return withReceipts(replyPage(checkpoint, cursor!), position.seq);
+              return finish(replyPage(checkpoint, cursor!), checkpoint, undefined, position.seq);
             const built = build(tx, principal, selection, scope, watermark, position, now, mode, key, { checkpoint, id: applied });
             observeMobileWatermark(db, catalog);
             if (!built.checkpoint.count) {
@@ -501,11 +537,14 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
               const { locale, timeZone, revisions, journal } = built.checkpoint;
               const pending = built.pending!;
               index.advance(key, applied, pending.delta, pending.changed);
+              // The cursor stays, and with it the record of what the device has: this reply can get lost.
               const advanced = { ...checkpoint, locale, timeZone, revisions, journal };
+              const proofs = currentProofs(advanced);
               checkpoints.update(applied, principal.sessionId, JSON.stringify(advanced));
               if (batch) batch.checkpoint = advanced;
-              return withReceipts(replyPage(advanced, cursor!), position.seq);
+              return finish(replyPage(advanced, cursor!), advanced, proofs && changedProofs(proofs, checkpoint.proofs).changed, position.seq);
             }
+            if (!built.replace) built.checkpoint.proofs = checkpoint.proofs;
             id = cache(built);
             batch = built;
           }
@@ -533,6 +572,12 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
           after++;
         }
         if (after === selected.checkpoint.count) {
+          const proofs = currentProofs(selected.checkpoint);
+          if (proofs) {
+            const { digests, changed } = changedProofs(proofs, selected.checkpoint.proofs);
+            selected.checkpoint.proofs = digests;
+            selected.proofs = changed;
+          }
           const payload = JSON.stringify(selected.checkpoint);
           checkpoints.save(id!, principal.sessionId, now, payload);
           preservePendingParents(key, selected, pending.expectedHead);
@@ -552,7 +597,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
           selected.pending = undefined;
           selected.last = { offset, changes };
           bytes -= selected.bytes;
-          selected.bytes = pageBytes + Buffer.byteLength(payload) + byteLength(selected.visibleDependencies);
+          selected.bytes = pageBytes + Buffer.byteLength(payload) + byteLength(selected.visibleDependencies) + byteLength(selected.proofs ?? null);
           bytes += selected.bytes;
           selected.expires = Date.now() + RETRY_TTL;
         }
@@ -562,14 +607,15 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
         after = selected.checkpoint.count;
       }
       const next = codec.issue(principal, generation, { batchId: id!, after: after + 1 });
-      return withReceipts(
+      return finish(
         {
           ...replyPage(selected.checkpoint, { ...next, stream: "database" }, changes),
           ...(selected.replace ? { replace: true } : {}),
           staleDependencies: selected.visibleDependencies.filter((id) => versions.version(id) !== selected.originalRevisions.dependencies[id]),
           more: after < selected.checkpoint.count,
         },
-        selected.checkpoint.watermark.seq,
+        selected.checkpoint,
+        selected.proofs,
       );
     });
   }

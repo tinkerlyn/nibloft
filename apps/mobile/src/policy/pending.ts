@@ -123,8 +123,11 @@ function requirements({ command, effect }: Edit, pages: ReadonlyMap<string, Page
     case "row.create":
     case "property.create":
     case "property.update":
+    case "property.setMeaning":
+    case "property.delete":
+    case "properties.reorder":
       return [
-        page(command.payload.databaseId),
+        page(command.type === "properties.reorder" ? command.payload.id : command.payload.databaseId),
         ...(effect.rollupTarget ? [page(effect.rollupTarget, "viewer")] : []),
         ...(command.type === "property.create" && command.payload.type === "relation" && command.payload.config.databaseId
           ? [page(command.payload.config.databaseId, command.payload.twoWay ? "editor" : "viewer")]

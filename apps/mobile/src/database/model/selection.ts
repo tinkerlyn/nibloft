@@ -65,6 +65,13 @@ function readChange(value: unknown): MobileDatabaseChange {
   return change as MobileDatabaseChange & { op: "upsert" };
 }
 
+const proof = (value: unknown) => typeof value === "string" && value.length > 0 && value.length <= 512;
+
+function provesColumnChanges(value: unknown) {
+  const { order, properties } = record(value);
+  return (order === undefined || proof(order)) && Object.values(record(properties)).every((entry) => proof(record(entry).property) && proof(record(entry).cells));
+}
+
 export function readDatabasePage(value: unknown): MobileDatabasePage {
   const page = record(value);
   const watermark = record(page.watermark);
@@ -87,6 +94,7 @@ export function readDatabasePage(value: unknown): MobileDatabasePage {
       (page.more || !Array.isArray(page.settledCommands) || page.settledCommands.length > 16 ||
         new Set(page.settledCommands).size !== page.settledCommands.length ||
         page.settledCommands.some((id) => !mobileCommandIdSchema.safeParse(id).success))) ||
+    (page.propertyRevisions !== undefined && (page.more || !provesColumnChanges(page.propertyRevisions))) ||
     !Array.isArray(page.changes) ||
     page.changes.length > 500
   ) {

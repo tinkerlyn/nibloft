@@ -6,6 +6,7 @@ import type { ViewInfo, ViewWindow } from "../../src/database/model";
 import { tableColumns } from "../../src/database/table/columns";
 import { recycledRowKey, Viewport, viewportRange, type ViewReader } from "../../src/database/table/window";
 import { commitDatabaseCell, createDatabaseRow } from "../../src/database/writes";
+import type { DatabaseProperty } from "../../src/reuse/database";
 import { amount, at, dataset, device, fakeProjection, follow, property, row, selection } from "./fixture";
 
 vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
@@ -455,4 +456,24 @@ it("links a new row to at most the related rows a creation may name, and drops a
   };
   expect(rowDefaults(filtered(20), "me", 1).links?.project).toHaveLength(20);
   expect(rowDefaults(filtered(21), "me", 1).links).toBeUndefined();
+});
+
+it("leaves a column whose new type waits to be sent out of a new row's values, and fills in the others", () => {
+  const options = [{ id: "now", name: "Now", color: "gray" as const }];
+  const when = property("when", "select", "When", { options });
+  const values = (waits: boolean, type: "board" | "table", group?: string) => {
+    const db = infoWith([title, waits ? { ...when, pending: true } : when, notes] as DatabaseProperty[]);
+    const filters = [
+      { propertyId: "text", operator: "is" as const, value: "Kept" },
+      ...(type === "table" ? [{ propertyId: "when", operator: "is" as const, value: "now" }] : []),
+    ];
+    return rowDefaults({ ...db, view: { ...db.view!, type, config: { filters, ...(type === "board" && { groupBy: "when" }) } } }, "me", 1, group).values;
+  };
+  for (const [type, group] of [
+    ["board", "now"],
+    ["table", undefined],
+  ] as const) {
+    expect(values(false, type, group)).toEqual({ when: "now", text: "Kept" });
+    expect(values(true, type, group)).toEqual({ text: "Kept" });
+  }
 });
