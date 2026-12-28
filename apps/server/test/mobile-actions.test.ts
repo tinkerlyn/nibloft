@@ -541,7 +541,7 @@ it("queues page links and body notifications only after the new page commits", a
     expect.objectContaining({ type: "paragraph", content: [expect.objectContaining({ type: "pageLink", attrs: { pageId: childId, title: "Yes" } })] }),
   );
   expect(stored.mock.calls.filter(([pageId]) => pageId === childId)).toHaveLength(1);
-  expect(live).toHaveBeenCalledExactlyOnceWith(workspaceId);
+  expect(live).toHaveBeenCalledExactlyOnceWith(childId);
   expect(await send([submit])).toEqual([outcome]);
   expect(live).toHaveBeenCalledTimes(1);
 });

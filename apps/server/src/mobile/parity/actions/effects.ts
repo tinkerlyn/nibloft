@@ -27,11 +27,9 @@ export async function deliverAction(app: FastifyInstance, eventId: string, effec
         case "row_created":
           app.liveEvents.rowCreated(delivery.rowId);
           break;
-        case "page_created": {
-          const page = db.select({ workspaceId: pages.workspaceId }).from(pages).where(eq(pages.id, delivery.pageId)).get();
-          if (page) app.liveEvents.pageCreated(page.workspaceId);
+        case "page_created":
+          app.liveEvents.pageCreated(delivery.pageId);
           break;
-        }
         case "link": {
           const page = db.select({ id: pages.id, parentId: pages.parentId, title: pages.title }).from(pages).where(eq(pages.id, delivery.pageId)).get();
           if (page?.parentId === delivery.parentId && !hasLinkLine(collab, db, delivery.parentId, page.id))

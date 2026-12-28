@@ -146,3 +146,5 @@ Newest last. Keep this list up to date with each significant change.
   its own counter, and numbers are given in the same transaction as the row.
 - 2026-12-27: somebody a single page is shared with sees the people of that page in the directory, on the web and on their
   devices, no longer everybody in its space.
+- 2026-12-28: somebody a few pages are shared with hears live only of changes to the part they can read, no longer of every
+  change in the space, and an invitation with a lower role counts at once in open pages.
