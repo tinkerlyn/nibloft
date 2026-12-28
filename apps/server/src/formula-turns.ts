@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { hash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { t, type DatabaseProperty } from "@nibloft/shared";
-import type { ComputedCell, ComputedCells, EvaluationRow } from "@nibloft/shared/server/database-evaluation";
+import type { ComputedCell, ComputedCells, EvaluationRow, TakenWork } from "@nibloft/shared/server/database-evaluation";
 import { HttpError } from "./http.js";
 
 /*
@@ -439,9 +439,14 @@ export const inTurn = () => running.getStore() !== undefined;
  * new route that forgets app.reads is noticed; `computingOutside` marks what does so knowingly.
  */
 export const outsideReads = { forbidden: false };
-let outside: { spend?: (units: number) => void } | undefined;
-/** `spend` is told the units of each cell that is computed (formula-work.ts), and stops all of it by throwing. */
-export function computingOutside<T>(compute: () => T, spend?: (units: number) => void): T {
+/**
+ * Told what each computed cell took, the cell itself included, with a name for its column (columnName). Stops all of it
+ * by throwing.
+ */
+export type Spend = (taken: TakenWork, column: string) => void;
+export const columnName = (table: string, propertyId: string) => `${table}\n${propertyId}`;
+let outside: { spend?: Spend } | undefined;
+export function computingOutside<T>(compute: () => T, spend?: Spend): T {
   const before = outside;
   outside = { spend };
   try {
@@ -481,7 +486,7 @@ export function computedCells(
   if (!run) {
     if (outsideReads.forbidden && !outside) throw new Error("Formulas are computed outside a read of the queue: see app.reads (database-reads.ts).");
     const spend = outside?.spend;
-    return { cells: spend && { known: () => undefined, keep: (_row, _id, _cell, units) => spend(units + PER_CELL) }, readRelated };
+    return { cells: spend && { known: () => undefined, keep: (_row, id, _cell, units, days) => spend({ units: units + PER_CELL, days }, columnName(table, id)) }, readRelated };
   }
   const { kept, withheld } = run;
   if (withheld && pass !== "published") return { cells: { known: () => ({ value: { kind: "error", value: messageOf(withheld), limit: true } }), keep: () => {} }, readRelated };

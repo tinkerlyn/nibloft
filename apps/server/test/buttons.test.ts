@@ -1,11 +1,12 @@
+import { randomUUID } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { ButtonConfigInput } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
 import { RUN_FORMULA_WORK } from "../src/buttons.js";
-import { publicForms } from "../src/db/schema.js";
+import { pages, publicForms } from "../src/db/schema.js";
 import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -530,6 +531,94 @@ describe("the formulas of a button's steps", () => {
     expect(res.statusCode, res.body).toBe(200);
     expect((await rowsOf()).find((r) => r.id === id)!.values[col.Montant!]).toBe(90);
     expect((await press(id, [step, step])).json().error).toBe("formulas_too_costly");
+    // A step that doesn't read them has no part in it.
+    const other = { type: "update_row", values: { [col.Montant!]: '{{= prop("Nom").length()}}' } };
+    expect((await press(id, [step, other, other])).statusCode).toBe(200);
+  });
+
+  it("count the days that several cells look up once", async () => {
+    await addColumn("Jours", "formula", { expression: 'dateBetween(prop("Date"), now(), "days")' });
+    const peer = await addColumn("Liens", "relation", { databaseId: db });
+    const linkedTo = async (date: (i: number) => string) => {
+      const linked = [];
+      for (let i = 0; i < 10; i++) linked.push(await addRow({ [col.Nom!]: `L${i}`, [col.Date!]: { start: date(i) } }));
+      return addRow({ [col.Nom!]: "A", [peer]: linked });
+    };
+    const step = { type: "update_row", values: { [col.Montant!]: '{{= prop("Liens").map(current.prop("Jours")).sum()}}' } };
+    const [same, apart] = [await linkedTo(() => "2020-05-05"), await linkedTo((i) => `20${10 + i}-05-05`)];
+    // Two lookups of 10,000 units, or eleven, with what the steps take besides.
+    RUN_FORMULA_WORK.before = 100_000;
+    expect((await press(same, [step, step])).statusCode).toBe(200);
+    expect((await press(apart, [step])).json().error).toBe("formulas_too_costly");
+  });
+
+  describe("over many linked pages", { timeout: 120_000 }, () => {
+    let peer: string;
+    /** Links a new row to that many pages, spread over three years. */
+    const linkedRow = async (count: number) => {
+      const at = new Date();
+      const linked = Array.from({ length: count }, () => randomUUID());
+      const row = (i: number, id: string) => ({ id, workspaceId: team, parentId: db, kind: "row" as const, position: i, createdAt: at, updatedAt: at });
+      app.db.transaction((tx) => {
+        for (const [i, id] of linked.entries()) {
+          const props = { [col.Date!]: { start: new Date(Date.UTC(2025, 5, 1 + ((i * 37) % 1000))).toISOString().slice(0, 10) }, [col.Montant!]: i % 80, [col.Fait!]: i % 3 === 0 };
+          tx.insert(pages).values({ ...row(i, id), title: `Tâche ${i}`, props }).run();
+        }
+      });
+      const id = randomUUID();
+      app.db.insert(pages).values({ ...row(count, id), title: "A", props: { [peer]: linked } }).run();
+      return id;
+    };
+    const update = (expression: string) => ({ type: "update_row", values: { [col.Montant!]: `{{= ${expression}}}` } });
+    beforeEach(async () => {
+      peer = await addColumn("Liens", "relation", { databaseId: db });
+      await addColumn("En retard", "formula", { expression: 'and(prop("Date") < now(), not(prop("Fait")))' });
+      await addColumn("Reste", "formula", { expression: 'dateBetween(prop("Date"), now(), "days")' });
+      await addColumn("Total", "formula", { expression: 'prop("Montant") * 1.2' });
+      await addColumn("Libellé", "formula", { expression: 'prop("Nom") + " (" + formatDate(prop("Date"), "DD MMMM YYYY") + ")"' });
+    });
+    const everyday = [
+      'prop("Liens").filter(current.prop("En retard")).length()',
+      'prop("Liens").map(current.prop("Reste")).sum()',
+      'prop("Liens").map(current.prop("Total")).sum()',
+      'prop("Liens").map(current.prop("Libellé")).join(", ").length()',
+    ];
+
+    it("work for twenty steps with everyday formulas, and read the pages once for each", async () => {
+      const id = await linkedRow(2_000);
+      const twenty = (expression: (i: number) => string) => Array.from({ length: 20 }, (_, i) => update(expression(i)));
+      for (const expression of everyday) {
+        const res = await press(id, twenty(() => expression));
+        expect(res.statusCode, `${expression} ${res.body}`).toBe(200);
+      }
+      const prepare = vi.spyOn(app.db.$client, "prepare");
+      const res = await press(id, twenty((i) => `${everyday[i % 4]} + ${i}`));
+      const loads = prepare.mock.calls.filter(([sql]) => /"props".* from "pages" where \("pages"\."parent_id" = \?/.test(sql));
+      prepare.mockRestore();
+      expect(res.statusCode, res.body).toBe(200);
+      // Each step reads them for its formulas, and again for the row it answers with. The check of all steps is the first one's.
+      expect(loads).toHaveLength(40);
+      expect((await rowsOf()).find((r) => r.id === id)!.values[col.Montant!]).toBeGreaterThan(0);
+    });
+
+    it("work for a step over 5,000 of them", async () => {
+      const id = await linkedRow(5_000);
+      for (const expression of everyday) {
+        const res = await press(id, [update(expression)]);
+        expect(res.statusCode, `${expression} ${res.body}`).toBe(200);
+      }
+    });
+
+    it("are refused before anything is written if the pages have costly ones", async () => {
+      await addColumn("Lourde", "formula", { expression: 'split(padStart("", 1100, "ab,"), ",").map(split(padStart("", 1100, "ab,"), ",").length()).sum()' });
+      const id = await linkedRow(200);
+      const before = await app.db.$count(pages);
+      const add = { type: "add_row", databaseId: db, values: { [col.Nom!]: "Ajoutée" } };
+      const costly = update('prop("Liens").map(current.prop("Lourde")).sum()');
+      for (const steps of [[add, costly], [add, ...Array.from({ length: 19 }, () => costly)]])
+        expect((await press(id, steps)).json()).toMatchObject({ error: "formulas_too_costly", message: expect.stringMatching(/^Les formules de ces étapes/) });
+      expect(await app.db.$count(pages)).toBe(before);
+    });
   });
 
   it("stop a step whose formulas read much more than before", async () => {

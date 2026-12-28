@@ -193,8 +193,9 @@ describe("reads that wait for each other", { timeout: 30_000 }, () => {
     Object.assign(TURN_LIMITS, { firstRun: 0, freshRun: 0, run: 0, longestRun: 0, lookAfter: 0, owed: 0, pause: 1, linger });
     const { read } = queue();
     const log: string[] = [];
-    const ask = (name: string, cells: number, owner = name) =>
+    const ask = (name: string, cells: number, owner = name, asked: Partial<Asked<unknown, string>> = {}) =>
       read(name, 0, {
+        ...asked,
         owner,
         read: () => {
           log.push(name);
@@ -312,11 +313,11 @@ describe("reads that wait for each other", { timeout: 30_000 }, () => {
   });
 
   it("are computed once if they are the same, for those who still have access when it is done", async () => {
-    const { runs, read } = queue();
-    const first = read("first", 300);
+    const { log, ask } = counted();
+    const first = ask("first", 5);
     let open = true;
     const visitors = Array.from({ length: 50 }, (_, i) =>
-      read("link", 600, {
+      ask("link", 20, "link", {
         same: "table",
         access: () => {
           // The first of them, who it is computed for at first, and another one.
@@ -329,11 +330,12 @@ describe("reads that wait for each other", { timeout: 30_000 }, () => {
     open = false;
     const answers = await settled;
     expect(answers.map(({ status }) => status)).toEqual(answers.map((_, i) => (i % 25 ? "fulfilled" : "rejected")));
-    expect(runs.get("link")).toBeLessThan(8);
+    // One run for each cell, and the one that has them all.
+    expect(log.filter((name) => name === "link")).toHaveLength(21);
     // Someone without access doesn't join.
-    const long = read("first", 600);
-    const joining = read("link", 20, { same: "table" });
-    await expect(read("link", 20, { same: "table", access: () => { throw new Error("no access"); } })).rejects.toThrow("no access");
+    const long = ask("first", 5);
+    const joining = ask("link", 1, "link", { same: "table" });
+    await expect(ask("link", 1, "link", { same: "table", access: () => { throw new Error("no access"); } })).rejects.toThrow("no access");
     await Promise.all([long, joining]);
   });
 

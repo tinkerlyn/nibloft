@@ -18,10 +18,12 @@ import {
   type RunButtonInput,
   type RunButtonResult,
 } from "@nibloft/shared";
+import { NEW_DAYS, type TakenWork } from "@nibloft/shared/server/database-evaluation";
 import type { DbLike } from "./db/index.js";
 import { pages, users } from "./db/schema.js";
 import { readContent, type Collab, type ProseMirrorNode } from "./collab.js";
 import { canReadAs, evaluateExpressions, listProperties, getRowPage, toRow } from "./databases.js";
+import type { Spend } from "./formula-turns.js";
 import { withPluginFormulaScope } from "./plugin-policy.js";
 import { getPageMeta } from "./pages.js";
 import { requirePageRole } from "./permissions.js";
@@ -36,9 +38,35 @@ const WEBHOOK_TIMEOUT_MS = 10_000;
 /**
  * What all formulas of one press of a button, or one run of an automation, may take together, in units (formula-work.ts):
  * worked out for every step before the first one changes anything, and while the steps run. The second is larger, since
- * the steps change what the formulas read. Together about a second at worst.
+ * the steps change what the formulas read. Costly formulas that take all of both hold the server for about 0.7 s on an
+ * Apple M3 Pro. Reading the linked pages comes on top, about 0.07 s for 2,000 of them, once per step.
+ *
+ * Twenty steps that each go through 2,000 linked pages with everyday formulas take up to about 130 million.
  */
-export const RUN_FORMULA_WORK = { before: 100_000_000, during: 150_000_000 };
+export const RUN_FORMULA_WORK = { before: 400_000_000, during: 600_000_000 };
+
+/** Blocks of days the calendar keeps the time difference of (formula-calendar.ts). */
+const KEPT_DAYS = 8_192;
+
+/**
+ * What cells take when many are computed after each other: the days that several of them read are looked up once.
+ * A cell's own allowance counts them each time, so that its result never depends on the cells before it.
+ */
+function sharedWork() {
+  const known = new Map<number, number>();
+  return ({ units, days }: TakenWork) => {
+    let lookups = 0;
+    for (const [day, count] of days ?? []) {
+      const before = known.get(day) ?? 0;
+      units -= count * NEW_DAYS;
+      if (count <= before) continue;
+      lookups += count - before;
+      if (known.size >= KEPT_DAYS) known.clear();
+      known.set(day, count);
+    }
+    return { units, days: lookups * NEW_DAYS };
+  };
+}
 
 /** A button block's settings, found in its page's content by id. */
 export function findButtonBlock(collab: Collab | null, db: DbLike, pageId: string, blockId: string): ButtonConfig | null {
@@ -269,18 +297,48 @@ export function* buttonExecution(
   const result: RunButtonResult = { open: null, created: [] };
   /** What the formulas of the steps gave since the last operation, which may have changed what they read. */
   const computed = new Map<string, FormulaResult | FormulaError | null>();
-  let spent = 0;
-  const compute = (expressions: string[], allowance: number) => {
+  const shared = sharedWork();
+  const tooCostly = () => new HttpError(400, "formulas_too_costly", t("button.formulasTooCostly"));
+  const compute = (expressions: string[], spend: Spend, reads?: (expression: string, columns: string[]) => void) => {
     const missing = [...new Set(expressions)].filter((expression) => !computed.has(expression));
     if (!missing.length) return;
-    const spend = (units: number) => {
-      spent += units;
-      if (spent > allowance) throw new HttpError(400, "formulas_too_costly", t("button.formulasTooCostly"));
-    };
     const results = withPluginFormulaScope(db, ctx.pageId, () =>
-      evaluateExpressions(db, missing, ctx.row ?? null, canReadAs(db, user.id), { now: formulaNow, spend }),
+      evaluateExpressions(db, missing, ctx.row ?? null, canReadAs(db, user.id), { now: formulaNow, spend, reads }),
     );
     for (const [expression, value] of results) computed.set(expression, value);
+  };
+  /** Computes the formulas of all steps at once, and refuses them if they would take too long one step after the other. */
+  const check = () => {
+    const operations = config.steps.flatMap(formulasOf);
+    const perColumn = new Map<string, number>();
+    const columnsOf = new Map<string, string[]>();
+    let total = 0;
+    const add = (units: number) => {
+      total += units;
+      if (total > RUN_FORMULA_WORK.before) throw tooCostly();
+    };
+    compute(
+      operations.flat(),
+      (taken, column) => {
+        const { units, days } = shared(taken);
+        perColumn.set(column, (perColumn.get(column) ?? 0) + units);
+        add(units + days);
+      },
+      (expression, columns) => columnsOf.set(expression, columns),
+    );
+    // Each operation computes its formulas anew, with all they read.
+    const once = new Set<string>();
+    for (const expressions of operations)
+      for (const column of new Set(expressions.flatMap((expression) => columnsOf.get(expression) ?? []))) {
+        if (once.has(column)) add(perColumn.get(column) ?? 0);
+        once.add(column);
+      }
+  };
+  let spent = 0;
+  const spendDuring: Spend = (taken) => {
+    const { units, days } = shared(taken);
+    spent += units + days;
+    if (spent > RUN_FORMULA_WORK.during) throw tooCostly();
   };
   /** The formulas computed together: those of what the step running now writes in one operation. */
   let together: string[] = [];
@@ -290,7 +348,7 @@ export function* buttonExecution(
    */
   const formula = (expression: string) => {
     if (anonymous) return "";
-    compute([expression, ...together], RUN_FORMULA_WORK.during);
+    compute([expression, ...together], spendDuring);
     const value = computed.get(expression)!;
     if (value instanceof FormulaError)
       throw new HttpError(400, "bad_formula", t("button.formulaFailed", { expression: expression.trim(), message: value.message }));
@@ -385,24 +443,7 @@ export function* buttonExecution(
     }
   }
 
-  if (!anonymous) {
-    // Every operation has its formulas computed anew: the same ones count each time, without being computed again here.
-    const measured = new Map<string, number>();
-    let total = 0;
-    for (const expressions of config.steps.flatMap(formulasOf)) {
-      const name = JSON.stringify(expressions);
-      let units = measured.get(name);
-      if (units === undefined) {
-        spent = 0;
-        for (const expression of expressions) computed.delete(expression);
-        compute(expressions, RUN_FORMULA_WORK.before - total);
-        measured.set(name, (units = spent));
-      }
-      total += units;
-      if (total > RUN_FORMULA_WORK.before) throw new HttpError(400, "formulas_too_costly", t("button.formulasTooCostly"));
-    }
-    spent = 0;
-  }
+  if (!anonymous) check();
 
   for (const [i, step] of config.steps.entries()) {
     if (anonymous && !PUBLIC_STEPS.includes(step.type)) continue;

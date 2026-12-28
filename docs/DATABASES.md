@@ -162,9 +162,17 @@ answer. What would filter or sort by them, such as a query or the export of a vi
 
 Not in the queue: the formulas in the steps of a button or an automation, which belong to the change the steps make. All of
 one press or run have an allowance together, linked pages with formulas included (`RUN_FORMULA_WORK` in
-`apps/server/src/buttons.ts`): 100 million units for all steps, worked out before the first one changes anything, and 150
-million while the steps run, since they change what the formulas read. That is about a second at worst. Beyond, the button
-is refused with a message, and an automation stops and shows it as its last error.
+`apps/server/src/buttons.ts`): 400 million units for all steps, worked out before the first one changes anything, and 600
+million while the steps run, since they change what the formulas read. Beyond, the button is refused with a message, and an
+automation stops and shows it as its last error. Twenty steps that each go through 2,000 linked pages with everyday
+formulas (overdue, days left, totals, a list of labels) take up to about 130 million. Days whose time difference several
+cells look up count once here, since the calendar keeps them; the allowance of a cell counts them each time, so that its
+result never depends on other cells.
+
+Measured on an Apple M3 Pro, in processor time: costly formulas are refused after 0.3 s, and those of a press that takes
+all of both allowances hold the server for about 0.7 s. Reading the linked pages comes on top, about 0.07 s for 2,000 of
+them, once per step. On the web, other requests are answered between the steps; an automation, or a button pressed on the
+iPad, runs all its steps at once: 1.4 to 2 s for twenty steps with 2,000 linked pages each.
 
 ### Filtering by a formula without a value
 

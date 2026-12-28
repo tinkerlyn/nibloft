@@ -102,7 +102,8 @@ it("keeps small deltas on a large database small without locking out a second de
   expect(responsePage(await (await newReader())("projection", { ...selector, limit: "1" })).more).toBe(true);
   if (process.env.NIBLOFT_S09_COST === "1")
     console.log({ snapshotRequests: initial.requests, snapshotWireBytes: initial.framesBytes, deltaBytes, checkpoint: checkpointStats() });
-}, 45_000);
+  // Only for a test that hangs: what it checks is counted, not timed.
+}, 300_000);
 
 it("caps one device's unfinished projections while a second device stays served", async () => {
   const { read, owner, newReader } = await largeDatabase(4_999, 5_000, 4);

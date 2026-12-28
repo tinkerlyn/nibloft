@@ -49,10 +49,11 @@ import {
   UnknownFormulaFunction,
   type EvaluationRow,
   type ServerEvaluationEnvironment,
+  type TakenWork,
 } from "@nibloft/shared/server/database-evaluation";
 import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages, users } from "./db/schema.js";
-import { computedCells, computingOutside, stampOf, turnNow, type Pass } from "./formula-turns.js";
+import { columnName, computedCells, computingOutside, stampOf, turnNow, type Pass, type Spend } from "./formula-turns.js";
 import { HttpError, notFound } from "./http.js";
 import { getChain, getPageRole, isTrashed, requirePageRole } from "./permissions.js";
 import { pluginFormulaPolicy, requirePluginRequestPage, withPluginFormulaScope } from "./plugin-policy.js";
@@ -458,6 +459,7 @@ export function enrichRows(
 
   // Names this database among those one read may compute, with the databases it links to.
   const table = properties[0]!.id;
+  const linkedTable = (databaseId: string) => `${table} linked ${databaseId}`;
   const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
   type TargetRow = { row: DatabaseRow; evaluation?: EvaluationInput<EvaluationRelatedRow> };
   type Target = { rows: Map<string, TargetRow>; input: EvaluationRelatedDatabase };
@@ -499,7 +501,7 @@ export function enrichRows(
       const columns = relatedFormulas(derived, databaseId, props, parseCached);
       if (columns.size) {
         const environment = evaluationEnvironment(db, timeZone, now, relatedEvaluation?.personName);
-        const { cells } = computedCells(pass, `${table} linked ${databaseId}`, () => stampOf([surroundings(environment, databaseId), props, [...columns]]), ownStamp);
+        const { cells } = computedCells(pass, linkedTable(databaseId), () => stampOf([surroundings(environment, databaseId), props, [...columns]]), ownStamp);
         withPluginFormulaScope(db, databaseId, () => evaluateServerRelatedFormulas({ ...environment, properties: props, rows: targetRows, columns, cells }));
       }
       const byId = new Map<string, TargetRow>(targetRows.map((row) => [row.id, { row }]));
@@ -595,7 +597,7 @@ export function enrichRows(
       if (found?.kind !== "available") continue;
       const { rows, input } = found.value;
       const clones = new Map([...rows].map(([key, { row }]) => [key, { ...row, values: { ...row.values } }]));
-      const { cells } = computedCells("clock", `${table} linked ${id}`, () => stampOf([surroundings(environment, id), input.properties, [...selected]]), ownStamp);
+      const { cells } = computedCells("clock", linkedTable(id), () => stampOf([surroundings(environment, id), input.properties, [...selected]]), ownStamp);
       withPluginFormulaScope(db, id, () =>
         evaluateServerRelatedFormulas({ ...environment, properties: input.properties, rows: [...clones.values()], columns: selected, cells }),
       );
@@ -634,7 +636,16 @@ export function enrichRows(
       ((row.values[config.relationPropertyId!] as string[] | null) ?? []).some((id) => isLimitError(found.value.rows.get(id)?.row.values[config.targetPropertyId!]))
     );
   };
-  return { related, rollupTargets: targets, undecided };
+  /** The columns computed for a formula column, here and in linked databases, by columnName. */
+  const columnsFor = (propertyId: string): string[] => {
+    const own = columnsToCompute(properties, [propertyId]);
+    const reading = properties.filter((p) => own.has(p.id) || p.type === "relation");
+    const linked = [...targetCache].flatMap(([id, found]) =>
+      found.kind === "available" ? [...relatedFormulas(reading, id, found.value.input.properties, parseCached)].map((column) => columnName(linkedTable(id), column)) : [],
+    );
+    return [...[...own].map((column) => columnName(table, column)), ...linked];
+  };
+  return { related, rollupTargets: targets, undecided, columnsFor };
 }
 
 /** The columns a view is filtered and sorted by. */
@@ -1016,13 +1027,14 @@ export const canReadAs =
  * Computes expressions as formula columns of a row would (its columns, relations and rollups included), or with no
  * columns at all when there is no row. One that is wrong or fails has a FormulaError. For buttons and automations, inside
  * the transaction that carries out their steps, and so outside the queue: `spend` bounds it (computingOutside).
+ * `reads` is told the columns each expression had computed, itself included, by the names `spend` has for them.
  */
 export function evaluateExpressions(
   db: DbLike,
   expressions: string[],
   row: { databaseId: string; id: string } | null,
   canRead: CanRead,
-  { now, spend }: { now?: () => number; spend?: (units: number) => void } = {},
+  { now, spend, reads }: { now?: () => number; spend?: Spend; reads?: (expression: string, columns: string[]) => void } = {},
 ): Map<string, FormulaResult | FormulaError | null> {
   const results = new Map<string, FormulaResult | FormulaError | null>();
   const attempt = (expression: string, compute: () => FormulaResult | null) => {
@@ -1038,9 +1050,10 @@ export function evaluateExpressions(
       throw new FormulaError(t("formula.error.unknownColumn", { name }));
     };
     for (const expression of expressions) {
-      const taken = { units: 0 };
+      const taken: TakenWork = { units: 0 };
       attempt(expression, () => computeFormula(parseCached(expression), unknown, { now }, taken));
-      spend?.(taken.units);
+      spend?.(taken, expression);
+      reads?.(expression, [expression]);
     }
     return results;
   }
@@ -1053,7 +1066,10 @@ export function evaluateExpressions(
   });
   const rows = page ? [toRow(page, properties)] : [];
   const all = [...properties, ...temporary];
-  if (page) computingOutside(() => enrichRows(db, all, rows, canRead, { now, columns: columnsToCompute(all, temporary.map((p) => p.id)) }), spend);
+  if (page) {
+    const { columnsFor } = computingOutside(() => enrichRows(db, all, rows, canRead, { now, columns: columnsToCompute(all, temporary.map((p) => p.id)) }), spend);
+    if (reads) for (const { id, config } of temporary) reads(config.expression!, columnsFor?.(id) ?? []);
+  }
   for (const { id, config } of temporary)
     attempt(config.expression!, () => {
       parseCached(config.expression!);

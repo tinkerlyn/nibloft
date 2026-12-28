@@ -16,6 +16,7 @@ import {
   type FormulaOperations,
   type FormulaResult,
 } from "./formula.js";
+import type { TakenWork } from "./formula-work.js";
 import { tIn, type Locale } from "./i18n/index.js";
 
 /** Bump when a change can alter previously computed values or their meaning. */
@@ -79,8 +80,11 @@ export interface ComputedCell {
 export interface ComputedCells {
   /** The cell if it was computed before with the same values. */
   known(row: EvaluationRow, propertyId: string): ComputedCell | undefined;
-  /** A cell that wasn't known, with the units it took (formula-work.ts), those of other columns it reads left out. */
-  keep(row: EvaluationRow, propertyId: string, cell: ComputedCell, units: number): void;
+  /**
+   * A cell that wasn't known, with the units it took (formula-work.ts), those of other columns it reads left out, and
+   * the days it looked up.
+   */
+  keep(row: EvaluationRow, propertyId: string, cell: ComputedCell, units: number, days?: TakenWork["days"]): void;
 }
 
 export type EvaluationIncomplete = { kind: "unavailable" } | { kind: "unknown-function"; name: string };
@@ -288,7 +292,7 @@ function fillFormulas(
       evaluated.set(prop.id, true);
       return known.value;
     }
-    const taken = cells && { units: 0 };
+    const taken: TakenWork = { units: 0 };
     const read = record?.(prop.id);
     let issue: EvaluationIncomplete | undefined;
     const mark = writeToRaw
@@ -329,7 +333,7 @@ function fillFormulas(
     result.values[prop.id] = value;
     if (!writeToRaw) setIncomplete(result, prop.id, issue);
     evaluated.set(prop.id, true);
-    if (cells) cells.keep(row, prop.id, { value, issue }, taken!.units);
+    if (cells) cells.keep(row, prop.id, { value, issue }, taken.units, taken.days);
     return value;
   };
 

@@ -14,8 +14,8 @@ export interface FormulaWork<Pattern = unknown> {
   patterns?: Map<string, Pattern>;
   /** The dates this cell has read. */
   dates?: Set<number>;
-  /** The days whose time difference this cell has looked up, in blocks of four. */
-  days?: Set<number>;
+  /** The days whose time difference this cell has looked up, in blocks of four, with the lookups it paid for each. */
+  days?: Map<number, number>;
   /** The cell is computed: others can take over its patterns, with what was learnt about them. */
   done: boolean;
 }
@@ -26,6 +26,18 @@ export interface FormulaWork<Pattern = unknown> {
  */
 export const CELL_WORK = 30_000_000;
 export const PATTERNS_WORK = 10_000_000;
+
+/**
+ * Finding the time difference of days a cell hasn't met yet. The calendar keeps those of the last 8,192 blocks of days
+ * for all cells: what counts many cells together can count these once (TakenWork).
+ */
+export const NEW_DAYS = 10_000;
+
+/** What a cell took: its units, and among them the lookups of days, by block. */
+export interface TakenWork {
+  units: number;
+  days?: ReadonlyMap<number, number>;
+}
 
 export const formulaWork = (): FormulaWork<never> => ({ left: CELL_WORK, patternsLeft: PATTERNS_WORK, patterns: undefined, dates: undefined, days: undefined, done: false });
 

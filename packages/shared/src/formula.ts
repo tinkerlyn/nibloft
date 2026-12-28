@@ -2,7 +2,7 @@ import { collator, dateTimeFormat, intlLocale, numberFormat, t, tIn, type Locale
 import { formulaCalendar } from "./formula-calendar.js";
 import { MAX_PATTERN_TEXT, patternMatches, patternReplace, patternTest, PatternWorkError, type PatternWork } from "./formula-pattern.js";
 import { PatternSyntaxError } from "./formula-pattern-syntax.js";
-import { CELL_WORK, compareWork, endFormulaWork, formulaWork, searchWork, splitText, textFinder, type FormulaWork } from "./formula-work.js";
+import { CELL_WORK, compareWork, endFormulaWork, formulaWork, NEW_DAYS, searchWork, splitText, textFinder, type FormulaWork, type TakenWork } from "./formula-work.js";
 /**
  * Formula language for database columns.
  *
@@ -403,8 +403,6 @@ const LOWER_CASE = 1;
 const UPPER_CASE = 3;
 const OTHER_CASE = 15;
 const LONGER_CASE = 30;
-/** Finding the time difference of days it hasn't met yet. */
-const NEW_DAYS = 10_000;
 const DAYS = 4 * 86_400_000;
 
 type LazyArguments = ((vars?: Record<string, FValue>) => FValue)[];
@@ -473,9 +471,9 @@ function createFormulaOperations(
   function onDay(time: number, work: FormulaWork, lookups = 1) {
     if (Number.isNaN(time)) return;
     const day = Math.floor(time / DAYS);
-    const days = (work.days ??= new Set());
+    const days = (work.days ??= new Map());
     if (days.has(day)) return;
-    days.add(day);
+    days.set(day, lookups);
     spend(work, NEW_DAYS * lookups);
   }
 
@@ -1135,12 +1133,15 @@ function createFormulaOperations(
   }
 
   /** Each computation has an allowance of its own, whatever else the caller computes with the same context. */
-  function withWork<T>(use: (work: FormulaWork) => T, taken?: { units: number }): T {
+  function withWork<T>(use: (work: FormulaWork) => T, taken?: TakenWork): T {
     const work = formulaWork();
     try {
       return use(work);
     } finally {
-      if (taken) taken.units = CELL_WORK - work.left;
+      if (taken) {
+        taken.units = CELL_WORK - work.left;
+        taken.days = work.days;
+      }
       endFormulaWork(work);
     }
   }
@@ -1150,7 +1151,7 @@ function createFormulaOperations(
     withWork((work) => ev(node, undefined, getProp, { ...ctx, work, lists: undefined }));
 
   /** What a formula cell shows: like toFormulaResult(evaluateFormula(…)), with one allowance for both. `taken` gets what it took. */
-  const computeFormula = (node: FormulaNode, getProp: ReadProperty, ctx: FormulaContext = {}, taken?: { units: number }): FormulaResult | null =>
+  const computeFormula = (node: FormulaNode, getProp: ReadProperty, ctx: FormulaContext = {}, taken?: TakenWork): FormulaResult | null =>
     withWork((work) => resultOf(ev(node, undefined, getProp, { ...ctx, work, lists: undefined }), work), taken);
 
   const toFormulaResult = (v: FValue): FormulaResult | null => withWork((work) => resultOf(v, work));
