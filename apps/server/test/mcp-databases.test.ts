@@ -490,6 +490,104 @@ describe("building a tracker through MCP alone", () => {
     expect(read.columns[1]).toMatchObject({ name: "Assignee", oneEntryOnly: true, meaning: ["task.assignee"] });
     await client.close();
   });
+
+  it("takes back the other side of a relation with a database it couldn't make, so that the corrected call works", async () => {
+    const client = await connect(await token(boris, [personal]));
+    const projects = await done(client, "create_database", { spaceId: personal, title: "Projects" });
+    const before = await load(projects.id);
+    const items = (formula: string) => ({
+      spaceId: personal,
+      title: "Items",
+      columns: [
+        { name: "Estimate", type: "number" },
+        { name: "Project", type: "relation", targetDatabaseId: projects.id, otherSideName: "Items" },
+        { name: "Double", type: "formula", formula },
+      ],
+    });
+    expect(await refused(client, "create_database", items('prop("Estimat") * 2'))).toContain('Column "Double"');
+    expect((await load(projects.id)).properties).toEqual(before.properties);
+    await done(client, "create_database", items('prop("Estimate") * 2'));
+    expect(prop(await load(projects.id), "Items").type).toBe("relation");
+    await client.close();
+  });
+
+  it("makes the calls on one database take turns: none undoes another", async () => {
+    const client = await connect(await token(boris, [personal]));
+    const items = await done(client, "create_database", { spaceId: personal, title: "Items", columns: [{ name: "Tag", type: "select", options: ["A"] }] });
+    await Promise.all(["X", "Y", "Z"].map((name) => done(client, "update_options", { databaseId: items.id, column: "Tag", add: [name] })));
+    expect(prop(await load(items.id), "Tag").config.options!.map((o) => o.name).sort()).toEqual(["A", "X", "Y", "Z"]);
+    await client.close();
+  });
+
+  it("asks before it ends what Nibloft uses a column for, and says what that is", async () => {
+    const client = await connect(await token(boris, [personal]));
+    const items = await done(client, "create_database", {
+      spaceId: personal,
+      title: "Items",
+      columns: [
+        { name: "Who", type: "person" },
+        { name: "Due", type: "date" },
+        { name: "Note", type: "text" },
+      ],
+    });
+    const meaning = async (name: string, change: object) =>
+      ok(await boris.put(`/api/databases/${items.id}/properties/${prop(await load(items.id), name).id}/meaning`, change));
+    await meaning("Who", { single: true, meaning: ["task.assignee"] });
+    await meaning("Due", { meaning: ["task.due"] });
+    const before = await load(items.id);
+
+    const retype = { databaseId: items.id, column: "Who", type: "text" };
+    const asked = await refused(client, "update_column", retype);
+    expect(asked).toContain(tIn("en", "property.oneEntryEnds"));
+    expect(asked).toContain(tIn("en", "property.usedBy", { features: tIn("en", "property.usedBy.task") }));
+    expect(asked).toContain('"confirm": true');
+    const deletion = { databaseId: items.id, column: "Due" };
+    expect(await refused(client, "delete_column", deletion)).toContain(tIn("en", "property.usedBy.task"));
+    expect((await load(items.id)).properties).toEqual(before.properties);
+
+    await done(client, "update_column", { ...retype, confirm: true });
+    await done(client, "delete_column", { ...deletion, confirm: true });
+    // A column Nibloft doesn't use needs no confirmation.
+    await done(client, "update_column", { databaseId: items.id, column: "Note", type: "url" });
+    await done(client, "delete_column", { databaseId: items.id, column: "Note" });
+    const database = await load(items.id);
+    expect(prop(database, "Who")).toMatchObject({ type: "text" });
+    expect(prop(database, "Who").config.meaning).toBeUndefined();
+    expect(database.properties.map((p) => p.name)).not.toContain("Due");
+    await client.close();
+  });
+
+  it("says that a relation filter takes a title when it is given a row's id", async () => {
+    const client = await connect(await token(boris, [personal]));
+    const projects = await done(client, "create_database", { spaceId: personal, title: "Projects", titleColumn: "Name" });
+    const items = await done(client, "create_database", {
+      spaceId: personal,
+      title: "Items",
+      columns: [{ name: "Project", type: "relation", targetDatabaseId: projects.id }],
+    });
+    const linked = (await done(client, "add_database_row", { databaseId: projects.id, values: { Name: "Website" } })).id;
+    const unlinked = (await done(client, "add_database_row", { databaseId: projects.id, values: { Name: "Shop" } })).id;
+    await done(client, "add_database_row", { databaseId: items.id, values: { Project: [linked] } });
+
+    const filter = (value: string) => ({ filters: [{ column: "project", operator: "contains", value }] });
+    for (const [rowId, title] of [
+      [linked, "Website"],
+      [unlinked, "Shop"],
+    ]) {
+      for (const [tool, args] of [
+        ["create_view", { name: "By id" }],
+        ["query_database", {}],
+      ] as const) {
+        const text = await refused(client, tool, { databaseId: items.id, ...args, ...filter(rowId!) });
+        expect(text).toContain("compares titles");
+        expect(text).toContain(`"${title}"`);
+      }
+    }
+    expect((await load(items.id)).views.map((v) => v.name)).not.toContain("By id");
+    expect((await done(client, "query_database", { databaseId: items.id, ...filter("Website") })).rows).toHaveLength(1);
+    await done(client, "create_view", { databaseId: items.id, name: "Website", ...filter("Website") });
+    await client.close();
+  });
 });
 
 describe("who may shape a database through MCP", () => {
@@ -642,6 +740,48 @@ describe("who may shape a database through MCP", () => {
       await refused(client, "create_database", { spaceId: team, title: "No", columns: [{ name: "A", type: "text" }] });
       await client.close();
     }
+  });
+
+  it("create_database: what couldn't be made whole stays, both sides, for whoever may not trash it", async () => {
+    const page = ok(await boris.post("/api/pages", { workspaceId: team, title: "Room" })).page.id;
+    await share(page, "editor");
+    await share(projects, "editor");
+    const client = await connect(bearer);
+    const text = await refused(client, "create_database", {
+      spaceId: team,
+      parentId: page,
+      title: "Mine",
+      columns: [
+        { name: "Project", type: "relation", targetDatabaseId: projects, otherSideName: "Mine" },
+        { name: "Broken", type: "formula", formula: 'prop("Nope")' },
+      ],
+    });
+    expect(text).toContain("was made without all columns");
+    const made = /database (\S+) was made/.exec(text)![1]!;
+    expect((await load(made)).properties.map((p) => p.name)).toContain("Project");
+    expect(prop(await load(projects), "Mine").config.databaseId).toBe(made);
+    await client.close();
+  });
+
+  it("sets a rollup up over a database only for who has a role on it, also through the API", async () => {
+    await share(items, "editor");
+    const database = await load(items);
+    const relationPropertyId = prop(database, "Project").id;
+    const other = await load(projects);
+    const key = prop(other, "Key").id;
+    const rollup = (targetPropertyId: string) => ({ name: "Keys", type: "rollup", config: { relationPropertyId, targetPropertyId } });
+    // A column that exists and one that doesn't are answered alike.
+    for (const target of [key, "nothing"]) expect((await ada.post(`/api/databases/${items}/properties`, rollup(target))).statusCode).toBe(404);
+    expect(prop(await load(items), "Keys")).toBeUndefined();
+
+    ok(await boris.post(`/api/databases/${items}/properties`, rollup(key)));
+    const at = `/api/databases/${items}/properties/${prop(await load(items), "Keys").id}`;
+    const config = (targetPropertyId: string, rollupFunction: string) => ({ config: { relationPropertyId, targetPropertyId, rollupFunction } });
+    // What it reads stays: its name and function are an editor's to change.
+    ok(await ada.patch(at, { name: "Project keys" }));
+    ok(await ada.patch(at, config(key, "count_all")));
+    expect((await ada.patch(at, config(other.properties[0]!.id, "count_all"))).statusCode).toBe(404);
+    ok(await boris.patch(at, config(other.properties[0]!.id, "count_all")));
   });
 
   it("leaves a locked database as it is", async () => {

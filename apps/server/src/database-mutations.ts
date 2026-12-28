@@ -55,12 +55,15 @@ export function requireViewEditor(db: DbLike, userId: string, databaseId: string
   return access;
 }
 
-/** Checks the settings of a rollup against the columns of its database. */
-function checkRollupConfig(db: DbLike, properties: DatabaseProperty[], config: PropertyConfig) {
+/** Checks the settings of a rollup against the columns of its database. `before`: what the rollup was until now. */
+function checkRollupConfig(db: DbLike, userId: string, properties: DatabaseProperty[], config: PropertyConfig, before?: PropertyConfig) {
   if (!config.relationPropertyId) return;
   const relation = properties.find((p) => p.id === config.relationPropertyId);
   if (relation?.type !== "relation") throw new HttpError(400, "bad_rollup", t("error.rollupRelation"));
   if (config.targetPropertyId) {
+    // Setting a rollup up over a database takes seeing it. Its name and function can change without.
+    const same = config.relationPropertyId === before?.relationPropertyId && config.targetPropertyId === before?.targetPropertyId;
+    if (!same) requireDatabase(db, userId, relation.config.databaseId!, "viewer");
     requirePluginRequestPage(db, relation.config.databaseId!);
     const target = listProperties(db, relation.config.databaseId!).find((p) => p.id === config.targetPropertyId);
     if (!target || target.type === "rollup" || target.type === "relation") {
@@ -99,7 +102,7 @@ export function createDatabaseProperty(
   } else {
     delete config.plugin;
   }
-  if (input.type === "rollup") checkRollupConfig(db, listProperties(db, databaseId), config);
+  if (input.type === "rollup") checkRollupConfig(db, userId, listProperties(db, databaseId), config);
   if (input.type === "formula" && config.expression?.trim()) checkFormula(listProperties(db, databaseId), null, config.expression);
   const nextPos = (databaseId: string) =>
     (db
@@ -184,7 +187,7 @@ export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: s
   if (input.config) input.config = withStoredMeaning(input.config, input.type && input.type !== prop.type ? undefined : prop.config);
   // So is a plugin column's type.
   if (input.config && prop.type === "plugin") input.config = { ...input.config, plugin: prop.config.plugin };
-  if (input.config && prop.type === "rollup") checkRollupConfig(db, properties, input.config);
+  if (input.config && prop.type === "rollup") checkRollupConfig(db, userId, properties, input.config, prop.config);
   if (input.config?.expression?.trim() && prop.type === "formula" && input.config.expression !== prop.config.expression) {
     checkFormula(properties, prop.id, input.config.expression);
   }

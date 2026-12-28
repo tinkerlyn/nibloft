@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
-import type { DatabaseProperty, DatabaseRow, RelatedRow } from "@nibloft/shared";
+import type { DatabaseProperty, DatabaseRow, PageDetail, RelatedRow } from "@nibloft/shared";
 
 /** What the files of MCP tools share (mcp.ts and mcp-*.ts). */
 
@@ -50,9 +50,27 @@ export const filterSchema = z.object({
     .unknown()
     .optional()
     .describe(
-      "Text, number, option name, a date (2026-11-15, today, tomorrow, one_week_ago…), between: 2026-11-01/2026-11-30; within (relative to today): this:week, this:month, past:7:day, next:2:week…; person: a user id or me.",
+      "Text, number, option name, a date (2026-11-15, today, tomorrow, one_week_ago…), between: 2026-11-01/2026-11-30; within (relative to today): this:week, this:month, past:7:day, next:2:week…; relation: a part of the linked row's title, not its id; person: a user id or me.",
     ),
 });
+
+const PAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const looksLikeId = (value: unknown): value is string => typeof value === "string" && PAGE_ID.test(value);
+
+/** A relation filter compares the titles of the linked rows, so a row's id would match nothing: said instead. */
+export async function assertNotRowId(call: Call, where: string, value: unknown, related: Record<string, RelatedRow> = {}) {
+  for (const id of [value].flat()) {
+    if (!looksLikeId(id) || Object.values(related).some((row) => row.title.includes(id))) continue;
+    const title =
+      related[id]?.title ??
+      (await call<{ page: PageDetail }>("GET", `/pages/${id}`).then(
+        ({ page }) => page.title,
+        () => undefined,
+      ));
+    const instead = title ? `the row's title, "${title}", or a part of it` : "a part of the linked row's title";
+    throw new ApiError(`${where}: "${id}" is an id, and a relation filter compares titles. Give ${instead}.`);
+  }
+}
 
 export const databasePath = (databaseId: string) => `/databases/${encodeURIComponent(databaseId)}`;
 

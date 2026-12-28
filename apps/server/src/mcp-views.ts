@@ -23,7 +23,7 @@ import {
   type ViewFilter,
   type ViewType,
 } from "@nibloft/shared";
-import { ApiError, about, databasePath, filterSchema, id, json, named, nameIsFree, write, type Call, type ToolKit } from "./mcp-kit.js";
+import { ApiError, about, assertNotRowId, databasePath, filterSchema, id, json, named, nameIsFree, write, type Call, type ToolKit } from "./mcp-kit.js";
 import { column } from "./mcp-columns.js";
 
 /** The views of a database, for MCP: its own ones, not those of linked views in pages. */
@@ -82,7 +82,8 @@ async function filterOf(call: Call, database: DatabaseData, { column: key, opera
     const { users } = await call<{ users: UserDirectoryEntry[] }>("GET", "/users");
     if (!users.some((u) => u.id === value) && !(String(value) in database.people))
       throw new ApiError(`${where}: there is no person "${String(value)}". Use an id from list_people, or "me".`);
-  } else if (kind === "number" && ["eq", "neq", "gt", "lt", "gte", "lte"].includes(op)) {
+  } else if (prop?.type === "relation") await assertNotRowId(call, where, value, database.related);
+  else if (kind === "number" && ["eq", "neq", "gt", "lt", "gte", "lte"].includes(op)) {
     stored = Number(value);
     if (!Number.isFinite(stored as number)) throw new ApiError(`${where}: "${String(value)}" isn't a number.`);
   } else if (kind === "date" && op !== "within") {

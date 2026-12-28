@@ -24,7 +24,9 @@ import { findTokenUser, type TokenScope } from "./api-tokens.js";
 import { HttpError } from "./http.js";
 import { requestLocale, withLocale } from "./i18n.js";
 import { databaseReadTools, databaseWriteTools } from "./mcp-databases.js";
-import { ApiError, cellValues, filterSchema, id, json, markdown, read, text, write, type Call, type ToolKit } from "./mcp-kit.js";
+import { columnsOf } from "./mcp-columns.js";
+import { ApiError, assertNotRowId, cellValues, filterSchema, id, json, looksLikeId, markdown, read, sameName, text, write, type Call, type ToolKit } from "./mcp-kit.js";
+import { toolCall } from "./rate-limit.js";
 import { VIA_MCP_HEADER, VIA_MCP_VALUE } from "./usage-limits.js";
 
 const VERSION = "1.4.0";
@@ -111,7 +113,7 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
   ) =>
     server.registerTool(name, config, (async (args: z.infer<z.ZodObject<A>>) => {
       try {
-        return await run(args);
+        return await toolCall.run({ admitted: false }, () => run(args));
       } catch (err) {
         if (err instanceof ApiError) return { isError: true, content: [{ type: "text", text: err.message }] };
         throw err;
@@ -240,6 +242,14 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
       annotations: read,
     },
     async ({ databaseId, filters, filterMode, sorts, viewId, limit, cursor }) => {
+      const byId = filters?.filter((f) => looksLikeId(f.value));
+      if (byId?.length) {
+        const properties = await columnsOf(call, databaseId);
+        for (const { column: key, value } of byId) {
+          const prop = properties.find((p) => p.id === key || sameName(p.name, key));
+          if (prop?.type === "relation") await assertNotRowId(call, `The filter on "${prop.name}"`, value);
+        }
+      }
       const res = await call<QueryAnswer>("POST", `/databases/${encodeURIComponent(databaseId)}/query`, {
         ...(filters ? { filters: filters.map((f) => ({ propertyId: f.column, operator: f.operator, value: f.value ?? null })) } : {}),
         ...(filterMode ? { filterMode } : {}),

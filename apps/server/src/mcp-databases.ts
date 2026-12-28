@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { DatabaseData, UserDirectoryEntry } from "@nibloft/shared";
-import { ApiError, databasePath, id, json, read, write, type ToolKit } from "./mcp-kit.js";
+import { ApiError, databasePath, id, json, read, write, type Call, type ToolKit } from "./mcp-kit.js";
 import { addColumn, columnSpec, columnTools, columnsOf, describeColumns, type ColumnSpec } from "./mcp-columns.js";
 import { databaseOf, describeView, viewTools } from "./mcp-views.js";
 import { describeTemplates, templateTools } from "./mcp-templates.js";
@@ -52,6 +52,54 @@ export function databaseReadTools(kit: ToolKit) {
   );
 }
 
+/**
+ * Takes a database that couldn't be made whole back, with the other sides its relations added to other databases, and
+ * says what became of it. Trashing takes full access, which an editor of the parent page may not have: then both stay.
+ */
+async function discard(call: Call, databaseId: string): Promise<string> {
+  const made = await columnsOf(call, databaseId).catch(() => []);
+  const gone = await call("DELETE", `/pages/${databaseId}`).then(
+    () => true,
+    () => false,
+  );
+  if (!gone) return `The database ${databaseId} was made without all columns: add them with add_column.`;
+  const left: string[] = [];
+  for (const { type, config } of made) {
+    if (type !== "relation" || !config.twinPropertyId || config.databaseId === databaseId) continue;
+    await call("DELETE", `${databasePath(config.databaseId!)}/properties/${config.twinPropertyId}`).catch(() => left.push(config.databaseId!));
+  }
+  const rest = left.length ? ` The other side of a relation is still a column of ${left.join(", ")}: delete it with delete_column.` : "";
+  return `The database wasn't created.${rest}`;
+}
+
+/** The last call of each database that is being changed. */
+const turns = new Map<string, Promise<unknown>>();
+
+/** Runs after the calls on the same database that came before. */
+function inTurn<T>(databaseId: string, run: () => Promise<T>): Promise<T> {
+  const result = (turns.get(databaseId) ?? Promise.resolve()).then(run);
+  const settled: Promise<unknown> = result
+    .catch(() => {})
+    .finally(() => {
+      if (turns.get(databaseId) === settled) turns.delete(databaseId);
+    });
+  turns.set(databaseId, settled);
+  return result;
+}
+
+/**
+ * The tools read the options of a column or a view, change them and write them back whole: two calls at once would undo
+ * each other, so those on one database take turns.
+ */
+const takingTurns = (kit: ToolKit): ToolKit => ({
+  ...kit,
+  tool: (name, config, run) =>
+    kit.tool(name, config, (args) => {
+      const { databaseId } = args as { databaseId?: string };
+      return databaseId ? inTurn(databaseId, () => run(args)) : run(args);
+    }),
+});
+
 export function databaseWriteTools(kit: ToolKit) {
   const { tool, call } = kit;
 
@@ -79,20 +127,17 @@ export function databaseWriteTools(kit: ToolKit) {
         if (titleColumn) await call("PATCH", `${at}/properties/${database.properties.find((p) => p.type === "title")!.id}`, { name: titleColumn });
         for (const spec of columns ?? []) await addColumn(call, database.id, spec as ColumnSpec);
       } catch (err) {
-        // Nothing half-made stays behind. Trashing takes full access, which an editor of the parent page may not have.
-        const gone = await call("DELETE", `/pages/${database.id}`).then(
-          () => true,
-          () => false,
-        );
+        const outcome = await discard(call, database.id);
         if (!(err instanceof ApiError)) throw err;
-        throw new ApiError(`${err.message} ${gone ? "The database wasn't created." : `The database ${database.id} was made without all columns: add them with add_column.`}`);
+        throw new ApiError(`${err.message} ${outcome}`);
       }
       const properties = await columnsOf(call, database.id);
       return json({ id: database.id, columns: await describeColumns(call, properties) });
     },
   );
 
-  columnTools(kit);
-  viewTools(kit);
-  templateTools(kit);
+  const changing = takingTurns(kit);
+  columnTools(changing);
+  viewTools(changing);
+  templateTools(changing);
 }

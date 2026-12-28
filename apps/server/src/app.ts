@@ -86,7 +86,7 @@ import { createTaskIndexer } from "./tasks.js";
 import { builtinPluginsDir, PluginManager } from "./plugins.js";
 import { requirePluginRequestRoute, withPluginRequest } from "./plugin-policy.js";
 import { createExtractor, type Extractor } from "./extract.js";
-import { minuteLimiter } from "./rate-limit.js";
+import { minuteLimiter, toolCall } from "./rate-limit.js";
 import { createNotifier, type Notifier, type PushSender } from "./reminders.js";
 import { reminderRoutes } from "./routes/reminders.js";
 import { apiTokenRoutes } from "./routes/api-tokens.js";
@@ -461,7 +461,10 @@ export async function buildApp(opts: {
       req.user = found.user;
       const refusal = tokenRefusal(found.scope, req.method, route);
       if (refusal) throw new HttpError(403, `token_${refusal}`, say(refusal === "read_only" ? "error.tokenReadOnly" : "error.tokenNotAllowed"));
-      if (!tokenLimiter(found.scope.tokenId)) throw new HttpError(429, "too_many_requests", say("error.tooManyRequests"));
+      // Of the requests one MCP tool call makes, only the first meets the limit; the others are counted.
+      const tool = isViaMcp(req.headers) ? toolCall.getStore() : undefined;
+      if (!tokenLimiter(found.scope.tokenId, Date.now(), tool?.admitted)) throw new HttpError(429, "too_many_requests", say("error.tooManyRequests"));
+      if (tool) tool.admitted = true;
       // Counted, or refused by policy (the API switched off, an owner's calls per minute used up). Calls the MCP route
       // makes on a token's behalf were counted there, as MCP calls.
       if (!isViaMcp(req.headers)) {

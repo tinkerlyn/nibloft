@@ -8,6 +8,7 @@ import {
   calcFunctionsFor,
   hasOptions,
   statusGroupOf,
+  t,
   type DatabaseProperty,
   type DatabaseSummary,
   type PropertyConfig,
@@ -15,6 +16,8 @@ import {
   type SelectOption,
   type StatusGroup,
 } from "@nibloft/shared";
+import { featuresUsing } from "@nibloft/shared/property-meanings";
+import { withLocale } from "./i18n.js";
 import { ApiError, about, databasePath, id, json, named, nameIsFree, write, type Call, type ToolKit } from "./mcp-kit.js";
 
 /** Columns and their options, for MCP. What a column means and the kinds of links have ways of their own and stay as they are. */
@@ -250,6 +253,25 @@ const describeColumn = async (call: Call, databaseId: string, propertyId: string
   return (await describeColumns(call, properties)).find((p) => p.id === propertyId);
 };
 
+const confirm = z
+  .boolean()
+  .optional()
+  .describe("true: go ahead although Nibloft uses the column, after a first call was refused and said for what.");
+
+/** What the web app says before the type of a column changes or it is deleted: refused until confirmed. */
+function assertConfirmed(prop: DatabaseProperty, confirmed: boolean | undefined, retyped: boolean) {
+  if (confirmed) return;
+  // In English, as the rest of what tools say.
+  const ends = withLocale("en", () => {
+    const features = featuresUsing(prop).map((feature) => t(`property.usedBy.${feature}`));
+    return [
+      retyped && prop.config.single ? t("property.oneEntryEnds") : "",
+      features.length ? t("property.usedBy", { features: features.join(", ") }) : "",
+    ].filter(Boolean);
+  });
+  if (ends.length) throw new ApiError(`${ends.join(" ")} Nothing was changed. To go ahead, call again with "confirm": true.`);
+}
+
 export function columnTools({ tool, call }: ToolKit) {
   tool(
     "add_column",
@@ -271,17 +293,18 @@ export function columnTools({ tool, call }: ToolKit) {
     {
       title: "Change a column",
       description:
-        "Renames a column, changes its type or its settings; settings not named stay, unless the type changes: a new type starts with its usual ones. It converts every value the way a spreadsheet would and empties those that don't fit; relation, rollup, formula and title columns keep their type. Options are changed with update_options.",
+        "Renames a column, changes its type or its settings; settings not named stay, unless the type changes: a new type starts with its usual ones. It converts every value the way a spreadsheet would and empties those that don't fit; relation, rollup, formula and title columns keep their type. Options are changed with update_options. A column with meaning or oneEntryOnly in get_database is used by Nibloft itself: a new type ends that, so it needs confirm.",
       inputSchema: {
         databaseId: id("database"),
         column: z.string().describe("The column's name (or id)."),
         name: columnSpec.name.optional().describe("The new name. Formulas that use the column follow."),
         type: columnSpec.type.optional(),
         ...settings,
+        confirm,
       },
       annotations: { ...write, destructiveHint: true, idempotentHint: true },
     },
-    async ({ databaseId, column: key, name, type, ...given }) => {
+    async ({ databaseId, column: key, name, type, confirm: confirmed, ...given }) => {
       const properties = await columnsOf(call, databaseId);
       const prop = column(properties, key);
       const retyped = type && type !== prop.type;
@@ -292,6 +315,7 @@ export function columnTools({ tool, call }: ToolKit) {
         const changes = await settingsOf(call, target, given as Partial<ColumnSpec>, properties);
         const set = Object.keys(changes).length > 0;
         if (!set && !retyped && !name) throw new ApiError("Nothing to change: give a name, a type or a setting.");
+        if (retyped) assertConfirmed(prop, confirmed, true);
         // The API takes the whole settings: those not named are sent as they are. A new type starts with its own.
         const config: PropertyConfig = retyped ? changes : { ...prop.config, ...changes };
         if (given.formulaFormat === "currency" && !config.currency) Object.assign(config, { currency: "EUR", decimals: config.decimals ?? 2 });
@@ -369,13 +393,16 @@ export function columnTools({ tool, call }: ToolKit) {
     {
       title: "Delete a column",
       description:
-        "Deletes a column and what the rows hold in it; this can't be undone. The other side of a two-way relation stays, as a one-way relation; a column of sub-items or dependencies takes its pair with it. The title column stays.",
-      inputSchema: { databaseId: id("database"), column: z.string().describe("The column's name (or id).") },
+        "Deletes a column and what the rows hold in it; this can't be undone. The other side of a two-way relation stays, as a one-way relation; a column of sub-items or dependencies takes its pair with it. The title column stays. A column with meaning in get_database is used by Nibloft itself and needs confirm.",
+      inputSchema: { databaseId: id("database"), column: z.string().describe("The column's name (or id)."), confirm },
       annotations: { ...write, destructiveHint: true },
     },
-    async ({ databaseId, column: key }) => {
+    async ({ databaseId, column: key, confirm: confirmed }) => {
       const prop = column(await columnsOf(call, databaseId), key);
-      await about(`Column "${prop.name}"`, () => call("DELETE", `${databasePath(databaseId)}/properties/${encodeURIComponent(prop.id)}`));
+      await about(`Column "${prop.name}"`, async () => {
+        assertConfirmed(prop, confirmed, false);
+        await call("DELETE", `${databasePath(databaseId)}/properties/${encodeURIComponent(prop.id)}`);
+      });
       return json({ deleted: prop.name, columnsLeft: (await columnsOf(call, databaseId)).map((p) => p.name) });
     },
   );

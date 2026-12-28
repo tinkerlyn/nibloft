@@ -90,6 +90,17 @@ Columns, options, views and row templates are named by their names (or ids), in 
 `get_database` answers. They need the same role on the database as in the app (editor or above), a role on the whole
 database and not only on one of its rows or templates, and a locked database keeps them as they are.
 
+Calls that change one database are carried out one after another, so that several sent at once don't undo each other.
+A `create_database` that is refused at one of its columns leaves nothing behind, the other side of a relation included;
+somebody who may add pages under the parent but not move them to the trash keeps both, and is told so.
+
+Nibloft itself uses some columns: `get_database` shows their `meaning` or `oneEntryOnly`. Changing the type of such a
+column, or deleting a column with a meaning, is refused at first, with what would end, as the app asks. The same call
+with `"confirm": true` goes ahead.
+
+A filter on a relation takes the title of the linked row, or a part of it, as in the app. Given a row's id, the tools say
+so instead of finding nothing.
+
 - **Column types:** text, number, currency, percent, date, select, multi_select, status (with its three groups), checkbox,
   url, email, phone, person, file, relation (to a database you can read; with the other side as a column there, to one
   you can edit), rollup, formula, unique_id (an ID with a prefix), created_time, last_edited_time, created_by and
@@ -162,4 +173,5 @@ The server speaks MCP's Streamable HTTP transport, without sessions: `POST /mcp`
 
 The tools call the [REST API](API.md) as the token's user, so they follow the same permissions and the same rate
 limit (300 requests a minute, `API_RATE_LIMIT`). One tool call can take several requests: `get_database` reads each row
-template on its own.
+template on its own. All of them count, and only the first can be refused for the limit: a call is refused whole or runs
+through, and leaves nothing half done.
