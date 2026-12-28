@@ -24,6 +24,7 @@ import type { NotSent } from "../sync";
 import { nativePageId } from "../sync/native";
 import type { DatabaseSelection, RelatedRowDraft } from "./model";
 import { ProjectionAction } from "./ProjectionAction";
+import { CopyNotice } from "./CopyNotice";
 import { useDatabase, useDatabaseRow } from "./useDatabase";
 
 type Props = {
@@ -32,6 +33,8 @@ type Props = {
   rowId: string;
   held: readonly NotSent[];
   online: boolean;
+  /** Set while this app is too old for the server, which keeps copies as they are. Asks the server again. */
+  outdated?: () => Promise<unknown>;
   weekStartsOn: 0 | 1;
   canEdit: boolean;
   scoped?: boolean;
@@ -50,7 +53,7 @@ type Props = {
 );
 
 export function DatabaseRowPage(props: Props) {
-  const { identity, databaseId, rowId, online, weekStartsOn, canEdit, scoped, openFull, send } = props;
+  const { identity, databaseId, rowId, online, outdated, weekStartsOn, canEdit, scoped, openFull, send } = props;
   const inset = usePageInset();
   // In a page frame the frame's gutter replaces the properties' own inset, and the scrolling content applies it.
   const framed = inset ? { paddingHorizontal: inset } : undefined;
@@ -256,6 +259,7 @@ export function DatabaseRowPage(props: Props) {
       )}
       {narrow}
       {source}
+      <CopyNotice {...{ model, online, outdated }} shown={selection} database={scoped ? undefined : parent} style={propertyInset} />
       {openFull && <ViewedRow pageId={rowId} />}
       {needSourceBody && online && (scoped || origin?.databaseCached) && <Text style={secondary}>{t("mobileSidebar.notAvailable")}</Text>}
       {properties.length > 0 && (

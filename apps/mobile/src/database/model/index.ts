@@ -28,6 +28,7 @@ import { canWritePluginCell } from "../../plugins/registry";
 import { RatingConflict } from "../../plugins/rating/conflict";
 import { applyReciprocal, reciprocalEdits } from "./reciprocal";
 import { DatabaseReplica, frameBodies, frameKey, manualRowIds, readableProjection, rowLinks, selectionFromKey, type RefreshGuard, type ProjectionState } from "./replica";
+import { copyStateTable, readCopyRow, type CopyState } from "./copyState";
 import { ViewMemberships } from "./membership";
 import { PeopleDirectories } from "./people";
 import { readRelationChoices, type RelationQuery } from "./relationChoices";
@@ -37,6 +38,7 @@ import { DatabaseView, type RowTitle, type ViewOptions } from "./view";
 
 export type { DatabaseSelection, DatabaseTransport, ViewChange, ViewInfo, ViewRow, ViewWindow, CellMark, RelatedRowDraft, RowCreate, CellEdits } from "./types";
 export type { ViewOptions, ViewWork } from "./view";
+export type { CopyState, CopyStop } from "./copyState";
 
 type Dependencies = {
   accountId: string;
@@ -126,7 +128,7 @@ export class DatabaseModel {
   constructor(replica: Replica, dependencies: Dependencies) {
     this.replica = replica;
     this.dependencies = dependencies;
-    this.data = new DatabaseReplica(replica, dependencies.transport, () => this.supportsPropertyCommands());
+    this.data = new DatabaseReplica(replica, dependencies.transport, () => this.supportsPropertyCommands(), () => (dependencies.now ?? Date.now)());
     this.canRead = () => dependencies.canRead?.() ?? true;
     this.people = new PeopleDirectories(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
     this.memberships = new ViewMemberships(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
@@ -351,6 +353,40 @@ export class DatabaseModel {
     return () => {
       stop();
       view.close();
+    };
+  }
+
+  /** How current the kept copy of `selection` is, as that changes. `undefined` while there is no copy to show. */
+  observeCopy(selection: DatabaseSelection, receive: (copy: CopyState | undefined) => void): () => void {
+    const { replica, canRead } = this;
+    const key = selectionKey(selection);
+    let active = true;
+    let revision = 0;
+    const load = () => {
+      const reading = ++revision;
+      if (!canRead() || replica.restoredFromBackup) return receive(undefined);
+      void replica
+        .readSnapshot(function* (tx) {
+          const state = yield* readableProjection(tx, key);
+          if (!state) return;
+          const row = yield* readCopyRow(tx, key);
+          // A copy kept from before these dates were written has the time of its last evaluation.
+          return { asOf: row?.updatedAt ?? state.environment!.evaluatedAt, ...(row?.stopped && { stopped: row.stopped }) };
+        })
+        .then((copy) => {
+          if (active && reading === revision) receive(copy);
+        })
+        .catch(() => {
+          if (active && reading === revision) receive(undefined);
+        });
+    };
+    const stop = replica.subscribe(({ changes }) => {
+      if (changes.some(({ table }) => table === copyStateTable || table === "database_selections" || table === "sync_catalog" || table === "sync_recovery")) load();
+    });
+    load();
+    return () => {
+      active = false;
+      stop();
     };
   }
 
