@@ -307,7 +307,11 @@ it("connects a synced block again when the server closed it alone, because it wa
   const { provider } = view;
   view.block = { id: "block", role: "editor", locked: false, pages: [], host: { id: "page" } };
   const node = { attrs: { sourceId: "block" } };
-  const block = render(SyncedBlockView, { node, editor: { isEditable: true }, extension: { options: { pageId: "page", ancestors: ["page"] } } });
+  const block = render(SyncedBlockView, {
+    node,
+    editor: { isEditable: true, options: { editable: true } },
+    extension: { options: { pageId: "page", ancestors: ["page"] } },
+  });
   const content = component(block, "SyncedContent");
   const { type, props } = component(render(content.type, content.props), "SyncedEditor");
   render(type, props);

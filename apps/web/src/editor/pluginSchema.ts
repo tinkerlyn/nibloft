@@ -48,19 +48,25 @@ function stuckEditors() {
   };
 }
 
+/** Whether somebody types in an editor inside this one, that of a synced block. */
+function typedInside(editor: Editor | null) {
+  const own = editor && !editor.isDestroyed ? editor.view.dom : null;
+  const typedIn = document.activeElement?.closest(".ProseMirror");
+  return !!own && !!typedIn && typedIn !== own && own.contains(typedIn);
+}
+
 /**
- * `value`, but not while somebody types in an editor inside this one, that of a synced block: it would go with this one,
- * and the keys after that nowhere. This one takes no typing until then, and the page keeps what it holds (keepUnknown).
+ * `value`, but not while somebody types in a synced block of this editor: its own editor would go with this one, and the
+ * keys after that nowhere. This one takes no typing until then, and the page keeps what it holds (keepUnknown).
  */
 function useOnceLeft<T extends object>(value: T, current: RefObject<Editor | null>): T {
   const [taken, take] = useState(value);
+  const waits = taken !== value && typedInside(current.current);
+  if (taken !== value && !waits) take(value);
   useEffect(() => {
-    if (taken === value) return;
+    if (!waits) return;
     const look = () => {
-      const editor = current.current;
-      const own = editor && !editor.isDestroyed ? editor.view.dom : null;
-      const typedIn = document.activeElement?.closest(".ProseMirror");
-      if (!typedIn || typedIn === own || !own?.contains(typedIn)) take(value);
+      if (!typedInside(current.current)) take(value);
     };
     look();
     // Once the focus is where it goes. An element that is taken away while it has it doesn't tell: hence the pointer.
@@ -70,7 +76,7 @@ function useOnceLeft<T extends object>(value: T, current: RefObject<Editor | nul
     return () => {
       for (const event of events) document.removeEventListener(event, later, true);
     };
-  }, [taken, value, current]);
+  }, [waits, value, current]);
   return taken;
 }
 
@@ -138,7 +144,7 @@ export function useSharedEditor({
 
 /**
  * The shared document in an editor: `Collaboration`, without its deletion of what the editor doesn't know, and with the
- * undo history of the editor before it on the same document (`kept`, from `useKeptEditing`).
+ * cursor and the undo history of the editor before it on the same document (`kept`).
  */
 function sharedDocument({
   page,

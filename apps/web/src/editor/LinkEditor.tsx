@@ -284,6 +284,8 @@ function LinkToolbar({ editor, hidden }: { editor: Editor; hidden: boolean }) {
   const pasting = useEditorState({ editor, selector: ({ editor: e }) => !!linkPasteKey.getState(e.state) });
 
   useEffect(() => {
+    // Made again as this was first shown: the next one is on its way.
+    if (editor.isDestroyed) return;
     const dom = editor.view.dom;
     const onOver = (e: MouseEvent) => {
       const el = linkElement(dom, e.target);
