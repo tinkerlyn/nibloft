@@ -78,8 +78,10 @@ These sit beside it:
   nested there, startup moves Home to the root and preserves its subtree. A legacy pointer into an ordinary space
   is cleared without deleting the page. The legacy `users.inbox_page_id` column remains
   for compatibility with the deployed mobile migration chain and is always cleared by the startup migration.
-- **The people directory** (`users.ts`) only lists those who share a space or a page with you; administrators see
-  everyone.
+- **The people directory** (`users.ts`) only lists those who share a space, a group or a page with you; administrators
+  see everyone. A page shared with you gives its own people (`sharedPagePeople`): those it is shared with by name, on the
+  page or on a page above it that you can open, and whoever shared it, never the others of its space. The web, the
+  devices' lists and guests all use this one answer. "Who has access" names nobody from a page above that you can't open.
 - **Groups** (`groups.ts`) are sets of people, made by administrators or through SCIM. A space or a page shared with
   a group (`workspace_group_members`, `page_group_permissions`) counts for everyone in it: the views
   `effective_workspace_members` and `effective_page_permissions` join them with the direct memberships and shares, and
@@ -88,7 +90,7 @@ These sit beside it:
 - **Guests** (`guests.ts`) are accounts with the role `guest`, invited on a page: never in a
   space, so `permissions.ts` gives them only the pages shared with them. What they may not do besides (tokens,
   looking people up, sharing, Home and quick capture…) is one list of routes, refused in a hook of `app.ts` for every
-  request; `guests.test.ts` covers it. Their directory is limited to the people of those pages.
+  request; `guests.test.ts` covers it. Their directory is the people of those pages.
 - **The activity log** (`audit.ts`, table `audit_events`) is written by the routes concerned, after the change, with
   one call to `audit()`: who (name and address copied, so that a line outlives the account), the action (the list is
   `AUDIT_CATEGORIES` in `packages/shared/src/audit.ts`), the target and small facts, never page content nor secret

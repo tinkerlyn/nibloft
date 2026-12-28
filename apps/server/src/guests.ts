@@ -1,10 +1,10 @@
 import { t } from "@nibloft/shared";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { DbLike } from "./db/index.js";
 import { invitations, pagePermissions, users } from "./db/schema.js";
 import { HttpError } from "./http.js";
 import { getChain, isTrashed, roleFromChain } from "./permissions.js";
-import { featureAllowed, guestBarrier } from "./sharing-policy.js";
+import { featureAllowed } from "./sharing-policy.js";
 import { getInstanceSettings } from "./settings.js";
 import type { UserRow } from "./users.js";
 
@@ -54,38 +54,6 @@ export const guestsAllowedIn = (db: DbLike, workspaceId: string) => guestsAllowe
 
 export const guestForbidden = () => new HttpError(403, "guest_forbidden", t("error.guestForbidden"));
 export const guestsOff = () => new HttpError(403, "guests_off", t("error.guestsOff"));
-
-/**
- * The people a guest sees in the directory: those the pages shared with them are shared with (on the page itself or
- * above it), and those who shared them. Never the members of the space the page is in.
- */
-export function guestKnownUserIds(db: DbLike, guestId: string): Set<string> {
-  const known = new Set<string>([guestId]);
-  const grants = db
-    .select({ pageId: pagePermissions.pageId, grantedBy: pagePermissions.grantedBy })
-    .from(pagePermissions)
-    .where(eq(pagePermissions.userId, guestId))
-    .all();
-  const pageIds = new Set<string>();
-  const barrier = guestBarrier(db, [guestId]);
-  for (const g of grants) {
-    const chain = getChain(db, g.pageId);
-    // Where the owner has turned guests off, the guest knows no one.
-    if (chain[0] && barrier.refused(guestId, chain[0].workspaceId)) continue;
-    if (g.grantedBy) known.add(g.grantedBy);
-    for (const c of chain) pageIds.add(c.id);
-  }
-  if (!pageIds.size) return known;
-  const list = sql.join(
-    [...pageIds].map((id) => sql`${id}`),
-    sql`, `,
-  );
-  for (const r of db.all<{ id: string; by: string | null }>(sql`SELECT user_id AS id, granted_by AS by FROM page_permissions WHERE page_id IN (${list})`)) {
-    known.add(r.id);
-    if (r.by) known.add(r.by);
-  }
-  return known;
-}
 
 type Invitation = typeof invitations.$inferSelect;
 
