@@ -261,7 +261,7 @@ function relatedGroupsIn(
     const prop = properties.find((p) => p.id === view.config[axis] && p.type === "relation");
     const databaseId = prop?.config.databaseId;
     if (!prop || !databaseId || view.type !== "board") continue;
-    const chosen = relatedGroupsOf(view, axis, prop, hostId);
+    const chosen = relatedGroupsOf(view, axis);
     const rows = canRead(databaseId) ? listRowPages(db, databaseId).filter((row) => canRead.row(databaseId, row.id)) : [];
     if (typeof chosen !== "object") {
       groups[prop.id] = { ids: new Set(rows.map((row) => row.id)), only: false };

@@ -155,6 +155,7 @@ export function ViewBar({
   const showTools = !!actions && !chrome?.hideTools;
   if (!showViews && !showTools) return null;
 
+  const on = { type: view.type, databaseId: data.id };
   /** Which rows of the related database are groups, under the list the relation was picked from. */
   const relatedSetting = (axis: GroupAxis, prop: DatabaseProperty | undefined, anchor: HTMLElement) =>
     prop?.type === "relation" && (
@@ -358,7 +359,7 @@ export function ViewBar({
                       className={menuItem}
                       // The cards can't be grouped by their columns' property.
                       onClick={() => (
-                        p.id !== config.groupBy && save({ ...groupedBy("groupBy", p.id), ...(config.subGroupBy === p.id && groupedBy("subGroupBy", null)) }),
+                        p.id !== config.groupBy && save({ ...groupedBy("groupBy", p, on), ...(config.subGroupBy === p.id && groupedBy("subGroupBy", null, on)) }),
                         close()
                       )}
                     >
@@ -376,13 +377,13 @@ export function ViewBar({
               const current = view.type === "board" ? subGroupProp : groupProp;
               return (
                 <>
-                  <button className={menuItem} onClick={() => (save(groupedBy(axis, null)), close())}>
+                  <button className={menuItem} onClick={() => (save(groupedBy(axis, null, on)), close())}>
                     <span className="w-3.5" /> {t("calc.none")} {!current && <span className="ml-auto text-blue-600">✓</span>}
                   </button>
                   {data.properties
                     .filter((p) => canGroupBy(p.type) && !(view.type === "board" && p.id === groupProp?.id))
                     .map((p) => (
-                      <button key={p.id} className={menuItem} onClick={() => (p.id !== config[axis] && save(groupedBy(axis, p.id)), close())}>
+                      <button key={p.id} className={menuItem} onClick={() => (p.id !== config[axis] && save(groupedBy(axis, p, on)), close())}>
                         <PropertyIcon type={p.type} /> <span className="truncate">{p.name}</span>
                         {current?.id === p.id && <span className="ml-auto text-blue-600">✓</span>}
                       </button>

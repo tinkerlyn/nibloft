@@ -388,6 +388,8 @@ export interface RelatedGroupsPage {
   rows: FoundRow[];
   /** Asks for those after them. */
   nextCursor: string | null;
+  /** Of those after them, the ids of rows that a row links to, in the same order: they are groups too, wherever they come. */
+  later?: string[];
   /** Whether the asker may link rows to them: else no row can be dropped in these groups. */
   writable: boolean;
 }

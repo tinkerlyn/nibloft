@@ -59,7 +59,7 @@ export function useRelatedGroups(
   prop: DatabaseProperty | undefined,
 ): BoardGroups {
   const relation = prop?.type === "relation" ? prop : undefined;
-  const chosen = relation && relatedGroupsOf(view, axis, relation, data.id);
+  const chosen = relation && relatedGroupsOf(view, axis);
   const isPublic = !!view.rowIds;
   const own = relation?.config.databaseId === data.id;
   const query = useInfiniteQuery({ ...groupsQuery(data.id, relation, view.id, chosen), enabled: !!relation && !own && !isPublic });
@@ -76,14 +76,17 @@ export function useRelatedGroups(
     // Rows moved between two pages while they were asked for can come twice.
     return pages && [...new Map(pages.flatMap((page) => page.rows).map((row) => [row.id, row])).values()];
   }, [relation, chosen, isPublic, published, own, ctx, pages]);
+  // Named with the first page, for all that follow it.
+  const answered = pages?.[0]?.later;
   const related = useMemo(
     (): RelatedGroupRows | undefined =>
       rows && {
+        later: own && chosen === "all" ? rows.slice(count).map(({ id }) => id) : answered,
         rows: own && chosen !== "used" ? rows.slice(0, count) : rows,
         empty: !isPublic && chosen !== "used",
         only: isPublic || typeof chosen === "object",
       },
-    [rows, own, count, isPublic, chosen],
+    [rows, answered, own, count, isPublic, chosen],
   );
   if (!relation || isPublic) return { related, waiting: false, writable: !relation };
   if (own)

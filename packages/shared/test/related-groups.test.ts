@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   canMoveBetweenGroups,
+  groupedBy,
   groupRows,
   moveToGroup,
   newRowValues,
@@ -120,13 +121,34 @@ test("a new row belongs to its column and its row of columns", () => {
   assert.deepEqual(newRowValues(cells, {}, [{ prop: state, key: "open" }, place[0]!]), { values: { state: "open" }, links: { sprint: ["two"] } });
 });
 
-test("a board has empty groups, but not of its own rows unless asked; other layouts have none", () => {
+test("a board has empty groups once it is newly grouped by another database, and before that only when it says so", () => {
   const view = (type: "board" | "table", config = {}) => ({ type, config });
-  assert.equal(relatedGroupsOf(view("board"), "groupBy", sprint, "tasks"), "all");
-  assert.equal(relatedGroupsOf(view("board"), "groupBy", parent, "tasks"), "used");
-  assert.equal(relatedGroupsOf(view("board", { relatedGroups: "all" }), "groupBy", parent, "tasks"), "all");
-  assert.equal(relatedGroupsOf(view("board", { relatedGroups: "used" }), "subGroupBy", sprint, "tasks"), "all");
-  assert.equal(relatedGroupsOf(view("table", { relatedGroups: "all" }), "groupBy", sprint, "tasks"), "used");
+  assert.equal(relatedGroupsOf(view("board"), "groupBy"), "used");
+  assert.equal(relatedGroupsOf(view("board", { relatedGroups: "all" }), "groupBy"), "all");
+  assert.equal(relatedGroupsOf(view("board", { relatedGroups: "all" }), "subGroupBy"), "used");
+  assert.equal(relatedGroupsOf(view("table", { relatedGroups: "all" }), "groupBy"), "used");
+
+  const [board, table] = (["board", "table"] as const).map((type) => ({ type, databaseId: "tasks" })) as [{ type: "board"; databaseId: string }, { type: "table"; databaseId: string }];
+  assert.deepEqual(groupedBy("groupBy", sprint, board), { groupBy: "sprint", collapsedGroups: [], groupOrder: [], relatedGroups: "all" });
+  assert.deepEqual(groupedBy("subGroupBy", sprint, board), { subGroupBy: "sprint", collapsedSubGroups: [], subGroupOrder: [], relatedSubGroups: "all" });
+  // Its own rows would each be a column, and a setting of the former groups goes.
+  for (const [prop, on] of [[parent, board], [null, board], [sprint, table]] as const)
+    assert.deepEqual(groupedBy("groupBy", prop, on), { groupBy: prop?.id ?? null, collapsedGroups: [], groupOrder: [], relatedGroups: undefined });
+});
+
+test("beyond the rows asked for so far, groups stand where they will be once those are asked for", () => {
+  const sprints = Array.from({ length: 150 }, (_, i) => target(`s${i}`, `Sprint ${150 - i}`));
+  const items = sprints.toReversed().map(({ id }) => row(`In ${id}`, { sprint: [id] }));
+  const all = ctx(items, Object.fromEntries(sprints.map(({ id, title }) => [id, named(title)])));
+  const later = sprints.slice(100).map(({ id }) => id);
+  const keys = (related: RelatedGroupRows) => groupRows(sprint, items, all, null, related).map(({ key }) => key);
+  const whole = [...sprints.map(({ id }) => id), ""];
+  for (const empty of [true, false]) {
+    assert.deepEqual(keys({ rows: sprints.slice(0, 100), later, empty }), whole);
+    assert.deepEqual(keys({ rows: sprints, later, empty }), whole);
+  }
+  // One linked since then comes last, and one without a card isn't there before its turn.
+  assert.deepEqual(keys({ rows: sprints.slice(0, 100), later: ["gone", ...later.slice(1)] }), [...whole.slice(0, 100), ...whole.slice(101, 150), "s100", ""]);
 });
 
 test("the setting takes conditions on the related database, and none on exact rows", () => {

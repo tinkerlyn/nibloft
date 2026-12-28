@@ -755,9 +755,12 @@ describe("building a tracker through MCP alone", () => {
     ] as const)
       expect(await refused(client, "update_view", { databaseId, view: "Board", ...args })).toContain(says);
     expect(await stored()).toEqual(before);
-    // With another grouping it is gone.
+    // With another grouping it is gone. Grouped by another database anew, a board has a column for each of its rows.
     expect(await done(client, "update_view", { databaseId, view: "Board", groupBy: "Note" })).not.toHaveProperty("relatedGroups");
     expect(await stored()).not.toHaveProperty("relatedGroups");
+    expect(await done(client, "update_view", { databaseId, view: "Board", groupBy: "Sprint" })).toMatchObject({ relatedGroups: "all" });
+    const list = await done(client, "create_view", { databaseId, name: "List", layout: "table", groupBy: "Sprint" });
+    expect(list).not.toHaveProperty("relatedGroups");
     await client.close();
   });
 

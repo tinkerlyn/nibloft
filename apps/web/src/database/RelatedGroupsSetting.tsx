@@ -3,6 +3,7 @@ import { SlidersHorizontal } from "lucide-react";
 import {
   GROUP_SETTINGS,
   relatedGroupsOf,
+  relatedGroupsOnGrouping,
   t,
   type DatabaseData,
   type DatabaseProperty,
@@ -28,7 +29,7 @@ const saved = (axis: GroupAxis, chosen: RelatedGroups | undefined): Partial<View
 
 /** Which rows of the related database are columns of a board: all of them, those with cards, or those a filter keeps. */
 export default function RelatedGroupsSetting({ data, view, axis, prop, onChange, onEditFilter }: Props & { onEditFilter: () => void }) {
-  const chosen = relatedGroupsOf(view, axis, prop, data.id);
+  const chosen = relatedGroupsOf(view, axis);
   const current = typeof chosen === "object" ? "filter" : chosen;
   const heading = t(axis === "groupBy" ? "view.relatedGroups.columns" : "view.relatedGroups.lanes");
   const item = "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-neutral-100 dark:hover:bg-neutral-800";
@@ -66,7 +67,9 @@ export function RelatedGroupsFilter({ data, view, axis, prop, onChange, anchor, 
     queryKey: ["database-columns", target],
     queryFn: () => api<{ title: string; properties: DatabaseProperty[] }>(`/databases/${target}/properties`),
   });
-  const chosen = relatedGroupsOf(view, axis, prop, data.id);
+  const chosen = relatedGroupsOf(view, axis);
+  // Without a condition, every row meets them.
+  const withoutFilter = relatedGroupsOnGrouping(prop, data.id);
   const properties = columns.data?.properties.filter(FILTERED_BY) ?? [];
   const related: DatabaseData = { ...data, id: target, properties, rows: [], related: {}, people: {} };
   const config =
@@ -83,11 +86,11 @@ export function RelatedGroupsFilter({ data, view, axis, prop, onChange, anchor, 
             heading={t("view.relatedGroups.where", { name: columns.data.title || t("common.untitled") })}
             onChange={(patch) => {
               const { filters, filterMode } = { ...config, ...patch };
-              onChange(saved(axis, filters?.length ? { filters, ...(filterMode && { filterMode }) } : undefined));
+              onChange(saved(axis, filters?.length ? { filters, ...(filterMode && { filterMode }) } : withoutFilter));
             }}
             onDeleteAll={() => {
               onClose();
-              onChange(saved(axis, undefined));
+              onChange(saved(axis, withoutFilter));
             }}
           />
         )

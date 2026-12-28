@@ -71,7 +71,7 @@ const settings = {
   relatedGroups: relatedGroups
     .optional()
     .describe(
-      'board layout, grouped by a relation: which linked rows are columns. "all": those without a card too (the default); "used": those with one (the default for a relation of the database to itself); {"filters": [...]}: those that match these filters on the columns of the linked database, such as open sprints. Cards in none of the columns are not shown.',
+      'board layout, grouped by a relation: which linked rows are columns. "all": those without a card too (what a new groupBy with a relation to another database sets); "used": those with one (when nothing is set); {"filters": [...]}: those that match these filters on the columns of the linked database, such as open sprints. Cards in none of the columns are not shown.',
     ),
   relatedSubGroups: relatedGroups.optional().describe("board layout: the same for subGroupBy."),
   columns: z
@@ -173,22 +173,23 @@ async function configOf(call: Call, database: DatabaseData, layout: ViewType, cu
       return { propertyId: prop.id, direction: sort.direction };
     });
   }
+  const on = { type: layout, databaseId: database.id };
   const group = (key: string) => {
     const prop = column(properties, key);
     if (!canGroupBy(prop.type)) throw new ApiError(`A view can't be grouped by "${prop.name}" (${prop.type}).`);
-    return prop.id;
+    return prop;
   };
   if (given.groupBy !== undefined) {
     const groupBy = given.groupBy === null ? null : group(given.groupBy);
     // As the web app does: what was folded away or put in order belonged to the former groups.
-    if (groupBy !== current.groupBy) Object.assign(config, groupedBy("groupBy", groupBy));
-    if (groupBy && config.subGroupBy === groupBy) Object.assign(config, groupedBy("subGroupBy", null));
+    if ((groupBy?.id ?? null) !== (current.groupBy ?? null)) Object.assign(config, groupedBy("groupBy", groupBy, on));
+    if (groupBy && config.subGroupBy === groupBy.id) Object.assign(config, groupedBy("subGroupBy", null, on));
   }
   if (given.subGroupBy !== undefined) {
     if (given.subGroupBy !== null && layout !== "board") throw new ApiError("Only a board has a second grouping (subGroupBy).");
     const subGroupBy = given.subGroupBy === null ? null : group(given.subGroupBy);
-    if (subGroupBy && subGroupBy === config.groupBy) throw new ApiError("A board's second grouping can't be that of its columns.");
-    if (subGroupBy !== current.subGroupBy) Object.assign(config, groupedBy("subGroupBy", subGroupBy));
+    if (subGroupBy && subGroupBy.id === config.groupBy) throw new ApiError("A board's second grouping can't be that of its columns.");
+    if ((subGroupBy?.id ?? null) !== (current.subGroupBy ?? null)) Object.assign(config, groupedBy("subGroupBy", subGroupBy, on));
   }
   for (const axis of ["groupBy", "subGroupBy"] as const) {
     const { related } = GROUP_SETTINGS[axis];

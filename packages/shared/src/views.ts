@@ -728,24 +728,33 @@ export const GROUP_SETTINGS = {
   subGroupBy: { collapsed: "collapsedSubGroups", order: "subGroupOrder", related: "relatedSubGroups" },
 } as const;
 
+/** What a board has columns for once it is newly grouped by this column: each row of another database, also those without a card. */
+export const relatedGroupsOnGrouping = (prop: DatabaseProperty | null | undefined, databaseId: string): RelatedGroups | undefined =>
+  prop?.type === "relation" && prop.config.databaseId !== databaseId ? "all" : undefined;
+
 /** The settings of a view once it is grouped by another column: what was folded, put in order or chosen belonged to the former groups. */
-export const groupedBy = (axis: GroupAxis, propertyId: string | null) => {
+export const groupedBy = (axis: GroupAxis, prop: DatabaseProperty | null, view: { type: ViewType; databaseId: string }) => {
   const { collapsed, order, related } = GROUP_SETTINGS[axis];
-  return { [axis]: propertyId, [collapsed]: [], [order]: [], [related]: undefined } as Pick<ViewConfig, GroupAxis>;
+  return {
+    [axis]: prop?.id ?? null,
+    [collapsed]: [],
+    [order]: [],
+    [related]: view.type === "board" ? relatedGroupsOnGrouping(prop, view.databaseId) : undefined,
+  } as Pick<ViewConfig, GroupAxis>;
 };
 
-/**
- * Which related rows are groups of a view: only a board has empty ones. Unless it says so itself: all of them ("Sprint 13",
- * with no card yet), but only the used ones where every card would be a column too (a relation of the database to itself).
- */
-export function relatedGroupsOf(view: { type: ViewType; config: ViewConfig }, axis: GroupAxis, prop: DatabaseProperty, databaseId: string): RelatedGroups {
-  if (view.type !== "board") return "used";
-  return view.config[GROUP_SETTINGS[axis].related] ?? (prop.config.databaseId === databaseId ? "used" : "all");
+/** Which related rows are groups of a view. Only a board has empty ones, and only when it says so (`relatedGroupsOnGrouping`). */
+export function relatedGroupsOf(view: { type: ViewType; config: ViewConfig }, axis: GroupAxis): RelatedGroups {
+  return (view.type === "board" && view.config[GROUP_SETTINGS[axis].related]) || "used";
 }
 
-/** The rows of a related database that are groups, in their order. `empty`: also those without a row. `only`: and no others. */
+/**
+ * The rows of a related database that are groups, in their order. `empty`: also those without a row. `only`: and no others.
+ * `later`: ids of rows that come after these, in the same order, for groups there are all the same.
+ */
 export interface RelatedGroupRows {
   rows: readonly (Pick<FoundRow, "id" | "title" | "icon" | "key"> & { pageType?: string })[];
+  later?: readonly string[];
   empty?: boolean;
   only?: boolean;
 }
@@ -834,7 +843,7 @@ export function groupRows(prop: DatabaseProperty, rows: DatabaseRow[], ctx: View
   return orderGroups(list, order);
 }
 
-function relatedGroups(used: RowGroup[], { rows, empty, only }: RelatedGroupRows, ctx: ViewContext): RowGroup[] {
+function relatedGroups(used: RowGroup[], { rows, later = [], empty, only }: RelatedGroupRows, ctx: ViewContext): RowGroup[] {
   const known = new Map(used.map((g) => [g.key, g]));
   // A row named by a cell comes with the rows on screen: its title there is as new as they are.
   const named = (g: RowGroup, key?: string): RowGroup => {
@@ -846,8 +855,11 @@ function relatedGroups(used: RowGroup[], { rows, empty, only }: RelatedGroupRows
     if (group) return [named(group, key)];
     return empty ? [{ key: id, label: title || viewText(ctx, "common.untitled"), related: { title, icon, pageType, key }, rows: [] }] : [];
   });
+  if (only) return listed;
   const placed = new Set(rows.map(({ id }) => id));
-  return only ? listed : [...listed, ...used.flatMap((g) => (placed.has(g.key) ? [] : [named(g)]))];
+  const next = later.flatMap((id) => (placed.has(id) ? [] : (known.get(id) ?? [])));
+  for (const id of later) placed.add(id);
+  return [...listed, ...[...next, ...used.filter((g) => !placed.has(g.key))].map((g) => named(g))];
 }
 
 /**

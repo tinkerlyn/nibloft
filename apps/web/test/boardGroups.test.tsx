@@ -13,7 +13,7 @@ const board = vi.hoisted(() => ({
   slots: [] as unknown[],
   at: 0,
   /** What the server answers for the groups of a property, by its id; undefined: nothing yet. */
-  answers: {} as Record<string, { rows: { id: string; title: string }[]; writable?: boolean; more?: boolean } | "failed" | undefined>,
+  answers: {} as Record<string, { rows: { id: string; title: string }[]; writable?: boolean; more?: boolean; later?: string[] } | "failed" | undefined>,
   asked: [] as string[],
   next: 0,
 }));
@@ -40,7 +40,7 @@ vi.mock("@tanstack/react-query", async (importOriginal) => ({
     if (enabled) board.asked.push(property);
     const answer = enabled ? board.answers[property] : undefined;
     const pages =
-      typeof answer === "object" ? [{ rows: answer.rows, nextCursor: null, writable: answer.writable ?? true } as unknown as RelatedGroupsPage] : undefined;
+      typeof answer === "object" ? [{ rows: answer.rows, later: answer.later, nextCursor: null, writable: answer.writable ?? true } as unknown as RelatedGroupsPage] : undefined;
     return {
       data: pages && { pages },
       isPending: !pages,
@@ -104,7 +104,7 @@ beforeEach(() => {
     related: Object.fromEntries([...sprints.rows, ...areas.rows].map(({ id, title }) => [id, { title, icon: null, databaseId: "x" }])),
     rollupTargets: {},
   } as unknown as DatabaseData;
-  config = { groupBy: "sprint" };
+  config = { groupBy: "sprint", relatedGroups: "all" };
   editable = true;
   published = {};
 });
@@ -149,11 +149,14 @@ describe("a board by a relation", () => {
       ["", ["C"]],
     ]);
     expect(board.asked).toContain("sprint");
-    config = { groupBy: "sprint", relatedGroups: "used" };
-    expect(shown()).toEqual([
-      ["s12", ["A", "B"]],
-      ["", ["C"]],
-    ]);
+    // Those with cards only: when it says so, and as it was before boards could say it.
+    for (const relatedGroups of ["used", undefined] as const) {
+      config = { groupBy: "sprint", relatedGroups };
+      expect(shown()).toEqual([
+        ["s12", ["A", "B"]],
+        ["", ["C"]],
+      ]);
+    }
   });
 
   it("waits for its columns, and shows those of its cards when they can't be had", () => {
@@ -180,7 +183,7 @@ describe("a board by a relation", () => {
   });
 
   it("changes column and row of columns in one request, and only the entry the card left", () => {
-    config = { groupBy: "sprint", subGroupBy: "areas" };
+    config = { groupBy: "sprint", subGroupBy: "areas", relatedGroups: "all", relatedSubGroups: "all" };
     expect(lanes().map(({ props }) => props["data-group"])).toEqual(["web", "app", "api", ""]);
     expect(shown("api")).toEqual([
       ["s12", []],
@@ -203,7 +206,7 @@ describe("a board by a relation", () => {
     add("s13", "todo")!.props.primary.props.onClick();
     expect(addRow).toHaveBeenCalledWith(made("s13", "todo"));
     // One sprint only: the column wins over the filter.
-    config = { groupBy: "sprint", filters: [{ propertyId: "sprint", operator: "contains", rowIds: ["s12"] }] };
+    config = { groupBy: "sprint", relatedGroups: "all", filters: [{ propertyId: "sprint", operator: "contains", rowIds: ["s12"] }] };
     expect(made("s13").links).toEqual({ sprint: ["s13"] });
   });
 
@@ -217,7 +220,7 @@ describe("a board by a relation", () => {
     // The rows of columns alone: cards change column, not row.
     editable = true;
     board.answers = { sprint: sprints, areas: { ...areas, writable: false } };
-    config = { groupBy: "sprint", subGroupBy: "areas" };
+    config = { groupBy: "sprint", subGroupBy: "areas", relatedGroups: "all", relatedSubGroups: "all" };
     drag("A", ["s12", "web"], ["s13", "api"]);
     expect(updateCell.mock.calls).toEqual([[{ rowId: "A", values: { sprint: ["s13"] } }]]);
   });
@@ -238,6 +241,32 @@ describe("a board by a relation", () => {
     board.answers = { sprint: { ...sprints, more: true } };
     more()!.props.onClick();
     expect(board.next).toBe(1);
+  });
+
+  it("keeps the order of more than a hundred sprints before and after the next ones are there", () => {
+    // By title they would be the other way round.
+    const many = Array.from({ length: 130 }, (_, i) => ({ id: `s${i}`, title: `Sprint ${900 - i}` }));
+    const used = many.filter((_, i) => i % 10 !== 5);
+    data = {
+      ...data,
+      rows: used.map(({ id }) => row(`In ${id}`, { sprint: [id] })),
+      related: Object.fromEntries(used.map(({ id, title }) => [id, { title, icon: null, databaseId: "sprints" }])),
+    };
+    const first = { rows: many.slice(0, 100), later: used.filter(({ id }) => Number(id.slice(1)) >= 100).map(({ id }) => id), more: true };
+    const keys = () => shown().map(([key]) => key);
+    for (const relatedGroups of ["all", "used"] as const) {
+      config = { groupBy: "sprint", relatedGroups };
+      board.answers = { sprint: first };
+      const before = keys();
+      expect(before).toEqual([...(relatedGroups === "all" ? many.slice(0, 100) : used.filter(({ id }) => Number(id.slice(1)) < 100)).map(({ id }) => id), ...first.later, ""]);
+      board.answers = { sprint: { ...first, rows: many, more: false } };
+      expect(keys().filter((key) => before.includes(key))).toEqual(before);
+    }
+    // Of its own rows too.
+    data = { ...data, rows: [...many].map(({ id, title }, i) => ({ ...row(id, { parent: [`s${129 - i}`] }), title })) };
+    data.related = Object.fromEntries(many.map(({ id, title }) => [id, { title, icon: null, databaseId: "tasks" }]));
+    config = { groupBy: "parent", relatedGroups: "all" };
+    expect(keys()).toEqual([...many.map(({ id }) => id), ""]);
   });
 
   it("shows the rows of its own database without asking, those with cards unless told otherwise", () => {
@@ -296,7 +325,7 @@ describe("without dragging", () => {
   }
 
   it("a card moves to a column or a row of columns from its menu", () => {
-    config = { groupBy: "sprint", subGroupBy: "areas" };
+    config = { groupBy: "sprint", subGroupBy: "areas", relatedGroups: "all", relatedSubGroups: "all" };
     const items = menu("A", "s12", "web");
     expect(items.map(({ props }) => props["aria-checked"])).toEqual([true, false, false, true, false, false, false]);
     items[1]!.props.onClick();
@@ -324,7 +353,8 @@ describe("the setting", () => {
   it("is all, those with cards, or a filter; each kind of group has its own", () => {
     const [, sprint, area, parent] = properties as [DatabaseProperty, DatabaseProperty, DatabaseProperty, DatabaseProperty];
     expect(checked(options("groupBy", sprint).radios)).toBe(0);
-    expect(checked(options("groupBy", parent).radios)).toBe(1);
+    config = { groupBy: "sprint" };
+    for (const prop of [sprint, parent]) expect(checked(options("groupBy", prop).radios)).toBe(1);
     config = { groupBy: "sprint", relatedGroups: { filters: [{ propertyId: "open", operator: "checked" }] } };
     const { radios, onChange, onEditFilter } = options("groupBy", sprint);
     expect(checked(radios)).toBe(2);
@@ -334,8 +364,8 @@ describe("the setting", () => {
     expect(onEditFilter).toHaveBeenCalledOnce();
     expect(onChange).toHaveBeenCalledOnce();
     const lane = options("subGroupBy", area);
-    expect(checked(lane.radios)).toBe(0);
-    lane.radios[1]!.props.onClick();
-    expect(lane.onChange).toHaveBeenLastCalledWith({ relatedSubGroups: "used" });
+    expect(checked(lane.radios)).toBe(1);
+    lane.radios[0]!.props.onClick();
+    expect(lane.onChange).toHaveBeenLastCalledWith({ relatedSubGroups: "all" });
   });
 });

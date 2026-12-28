@@ -9,6 +9,7 @@ import {
   type RelatedGroups,
   type RelatedGroupsPage,
 } from "@nibloft/shared";
+import { sql } from "drizzle-orm";
 import {
   canReadAs,
   collectPeople,
@@ -55,10 +56,17 @@ function columnsFor(db: DbLike, userId: string, databaseId: string, access: Retu
 const axisOf = ({ config }: DatabaseViewInfo, prop: DatabaseProperty): GroupAxis | undefined =>
   config.groupBy === prop.id ? "groupBy" : config.subGroupBy === prop.id ? "subGroupBy" : undefined;
 
+/** The rows of a related database that a row of this one links to: ids, whoever may read them. */
+const linkedFrom = (db: DbLike, databaseId: string, propertyId: string) =>
+  db
+    .all<{ id: string }>(sql`SELECT DISTINCT link.value AS id FROM ${pages}, json_each(${pages.props}, ${`$."${propertyId}"`}) link WHERE ${liveRowOf(databaseId)}`)
+    .map(({ id }) => id);
+
 /**
  * The rows a relation can be grouped by ("Sprint 13", with no card yet), in the order of their database: those this person
  * may read, and with a view that shows only some of them, the ones it asks for. A related database that is gone, in the
- * trash or hidden from them has none, all the same.
+ * trash or hidden from them has none, all the same. For a view that has a column for each row with a card, the first answer
+ * also names those that come later: their columns are there from the start, and stand where they stay.
  */
 export function relationGroups(
   db: DbLike,
@@ -80,7 +88,7 @@ export function relationGroups(
   if (!target || !targetAccess) return { rows: [], nextCursor: null, writable: false };
 
   const readable = targetAccess.kind === "whole" ? undefined : [...targetAccess.rows.keys()];
-  const chosen = found && axis ? relatedGroupsOf(found.view, axis, prop, databaseId) : "all";
+  const chosen = found && axis ? relatedGroupsOf(found.view, axis) : "all";
   // What the filters ask for is said of the whole related database, as in the settings such a reader gets (`readableGroups`).
   const page =
     typeof chosen === "object" && !readable
@@ -94,6 +102,20 @@ export function relationGroups(
           .offset(input.cursor)
           .all();
   const rows = page.slice(0, GROUPS_PAGE);
+  const more = page.length > GROUPS_PAGE;
+  const listed = new Set(rows.map(({ id }) => id));
+  const mayRead = readable && new Set(readable);
+  // Which rows have a card is only said to whoever reads all cards.
+  const later =
+    more && found && !input.cursor && typeof chosen !== "object"
+      ? db
+          .select({ id: pages.id })
+          .from(pages)
+          .where(liveRowsNamed(target, linkedFrom(db, databaseId, prop.id).filter((id) => !listed.has(id) && (!mayRead || mayRead.has(id)))))
+          .orderBy(pages.position, pages.createdAt)
+          .all()
+          .map(({ id }) => id)
+      : [];
   const keysOf = rowKeysFor(
     db,
     target,
@@ -105,7 +127,8 @@ export function relationGroups(
       const { key } = keysOf(id);
       return { id, title, icon, pageType: pageType ?? "document", ...(key && { key }) };
     }),
-    nextCursor: page.length > GROUPS_PAGE ? String(input.cursor + GROUPS_PAGE) : null,
+    nextCursor: more ? String(input.cursor + GROUPS_PAGE) : null,
+    ...(later.length && { later }),
     writable: canWriteRelation(db, userId, prop),
   };
 }

@@ -119,6 +119,39 @@ describe("the rows a relation can be grouped by", () => {
     expect([titles(last), last.nextCursor]).toEqual([["Sprint 101"], null]);
   });
 
+  it("name with the first hundred the later ones that have a card, in their order, to whoever reads all cards", async () => {
+    const more: string[] = [];
+    for (let i = 4; i <= 110; i++) more.push(await add(sprints, `Sprint ${i}`));
+    const [s105, s107, s109] = [more[101]!, more[103]!, more[105]!];
+    // Linked in another order, one of them twice; a template and a card in the trash don't count.
+    for (const id of [s109, s105, s109]) await add(tasks, "Later", { [sprint.id]: [id, s.one] });
+    ok(await owner.delete(`/api/pages/${await add(tasks, "Gone", { [sprint.id]: [s107] })}`));
+    for (const setting of [undefined, "used", "all"] as const) {
+      await save({ groupBy: sprint.id, ...(setting && { relatedGroups: setting }) });
+      const first = await groups(sprint.id, { viewId: view });
+      expect([first.rows.length, first.later], setting).toEqual([100, [s105, s109]]);
+      expect(await groups(sprint.id, { viewId: view, cursor: first.nextCursor! })).not.toHaveProperty("later");
+    }
+    // A filter has its own rows only, and without a view nobody asked for cards.
+    await save({ groupBy: sprint.id, relatedGroups: { filters: [{ propertyId: state.id, operator: "is_empty" }] } });
+    expect(await groups(sprint.id, { viewId: view })).not.toHaveProperty("later");
+    expect(await groups(sprint.id)).not.toHaveProperty("later");
+
+    // Of the sprints, only those shared with them.
+    await save({ groupBy: sprint.id });
+    usePartialDatabases();
+    ok(await owner.put(`/api/databases/${sprints}/properties/${(await column(sprints, "Project", "relation", { databaseId: projects })).id}/meaning`, { single: true }));
+    const area = (await read(owner, sprints)).properties.find(({ name }) => name === "Project")!.id;
+    setAccessColumn(app.db, await owner.id(), sprints, area);
+    for (const id of [s.one, s.two, s.three, ...more].filter((id) => id !== s105)) ok(await owner.patch(`/api/databases/${sprints}/rows/${id}`, { values: { [area]: [p.web] } }));
+    const ada = await guest("Ada");
+    await give(ada, tasks, "viewer");
+    await give(ada, p.web, "viewer");
+    const theirs = await ask(sprint.id, { viewId: view }, ada);
+    expect(ok(theirs).later).toEqual([s109]);
+    expect(theirs.body).not.toContain(s105);
+  });
+
   it("can be those of the same database: the parents", async () => {
     const parent = subItemProps((ok(await owner.put(`/api/databases/${tasks}/structure`, { subItems: true })), (await read()).properties))!.parent;
     expect(titles(await groups(parent.id))).toEqual(["In 1", "In 1 and 2", "In none"]);
