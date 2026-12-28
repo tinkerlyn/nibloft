@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   groupRows,
   moveToGroup,
@@ -16,6 +16,8 @@ import { setAccessColumn } from "../src/access-columns.js";
 import { pagePermissions, pages } from "../src/db/schema.js";
 import { changesOfDatabase } from "../src/row-change-log.js";
 import { Client, inviteUser, makeApp, setupAdmin, usePartialDatabases } from "./helpers.js";
+import { collect, deviceDatabase } from "./mobile-database-fixture.js";
+import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
 /** Boards by relation: tasks in sprints and projects, some of them without a task. */
 let app: FastifyInstance;
@@ -57,6 +59,11 @@ const give = async (client: Client, pageId: string, role: "viewer" | "editor") =
     .insert(pagePermissions)
     .values({ pageId, userId: await client.id(), role })
     .run();
+/** Of a device: a UUID that begins with the time. */
+const commandId = () => {
+  const [time, rest] = [Date.now().toString(16).padStart(12, "0"), randomBytes(9).toString("hex")];
+  return `${time.slice(0, 8)}-${time.slice(8)}-7${rest.slice(0, 3)}-8${rest.slice(3, 6)}-${rest.slice(6)}`;
+};
 const guest = (name: string) => inviteUser(app, owner, { name, email: `${name.toLowerCase()}@example.test`, password: "groups-passphrase" });
 
 beforeEach(async () => {
@@ -223,6 +230,66 @@ describe("the groups a view puts in order and folds", () => {
     // Grouped by something else, nothing of the former groups stays.
     ok(await ada.patch(`/api/databases/${tasks}/views/${view}`, { config: { groupBy: project.id } }));
     expect((await read()).views[0]!.config).toEqual({ groupBy: project.id });
+  });
+
+  it("say the same to a device as on the web: in its copy, in what a command starts from and in the answer to one", async () => {
+    // In Sprints, only the rows linked to a project somebody can read are theirs.
+    const area = await column(sprints, "Project", "relation", { databaseId: projects });
+    for (const [id, to] of [[s.one, p.web], [s.two, p.app], [s.three, p.web]] as const)
+      ok(await owner.patch(`/api/databases/${sprints}/rows/${id}`, { values: { [area.id]: [to] } }));
+    usePartialDatabases();
+    ok(await owner.put(`/api/databases/${sprints}/properties/${area.id}/meaning`, { single: true }));
+    setAccessColumn(app.db, await owner.id(), sprints, area.id);
+    const open = { filters: [{ propertyId: state.id, operator: "is" as const, value: "secret" }] };
+    const config = { groupBy: sprint.id, groupOrder: [s.three, "", s.one, s.two], collapsedGroups: [s.one, s.two, ""], relatedGroups: open };
+    const [ada, ben] = [await guest("Ada"), await guest("Ben")];
+    for (const person of [ada, ben]) await give(person, tasks, "editor");
+    await give(ben, p.web, "viewer");
+    const anon = new Client(app);
+
+    for (const on of [false, true]) {
+      usePartialDatabases(on);
+      await save(config);
+      for (const [person, own] of [[owner, [s.one, s.two, s.three]], [ada, []], [ben, on ? [s.one, s.three] : []]] as [Client, string[]][]) {
+        const seen = (list: string[]) => list.filter((id) => !id || own.includes(id));
+        const whole = person === owner;
+        const expected = { groupBy: sprint.id, groupOrder: seen(config.groupOrder), collapsedGroups: seen(config.collapsedGroups), ...(whole && { relatedGroups: open }) };
+        const hidden = [s.one, s.two, s.three].filter((id) => !own.includes(id)).concat(whole ? [] : [state.id, "secret"]);
+        const withoutTrace = (value: unknown) => hidden.forEach((text) => expect(JSON.stringify(value)).not.toContain(text));
+        expect((await read(person)).views[0]!.config).toEqual(expected);
+
+        const headers = bearer((await signInDevice(anon, person)).access_token);
+        const { frames } = await collect(deviceDatabase(app, headers), { databaseId: tasks });
+        const sent = [...frames.values()].filter((frame) => frame.type === "view");
+        expect(sent.map((frame) => frame.view.config)).toEqual([expected]);
+        withoutTrace(sent);
+
+        const revision = async () => ok(await anon.request("GET", `/api/mobile/v1/commands/revisions?${new URLSearchParams({ id: view, kind: "view", databaseId: tasks })}`, undefined, headers));
+        const before = await revision();
+        withoutTrace(before);
+        expect(before.fields.view.value.config).toEqual(expected);
+        expect(before.fields["config:groupOrder"].value).toEqual({ value: expected.groupOrder });
+        expect(before.fields["config:relatedGroups"].value).toEqual(whole ? { value: open } : null);
+
+        // Folding everything they see, and once more from the state before that: a conflict, which says what there is now.
+        const incarnation = ok(await anon.request("GET", "/api/mobile/v1/catalog/snapshot", undefined, headers)).watermark.incarnation;
+        const fold = async (collapsedGroups: string[]) => {
+          const base = { "config:collapsedGroups": before.fields["config:collapsedGroups"].revision };
+          const command = { id: commandId(), type: "view.update", payload: { id: view, databaseId: tasks, config: { collapsedGroups } }, base, dependsOn: [] };
+          return ok(await anon.post("/api/mobile/v1/commands", { incarnation, commands: [command] }, headers)).outcomes[0];
+        };
+        const folded = await fold([...own]);
+        expect(folded).toMatchObject({ outcome: "applied", target: { fields: { "config:collapsedGroups": { value: { value: [...own] } } } } });
+        const refused = await fold([]);
+        expect(refused).toMatchObject({ outcome: "conflicted", current: { fields: { "config:collapsedGroups": { value: { value: [...own] } } } } });
+        withoutTrace([folded, refused]);
+        // What they don't know of is as it was.
+        const { collapsedGroups, ...rest } = (await read()).views[0]!.config;
+        expect(collapsedGroups).toEqual([...own, ...config.collapsedGroups.filter((id) => id && !own.includes(id))]);
+        expect(rest).toEqual({ groupBy: sprint.id, groupOrder: config.groupOrder, relatedGroups: open });
+        await save(config);
+      }
+    }
   });
 
   it("leave out a row in the trash until it is back", async () => {

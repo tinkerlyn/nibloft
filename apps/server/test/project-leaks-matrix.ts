@@ -124,6 +124,11 @@ export const matrix: Line[] = [
     expected: { a: "A", b: "no", none: "no", moved: "no", ended: 404, counts: "readable only", writes: "to B: refused" },
     routes: ["GET /api/databases/:id/groups"],
   },
+  {
+    // On the web, in the device's copy, in the revisions it starts a change from and in the answers to its commands.
+    place: "A board grouped by items of the tracker: groups in order, folded, and the condition on them",
+    expected: { a: "yes", b: "no", none: "no", ended: "no", writes: "loses nothing hidden" },
+  },
   { place: "Columns, layout, templates, buttons", expected: { a: "of A and general", b: "no", ended: 404, writes: 404 }, pending: "C28.3" },
   {
     place: "Names of options",

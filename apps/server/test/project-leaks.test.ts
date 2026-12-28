@@ -839,6 +839,42 @@ describe.each([
     });
   });
 
+  describe(line("A board grouped by items of the tracker: groups in order, folded, and the condition on them"), () => {
+    it("names only readable items, the same on the web and the device, and saving it there loses none", async () => {
+      const { page, column, client } = tracker;
+      const at = `/api/databases/${page.reports}`;
+      const items = byName(ok(await client.O.get(`${at}/properties`)).properties, "Items")!.id;
+      const board = ok(await client.O.post(`${at}/views`, { name: "Board", type: "board" })).view.id as string;
+      const list = [page.inB, page.plain, page.none];
+      const relatedGroups = { filters: [{ propertyId: column.ofB, operator: "contains", value: SECRET }] };
+      const config = { groupBy: items, groupOrder: list, collapsedGroups: list, relatedGroups };
+      try {
+        ok(await client.O.patch(`${at}/views/${board}`, { config }));
+        const own = on ? [page.plain] : [];
+        const expected = { groupBy: items, groupOrder: own, collapsedGroups: own };
+        const configOf = (views: { id: string; config: object }[]) => views.find(({ id }) => id === board)!.config;
+        for (const account of ["G", "E"] as const) {
+          expect(configOf(ok(await searched(tracker, account).get(at)).database.views), account).toEqual(expected);
+          const headers = await tracker.device(account);
+          const { frames } = await collect(deviceDatabase(app, headers), { databaseId: page.reports });
+          withoutTrace(tracker, JSON.stringify([...frames.values()]), `${account}: copy`);
+          expect(configOf([...frames.values()].flatMap((frame) => (frame.type === "view" ? [frame.view] : []))), account).toEqual(expected);
+          const query = new URLSearchParams({ id: board, kind: "view", databaseId: page.reports });
+          const revisions = await app.inject({ method: "GET", url: `/api/mobile/v1/commands/revisions?${query}`, headers });
+          // Changing views takes an editor.
+          expect(revisions.statusCode, account).toBe(account === "E" ? 200 : 404);
+          withoutTrace(tracker, revisions.body, `${account}: revisions`);
+        }
+        ok(await searched(tracker, "E").patch(`${at}/views/${board}`, { config: { ...expected, showPreview: true } }));
+        const after = configOf(ok(await client.O.get(at)).database.views) as typeof config;
+        expect(after).toMatchObject({ relatedGroups, showPreview: true });
+        expect([[...after.groupOrder].sort(), [...after.collapsedGroups].sort()]).toEqual([[...list].sort(), [...list].sort()]);
+      } finally {
+        ok(await client.O.delete(`${at}/views/${board}`));
+      }
+    });
+  });
+
   describe(line("The iPad: related rows after one of two shares ended"), () => {
     it("the copy starts anew, without the row", async () => {
       const { page, client } = tracker;

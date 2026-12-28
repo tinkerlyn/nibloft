@@ -32,7 +32,7 @@ import {
   writePropertyDefinition,
 } from "../../database-mutations.js";
 import { rowSnapshot } from "../../automations.js";
-import { getRowPage, listProperties, liveRowOf, toProperty, viewScope } from "../../databases.js";
+import { canReadAs, getRowPage, listProperties, liveRowOf, readableGroups, toProperty, toViewInfo, viewScope } from "../../databases.js";
 import type { DbLike } from "../../db/index.js";
 import { databaseProperties, databaseViews, pages } from "../../db/schema.js";
 import { HttpError, notFound } from "../../http.js";
@@ -79,8 +79,10 @@ const viewRow = (tx: DbLike, { id, databaseId, owner }: ViewTarget) =>
     .get();
 const viewScopeKey = ({ databaseId, owner }: ViewTarget) => ["view", databaseId, owner?.pageId ?? null, owner?.blockId ?? null];
 
-function viewState({ tx, revisions }: StateContext, target: ViewTarget) {
+function viewState({ tx, actor, revisions }: StateContext, target: ViewTarget) {
   const view = viewRow(tx, target);
+  // As the device's copy has it. The revisions are of that too: their hashes would let a guess at the rest be checked.
+  const config = view && readableGroups(tx, listProperties(tx, target.databaseId), [toViewInfo(view)], canReadAs(tx, actor.userId))[0]!.config;
   const versions = view
     ? new Map(
         tx
@@ -91,8 +93,8 @@ function viewState({ tx, revisions }: StateContext, target: ViewTarget) {
   const field = (name: string, value: unknown) => ({ value: asValue(value), version: versions.get(name) });
   const identity = versions.get("identity") ?? 0;
   const state = revisions.exact(target.id, viewScopeKey(target), identity, {
-    view: field("view", view ? { name: view.name, type: view.type, position: view.position, config: view.config } : null),
-    ...(view && {
+    view: field("view", view ? { name: view.name, type: view.type, position: view.position, config } : null),
+    ...(config && {
       name: field("name", view.name),
       type: field("type", view.type),
       position: field("position", view.position),
@@ -100,7 +102,7 @@ function viewState({ tx, revisions }: StateContext, target: ViewTarget) {
         settings.map((setting) => {
           const name = `config:${setting}`;
           // Presence is part of the revision even for settings that accept null.
-          return [name, field(name, Object.hasOwn(view.config, setting) ? { value: view.config[setting] } : null)];
+          return [name, field(name, Object.hasOwn(config, setting) ? { value: config[setting as keyof typeof config] } : null)];
         }),
       ),
     }),
