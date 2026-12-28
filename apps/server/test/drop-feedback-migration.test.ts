@@ -11,6 +11,9 @@ import { openDb } from "../src/db/index.js";
 import { Client } from "./helpers.js";
 import { addMobileMigrations } from "./old-migrations.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const migrations = fileURLToPath(new URL("../migrations", import.meta.url));
 const drop = "0094_drop_feedback";
 const journal = JSON.parse(fs.readFileSync(path.join(migrations, "meta/_journal.json"), "utf8")) as { entries: { tag: string; when: number }[] };
@@ -45,7 +48,7 @@ it("leaves nothing of the feature in a fresh database", () => {
   }
 });
 
-it("drops the tables with their rows on upgrade, keeps the accounts, and accounts can still be deleted", { timeout: 30_000 }, async () => {
+it("drops the tables with their rows on upgrade, keeps the accounts, and accounts can still be deleted", { timeout: 60_000 }, async () => {
   const dir = makeTestTempDir("drop-feedback-migration-");
   const file = path.join(dir, "nibloft.db");
   try {

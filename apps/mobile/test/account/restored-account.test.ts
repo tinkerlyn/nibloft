@@ -31,6 +31,9 @@ import {
   watermark,
 } from "./deleted-account-fixture";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 /**
  * An account deleted from this iPad that the server has again, for example after it was restored from a backup. A new
  * sign-in brings the account back. What its cleanup had to lock stays locked until the server confirms each page.

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
 import { openDb } from "../src/db/index.js";
 import {
@@ -20,6 +20,9 @@ import {
 import { getInstanceSettings, saveInstanceSettings } from "../src/settings.js";
 import { getChain, getPageChains, getPageRole, pageReader, pageRolesForReaders } from "../src/permissions.js";
 import { withTokenScope, type TokenScope } from "../src/api-tokens.js";
+
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 function rng(seed: number) {
   let s = seed >>> 0;

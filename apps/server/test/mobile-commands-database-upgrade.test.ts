@@ -5,12 +5,15 @@ import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { mobileCommandResultsSchema, mobileCommandRevisionSchema, type MobileCommandTarget } from "@nibloft/shared";
 import type { FastifyInstance } from "fastify";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { openDb } from "../src/db/index.js";
 import { Client, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
+
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const migrations = path.join(here, "../migrations");

@@ -26,6 +26,9 @@ import { ordered, pull, snapshot, type Replica } from "./fixtures/mobile-changes
 import { Client } from "./helpers.js";
 import { bearer } from "./mobile-session-helpers.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const migrations = fileURLToPath(new URL("../migrations", import.meta.url));
 const mobile = "/api/mobile/v1";
 const machine = "/api/machine/v1";
@@ -681,6 +684,6 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
       }
       expect(fs.readFileSync(`${copy.file}.mobile-generation`, "utf8")).toBe(upgraded.sidecar);
     },
-    30_000,
+    90_000,
   );
 });

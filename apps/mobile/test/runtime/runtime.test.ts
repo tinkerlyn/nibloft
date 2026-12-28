@@ -17,8 +17,9 @@ const nodeFixture = async () => {
 };
 const storage = [...storageCorpus(nodeFixture), ...searchParityCorpus(nodeFixture)];
 for (const runtimeCase of [...corpora, ...storage]) {
+  // Long limits: these cases are known to stop at shorter ones when several test suites run on the machine at once.
   // The upgrade case opens a separate replica for each released migration prefix.
-  const timeout = runtimeCase.name === "storage / all earlier migration versions upgrade in release order" ? 120_000 : 30_000;
+  const timeout = runtimeCase.name === "storage / all earlier migration versions upgrade in release order" ? 300_000 : 120_000;
   test(
     runtimeCase.name,
     async () => {

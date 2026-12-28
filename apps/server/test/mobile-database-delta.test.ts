@@ -13,6 +13,9 @@ import * as projection from "../src/mobile/database/projection.js";
 import { createDatabaseStore } from "../src/mobile/database/store.js";
 import { deviceSessions } from "../src/mobile/sessions/schema.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const instant = new Date("2026-03-08T06:30:01Z");
 const selector = { databaseId: "A" };
 const connections: Database.Database[] = [];

@@ -12,6 +12,9 @@ import { HEARTBEAT, LiveRoom, PEERS_GRACE } from "../../../src/document/live/roo
 import { startConnectionServers } from "../../connection/real-server.mjs";
 import { wsTransport } from "../../connection/ws-transport.mjs";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
+
 /**
  * The live room's client against the real server: it joins with the account's own connection (tokens, their renewal and
  * the account's end), over Node's `ws` in place of the native socket. The rooms' timers run on a clock the test moves;

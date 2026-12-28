@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { compileSwift, hasSwift, type SwiftOptions } from "./swift";
 
+// Each case compiles Swift, which takes minutes when several test suites run on the machine at once: hence the long limits.
 function runSwiftChecks(test: string, sources: readonly string[], options: SwiftOptions = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ink-swift-"));
   try {
@@ -22,11 +23,11 @@ describe.skipIf(!hasSwift())("InkModel (Swift)", () => {
       nativePencilKit: true,
     });
     expect(output).toContain("all checks passed");
-  }, 120_000);
+  }, 300_000);
 
   it("keeps ink through erase, undo and redo, binds a waiting undo to its stroke, undoes a partly refused erase per annotation and clips captured File strokes to the page", () => {
     expect(runSwiftChecks("InkModelTests.swift", ["InkCodec.swift", "FileInkModel.swift", "InkModel.swift"])).toContain("all checks passed");
-  }, 120_000);
+  }, 300_000);
 });
 
 describe.skipIf(!hasSwift())("InkViewModel (Swift)", () => {
@@ -34,7 +35,7 @@ describe.skipIf(!hasSwift())("InkViewModel (Swift)", () => {
     expect(runSwiftChecks("InkViewModelTests.swift", ["InkCodec.swift", "FileInkModel.swift", "InkModel.swift", "InkViewModel.swift"])).toContain(
       "all checks passed",
     );
-  }, 120_000);
+  }, 300_000);
 });
 
 describe.skipIf(!hasSwift())("Packed capture (Swift, native PencilKit)", () => {
@@ -44,7 +45,7 @@ describe.skipIf(!hasSwift())("Packed capture (Swift, native PencilKit)", () => {
       nativePencilKit: true,
     });
     expect(output).toContain("all checks passed");
-  }, 120_000);
+  }, 300_000);
 });
 
 describe.skipIf(!hasSwift())("InkCanvas (Swift, PencilKit stand-ins)", () => {
@@ -54,18 +55,18 @@ describe.skipIf(!hasSwift())("InkCanvas (Swift, PencilKit stand-ins)", () => {
       stubs: ["PencilKitStubs.swift"],
     });
     expect(output).toContain("all checks passed");
-  }, 120_000);
+  }, 300_000);
 });
 
 describe.skipIf(!hasSwift())("PDF outline and Find (Swift, PDFKit on macOS)", () => {
   it("reads nested outlines and finds text across pages like the browser, from the page shown, capped, cancellable, and knows a scan has no text", () => {
     expect(runSwiftChecks("PDFNavigationTests.swift", ["PDFNavigation.swift"])).toContain("all checks passed");
-  }, 120_000);
+  }, 300_000);
 });
 
 it.skipIf(!hasSwift())("fits notebook paper and PDFs to changing pane widths while preserving zoom and pan limits", () => {
   expect(runSwiftChecks("InkPageLayoutTests.swift", ["InkPageLayout.swift"])).toContain("all checks passed");
-}, 120_000);
+}, 300_000);
 
 /** The iOS simulator SDK, when Xcode has one: the module's UIKit views are type-checked against it without an app build. */
 function iosSdk() {
@@ -99,8 +100,8 @@ it.skipIf(!iosSdk())("type-checks every study-ink Swift file but the module defi
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-}, 180_000);
+}, 300_000);
 
 it.skipIf(!hasSwift())("keeps Notebook texts read-only (VoiceOver's actions included) and caps a text view's backing store", () => {
   expect(runSwiftChecks("InkTextAccessTests.swift", ["InkTextLayout.swift"])).toContain("all checks passed");
-}, 120_000);
+}, 300_000);

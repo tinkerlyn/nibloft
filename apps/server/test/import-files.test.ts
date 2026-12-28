@@ -21,6 +21,9 @@ import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { nextImportCompletion } from "./mobile-content-admin-fixtures.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 let app: FastifyInstance;
 let boris: Client;
 let ws = "";
