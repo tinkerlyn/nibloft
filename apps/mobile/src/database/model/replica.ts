@@ -28,6 +28,7 @@ import { recoveryLocked } from "../../sync/outbox";
 import { fenceReferencedInk, purgeSourceInk } from "../../ink/sync/cache";
 import { endRowBodies } from "../../document/edit/rows";
 import { forgetDirectories } from "../../people/store";
+import { copyStop, noteCopyStopped, noteCopyUpdated } from "./copyState";
 import { forgetMemberships, heldRows, pruneMemberships } from "./membershipStore";
 import { clearDatabaseProjections, clearSelection, framesTable, purgeDatabasePage, receiptTable, revokeDatabaseGrants, suspendSourceAssets, unavailableSelectionKey } from "./purge";
 import { sameCell } from "./overlay";
@@ -875,7 +876,7 @@ function* reconcileSourceDownload(tx: WriteTransaction, old: ProjectionState, cu
 // must carry signed twin observations forward before covering any receipts.
 function* publishProjection(
   tx: WriteTransaction, selection: DatabaseSelection, old: ProjectionState, batch: Batch, receipts: SettledReceipt[],
-  pending: PendingDefinitionReceipt[], session: string,
+  pending: PendingDefinitionReceipt[], session: string, at: number,
 ): Task<boolean> {
   const { key } = old;
   const { watermark } = batch.environment;
@@ -910,6 +911,7 @@ function* publishProjection(
   }
   yield* coverReceipts(tx, key, receipts);
   yield* recoverDefinitionReceipts(tx, old, pending, batch.settled);
+  yield* noteCopyUpdated(tx, key, at);
   return true;
 }
 
@@ -918,6 +920,7 @@ export class DatabaseReplica {
     readonly replica: Replica,
     private readonly transport: DatabaseTransport,
     private readonly changesProperties: () => boolean = () => false,
+    private readonly now: () => number = Date.now,
   ) {}
 
   async follow(selection: DatabaseSelection): Promise<void> {
@@ -1005,6 +1008,7 @@ export class DatabaseReplica {
         try {
           return await this.downloadSource(input);
         } catch (error) {
+          if (!input.signal.aborted) await this.noteStopped({ databaseId: input.pageId }, error);
           if (error instanceof RangeError) throw new DownloadFailure("storage");
           throw error;
         }
@@ -1013,7 +1017,7 @@ export class DatabaseReplica {
   }
 
   private async downloadRowProperties(input: BodyRequest, databaseId: string, pageType: BodyKind) {
-    const { replica, transport } = this;
+    const { replica, transport, now } = this;
     const { pageId: rowId, generation, signal, beforeSend } = input;
     if (!beforeSend) throw new DownloadFenced();
     const selection = { databaseId, rowId };
@@ -1150,7 +1154,7 @@ export class DatabaseReplica {
         }
         try {
           const base = current ?? (yield* projectionState(tx, key))!;
-          if (!(yield* publishProjection(tx, selection, base, batch, receipts, [], session))) throw new DownloadFailure("dependency_unavailable");
+          if (!(yield* publishProjection(tx, selection, base, batch, receipts, [], session, now()))) throw new DownloadFailure("dependency_unavailable");
         } catch (error) {
           if (error instanceof RangeError) throw new DownloadFailure("storage");
           throw error;
@@ -1162,7 +1166,7 @@ export class DatabaseReplica {
   }
 
   private async downloadSource(input: BodyRequest): Promise<Body> {
-    const { replica, transport } = this;
+    const { replica, transport, now } = this;
     const { pageId: databaseId, generation, signal } = input;
     const selection = { databaseId };
     const key = selectionKey(selection);
@@ -1274,7 +1278,7 @@ export class DatabaseReplica {
           }
           const base = current ?? (yield* projectionState(tx, key))!;
           try {
-            if (!(yield* publishProjection(tx, selection, base, batch, receipts, pending, session))) throw new DownloadFenced();
+            if (!(yield* publishProjection(tx, selection, base, batch, receipts, pending, session, now()))) throw new DownloadFenced();
           } catch (error) {
             if (error instanceof RangeError) throw new DownloadFailure("storage");
             throw error;
@@ -1462,10 +1466,27 @@ export class DatabaseReplica {
     });
   }
 
+  /** Remember why the kept copy stands still. A failure to do so never hides the refresh's own failure. */
+  private async noteStopped(selection: DatabaseSelection, error: unknown): Promise<void> {
+    const stopped = copyStop(error);
+    if (stopped) await this.replica.write((tx) => noteCopyStopped(tx, selectionKey(selection), stopped)).catch(() => undefined);
+  }
+
   async refresh(
     selection: DatabaseSelection, signal = new AbortController().signal, renewViewRevisions = false, guard?: RefreshGuard,
   ): Promise<"current" | "unavailable" | "superseded"> {
-    const { replica, transport } = this;
+    try {
+      return await this.pull(selection, signal, renewViewRevisions, guard);
+    } catch (error) {
+      if (!signal.aborted) await this.noteStopped(selection, error);
+      throw error;
+    }
+  }
+
+  private async pull(
+    selection: DatabaseSelection, signal: AbortSignal, renewViewRevisions: boolean, guard?: RefreshGuard,
+  ): Promise<"current" | "unavailable" | "superseded"> {
+    const { replica, transport, now } = this;
     const key = selectionKey(selection);
     const beforeSend = guard?.beforeSend;
     let session: string;
@@ -1564,7 +1585,7 @@ export class DatabaseReplica {
           if (old.environment?.watermark.incarnation === watermark.incarnation && compareDatabaseWatermark(old.environment.watermark, watermark) > 0)
             return "superseded";
           if (old.generation && old.generation !== watermark.incarnation) yield* clearDatabaseProjections(tx);
-          if (!(yield* publishProjection(tx, selection, old, batch, receipts, pending, session))) return "superseded";
+          if (!(yield* publishProjection(tx, selection, old, batch, receipts, pending, session, now()))) return "superseded";
           if (nextSchema && !selection.rowId && !selection.owner && (batch.replace || old.position !== batch.cursor.position)) {
             yield* reconcileSourceDownload(tx, old, batch.cursor, nextSchema, batch.changes.size > 0);
           }

@@ -601,3 +601,17 @@ it("retires a projection-only row omitted by a fresh foreground replacement afte
   expect(reopened.queue.getStatuses().get(rowId)).toBe("ready");
   expect(await reopened.queue.readDocument(rowId)).toBeTruthy();
 });
+
+it("remembers that a downloaded database outgrew the limit, so that its page can say so without asking", async () => {
+  const f = await setup();
+  await f.pinAndWait();
+  const kept = await f.stored();
+  expect(await f.replica.read("SELECT stopped FROM database_copy_state")).toEqual([{ stopped: null }]);
+  f.projection.fault(() => {
+    throw new ConnectionError("api_error", { status: 413, serverCode: "database_projection_too_large" });
+  });
+  const input = { pageId: database.id, generation, signal: new AbortController().signal, beforeSend: async () => undefined };
+  await expect(f.adapter.fetch(input)).rejects.toMatchObject({ details: { status: 413 } });
+  expect(await f.stored()).toEqual(kept);
+  expect(await f.replica.read("SELECT stopped FROM database_copy_state")).toEqual([{ stopped: "too_large" }]);
+});

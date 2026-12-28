@@ -32,6 +32,7 @@ const ui = vi.hoisted(() => ({
   queue: undefined as DownloadQueue | undefined,
   open: vi.fn(),
   request: vi.fn(),
+  checkServerProfile: vi.fn(),
   nodes: new Map<string, Node>(),
   editable: vi.fn((_pageId: string, _pages: unknown) => false),
 }));
@@ -72,7 +73,13 @@ vi.mock("../../modules/shell", () => ({ NativeShellSymbol: () => null }));
 vi.mock("../../modules/popover", () => ({ NativeMenuButton: () => null, NativeSegmented: () => null }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({
   useAccountPreferences: () => ({}),
-  useAccountPresentation: () => ({ t: (key: string) => key, locale: "en", scheme: "light", dateOrder: null }),
+  useAccountPresentation: () => ({
+    // A message with a date shows it, to tell which day a notice names.
+    t: (key: string, values?: { date?: string }) => (values?.date ? key + " " + values.date : key),
+    locale: "en",
+    scheme: "light",
+    dateOrder: null,
+  }),
 }));
 vi.mock("../../src/sync/native", () => ({ openAccountDatabaseModel: ui.open, nativePageId: vi.fn() }));
 vi.mock("../../src/downloads/context", async (original) => ({
@@ -80,7 +87,7 @@ vi.mock("../../src/downloads/context", async (original) => ({
   useDownloadQueue: () => ui.queue,
 }));
 vi.mock("../../src/connection/runtime", () => ({
-  connection: { forAccount: () => ({ request: ui.request }), pinAccount: async () => ({ request: ui.request }) },
+  connection: { forAccount: () => ({ request: ui.request }), pinAccount: async () => ({ request: ui.request }), checkServerProfile: ui.checkServerProfile },
 }));
 vi.mock("../../src/shell/context", () => ({ useShell: () => ({ open: vi.fn() }) }));
 vi.mock("../../src/tasks/TasksView", () => ({}));
@@ -563,4 +570,159 @@ it("opens a full row's body in the editor below its properties, and never in the
   await show(() => cell("date")?.onEdit);
   expect(ui.editable).toHaveBeenLastCalledWith("one", undefined);
   expect(nodes().some((node) => (node.scroll as { maxHeight?: string } | undefined)?.maxHeight === "40%")).toBe(false);
+});
+
+// The day of `at`, the clock of these replicas, in the device's time zone.
+const day = new Intl.DateTimeFormat("en", { day: "numeric", month: "long", ...(new Date().getFullYear() !== new Date(at).getFullYear() && { year: "numeric" }) }).format(at);
+const notices = () =>
+  nodes().flatMap(({ children }) => (typeof children === "string" && children.startsWith("mobileDatabase.stopped") ? [children] : []));
+const notice = (reason: string) => `mobileDatabase.stopped${reason} ${day}`;
+const tooLarge = () => new ConnectionError("api_error", { status: 413, serverCode: "database_projection_too_large" });
+const stored = (f: Awaited<ReturnType<typeof mount>>) => f.replica.read("SELECT stopped FROM database_copy_state WHERE stopped IS NOT NULL");
+
+function refuse(f: Awaited<ReturnType<typeof mount>>, error?: () => Error) {
+  f.source.fault(
+    error &&
+      (() => {
+        throw error();
+      }),
+  );
+}
+const ask = (f: Awaited<ReturnType<typeof mount>>) =>
+  act(async () => {
+    await f.model.loadForViewing(selection, new AbortController(), f.queue.canReadProjection).catch(() => undefined);
+  });
+
+it("says that a copy stands still, on the database and on a row, until Try again can update it", async () => {
+  const f = await mount();
+  await f.render(<DatabasePage {...f.db} />);
+  await show(() => has("grid"));
+  expect(notices()).toEqual([]);
+  refuse(f, tooLarge);
+  await f.changeNetwork("offline");
+  await f.changeNetwork("online");
+  await show(() => notices().length);
+  expect(notices()).toEqual([notice("TooLarge")]);
+  expect(has("grid")).toBe(true);
+  // Still too large: the server is asked, and the line stays.
+  const asked = f.pages.mock.calls.length;
+  await press("common.tryAgain");
+  await show(() => f.pages.mock.calls.length > asked && button("common.tryAgain")?.disabled === false);
+  expect(notices()).toEqual([notice("TooLarge")]);
+  // Offline it is still said, and there is no server to ask.
+  await f.changeNetwork("offline");
+  await f.render(<DatabasePage {...f.db} online={false} />);
+  expect(notices()).toEqual([notice("TooLarge")]);
+  expect(button("common.tryAgain")?.disabled).toBe(true);
+
+  await f.render(<DatabaseRowPage {...f.full} online={false} offline />);
+  await show(() => cell("date") && notices().length);
+  expect(notices()).toEqual([notice("TooLarge")]);
+  await f.changeNetwork("online");
+  await f.render(<DatabaseRowPage {...f.full} />);
+  await show(() => cell("date")?.onEdit && button("common.tryAgain")?.disabled === false);
+  expect(notices()).toEqual([notice("TooLarge")]);
+  // The database shrank: asking again brings it up to date.
+  refuse(f);
+  await press("common.tryAgain");
+  await show(() => !notices().length);
+  await f.render(<DatabasePage {...f.db} />);
+  await show(() => has("grid"));
+  expect(notices()).toEqual([]);
+  expect(await stored(f)).toEqual([]);
+});
+
+it("keeps saying it on a row that is shown from its own, newer copy", async () => {
+  const f = await mount();
+  await follow(f.model);
+  refuse(f, tooLarge);
+  await ask(f);
+  // The row was changed on the server after the database's copy: its own copy is loaded and shown.
+  f.individual.snapshot(selection.databaseId, [f.schema, row("one", null, { done: true })]);
+  f.individual.next([], 2);
+  await f.render(<DatabaseRowPage {...f.full} />);
+  await show(() => cell("done")?.value === true && notices().length);
+  expect(notices()).toEqual([notice("TooLarge")]);
+});
+
+it.each([
+  ["the download limit", tooLarge, "TooLarge"],
+  ["no room on the iPad", () => new RangeError("Database storage limit exceeded."), "NoRoom"],
+  ["an older server", () => new ConnectionError("update_server"), "ServerOutdated"],
+  ["an answer the app can't read", () => new ConnectionError("malformed"), "Unreadable"],
+] as const)("gives %s its own line, gone after the next successful request", async (_reason, error, key) => {
+  const f = await mount();
+  await follow(f.model);
+  await f.render(<DatabasePage {...f.db} online={false} />);
+  await show(() => has("grid"));
+  refuse(f, error);
+  await ask(f);
+  await show(() => notices().length);
+  expect(notices()).toEqual([notice(key)]);
+  refuse(f);
+  await ask(f);
+  await show(() => !notices().length);
+});
+
+it.each([
+  ["an unreachable server", () => new ConnectionError("offline")],
+  ["a slow server", () => new ConnectionError("timeout")],
+  ["a server error", () => new ConnectionError("server_error", { status: 503 })],
+  ["a busy server", () => new ConnectionError("throttled", { status: 429, serverCode: "too_many_requests" })],
+  ["an unexpected failure", () => new Error("interrupted")],
+] as const)("says nothing about %s, which passes", async (_reason, error) => {
+  const f = await mount();
+  await follow(f.model);
+  await f.render(<DatabasePage {...f.db} online={false} />);
+  await show(() => has("grid"));
+  refuse(f, error);
+  const asked = f.pages.mock.calls.length;
+  await ask(f);
+  expect(f.pages.mock.calls.length).toBeGreaterThan(asked);
+  await show(() => has("grid"));
+  expect(notices()).toEqual([]);
+  expect(await stored(f)).toEqual([]);
+});
+
+it("says that the app is too old for its copy, on the database and on a row, and asks the server again on request", async () => {
+  const f = await mount();
+  await f.render(<DatabasePage {...f.db} online={false} outdated />);
+  await show(() => ui.open.mock.calls.length);
+  // Without a copy there is nothing to date.
+  expect(notices()).toEqual([]);
+  await act(async () => void (await follow(f.model)));
+  await show(() => notices().length);
+  expect(notices()).toEqual([notice("AppOutdated")]);
+  ui.checkServerProfile.mockReset().mockRejectedValue(new ConnectionError("upgrade_required"));
+  await press("common.tryAgain");
+  await show(() => button("common.tryAgain")?.disabled === false);
+  expect(ui.checkServerProfile).toHaveBeenCalledWith(identity);
+  expect(notices()).toEqual([notice("AppOutdated")]);
+  await f.render(<DatabaseRowPage {...f.full} online={false} offline outdated />);
+  await show(() => cell("date") && notices().length);
+  expect(notices()).toEqual([notice("AppOutdated")]);
+});
+
+it("keeps today's message, and no date, for a database that never fitted", async () => {
+  const f = await mount();
+  refuse(f, tooLarge);
+  await f.render(<DatabasePage {...f.db} />);
+  await show(() => has("error.databaseProjectionTooLarge"));
+  expect(notices()).toEqual([]);
+  expect(await stored(f)).toEqual([]);
+});
+
+it.each([403, 404, 410])("drops the line with the copy when the server takes it away (%i)", async (status) => {
+  const f = await mount();
+  await follow(f.model);
+  await f.render(<DatabasePage {...f.db} online={false} />);
+  await show(() => has("grid"));
+  refuse(f, tooLarge);
+  await ask(f);
+  await show(() => notices().length);
+  refuse(f, () => new ConnectionError("api_error", { status }));
+  await ask(f);
+  await show(() => !has("grid"));
+  expect(notices()).toEqual([]);
+  expect(await f.replica.read("SELECT * FROM database_copy_state")).toEqual([]);
 });

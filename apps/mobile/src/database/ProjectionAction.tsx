@@ -73,12 +73,28 @@ export function useProjection({ model, selection, online }: Props): ProjectionSt
   return { message: "common.loading" };
 }
 
-export function ProjectionStatus({ message, retry }: ProjectionState) {
+type StatusProps = ProjectionState & {
+  values?: Record<string, string>;
+  /** The retry button's text, shown beside its symbol. */
+  action?: MessageKey;
+  disabled?: boolean;
+};
+
+export function ProjectionStatus({ message, values, retry, action, disabled }: StatusProps) {
   const { t, scheme } = useAccountPresentation();
   return (
     <View style={{ alignItems: "flex-start", gap: space[1] }}>
-      <Text accessibilityLiveRegion="polite" style={{ color: colors.labelSecondary[scheme] }}>{t(message)}</Text>
-      {retry && <PageAction scheme={scheme} symbol="arrow.clockwise" label={t("surfaceSync.retry")} onPress={retry} />}
+      <Text accessibilityLiveRegion="polite" style={{ color: colors.labelSecondary[scheme] }}>{t(message, values)}</Text>
+      {retry && (
+        <PageAction
+          scheme={scheme}
+          symbol="arrow.clockwise"
+          label={t(action ?? "surfaceSync.retry")}
+          title={action && t(action)}
+          disabled={disabled}
+          onPress={retry}
+        />
+      )}
     </View>
   );
 }

@@ -25,6 +25,7 @@ import { ListView } from "./list/ListView";
 import type { DatabaseModel, DatabaseSelection } from "./model";
 import { canEditProperties, PropertySettings } from "./schema/PropertySettings";
 import { ProjectionAction } from "./ProjectionAction";
+import { CopyNotice } from "./CopyNotice";
 import { DatabaseToolbar } from "./DatabaseToolbar";
 import type { NativeMenuItem } from "../../modules/popover";
 import { newRowChoices, type RowActions } from "./rowActions";
@@ -39,6 +40,8 @@ export type DatabasePageProps = {
   databaseId: string;
   title: string;
   online: boolean;
+  /** This app is too old for the server: kept copies stand still. */
+  outdated?: boolean;
   weekStartsOn: 0 | 1;
   viewCommands?: boolean;
   creatable?: readonly string[];
@@ -64,6 +67,7 @@ function DatabaseView({
   identity,
   title,
   online,
+  outdated,
   weekStartsOn,
   viewCommands,
   creatable = [],
@@ -303,6 +307,7 @@ function DatabaseView({
       {canEditForms && model && (
         <FormControls model={model} selection={selection} newId={nativePageId} send={send} open={panel === "forms"} onClose={closePanel} />
       )}
+      <CopyNotice {...{ identity, model, online, outdated }} shown={selection} style={[styles.note, sideInset]} />
       {createDisabled && <Text style={[styles.note, sideInset, secondary]}>{t(createDisabled)}</Text>}
       {orderingNotice(info) && (
         <Text accessibilityLiveRegion="polite" style={[styles.note, sideInset, secondary]}>
