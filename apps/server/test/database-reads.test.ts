@@ -189,7 +189,10 @@ describe("rows that a filter lets through", () => {
       expect(lists).toEqual({ visitor: lists.visitor, query: lists.visitor, file: lists.visitor, device: lists.visitor });
     }
     setExpression(state, "nothing(");
-    expect((await shown(table, view, cases[0]![0])).visitor).toHaveLength(10);
+    // What a formula that can't be read would leave out can't be told: a public link shows no row.
+    const unread = await shown(table, view, cases[0]![0]);
+    expect(unread.visitor).toEqual([]);
+    expect([unread.query, unread.file, unread.device].map((ids) => ids.length)).toEqual([10, 10, 10]);
   }, 60_000);
 
   it("don't include those a limit kept from being decided, unless another condition lets them through", async () => {
