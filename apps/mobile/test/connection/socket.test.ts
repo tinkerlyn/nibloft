@@ -19,8 +19,8 @@ async function setup() {
         return reply(200, {
           issuer,
           instanceId: "a".repeat(32),
-          contractVersion: 1,
-          minContractVersion: 1,
+          contractVersion: 3,
+          minContractVersion: 3,
           version: "t",
           sourceCodeUrl: "https://example.test/s",
           oauthMetadataUrl: `${issuer}/.well-known/oauth-authorization-server`,

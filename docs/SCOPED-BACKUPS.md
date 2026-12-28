@@ -41,6 +41,9 @@ another space is left out, also when that space is in the same backup, and the m
 An ID column is kept as the texts it shows ("TASK-12"): its counter, and the numbers of rows deleted for good, are not in
 the archive. A [backup of the instance](DEPLOYMENT.md#verified-instance-backup-and-restore-drills) has them.
 
+What a column is for ("One entry only" and its use by a feature) is not in the archive either: an imported database has
+the columns and values without it.
+
 ## Who can refuse it
 
 The account, instance and current team membership policies can each disable `personalBackups`. One team that disables it

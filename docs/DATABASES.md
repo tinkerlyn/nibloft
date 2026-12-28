@@ -1,6 +1,6 @@
-# Databases: sub-items and dependencies
+# Databases: one entry only, sub-items and dependencies
 
-Two options of a database organise its rows among themselves. Both are in the **⋯** menu of the database's toolbar,
+Two options of a database, sub-items and dependencies, organise its rows among themselves. Both are in the **⋯** menu of the database's toolbar,
 under "Organise rows", for people who can edit the database. Each adds two columns that link the rows of the
 database to each other; turning the option off deletes those two columns (the rows stay).
 
@@ -32,6 +32,21 @@ ends. A row opened as a page says which rows it is still waiting on (those not d
 - **When a row's dates move, move the rows it blocks too**: with this box ticked (under the option), moving the end
   of a row's date by some days moves the rows it blocks by as many days, then the rows they block, and so on, so the
   gaps between them stay. Changing only the start of a row moves nothing else. Times of day are kept.
+
+## One entry only
+
+A person or relation column can be limited to one entry: tick **One entry only** in the column's menu, for instance for
+the person in charge of a task or the project it belongs to.
+
+- Choosing another person or row then replaces the one there. Two entries are refused wherever they come from: the
+  API, assistants, a CSV file, buttons and automations.
+- With a two-way relation, adding a task to a second project's list moves it: the task has the new project, and the
+  former one no longer lists it. A duplicated project starts without the tasks of the original.
+- If rows have more than one entry when you tick it, Nibloft lists them, with those in the trash and the row templates,
+  and changes nothing until you choose: correct them yourself, or keep the first entry in each.
+- Changing the column's type ends the setting. In the API it is
+  `PUT /api/databases/:id/properties/:propertyId/meaning` with `{ "single": true }`, and `"keep": "first"` to keep the
+  first entries; an ordinary change of the column leaves it as it is.
 
 ## Database evaluation
 

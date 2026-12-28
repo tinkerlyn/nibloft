@@ -1,0 +1,60 @@
+import type { DatabaseProperty, PropertyConfig } from "@nibloft/shared";
+import { createElement, type ReactElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, expect, it, vi } from "vitest";
+import { PropertyMenu } from "../src/database/PropertyMenu";
+
+vi.mock("../src/lib/branding", () => ({}));
+vi.mock("../src/lib/session", () => ({}));
+vi.mock("../src/plugins/registry", () => ({ usePluginPropertyTypes: () => [] }));
+vi.mock("../src/database/hooks", () => ({ useDatabase: () => ({ data: undefined }) }));
+
+afterEach(() => vi.unstubAllGlobals());
+
+/** The menu as people see it, and its elements: these tests run without a browser. */
+function menu(type: DatabaseProperty["type"], config: PropertyConfig = {}) {
+  const prop: DatabaseProperty = { id: "p", name: "Assignee", type, config, position: 1 };
+  const calls = { onChangeType: vi.fn(), onDelete: vi.fn() };
+  const props = { prop, properties: [prop], rows: [], onRename: vi.fn(), onChangeConfig: vi.fn(), onSetMeaning: vi.fn(async () => {}), ...calls };
+  let tree: ReactNode;
+  function Menu() {
+    return (tree = PropertyMenu(props as unknown as Parameters<typeof PropertyMenu>[0]));
+  }
+  const html = renderToStaticMarkup(createElement(MemoryRouter, null, createElement(Menu)));
+  const all = (node: ReactNode): ReactElement<Record<string, unknown>>[] =>
+    Array.isArray(node)
+      ? node.flatMap(all)
+      : node && typeof node === "object" && "props" in node
+        ? [node as never, ...all((node.props as { children?: ReactNode }).children)]
+        : [];
+  return { html, elements: all(tree), ...calls };
+}
+
+it("offers one entry only for people and relations, not for a kind of link or other columns", () => {
+  for (const [type, config] of [["person"], ["relation", { databaseId: "d" }]] as [DatabaseProperty["type"], PropertyConfig?][])
+    expect(menu(type, config).html).toMatch(/type="checkbox"[^>]*\/>[^<]+/);
+  const label = /One entry only|Une seule entrée/;
+  expect(menu("person").html).toMatch(label);
+  expect(menu("person", { single: true }).html).toMatch(/type="checkbox"[^>]* checked=""/);
+  expect(menu("relation", { databaseId: "d", role: "parent" }).html).not.toMatch(label);
+  expect(menu("text").html).not.toMatch(label);
+});
+
+it("says what ends, and which feature uses the column, before its type changes or it is deleted", () => {
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal("confirm", confirm);
+  const asked = (config: PropertyConfig) => {
+    confirm.mockClear();
+    const { elements, onChangeType, onDelete } = menu("person", config);
+    const select = elements.find(({ type }) => type === "select")!;
+    (select.props.onChange as (e: unknown) => void)({ target: { value: "text" } });
+    const remove = elements.filter(({ type, props }) => type === "button" && String(props.className).includes("text-red")).at(-1)!;
+    (remove.props.onClick as () => void)();
+    expect([onChangeType, onDelete].some((fn) => fn.mock.calls.length)).toBe(false);
+    return confirm.mock.calls.map(([question]: unknown[]) => String(question).split("\n\n").length);
+  };
+  expect(asked({})).toEqual([1, 1]);
+  expect(asked({ single: true })).toEqual([2, 1]);
+  expect(asked({ single: true, meaning: ["task.assignee"] })).toEqual([3, 2]);
+});

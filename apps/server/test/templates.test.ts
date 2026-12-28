@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import { attachments, databaseProperties, databaseViews, pages } from "../src/db/schema.js";
 import type { ProseMirrorNode } from "../src/collab.js";
+import { databaseRoles } from "../src/property-meanings.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -142,6 +143,38 @@ describe("page templates", () => {
     expect(copied.rows[0].values[newDone.id]).toBe(false);
     // The original is untouched.
     expect((await boris.get(`/api/databases/${tasks.id}`)).json().database.rows).toHaveLength(1);
+  });
+
+  it("keep what the columns mean, on the copy's own columns", async () => {
+    const ws = await boris.personalWorkspace();
+    const hub = await boris.createPage(ws, "Suivi");
+    const make = async (title: string) => (await boris.post("/api/databases", { workspaceId: ws, parentId: hub, title })).json().database;
+    const [projects, tasks] = [await make("Projets"), await make("Tâches")];
+    const column = async (body: object) => (await boris.post(`/api/databases/${tasks.id}/properties`, body)).json().property.id as string;
+    const project = await column({ name: "Projet", type: "relation", config: { databaseId: projects.id }, twoWay: true });
+    const who = await column({ name: "Responsable", type: "person" });
+    const mean = (id: string, body: object) => boris.put(`/api/databases/${tasks.id}/properties/${id}/meaning`, body);
+    expect((await mean(project, { single: true, meaning: ["tracker.project"] })).statusCode).toBe(200);
+    expect((await mean(who, { single: true, meaning: ["task.assignee"] })).statusCode).toBe(200);
+    const row = (id: string, title: string, values = {}) => boris.post(`/api/databases/${id}/rows`, { title, values });
+    const garden = (await row(projects.id, "Jardin")).json().row.id;
+    await row(tasks.id, "Tondre", { [project]: [garden] });
+
+    const copyId = (await boris.post(`/api/pages/${hub}/duplicate`)).json().page.id;
+    const copies = app.db.select().from(pages).where(eq(pages.parentId, copyId)).all();
+    const [newProjects, newTasks] = ["Projets", "Tâches"].map((title) => copies.find((p) => p.title === title)!);
+    const { columns, unfit } = databaseRoles(app.db, newTasks!.id);
+    expect(unfit).toEqual([]);
+    expect(columns["tracker.project"]).toMatchObject({ name: "Projet", config: { single: true, databaseId: newProjects!.id } });
+    expect(columns["task.assignee"]).toMatchObject({ name: "Responsable", config: { single: true } });
+    expect([columns["tracker.project"]!.id, columns["task.assignee"]!.id]).not.toEqual(expect.arrayContaining([project]));
+    expect(columns["task.assignee"]!.id).not.toBe(who);
+    // The original has its own still, and one entry only holds in the copy.
+    expect(databaseRoles(app.db, tasks.id).columns["tracker.project"]!.id).toBe(project);
+    const copied = (await boris.get(`/api/databases/${newProjects!.id}`)).json().database;
+    const second = (await row(newProjects!.id, "Maison")).json().row.id;
+    const refused = await row(newTasks!.id, "Deux", { [columns["tracker.project"]!.id]: [copied.rows[0].id, second] });
+    expect(refused.json().error).toBe("one_entry");
   });
 
   it("refuses rows, a page inside the template, and templates the user can't read", async () => {
