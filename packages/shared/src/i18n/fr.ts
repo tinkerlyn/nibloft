@@ -1830,7 +1830,7 @@ export const fr: Messages = {
   "formula.error.expectedFunction": "Une fonction est attendue après « . ».",
   "formula.error.expectsPage": "{fn} attend une page (d'une relation), pas un(e) {type}.",
   "formula.error.letArguments": "let(nom, valeur, expression) ou lets(nom1, valeur1, nom2, valeur2, …, expression).",
-  "formula.error.regexTooComplex": "{fn} : expression régulière trop complexe (répétitions imbriquées ou trop longue).",
+  "formula.error.regexTooComplex": "{fn} : cette expression régulière est trop longue ou demande trop de travail sur ce texte.",
   "formula.error.tooLong": "{fn} : texte trop long.",
   "formula.help.let": 'let(x, prop("Prix") * 2, x + 1) : donne un nom à une valeur',
   "formula.help.lets": "lets(a, 1, b, a + 1, a * b) : plusieurs noms",

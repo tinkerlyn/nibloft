@@ -1,5 +1,7 @@
 import { collator, dateTimeFormat, intlLocale, numberFormat, t, tIn, type Locale, type MessageKey } from "./i18n/index.js";
 import { formulaCalendar } from "./formula-calendar.js";
+import { endPatternWork, MAX_PATTERN_TEXT, patternMatches, patternReplace, patternTest, patternWork, PatternWorkError, type PatternWork } from "./formula-pattern.js";
+import { PatternSyntaxError } from "./formula-pattern-syntax.js";
 /**
  * Formula language for database columns.
  *
@@ -359,6 +361,8 @@ export interface FormulaContext {
   /** Keeps wall-clock reads at their original call sites. Supply a fixed clock for offline evaluation. */
   now?: () => number;
   functions?: FormulaFunctionRegistry;
+  /** What this computation may still spend on regular expressions. Set by evaluateFormula. */
+  patternWork?: PatternWork;
 }
 
 export interface FunctionSpec {
@@ -452,28 +456,26 @@ function createFormulaOperations(
 
   // Limits, so that one formula can't hang the server.
   const MAX_TEXT = 100_000;
-  const MAX_REGEX_INPUT = 5_000;
+  const MAX_PATTERN = 200;
   function checkLength(s: string, fn: string): string {
     if (s.length > MAX_TEXT) throw new FormulaError(t("formula.error.tooLong", { fn }));
     return s;
   }
   /**
-   * A regular expression from a formula. Patterns are kept short and nested repetitions such as (a+)+
-   * are refused: they can take exponential time on some texts.
+   * Uses a regular expression from a formula. It never becomes a RegExp, which can take for ever on some texts and
+   * differs between browsers and devices: formula-pattern.ts matches it, within what is left of the cell's allowance.
    */
-  function regex(pattern: FValue, text: FValue, fn: string, flags = ""): { re: RegExp; text: string } {
+  function withPattern<T>(text: FValue, pattern: FValue, fn: string, ctx: FormulaContext, use: (src: string, input: string, work: PatternWork) => T): T {
     const src = toText(pattern);
     const input = toText(text);
-    // Nested or alternated repetitions, (a+)+ or (a|aa)*, and many unbounded repetitions in a row.
-    const nested = () => /\((?:[^()\\]|\\.)*[*+}|](?:[^()\\]|\\.)*\)\s*[*+{]/.test(src);
-    const unbounded = () => (src.match(/(?<!\\)(?:[*+]|\{\d+,\})/g) ?? []).length;
-    // The length comes first: looking for nested repetitions in a long pattern takes long itself.
-    if (src.length > 200 || nested() || unbounded() > 4) throw new FormulaError(t("formula.error.regexTooComplex", { fn }));
-    if (input.length > MAX_REGEX_INPUT) throw new FormulaError(t("formula.error.tooLong", { fn }));
+    if (src.length > MAX_PATTERN) throw new FormulaError(t("formula.error.regexTooComplex", { fn }));
+    if (input.length > MAX_PATTERN_TEXT) throw new FormulaError(t("formula.error.tooLong", { fn }));
     try {
-      return { re: new RegExp(src, flags), text: input };
-    } catch {
-      throw new FormulaError(t("formula.error.badRegex", { fn, pattern: src }));
+      return use(src, input, (ctx.patternWork ??= patternWork()));
+    } catch (error) {
+      if (error instanceof PatternSyntaxError) throw new FormulaError(t("formula.error.badRegex", { fn, pattern: src }));
+      if (error instanceof PatternWorkError) throw new FormulaError(t("formula.error.regexTooComplex", { fn }));
+      throw error;
     }
   }
   const truthy = (v: FValue): boolean => (Array.isArray(v) ? v.length > 0 : v !== null && v !== false && v !== 0 && v !== "");
@@ -756,10 +758,10 @@ function createFormulaOperations(
     },
 
     // Texts.
-    test: { min: 2, max: 2, run: (a) => { const r = regex(a[1]!, a[0]!, "test()"); return r.re.test(r.text); } },
-    match: { min: 2, max: 2, run: (a) => { const r = regex(a[1]!, a[0]!, "match()", "g"); return r.text.match(r.re) ?? []; } },
-    replaceRegex: { min: 3, max: 3, run: (a) => { const r = regex(a[1]!, a[0]!, "replaceRegex()"); return r.text.replace(r.re, toText(a[2]!)); } },
-    replaceAllRegex: { min: 3, max: 3, run: (a) => { const r = regex(a[1]!, a[0]!, "replaceAllRegex()", "g"); return r.text.replace(r.re, toText(a[2]!)); } },
+    test: { min: 2, max: 2, run: (a, _, ctx) => withPattern(a[0]!, a[1]!, "test()", ctx, patternTest) },
+    match: { min: 2, max: 2, run: (a, _, ctx) => withPattern(a[0]!, a[1]!, "match()", ctx, patternMatches) },
+    replaceRegex: { min: 3, max: 3, run: (a, _, ctx) => withPattern(a[0]!, a[1]!, "replaceRegex()", ctx, (src, text, work) => patternReplace(src, text, toText(a[2]!), false, work)) },
+    replaceAllRegex: { min: 3, max: 3, run: (a, _, ctx) => withPattern(a[0]!, a[1]!, "replaceAllRegex()", ctx, (src, text, work) => patternReplace(src, text, toText(a[2]!), true, work)) },
     repeat: {
       min: 2,
       max: 2,
@@ -879,7 +881,13 @@ function createFormulaOperations(
 
   /** Evaluates a parsed expression. `getProp` returns a column's value, or throws FormulaError. */
   function evaluateFormula(node: FormulaNode, getProp: ReadProperty, ctx: FormulaContext = {}): FValue {
-    return ev(node, noVariables, getProp, ctx);
+    // Each computation has an allowance of its own, whatever else the caller computes with the same context.
+    const own: FormulaContext = { ...ctx, patternWork: undefined };
+    try {
+      return ev(node, noVariables, getProp, own);
+    } finally {
+      if (own.patternWork) endPatternWork(own.patternWork);
+    }
   }
 
   function toFormulaResult(v: FValue): FormulaResult | null {

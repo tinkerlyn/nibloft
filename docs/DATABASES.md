@@ -81,5 +81,31 @@ results, dependency or error behavior, date interpretation, or the meaning of th
 replica compare its evaluator with the revision of cached server results. The server exports the revision. The database replica item will carry it in the mobile projection. When adding or re-capturing golden outputs, append their checksums under the new
 revision in the shared package's fixture test.
 
+### Regular expressions in formulas
+
+`test`, `match`, `replaceRegex` and `replaceAllRegex` take regular expressions with JavaScript's syntax and results, as
+without its `u` flag: groups, named groups, references, looking ahead and behind, and `(?i:…)` to ignore case. They are
+matched by `packages/shared/src/formula-pattern.ts` and never by the engine of the browser, the server or the iPad, so
+that a formula gives the same result everywhere and no pattern can hold up the server. A pattern has at most 200
+characters, a text at most 5,000.
+
+The work for a text is in proportion to its length and the size of the pattern. Each formula cell has an allowance for
+its patterns, counted in steps and not in time. It is enough for more than a hundred usual patterns on texts of 5,000
+characters, or for one on the titles of several thousand related pages. A cell that goes over it shows an error. These
+patterns can do that:
+
+- a group repeated hundreds of times, such as `(\d\d,){500}` (a single character can be repeated any number of times);
+- a reference to a group that could be almost any part of the text, from about 300 to 1,000 characters on. Removing
+  duplicates from a list is the usual case: `([^,]+), (?=.*\1)` works on a list of tags of about 500 characters,
+  `(.+) \1` on about 300, and `\b(\w+)\b,?\s*(?=.*\b\1\b)`, where the group is one word, on about 900. For lists,
+  `unique(split(prop("Tags"), ", "))` has no such limit. References to a word or a quotation mark right after it, such
+  as `\b(\w+) \1\b`, are fine;
+- on long texts, groups inside what looks ahead when the replacement uses them.
+
+Change the allowance or how work is counted only together with `DATABASE_EVALUATOR_REVISION`: both decide which cells
+show an error.
+
+### Loading
+
 The server still loads rows and schemas, checks access, filters relation IDs and labels, looks up users, manages
 plugin registration, and assembles responses. The evaluator reads the projection the caller supplies.

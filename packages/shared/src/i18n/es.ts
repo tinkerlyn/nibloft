@@ -1828,7 +1828,7 @@ export const es: Catalogue = {
   "formula.error.expectedFunction": "Se espera una función después de «.».",
   "formula.error.expectsPage": "{fn} espera una página (de una relación), no un valor de tipo {type}.",
   "formula.error.letArguments": "let(nombre, valor, expresión) o lets(nombre1, valor1, nombre2, valor2, …, expresión).",
-  "formula.error.regexTooComplex": "{fn}: expresión regular demasiado compleja (repeticiones anidadas o demasiado larga).",
+  "formula.error.regexTooComplex": "{fn}: esta expresión regular es demasiado larga o exige demasiado trabajo con este texto.",
   "formula.error.tooLong": "{fn}: texto demasiado largo.",
   "formula.help.let": 'let(x, prop("Precio") * 2, x + 1): da nombre a un valor',
   "formula.help.lets": "lets(a, 1, b, a + 1, a * b): varios nombres",
