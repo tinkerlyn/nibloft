@@ -685,8 +685,10 @@ describe.each([
 
     it("opens an item of the project, and is unknown like a key that never existed for any other", async () => {
       const { page } = tracker;
-      const hidden = [keyOf(page.inB), keyOf(page.none), keyOf(page.two), keyOf(page.moved, 0)];
-      expect(hidden.every((key) => key.startsWith(SECRET))).toBe(true);
+      const secret = [keyOf(page.inB), keyOf(page.none), keyOf(page.moved, 0)];
+      expect(secret.every((key) => key.startsWith(SECRET))).toBe(true);
+      // The item in two projects is hidden whichever project its key is from: an earlier write may have given it one of A.
+      const hidden = [...secret, keyOf(page.two)];
       for (const account of ["G", "E", "V", "H"] as const) {
         const never = await asked(account, "A-999");
         expect(never[0]).toBe(404);
