@@ -165,6 +165,27 @@ describe("a change of a cell is one line, with the person, the way and what it w
     await client.close();
   });
 
+  it("from a change to a column that rewrites cells: the person's, as the web or as an agent", async () => {
+    const row = await add("A", { [status]: "open", [labels]: ["web", "api"], [note]: "12" });
+    const { token } = await newToken();
+    const client = await mcp(token);
+    const executor = { type: "token", id: raw().prepare("SELECT id FROM api_tokens").pluck().get() };
+    const by = { kind: "row.changed", actorId: borisId, rowId: row, databaseId: items };
+    const agent = { ...by, source: "agent", executor };
+    const tool = (name: string, args: object) => recorded(() => client.callTool({ name, arguments: { databaseId: items, ...args } }));
+
+    expect(await tool("update_column", { column: "Note", type: "number" })).toMatchObject([{ ...agent, cells: { [note]: from("12", 12) } }]);
+    expect(await tool("update_options", { column: "Labels", delete: ["Web"] })).toMatchObject([{ ...agent, cells: { [labels]: from(["web"], []) } }]);
+    const gone = await tool("delete_column", { column: "Status" });
+    expect(gone).toMatchObject([agent]);
+    expect(gone[0]!.cells![status]!.slice(0, 2)).toEqual(["open", null]);
+    await client.close();
+
+    expect(await recorded(async () => ok(await boris.patch(url(`/properties/${note}`), { type: "text" })))).toMatchObject([
+      { ...by, source: "web", executor: null, cells: { [note]: from(12, "12") } },
+    ]);
+  });
+
   it("from the iPad, where the command is the operation", async () => {
     const row = await add("A", { [status]: "open" });
     const send = await device();

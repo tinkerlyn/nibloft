@@ -39,8 +39,9 @@ The token (`nt_…`) is shown **once**: copy it then. The list shows when each t
 with OAuth (such as Claude), and what was changed with your tokens; revoke one there and apps using it stop at once.
 Page versions written with a token are marked with its name in the page's history. A token stops working too when it expires or when your account is disabled.
 
-A token can't change your account, other tokens, sharing or public links, delete anything for good (the trash keeps
-what it deletes), or use the administration.
+A token can't change your account, other tokens, sharing or public links, delete pages for good (the trash keeps
+what it deletes), or use the administration. As in the app, deleting a column or an option, and changing a column's type,
+remove what rows held there for good.
 
 ## Requests and errors
 
@@ -197,7 +198,7 @@ of body. A row directly shared with the caller can be read through the single-ro
 | `PUT /api/databases/:id/default-template` | Chooses a Document row template. Explicit typed row creation bypasses it. |
 | `GET /api/databases/:id/export` | Exports database values. JSON includes each row's `pageType`; CSV uses the ordinary property columns. Export the page or workspace ZIP to get a typed body. Query: `format` (`json`, otherwise CSV), `sep=semicolon` (CSV only) and `viewId`, to export a view's filters, sorts and columns. A `viewId` that is neither one of the database's own views nor a linked view on a page you can read answers `404`. |
 | `POST /api/databases/:id/import` | Imports CSV into ordinary rows. Use the File interchange ZIP to import File rows. |
-| `POST /api/databases/:id/properties` | Adds a column: `{ "name", "type", "config" }`. `PATCH`/`DELETE …/properties/:propId` change or remove one. |
+| `POST /api/databases/:id/properties` | Adds a column: `{ "name", "type", "config" }`. `PATCH`/`DELETE …/properties/:propId` change or remove one. A new rollup, or one pointed at another column, needs read access to the database it reads. |
 
 ### Cell values
 

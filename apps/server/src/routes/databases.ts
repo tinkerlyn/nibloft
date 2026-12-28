@@ -259,7 +259,8 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   app.patch<{ Params: { id: string; propId: string } }>("/:id/properties/:propId", async (req) => {
     const user = requireUser(req);
     const input = parseBody(updatePropertyInput, req.body);
-    return updateDatabaseProperty(db, user.id, req.params.id, req.params.propId, input);
+    // A new type or fewer options rewrite cells: in the change record, the person and the way they did it.
+    return recordChanges(db, requestChange(req), () => updateDatabaseProperty(db, user.id, req.params.id, req.params.propId, input));
   });
 
   // What a column means for Nibloft and "one entry only": the rows there are get checked first.
@@ -271,7 +272,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
 
   app.delete<{ Params: { id: string; propId: string } }>("/:id/properties/:propId", async (req) => {
     const user = requireUser(req);
-    return deleteDatabaseProperty(db, user.id, req.params.id, req.params.propId);
+    return recordChanges(db, requestChange(req), () => deleteDatabaseProperty(db, user.id, req.params.id, req.params.propId));
   });
 
   // Turns sub-items (a parent and its sub-items) or dependencies (blocked by / blocking) on or off.

@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyPluginAsync, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -8,7 +7,6 @@ import {
   anchorQuote,
   jsonPageTypeSchema,
   t,
-  OPTION_COLORS,
   SEARCH_KINDS,
   uniqueIdText,
   type AnnotationsResponse,
@@ -25,20 +23,19 @@ import {
 import { findTokenUser, type TokenScope } from "./api-tokens.js";
 import { HttpError } from "./http.js";
 import { requestLocale, withLocale } from "./i18n.js";
+import { databaseReadTools, databaseWriteTools } from "./mcp-databases.js";
+import { columnsOf } from "./mcp-columns.js";
+import { ApiError, assertNotRowId, cellValues, filterSchema, id, json, looksLikeId, markdown, read, sameName, text, write, type Call, type ToolKit } from "./mcp-kit.js";
+import { toolCall } from "./rate-limit.js";
 import { VIA_MCP_HEADER, VIA_MCP_VALUE } from "./usage-limits.js";
 
-const VERSION = "1.3.0";
+const VERSION = "1.4.0";
 
 const INSTRUCTIONS = `Nibloft is a self-hosted app for notes and databases. Each space holds a tree of pages.
 Pages and database rows have a pageType describing their body. Databases describe the columns and views of their rows.
 Find things with search or list_pages. Read Documents as Markdown with read_page, and query databases with query_database.
-Columns and select options are named by their names. Changes show at once to people who have the page open, and each version you write is kept in the page's history, marked with your name.
+Columns and select options are named by their names. Shape a database with add_column, update_options, create_view and create_row_template, and check the result with get_database. Changes show at once to people who have the page open, and each version you write is kept in the page's history, marked with your name.
 Prefer append_to_page to add to a page; replace_page_content rewrites all of it.`;
-
-/** An error to show the agent: what the API answered. */
-class ApiError extends Error {}
-
-type Call = <T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", url: string, body?: unknown) => Promise<T>;
 
 /** Calls the API as the token's user: the same checks, limits and logs as any request made with the token. */
 function apiCaller(app: FastifyInstance, req: FastifyRequest): Call {
@@ -60,9 +57,6 @@ function apiCaller(app: FastifyInstance, req: FastifyRequest): Call {
     return json;
   };
 }
-
-const text = (value: string): CallToolResult => ({ content: [{ type: "text", text: value }] });
-const json = (value: unknown): CallToolResult => text(JSON.stringify(value, null, 1));
 
 /** Cell values keyed by column name, with option, people and row names instead of ids. */
 function readable(properties: DatabaseProperty[], values: Record<string, CellValue>, people: Record<string, string>, related: Record<string, RelatedRow>) {
@@ -100,12 +94,6 @@ function readable(properties: DatabaseProperty[], values: Record<string, CellVal
   return out;
 }
 
-const columns = (properties: DatabaseProperty[]) =>
-  properties.map((p) => ({ id: p.id, name: p.name, type: p.type, ...(p.config.options ? { options: p.config.options.map((o) => o.name) } : {}) }));
-
-interface DatabaseAnswer {
-  database: { id: string; title: string; properties: DatabaseProperty[]; views: { id: string; name: string; type: string }[]; rows: unknown[] };
-}
 interface QueryAnswer {
   properties: DatabaseProperty[];
   rows: DatabaseRow[];
@@ -115,33 +103,9 @@ interface QueryAnswer {
   related: Record<string, RelatedRow>;
 }
 
-const id = (what: string) => z.string().min(1).describe(`The ${what}'s id.`);
-const markdown = z.string().max(2_000_000).describe("Content in Markdown: headings, lists, to-dos (- [ ]), quotes, code, tables, links, images.");
-const cellValues = z
-  .record(z.string(), z.unknown())
-  .describe(
-    'Cell values by column name: text, number, true/false, a date as {"start": "2026-11-15"} or {"start": "2026-11-15T09:00"}, an option name for a select or a status, a list of names for a multi-select, user ids for a person, row ids for a relation; null empties a cell.',
-  );
-const filterSchema = z.object({
-  column: z.string().describe("Column name, or $pageType with is / is_not and a page type such as document or file."),
-  operator: z
-    .string()
-    .describe(
-      "text: contains, not_contains, is, is_not, starts_with, ends_with; number: eq, neq, gt, lt, gte, lte; date: is, before, after, on_or_before, on_or_after, between, within; checkbox: checked, unchecked; select: is, is_not; multi-select, person, relation: contains, not_contains; any: is_empty, is_not_empty.",
-    ),
-  value: z
-    .unknown()
-    .optional()
-    .describe(
-      "Text, number, option name, a date (2026-11-15, today, tomorrow, one_week_ago…), between: 2026-11-01/2026-11-30; within (relative to today): this:week, this:month, past:7:day, next:2:week…; person: a user id or me.",
-    ),
-});
-
 /** The tools a token gets: reading always, writing unless it is read-only. */
 function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer {
   const server = new McpServer({ name: "nibloft", version: VERSION }, { instructions: INSTRUCTIONS });
-  const read: ToolAnnotations = { readOnlyHint: true, openWorldHint: false };
-  const write: ToolAnnotations = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
   const tool = <A extends z.ZodRawShape>(
     name: string,
     config: { title: string; description: string; inputSchema: A; annotations: ToolAnnotations },
@@ -149,12 +113,13 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
   ) =>
     server.registerTool(name, config, (async (args: z.infer<z.ZodObject<A>>) => {
       try {
-        return await run(args);
+        return await toolCall.run({ admitted: false }, () => run(args));
       } catch (err) {
         if (err instanceof ApiError) return { isError: true, content: [{ type: "text", text: err.message }] };
         throw err;
       }
     }) as never);
+  const kit: ToolKit = { call, tool, cells: (properties, row, people, related) => readable(properties, row.values, people, related) };
 
   tool(
     "search",
@@ -255,25 +220,7 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
     json((await call<{ databases: unknown[] }>("GET", "/databases")).databases),
   );
 
-  tool(
-    "get_database",
-    {
-      title: "Get a database",
-      description: "A database's columns (name, type, select options) and views, and how many rows it has.",
-      inputSchema: { databaseId: id("database") },
-      annotations: read,
-    },
-    async ({ databaseId }) => {
-      const { database } = await call<DatabaseAnswer>("GET", `/databases/${encodeURIComponent(databaseId)}`);
-      return json({
-        id: database.id,
-        title: database.title,
-        columns: columns(database.properties),
-        views: database.views.map((v) => ({ id: v.id, name: v.name, type: v.type })),
-        rowCount: database.rows.length,
-      });
-    },
-  );
+  databaseReadTools(kit);
 
   tool(
     "query_database",
@@ -295,6 +242,14 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
       annotations: read,
     },
     async ({ databaseId, filters, filterMode, sorts, viewId, limit, cursor }) => {
+      const byId = filters?.filter((f) => looksLikeId(f.value));
+      if (byId?.length) {
+        const properties = await columnsOf(call, databaseId);
+        for (const { column: key, value } of byId) {
+          const prop = properties.find((p) => p.id === key || sameName(p.name, key));
+          if (prop?.type === "relation") await assertNotRowId(call, `The filter on "${prop.name}"`, value);
+        }
+      }
       const res = await call<QueryAnswer>("POST", `/databases/${encodeURIComponent(databaseId)}/query`, {
         ...(filters ? { filters: filters.map((f) => ({ propertyId: f.column, operator: f.operator, value: f.value ?? null })) } : {}),
         ...(filterMode ? { filterMode } : {}),
@@ -476,44 +431,7 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
     },
   );
 
-  tool(
-    "create_database",
-    {
-      title: "Create a database",
-      description: "Creates a database (a table): a title column, then the columns given.",
-      inputSchema: {
-        spaceId: id("space"),
-        parentId: z.string().nullable().optional().describe("The parent page's id; none for the root of the space."),
-        title: z.string().max(500),
-        columns: z
-          .array(
-            z.object({
-              name: z.string().min(1).max(100),
-              type: z.enum(["text", "number", "currency", "percent", "checkbox", "date", "select", "multi_select", "status", "person", "url", "email", "phone", "file"]),
-              options: z
-                .array(z.string().min(1).max(100))
-                .max(100)
-                .optional()
-                .describe("For select and multi_select: the option names. A status column starts with Not started, In progress and Done."),
-            }),
-          )
-          .max(50)
-          .optional(),
-      },
-      annotations: write,
-    },
-    async ({ spaceId, parentId, title, columns: cols }) => {
-      const { database } = await call<DatabaseAnswer>("POST", "/databases", { workspaceId: spaceId, parentId: parentId ?? null, title });
-      // The columns a new database starts with, besides its title, give way to the ones asked for.
-      if (cols?.length) for (const p of database.properties) if (p.type !== "title") await call("DELETE", `/databases/${database.id}/properties/${p.id}`);
-      for (const c of cols ?? []) {
-        const options = c.type === "status" ? undefined : c.options?.map((name, i) => ({ id: randomUUID().slice(0, 8), name, color: OPTION_COLORS[(i + 1) % OPTION_COLORS.length] }));
-        await call("POST", `/databases/${database.id}/properties`, { name: c.name, type: c.type, config: options ? { options } : {} });
-      }
-      const { database: done } = await call<DatabaseAnswer>("GET", `/databases/${database.id}`);
-      return json({ id: done.id, columns: columns(done.properties) });
-    },
-  );
+  databaseWriteTools(kit);
 
   tool(
     "add_database_row",
