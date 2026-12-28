@@ -33,8 +33,8 @@ type Props = {
   rowId: string;
   held: readonly NotSent[];
   online: boolean;
-  /** This app is too old for the server: kept copies stand still. */
-  outdated?: boolean;
+  /** Set while this app is too old for the server, which keeps copies as they are. Asks the server again. */
+  outdated?: () => Promise<unknown>;
   weekStartsOn: 0 | 1;
   canEdit: boolean;
   scoped?: boolean;
@@ -259,7 +259,7 @@ export function DatabaseRowPage(props: Props) {
       )}
       {narrow}
       {source}
-      <CopyNotice {...{ identity, model, online, outdated }} shown={selection} database={scoped ? undefined : parent} style={propertyInset} />
+      <CopyNotice {...{ model, online, outdated }} shown={selection} database={scoped ? undefined : parent} style={propertyInset} />
       {openFull && <ViewedRow pageId={rowId} />}
       {needSourceBody && online && (scoped || origin?.databaseCached) && <Text style={secondary}>{t("mobileSidebar.notAvailable")}</Text>}
       {properties.length > 0 && (

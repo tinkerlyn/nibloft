@@ -32,7 +32,6 @@ const ui = vi.hoisted(() => ({
   queue: undefined as DownloadQueue | undefined,
   open: vi.fn(),
   request: vi.fn(),
-  checkServerProfile: vi.fn(),
   nodes: new Map<string, Node>(),
   editable: vi.fn((_pageId: string, _pages: unknown) => false),
 }));
@@ -87,7 +86,7 @@ vi.mock("../../src/downloads/context", async (original) => ({
   useDownloadQueue: () => ui.queue,
 }));
 vi.mock("../../src/connection/runtime", () => ({
-  connection: { forAccount: () => ({ request: ui.request }), pinAccount: async () => ({ request: ui.request }), checkServerProfile: ui.checkServerProfile },
+  connection: { forAccount: () => ({ request: ui.request }), pinAccount: async () => ({ request: ui.request }) },
 }));
 vi.mock("../../src/shell/context", () => ({ useShell: () => ({ open: vi.fn() }) }));
 vi.mock("../../src/tasks/TasksView", () => ({}));
@@ -686,19 +685,19 @@ it.each([
 
 it("says that the app is too old for its copy, on the database and on a row, and asks the server again on request", async () => {
   const f = await mount();
-  await f.render(<DatabasePage {...f.db} online={false} outdated />);
+  const outdated = vi.fn().mockRejectedValue(new ConnectionError("upgrade_required"));
+  await f.render(<DatabasePage {...f.db} online={false} outdated={outdated} />);
   await show(() => ui.open.mock.calls.length);
   // Without a copy there is nothing to date.
   expect(notices()).toEqual([]);
   await act(async () => void (await follow(f.model)));
   await show(() => notices().length);
   expect(notices()).toEqual([notice("AppOutdated")]);
-  ui.checkServerProfile.mockReset().mockRejectedValue(new ConnectionError("upgrade_required"));
   await press("common.tryAgain");
   await show(() => button("common.tryAgain")?.disabled === false);
-  expect(ui.checkServerProfile).toHaveBeenCalledWith(identity);
+  expect(outdated).toHaveBeenCalledOnce();
   expect(notices()).toEqual([notice("AppOutdated")]);
-  await f.render(<DatabaseRowPage {...f.full} online={false} offline outdated />);
+  await f.render(<DatabaseRowPage {...f.full} online={false} offline outdated={outdated} />);
   await show(() => cell("date") && notices().length);
   expect(notices()).toEqual([notice("AppOutdated")]);
 });

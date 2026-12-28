@@ -40,8 +40,8 @@ export type DatabasePageProps = {
   databaseId: string;
   title: string;
   online: boolean;
-  /** This app is too old for the server: kept copies stand still. */
-  outdated?: boolean;
+  /** Set while this app is too old for the server, which keeps copies as they are. Asks the server again. */
+  outdated?: () => Promise<unknown>;
   weekStartsOn: 0 | 1;
   viewCommands?: boolean;
   creatable?: readonly string[];
@@ -307,7 +307,7 @@ function DatabaseView({
       {canEditForms && model && (
         <FormControls model={model} selection={selection} newId={nativePageId} send={send} open={panel === "forms"} onClose={closePanel} />
       )}
-      <CopyNotice {...{ identity, model, online, outdated }} shown={selection} style={[styles.note, sideInset]} />
+      <CopyNotice {...{ model, online, outdated }} shown={selection} style={[styles.note, sideInset]} />
       {createDisabled && <Text style={[styles.note, sideInset, secondary]}>{t(createDisabled)}</Text>}
       {orderingNotice(info) && (
         <Text accessibilityLiveRegion="polite" style={[styles.note, sideInset, secondary]}>

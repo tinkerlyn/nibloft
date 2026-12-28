@@ -2047,7 +2047,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
             databaseId={id}
             title={targetTitle(target)}
             online={replica.canPrefetch}
-            outdated={account.state === "upgrade_required"}
+            outdated={account.state === "upgrade_required" ? () => connection.checkServerProfile(account.identity) : undefined}
             send={replica.send}
             weekStartsOn={weekStartsOn}
             viewCommands={server?.descriptor.operations.commands?.views === true}
@@ -2083,7 +2083,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           rowId={target.id}
           held={replica.held}
           online={replica.canPrefetch}
-          outdated={account.state === "upgrade_required"}
+          outdated={account.state === "upgrade_required" ? () => connection.checkServerProfile(account.identity) : undefined}
           weekStartsOn={weekStartsOn}
           canEdit={canEditRow(target.id)}
           scoped={!catalog.pages.has(databaseId)}
@@ -2282,7 +2282,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
               rowId={inspectedRow.rowId}
               held={replica.held}
               online={replica.canPrefetch}
-              outdated={account.state === "upgrade_required"}
+              outdated={account.state === "upgrade_required" ? () => connection.checkServerProfile(account.identity) : undefined}
               weekStartsOn={weekStartsOn}
               canEdit={canEditRow(inspectedRow.rowId)}
               send={replica.send}

@@ -28,6 +28,7 @@ import {
 } from "../../../src/document/edit/migration";
 import { logScrubMigration } from "../../../src/storage/base/migrations";
 import { searchLinkTitlesMigration } from "../../../src/search/migration";
+import { databaseCopyMigration } from "../../../src/database/model/copyState";
 import { holdDocumentEdits } from "../../../src/policy/document-access";
 import { DocumentSender, SESSION_REQUESTS, UPDATE_REFUSALS, type DraftPolicy, type DraftState, type SendContext } from "../../../src/document/edit/send";
 import { DownloadFenced } from "../../../src/downloads/store";
@@ -750,6 +751,7 @@ describe("journal rows", () => {
       teamDocumentDraftMigration,
       documentRecordMigration,
       searchLinkTitlesMigration,
+      databaseCopyMigration,
     ]);
     const device = await legacyDevice(before);
     const e = editor();

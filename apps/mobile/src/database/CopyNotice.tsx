@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
-import type { AccountIdentity } from "../connection/types";
-import { connection } from "../connection/runtime";
 import { useDownloadQueue } from "../downloads/context";
 import { dateTimeFormat, intlLocale, type MessageKey } from "../reuse/i18n";
 import type { CopyState, CopyStop, DatabaseModel, DatabaseSelection } from "./model";
@@ -26,15 +24,17 @@ function useCopy(model: DatabaseModel | undefined, selection: DatabaseSelection 
 }
 
 type Props = {
-  identity: AccountIdentity;
   model?: DatabaseModel;
   /** The copy whose values are on screen. */
   shown: DatabaseSelection;
   /** The database's copy, where a row is shown: it may stand still while the row's own copy is current. */
   database?: DatabaseSelection;
   online: boolean;
-  /** This app is too old for the server, so nothing of this account is brought up to date. */
-  outdated?: boolean;
+  /**
+   * Set while this app is too old for the server, which keeps every copy of the account as it is. Asks the server again:
+   * until it has answered otherwise, no other request is made.
+   */
+  outdated?: () => Promise<unknown>;
   style?: StyleProp<ViewStyle>;
 };
 
@@ -42,7 +42,7 @@ type Props = {
  * One quiet line on a page read from a copy that is no longer brought up to date, with the reason and the day of what
  * is on screen. Nothing for a current copy, or for a failure that passes by itself. It asks the server only on request.
  */
-export function CopyNotice({ identity, model, shown, database, online, outdated, style }: Props) {
+export function CopyNotice({ model, shown, database, online, outdated, style }: Props) {
   const { locale, dateOrder } = useAccountPresentation();
   const queue = useDownloadQueue();
   const displayed = useCopy(model, shown);
@@ -58,8 +58,7 @@ export function CopyNotice({ identity, model, shown, database, online, outdated,
     running.current = controller;
     setBusy(true);
     try {
-      // The server's answer about this app's version is kept for the whole account until it is asked again.
-      if (outdated) await connection.checkServerProfile(identity);
+      await outdated?.();
       const stale = [source?.stopped && database, displayed?.stopped && shown].filter((selection) => !!selection);
       for (const selection of stale.length ? stale : [database ?? shown]) {
         if (queue) await model!.loadForViewing(selection, controller, queue.canReadProjection);
