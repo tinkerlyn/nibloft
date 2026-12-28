@@ -7,7 +7,7 @@ import { rowKeyText } from "@nibloft/shared/row-keys";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { databaseCsv, databaseJson } from "../src/export.js";
-import { wholeOrNothing } from "../src/databases.js";
+import { canReadAs, wholeOrNothing } from "../src/databases.js";
 import { computingOutside } from "../src/formula-turns.js";
 import { addKeys } from "../src/item-keys.js";
 import { projectDatabase, selectionAccess } from "../src/mobile/database/projection.js";
@@ -650,7 +650,9 @@ describe("somebody without access", () => {
         app.db,
         properties,
         some,
-        whole ? reader : Object.assign(reader, { row: (_: string, id: string) => readable.includes(id), grants: () => "a part" }),
+        whole
+          ? reader
+          : Object.assign(reader, { row: (_: string, id: string) => readable.includes(id), grants: () => "a part", page: (id: string) => readable.includes(id) }),
       );
       return some.map((row) => row.keys?.[ref]);
     };
@@ -676,6 +678,54 @@ describe("somebody without access", () => {
     beforeEach(async () => {
       emma = await inviteUser(app, boris, { name: "Emma", email: "emma@example.com", password: "password-emma" });
       await switchOn();
+    });
+
+    /** An item that lost its project: it still shows WEB-1, a key of Website. */
+    const leftBehind = async () => {
+      const item = await add({ [project]: [web] });
+      ok(await edit(item.id, { [project]: [] }));
+      await share(item.id);
+      return item;
+    };
+    /** Whether the key is beside her row, and whether she finds the row by it: one rule for both. */
+    const getsKey = async (id: string) => [(await read(id)).row.keys?.[ref] ?? null, (await emma.get("/api/items/by-key/web-1")).statusCode];
+    const given = ["WEB-1", 200];
+    const kept = [null, 404];
+
+    describe.each([
+      ["off", false],
+      ["on", true],
+    ])("with a key left behind, and access to a part switched %s", (_, on) => {
+      beforeEach(() => usePartialDatabases(on));
+      afterEach(() => usePartialDatabases(false));
+
+      it("gets it by a share of the project alone", async () => {
+        const item = await leftBehind();
+        expect(await getsKey(item.id)).toEqual(kept);
+        await share(web);
+        expect(await getsKey(item.id)).toEqual(given);
+      });
+
+      it("loses it with the project in the trash, also as a reader of all projects", async () => {
+        const item = await leftBehind();
+        await share(projects);
+        expect(await getsKey(item.id)).toEqual(given);
+        await trash(web);
+        expect(await getsKey(item.id)).toEqual(kept);
+      });
+
+      it("doesn't get it by reading another database that the column points to by now", async () => {
+        const item = await leftBehind();
+        const others = await newDatabase("Other projects");
+        await share(others);
+        const { properties, row } = await read(item.id);
+        const userId = await emma.id();
+        const rows = [{ id: item.id, values: row.values }] as DatabaseRow[];
+        const pointed = properties.map((p) => (p.id === project ? { ...p, config: { ...p.config, databaseId: others } } : p));
+        addKeys(app.db, pointed, rows, canReadAs(app.db, userId));
+        expect(rows[0]!.keys).toBeUndefined();
+        expect(await getsKey(item.id)).toEqual(kept);
+      });
     });
 
     it("sees no key made up from the prefix the column had before", async () => {

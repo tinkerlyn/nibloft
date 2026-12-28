@@ -248,7 +248,7 @@ export function projectDatabase(
         if (!permissions.has(id)) permissions.set(id, canRead.grants(id));
         return canRead(id);
       },
-      { row: canRead.row, grants: canRead.grants },
+      { row: canRead.row, grants: canRead.grants, page: canRead.page },
     ),
     {
       now: () => evaluatedAt,

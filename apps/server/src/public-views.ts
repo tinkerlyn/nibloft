@@ -560,6 +560,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
     row: (databaseId: string, rowId: string) => whole(databaseId) || rowsIn(databaseId).has(rowId),
     // What a visitor gets of the columns is cut down here (`publicProperty`), whatever part of the rows is published.
     grants: (databaseId: string) => inScope(databaseId),
+    page: (id: string) => inScope(id),
     visitor: true as const,
   });
 

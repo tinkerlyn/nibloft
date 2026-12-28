@@ -58,7 +58,7 @@ import { attachments, databaseProperties, databaseViews, pages, users } from "./
 import { columnName, computedCells, computingOutside, stampOf, turnNow, type Pass, type Spend } from "./formula-turns.js";
 import { HttpError } from "./http.js";
 import { addKeys, onlyKeys, settleKeys } from "./item-keys.js";
-import { databaseAccess, getChain, isTrashed, requirePageRole, type DatabaseAccess } from "./permissions.js";
+import { databaseAccess, getChain, getPageRole, isTrashed, requirePageRole, type DatabaseAccess } from "./permissions.js";
 import { pluginFormulaPolicy, requirePluginRequestPage, withPluginFormulaScope } from "./plugin-policy.js";
 import { effectivePolicy, workspaceScope } from "./policy.js";
 import { tidying } from "./row-changes.js";
@@ -322,12 +322,14 @@ export type CanRead = ((databaseId: string) => boolean) & {
    * what gives them that part. Whoever has a part gets the columns narrowed to it (`narrowRelated`).
    */
   grants: (databaseId: string) => boolean | string;
+  /** Whether they may read this one page: the project that a key left behind names (`mayKnowFormerKey`). */
+  page: (pageId: string) => boolean;
   /** Somebody with a public link, whatever `grants` says: a key left behind by a former project isn't for them (`addKeys`). */
   visitor?: true;
 };
 /** For a reader who may read all rows of a database or none of them. */
 export const wholeOrNothing = (reads: (databaseId: string) => boolean): CanRead =>
-  Object.assign((databaseId: string) => reads(databaseId), { row: (databaseId: string) => reads(databaseId), grants: reads });
+  Object.assign((databaseId: string) => reads(databaseId), { row: (databaseId: string) => reads(databaseId), grants: reads, page: reads });
 /** `databaseId`: of a related row; the asker knows that of the others. */
 export type ProjectRow = (row: DatabaseRow, properties: DatabaseProperty[], databaseId?: string) => void;
 
@@ -1245,7 +1247,14 @@ export function canReadAs(db: DbLike, userId: string): CanRead {
     if (found === undefined) asked.set(databaseId, (found = databaseAccess(db, userId, databaseId)));
     return found;
   };
+  const pageRoles = new Map<string, boolean>();
   return Object.assign((databaseId: string) => access(databaseId) !== null, {
+    page: (pageId: string) => {
+      let found = pageRoles.get(pageId);
+      // An id that no page has is asked for like any other (`getPageRole`).
+      if (found === undefined) pageRoles.set(pageId, (found = getPageRole(db, userId, pageId) !== null));
+      return found;
+    },
     row: (databaseId: string, rowId: string) => {
       const found = access(databaseId);
       return !!found && (found.kind === "whole" || found.rows.has(rowId));

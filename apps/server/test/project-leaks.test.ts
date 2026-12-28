@@ -610,8 +610,8 @@ describe.each([
         expect(await keyOf("T", page.inB)).toMatch(`${SECRET}B-`);
         for (const account of ["S", "E"] as const) expect(await keyOf(account, page.inB), account).toBeUndefined();
         expect(await keyOf("S", page.alone)).toBeUndefined();
-        if (on) expect(await keyOf("E", page.alone)).toMatch(/^A-\d+$/);
-        else expect(await keyOf("E", page.alone)).toBeUndefined();
+        // Also with access to a part off: E may read the project it names.
+        expect(await keyOf("E", page.alone)).toMatch(/^A-\d+$/);
       } finally {
         await move(page.alone, [page.a]);
         await move(page.inB, [page.b]);
