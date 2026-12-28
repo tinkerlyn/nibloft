@@ -119,7 +119,8 @@ Pass `null` for an empty cell. A title cell takes precedence over the separate c
 One-way relations need viewer access to the related database. Two-way relations need editor access for the backlink.
 Ordinary JSON writes use `404 not_found` for an inaccessible related database. The `400` cell errors include
 `unknown_property`, `computed_property`, `invalid_value`, `unknown_option`, `unknown_user`, `unknown_row`, `unknown_file`,
-`self_link` (a special relation points to the row itself), `one_parent` and `link_loop` (a subitem or dependency cycle).
+`self_link` (a kind of link points to the row itself), `one_entry` (two entries where one is allowed) and `link_loop`
+(sub-items, dependencies or duplicates that go round in a circle).
 File upload wraps these `400` errors as `validation` and keeps their translated message.
 
 ## File pages

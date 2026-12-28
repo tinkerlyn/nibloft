@@ -43,8 +43,8 @@ export function setPropertyMeaning(db: DbLike, userId: string, databaseId: strin
   const prop = properties.find((p) => p.id === propertyId);
   if (!prop) throw notFound();
   const unfit = () => new HttpError(400, "meaning_unfit", t("error.meaningUnfit", { name: prop.name }));
-  // Numbers per project come with C1.2, kinds of links with C2.1; the key column is marked by the server alone.
-  if (input.numberBy !== undefined || input.role !== undefined) throw unfit();
+  // Numbers per project come with C1.2; the key column is marked by the server alone.
+  if (input.numberBy !== undefined) throw unfit();
   const had = prop.config.meaning ?? [];
   const meaning = input.meaning ?? had;
   if (meaning.includes("number.key") !== had.includes("number.key")) throw unfit();

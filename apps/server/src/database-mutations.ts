@@ -83,7 +83,7 @@ export function createDatabaseProperty(
   const { page: database } = requireDatabase(db, userId, databaseId, "editor", { structure: true });
   const config = withStoredMeaning({ ...defaultPropertyConfig(input.type), ...input.config });
   delete config.twinPropertyId;
-  // Sub-items and dependencies are turned on with PUT /:id/structure.
+  // Kinds of links are switched on, and a column is made one, with PUT /:id/structure.
   delete config.role;
   delete config.shiftDependents;
   if (config.options) config.options = normalizeOptions(input.type, config.options);
@@ -260,7 +260,7 @@ export function deleteDatabaseProperty(db: DbLike, userId: string, databaseId: s
   const prop = properties.find((p) => p.id === propertyId);
   if (!prop) throw notFound();
   if (prop.type === "title") throw new HttpError(400, "title_delete", t("error.titleDelete"));
-  // The columns of sub-items and dependencies go in pairs: deleting one turns the option off.
+  // The columns of a kind of link go together: deleting one turns the kind off.
   const pair = roleTwin(properties, prop);
   db.transaction((tx) => {
     for (const r of listRowPages(tx, databaseId)) {

@@ -571,7 +571,7 @@ function DateEditor({ prop, value, onChange }: CellProps) {
   );
 }
 
-function RelationPicker({ prop, value, onChange }: CellProps) {
+function RelationPicker({ prop, value, rowId, onChange }: CellProps) {
   const target = useDatabase(prop.config.databaseId ?? "");
   const [query, setQuery] = useState("");
   const selected = (value as string[] | null) ?? [];
@@ -581,7 +581,8 @@ function RelationPicker({ prop, value, onChange }: CellProps) {
       .normalize("NFD")
       .replace(/[\u0300-\u036f]/g, "")
       .toLowerCase();
-  const rows = (target.data?.rows ?? []).filter((r) => norm(pageTitle(r.title)).includes(norm(query)));
+  // No kind of link joins a row to itself.
+  const rows = (target.data?.rows ?? []).filter((r) => !(prop.config.role && r.id === rowId) && norm(pageTitle(r.title)).includes(norm(query)));
   return (
     <div>
       <input

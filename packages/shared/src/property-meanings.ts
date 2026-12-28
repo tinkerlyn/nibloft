@@ -82,12 +82,14 @@ export const propertyMeaningSettingsSchema = z.strictObject({
 });
 export type PropertyMeaningSettings = z.infer<typeof propertyMeaningSettingsSchema>;
 
-/** The one way to change them. Absent: unchanged; null, false or an empty list: taken away. */
+/**
+ * The one way to change them, except `role`: a kind of link has its columns, see link-kinds.ts. Absent: unchanged; null,
+ * false or an empty list: taken away.
+ */
 export const setPropertyMeaningInput = z
   .strictObject({
     numberBy: numberBySchema.nullable().optional(),
     single: z.boolean().optional(),
-    role: linkRoleSchema.nullable().optional(),
     meaning: meanings.optional(),
     /** Turning `single` on: rows with several entries keep their first one. Absent: refused with a list of those rows. */
     keep: z.literal("first").optional(),
@@ -114,7 +116,7 @@ export const severalEntriesSchema = z.strictObject({
 });
 export type SeveralEntries = z.infer<typeof severalEntriesSchema>;
 
-/** The settings changed in that way only. A package that adds one (`numberBy`, `role`) adds it here. */
+/** The settings changed in that way only. A package that adds one (`numberBy`) adds it here. */
 const MEANING_SETTINGS = ["single", "meaning"] as const satisfies readonly (keyof PropertyMeaningSettings)[];
 
 /** A column's settings from an ordinary change: what the column means stays as stored. A new column or type means nothing yet. */

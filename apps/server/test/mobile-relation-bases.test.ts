@@ -113,3 +113,42 @@ it("allows a legacy inverse-first extension only through the verified backlink",
   expect(ok(await send([inverse, extension]))).toMatchObject({ outcomes: [{ outcome: "applied" }, { outcome: "applied" }] });
   expect((await revise(A)).fields["p:" + rel]?.value).toEqual([B, C]);
 });
+
+// "Related" is one column that is its own other side: the row written and the row tidied up have the same field.
+async function relatedRows() {
+  const db = await database();
+  const { properties } = ok<{ properties: { id: string; config: { role?: string } }[] }>(await owner.put(web(db, "/structure"), { related: true }));
+  const field = properties.find((p) => p.config.role === "related")!.id;
+  const [A, B, C] = [await row(db, "A"), await row(db, "B"), await row(db, "C")];
+  const set = (id: string, targets: string[], base: Record<string, unknown>, dependsOn: string[] = []) =>
+    command("row.setCells", { id, databaseId: db, values: { [field]: targets } }, base, dependsOn);
+  const cells = async () => Promise.all([A, B, C].map(async (id) => ((await revise(id)).fields["p:" + field]?.value ?? []) as string[]));
+  return { db, field, A, B, C, set, cells };
+}
+
+it("applies both halves of a related link made offline, and a further row on either", async () => {
+  const { field, A, B, C, set, cells } = await relatedRows();
+  const p = "p:" + field;
+  const [a, b] = [await revise(A), await revise(B)];
+  const first = set(A, [B], bases(a, p));
+  const other = set(B, [A], bases(b, p));
+  const further = set(B, [A, C], { [p]: { commandId: other.id } }, [other.id]);
+  const more = set(A, [B, C], { [p]: { commandId: first.id } }, [first.id]);
+  const { outcomes } = mobileCommandResultsSchema.parse(ok(await send([first, other, further, more])));
+  expect(outcomes.map(({ outcome }) => outcome)).toEqual(["applied", "applied", "applied", "applied"]);
+  expect((await cells()).map((ids) => [...ids].sort())).toEqual([[B, C].sort(), [A, C].sort(), [A, B].sort()]);
+});
+
+it("two people link A to B and B to A at the same time: one link, also when one of them wrote without knowing", async () => {
+  const { db, field, A, B, C, set, cells } = await relatedRows();
+  const p = "p:" + field;
+  const b = await revise(B);
+  // The other person, on the web, between this device's last sync and its sending.
+  ok(await owner.patch(web(db, `/rows/${A}`), { values: { [field]: [B] } }));
+  const same = mobileCommandResultsSchema.parse(ok(await send([set(B, [A], bases(b, p))]))).outcomes[0]!;
+  expect(["applied", "conflicted"]).toContain(same.outcome);
+  expect(await cells()).toEqual([[B], [A], []]);
+  // Another row, chosen without knowing of A: said to be a conflict, and A isn't lost.
+  expect(ok(await send([set(B, [C], bases(b, p))]))).toMatchObject({ outcomes: [{ outcome: "conflicted", current: { fields: { [p]: { value: [A] } } } }] });
+  expect(await cells()).toEqual([[B], [A], []]);
+});

@@ -76,7 +76,7 @@ the rule table of link kinds:
 
 **Rules**
 
-- On a column that exists, `numberBy`, `single`, `role` and `meaning` are changed in one way:
+- On a column that exists, `numberBy`, `single` and `meaning` are changed in one way:
   `PUT /api/databases/:id/properties/:propertyId/meaning` and a device command with the same body
   (`setPropertyMeaningInput`: absent = unchanged; `null`, `false` or `[]` = taken away). Existing rows are checked first.
   Switching `single` on while rows have several entries is refused with 409 `several_entries` and the list of those rows
@@ -84,9 +84,19 @@ the rule table of link kinds:
   `keep: "first"` in the same body, each of them keeps its first entry.
   In an ordinary change of a column the server puts the stored values back, and in a new column it leaves them out, as
   it does today with `role` and `twinPropertyId`.
-- **Making link columns is another way, and stays.** `PUT /api/databases/:id/structure` switches on sub-items and
-  dependencies, makes both columns and sets their roles. C2.1 extends it for the new kinds and for adopting a column.
-  The route for meanings makes no columns.
+- **`role` is set by the structure route only** (C2.1): `PUT /api/databases/:id/structure` with `setStructureInput` of
+  `@nibloft/shared/link-kinds` switches each kind on and off and adopts a column (`adopt: { propertyId, role }`). A role
+  comes with an other side and with links that keep the rules, which one column's settings can't give. The route for
+  meanings makes no columns and refuses `role`.
+- **Adopting completes and never decides.** The column must be a relation of the database to itself, without a role or a
+  meaning, its other side too. Links missing on one side are written, also in the trash. If a rule is broken, 409
+  `links_conflict` names the rows (`LinkConflicts`) and nothing changes. Only an entry in the trash gives way, to a live
+  one where one is allowed. A row template links to rows, and no row links back to it. `single` leaves an adopted column:
+  the kind says how many entries it takes.
+- **`related` is its own other side**: `twinPropertyId` is the column's own id, so `syncTwin` keeps both rows with no
+  case of its own. Code that reads "the other column" must expect the same one.
+- **Every write asks one function**, `checkRoleLinks`, which follows the rule table. It looks for a circle in the links
+  as they will be once both sides are written.
 - They are read in one way: `rolesOf(database)` (C20) checks type, database, space and the ids inside at each use. A
   meaning that no longer fits counts as missing, and its feature pauses with a message.
 - A meaning exists at most once per database, except where E2 says otherwise: giving it to a second column is refused
@@ -102,6 +112,10 @@ the rule table of link kinds:
 
 **Decisions**
 
+- *The columns of duplicates are called "Duplicate of" and "Duplicated by".* "Duplicates" alone doesn't say which of the
+  two rows is the original.
+- *A two-way column that becomes "Related" leaves its former other side behind*, as an ordinary one-way column with its
+  links. Deleting it would take something away that nobody asked for.
 - *Two projects on one item.* The plan says both that such a write is refused from both sides and that adding from the
   project's side moves the item. So: two entries written to the item's own cell are refused; adding the item to a
   second project's list moves it.
@@ -132,7 +146,8 @@ revision, in the column editor (C20.2). A refusal of "one entry only" carries th
 (`severalEntries`), as the route's answer does. Switching on `numberBy` needs a connection, because its preview comes from the server.
 
 **State.** In use since C20: `single`, `meaning`, the route, the command, `rolesOf` (on the server `databaseRoles`), and
-the device contract's version 3 for them. The route refuses `numberBy`, `role` and `number.key` until their packages.
+the device contract's version 3 for them; since C2.1: `role`, by the structure route. The route for meanings refuses
+`numberBy` and `number.key` until their package.
 
 **Filled in by** C20 (`single`, `meaning`, the route, `rolesOf`), C1.2 (`numberBy`), C2.1 (link kinds), C21 (`when`),
 C24.1 (task databases), C11 (categories), E2 (`tracker.…`).

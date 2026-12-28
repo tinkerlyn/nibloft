@@ -1,8 +1,11 @@
-# Databases: one entry only, sub-items and dependencies
+# Databases: one entry only, and links between rows
 
-Two options of a database, sub-items and dependencies, organise its rows among themselves. Both are in the **⋯** menu of the database's toolbar,
-under "Organise rows", for people who can edit the database. Each adds two columns that link the rows of the
-database to each other; turning the option off deletes those two columns (the rows stay).
+Four kinds of links organise the rows of a database among themselves: sub-items, dependencies, duplicates and related
+rows. They are in the **⋯** menu of the database's toolbar, under "Organise rows", for people who can edit the database.
+Switching one on adds its columns. A link set on one row shows on the other row too, and a row can't be linked to itself.
+
+Turning a kind off deletes its columns and the links in them; the rows stay. Nibloft names the columns and says how many
+rows have such links before it does so. Deleting one of the two columns of a kind deletes the other as well.
 
 ## Sub-items
 
@@ -32,6 +35,31 @@ ends. A row opened as a page says which rows it is still waiting on (those not d
 - **When a row's dates move, move the rows it blocks too**: with this box ticked (under the option), moving the end
   of a row's date by some days moves the rows it blocks by as many days, then the rows they block, and so on, so the
   gaps between them stay. Changing only the start of a row moves nothing else. Times of day are kept.
+
+## Duplicates
+
+"Duplicates" adds a **Duplicate of** column and its twin, **Duplicated by**. A row is the duplicate of one other row at
+most: given as a duplicate of another, it leaves the former one. Duplicates can't go round in a loop.
+
+## Related rows
+
+"Related rows" adds one column, **Related**, for rows that belong together without one coming before the other. The link
+shows in the same column of both rows. Any number of rows can be related to each other, also in a circle.
+
+## Using an existing column
+
+A database may already have a column that links its rows to each other. **Use an existing column…**, under a kind that is
+off, makes that column the kind, with its links:
+
+- Choose the column and what it holds, for instance "Blocked by" or "Blocking".
+- Links that stand on one side only are added on the other, so that both rows show them. The other side is the column's
+  own if it is a two-way relation, or a new column.
+- For "Related rows", which is one column, the other side of a two-way relation gives its links and stays as an ordinary
+  column. You can delete it afterwards.
+- If links break a rule of the kind (a row linked to itself, a loop, two parents), Nibloft lists the rows, with those in
+  the trash and the row templates, and changes nothing until you have corrected them.
+
+The name of the column stays yours, and it can be changed at any time, like that of the columns Nibloft adds.
 
 ## One entry only
 

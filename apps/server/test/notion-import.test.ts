@@ -429,6 +429,21 @@ describe("Notion import", () => {
     expect(listed("Garden")).toEqual([]);
   });
 
+  it("imports again into columns that became kinds of links: both sides stay complete", async () => {
+    await runImport();
+    const id = (await tree()).find((p) => p.title === "Tasks")!.id;
+    const url = `/api/databases/${id}`;
+    const { properties } = (await boris.put(`${url}/structure`, { subItems: true, related: true })).json();
+    const role = (name: string) => properties.find((p: { config: { role?: string } }) => p.config.role === name).id as string;
+    const rows = (await getDb(id)).rows;
+    const [first, second] = [rows.find((r) => r.title === "Buy paint")!, rows.find((r) => r.title !== "Buy paint")!];
+    expect((await boris.patch(`${url}/rows/${first.id}`, { values: { [role("related")]: [second.id], [role("parent")]: [second.id] } })).statusCode).toBe(200);
+    await runImport({ refresh: true });
+    const again = new Map((await getDb(id)).rows.map((r) => [r.id, r.values]));
+    expect(again.get(first.id)).toMatchObject({ [role("related")]: [second.id], [role("parent")]: [second.id] });
+    expect(again.get(second.id)).toMatchObject({ [role("related")]: [first.id], [role("children")]: [first.id] });
+  });
+
   it("keeps synced blocks synced: the original and its copies show the same block", async () => {
     await runImport();
     const pagesNow = await tree();

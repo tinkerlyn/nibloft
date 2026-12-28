@@ -31,7 +31,7 @@ import { imageExtension } from "../images.js";
 import { iconsDir, saveCustomIcon } from "../routes/icons.js";
 import { fileStore } from "../files.js";
 import { writeContent, type Collab, type ProseMirrorNode } from "../collab.js";
-import { checkFormula, listProperties } from "../databases.js";
+import { checkFormula, listProperties, syncTwin } from "../databases.js";
 import { HttpError, notFound } from "../http.js";
 import { dropTakenNumbers, reserveNumbers, settleKeys } from "../item-keys.js";
 import { spaceMoveRefusal } from "../page-editing.js";
@@ -569,7 +569,8 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
       const mine = columns.get(normId(database.id))!.get(p.id);
       if (!twin || !mine) continue;
       const theirs = columns.get(normId(p.relation!.database_id))?.get(twin) ?? columns.get(normId(p.relation!.database_id))?.get(decodeURIComponent(twin));
-      if (!theirs) continue;
+      // One made a kind of link here has its other side: "Related" is one column, whatever Notion has.
+      if (!theirs || mine.config.role) continue;
       const config = { ...mine.config, twinPropertyId: theirs.id };
       writeTo(target.get(normId(database.id))!.id, (tx) => tx.update(databaseProperties).set({ config }).where(eq(databaseProperties.id, mine.id)).run());
       mine.config = config;
@@ -712,7 +713,15 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
         const taken = writeTo(row.id, (tx) => {
           const kept = { ...values };
           const taken = dropTakenNumbers(tx, dbId, row.id, kept);
+          // Kinds of links have two complete sides, and Notion may know only one of them, or none.
+          const kinds = listProperties(tx, dbId).filter((p) => p.type === "relation" && p.config.role);
+          const before = kinds.length ? (tx.select({ props: pages.props }).from(pages).where(eq(pages.id, row.id)).get()?.props as Record<string, CellValue>) : null;
+          const imported = new Set([...cols.values()].map((p) => p.id));
+          for (const { id } of kinds) if (!imported.has(id) && before?.[id]) kept[id] = before[id];
           tx.update(pages).set({ props: kept }).where(eq(pages.id, row.id)).run();
+          for (const prop of kinds) {
+            if (imported.has(prop.id)) syncTwin(tx, prop, row.id, (before?.[prop.id] as string[]) ?? [], (kept[prop.id] as string[]) ?? []);
+          }
           settleKeys(tx, dbId, [row.id]);
           return taken;
         });

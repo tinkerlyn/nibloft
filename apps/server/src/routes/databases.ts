@@ -20,6 +20,7 @@ import {
   type DatabaseData,
 } from "@nibloft/shared";
 import { presentationInput } from "@nibloft/shared/presentation";
+import { setStructureInput } from "@nibloft/shared/link-kinds";
 import { setPropertyMeaningInput } from "@nibloft/shared/property-meanings";
 import { and, eq, inArray, isNull, max } from "drizzle-orm";
 import { databaseProperties, pages } from "../db/schema.js";
@@ -76,8 +77,9 @@ import { creationReceipt, declaredPageType, findCreation, readCreationKey, recor
 import { readRow } from "../narrowing.js";
 import { publishedViewIds } from "../public-views.js";
 import { presentationFor, readPresentation, savePresentation } from "../presentations.js";
+import { setStructure } from "../link-kinds.js";
 import { setPropertyMeaning } from "../property-meanings.js";
-import { setStructure } from "../subitems.js";
+import { checkRoleLinks } from "../subitems.js";
 import { mobileRowTemplateReceipt } from "../mobile/parity/content-admin/templates.js";
 import {
   createDatabaseProperty,
@@ -275,15 +277,12 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     return recordChanges(db, requestChange(req), () => deleteDatabaseProperty(db, user.id, req.params.id, req.params.propId));
   });
 
-  // Turns sub-items (a parent and its sub-items) or dependencies (blocked by / blocking) on or off.
+  // Kinds of links between the rows: sub-items, dependencies, duplicates, related. Switched on or off, or made from a column that is there.
   app.put<{ Params: { id: string } }>("/:id/structure", async (req) => {
     const user = requireUser(req);
-    const input = parseBody(z.object({ subItems: z.boolean().optional(), dependencies: z.boolean().optional() }), req.body);
+    const input = parseBody(setStructureInput, req.body);
     requireDatabase(db, user.id, req.params.id, "editor", { structure: true });
-    db.transaction((tx) => {
-      if (input.subItems !== undefined) setStructure(tx, req.params.id, "subItems", input.subItems);
-      if (input.dependencies !== undefined) setStructure(tx, req.params.id, "dependencies", input.dependencies);
-    });
+    recordChanges(db, requestChange(req), () => setStructure(db, req.params.id, input));
     return { properties: listProperties(db, req.params.id) };
   });
 
@@ -555,6 +554,12 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
           for (const row of plan.rows) {
             const values = Object.fromEntries(Object.entries(row.values).map(([k, v]) => [newIds.get(k) ?? k, v]));
             const id = randomUUID();
+            try {
+              checkRoleLinks(tx, database.id, properties, id, values);
+            } catch (err) {
+              if (err instanceof HttpError) err.message = `${row.title.slice(0, 80)}: ${err.message}`;
+              throw err;
+            }
             imported.push(id);
             insert({ id, parentId: database.id, title: row.title, icon: null, position: rowPosition++, props: values });
             for (const p of properties) if (p.type === "relation" && values[p.id]) syncTwin(tx, p, id, [], values[p.id] as string[]);

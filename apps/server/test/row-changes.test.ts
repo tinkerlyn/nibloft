@@ -447,6 +447,57 @@ describe("rows that change along", () => {
   });
 });
 
+describe("kinds of links", () => {
+  const by = (source: string, cut: RecordedChange[]) => ({ kind: "row.changed", source, actorId: borisId, executor: null, depth: 0, operationId: cut[0]!.operationId });
+  const cellsOf = (list: RecordedChange[], row: string) => list.find((line) => line.rowId === row)?.cells;
+
+  it("related: the row it was set on, and the same column of the other row as tidied up", async () => {
+    const { properties } = ok(await boris.put(url("/structure"), { related: true }));
+    const related = (properties as DatabaseProperty[]).find((p) => p.config.role === "related")!.id;
+    const [a, b] = [await add("A"), await add("B")];
+    const linked = await recorded(() => edit(a, { [related]: [b] }));
+    expect(linked).toHaveLength(2);
+    expect(linked.find((line) => line.rowId === a)).toMatchObject({ ...by("web", linked), cells: { [related]: from([], [b]) } });
+    expect(linked.find((line) => line.rowId === b)).toMatchObject({ ...by("other_side", linked), cells: { [related]: from([], [a]) } });
+  });
+
+  it("a duplicate that moves to another original: three rows, one operation", async () => {
+    const { properties } = ok(await boris.put(url("/structure"), { duplicates: true }));
+    const [duplicates, duplicatedBy] = ["duplicates", "duplicatedBy"].map((role) => (properties as DatabaseProperty[]).find((p) => p.config.role === role)!.id);
+    const [first, second, copy] = [await add("First"), await add("Second"), await add("Copy")];
+    await edit(copy, { [duplicates!]: [first] });
+    const moved = await recorded(() => edit(second, { [duplicatedBy!]: [copy] }));
+    expect(moved).toHaveLength(3);
+    expect(cellsOf(moved, copy)).toMatchObject({ [duplicates!]: from([first], [second]) });
+    expect(moved.find((line) => line.rowId === first)).toMatchObject({ ...by("other_side", moved), cells: { [duplicatedBy!]: from([copy], []) } });
+  });
+
+  it("a column that becomes a kind, and a kind that is deleted: one operation of the person, only the links that changed", async () => {
+    const waits = await column("Waits for", "relation", { databaseId: items });
+    const [a, b, c] = [await add("A"), await add("B"), await add("C")];
+    await edit(a, { [waits.id]: [b, c] });
+    // Refused: nothing in the record.
+    await edit(c, { [waits.id]: [c] });
+    expect(await recorded(async () => ok(await boris.put(url("/structure"), { adopt: { propertyId: waits.id, role: "blockedBy" } }), 409))).toEqual([]);
+    await edit(c, { [waits.id]: null });
+    const adopted = await recorded(async () => ok(await boris.put(url("/structure"), { adopt: { propertyId: waits.id, role: "blockedBy" } })));
+    expect(adopted).toHaveLength(2);
+    for (const line of adopted) expect(line).toMatchObject(by("column", adopted));
+    const blocks = (ok(await boris.get(url("/properties"))).properties as DatabaseProperty[]).find((p) => p.config.role === "blocks")!.id;
+    for (const row of [b, c]) expect(cellsOf(adopted, row)).toEqual({ [blocks]: from([], [a]) });
+    const gone = await recorded(async () => ok(await boris.put(url("/structure"), { dependencies: false })));
+    expect(gone).toHaveLength(3);
+    for (const line of gone) expect(line).toMatchObject(by("column", gone));
+    expect(cellsOf(gone, a)).toMatchObject({ [waits.id]: [[b, c], []] });
+    const { properties } = ok(await boris.put(url("/structure"), { related: true }));
+    const related = (properties as DatabaseProperty[]).find((p) => p.config.role === "related")!.id;
+    await edit(a, { [related]: [b] });
+    const byColumn = await recorded(async () => ok(await boris.delete(url(`/properties/${related}`))));
+    expect(byColumn).toHaveLength(2);
+    for (const line of byColumn) expect(line).toMatchObject(by("web", byColumn));
+  });
+});
+
 describe("a column limited to one entry", () => {
   const single = (keep = {}) => boris.put(url(`/properties/${project.id}/meaning`), { single: true, ...keep });
 

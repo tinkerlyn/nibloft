@@ -142,7 +142,7 @@ describe("what a column means", () => {
     expect(await error(text, { meaning: ["task.assignee"] })).toEqual([400, "meaning_unfit"]);
     expect(await error(text, { single: true })).toEqual([400, "meaning_unfit"]);
     expect(await error(text, { meaning: ["number.key"] })).toEqual([400, "meaning_unfit"]);
-    expect(await error(project, { role: "parent" })).toEqual([400, "meaning_unfit"]);
+    expect(await error(project, { role: "parent" })).toEqual([400, "invalid_input"]);
     expect(await error(second, { meaning: ["task.assignee"] })).toEqual([409, "meaning_taken"]);
     expect(await error(project, { single: false })).toEqual([400, "meaning_needs_one_entry"]);
     expect((await setMeaning(tasks, second, {})).statusCode).toBe(400);

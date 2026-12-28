@@ -872,7 +872,7 @@ export function validateValues(db: DbLike, properties: DatabaseProperty[], rowId
       if (found.length !== ids.length) throw new InvalidDatabaseCell(propId, "unknown_row", t("error.unknownRow", { name: prop.name }));
       value = ids;
     }
-    if (prop.config.single && Array.isArray(value) && value.length > 1) {
+    if (holdsOne(prop) && Array.isArray(value) && value.length > 1) {
       throw new InvalidDatabaseCell(propId, "one_entry", t("error.oneEntry", { name: prop.name }));
     }
     if (prop.type === "file" && value !== null) {
