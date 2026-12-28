@@ -411,6 +411,52 @@ it("a renamed, new or deleted sprint changes the answer of the board's database,
   expect(new Set(seen).size).toBe(4);
 });
 
+/** The sprint of a task is shown, on its page and in views, only when the task is one of the project Web. */
+const arrange = async (on: boolean) => {
+  const url = `/api/databases/${tasks}/presentation`;
+  const document = on ? { format: 1, layouts: [], properties: { [sprint.id]: { propertyId: project.id, isAnyOf: [p.web] } } } : null;
+  ok(await owner.put(url, { baseVersion: ok(await owner.get(url)).version, document }));
+};
+
+describe("with a sprint that only some tasks show", () => {
+  it("a new card still belongs to the sprint it is added under, and a dragged one goes there", async () => {
+    await save({ groupBy: sprint.id, relatedGroups: "all" });
+    await arrange(true);
+    for (const links of [{ [sprint.id]: [s.two] }, { [sprint.id]: [s.two], [project.id]: [p.app] }]) {
+      const { row } = ok(await owner.post(`/api/databases/${tasks}/rows`, { links }));
+      expect(row.values).toMatchObject(links);
+      expect((await read()).rows.find(({ id }) => id === row.id)!.values[sprint.id]).toEqual([s.two]);
+    }
+    ok(await owner.patch(`/api/databases/${tasks}/rows/${task.inNone}`, { values: { [sprint.id]: [s.three] } }));
+    const { rows, properties, people, related, rollupTargets, views } = await read();
+    const listed = await groups(sprint.id, { viewId: view });
+    const columns = groupRows(sprint, rows, { rows, properties, people, related, rollupTargets }, views[0]!.config.groupOrder, { rows: listed.rows, empty: true });
+    expect(columns.map(({ rows }) => rows.length)).toEqual([2, 3, 1, 0]);
+  });
+
+  it("the board keeps what it says of its columns when the arrangement is saved, changed and taken away", async () => {
+    const open = { filters: [{ propertyId: state.id, operator: "is" as const, value: "open" }] };
+    const config = { groupBy: sprint.id, relatedGroups: open, subGroupBy: project.id, relatedSubGroups: "all" as const, groupOrder: [s.three, s.one], collapsedSubGroups: [p.app] };
+    await save(config);
+    const now = async () => (await read()).views[0]!.config;
+    await arrange(true);
+    const { columns, ...rest } = await now();
+    expect(columns).toEqual([{ propertyId: sprint.id, hidden: true, auto: true }]);
+    expect(rest).toEqual(config);
+    // Somebody who can't read the sprints shows the column by hand: theirs from then on, and nothing else changes.
+    const ada = await guest("Ada");
+    await give(ada, tasks, "editor");
+    const seen = (await read(ada)).views[0]!.config;
+    expect(seen).not.toHaveProperty("relatedGroups");
+    ok(await ada.patch(`/api/databases/${tasks}/views/${view}`, { config: { ...seen, columns: [{ propertyId: sprint.id, hidden: false }] } }));
+    const { columns: byHand, ...after } = await now();
+    expect(byHand).toEqual([{ propertyId: sprint.id, hidden: false }]);
+    expect(after).toEqual(config);
+    await arrange(false);
+    expect(await now()).toEqual({ ...config, columns: byHand });
+  });
+});
+
 describe("a public board", () => {
   const publish = async (id: string) => ok(await owner.put(`/api/pages/${id}/public-link`, { includeSubpages: true })).link.token as string;
   const visit = async (token: string) => {
@@ -456,6 +502,17 @@ describe("a public board", () => {
     expect(body).not.toContain(state.id);
     ok(await owner.delete(`/api/databases/${sprints}/properties/${state.id}`));
     expect((await visit(token)).columns).toEqual([["No sprint", ["In none"]]]);
+  });
+
+  it("has no column for a sprint that a card has and doesn't show", async () => {
+    await save({ groupBy: sprint.id, relatedGroups: "all", groupOrder: [s.two, s.one], collapsedGroups: [s.two] });
+    await arrange(true);
+    const { body, columns } = await visit(await page(true));
+    expect(columns).toEqual([
+      ["Sprint 1", ["In 1"]],
+      ["No sprint", ["In 1 and 2", "In none"]],
+    ]);
+    expect(body).not.toContain(s.two);
   });
 
   it("says nothing of sprints the link doesn't publish: one column, and no rows of columns", async () => {
