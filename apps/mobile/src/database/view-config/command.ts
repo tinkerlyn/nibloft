@@ -20,7 +20,8 @@ export function isViewCommand<C extends { type: string }>(command: C): command i
 export const viewScopeKey = ({ databaseId, owner }: ViewScope) => JSON.stringify([databaseId, null, owner?.pageId ?? null, owner?.blockId ?? null]);
 
 export const viewCommandSql = "json_extract(command, '$.type') IN ('view.create', 'view.update', 'view.delete')";
-export const viewScopeSql = `json_array(json_extract(command, '$.payload.databaseId'), NULL,
+/** A new order of the columns names their database as `id`. */
+export const viewScopeSql = `json_array(coalesce(json_extract(command, '$.payload.databaseId'), json_extract(command, '$.payload.id')), NULL,
   json_extract(command, '$.payload.owner.pageId'), json_extract(command, '$.payload.owner.blockId'))`;
 
 export function viewRevisionQuery({ id, databaseId, owner }: ViewTarget) {

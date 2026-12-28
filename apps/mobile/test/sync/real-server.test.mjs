@@ -1387,7 +1387,7 @@ it.each(["guest editor", "guest viewer", "member", "viewer"])(
       await expect(model.setCells(selected, row.id, { [date.id]: { start: "2026-03-29", end: null } }, { checkAdvancedChoices: true })).rejects.toThrow(
         readOnly ? "does not permit edits" : "require access to the database",
       );
-      expect(await model.schemaChoices(selected)).toBeUndefined();
+      expect(await model.readColumns(selected)).toBeUndefined();
     }
     if (readOnly) {
       await expect(model.setCells(selected, row.id, { [amount.id]: 5 })).rejects.toThrow("does not permit edits");
@@ -1798,7 +1798,7 @@ it("D06a property definitions use browser validation and reject a stale signed u
     expect(await model.refresh(picked)).toBe("current");
   }
   expect(model.supportsPropertyCommands()).toBe(true);
-  expect((await model.schemaChoices(selection)).relations).toEqual(
+  expect((await model.readColumns(selection)).choices.relations).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ property: expect.objectContaining({ id: properties.relation.id }), targets: expect.arrayContaining([count]) }),
     ]),
@@ -1812,7 +1812,7 @@ it("D06a property definitions use browser validation and reject a stale signed u
   for (const input of definitions) {
     const { property: browser } = ok(await f.browser.post(db + "/properties", { ...input, name: "Browser " + input.name }));
     const id = randomUUID();
-    await model.saveProperty(selection, id, input.type, input);
+    await model.createProperty(selection, id, input);
     expect(await engine.sync()).toEqual({ phase: "idle" });
     expect(await model.refresh(selection)).toBe("current");
     const { properties: projected } = ok(await f.browser.get(db)).database;
@@ -1827,27 +1827,14 @@ it("D06a property definitions use browser validation and reject a stale signed u
 
   const invalid = { name: "Broken", type: "formula", config: { expression: "2 +" } };
   expect((await f.browser.post(db + "/properties", invalid)).statusCode).toBe(400);
-  const bad = await model.saveProperty(selection, randomUUID(), invalid.type, invalid);
+  const bad = await model.createProperty(selection, randomUUID(), invalid);
   expect(await engine.sync()).toEqual({ phase: "idle" });
   expect(await engine.readNotSent()).toMatchObject([{ command: { id: bad }, reason: "validation" }]);
 
   const { properties: projected } = ok(await f.browser.get(db)).database;
   const formula = projected.find((property) => property.name === "Two plus two");
-  const proof = await model.schemaRevision(selection, formula);
-  expect(proof?.target.fields.property.revision).toBeTruthy();
   f.instance.setOffline(true);
-  const pending = await model.saveProperty(
-    selection,
-    formula.id,
-    formula.type,
-    {
-      type: "formula",
-      name: formula.name,
-      config: { expression: "6" },
-    },
-    formula,
-    proof,
-  );
+  const pending = await model.changeProperty(selection, { kind: "update", expected: formula, config: { expression: "6" } });
   ok(await f.browser.patch(db + "/properties/" + formula.id, { config: { expression: "5" } }));
   f.instance.setOffline(false);
   expect(await engine.sync()).toEqual({ phase: "idle" });
@@ -2137,8 +2124,7 @@ it("recovers a property update after sign-in by reading the property revision", 
   const model = new DatabaseModel(replica, { accountId: identity.userId, sync: engine, transport: databaseTransport(f.client, identity) });
   await model.follow(selection);
   expect(await model.refresh(selection)).toBe("current");
-  const proof = await model.schemaRevision(selection, original);
-  const id = await model.saveProperty(selection, original.id, "formula", { ...original, name: "Renamed" }, original, proof);
+  const id = await model.changeProperty(selection, { kind: "update", expected: original, name: "Renamed" });
   const again = await f.signIn();
   expect(again).toEqual(identity);
   expect(await transport.session()).not.toBe(previousSession);

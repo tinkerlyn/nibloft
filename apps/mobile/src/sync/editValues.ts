@@ -1,4 +1,5 @@
 import { isViewCommand, viewIntent } from "../database/view-config/command";
+import { setMeaning, type PropertyConfig } from "../reuse/database";
 import type { MobileCatalogEntry, MobileCommandTarget } from "../reuse/contracts";
 import { sortedAssignees } from "../tasks/model";
 import type { JournalCommand } from "./types";
@@ -51,6 +52,15 @@ export function editedValues(command: JournalCommand, base: FieldValues): FieldV
     }
     case "presentation.update":
       return { presentation: command.payload.document as FieldValue };
+    case "property.setMeaning": {
+      const previous = base.property;
+      if (!previous || typeof previous !== "object" || Array.isArray(previous)) return { property: { id: command.payload.id } };
+      return { property: { ...previous, config: setMeaning((previous.config ?? {}) as PropertyConfig, command.payload) as FieldValue } };
+    }
+    case "property.delete":
+      return { property: null };
+    case "properties.reorder":
+      return { order: command.payload.propertyIds };
     case "row.setCells":
       return Object.fromEntries(Object.entries(command.payload.values).map(([field, value]) => ["p:" + field, value as FieldValue]));
     case "page.move": {

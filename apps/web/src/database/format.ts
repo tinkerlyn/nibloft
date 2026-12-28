@@ -1,6 +1,6 @@
 import { t, type MessageKey, type OptionColor, type PropertyType } from "@nibloft/shared";
 
-export { formatCalc, formatDate, formatDateString, formatNumber, formatValue, numberFormatOf, parseNumberInput } from "@nibloft/shared";
+export { CURRENCIES, formatCalc, formatDate, formatDateString, formatNumber, formatValue, numberFormatOf, parseNumberInput } from "@nibloft/shared";
 
 export const typeLabel = (type: PropertyType) => t(`type.${type}` as MessageKey);
 
@@ -17,5 +17,3 @@ export const OPTION_CLASSES: Record<OptionColor, string> = {
 };
 
 export const colorLabel = (color: OptionColor) => t(`color.${color}` as MessageKey);
-
-export const CURRENCIES = ["EUR", "USD", "GBP", "CHF", "CAD", "JPY"];

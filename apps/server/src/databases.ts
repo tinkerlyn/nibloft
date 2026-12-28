@@ -955,22 +955,6 @@ export function convertColumn(rowValues: CellValue[], from: DatabaseProperty, to
   return { values, config };
 }
 
-export function defaultConfig(type: PropertyType): PropertyConfig {
-  switch (type) {
-    case "select":
-    case "multi_select":
-      return { options: [] };
-    case "status":
-      return { options: defaultStatusOptions() };
-    case "currency":
-      return { currency: "EUR", decimals: 2 };
-    case "percent":
-      return { decimals: 0 };
-    default:
-      return {};
-  }
-}
-
 /**
  * The relation columns whose other side takes one entry only ("Items" of a project, when an item has one project): a row
  * in such a cell belongs to one row at a time, so writing it can take it out of another row's cell, and a copy can't have it.

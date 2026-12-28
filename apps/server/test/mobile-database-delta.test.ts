@@ -88,6 +88,9 @@ function fixture(rows = 24, targetRows = 8, clock = false) {
   const project = vi.spyOn(projection, "projectDatabase");
   const mutate = (sql: string, ...args: unknown[]) => {
     for (const connection of [db.$client, clone]) connection.prepare(sql).run(...args);
+    // A column's identity is random, and part of the proofs that go with a page.
+    for (const { id, identity } of db.$client.prepare("SELECT property_id AS id, identity FROM mobile_database_property_versions").all() as { id: string; identity: number }[])
+      clone.prepare("UPDATE mobile_database_property_versions SET identity = ? WHERE property_id = ?").run(identity, id);
   };
   let clockAt = +instant;
   const tick = () => vi.setSystemTime((clockAt += 61_000));

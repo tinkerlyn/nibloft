@@ -19,6 +19,7 @@ import { OPTIONAL_PAGE_TYPES, type Locale, type PaletteAction } from "../reuse/p
 import { BacklinksButton, BacklinksPanel } from "../library/BacklinksPanel";
 import { LibraryScreen } from "../library/LibraryScreen";
 import { GraphScreen } from "../graph/GraphScreen";
+import { isPropertyCommand, severalEntries } from "../database/schema/definition";
 import { isViewCommand } from "../database/view-config/command";
 import { PageActions, type LifecycleResult } from "../page-actions/edits";
 import { canDuplicateRow, headerMenu, lifecycleMessages, offersPageAction, trashUnavailableMessage } from "../page-actions/model";
@@ -1769,6 +1770,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
             const { title, label, intent, current, message, canRetry, copyText } = description;
             const replaceCell = "canReplaceCell" in description && description.canReplaceCell;
             const copyLabel = "copyLabel" in description ? description.copyLabel : undefined;
+            const keepsFirst = !!severalEntries(record);
             return (
               <View key={command.id} style={styles.held}>
                 <Text style={[styles.title, foreground]}>{title}</Text>
@@ -1786,7 +1788,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                   (!isViewCommand(command) || server?.descriptor.operations.commands?.views === true) &&
                   button(
                     t(
-                      replaceCell || (command.type === "property.update" && record.reason !== "clock_skew")
+                      keepsFirst
+                        ? "property.oneEntryKeepFirst"
+                        : replaceCell || (isPropertyCommand(command) && record.reason !== "clock_skew")
                         ? "mobileDatabase.replaceValue"
                         : command.type === "timer.log"
                           ? "mobileTracker.reviewEntry"
@@ -1815,12 +1819,12 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                           .catch(editError);
                         return;
                       }
-                      if (command.type === "property.update") {
-                        Alert.alert(t("mobileSidebar.syncConflicted"), current, [
+                      if (isPropertyCommand(command)) {
+                        Alert.alert(keepsFirst ? t("property.oneEntryKeepFirst") : message, keepsFirst ? intent : current, [
                           { text: t("common.cancel"), style: "cancel" },
                           { text: t("mobileDiscussion.keepServer"), onPress: () => void replica.engine?.discardNotSent(command.id).catch(editError) },
                           {
-                            text: t("mobileDatabase.replaceValue"),
+                            text: t(keepsFirst ? "property.oneEntryKeepFirst" : "mobileDatabase.replaceValue"),
                             onPress: () => {
                               void openAccountDatabaseModel(account.identity)
                                 .then((model) => model.replacePropertyFailure(record))

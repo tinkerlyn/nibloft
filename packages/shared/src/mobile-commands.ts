@@ -6,6 +6,7 @@ import {
   createViewInput,
   moveRowInput,
   rowInput,
+  selectOptionSchema,
   updatePropertyInput,
   updateViewInput,
   viewConfigSchema,
@@ -14,7 +15,7 @@ import {
 } from "./databases.js";
 import { mobileCatalogWatermarkSchema, mobileCommandFieldRevisionSchema as revision } from "./mobile-catalog.js";
 import { localeSchema, updateMeInput } from "./auth.js";
-import { setPropertyMeaningInput } from "./property-meanings.js";
+import { setPropertyMeaningInput, severalEntriesSchema } from "./property-meanings.js";
 import { BUILTIN_TEMPLATES } from "./gallery.js";
 import { emailPrefsInput } from "./mail.js";
 import { readerPreferencesInput } from "./annotations.js";
@@ -110,6 +111,8 @@ const buttonUpdateConfig = z
     }
     return config as PropertyConfig;
   });
+/** An option the device got without its name, sent back in its place: the name and colour stay as stored. */
+const keptOption = selectOptionSchema.pick({ id: true, group: true }).strict();
 const propertyUpdateConfig = z
   .unknown()
   .superRefine((config, ctx) => {
@@ -117,7 +120,7 @@ const propertyUpdateConfig = z
       ctx.addIssue({ code: "custom", message: t("error.buttonSettingsInvalid") });
     }
   })
-  .pipe(z.union([buttonUpdateConfig, updatePropertyInput.shape.config.unwrap()]));
+  .pipe(z.union([buttonUpdateConfig, updatePropertyInput.shape.config.unwrap().extend({ options: z.array(z.union([selectOptionSchema, keptOption])).max(500).optional() })]));
 
 // Checked by the server's handler with the document's own schema: a wrong one is refused alone, not with its batch, and
 // the web app, which loads this file at its start, does without that schema.
@@ -392,6 +395,8 @@ export const mobileCommandOutcomeSchema = z.discriminatedUnion("outcome", [
       ]),
       message: z.string(),
       cell: z.strictObject({ rowId: id, propertyId: id }).optional(),
+      /** "One entry only": the rows that have more, for the choice between keeping the first entry in each and leaving it. */
+      severalEntries: severalEntriesSchema.optional(),
     }),
     z.strictObject({
       id: commandId,

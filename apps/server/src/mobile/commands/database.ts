@@ -9,6 +9,9 @@ import {
   viewConfigSchema,
   type MobileDatabaseCommand,
   type MobileCommandTarget,
+  type MobileDatabasePropertyRevisions,
+  type PropertyConfig,
+  type SelectOption,
   type ViewOwner,
   type MobileCommandRevisionQuery,
   type MobileCommand,
@@ -102,7 +105,18 @@ function viewState({ tx, revisions }: StateContext, target: ViewTarget) {
   return { view, identity, ...state };
 }
 
-function propertyState({ tx, revisions }: StateContext, target: Scoped) {
+/** Whether the cells of a column stand where a session saw them, or were since changed by its own commands alone. */
+function ownCells(tx: DbLike, sessionId: string, propertyId: string, seen: number, now: number) {
+  return (
+    seen === now ||
+    !!tx.get(sql`
+      SELECT 1 FROM mobile_database_own_cells
+      WHERE session_id = ${sessionId} AND property_id = ${propertyId} AND first <= ${seen} AND last = ${now}
+    `)
+  );
+}
+
+function propertyState({ tx, actor, revisions }: StateContext, target: Scoped) {
   const row = propertyRow(tx, target);
   const property = row && toProperty(row);
   const versions = (id: string) =>
@@ -119,21 +133,38 @@ function propertyState({ tx, revisions }: StateContext, target: Scoped) {
     revisions.exact(target.id, ["cellType", target.databaseId], identity, {
       cellType: { value: [version?.epoch ?? 0, version?.cells ?? 0] },
     });
+  const counters: [number, number] = [version?.cells ?? 0, twinVersion?.cells ?? 0];
   const state = revisions.exact(target.id, ["property", target.databaseId], identity, {
     property: { value: definition ? asValue(definition) : null, version: version?.definition },
-    ...(property && { cells: { value: [version?.cells ?? 0, twinVersion?.cells ?? 0] } }),
+    ...(property && {
+      cells: {
+        value: counters,
+        counters,
+        ownSince: (proof) =>
+          ownCells(tx, actor.sessionId, property.id, proof.counters[0], counters[0]) &&
+          (!twin || ownCells(tx, actor.sessionId, twin, proof.counters[1], counters[1])),
+      },
+    }),
   });
   return { property, identity, cellType, ...state };
 }
 
-function orderState({ tx, revisions }: StateContext, id: string) {
+function orderState({ tx, actor, revisions }: StateContext, id: string) {
   const properties = listProperties(tx, id, MAX_PROPERTIES + 1);
   if (properties.length > MAX_PROPERTIES) throw invalidCommand("This database has too many properties for device reordering.");
   const version = tx.get<{ version: number }>(sql`SELECT version FROM mobile_database_property_order WHERE database_id = ${id}`)?.version;
   return {
     properties,
     ...revisions.exact(id, ["propertyOrder"], 0, {
-      order: { value: properties.map((p) => p.id), version },
+      order: {
+        value: properties.map((p) => p.id),
+        version,
+        ownSince: (proof) =>
+          !!tx.get(sql`
+            SELECT 1 FROM mobile_database_own_order
+            WHERE session_id = ${actor.sessionId} AND database_id = ${id} AND first <= ${proof.version} AND last = ${version ?? 0}
+          `),
+      },
     }),
   };
 }
@@ -142,6 +173,28 @@ function orderState({ tx, revisions }: StateContext, id: string) {
 function presentationState({ tx, revisions }: StateContext, id: string) {
   const { version } = storedPresentation(tx, id);
   return { version, ...revisions.exact(id, ["presentation"], 0, { presentation: { value: version, version } }) };
+}
+
+/** The proofs of a database's columns, their cells and their order, for a device that may change them. Nothing for others. */
+export function propertyRevisions(ctx: StateContext, databaseId: string): MobileDatabasePropertyRevisions | undefined {
+  try {
+    requireStructure(ctx, databaseId);
+  } catch (error) {
+    if (error instanceof HttpError && error.statusCode < 500) return;
+    throw error;
+  }
+  const properties = listProperties(ctx.tx, databaseId, MAX_PROPERTIES + 1);
+  // Commands refuse a database with more columns than this too.
+  if (properties.length > MAX_PROPERTIES) return;
+  return {
+    order: orderState(ctx, databaseId).snapshot().fields.order!.revision,
+    properties: Object.fromEntries(
+      properties.map(({ id }) => {
+        const { fields } = propertyState(ctx, { id, databaseId }).snapshot();
+        return [id, { property: fields.property!.revision, cells: fields.cells!.revision }];
+      }),
+    ),
+  };
 }
 
 function positionState({ tx, revisions }: StateContext, { id, databaseId }: Scoped) {
@@ -280,6 +333,21 @@ function checkRowWork(tx: DbLike, databaseId: string, includeTrash = false) {
   if (extra) throw invalidCommand(`This edit supports up to ${MAX_ROWS} rows on a device.`);
 }
 
+type SentConfig = NonNullable<Extract<MobileDatabaseCommand, { type: "property.update" }>["payload"]["config"]>;
+/** Options sent without a name are ones the device may not see the name of: they keep the one they have. */
+function withStoredNames({ options, ...config }: SentConfig, stored: SelectOption[] = []): PropertyConfig {
+  if (!options) return config;
+  return {
+    ...config,
+    options: options.map((option) => {
+      if ("name" in option) return option;
+      const known = stored.find(({ id }) => id === option.id);
+      if (!known) throw invalidCommand();
+      return { ...known, ...option };
+    }),
+  };
+}
+
 function assertFree(tx: DbLike, table: typeof databaseViews | typeof databaseProperties, id: string) {
   if (tx.select({ id: table.id }).from(table).where(eq(table.id, id)).get()) throw invalidCommand("This ID is already in use.");
 }
@@ -386,17 +454,21 @@ export const databaseHandlers: DatabaseHandlers = {
   },
   "property.update": (ctx, command) => {
     const { tx, actor, revisions, dependency } = ctx;
-    const { id, databaseId, name, type, config } = command.payload;
+    const { id, databaseId, name, type } = command.payload;
     requireStructure(ctx, databaseId);
     const state = propertyState(ctx, command.payload);
+    const config = command.payload.config && withStoredNames(command.payload.config, state.property?.config.options);
     if (!name && !type && !config) throw invalidCommand("Supply a property setting to edit.");
     const base = revisions.bases(command, dependency);
     // Compare the definition first so a removed or retyped column returns a conflict
     // even if its current type would require a different set of bases.
     state.compare({ property: base.property! }, ["property"]);
-    const destructive = (!!type && type !== state.property?.type) || (!!config?.options && !!state.property && hasOptions(state.property.type));
+    // Only what can empty or convert cells needs the cells the person saw: another type, or an option that is taken away.
+    const kept = config?.options && new Set(config.options.map((option) => option.id));
+    const removes = !!kept && !!state.property && hasOptions(state.property.type) && !!state.property.config.options?.some(({ id }) => !kept.has(id));
+    const destructive = (!!type && type !== state.property?.type) || removes;
     state.compare(base, destructive ? ["property", "cells"] : ["property"]);
-    if (destructive || type === "unique_id") checkRowWork(tx, databaseId, type === "unique_id");
+    if (destructive || kept || type === "unique_id") checkRowWork(tx, databaseId, type === "unique_id");
     if (config?.button) {
       const current = state.property;
       const parsed = buttonConfigSchema.parse(config.button);

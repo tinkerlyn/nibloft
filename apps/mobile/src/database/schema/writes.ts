@@ -1,0 +1,215 @@
+import {
+  canHoldOne,
+  hasOptions,
+  setMeaning,
+  STRUCTURAL_TYPES,
+  type DatabaseProperty,
+  type PropertyConfig,
+  type PropertyType,
+  type SetPropertyMeaning,
+} from "../../reuse/database";
+import type { ReadTransaction, Task } from "../../storage";
+import { equalValue, type FieldValue } from "../../sync/editValues";
+import type { Entry } from "../../sync/outbox";
+import type { CommandContext, CommandDraft, LocalEffect } from "../../sync/types";
+import type { ProjectionState } from "../model/replica";
+import type { DatabaseSchema } from "../model/types";
+import { readPropertyChoices } from "./choices";
+import {
+  completeRollup,
+  isPropertyCommand,
+  maxProperties,
+  propertyChoicesPermit,
+  propertyDefinition,
+  PropertyEditError,
+  sentConfig,
+  type PropertyInput,
+} from "./definition";
+import { retypedConfig, type projectColumns } from "./projection";
+
+/** One change of a database's columns. `expected` is the column as the person saw it. */
+export type PropertyAction =
+  | { kind: "create"; id: string; input: PropertyInput }
+  | { kind: "update"; expected: DatabaseProperty; name?: string; type?: PropertyType; config?: PropertyConfig }
+  | { kind: "meaning"; expected: DatabaseProperty; change: Pick<SetPropertyMeaning, "single" | "keep"> }
+  | { kind: "delete"; expected: DatabaseProperty }
+  | { kind: "move"; order: readonly string[] };
+
+export type SchemaSource = {
+  state: ProjectionState;
+  /** The columns with the changes made here. */
+  schema: DatabaseSchema;
+  columns: ReturnType<typeof projectColumns>;
+  entries: Entry[];
+  context: CommandContext;
+};
+
+/** `draft`: the command to queue, if one is left. `replaces`: the unsent one that it takes the place of. */
+export type PropertyPlan = { draft?: CommandDraft; effect: LocalEffect; replaces?: string };
+
+const maxDependencies = 50;
+const changed = () => new PropertyEditError("changed", "The property changed.");
+const unavailable = () => new PropertyEditError("unavailable", "This database does not permit property changes.");
+const waiting = () => new PropertyEditError("waiting", "An earlier change of this property must be sent first.");
+
+const unsent = (entry: Entry) => entry.state === "queued" && !entry.wire_command && !entry.receipt;
+const targets = (entry: Entry, id: string) =>
+  isPropertyCommand(entry.command) && entry.command.type !== "properties.reorder" && entry.command.payload.id === id;
+
+function* hasDependents(tx: ReadTransaction, id: string): Task<boolean> {
+  return (yield* tx.all("SELECT 1 FROM sync_outbox, json_each(command, '$.dependsOn') AS dependency WHERE dependency.value = ? LIMIT 1", [id])).length > 0;
+}
+
+/**
+ * The command for a change, based on what the person saw: a proof kept with the database, or this iPad's own earlier
+ * change of the same column. The proofs of the cells and of the order stay good through this iPad's own changes.
+ */
+export function* planPropertyChange(
+  tx: ReadTransaction,
+  source: SchemaSource,
+  databaseId: string,
+  action: PropertyAction,
+  supersedes?: string,
+): Task<PropertyPlan | undefined> {
+  const { state, schema, columns, entries } = source;
+  const proofs = state.environment?.propertyRevisions;
+  const dependsOn = new Set<string>();
+  const base: CommandDraft["base"] = {};
+  const missingBase = () => new PropertyEditError("base", "The property edit has no matching base.");
+  const after = (entry: Entry) => {
+    dependsOn.add(entry.id);
+    return { commandId: entry.id };
+  };
+  const createdBy = (id: string | undefined) => entries.find((entry) => entry.command.type === "property.create" && entry.command.payload.id === id);
+  const rollupTarget = (config: PropertyConfig) => schema.properties.find(({ id }) => id === config.relationPropertyId)?.config.databaseId;
+  const finish = (draft: Omit<CommandDraft, "base" | "dependsOn">, effect: LocalEffect, replaces?: string): PropertyPlan => ({
+    draft: { ...draft, base, dependsOn: [...dependsOn] } as CommandDraft,
+    effect,
+    replaces,
+  });
+
+  if (action.kind === "move") {
+    const { order } = action;
+    const ids = new Set(schema.properties.map(({ id }) => id));
+    if (ids.size !== order.length || new Set(order).size !== order.length || order.some((id) => !ids.has(id))) throw changed();
+    if (schema.properties.every(({ id }, index) => id === order[index])) return;
+    if (typeof proofs?.order !== "string") throw missingBase();
+    for (const { command } of entries) {
+      // The server gives the other side of a two-way relation an ID this iPad doesn't know yet.
+      if (command.type === "property.create" && command.payload.twoWay && command.payload.config.databaseId === databaseId) throw waiting();
+    }
+    base.order = proofs.order;
+    for (const entry of entries) if (entry.command.type === "property.create" || entry.command.type === "property.delete") dependsOn.add(entry.id);
+    if (dependsOn.size > maxDependencies) throw waiting();
+    const previous = entries.findLast(({ command }) => command.type === "properties.reorder");
+    return finish(
+      { type: "properties.reorder", payload: { id: databaseId, propertyIds: [...order] } },
+      {},
+      previous && unsent(previous) ? previous.id : undefined,
+    );
+  }
+
+  if (action.kind === "create") {
+    const { id, input } = action;
+    if (schema.properties.some((property) => property.id === id)) throw changed();
+    const twins = input.type === "relation" && input.twoWay && input.config.databaseId === databaseId ? 2 : 1;
+    if (schema.properties.length + twins > maxProperties) throw new PropertyEditError("limit", "This database has too many properties.");
+    if (!propertyChoicesPermit(input, yield* readPropertyChoices(tx, state, schema))) throw new Error("The related database or property is unavailable.");
+    const relation = createdBy(input.config.relationPropertyId);
+    if (relation) after(relation);
+    return finish(
+      { type: "property.create", payload: { ...input, id, databaseId } },
+      { propertyName: input.name, ...(input.type === "rollup" && { rollupTarget: rollupTarget(input.config) }) },
+    );
+  }
+
+  const { expected } = action;
+  const { id } = expected;
+  const current = schema.properties.find((property) => property.id === id);
+  if (!current || !equalValue(propertyDefinition(current) as FieldValue, propertyDefinition(expected) as FieldValue)) throw changed();
+  const target = { id, databaseId };
+  const effect: LocalEffect = { propertyBase: propertyDefinition(current) as FieldValue, propertyName: current.name };
+  const previous = entries.findLast((entry) => targets(entry, id));
+  /** An unsent change of the same column takes this one in, unless something queued since builds on it. */
+  const absorbs =
+    !supersedes && previous && unsent(previous) && (previous === entries.at(-1) || current.type === "button") && !(yield* hasDependents(tx, previous.id))
+      ? previous
+      : undefined;
+  const propertyBase = () => {
+    if (columns.followed.has(id)) throw waiting();
+    if (previous) return after(previous);
+    const proof = proofs?.properties?.[id]?.property;
+    if (typeof proof !== "string") throw missingBase();
+    return proof;
+  };
+  const cellsBase = () => {
+    const created = createdBy(id);
+    if (created) return after(created);
+    const proof = proofs?.properties?.[id]?.cells;
+    if (typeof proof !== "string") throw missingBase();
+    return proof;
+  };
+
+  if (action.kind === "delete") {
+    if (current.type === "title") throw unavailable();
+    if (absorbs?.command.type === "property.create") return { effect: {}, replaces: absorbs.id };
+    base.property = propertyBase();
+    base.cells = cellsBase();
+    return finish({ type: "property.delete", payload: target }, effect);
+  }
+
+  if (action.kind === "meaning") {
+    if (!canHoldOne(current)) throw unavailable();
+    if (columns.retyped.has(id)) throw waiting();
+    if (equalValue(setMeaning(current.config, action.change) as FieldValue, current.config as FieldValue)) return;
+    base.property = propertyBase();
+    if (action.change.keep) base.cells = cellsBase();
+    return finish({ type: "property.setMeaning", payload: { ...target, ...action.change } }, effect);
+  }
+
+  const name = action.name === current.name ? undefined : action.name;
+  const type = action.type === current.type ? undefined : action.type;
+  const config = action.config && equalValue(action.config as FieldValue, current.config as FieldValue) ? undefined : action.config;
+  if (!name && !type && !config) return;
+  if (type && [current.type, type].some((entry) => entry === "title" || STRUCTURAL_TYPES.includes(entry))) throw unavailable();
+  // What the server makes of the old values (a select's options, say) is known only once it has done so.
+  if ((type || config) && columns.retyped.has(id) && absorbs?.command.type !== "property.create") throw waiting();
+  if (config && current.type === "rollup") {
+    if (!completeRollup(config) || !propertyChoicesPermit({ type: current.type, config }, yield* readPropertyChoices(tx, state, schema))) {
+      throw new Error("The related database or property is unavailable.");
+    }
+    const relation = createdBy(config.relationPropertyId);
+    if (relation) after(relation);
+    effect.rollupTarget = rollupTarget(config);
+  }
+  const payload = { ...(name && { name }), ...(type && { type }), ...(config && { config: sentConfig(config) }) };
+  if (absorbs?.command.type === "property.create") {
+    const { command } = absorbs;
+    for (const entry of command.dependsOn) dependsOn.add(entry);
+    Object.assign(base, command.base);
+    const made = { ...command.payload, ...payload, ...(type && { config: retypedConfig(current, type, config) }) };
+    return finish(
+      { type: "property.create", payload: made },
+      { ...absorbs.effect, ...(effect.rollupTarget && { rollupTarget: effect.rollupTarget }), propertyName: made.name },
+      absorbs.id,
+    );
+  }
+  const kept = config?.options && new Set(config.options.map((option) => option.id));
+  const destructive = !!type || (!!kept && hasOptions(current.type) && !!current.config.options?.some((option) => !kept.has(option.id)));
+  // The server converts the cells with the settings it has: a type change goes out after the settings, not with them.
+  const settingsFirst = !!type && absorbs?.command.type === "property.update" && !!absorbs.command.payload.config;
+  if (absorbs?.command.type === "property.update" && !absorbs.command.payload.type && !settingsFirst && !columns.followed.has(id)) {
+    const { command } = absorbs;
+    for (const entry of command.dependsOn) dependsOn.add(entry);
+    Object.assign(base, command.base);
+    if (destructive) base.cells ??= cellsBase();
+    return finish(
+      { type: "property.update", payload: { ...command.payload, ...payload } },
+      { ...absorbs.effect, ...effect, propertyBase: absorbs.base_values.property },
+      absorbs.id,
+    );
+  }
+  base.property = propertyBase();
+  if (destructive) base.cells = cellsBase();
+  return finish({ type: "property.update", payload: { ...target, ...payload } }, effect);
+}

@@ -40,8 +40,8 @@ it("upgrade: data created before 0028 works with the new commands afterwards, an
   onTestFinished(() => removeTestTempDirSync(tmp));
   const old = path.join(tmp, "migrations");
   fs.cpSync(migrations, old, { recursive: true });
-  for (const f of fs.readdirSync(path.join(old, "mobile"))) if (f.startsWith("0028_")) fs.rmSync(path.join(old, "mobile", f));
-  const journal = JSON.parse(fs.readFileSync(path.join(old, "mobile/journal.json"), "utf8")).filter((t: string) => !t.startsWith("0028_"));
+  for (const f of fs.readdirSync(path.join(old, "mobile"))) if (f.startsWith("0028")) fs.rmSync(path.join(old, "mobile", f));
+  const journal = JSON.parse(fs.readFileSync(path.join(old, "mobile/journal.json"), "utf8")).filter((t: string) => !t.startsWith("0028"));
   fs.writeFileSync(path.join(old, "mobile/journal.json"), JSON.stringify(journal));
   const file = path.join(tmp, "data", "db.sqlite");
   const dataDir = path.join(tmp, "data");
@@ -81,7 +81,7 @@ it("upgrade: data created before 0028 works with the new commands afterwards, an
 
   app = await start(file, dataDir);
   try {
-    expect(app.db.$client.prepare("SELECT count(*) FROM _nibloft_mobile_migrations WHERE tag LIKE '0028_%'").pluck().get()).toBe(1);
+    expect(app.db.$client.prepare("SELECT count(*) FROM _nibloft_mobile_migrations WHERE tag LIKE '0028%'").pluck().get()).toBe(2);
     owner = new Client(app);
     owner.cookie = cookie;
     const anon = new Client(app);
@@ -138,7 +138,7 @@ it("upgrade: data created before 0028 works with the new commands afterwards, an
   }
   // re-run the migrations on the upgraded file
   const again = openDb(file);
-  expect(again.$client.prepare("SELECT count(*) FROM _nibloft_mobile_migrations WHERE tag LIKE '0028_%'").pluck().get()).toBe(1);
+  expect(again.$client.prepare("SELECT count(*) FROM _nibloft_mobile_migrations WHERE tag LIKE '0028%'").pluck().get()).toBe(2);
   expect(again.$client.pragma("foreign_key_check")).toEqual([]);
   again.$client.close();
 });

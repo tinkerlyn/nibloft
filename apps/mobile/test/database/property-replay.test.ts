@@ -1,15 +1,17 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { commitDatabaseCell } from "../../src/database/writes";
+import type { PropertyAction } from "../../src/database/schema/writes";
 import { propertyDefinition, parsePropertyInput } from "../../src/database/schema/definition";
-import { retainedPropertyRevisions } from "../../src/database/schema/projection";
+import { mergedPropertyRevisions } from "../../src/database/schema/projection";
 import type { DatabaseSchema } from "../../src/database/model/types";
 import { selectionKey } from "../../src/database/model/selection";
+import type { DatabaseProperty } from "../../src/reuse/database";
 import type { ViewInfo } from "../../src/database/model";
 import { describeNotSent } from "../../src/sidebar/notSent";
 import { compareEdit } from "../../src/sync/editValues";
 import { enqueueIn, planBatch, readOutbox } from "../../src/sync/outbox";
-import type { CommandDraft, LocalEffect, NotSent, PageFrame, RevisionObservation } from "../../src/sync/types";
+import type { CommandDraft, LocalEffect, NotSent, PageFrame } from "../../src/sync/types";
 import {
   at,
   device,
@@ -20,12 +22,14 @@ import {
   linkedRow,
   price,
   property,
+  proofsOf,
   relation,
   rollup,
   row,
   selection,
   session,
   target,
+  opened,
 } from "./fixture";
 
 vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
@@ -55,11 +59,6 @@ const create = (): Extract<CommandDraft, { type: "property.create" }> => ({
   base: {},
   dependsOn: [],
 });
-const proofFor = (prop = formula, overrides: Partial<RevisionObservation> = {}): RevisionObservation => ({
-  ...context,
-  target: { id: prop.id, fields: { property: { revision, value: propertyDefinition(prop) } } },
-  ...overrides,
-});
 const update = {
   type: "property.update",
   payload: { id: formula.id, databaseId: selection.databaseId, name: input.name },
@@ -72,9 +71,9 @@ afterEach(async () => {
   for (const close of cleanup.splice(0)) await close();
 });
 
-async function local(catalog = [page(selection.databaseId), page(target.databaseId)], supported = true) {
+async function local(catalog = [page(selection.databaseId), page(target.databaseId)], supported = true, more: readonly DatabaseProperty[] = []) {
   const projection = fakeProjection([
-    { type: "schema", ...selection, properties: [formula, relation], role: "full" },
+    { type: "schema", ...selection, database: opened, properties: [formula, relation, ...more], role: "full" },
     { type: "relatedSchema", databaseId: target.databaseId, properties: [price, relation, rollup] },
     row("source-row", null, {}),
     linkedRow,
@@ -112,13 +111,11 @@ it.each(["person", "relation", "date", "file"] as const)("asks for advanced vali
   expect(setCells).toHaveBeenCalledExactlyOnceWith(selection, "source-row", { [type]: null }, { checkAdvancedChoices: true });
 });
 
-it.each([{ session: "changed" }, { generation: "b".repeat(32) }])("rechecks the property proof lineage inside the write: %j", async (wrong) => {
-  const { model, replica } = await local();
-  await expect(model.saveProperty(selection, formula.id, "formula", input, formula, proofFor(formula, wrong))).rejects.toThrow("The database access changed.");
-  expect(await replica.readSnapshot((tx) => readOutbox(tx))).toEqual([]);
-});
+const queued = (replica: Awaited<ReturnType<typeof local>>["replica"]) => replica.readSnapshot((tx) => readOutbox(tx));
+const rename = (name: string, expected = formula): PropertyAction => ({ kind: "update", expected, name });
+const proofs = proofsOf([formula, relation]);
 
-it("checks that the property definition is unchanged inside the journal transaction", async () => {
+it("checks that the definition is unchanged inside the journal transaction", async () => {
   const { model, sync, replica } = await local();
   const enqueue = sync.enqueue.bind(sync);
   vi.spyOn(sync, "enqueue").mockImplementationOnce(async (...args) => {
@@ -130,54 +127,125 @@ it("checks that the property definition is unchanged inside the journal transact
     });
     return enqueue(...args);
   });
-  await expect(model.saveProperty(selection, formula.id, "formula", input, formula, proofFor())).rejects.toThrow("The property changed.");
-  expect(await replica.readSnapshot((tx) => readOutbox(tx))).toEqual([]);
+  await expect(model.changeProperty(selection, rename("New name"))).rejects.toMatchObject({ reason: "changed" });
+  expect(await queued(replica)).toEqual([]);
 });
 
-it("rejects a matching definition proof for a different property ID", async () => {
-  const { model } = await local();
-  const proof = proofFor();
-  proof.target.id = relation.id;
-  await expect(model.saveProperty(selection, formula.id, "formula", input, formula, proof)).rejects.toThrow("no matching base");
-});
-
-it("queues a second formula edit from the last committed projection before the first receipt", async () => {
+it("bases a change on the proof that came with the database, and says so when there is none", async () => {
   const { model, replica } = await local();
-  const first = await model.saveProperty(selection, formula.id, "formula", input, formula, proofFor());
-  await model.saveProperty(selection, formula.id, "formula", { ...input, config: { expression: "2" } }, formula, proofFor());
-  const queued = await replica.readSnapshot((tx) => readOutbox(tx));
-  expect(queued).toHaveLength(2);
-  expect(queued[0]?.id).toBe(first);
-  expect(queued[1]?.command).toMatchObject({ base: { property: revision }, dependsOn: [], payload: { config: { expression: "2" } } });
+  await replica.write(function* (tx) {
+    yield* tx.run({ table: "database_selections" }, "UPDATE database_selections SET state = json_remove(state, '$.propertyRevisions')");
+  });
+  await expect(model.changeProperty(selection, rename("New name"))).rejects.toMatchObject({ reason: "base" });
+  await expect(model.changeProperty(selection, { kind: "move", order: [relation.id, formula.id] })).rejects.toMatchObject({ reason: "base" });
+  expect(await queued(replica)).toEqual([]);
+  // The next check asks for them, also when nothing has changed.
+  expect(await model.refresh(selection)).toBe("current");
+  await model.changeProperty(selection, rename("New name"));
+  expect((await queued(replica))[0]?.command.base).toEqual({ property: proofs.properties[formula.id]!.property });
 });
 
-it("retains a property revision only for the same definition and server incarnation", () => {
-  const schema: DatabaseSchema = { type: "schema", ...selection, properties: [formula], role: "full" };
-  const previous = { ...context, schema, revisions: { [formula.id]: revision } };
-  expect(retainedPropertyRevisions(schema, context, previous)).toEqual({ [formula.id]: revision });
-  expect(retainedPropertyRevisions({ ...schema, properties: [{ ...formula, name: "renamed" }] }, context, previous)).toEqual({});
-  expect(retainedPropertyRevisions(schema, { ...context, generation: "new" }, previous)).toEqual({});
-  expect(retainedPropertyRevisions(schema, { ...context, session: "new" }, previous)).toEqual({});
+it("folds a second change into the first while that waits", async () => {
+  const { model, replica } = await local();
+  await model.changeProperty(selection, rename("First"));
+  await model.changeProperty(selection, { kind: "update", expected: { ...formula, name: "First" }, config: { expression: "2" } });
+  const entries = await queued(replica);
+  expect(entries).toHaveLength(1);
+  expect(entries[0]?.command).toMatchObject({
+    base: { property: proofs.properties[formula.id]!.property },
+    dependsOn: [],
+    payload: { name: "First", config: { expression: "2" } },
+  });
+});
+
+it("sends a type change after the settings changed before it, not in one with them", async () => {
+  const cost = property("cost", "number", "Cost", { decimals: 1 });
+  const { model, replica } = await local(undefined, true, [cost]);
+  const edited = { ...cost, name: "Price", config: { decimals: 3 } };
+  await model.changeProperty(selection, { kind: "update", expected: cost, name: edited.name, config: edited.config });
+  await model.changeProperty(selection, { kind: "update", expected: edited, type: "text" });
+  const [settings, retype, ...rest] = await queued(replica);
+  expect(rest).toEqual([]);
+  const at = { id: cost.id, databaseId: selection.databaseId };
+  expect(settings?.command).toMatchObject({ payload: { ...at, name: "Price", config: edited.config }, dependsOn: [] });
+  expect(retype?.command.payload).toEqual({ ...at, type: "text" });
+  expect(retype?.command).toMatchObject({
+    base: { property: { commandId: settings!.id }, cells: proofsOf([cost]).properties[cost.id]!.cells },
+    dependsOn: [settings!.id],
+  });
+});
+
+it("still folds a type change into a new name", async () => {
+  const note = property("note", "text", "Note");
+  const { model, replica } = await local(undefined, true, [note]);
+  await model.changeProperty(selection, rename("First", note));
+  await model.changeProperty(selection, { kind: "update", expected: { ...note, name: "First" }, type: "number" });
+  const entries = await queued(replica);
+  expect(entries).toHaveLength(1);
+  expect(entries[0]?.command.payload).toMatchObject({ name: "First", type: "number" });
+});
+
+it("follows a change that is on its way instead of touching it", async () => {
+  const { model, replica } = await local();
+  const first = await model.changeProperty(selection, rename("First"));
+  await replica.write(function* (tx) {
+    yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'sent', wire_command = command WHERE id = ?", [first!]);
+  });
+  await model.changeProperty(selection, { kind: "delete", expected: { ...formula, name: "First" } });
+  const entries = await queued(replica);
+  expect(entries.map(({ command }) => command.type)).toEqual(["property.update", "property.delete"]);
+  expect(entries[1]?.command).toMatchObject({
+    base: { property: { commandId: first }, cells: proofs.properties[formula.id]!.cells },
+    dependsOn: [first],
+  });
+});
+
+it("leaves nothing to send of a column made and deleted before it was sent", async () => {
+  const { model, replica } = await local();
+  const id = randomUUID();
+  await model.createProperty(selection, id, { type: "text", name: "Note" });
+  const note = property(id, "text", "Note");
+  await model.changeProperty(selection, { kind: "update", expected: note, type: "date" });
+  const [made] = await queued(replica);
+  expect(made?.command).toMatchObject({ type: "property.create", payload: { id, type: "date", name: "Note" } });
+  await model.changeProperty(selection, { kind: "delete", expected: { ...note, type: "date" } });
+  expect(await queued(replica)).toEqual([]);
+});
+
+it("keeps the proofs of unchanged columns only, and only for the same server incarnation and session", () => {
+  const schema: DatabaseSchema = { type: "schema", ...selection, database: opened, properties: [formula, relation], role: "full" };
+  const previous = { ...context, schema, revisions: proofs };
+  expect(mergedPropertyRevisions(undefined, schema, context, previous)).toEqual(proofs);
+  const renamed = { ...schema, properties: [{ ...formula, name: "renamed" }, relation] };
+  expect(mergedPropertyRevisions(undefined, renamed, context, previous)).toEqual({
+    order: proofs.order,
+    properties: { [relation.id]: proofs.properties[relation.id] },
+  });
+  const fresh = { property: "new-property", cells: "new-cells" };
+  expect(mergedPropertyRevisions({ properties: { [formula.id]: fresh } }, renamed, context, previous)).toEqual({
+    order: proofs.order,
+    properties: { [formula.id]: fresh, [relation.id]: proofs.properties[relation.id] },
+  });
+  expect(mergedPropertyRevisions({ properties: { [formula.id]: fresh } }, schema, { ...context, session: "new" }, previous)).toBeUndefined();
+  expect(mergedPropertyRevisions(undefined, schema, { ...context, generation: "new" }, previous)).toBeUndefined();
+  expect(mergedPropertyRevisions(undefined, schema, { ...context, session: "new" }, previous)).toBeUndefined();
 });
 
 it("journals a relation rename without resending the server-owned config", async () => {
   const { model, replica } = await local();
-  await model.saveProperty(selection, relation.id, "relation", { name: "Places", type: "relation", config: relation.config }, relation, proofFor(relation));
-  const [entry] = await replica.readSnapshot((tx) => readOutbox(tx));
-  expect(entry?.command.payload).toEqual({ id: relation.id, databaseId: selection.databaseId, name: "Places" });
+  await model.changeProperty(selection, rename("Places", relation));
+  expect((await queued(replica))[0]?.command.payload).toEqual({ id: relation.id, databaseId: selection.databaseId, name: "Places" });
 });
 
 it("records the rollup target for replay and omits relation and rollup columns from choices", async () => {
   const { model, replica } = await local();
-  expect((await model.schemaChoices(selection))?.relations[0]?.targets).toEqual([price]);
-  await model.saveProperty(selection, randomUUID(), "rollup", { ...propertyDefinition(rollup), name: "Total" });
-  expect((await replica.readSnapshot((tx) => readOutbox(tx)))[0]?.effect.rollupTarget).toBe(target.databaseId);
+  expect((await model.readColumns(selection))?.choices.relations[0]?.targets).toEqual([price]);
+  await model.createProperty(selection, randomUUID(), { type: "rollup", name: "Total", config: rollup.config });
+  expect((await queued(replica))[0]?.effect.rollupTarget).toBe(target.databaseId);
 });
 
 it("does not accept a preselected twin for a new two-way relation", () => {
-  expect(
-    parsePropertyInput({ type: "relation", name: "Sites", config: { ...relation.config, twinPropertyId: "twin" }, twoWay: true }, "relation"),
-  ).toBeUndefined();
+  expect(parsePropertyInput({ type: "relation", name: "Sites", config: { ...relation.config, twinPropertyId: "twin" }, twoWay: true })).toBeUndefined();
 });
 
 it.each(["locked source", "unreadable rollup target", "read-only twin"])("holds a first property dispatch with a %s", async (mode) => {
@@ -248,7 +316,7 @@ it.each(["session", "generation"] as const)("ignores a target projection with a 
 
 it("withholds relation choices when account access ends during the read", async () => {
   let canRead = true;
-  const projection = fakeProjection([{ type: "schema", ...selection, properties: [relation], role: "full" }, linkedRow]);
+  const projection = fakeProjection([{ type: "schema", ...selection, database: opened, properties: [relation], role: "full" }, linkedRow]);
   const { model, replica, close } = await device(projection.transport, undefined, { canRead: () => canRead });
   cleanup.push(close);
   await follow(model);
@@ -267,16 +335,19 @@ it("withholds schema commands from a readable linked placement", async () => {
   const owner = { pageId: "host", blockId: "linked" };
   const linked = { ...selection, owner };
   projection.snapshot(selection.databaseId, [
-    { type: "schema", ...selection, properties: [formula], role: "full", linked: { ...owner, canEditViews: true, inherited: true } },
+    { type: "schema", ...selection, database: opened, properties: [formula], role: "full", linked: { ...owner, canEditViews: true, inherited: true } },
   ]);
   expect(await follow(model, linked)).toBe("current");
-  expect(await model.schemaChoices(linked)).toBeUndefined();
-  await expect(model.saveProperty(linked, randomUUID(), "formula", input)).rejects.toThrow("does not permit property changes");
+  expect(await model.readColumns(linked)).toBeUndefined();
+  await expect(model.createProperty(linked, randomUUID(), input)).rejects.toThrow("does not permit property changes");
 });
 
 it.each(["applied", "conflicted", "refused"] as const)("uses the value visible after a %s row receipt as the new observation", async (outcome) => {
   const prop = property("value", "text");
-  const source = fakeProjection([{ type: "schema", ...selection, properties: [prop], role: "full" }, row("source-row", null, { value: "Before" })]);
+  const source = fakeProjection([
+    { type: "schema", ...selection, database: opened, properties: [prop], role: "full" },
+    row("source-row", null, { value: "Before" }),
+  ]);
   const { model, replica, close } = await device(source.transport);
   cleanup.push(close);
   await follow(model);
@@ -326,7 +397,10 @@ it.each(["applied", "conflicted", "refused"] as const)("uses the value visible a
 
 it("refuses to queue an edit from a receipt belonging to an earlier creation of the row", async () => {
   const prop = property("value", "text");
-  const source = fakeProjection([{ type: "schema", ...selection, properties: [prop], role: "full" }, row("source-row", null, { value: "Before" })]);
+  const source = fakeProjection([
+    { type: "schema", ...selection, database: opened, properties: [prop], role: "full" },
+    row("source-row", null, { value: "Before" }),
+  ]);
   const { model, replica, close } = await device(source.transport);
   cleanup.push(close);
   await follow(model);
@@ -343,32 +417,24 @@ it("refuses to queue an edit from a receipt belonging to an earlier creation of 
   expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([{ id: first }]);
 });
 
-it("sends the cells revision with an added option, which the server needs for any options change", async () => {
+it("adds an option typed into a cell, and the cell waits for it", async () => {
   const course = property("course", "select", "Course", { options: [{ id: "bio", name: "Biology", color: "green" }] });
-  const projection = fakeProjection([{ type: "schema", ...selection, properties: [course], role: "full" }, row("source-row", null, {})]);
+  const projection = fakeProjection([{ type: "schema", ...selection, database: opened, properties: [course], role: "full" }, row("source-row", null, {})]);
   const { model, replica, close } = await device(projection.transport, undefined, { catalog: [page(selection.databaseId)], propertyCommands: true });
   cleanup.push(close);
   await follow(model);
-  const cells = [at, at, "c".repeat(64), "d".repeat(64)].join(".");
-  const proof = (withCells: boolean): RevisionObservation => ({
-    ...context,
-    target: {
-      id: course.id,
-      fields: { property: { revision, value: propertyDefinition(course) }, ...(withCells && { cells: { revision: cells, value: [0, 0] } }) },
-    },
-  });
-  const revisionSpy = vi.spyOn(model, "schemaRevision").mockResolvedValueOnce(proof(false));
-  await expect(model.addOption(selection, course, "Astronomy", () => "abcdef12-3456")).rejects.toThrow("no matching base");
-  expect(await replica.readSnapshot((tx) => readOutbox(tx))).toEqual([]);
-
-  revisionSpy.mockResolvedValueOnce(proof(true));
   await expect(model.addOption(selection, course, "Astronomy", () => "abcdef12-3456")).resolves.toBe("abcdef12");
-  const [queued] = await replica.readSnapshot((tx) => readOutbox(tx));
-  expect(queued?.command).toMatchObject({
+  await model.setCells(selection, "source-row", { [course.id]: "abcdef12" });
+  const [added, cell] = await queued(replica);
+  expect(added?.command).toMatchObject({
     type: "property.update",
-    base: { property: revision, cells },
+    // Nothing is taken away, so the values in the column don't matter.
+    base: { property: proofsOf([course]).properties[course.id]!.property },
     payload: { id: course.id, config: { options: [{ id: "bio" }, { id: "abcdef12", name: "Astronomy" }] } },
   });
+  expect(added?.command.base).not.toHaveProperty("cells");
+  expect(cell?.command.dependsOn).toEqual([added?.id]);
   // An option with the same name is reused, not added again.
-  await expect(model.addOption(selection, course, " biology ", () => "unused")).resolves.toBe("bio");
+  const [shown] = (await model.readColumns(selection))!.properties;
+  await expect(model.addOption(selection, shown!, " biology ", () => "unused")).resolves.toBe("bio");
 });

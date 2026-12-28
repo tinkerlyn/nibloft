@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { Modal, ScrollView, Switch, Text, View, useWindowDimensions } from "react-native";
+import { Modal, ScrollView, Text, View, useWindowDimensions } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { FORM_FIELD_TYPES, type FormField } from "../../reuse/database";
 import { NativeSheetContent } from "../../../modules/shell";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import type { DatabaseModel, DatabaseSelection } from "../../database/model";
-import { Action, ChoiceField, Field, Heading, styles, type Choice } from "../../database/view-config/controls";
-import { colors, hitTarget } from "../../design/tokens";
+import { Action, ChoiceField, Field, Heading, styles, SwitchRow, type Choice } from "../../database/view-config/controls";
+import { colors } from "../../design/tokens";
 import type { DatabaseProperty } from "../../reuse/database";
 import { FormError, formFieldLimit, moveFormField, readButton, splitOptions, type FormEdit } from "./draft";
 
@@ -56,7 +56,7 @@ function FormSheet({ model, selection, newId, send, close }: Props & { close: ()
       };
       void model.readForms(selection).then(show, () => show(undefined));
     };
-    const stop = model.subscribeForms(load);
+    const stop = model.subscribeColumns(load);
     load();
     return () => {
       active = false;
@@ -226,7 +226,7 @@ function FieldCard({
         open={openType}
         change={(id) => update({ type: FORM_FIELD_TYPES.find((type) => type === id) ?? field.type })}
       />
-      <RequiredField checked={field.required} onChange={(required) => update({ required })} />
+      <SwitchRow label={t("button.required")} value={field.required} change={(required) => update({ required })} last />
       {field.type === "select" && (
         <Field
           label={t("button.options")}
@@ -244,18 +244,6 @@ function FieldCard({
         {down && <Action label={t("button.moveDown")} press={down} />}
         <Action label={t("button.removeField")} press={remove} />
       </View>
-    </View>
-  );
-}
-
-function RequiredField({ checked, onChange }: { checked: boolean; onChange: (value: boolean) => void }) {
-  const { t, scheme } = useAccountPresentation();
-  return (
-    <View style={[styles.row, { minHeight: hitTarget.min, alignItems: "center" }]}>
-      <Text accessible={false} style={{ color: colors.labelPrimary[scheme], flexShrink: 1 }}>
-        {t("button.required")}
-      </Text>
-      <Switch accessibilityLabel={t("button.required")} accessibilityRole="switch" value={checked} onValueChange={onChange} />
     </View>
   );
 }

@@ -1,4 +1,5 @@
 import { canConfigureViews, canProjectViewEdits, projectViews, storedViews, viewEntries, viewLocks } from "../view-config/projection";
+import { shownSchema } from "../schema/projection";
 import { filterKind, formulaCalcInput, rollupCalcInput } from "../../reuse/database";
 import type { CellValue, DatabaseProperty, DatabaseRow, DatabaseViewInfo, RelatedRow, ViewConfig, ViewContext } from "../../reuse/database";
 import type { Commit, ReadTransaction, Replica, Task } from "../../storage";
@@ -273,7 +274,8 @@ export class DatabaseView {
         }
         const [source, rowScope, ownerPage] = JSON.parse(scope) as [string, string | null, string | null];
         for (const item of keys) {
-          const [kind, id, target] = item === "schema" ? ["schema"] : (JSON.parse(item) as [string, string, string?]);
+          // The columns and the arrangement of row pages, one each per database, have a plain key.
+          const [kind, id, target] = item.startsWith("[") ? (JSON.parse(item) as [string, string, string?]) : [item];
           if (scope === this.key) {
             if (kind === "view") pending.viewList = true;
             else if (kind !== "row" && kind !== "relatedRow") pending.reset = true;
@@ -325,6 +327,8 @@ export class DatabaseView {
         touched = true;
       } else if (table === "sync_outbox" && key === JSON.stringify(["database-view", this.key])) {
         pending.viewList = touched = true;
+      } else if (table === "sync_outbox" && key === JSON.stringify(["database-schema", this.selection.databaseId])) {
+        pending.reset = touched = true;
       } else if (table === "sync_outbox" && key?.startsWith('["database-row",')) {
         const [, database, row, fields] = JSON.parse(key) as [string, string, string, string[] | null];
         if (database === this.selection.databaseId && (!this.selection.rowId || row === this.selection.rowId)) {
@@ -536,6 +540,7 @@ export class DatabaseView {
     if (reset) {
       const context = yield* readEvaluationContext(tx, this.key);
       if (!context) return;
+      context.schema = (yield* shownSchema(tx, this.selection.databaseId, projection, context.schema)).schema;
       if (refreshedViews) context.views = refreshedViews;
       else if (canProjectViewEdits(this.selection, context.schema)) {
         context.views = projectViews(context.views, yield* viewEntries(tx, projection), context.schema.linked?.inherited === true);
@@ -754,6 +759,7 @@ export class DatabaseView {
     if (selection.rowId && selection.rowId !== id) return;
     const context = yield* readEvaluationContext(tx, projection.key, false);
     if (!context) return;
+    context.schema = (yield* shownSchema(tx, selection.databaseId, projection, context.schema)).schema;
     const overlays = new Map((yield* rowCommands(tx, selection.databaseId, projection, [id])).map((overlay) => [overlay.target, overlay]));
     const reciprocal = yield* reciprocalEdits(tx, projection, context.schema.properties, this.account);
     const result = yield* evaluateRows(tx, projection, selection, context, [id], overlays, reciprocal, at, this.account);

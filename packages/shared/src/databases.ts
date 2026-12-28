@@ -46,6 +46,9 @@ export const STRUCTURAL_TYPES: readonly PropertyType[] = ["relation", "rollup", 
 /** Types that can be created by users (the title column always exists, exactly once). */
 export const CREATABLE_TYPES = PROPERTY_TYPES.filter((t) => t !== "title");
 
+/** Offered for amounts. */
+export const CURRENCIES = ["EUR", "USD", "GBP", "CHF", "CAD", "JPY"];
+
 export const OPTION_COLORS = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"] as const;
 export type OptionColor = (typeof OPTION_COLORS)[number];
 
@@ -152,6 +155,23 @@ export const propertyConfigSchema = z
   })
   .strict();
 export type PropertyConfig = z.infer<typeof propertyConfigSchema>;
+
+/** The settings a new column of a type starts with, and one that changes to it. */
+export function defaultPropertyConfig(type: PropertyType): PropertyConfig {
+  switch (type) {
+    case "select":
+    case "multi_select":
+      return { options: [] };
+    case "status":
+      return { options: defaultStatusOptions() };
+    case "currency":
+      return { currency: "EUR", decimals: 2 };
+    case "percent":
+      return { decimals: 0 };
+    default:
+      return {};
+  }
+}
 
 export interface DatabaseProperty {
   id: string;

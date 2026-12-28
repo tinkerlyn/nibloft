@@ -103,7 +103,7 @@ it("explains the column cap in place of New form and disables buttons with unsup
   const root = mount();
   const property = { id: "future", name: "Register", type: "button", config: { button: { steps: [{ type: "future_step" }] } } };
   const legacy = { id: "legacy", name: "Legacy button", type: "button", config: { button: { label: "x".repeat(101) } } };
-  const model = { readForms: async () => ({ properties: [property, legacy], canCreate: false }), subscribeForms: () => () => {} };
+  const model = { readForms: async () => ({ properties: [property, legacy], canCreate: false }), subscribeColumns: () => () => {} };
   try {
     await act(async () =>
       root.render(<FormControls model={model as unknown as DatabaseModel} selection={{ databaseId: "database" }} newId={() => "new"} send={() => {}} />),
@@ -149,7 +149,7 @@ it("authors at accessibility text size in a 375-point viewport with labelled nat
     formPayload(edit, property);
   });
   const send = vi.fn();
-  const model = { changeForm: submit, readForms: async () => ({ properties: [property], canCreate: true }), subscribeForms: () => () => {} };
+  const model = { changeForm: submit, readForms: async () => ({ properties: [property], canCreate: true }), subscribeColumns: () => () => {} };
   let id = 0;
   try {
     await act(async () =>

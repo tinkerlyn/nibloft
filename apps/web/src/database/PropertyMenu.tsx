@@ -240,15 +240,18 @@ function OneEntryOnly({ prop, onSetMeaning }: { prop: DatabaseProperty; onSetMea
           <ul className="max-h-40 overflow-y-auto">
             {several.rows.map((row) => (
               <li key={row.id} className="flex items-baseline justify-between gap-2 py-0.5">
-                {row.trashed ? (
-                  <span className="truncate">
-                    {pageTitle(row.title)} <span className="text-neutral-500">({t("trash.title")})</span>
-                  </span>
-                ) : (
-                  <Link to={`/page/${row.id}`} className="truncate underline">
-                    {pageTitle(row.title)}
-                  </Link>
-                )}
+                <span className="truncate">
+                  {row.trashed ? (
+                    pageTitle(row.title)
+                  ) : (
+                    <Link to={`/page/${row.id}`} className="underline">
+                      {pageTitle(row.title)}
+                    </Link>
+                  )}
+                  {(row.template || row.trashed) && (
+                    <span className="text-neutral-500"> ({[row.template && t("template.mark"), row.trashed && t("trash.title")].filter(Boolean).join(", ")})</span>
+                  )}
+                </span>
                 <span className="shrink-0 text-neutral-500">{row.entries}</span>
               </li>
             ))}

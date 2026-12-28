@@ -4,7 +4,7 @@ import { canRetryCoverPreparation, coverRetryDelay, readCoverDraft, readPrepared
 import { canEditPageTitle } from "../reuse/sidebar";
 import { isSavedSearchCommand } from "../library/savedSearchCommands";
 import { isPresentationCommand, presentationCommandSql } from "../database/presentation/command";
-import { propertyCommandSql } from "../database/schema/definition";
+import { isPropertyCommand, propertyCommandSql, propertyDatabase } from "../database/schema/definition";
 import { mobileTimerLogReuseFieldsSchema } from "../reuse/timer";
 import { confirmTimerLogPrerequisite, hasTimerLogRun, releaseTimerRun } from "../plugins/timer/tracking/journal";
 import { isViewCommand, viewCommandSql, viewScopeKey, viewScopeSql } from "../database/view-config/command";
@@ -83,6 +83,7 @@ const change = { table: "sync_outbox" };
 
 function outboxChange(command: JournalCommand) {
   if (isViewCommand(command) || isPresentationCommand(command)) return { ...change, key: JSON.stringify(["database-view", viewScopeKey(command.payload)]) };
+  if (isPropertyCommand(command)) return { ...change, key: JSON.stringify(["database-schema", propertyDatabase(command)]) };
   if (command.type === "row.create" || command.type === "row.setCells") {
     const { databaseId, id, values } = command.payload;
     return { ...change, key: JSON.stringify(["database-row", databaseId, id, command.type === "row.create" ? null : Object.keys(values)]) };
@@ -278,7 +279,7 @@ export function* enqueueIn(
           ? mobilePageCommandSchema.parse(candidate)
           : candidate.type === "gallery.create"
             ? mobileGalleryCommandSchema.parse(candidate)
-            : isViewCommand(candidate) || isPresentationCommand(candidate) || candidate.type === "property.create" || candidate.type === "property.update"
+            : isViewCommand(candidate) || isPresentationCommand(candidate) || isPropertyCommand(candidate)
               ? parseDatabaseEdit(candidate, context?.generation)
               : mobileCommandSchema.parse(candidate);
   if (
@@ -582,8 +583,11 @@ async function canReplay(
       return parentId ? (await row(parentId)) && (!parent || parent.workspaceId === destination) : workspace(destination);
     }
     case "property.create":
-    case "property.update": {
-      const database = page(command.payload.databaseId);
+    case "property.update":
+    case "property.setMeaning":
+    case "property.delete":
+    case "properties.reorder": {
+      const database = page(propertyDatabase(command));
       if (database?.kind !== "database" || database.locked || !pageWritable(database)) return false;
       if (entry.effect.rollupTarget && page(entry.effect.rollupTarget)?.kind !== "database") return false;
       if (command.type === "property.create" && command.payload.type === "relation") {
@@ -1072,7 +1076,7 @@ export async function planBatch(
     const view = isViewCommand(command);
     const presentation = isPresentationCommand(command);
     const pageAction = isPageActionCommand(command);
-    const property = command.type === "property.create" || command.type === "property.update";
+    const property = isPropertyCommand(command);
     const rowEdit = command.type === "row.setCells";
     if (rowEdit && command.payload.fileUploadId && services.transport?.supportsFileCellUpload?.() !== true) {
       waitingForReplay.add(id);
@@ -1286,10 +1290,12 @@ export async function planBatch(
           sidebarCanRebind ||
           creation(command) ||
           command.type === "view.create" ||
+          // An ID can be created once: the server refuses a second delivery without saying what became of the first.
+          (command.type === "property.create" && knownUnapplied) ||
           (command.type === "comment.reply" && entry.generation === context.generation) ||
           (knownUnapplied &&
             dependencies.length > 0 &&
-            (command.type === "page.rename" || command.type === "page.move" || command.type === "row.setCells" || view || presentation))));
+            (command.type === "page.rename" || command.type === "page.move" || command.type === "row.setCells" || view || presentation || property))));
     // A server command batch is scoped to one route. Checking first leaves a command of the other route,
     // and the row its access check would read, to the batch that can send it.
     if (batch.length && isPersonalCommand(batch[0]!.command) !== isPersonalCommand(command)) break;
@@ -1364,7 +1370,9 @@ export async function planBatch(
       rebased = { ...entry, command: { ...command, dependsOn: dependencies, base: { prefs: observedPrefs.revision } }, wire_command: null };
     } else if (lineageChanged && !safeToRebind && !recoverTimer) {
       const comparison = compareEdit(command, entry.base_values, {});
-      const fields = Object.keys(comparison);
+      // A column's cells and the order are checked too, not only the values a person compares. An earlier edit of the
+      // same column that goes out again first proves its own part.
+      const fields = property ? Object.keys(command.base).filter((field) => typeof command.base[field] === "string") : Object.keys(comparison);
       let target: MobileCommandTarget | undefined;
       try {
         if (fields.length && (!isPersonalCommand(command) || entry.generation === context.generation)) target = await observeTarget(entry);
@@ -1377,7 +1385,7 @@ export async function planBatch(
       if (target) observed.set(id, values);
       const newSession = entry.generation === context.generation && entry.session !== context.session;
       const earlierBacklink = newSession && target && hasEarlierBacklink(entries, entry, target, rejected);
-      if (newSession && target && !earlierBacklink && matchesIntent(compareEdit(command, entry.base_values, values), [...frames.values()])) {
+      if (newSession && target && !earlierBacklink && !(property && dependencies.length) && matchesIntent(compareEdit(command, entry.base_values, values), [...frames.values()])) {
         adopt(id, target);
         continue;
       }
@@ -1402,6 +1410,7 @@ export async function planBatch(
           return (
             revisionBody(before) === revisionBody(live.revision) ||
             (knownUnapplied &&
+              field !== "cells" &&
               !entry.effect.skippedBaseFields?.includes(field) &&
               (!rowEdit || !mayBeTwin(entry.effect, field) || projectedTwinFields?.includes(field)) &&
               before.split(".")[1] === live.revision.split(".")[1] &&
@@ -1766,7 +1775,7 @@ export async function planBatch(
 }
 
 function adoptedCreate(dispatch: Dispatch, outcome: MobileCommandOutcome) {
-  return (creation(dispatch.command) || dispatch.command.type === "view.create") &&
+  return (creation(dispatch.command) || dispatch.command.type === "view.create" || dispatch.command.type === "property.create") &&
     outcome.outcome === "refused" &&
     outcome.reason === "already_created" &&
     outcome.current.id === targetId(dispatch.command)
@@ -1946,14 +1955,15 @@ export async function acknowledge(
           );
         }
         const payload = dispatch.command.payload;
-        const scope = dispatch.entry.effect.personal?.pageId ?? ("databaseId" in payload && typeof payload.databaseId === "string" ? payload.databaseId : null);
+        const scope = dispatch.entry.effect.personal?.pageId ??
+          (dispatch.command.type === "properties.reorder" ? dispatch.command.payload.id : "databaseId" in payload && typeof payload.databaseId === "string" ? payload.databaseId : null);
         const rowReceipt =
           (dispatch.command.type === "row.create" || dispatch.command.type === "row.setCells") && outcome.outcome === "applied"
             ? JSON.stringify(fieldRevisions(outcome.target.fields))
             : null;
         // A recovered database create can supply its original field proofs on the server.
         // Replacing references with current revisions would bypass intervening browser changes.
-        const adoptedBases = adopted && dispatch.command.type !== "view.create" ? fieldRevisions(adopted.fields) : dispatch.adoptedRowBases;
+        const adoptedBases = adopted && creation(dispatch.command) ? fieldRevisions(adopted.fields) : dispatch.adoptedRowBases;
         yield* tx.run(
           { table: "sync_command_proofs" },
           "INSERT OR REPLACE INTO sync_command_proofs (id, wire_id, generation, session, target_id, scope_id, adopted_bases, expires_at, row_revisions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",

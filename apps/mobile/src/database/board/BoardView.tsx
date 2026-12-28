@@ -26,6 +26,7 @@ import type { ViewInfo } from "../model";
 import { boardCellKey, boardGroupProperty, boardSubGroupProperty, canMoveCards, cardMoveWrites } from "../model/board";
 import type { ViewGroup } from "../model/types";
 import type { RowActions } from "../rowActions";
+import { optionName } from "../schema/options";
 import type { WindowRow } from "../table/window";
 import { BoardCard, CardFace, CardPlaceholder, cardStyles, type CardMove } from "./BoardCard";
 import { boardColumnWidth, columnAt, columnGap, columnRange, edgeScroll, laneAt, laneBatch, neighbour } from "./layout";
@@ -112,8 +113,10 @@ function Board({
   const contentWidth = columns.length * (width + columnGap) + 2 * inset;
 
   const nameOf = useCallback(
-    (prop: DatabaseProperty | undefined, entry: ViewGroup) =>
-      prop?.config.options?.find(({ id }) => id === entry.key)?.name ?? (entry.label || t("common.untitled")),
+    (prop: DatabaseProperty | undefined, entry: ViewGroup) => {
+      const option = prop?.config.options?.find(({ id }) => id === entry.key);
+      return option ? optionName(option, t) : entry.label || t("common.untitled");
+    },
     [t],
   );
   /** A row of columns named by its property and value ("Team: iPad"); the empty one already says it ("No team"). */

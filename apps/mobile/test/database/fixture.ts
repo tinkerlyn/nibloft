@@ -71,6 +71,9 @@ export const linkedRow: MobileDatabaseFrame = {
   label: { title: "Target A", databaseId: "target", icon: null },
 };
 
+/** What the schema of a database that is itself readable carries. */
+export const opened = { title: "Projects", icon: null, locked: false };
+
 export function dataset(size: number, width: number, summaries = false): MobileDatabaseFrame[] {
   const structures = [amount, relation, rollup, formula, total];
   const padding = Array.from({ length: width - structures.length }, (_, i) => property("p" + i, "number"));
@@ -101,7 +104,7 @@ export function dataset(size: number, width: number, summaries = false): MobileD
     ),
   );
   return [
-    { type: "schema", databaseId: selection.databaseId, properties: [...structures, ...padding], role: "full" },
+    { type: "schema", databaseId: selection.databaseId, database: opened, properties: [...structures, ...padding], role: "full" },
     view,
     { type: "relatedSchema", databaseId: target.databaseId, properties: [price] },
     linkedRow,
@@ -110,6 +113,21 @@ export function dataset(size: number, width: number, summaries = false): MobileD
 }
 
 const upsert = (frame: MobileDatabaseFrame): MobileDatabaseChange => ({ op: "upsert", key: mobileDatabaseFrameKey(frame), frame });
+
+const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+/** Proofs as the server sends them with a database: the same for the same state. */
+export function proofsOf(properties: readonly DatabaseProperty[]) {
+  const proof = (field: string, value: unknown) => [at, at, digest(field + JSON.stringify(value)), digest("signature")].join(".");
+  return {
+    order: proof(
+      "order",
+      properties.map(({ id }) => id),
+    ),
+    properties: Object.fromEntries(
+      properties.map(({ id, name, type, config }) => [id, { property: proof("property", { id, name, type, config }), cells: proof("cells", id) }]),
+    ),
+  };
+}
 
 export function fakeProjection(frames: MobileDatabaseFrame[], pageLength = 100) {
   let seq = 1;
@@ -121,17 +139,24 @@ export function fakeProjection(frames: MobileDatabaseFrame[], pageLength = 100) 
   const snapshots = new Map<string, MobileDatabaseFrame[]>([[selection.databaseId, frames]]);
   const transport: DatabaseTransport = {
     session: async () => session,
-    async page(selection, mode, _session, cursor) {
+    async page(selection, mode, _session, cursor, _signal, _pending, _beforeSend, proofs) {
       const storage = snapshots.get(selection.databaseId) ?? [];
       const marker = cursor?.position.split(":") ?? [];
       const offset = marker[0] === mode && marker[3] === "y" ? Number(marker[2]) : 0;
       await modeFault?.(mode, offset);
       if (!offset) active = { operations: mode === "projection" ? storage.map(upsert) : pending, batch: seq, generation: gen };
       const { operations, batch, generation } = active!;
-      if (mode === "changes" && !operations.length && cursor) return answer(batch, generation, cursor.position, [], false);
+      const schema = [...(mode === "changes" ? operations.flatMap((entry) => (entry.op === "upsert" ? [entry.frame] : [])) : []), ...storage].find(
+        (frame) => frame.type === "schema",
+      );
+      const page = (position: string, changes: MobileDatabaseChange[], more: boolean): MobileDatabasePage => ({
+        ...answer(batch, generation, position, changes, more),
+        ...(schema && !more && (operations.length || proofs) && { propertyRevisions: proofsOf(schema.properties) }),
+      });
+      if (mode === "changes" && !operations.length && cursor) return page(cursor.position, [], false);
       const slice = operations.slice(offset, offset + length);
       const more = offset + length < operations.length;
-      return answer(batch, generation, [mode, batch, offset + slice.length, more ? "y" : "n"].join(":"), slice, more);
+      return page([mode, batch, offset + slice.length, more ? "y" : "n"].join(":"), slice, more);
     },
   };
   return {

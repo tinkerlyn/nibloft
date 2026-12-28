@@ -9,6 +9,7 @@ import { colors, hitTarget, optionChip, radius, space, typography } from "../../
 import type { useCellDraftEditor } from "./useCellDraftEditor";
 import { formatCell, markLabel, type CellFormat, type editKind } from "./value";
 import type { CellMark } from "../../model";
+import { optionName } from "../../schema/options";
 
 type Action = { label: string; run: () => void };
 type CellProps = {
@@ -182,7 +183,7 @@ export function CoreCellEditor({
                 >
                   <Text style={ink}>
                     {selected ? "✓  " : ""}
-                    {option.name}
+                    {optionName(option, t)}
                   </Text>
                 </Pressable>
               );

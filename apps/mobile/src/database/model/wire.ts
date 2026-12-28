@@ -82,7 +82,7 @@ export function databaseTransport(connection: ConnectionClient, identity: Accoun
       pin = { session: id, account };
       return id;
     },
-    async page({ databaseId, rowId, owner }, mode, session, cursor, signal, pendingCommands, beforeSend) {
+    async page({ databaseId, rowId, owner }, mode, session, cursor, signal, pendingCommands, beforeSend, proofs) {
       if (!pin || pin.session !== session) throw new ConnectionError("cancelled");
       const query = new URLSearchParams({ databaseId });
       if (rowId) query.set("rowId", rowId);
@@ -91,6 +91,7 @@ export function databaseTransport(connection: ConnectionClient, identity: Accoun
         query.set("blockId", owner.blockId);
       }
       if (pendingCommands?.length) query.set("pendingCommands", pendingCommands.join(","));
+      if (proofs) query.set("propertyRevisions", "1");
       if (cursor) {
         query.set("generation", cursor.generation);
         query.set("position", cursor.position);

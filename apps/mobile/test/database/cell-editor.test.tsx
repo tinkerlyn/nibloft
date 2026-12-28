@@ -11,12 +11,10 @@ import type { KeptFile } from "../../src/database/files/uploads";
 import { CellEditor, DraftCellEditor, type CellEditorHandle } from "../../src/database/cells";
 import { decodeCellDraft, type CellDraft, type CellDraftSlot } from "../../src/database/cells/core/drafts";
 import { cellFormat } from "../../src/database/cells/core/value";
-import { PropertySettings } from "../../src/database/schema/PropertySettings";
 import { CellChanged } from "../../src/database/model";
 import { commitDatabaseCell } from "../../src/database/writes";
-import type { PageFrame } from "../../src/sync/types";
 import type { CellValue, DatabaseProperty } from "../../src/reuse/database";
-import { amount, device, fakeProjection, follow, formula, linkedRow, price, property, relation, row, selection, target } from "./fixture";
+import { amount, device, fakeProjection, follow, linkedRow, price, property, relation, row, selection, target } from "./fixture";
 
 vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
@@ -533,86 +531,6 @@ it.each(
   }
 });
 
-it.each(["formula", "relation", "rollup"] as const)("saves typed %s settings on blur, unmount and background", async (type) => {
-  for (const trigger of ["blur", "unmount", "background"] as const) {
-    native.buttons.clear();
-    native.inputs.clear();
-    const projection = fakeProjection([
-      { type: "schema", ...selection, properties: [relation], role: "full" },
-      { type: "relatedSchema", databaseId: target.databaseId, properties: [price] },
-      row("row-0", null, {}),
-    ]);
-    const database = (id: string, title: string): PageFrame => ({
-      type: "page",
-      id,
-      title,
-      kind: "database",
-      role: "full",
-      icon: null,
-      pageType: null,
-      parentId: null,
-      workspaceId: "workspace",
-      position: 0,
-      tree: null,
-      locked: false,
-    });
-    const temp = makeTestTempDir("nibloft-schema-editor-");
-    const path = join(temp, "checkpoint");
-    const account = await device(projection.transport, undefined, {
-      catalog: [database(selection.databaseId, "Field journal"), database(target.databaseId, "Places")],
-      propertyCommands: true,
-      cellDraft: () => slotAt(path),
-    });
-    const { model, replica } = account;
-    await follow(model);
-    const view = model.openView(selection);
-    const info = (await view.read())!.info;
-    const root = createRoot(container);
-    let unmounted = false;
-    async function press(label: string) {
-      await act(async () => vi.waitFor(() => expect(native.buttons.has(label)).toBe(true)));
-      await act(async () => native.buttons.get(label)!());
-    }
-    try {
-      await act(async () => root.render(<PropertySettings model={model} selection={selection} info={info} online={false} send={() => {}} />));
-      await press("row.properties");
-      await press("type." + type);
-      await act(async () => native.inputs.get("property.name")!.onChangeText("Updated property"));
-      if (type === "formula") {
-        await act(async () => native.inputs.get("formula.expression")!.onChangeText("1 + 1"));
-      } else if (type === "relation") {
-        await press("Places");
-      } else {
-        await press(relation.name);
-        await press(price.name);
-        await press("calc.sum");
-      }
-      expect(existsSync(path)).toBe(true);
-      if (trigger === "blur") {
-        await act(async () => native.inputs.get("property.name")!.onBlur());
-      } else if (trigger === "background") {
-        await act(async () => native.state!("background"));
-      } else {
-        await act(async () => root.unmount());
-        unmounted = true;
-      }
-      await vi.waitFor(async () =>
-        expect(
-          await replica.read<{ name: string; type: string }>(
-            "SELECT json_extract(command, '$.payload.name') AS name, json_extract(command, '$.payload.type') AS type FROM sync_outbox",
-          ),
-        ).toEqual([{ name: "Updated property", type }]),
-      );
-      expect(existsSync(path)).toBe(false);
-    } finally {
-      if (!unmounted) await act(async () => root.unmount());
-      view.close();
-      await account.close();
-      await removeTestTempDir(temp);
-    }
-  }
-});
-
 async function reviewCell(prop: DatabaseProperty, initial: CellValue = null) {
   const projection = fakeProjection([
     { type: "schema", ...selection, properties: [prop], role: "full" },
@@ -817,47 +735,6 @@ it("rolls back related row creation if the link fails its final access check", a
     await act(async () => expect(await f.ref.current!.submit()).toBe(false));
     expect(await f.replica.read("SELECT id FROM sync_outbox")).toEqual([]);
     expect(f.slot.read()?.input).toContain("New observation");
-  } finally {
-    await f.close();
-  }
-});
-
-it("hides the property form on a linked placement", async () => {
-  const f = await reviewCell(formula);
-  try {
-    vi.spyOn(f.model, "supportsPropertyCommands").mockReturnValue(true);
-    const info = (await f.view.read())!.info;
-    const linked = { ...selection, owner: { pageId: "owner", blockId: "database-block" } };
-    await act(async () => f.root.render(<PropertySettings model={f.model} selection={linked} info={info} online={false} send={() => {}} />));
-    expect(native.buttons.has("row.properties")).toBe(false);
-  } finally {
-    await f.close();
-  }
-});
-
-it("offers Replace in the property form for a conflict with a live update only", async () => {
-  const f = await reviewCell(formula);
-  try {
-    vi.spyOn(f.model, "supportsPropertyCommands").mockReturnValue(true);
-    vi.spyOn(f.model, "schemaChoices").mockResolvedValue({ databases: [], relations: [] });
-    const info = (await f.view.read())!.info;
-    const render = (properties: DatabaseProperty[]) =>
-      act(async () =>
-        f.root.render(
-          <PropertySettings model={f.model} selection={selection} info={{ ...info, schema: { ...info.schema, properties } }} online={false} send={() => {}} />,
-        ),
-      );
-    await render([formula]);
-    await f.press("row.properties");
-    await f.press(formula.name);
-    await act(async () => native.inputs.get("property.name")!.onChangeText("iPad formula"));
-    await render([{ ...formula, name: "Browser formula" }]);
-    await f.press("common.save");
-    expect(native.alert.mock.calls.at(-1)?.[2].some(({ text }) => text === "mobileDatabase.replaceValue")).toBe(true);
-    native.alert.mockClear();
-    await render([]);
-    await f.press("common.save");
-    expect(native.alert).not.toHaveBeenCalled();
   } finally {
     await f.close();
   }

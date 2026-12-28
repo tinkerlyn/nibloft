@@ -162,3 +162,5 @@ Newest last. Keep this list up to date with each significant change.
   its relations. Switched off in the code, so nobody's access changes.
 - 2026-12-28: changes to database rows are recorded (who, when, by which way, each cell before and after, of long texts only
   the length), for as long as the history limit of the space allows. Nothing shows them yet.
+- 2026-12-28: the iPad app edits the columns of databases as the web does, also offline: every type, options, relations,
+  rollups, formulas, "one entry only", order and deletion.

@@ -1,5 +1,6 @@
 import { COMPUTED_TYPES, dateFromString, dayIn, newRowValues, valueSchema, type CellValue } from "../reuse/database";
 import type { RowCreate, ViewInfo } from "./model";
+import type { ProjectedProperty } from "./schema/projection";
 import type { PluginCatalog } from "../plugins/fallback/catalog";
 import { canWritePluginCell } from "../plugins/registry";
 import { boardSubGroupProperty, canMoveCards, viewGroupProperty } from "./model/board";
@@ -38,7 +39,8 @@ export function rowDefaults(
   const values: Record<string, CellValue> = {};
   for (const [id, value] of Object.entries(prefill.values)) {
     const property = properties.find((item) => item.id === id);
-    if (!property || COMPUTED_TYPES.includes(property.type)) continue;
+    // The cells of a column whose new type waits to be sent can't be filled in yet.
+    if (!property || (property as ProjectedProperty).pending || COMPUTED_TYPES.includes(property.type)) continue;
     if (property.type === "plugin" && !canWritePluginCell(property, value, plugins)) continue;
     const parsed = valueSchema(property.type).safeParse(value);
     if (!parsed.success) continue;

@@ -43,7 +43,7 @@ export type ChangesRequest = CatalogProjection & {
   baseline?: string;
 } & ({ watermark: MobileCatalogWatermark } | { cursor: MobileChangeCursor });
 
-export type PropertyCommand = Extract<MobileDatabaseCommand, { type: "property.create" | "property.update" }>;
+export type PropertyCommand = Extract<MobileDatabaseCommand, { type: `property.${string}` | "properties.reorder" }>;
 export type JournalCommand = MobileCommand | MobileSidebarCommand | MobilePageCommand | MobileGalleryCommand | MobilePersonalCommand | PropertyCommand | ViewCommand | PresentationCommand;
 export type CommandDraft = JournalCommand extends infer C ? (C extends JournalCommand ? Omit<C, "id"> : never) : never;
 export type CommandContext = { session: string; generation: string };
@@ -184,7 +184,8 @@ export interface SyncTransport {
   supportsExactCellBases?(): boolean;
   supportsFileCellUpload?(): boolean;
   revalidateCellSupport?(): Promise<unknown>;
-  propertyRevision?(databaseId: string, id: string, session: string, signal?: AbortSignal, beforeSend?: RequestOptions["beforeSend"]): Promise<MobileCommandTarget & { incarnation: string }>;
+  /** The present state of a column, or of the columns' order when `id` is the database itself. */
+  propertyRevision?(databaseId: string, id: string, session: string): Promise<MobileCommandTarget & { incarnation: string }>;
   supportsViewCommands?(): boolean;
   presentationRevision?(databaseId: string, session: string): Promise<MobileCommandTarget & { incarnation: string }>;
   viewRevisions?(target: ViewTarget, session: string): Promise<MobileCommandTarget & { incarnation: string }>;
