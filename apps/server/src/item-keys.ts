@@ -1,7 +1,7 @@
 import { projectKeySchema } from "@nibloft/shared/row-keys";
 import { holdsOne, rolesOf, type NumberBy } from "@nibloft/shared/property-meanings";
 import { t, type CellValue, type DatabaseProperty, type DatabaseRow } from "@nibloft/shared";
-import { and, eq, isNull, placeholder, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, placeholder, sql } from "drizzle-orm";
 import { InvalidDatabaseCell, listProperties, type CanRead } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { databaseProperties, idCounters, itemKeys, pages } from "./db/schema.js";
@@ -41,7 +41,7 @@ const idColumns = (db: DbLike, databaseId: string) =>
     .where(and(eq(databaseProperties.databaseId, databaseId), eq(databaseProperties.type, "unique_id")))
     .orderBy(databaseProperties.position)
     .all()
-    .map(({ id, config }) => ({ id, numberBy: (config as DatabaseProperty["config"]).numberBy }));
+    .map(({ id, config }) => ({ id, config: config as DatabaseProperty["config"], numberBy: (config as DatabaseProperty["config"]).numberBy }));
 
 const among = (ids: string[]) => sql`(SELECT value FROM json_each(${JSON.stringify(ids)}))`;
 
@@ -195,6 +195,17 @@ export function numberingOf(db: DbLike, databaseId: string, numberBy: NumberBy):
   if (!space || space !== getPageMeta(db, databaseId)?.workspaceId) return { paused: "relation" };
   if (databaseRoles(db, projectsIn).columns["number.key"]?.id !== numberBy.keyPropertyId) return { paused: "key" };
   return { relation, projectsIn, keyId: numberBy.keyPropertyId, prefix: numberBy.prefix };
+}
+
+/**
+ * The other form in which `item_keys` can have the text of a key. A column that counts all its rows together has "12" there
+ * and shows TASK-12; one that counts by project has TASK-12. A column that was switched has some of both.
+ */
+export function sameText({ numberBy, prefix }: DatabaseProperty["config"], key: string, number: number): string | undefined {
+  const text = prefix && `${prefix.normalize("NFC").toUpperCase()}-${number}`;
+  if (!text) return undefined;
+  if (!numberBy) return text;
+  return key === text ? String(number) : undefined;
 }
 
 /** The key a project's cell holds; none when it is empty or isn't one. */
@@ -559,17 +570,19 @@ export function reserveKeyNumbers(tx: DbLike, databaseId: string, propertyId: st
 export function dropTakenNumbers(tx: DbLike, databaseId: string, rowId: string, values: Props): string[] {
   const brought = idColumns(tx, databaseId).filter(({ id }) => isNumber(values[id]));
   for (const { id, numberBy } of brought) if (numberBy) delete values[id];
-  const columns = brought.flatMap(({ id, numberBy }) => (numberBy ? [] : [id]));
+  const columns = brought.filter(({ numberBy }) => !numberBy);
   if (!columns.length) return [];
   const shown = tx.select({ props: pages.props }).from(pages).where(eq(pages.id, rowId)).get()?.props ?? {};
-  const taken = columns.filter((id) => {
-    if (shown[id] === values[id]) return false;
-    const holder = tx
+  const taken = columns.flatMap(({ id, config }) => {
+    if (shown[id] === values[id]) return [];
+    const key = String(values[id]);
+    const other = sameText(config, key, values[id] as number) ?? key;
+    const holders = tx
       .select({ pageId: itemKeys.pageId })
       .from(itemKeys)
-      .where(and(eq(itemKeys.propertyId, id), eq(itemKeys.key, String(values[id]))))
-      .get();
-    return !!holder && holder.pageId !== rowId;
+      .where(and(eq(itemKeys.propertyId, id), inArray(itemKeys.key, [key, other])))
+      .all();
+    return holders.some(({ pageId }) => pageId !== rowId) ? [id] : [];
   });
   for (const id of taken) delete values[id];
   return taken;

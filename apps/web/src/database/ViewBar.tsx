@@ -127,7 +127,7 @@ export function ViewBar({
   // A board's cards can be grouped too, in rows across its columns.
   const subGroupProp = view.type === "board" ? data.properties.find((p) => p.id === config.subGroupBy && p.id !== groupProp?.id && canGroupBy(p.type)) : undefined;
   const dateProp = view.type === "calendar" || view.type === "timeline" ? calendarDateProp(data.properties, config.dateProperty) : undefined;
-  const runImport = async (csv: string, keepKeys = false) => {
+  const runImport = async (csv: string, keepKeys?: boolean) => {
     await importCsv(data.id, csv, keepKeys);
     void actions?.refresh();
   };
@@ -613,7 +613,7 @@ function chooseCsv(): Promise<string | null> {
 }
 
 /** Adds the rows of a CSV file to the database, and says what became of its columns. */
-async function importCsv(databaseId: string, csv: string, keepKeys: boolean) {
+async function importCsv(databaseId: string, csv: string, keepKeys?: boolean) {
   const res = await api<{ imported: number; createdColumns: string[]; ignoredColumns: string[] }>(`/databases/${databaseId}/import`, {
     method: "POST",
     body: { csv, keepKeys },

@@ -21,6 +21,7 @@ import {
   viewSortSchema,
   viewOwnerSchema,
   type DatabaseData,
+  type DatabaseProperty,
 } from "@nibloft/shared";
 import { presentationInput } from "@nibloft/shared/presentation";
 import { setStructureInput } from "@nibloft/shared/link-kinds";
@@ -635,8 +636,11 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   });
 };
 
-/** `keepKeys`: the rows get the keys (WEB-7) the file has in a column named like an ID column. Without it that column is skipped. */
-const importInput = z.object({ csv: z.string().min(1), createColumns: z.boolean().default(true), keepKeys: z.boolean().default(false) });
+/**
+ * `keepKeys`: the rows get the keys (WEB-7) the file has in a column named like an ID column. With `false` that column is
+ * skipped. Left out too, but then the first column of a file is its title even if it is that one, as the iPad app expects.
+ */
+const importInput = z.object({ csv: z.string().min(1), createColumns: z.boolean().default(true), keepKeys: z.boolean().optional() });
 
 type KeyCells = ImportPlan["keys"][number]["cells"];
 const wishesOf = (plan: ImportPlan, cells: KeyCells) => cells.map(({ row, key }) => ({ key, values: plan.rows[row]!.values }));
@@ -650,6 +654,12 @@ function planCsv(db: DbLike, userId: string, databaseId: string, input: z.infer<
   if (csv.length < 2) throw new HttpError(400, "empty_csv", t("error.emptyCsv"));
   if (csv.length - 1 > IMPORT_MAX_ROWS) throw new HttpError(400, "too_many_rows", t("error.tooManyRows", { max: IMPORT_MAX_ROWS }));
   const properties = listProperties(db, databaseId);
+  // The same for every row: asked once for each column, not for each cell.
+  const links = new Map<string, boolean>();
+  const canLink = (p: DatabaseProperty) => {
+    if (!links.has(p.id)) links.set(p.id, canWriteRelation(db, userId, p));
+    return links.get(p.id)!;
+  };
   const plan = planImport(
     db,
     properties,
@@ -659,7 +669,7 @@ function planCsv(db: DbLike, userId: string, databaseId: string, input: z.infer<
       // The iPad app shows before the import which columns it makes and which it leaves out.
       namedOnly: true,
       keepKeys: input.keepKeys,
-      canLink: (p) => canWriteRelation(db, userId, p),
+      canLink,
     },
   );
   return { properties, plan, lineOf: (row: number) => csv[row + 1]!.line };

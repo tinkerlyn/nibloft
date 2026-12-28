@@ -105,7 +105,8 @@ export function planImport(
   /**
    * canLink: whether the user may fill a relation column (sees the other database, may edit it for two-way links).
    * namedOnly: a second column of the same name and cells without a column name are ignored and named as such.
-   * keepKeys: what the file says in ID columns are the keys its rows are to have. Otherwise these columns are ignored.
+   * keepKeys: what the file says in ID columns are the keys its rows are to have. Otherwise these columns are ignored. Either
+   * way, when it is said, such a column isn't taken for the title. Left out, the first column can be: the iPad app expects it.
    */
   opts: { createColumns: boolean; namedOnly?: boolean; keepKeys?: boolean; canLink: (prop: DatabaseProperty) => boolean },
 ): ImportPlan {
@@ -114,7 +115,14 @@ export function planImport(
   const title = properties.find((p) => p.type === "title")!;
   const titleIndex = header.findIndex((h) => h.trim().toLowerCase() === title.name.trim().toLowerCase());
   const plan: ImportPlan = { newColumns: [], ignored: [], options: new Map(), rows: [], cut: [], several: [], keys: [] };
-  const titleAt = titleIndex >= 0 ? titleIndex : 0;
+  const known = (h: string) => byName.get(h.trim().toLowerCase());
+  const isId = (h: string) => known(h)?.type === "unique_id";
+  let titleAt = Math.max(titleIndex, 0);
+  if (titleIndex < 0 && opts.keepKeys !== undefined && isId(header[0] ?? "")) {
+    // "ID, Status, Summary": the first column that is none of the database's, else the first that holds no keys.
+    const other = header.findIndex((h) => h.trim() && !known(h));
+    titleAt = Math.max(other >= 0 ? other : header.findIndex((h) => !isId(h)), 0);
+  }
   const imported = lines.slice(0, IMPORT_MAX_ROWS);
 
   const names = header.map((h) => h.trim());

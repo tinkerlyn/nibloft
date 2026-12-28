@@ -43,6 +43,7 @@ export function fakeNotion() {
   let notesText = "First notes.";
   let breakContent = false;
   let twoProjects = false;
+  let paintLater = false;
   // Relations of the tasks to themselves, by column name: the other side's name if there is one, and each task's links.
   let taskLinks: Record<string, { twin?: string; links: Record<string, string[]> }> = {};
   const taskLinkSchema = () =>
@@ -216,7 +217,7 @@ export function fakeNotion() {
       Project: { id: "pj", type: "relation", relation: [], has_more: true },
       ...taskLinkCells(IDS.task2),
     }),
-  ];
+  ].filter(({ id }) => !(paintLater && id === IDS.task1));
   const projectRows = () => [
     row(IDS.house, IDS.projects, {
       Name: { id: "title", type: "title", title: [rt("House")] },
@@ -393,6 +394,10 @@ export function fakeNotion() {
     /** "Buy paint" belongs to a second project, "Garden", too. */
     addSecondProject() {
       twoProjects = true;
+    },
+    /** "Buy paint" isn't there yet, or is from now on. */
+    paintComesLater(later: boolean) {
+      paintLater = later;
     },
     /** Links between "Buy paint" (`IDS.task1`) and "Call plumber" (`IDS.task2`). */
     linkTasks(columns: typeof taskLinks) {

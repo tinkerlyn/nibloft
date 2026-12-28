@@ -198,7 +198,7 @@ of body. A row directly shared with the caller can be read through the single-ro
 | `POST /api/databases/:id/templates` | Creates a Document row template. A non-Document type declaration is refused. |
 | `PUT /api/databases/:id/default-template` | Chooses a Document row template. Explicit typed row creation bypasses it. |
 | `GET /api/databases/:id/export` | Exports database values. JSON includes each row's `pageType`; CSV uses the ordinary property columns. Export the page or workspace ZIP to get a typed body. Query: `format` (`json`, otherwise CSV), `sep=semicolon` (CSV only) and `viewId`, to export a view's filters, sorts and columns. A `viewId` that is neither one of the database's own views nor a linked view on a page you can read answers `404`. |
-| `POST /api/databases/:id/import` | Imports CSV into ordinary rows: `{ "csv", "createColumns"?: true, "keepKeys"?: false }`. The answer has `imported` (a number), `createdColumns` and `ignoredColumns`. With `keepKeys`, the rows get the keys that the file has in its ID column, and the answer has `keptKeys`, the number of rows with one: see [Wished keys](#wished-keys). Use the File interchange ZIP to import File rows. |
+| `POST /api/databases/:id/import` | Imports CSV into ordinary rows: `{ "csv", "createColumns"?: true, "keepKeys"? }`. The answer has `imported` (a number), `createdColumns` and `ignoredColumns`. With `keepKeys`, the rows get the keys that the file has in its ID column, and the answer has `keptKeys`, the number of rows with one: see [Wished keys](#wished-keys). Use the File interchange ZIP to import File rows. |
 | `POST /api/databases/:id/import/keys` | What the keys of a CSV file would come to, with the same body. Changes nothing. `{ "columns", "kept", "without", "problems" }`: the ID columns the file has, the rows with and without a key in it, and the keys that would be refused. |
 | `POST /api/databases/:id/properties` | Adds a column: `{ "name", "type", "config" }`. `PATCH`/`DELETE …/properties/:propId` change or remove one. A new rollup, or one pointed at another column, needs read access to the database it reads. |
 
@@ -268,7 +268,10 @@ A new row can have a key of your choice, for instance the one it had in another 
 - The next number moves on if the key is as high or higher. It never goes down, and a lower key changes nothing.
 - This needs full rights on the whole database. File rows (`POST /api/file-pages`) take no key.
 
-In a CSV file, the column with the name of the ID column holds the keys. All of them are reserved before any row is made.
+In a CSV file, the column with the name of the ID column holds the keys, with `keepKeys: true`. `false` skips it. Say one
+of the two if the file may begin with that column: it is then never taken for the title, and the first column that the
+database doesn't have is, or else the first other one. Without `keepKeys` the column is skipped as well, but the first
+column of a file is its title whatever its name, unless another one has the title's. All of them are reserved before any row is made.
 Lines without a key get the next numbers after them. If one key can't be had, nothing is imported and the answer lists
 every such key.
 

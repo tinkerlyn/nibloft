@@ -297,7 +297,8 @@ Related rows are in an answer only if the reader may read them, and their keys c
 - **Wished keys** (`wished-keys.ts`): `reserveKeys` writes them into `item_keys`, without a row, before any number of the
   request is given out, and raises the counter where needed. `claim` then gives each to its row, right after the row is
   inserted, and `settleKeys` finds it there. It is all one transaction, so nothing stays reserved without a row. A key in
-  the table is refused, whoever has or had it. `keys` of a request isn't part of `createRowInput`, which is also the form of
+  the table is refused, whoever has or had it. A column that was switched has keys of both forms, "12" and "TASK-12", which
+  are the same text to people: whoever looks for a key looks for both (`sameText`). `keys` of a request isn't part of `createRowInput`, which is also the form of
   the iPad's command.
 - Numbers are given out by `settleKeys` alone, inside the transaction of the write (C1.1). Counters only go up, and a
   key stays reserved when its row is deleted for good.

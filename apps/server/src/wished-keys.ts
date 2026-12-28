@@ -5,7 +5,7 @@ import { and, eq, isNull, placeholder, sql } from "drizzle-orm";
 import type { DbLike } from "./db/index.js";
 import { itemKeys } from "./db/schema.js";
 import { HttpError } from "./http.js";
-import { nextNumber, numberingOf, projectOf, projectPrefixes, raiseCounter } from "./item-keys.js";
+import { nextNumber, numberingOf, projectOf, projectPrefixes, raiseCounter, sameText } from "./item-keys.js";
 import { databaseAccess } from "./permissions.js";
 
 /**
@@ -69,15 +69,18 @@ function readWishes(db: DbLike, databaseId: string, { id, config }: DatabaseProp
     seen.add(read.key);
     return read;
   });
+  // A row may have had the same text while the column counted the other way: it is then stored in the other form.
+  const forms = ({ key, number }: Reserved) => [key, sameText(config, key, number) ?? key];
+  const asked = answers.flatMap((answer) => ("key" in answer ? forms(answer) : []));
   const taken = new Set(
     db
       .select({ key: itemKeys.key })
       .from(itemKeys)
-      .where(and(eq(itemKeys.propertyId, id), sql`${itemKeys.key} IN (SELECT value FROM json_each(${JSON.stringify([...seen])}))`))
+      .where(and(eq(itemKeys.propertyId, id), sql`${itemKeys.key} IN (SELECT value FROM json_each(${JSON.stringify(asked)}))`))
       .all()
       .map(({ key }) => key),
   );
-  return answers.map((answer) => ("key" in answer && taken.has(answer.key) ? { problem: "taken" } : answer));
+  return answers.map((answer) => ("key" in answer && forms(answer).some((key) => taken.has(key)) ? { problem: "taken" } : answer));
 }
 
 /** The wishes that can't be met, with their place in the list. */

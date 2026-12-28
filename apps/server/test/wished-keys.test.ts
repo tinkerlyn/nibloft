@@ -190,6 +190,58 @@ describe("one row", () => {
     });
   });
 
+  /** Refused as a wish for one row, in a file and by the check of the file; nothing changes. */
+  const takenEverywhere = async (wished: string, values: Record<string, unknown> = {}, projectName = "") => {
+    const before = state();
+    const csv = `Name,Ref,Project\nNew,${wished},${projectName}`;
+    expect(refusal(await wish(wished, values))).toEqual([`${wished} taken`]);
+    expect(refusal(await importCsv(csv))).toEqual([`2 ${wished} taken`]);
+    expect((await previewCsv(csv)).problems.map((p) => `${p.key} ${p.problem}`)).toEqual([`${wished} taken`]);
+    expect(state()).toEqual(before);
+  };
+  const switchOff = async () => ok(await boris.put(url(`/properties/${ref}/meaning`), { numberBy: null }));
+
+  it("isn't given one from the time each project counted for itself, once the column counts all rows together", async () => {
+    const task = ok(await post({ title: "Tasks", values: { [key]: "TASK" } }, boris, projects)).row.id as string;
+    await switchOn();
+    const moved = await add({ [project]: [task] });
+    await add({ [project]: [web] });
+    ok(await edit(moved.id, { [project]: [web] }));
+    expect(await texts()).toEqual(["WEB-2", "WEB-1"]);
+    await switchOff();
+    expect(await texts()).toEqual(["TASK-2", "TASK-3"]);
+    await takenEverywhere("TASK-1");
+    // TASK-9 was a key as well, of a row deleted for good, and no row has the number 9.
+    await switchOn();
+    await purge((await made("TASK-9", { [project]: [task] })).id);
+    await switchOff();
+    await takenEverywhere("TASK-9");
+    await takenEverywhere("9");
+    // The same with the prefix of another project, which the column gets later.
+    await switchOn();
+    await purge((await made("WEB-101")).id);
+    await switchOff();
+    ok(await boris.patch(url(`/properties/${ref}`), { config: { prefix: "WEB" } }));
+    await takenEverywhere("WEB-101");
+    expect((await made("WEB-102", {})).values[ref]).toBe(102);
+  });
+
+  it.each([true, false])("isn't given one from the time the column counted all rows together (a project has its prefix: %s)", async (has) => {
+    await add();
+    await purge((await made("TASK-5", {})).id);
+    const task = has ? (ok(await post({ title: "Tasks", values: { [key]: "TASK" } }, boris, projects)).row.id as string) : undefined;
+    await switchOn({}, has ? {} : { prefix: "TASK" });
+    const values = task ? { [project]: [task] } : {};
+    await takenEverywhere("TASK-1", values, task && "Tasks");
+    await takenEverywhere("TASK-5", values, task && "Tasks");
+    // Other prefixes have nothing to do with these numbers.
+    expect((await made("WEB-5")).keys![ref]).toBe("WEB-5");
+    expect((await made("TASK-50", values)).keys![ref]).toBe("TASK-50");
+    // And back: what a row had in between stays taken too.
+    await switchOff();
+    await takenEverywhere("TASK-50");
+  });
+
   it("never lowers the counter, whatever is wished", async () => {
     await switchOn();
     let last = 1;
@@ -357,6 +409,25 @@ describe("a CSV file", () => {
     // Without keeping the keys, the same file goes in.
     expect(ok(await importCsv(csv, {}))).toMatchObject({ imported: 6, ignoredColumns: ["Ref"] });
     expect(await texts()).toEqual(["WEB-1", "WEB-2", "WEB-3", "APP-1", "WEB-4", "", "WEB-5"]);
+  });
+
+  it("that begins with its keys: the title is another column", async () => {
+    await switchOn({}, { prefix: "GEN" });
+    await column("Status", "text");
+    const csv = "Ref,Status,Project,Summary\nWEB-7,Open,Website,Login\nWEB-8,Done,Website,Menu";
+    expect(await previewCsv(csv)).toEqual({ columns: ["Ref"], kept: 2, without: 0, problems: [] });
+    expect(ok(await importCsv(csv))).toEqual({ imported: 2, createdColumns: [], ignoredColumns: [], keptKeys: 2 });
+    // New keys were chosen: those of the file are skipped, and no title either.
+    expect(ok(await importCsv(csv, { keepKeys: false }))).toEqual({ imported: 2, createdColumns: [], ignoredColumns: ["Ref"] });
+    // Only columns the database has: the first that holds no keys.
+    expect(ok(await importCsv("Ref,Status\nGEN-20,Late"))).toMatchObject({ keptKeys: 1 });
+    // A file with nothing else.
+    expect(ok(await importCsv("Ref\nWEB-30"))).toMatchObject({ keptKeys: 0 });
+    // Nobody asked, as by the iPad: the first column is the title, as its own preview says.
+    expect(ok(await importCsv(csv, {}))).toEqual({ imported: 2, createdColumns: ["Summary"], ignoredColumns: [] });
+    const titles = (await load()).rows.map((row) => row.title);
+    expect(titles).toEqual(["Login", "Menu", "Login", "Menu", "Late", "WEB-30", "WEB-7", "WEB-8"]);
+    expect(await texts()).toEqual(["WEB-7", "WEB-8", "WEB-9", "WEB-10", "GEN-20", "GEN-21", "WEB-11", "WEB-12"]);
   });
 
   it("for a column that counts all rows together", async () => {
