@@ -159,8 +159,9 @@ async function configOf(call: Call, database: DatabaseData, layout: ViewType, cu
     const shown = [...new Set(given.columns.map((key) => column(properties, key)))].filter((p) => p.type !== "title");
     const before = new Map(current.columns?.map((c) => [c.propertyId, c]));
     const entry = (p: DatabaseProperty, hidden: boolean) => {
+      // Named or left out, each column is as the assistant says: a condition of the page doesn't decide about it any more.
       const { hidden: _was, ...kept } = before.get(p.id) ?? { propertyId: p.id };
-      return { ...kept, ...(hidden && { hidden }) };
+      return { ...kept, auto: false, ...(hidden && { hidden }) };
     };
     const titles = properties.filter((p) => p.type === "title" && before.has(p.id));
     const rest = properties.filter((p) => p.type !== "title" && !shown.includes(p));
@@ -272,7 +273,7 @@ export function viewTools({ tool, call }: ToolKit) {
       if (config) {
         const at = `${databasePath(databaseId)}/views/${created.id}`;
         try {
-          await about(`View "${title}"`, () => call("PATCH", at, { config }));
+          await about(`View "${title}"`, () => call("PATCH", at, { config: { ...created.config, ...config } }));
         } catch (err) {
           await call("DELETE", at);
           throw err;

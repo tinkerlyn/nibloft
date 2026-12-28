@@ -148,10 +148,22 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     return surfaceHead(db, page, app.log);
   };
 
+  /** Whether visitors learn when a page was made and changed: of a row, that is a column's business. */
+  const tellsTimes = (link: PublicLink, pageId: string) => {
+    const page = db.select().from(pages).where(eq(pages.id, pageId)).get()!;
+    return page.kind !== "row" || !page.parentId || publication(link).showsTimes(page.parentId, page);
+  };
+  const untimed = <T extends { createdAt: string; updatedAt: string }>(entries: T[]) => entries.map((entry) => ({ ...entry, createdAt: "", updatedAt: "" }));
+
   app.get<{ Params: { token: string; pageId: string } }>("/:token/pages/:pageId/surface", async (req, reply) => {
     limitSurface(req, reply);
     const { pageId } = req.params;
-    const manifest = await visit(req, reply, `surface ${pageId}`, (link) => db.transaction(() => surfaceManifest(db, surfaceOf(link, pageId))));
+    const manifest = await visit(req, reply, `surface ${pageId}`, (link) =>
+      db.transaction(() => {
+        const manifest = surfaceManifest(db, surfaceOf(link, pageId));
+        return tellsTimes(link, pageId) ? manifest : { ...manifest, scopes: untimed(manifest.scopes) };
+      }),
+    );
     return sendSurfaceManifest(reply, manifest);
   });
 
@@ -159,7 +171,10 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     limitSurface(req, reply);
     const { url, params } = req;
     const answer = await visit(req, reply, url, (link) =>
-      db.transaction(() => surfaceItemsPage(db, surfaceOf(link, params.pageId), params.scopeId, url, surfaceKey, JSON.stringify(["public", link.token]), true)),
+      db.transaction(() => {
+        const answer = surfaceItemsPage(db, surfaceOf(link, params.pageId), params.scopeId, url, surfaceKey, JSON.stringify(["public", link.token]), true);
+        return tellsTimes(link, params.pageId) ? answer : { ...answer, items: untimed(answer.items) };
+      }),
     );
     return reply.send(answer);
   });
@@ -388,11 +403,12 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
 
   /** The cells and content of a page the link publishes. */
   const published = (link: PublicLink, p: typeof pages.$inferSelect) => ({
+    times: tellsTimes(link, p.id),
     // Properties the page doesn't show are not sent.
     row: p.kind === "row" && p.parentId && p.propertiesView !== "hidden" ? publication(link).rowCells(p.parentId, p) : null,
     content: !isTypedPage(p) && p.contentJson ? sanitize(link, publication(link).contentOf(p.contentJson as ProseMirrorNode)) : null,
   });
-  const publicPage = async (link: PublicLink, p: typeof pages.$inferSelect, { row, content }: ReturnType<typeof published>) => {
+  const publicPage = async (link: PublicLink, p: typeof pages.$inferSelect, { row, content, times }: ReturnType<typeof published>) => {
     const filePage = resolvePageType(p.kind, p.pageType) === "file";
     const original = filePage ? filePageOriginal(db, p.id) : undefined;
     // The frame only offers a PDF that the file route can serve: the stored bytes may be gone (a damaged or partial restore).
@@ -412,12 +428,12 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
           url: `/api/public/${link.token}/pages/${p.id}/file`,
         }
       : undefined;
-    // Of a row, its place among the others and when it changed are not published: the latter is a column's business.
+    // Of a row, its place among the others isn't published, nor when it changed unless a column may say so.
     const quiet = p.kind === "row" && !link.wholeDatabases;
     return {
       ...toSummary(p),
       ...(quiet && { position: 0 }),
-      updatedAt: quiet ? "" : p.updatedAt.toISOString(),
+      updatedAt: !times ? "" : p.updatedAt.toISOString(),
       description: p.description,
       fullWidth: p.fullWidth,
       propertiesView: p.propertiesView,

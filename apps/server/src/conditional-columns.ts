@@ -1,17 +1,19 @@
+import { isDeepStrictEqual } from "node:util";
 import { filterText, namedRows, type DatabaseProperty, type ViewColumn, type ViewConfig, type ViewFilter } from "@nibloft/shared";
-import type { PresentationDocument, ShowWhen } from "@nibloft/shared/presentation";
-import { canControl } from "@nibloft/shared/show-when";
+import type { ConditionEffect, PresentationDocument, ShowWhen } from "@nibloft/shared/presentation";
+import { canControl, conditionOf } from "@nibloft/shared/show-when";
 import { eq } from "drizzle-orm";
 import { listProperties, liveRowOf } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { databaseViews, pages } from "./db/schema.js";
 import { pageReader } from "./permissions.js";
+import { storedPresentation } from "./stored-presentation.js";
 
 /**
- * The columns of a database that have a condition ("show when Project is Web"), in its views. A column that a view doesn't
- * list is shown at its end; one that is meant for some rows only is put there as hidden instead, unless the view shows just
- * such rows (`shownFor`). It carries a mark, `auto`, and goes away with the condition. What a view lists already is a
- * person's choice, and stays.
+ * The columns of a database that have a condition ("show when Project is Web"), in its views. When a column gets its
+ * condition, every view hides it, except one that shows just the rows it is meant for (`shownFor`). The mark `auto` says that
+ * the server decides about the column in that view. It ends when somebody shows, hides or resizes the column there
+ * (`columnsByHand`), and with the condition. Without the mark a column is as people left it, and no later save changes it.
  */
 
 /**
@@ -28,7 +30,8 @@ export function shownFor(
   /** The rows whose title contains a text, for filters from before a row could be named. */
   titled: (text: string) => readonly string[],
 ): boolean {
-  if (!controlling || !canControl(controlling.type)) return false;
+  // The page shows the property on every row then.
+  if (!controlling || !canControl(controlling.type)) return true;
   const values = new Set(when.isAnyOf);
   const only = (ids: readonly string[] | null) => !!ids?.length && ids.every((id) => values.has(id));
   const limits = (f: ViewFilter): boolean => {
@@ -51,29 +54,76 @@ export function shownFor(
   return !!config.simpleFilters?.some(limits) || (config.filterMode === "or" ? advanced.length > 0 && advanced.every(limits) : advanced.some(limits));
 }
 
-/** `limited`: the columns with a condition. `shows`: whether the view has only rows that meet it. */
-export function settledColumns(columns: readonly ViewColumn[], limited: readonly string[], shows: (id: string) => boolean): ViewColumn[] {
-  const hide = new Set(limited.filter((id) => !shows(id)));
-  const kept = columns.filter((column) => !(column.auto && column.hidden) || hide.has(column.propertyId));
-  const listed = new Set(kept.map((column) => column.propertyId));
-  return [...kept, ...[...hide].filter((id) => !listed.has(id)).map((propertyId) => ({ propertyId, hidden: true, auto: true }))];
+interface Limited {
+  id: string;
+  /** It gets its condition now, and had none. */
+  fresh: boolean;
+  /** The view has only rows that meet it. */
+  shown: boolean;
+}
+
+/** The columns of a view, brought to the conditions there are. */
+export function settledColumns(columns: readonly ViewColumn[], limited: readonly Limited[]): ViewColumn[] {
+  const rules = new Map(limited.map((rule) => [rule.id, rule]));
+  const listed = new Set(columns.map((column) => column.propertyId));
+  const settled = columns.flatMap((column): ViewColumn[] => {
+    const rule = rules.get(column.propertyId);
+    const { hidden, auto, placed, ...own } = column;
+    if (!rule) return !auto ? [column] : placed ? [own] : [];
+    // A person's: what they hid stays hidden, and what they show after the condition was there stays shown.
+    if (!auto && (hidden || !rule.fresh)) return [column];
+    const place = !auto || placed ? { placed: true } : null;
+    if (rule.shown) return place ? [{ ...own, auto: true, ...place }] : [];
+    return [{ ...own, hidden: true, auto: true, ...place }];
+  });
+  const missing = limited.filter(({ id, shown }) => !shown && !listed.has(id));
+  return [...settled, ...missing.map(({ id }) => ({ propertyId: id, hidden: true, auto: true }))];
 }
 
 /** Of a new view, which has no filters yet. */
-export const startingColumns = (document: PresentationDocument | null) => settledColumns([], Object.keys(document?.properties ?? {}), () => false);
+export const startingColumns = (document: PresentationDocument | null) =>
+  settledColumns(
+    [],
+    Object.keys(document?.properties ?? {}).map((id) => ({ id, fresh: true, shown: false })),
+  );
 
 /**
- * Brings all views of the database, those on pages too, to the conditions of the document that was just saved. Filters are
- * looked at now and not when they change later: a view doesn't lose or get columns while somebody filters.
+ * The columns that a client writes into a view, whichever client it is. A column with a condition stays the server's only while
+ * the client shows it as it was: one that somebody showed, hid or resized is theirs. Clients need not know of the mark, and can't
+ * set it. `auto: false` says that an entry is somebody's choice though it looks the same.
  */
-export function settleViews(db: DbLike, userId: string, databaseId: string, document: PresentationDocument | null): void {
+export function columnsByHand(stored: readonly ViewColumn[], written: readonly ViewColumn[], document: PresentationDocument | null): ViewColumn[] {
+  const before = new Map(stored.map((column) => [column.propertyId, column]));
+  // Clients write the whole list, in the order they show: from then on each column has its place.
+  const arranged = written.length !== stored.length || written.some(({ propertyId }, at) => propertyId !== stored[at]!.propertyId);
+  return written.flatMap(({ auto, placed: _placed, ...column }): ViewColumn[] => {
+    const was = before.get(column.propertyId);
+    if (was) {
+      const same = auto !== false && was.auto && !!was.hidden === !!column.hidden && was.width === column.width;
+      return [same ? { ...column, auto: true, ...((was.placed || arranged) && { placed: true }) } : column];
+    }
+    if (!document || !conditionOf(document, column.propertyId)) {
+      // The server's until its condition went, meanwhile.
+      return auto ? [] : [column];
+    }
+    // Shown, not listed until now, and listed only because another column was changed. Or taken from another view.
+    if (!column.hidden && column.width === undefined) return [{ ...column, auto: true, placed: true }];
+    return [auto ? { ...column, auto } : column];
+  });
+}
+
+/**
+ * All views of the database, those on pages too, with the columns they get when its document changes from `before` to `after`.
+ * Filters are looked at now and not when they change later: a view doesn't lose or get columns while somebody filters.
+ */
+function settlements(db: DbLike, userId: string, databaseId: string, before: PresentationDocument | null, after: PresentationDocument | null) {
   const views = db
     .select({ id: databaseViews.id, config: databaseViews.config, page: databaseViews.ownerPageId })
     .from(databaseViews)
     .where(eq(databaseViews.databaseId, databaseId))
     .all();
   const properties = new Map(listProperties(db, databaseId).map((property) => [property.id, property]));
-  const conditions = Object.entries(document?.properties ?? {}).filter(([id]) => properties.has(id));
+  const conditions = Object.entries(after?.properties ?? {}).filter(([id]) => properties.has(id));
 
   const titles = new Map<string, { id: string; title: string }[]>();
   /** Only rows the person saving can read: what they see happen says nothing of others. */
@@ -96,23 +146,63 @@ export function settleViews(db: DbLike, userId: string, databaseId: string, docu
     return related && wanted ? rowsOf(related).flatMap(({ id, title }) => (title.includes(wanted) ? [id] : [])) : [];
   };
 
-  for (const view of views) {
-    const config = view.config as ViewConfig;
-    const columns = config.columns ?? [];
-    const shows = (id: string) => {
-      const when = document!.properties[id]!;
+  return views.map(({ id, config, page }) => {
+    const limited = conditions.map(([property, when]) => {
       const controlling = properties.get(when.propertyId);
-      return shownFor(config, when, controlling, view.page, titled(controlling));
-    };
-    const next = settledColumns(
-      columns,
-      conditions.map(([id]) => id),
-      shows,
-    );
-    if (next.length === columns.length && next.every((column, i) => column === columns[i])) continue;
+      return {
+        id: property,
+        fresh: !before || !conditionOf(before, property),
+        shown: shownFor(config as ViewConfig, when, controlling, page, titled(controlling)),
+      };
+    });
+    const columns = (config as ViewConfig).columns ?? [];
+    return { id, config, page, limited, columns, settled: settledColumns(columns, limited) };
+  });
+}
+
+/** Brings the views to the document: when one is saved, and when a column that conditions ask about is gone or gets another type. */
+export function settleViews(db: DbLike, userId: string, databaseId: string, before: PresentationDocument | null, after: PresentationDocument | null): void {
+  for (const { id, config, columns, settled } of settlements(db, userId, databaseId, before, after)) {
+    if (isDeepStrictEqual(settled, columns)) continue;
     db.update(databaseViews)
-      .set({ config: { ...view.config, columns: next } })
-      .where(eq(databaseViews.id, view.id))
+      .set({ config: { ...config, columns: settled } })
+      .where(eq(databaseViews.id, id))
       .run();
   }
+}
+
+/** A column that conditions ask about is gone or has another type: the pages show what depended on it, and the views follow. */
+export function settleControlled(db: DbLike, userId: string, databaseId: string, ids: readonly (string | undefined)[]) {
+  const { document } = storedPresentation(db, databaseId);
+  if (document && Object.values(document.properties).some((when) => ids.includes(when.propertyId))) settleViews(db, userId, databaseId, document, document);
+}
+
+/** Before a document is saved: in how many views a column goes away, and in how many it stays because of their filters. */
+export function conditionEffects(
+  db: DbLike,
+  userId: string,
+  databaseId: string,
+  before: PresentationDocument | null,
+  after: PresentationDocument,
+): ConditionEffect[] {
+  const views = settlements(db, userId, databaseId, before, after);
+  // Views on pages that the person can't read are settled too, and not counted: the number would tell that there are some.
+  const reads = pageReader(
+    db,
+    userId,
+    views.flatMap(({ page }) => page ?? []),
+  );
+  const counted = views.filter(({ page }) => !page || reads(page));
+  const hides = (columns: readonly ViewColumn[], id: string) => columns.some((column) => column.propertyId === id && column.hidden);
+  return Object.keys(after.properties).flatMap((propertyId) => {
+    if (before && isDeepStrictEqual(conditionOf(before, propertyId), conditionOf(after, propertyId))) return [];
+    const shown = counted.filter(({ settled }) => !hides(settled, propertyId));
+    return [
+      {
+        propertyId,
+        hidden: counted.filter(({ columns, settled }) => hides(settled, propertyId) && !hides(columns, propertyId)).length,
+        kept: shown.filter(({ limited }) => limited.some((rule) => rule.id === propertyId && rule.shown)).length,
+      },
+    ];
+  });
 }

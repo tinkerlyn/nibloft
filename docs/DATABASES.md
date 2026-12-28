@@ -172,13 +172,15 @@ decides changes, the page follows at once, also when somebody else changes it. A
 you leave it.
 
 Hidden is not deleted: the value stays, and views can filter and sort by it. It is not secret either: whoever can open
-the row can show it. On **public pages**, what a condition or "never" hides isn't sent. It still decides which rows a
-public view shows and in what order, but not as a group heading.
+the row can show it. On **public pages**, what a condition or "never" hides isn't sent. A link to views sends a property
+with a condition on the pages of the rows that meet it, unless somebody hid the column in the view by hand. What is hidden still
+decides which rows a public view shows and in what order, but not as a group heading.
 
-A property with a condition is also hidden in tables, boards and other views, except in those filtered to the values of
-its condition. A column that somebody placed or showed there by hand stays. "Filtered" means a filter that leaves only such
-rows, at the time the arrangement is saved; show or hide the column in the view yourself after changing a filter. The
-form of a button that adds a row, and the values for quick capture, leave out what the new row wouldn't show.
+When a property gets a condition, it is also hidden in all tables, boards and other views, except in those filtered to
+the values of its condition. Before you save, the dialog says in how many views it is hidden and in how many it stays.
+"Filtered" means a filter that leaves only such rows, at the time the arrangement is saved. Show or hide the column in a
+view yourself, and it stays that way there, whatever is changed in the arrangement later. The form of a button that adds
+a row, and the values for quick capture, leave out what the new row wouldn't show.
 
 A copied database has the arrangement too. The iPad app still shows the properties in the order of the columns. If two
 people change the arrangement at the same time, the second one is asked whether to load the other's or to replace it.

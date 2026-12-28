@@ -265,11 +265,13 @@ export interface ViewColumn {
   width?: number;
   hidden?: boolean;
   /**
-   * Hidden by the server because the column has a condition ("show when Project is Web"), not by a person. It has no
-   * place of its own in the view, and goes away with the condition. Without `hidden` it means nothing: somebody has then
-   * put the column there.
+   * The column has a condition ("show when Project is Web"), and the server says whether the view shows it. Only the server
+   * sets this. It drops it when a person shows, hides or resizes the column: it is theirs from then on. Clients
+   * may send it back or leave it out; false says that the entry is somebody's choice.
    */
   auto?: boolean;
+  /** Beside `auto`: the column has this place in the view, and keeps it. Without, it stands where one stands that isn't listed. */
+  placed?: boolean;
 }
 
 /** Orders the properties by the view settings; properties missing from the view come last. */
@@ -279,7 +281,7 @@ export function orderedColumns(properties: readonly DatabaseProperty[], columns:
   const unplaced = new Map<string, ViewColumn>();
   for (const c of columns) {
     const p = byId.get(c.propertyId);
-    if (p && c.auto && c.hidden) unplaced.set(p.id, c);
+    if (p && c.auto && c.hidden && !c.placed) unplaced.set(p.id, c);
     else if (p) {
       out.push({ prop: p, col: c });
       byId.delete(p.id);
@@ -335,6 +337,7 @@ export const viewConfigSchema = z
           width: z.number().int().min(60).max(1200).optional(),
           hidden: z.boolean().optional(),
           auto: z.boolean().optional(),
+          placed: z.boolean().optional(),
         }),
       )
       .max(500)

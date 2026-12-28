@@ -25,7 +25,7 @@ import {
 import { withStoredMeaning } from "@nibloft/shared/property-meanings";
 import { and, eq, max } from "drizzle-orm";
 import type { z } from "zod";
-import { startingColumns } from "./conditional-columns.js";
+import { columnsByHand, settleControlled, startingColumns } from "./conditional-columns.js";
 import type { DbLike } from "./db/index.js";
 import { databaseProperties, databaseViews, pages } from "./db/schema.js";
 import { checkFormula, convertColumn, findView, listProperties, listRowPages, needsPageError, toRow, viewScope, wholeOrNothing } from "./databases.js";
@@ -257,6 +257,7 @@ export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: s
     if (Object.keys(set).length) writePropertyDefinition(tx, prop.id, set);
     if (set.type && prop.config.numberBy) releaseKeyColumn(tx, prop.config.numberBy);
     if (input.type === "unique_id") settleKeys(tx, databaseId);
+    if (set.type) settleControlled(tx, userId, databaseId, [prop.id]);
   });
   return {
     property: listProperties(db, databaseId).find((p) => p.id === prop.id),
@@ -292,8 +293,15 @@ export function deleteDatabaseProperty(db: DbLike, userId: string, databaseId: s
           .run();
       }
     }
+    settleControlled(tx, userId, databaseId, [prop.id, pair?.id]);
   });
   return { ok: true };
+}
+
+/** Every client's changes to a view come through here: which columns are a person's from now on is decided once. */
+function withColumnsByHand(db: DbLike, databaseId: string, stored: ViewConfig, written: ViewConfig): ViewConfig {
+  if (!written.columns?.length) return written;
+  return { ...written, columns: columnsByHand(stored.columns ?? [], written.columns, storedPresentation(db, databaseId).document) };
 }
 
 export function updateDatabaseView(db: DbLike, userId: string, databaseId: string, viewId: string, input: z.infer<typeof updateViewInput>) {
@@ -306,11 +314,12 @@ export function updateDatabaseView(db: DbLike, userId: string, databaseId: strin
   if (!view) throw notFound();
   // Only on a page is there "this page".
   if (input.config && !view.ownerPageId && needsPage(input.config)) throw needsPageError();
+  const config = input.config && withColumnsByHand(db, databaseId, view.config as ViewConfig, input.config);
   db.update(databaseViews)
     .set({
       ...(input.name ? { name: input.name } : {}),
       ...(input.type ? { type: input.type } : {}),
-      ...(input.config ? { config: input.config } : {}),
+      ...(config ? { config: { ...config } } : {}),
       ...(input.position !== undefined ? { position: input.position } : {}),
     })
     .where(eq(databaseViews.id, view.id))

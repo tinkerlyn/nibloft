@@ -940,6 +940,7 @@ describe.each([
         "PUT /api/databases/:id/default-template": [`${at}/default-template`, { templateId: null }],
         "GET /api/databases/:id/presentation": [`${at}/presentation`],
         "PUT /api/databases/:id/presentation": [`${at}/presentation`, { baseVersion: 0, document: null }],
+        "POST /api/databases/:id/presentation/preview": [`${at}/presentation/preview`, { document: { format: 1, layouts: [], properties: {} } }],
         "POST /api/databases/:id/views": [`${at}/views`, { name: "New", type: "table" }],
         "PATCH /api/databases/:id/views/:viewId": [`${at}/views/any`, { name: "Renamed" }],
         "DELETE /api/databases/:id/views/:viewId": [`${at}/views/any`],

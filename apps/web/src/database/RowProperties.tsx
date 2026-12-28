@@ -130,7 +130,7 @@ export function RowProperties({
     };
 
   const line = (p: DatabaseProperty, isHidden = false) => (
-    <div key={p.id} className="flex items-start gap-2" onFocus={watch(p.id, isHidden)}>
+    <div key={p.id} className="flex items-start gap-2" {...watch(p.id, isHidden)}>
       <PropertyLabel prop={p} />
       <div className="min-w-0 flex-1">
         <Cell

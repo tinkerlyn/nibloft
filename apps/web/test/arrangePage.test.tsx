@@ -8,7 +8,13 @@ import { ApiError } from "../src/lib/api";
 import { draw, forget, having } from "./hookedTree";
 import { button, find, findAll, must, text, type Item } from "./machineKeysTree";
 
-const server = vi.hoisted(() => ({ state: null as unknown, data: null as unknown, saved: [] as unknown[], save: (() => {}) as (body: any) => unknown }));
+const server = vi.hoisted(() => ({
+  state: null as unknown,
+  data: null as unknown,
+  saved: [] as unknown[],
+  save: (() => {}) as (body: any) => unknown,
+  preview: (() => undefined) as (changed: any) => unknown,
+}));
 vi.mock("react", async (original) => ({ ...(await original<typeof import("react")>()), ...(await import("./hookedTree")).reactHooks }));
 vi.mock("../src/components/ui", () => ({
   Modal: ({ children, locked, closeRef, onClose }: { children: ReactNode; locked: boolean; closeRef: { current: () => void }; onClose: () => void }) => {
@@ -54,7 +60,9 @@ vi.mock("../src/database/RowFilter", () => ({
   ),
 }));
 vi.mock("@tanstack/react-query", () => ({
-  useQuery: () => ({ data: server.state }),
+  useQuery: ({ queryKey, enabled }: { queryKey: [string, string, unknown]; enabled?: boolean }) => ({
+    data: queryKey[0] !== "arrange-preview" ? server.state : enabled ? server.preview(queryKey[2]) : undefined,
+  }),
   useQueryClient: () => ({ getQueryData: () => server.data, invalidateQueries: () => {}, refetchQueries: async () => {} }),
 }));
 
@@ -103,6 +111,7 @@ beforeEach(() => {
   forget();
   closed.mockClear();
   server.saved = [];
+  server.preview = () => undefined;
   let version = 0;
   server.save = ({ document }) => ({ version: ++version, document });
   server.data = {
@@ -230,6 +239,34 @@ const stored = (title: string, more: object = {}): PresentationDocument =>
     ],
     properties: {},
   }) as unknown as PresentationDocument;
+
+it("says before saving in how many views a property goes away, and in how many it stays", async () => {
+  const asked: unknown[] = [];
+  server.preview = (changed) => {
+    asked.push(changed);
+    return { columns: [{ propertyId: "browser", hidden: 3, kept: 1 }] };
+  };
+  const effects = () => text(must(items, having("data-view-effects"), "effects"));
+  await openLine("browser");
+  await choose(conditionColumn(), "type");
+  // No value yet: nothing to tell.
+  expect(effects()).toBe("");
+  const value = (label: string) =>
+    must(
+      findAll(items, (el) => el.tag === "label" && text(el).includes(label)),
+      (el) => el.tag === "input",
+      label,
+    );
+  await act(value("Bug"), "onChange");
+  expect(asked.at(-1)).toEqual([["browser", { propertyId: "type", isAnyOf: ["bug"] }]]);
+  expect(effects()).toBe("Browser: hidden in 3 views · stays visible in 1 view filtered to Bug");
+  server.preview = () => ({ columns: [{ propertyId: "browser", hidden: 1, kept: 0 }] });
+  await act(value("Task"), "onChange");
+  expect(effects()).toBe("Browser: hidden in 1 view");
+  server.preview = () => ({ columns: [{ propertyId: "browser", hidden: 0, kept: 0 }] });
+  redraw();
+  expect(effects()).toBe("");
+});
 
 it("names a row that can't be read as such, and keeps it", async () => {
   forget();

@@ -1,41 +1,76 @@
-import { useEffect, useEffectEvent, useState, type FocusEvent } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type FocusEvent, type KeyboardEvent, type SyntheticEvent } from "react";
 
-interface Focus {
+interface Place {
   propertyId: string;
-  element: Element;
   /** Whether it stands among the hidden ones that somebody asked to see. */
   hidden: boolean;
+}
+interface Focus extends Place {
+  element: Element;
+}
+/** `pressed`: between the press and what it opens. */
+interface Used extends Place {
+  pressed: boolean;
 }
 
 const active = ({ element }: Focus) => element.isConnected && document.activeElement === element;
 /** Where text is typed or something is chosen: drawn anew elsewhere on the page, it would lose what was begun. */
 const isEditor = (element: Element) =>
   !!element.closest(".nt-pop, textarea, select, [contenteditable=true]") || (element.matches("input") && !element.matches("[type=checkbox]"));
+const menuOpen = () => !!document.querySelector(".nt-pop, .nt-plugin-dialog:not([hidden])");
 
 /**
- * The property of a list that has the focus. The page keeps it where it is until the focus leaves, also when a value set by
+ * The property of a list that somebody is at. The page keeps it where it is until they leave it, also when a value set by
  * somebody else would hide it: an edit is finished first. `busy`: an edit is under way, and the page isn't rearranged meanwhile.
- * Focus inside a menu of a cell counts, though it is drawn elsewhere: React's focus events follow the components.
+ *
+ * It is the property that has the focus, or one pressed or opened with a key whose menu is still open: Safari gives a button no
+ * focus, and doesn't report that of a date field. What happens inside a menu of a cell counts, though it is drawn elsewhere:
+ * React's events follow the components.
  */
 export function useEditedProperty() {
   const [focus, setFocus] = useState<Focus | null>(null);
-  // What has the focus can be taken off the page without an event (a menu that closes).
-  const check = useEffectEvent(() => setFocus((now) => (now && active(now) ? now : null)));
+  const [used, setUsed] = useState<Used | null>(null);
+  const inside = useRef<Event | null>(null);
+  // What has the focus can be taken off the page without an event, as a menu that closes.
+  const check = useEffectEvent((event: Event) => {
+    setFocus((now) => (now && active(now) ? now : null));
+    const left = event.type === "pointerdown" && event !== inside.current;
+    setUsed((now) => (!now || left ? null : event.type === "pointerdown" ? now : menuOpen() ? { ...now, pressed: false } : null));
+  });
+  const watched = !!(focus || used);
   useEffect(() => {
-    if (!focus) return;
-    const later = () => void setTimeout(check);
-    const events = ["focusout", "keyup", "pointerup", "click"] as const;
-    for (const type of events) document.addEventListener(type, later);
+    if (!watched) return;
+    // Once the event has done its work: opened a menu, closed it, or moved the focus.
+    const later = (event: Event) => void setTimeout(check, 0, event);
+    const events = ["focusout", "keyup", "pointerdown", "pointerup", "pointercancel", "click"] as const;
+    for (const type of events) document.addEventListener(type, later, true);
     return () => {
-      for (const type of events) document.removeEventListener(type, later);
+      for (const type of events) document.removeEventListener(type, later, true);
     };
-  }, [focus]);
+  }, [watched]);
 
-  const current = focus && active(focus) ? focus : null;
+  const focused = focus && active(focus) ? focus : null;
+  const held = used && (used.pressed || menuOpen()) ? used : null;
+  const edited: Place | null = held ?? focused;
   return {
-    edited: current,
-    busy: !!current && isEditor(current.element),
+    edited,
+    busy: !!held || (!!focused && isEditor(focused.element)),
     /** For the element around a property. */
-    watch: (propertyId: string, hidden: boolean) => (event: FocusEvent) => setFocus({ propertyId, element: event.target, hidden }),
+    watch: (propertyId: string, hidden: boolean) => {
+      const touch = (event: SyntheticEvent) => {
+        inside.current = event.nativeEvent;
+        setUsed({ propertyId, hidden, pressed: true });
+      };
+      return {
+        onFocus: (event: FocusEvent) => setFocus({ propertyId, element: event.target, hidden }),
+        onPointerDownCapture: touch,
+        // A tap can come as a click alone.
+        onClickCapture: touch,
+        // On the cell itself a key can open its menu. While somebody types, the focus says enough.
+        onKeyDownCapture: (event: KeyboardEvent) => {
+          if (!isEditor(event.target as Element)) touch(event);
+        },
+      };
+    },
   };
 }

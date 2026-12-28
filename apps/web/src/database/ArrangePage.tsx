@@ -28,6 +28,7 @@ import {
   PRESENTATION_MAX_SECTIONS,
   PROPERTY_SHOW,
   type PresentationDocument,
+  type PresentationPreview,
   type PresentationState,
   type PropertyShow,
   type ShowWhen,
@@ -492,6 +493,7 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
         )}
         {unfinished && <p role="status">{t("arrange.chooseValue")}</p>}
         {tooLarge && <p role="alert">{t("arrange.tooLarge")}</p>}
+        {!resetting && <ViewEffects data={known} first={first} draft={draft} />}
         <ErrorText error={error} />
         {resetting ? (
           <div className="space-y-2">
@@ -557,6 +559,37 @@ function WhenText({ data, when }: { data: DatabaseData; when: ShowWhen }) {
     <span className={`line-clamp-2 break-words ${note}`} title={text}>
       {text}
     </span>
+  );
+}
+
+/** What saving does to the database's views, for each property whose condition is new or another one: before it is saved. */
+function ViewEffects({ data, first, draft }: { data: DatabaseData; first: PresentationDocument; draft: PresentationDocument }) {
+  const nameOf = useValueName(data);
+  const changed = Object.entries(draft.properties).filter(([id, when]) => JSON.stringify(when) !== JSON.stringify(first.properties[id]));
+  const preview = useQuery({
+    queryKey: ["arrange-preview", data.id, changed],
+    queryFn: () => api<PresentationPreview>(`/databases/${data.id}/presentation/preview`, { method: "POST", body: { document: { ...draft, layouts: [] } } }),
+    enabled: changed.length > 0 && changed.every(([, when]) => when.isAnyOf.length > 0),
+    // Views change too: asked again each time.
+    gcTime: 0,
+  }).data;
+  const lines = (preview?.columns ?? []).flatMap(({ propertyId, hidden, kept }) => {
+    const property = data.properties.find(({ id }) => id === propertyId);
+    const when = draft.properties[propertyId];
+    const controlling = data.properties.find(({ id }) => id === when?.propertyId);
+    if (!property || !when || !controlling) return [];
+    const values = new Intl.ListFormat(intlLocale(), { type: "disjunction" }).format(when.isAnyOf.map((value) => nameOf(controlling, value)));
+    const effect = [hidden && t("arrange.hiddenInViews", { count: hidden }), kept && t("arrange.keptInViews", { count: kept, values })].filter(Boolean);
+    return effect.length ? [{ id: propertyId, text: t("arrange.inViews", { name: property.name, effect: effect.join(" · ") }) }] : [];
+  });
+  return (
+    <ul role="status" className={`max-h-24 overflow-y-auto ${note}`} hidden={!lines.length} data-view-effects>
+      {lines.map(({ id, text }) => (
+        <li key={id} className="break-words">
+          {text}
+        </li>
+      ))}
+    </ul>
   );
 }
 

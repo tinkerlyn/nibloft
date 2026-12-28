@@ -206,9 +206,9 @@ describe("a public page", () => {
       // Shown where the row waits, not on the row it waits for.
       await arrange({ [status.id]: told });
       expect((await visit(token)).body).not.toContain("blockers");
-      // The link is there on the rows that wait. A view has no column with a condition: only a whole database sends it.
+      // The link is there on the rows that wait, also under a link to views, whose tables hide the column.
       await arrange({ [blockedBy]: told });
-      expect((await visit(token)).database.blockers).toEqual(wholeDatabases ? marks : undefined);
+      expect((await visit(token)).database.blockers).toEqual(marks);
       await arrange({ [blockedBy]: { ...told, isAnyOf: ["false"] } });
       expect((await visit(token)).body).not.toContain("blockers");
     }

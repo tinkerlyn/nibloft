@@ -150,5 +150,18 @@ export interface PresentationState {
   document: PresentationDocument | null;
 }
 
+export const presentationPreviewInput = z.strictObject({ document: presentationDocumentSchema });
+/** What saving would do to a column whose condition is new or another one: of the views the person can see. */
+export interface ConditionEffect {
+  propertyId: string;
+  /** Views that show the column now and will hide it. */
+  hidden: number;
+  /** Views that go on showing it, because they are filtered to the values of the condition. */
+  kept: number;
+}
+export interface PresentationPreview {
+  columns: ConditionEffect[];
+}
+
 /** What a document means for a row: page-arrangement.ts, which needs no schema. */
 export { canControl, conditionHolds, CONTROLLING_TYPES, hiddenProperties } from "./show-when.js";

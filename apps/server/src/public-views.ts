@@ -119,10 +119,15 @@ function chosenViews<T extends { id: string }>(link: PublicLink, databaseId: str
   return chosen ? views.filter((v) => chosen.includes(v.id)) : views;
 }
 
-/** Columns a view shows: those not hidden, and those it needs to group its rows or place them in time. */
+/**
+ * Columns a view shows: those not hidden, and those it needs to group its rows or place them in time. One that only its
+ * condition hides (`auto`) is published where the condition holds: on the page of such a row. The view itself still hides it.
+ */
 export function shownColumns(view: DatabaseViewInfo, properties: DatabaseProperty[]): Set<string> {
   const { config, type } = view;
-  const shown = new Set(orderedColumns(properties, config.columns).flatMap(({ prop, col }) => (col.hidden && prop.type !== "title" ? [] : [prop.id])));
+  const shown = new Set(
+    orderedColumns(properties, config.columns).flatMap(({ prop, col }) => (col.hidden && !col.auto && prop.type !== "title" ? [] : [prop.id])),
+  );
   const grouped = (id: string | null | undefined) => properties.find((p) => p.id === id && canGroupBy(p.type))?.id;
   const placed = type === "calendar" || type === "timeline" ? calendarDateProp(properties, config.dateProperty)?.id : undefined;
   const groups =
@@ -527,6 +532,19 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
     const { hidden } = document ? arrangePage({ document, properties, values, gone: false }) : { hidden: [] };
     return new Set(hidden.flatMap(({ propertyId, reason }) => (reason === "empty" ? [] : [propertyId])));
   };
+  /**
+   * Whether a hidden column holds when a row was made or last changed: the row then says neither. A row nobody has changed
+   * was last edited when it was made, so one of the two would tell the other.
+   */
+  const hidesTimes = (properties: DatabaseProperty[], hidden: ReadonlySet<string>) =>
+    properties.some((p) => (p.type === "created_time" || p.type === "last_edited_time") && hidden.has(p.id));
+  /** Whether visitors learn when a row was made and changed. Of a link to views, only the columns say so. */
+  const showsTimes = (databaseId: string, page: Parameters<typeof toRow>[0]): boolean => {
+    if (!link.wholeDatabases) return false;
+    if (!documentOf(databaseId)) return true;
+    const all = listProperties(db, databaseId);
+    return !hidesTimes(all, hiddenOf(databaseId, all, toRow(page, all).values));
+  };
   const concealIn =
     (sourceId: string): ProjectRow =>
     (row, properties, databaseId = sourceId) => {
@@ -666,6 +684,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
         const shown = (id: string) => !hidden.get(row.id)!.has(id);
         row.values = only(row.values, shown);
         row.keys = onlyKeys(row.keys, shown);
+        if (hidesTimes(all, hidden.get(row.id)!)) row.createdAt = row.updatedAt = "";
         continue;
       }
       // When a row was made and changed are columns too: told only by those.
@@ -718,7 +737,18 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
   const know = (databaseId: string, views: Map<string, EvaluatedView>) => {
     if (!authorLost(db, link, databaseId)) evaluated.set(databaseId, views);
   };
-  return { know, viewsOf, inScope, allows, contentOf: (content: ProseMirrorNode) => contentOf(content), columnsOf, showsColumn, rowCells, database };
+  return {
+    know,
+    viewsOf,
+    inScope,
+    allows,
+    contentOf: (content: ProseMirrorNode) => contentOf(content),
+    columnsOf,
+    showsColumn,
+    showsTimes,
+    rowCells,
+    database,
+  };
 }
 
 /**
@@ -743,7 +773,7 @@ function publicConfig(view: DatabaseViewInfo, all: DatabaseProperty[], ctx: View
   }
   return {
     ...config,
-    ...(columns && { columns: columns.flatMap(({ auto: _auto, ...c }) => (sent.has(c.propertyId) ? [c] : [])) }),
+    ...(columns && { columns: columns.flatMap(({ auto: _auto, placed: _placed, ...c }) => (sent.has(c.propertyId) ? [c] : [])) }),
     ...(calculations && {
       calculations: Object.fromEntries(Object.entries(calculations).filter(([id]) => sent.has(id) && !columns?.some((c) => c.propertyId === id && c.hidden))),
     }),

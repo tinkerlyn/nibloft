@@ -1,9 +1,10 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { mobileCommandResultsSchema, mobileCommandRevisionSchema, type DatabaseData, type MobileDatabaseFrame } from "@nibloft/shared";
+import { mobileCommandResultsSchema, mobileCommandRevisionSchema, type DatabaseData, type MobileDatabaseFrame, type ViewConfig } from "@nibloft/shared";
 import type { PresentationDocument, PresentationState } from "@nibloft/shared/presentation";
+import { eq } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { databasePresentations } from "../src/db/schema.js";
+import { databasePresentations, databaseViews } from "../src/db/schema.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { collect, deviceDatabase, responsePage } from "./mobile-database-fixture.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
@@ -102,7 +103,8 @@ it("puts the document into every copy of the database, null when there is none, 
   ok(await browser(0, document));
   const { changes, cursor } = responsePage(await read("changes", { databaseId: made.db }, copy.page.cursor));
   /** The column with the condition stands in both views as hidden, and leaves them again. */
-  const viewIn = (list: typeof changes) => list.flatMap((change) => (change.op === "upsert" && change.frame.type === "view" ? [change.frame.view.config.columns] : []));
+  const viewIn = (list: typeof changes) =>
+    list.flatMap((change) => (change.op === "upsert" && change.frame.type === "view" ? [change.frame.view.config.columns] : []));
   const rest = (list: typeof changes) => list.filter((change) => change.op !== "upsert" || change.frame.type !== "view");
   expect(rest(changes)).toEqual([{ op: "upsert", key: "presentation", frame: { type: "presentation", databaseId: made.db, version: 1, document } }]);
   const hidden = { propertyId: made.note, hidden: true, auto: true };
@@ -155,6 +157,36 @@ it("saves a document from a device once, like the browser does", async () => {
   if (outcome?.outcome !== "applied") throw new Error();
   expect(await send([update(null, outcome.target.fields.presentation!.revision)])).toMatchObject([{ outcome: "applied" }]);
   expect(await saved()).toEqual({ version: 2, document: null });
+});
+
+it("leaves a column that a device showed or hid by hand as it is", async () => {
+  const other = ok(await owner.post(`/api/databases/${made.db}/views`, { name: "Other", type: "table" })).view.id as string;
+  ok(await browser(0, shownFor(made.open)));
+  const columnsOf = (id: string) => (app.db.select().from(databaseViews).where(eq(databaseViews.id, id)).get()!.config as ViewConfig).columns;
+  expect([made.view, other].map(columnsOf)).toEqual([
+    [{ propertyId: made.note, hidden: true, auto: true }],
+    [{ propertyId: made.note, hidden: true, auto: true }],
+  ]);
+  /** What the iPad's list of columns sends: all of them, with the one that was pressed. */
+  const press = async (id: string, hidden: boolean) => {
+    const query = new URLSearchParams({ kind: "view", id, databaseId: made.db });
+    const { fields } = mobileCommandRevisionSchema.parse(ok(await anon.request("GET", `${PATH}/revisions?${query}`, undefined, headers)));
+    const columns = [{ propertyId: made.project }, { propertyId: made.note, hidden, auto: true }];
+    const base = { "config:columns": fields["config:columns"]!.revision };
+    const command = { id: commandId(), type: "view.update", payload: { id, databaseId: made.db, config: { columns } }, base, dependsOn: [] };
+    expect(await send([command])).toMatchObject([{ outcome: "applied" }]);
+  };
+  await press(made.view, false);
+  await press(other, false);
+  await press(other, true);
+  const chosen = [
+    [{ propertyId: made.project }, { propertyId: made.note, hidden: false }],
+    [{ propertyId: made.project }, { propertyId: made.note, hidden: true }],
+  ];
+  expect([made.view, other].map(columnsOf)).toEqual(chosen);
+  ok(await browser(1, shownFor(made.open, made.secret)));
+  expect(await send([update(null, (await base()).revision)])).toMatchObject([{ outcome: "applied" }]);
+  expect([made.view, other].map(columnsOf)).toEqual(chosen);
 });
 
 it("applies two changes made without a connection one after the other, in one batch or two", async () => {

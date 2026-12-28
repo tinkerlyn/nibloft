@@ -208,7 +208,8 @@ section  { id, kind, title, folded, when?, … }
   decides which rows a public view shows and in which order, because the author of the view chose that. That holds for
   `$blocked` too, which reads the status of *other* rows: a view filtered on it shows which rows are blocked though the
   status and the links are hidden. Nothing that would print a hidden value is sent: no cell, file, group heading or
-  result of a formula, and the mark "blocked" only where the link, the blocker and its status are all sent.
+  result of a formula, and the mark "blocked" only where the link, the blocker and its status are all sent. Where a column
+  that says when a row was made or last changed is hidden, the row, its page and its drawing carry neither time.
 
 **What it means for a row** is one function, `arrangePage` in `@nibloft/shared/page-arrangement`: the document, the
 columns and the cells of the row give the sections to show and the hidden columns with the reason. The web, the server
@@ -218,13 +219,24 @@ nothing. Columns that have another place on the page are left out with `elsewher
 steps of an editor (move, add a section, limit) are in `@nibloft/shared/arrange-page`. They leave alone what the editor
 doesn't show.
 
-**Tables.** When a document is saved, `settleViews` (`apps/server/src/conditional-columns.ts`) hides each column that has
-a condition in every view of the database, linked ones too, except where a filter that every row passes leaves only
-rows that meet it: a relation "is" with rows of the condition only, a select or status "is", a multi-select or person
-"contains", a checkbox. An older filter on a title counts when every row that it fits is in the condition. The mark
-`auto` on a view's column says that the server hid it: it goes with the condition, and a column that somebody placed,
-showed or hid by hand is left alone. It is judged when the arrangement is saved, not when a filter changes later. New
-views start with these columns hidden.
+**Tables.** When a column gets a condition and had none, `settleViews` (`apps/server/src/conditional-columns.ts`) hides it
+in every view of the database, linked ones too and whether or not the view lists it, except where a filter that every row
+passes leaves only rows that meet it: a relation "is" with rows of the condition only, a select or status "is", a
+multi-select or person "contains", a checkbox. An older filter on a title counts when every row that it fits is in the
+condition. It is judged when the arrangement is saved, not when a filter changes later. New views start with these
+columns hidden.
+
+- `auto` on a view's column says that the server decides whether it shows. Later saves change only such columns, and those
+  that a view doesn't list. When the condition is removed they come back; with `placed`, to their place and width.
+- *A person's change ends that.* The server compares what a client writes with what is stored (`columnsByHand`): a column
+  that was shown, hidden or resized loses the mark, and no later save touches it. So clients need to know nothing of the
+  marks, may leave them out, and can't set them. `auto: false` in a written entry says that it is somebody's choice though
+  it looks the same: a list of columns from an assistant does that.
+- *A column that was hidden by hand* before it got its condition stays so.
+- *When the controlling column is deleted* or gets a type that can't control, the views show the column again at once, as
+  the pages do.
+- `POST /api/databases/:id/presentation/preview` says before saving in how many views a column goes away and in how many
+  it stays. Views on pages that the person can't read are changed too, but not counted.
 
 **Decisions**
 
