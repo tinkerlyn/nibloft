@@ -7,7 +7,8 @@ import { storageChanged } from "../policy/member-storage";
 import { expoReplicaFiles } from "../storage/expo";
 import { child } from "../storage/layout";
 import type { SyncEngine } from "../sync";
-import { importApi } from "./api";
+import type { KeyImportPreview } from "../reuse/rowKeys";
+import { checkKeys, importApi } from "./api";
 import { maxCsvBytes, readCsv } from "./csv";
 import { ImportJournal } from "./journal";
 import { ImportJobs, maxUploadBytes, maxUploadFiles, uuid7, type Source } from "./jobs";
@@ -34,6 +35,7 @@ const active = new Map<string, Promise<ImportRuntime>>();
 type ImportRuntime = {
   jobs: ImportJobs;
   pick(csv: boolean): Promise<Picked | { error: PickError; name?: string } | null>;
+  checkKeys(databaseId: string, picked: Picked, signal: AbortSignal): Promise<KeyImportPreview>;
   discard(id: string): Promise<void>;
   countUnfinished(): Promise<number>;
 };
@@ -95,6 +97,7 @@ async function open(identity: AccountIdentity, engine: SyncEngine): Promise<Impo
         if (!keep) await journal.removeFiles(id);
       }
     },
+    checkKeys: async (databaseId, { id, files }, signal) => checkKeys(connection.forAccount(identity), databaseId, await read(id, files[0]!), signal),
     discard: (id) => journal.removeFiles(id),
     countUnfinished: () => journal.countUnfinished(),
   };

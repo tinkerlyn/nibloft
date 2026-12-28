@@ -627,6 +627,8 @@ export const it: Catalogue = {
   "mobileImport.interrupted": "La connessione si è interrotta. L’iPad riproverà quando sarà di nuovo online.",
   "mobileImport.jobListFailed": "Impossibile aggiornare le importazioni recenti. Sono mostrate quelle salvate su questo iPad.",
   "mobileImport.jobUnavailable": "Il server non conserva più lo stato di questa importazione. Controlla gli elementi importati nella destinazione.",
+  "mobileImport.keptKeys": { one: "{count} riga ha mantenuto la sua chiave.", other: "{count} righe hanno mantenuto le loro chiavi." },
+  "mobileImport.keysUnchecked": "Impossibile controllare le chiavi nel file. Riprova.",
   "mobileImport.mapping": "Corrispondenza delle colonne",
   "mobileImport.mappingIgnore": "Salta questa colonna",
   "mobileImport.mappingMatch": "Usa {name} ({type})",

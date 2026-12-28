@@ -621,6 +621,8 @@ export const en = {
   "mobileImport.interrupted": "The connection dropped. The iPad will retry when it reconnects.",
   "mobileImport.jobListFailed": "Couldn’t refresh recent imports. Showing the jobs saved on this iPad.",
   "mobileImport.jobUnavailable": "The server no longer has this job’s progress. Check the destination for imported items.",
+  "mobileImport.keptKeys": { one: "{count} row kept its key.", other: "{count} rows kept their keys." },
+  "mobileImport.keysUnchecked": "The keys in the file couldn’t be checked. Try again.",
   "mobileImport.mapping": "Column mapping",
   "mobileImport.mappingIgnore": "Skip this column",
   "mobileImport.mappingMatch": "Use {name} ({type})",

@@ -23,10 +23,13 @@ import { accountKey, type AccountIdentity } from "../connection/types";
 import { colors, radius, space, typography } from "../design/tokens";
 import { CATALOGUES, dateTimeFormat, intlLocale, type MessageKey } from "../reuse/i18n";
 import { databaseSchema, type SchemaPreview } from "./api";
-import { mapCsv, maxCsvBytes, maxCsvRows, type Mapping } from "./csv";
+import { hasKeyColumn, mapCsv, maxCsvBytes, maxCsvRows, type Mapping } from "./csv";
 import { sameDestination, type Destination, type ImportOption } from "./destinations";
 import { fileUndoAvailable, importedContent, maxUploadFiles, maxUploadMb, type ImportJobs, type ImportRecord } from "./jobs";
 import { importErrorKey } from "./messages";
+import { ConnectionError } from "../connection/errors";
+import type { KeyImportPreview } from "../reuse/rowKeys";
+import { KeyChoice, RefusedKeyList } from "./KeyChoice";
 import { TimerSymbol as SystemSymbol } from "../plugins/timer/core/native";
 import { YourStorage } from "../policy/YourStorage";
 import { ImportSheetBar } from "./SheetBar";
@@ -71,6 +74,7 @@ export function ImportSheet({
             csvOptions={imports.csv}
             online={imports.online}
             projection={imports.projection}
+            itemKeys={imports.itemKeys}
             canWrite={imports.canWrite}
           />
         ) : (
@@ -122,6 +126,7 @@ function ImportFlow({
   runtime,
   online,
   projection,
+  itemKeys,
   canWrite,
   identity,
   dismiss,
@@ -134,6 +139,7 @@ function ImportFlow({
   runtime: Runtime;
   online: boolean;
   projection: boolean;
+  itemKeys: boolean;
   canWrite(destination: Destination): Promise<boolean>;
   identity: AccountIdentity;
   dismiss: { current: () => void };
@@ -152,6 +158,9 @@ function ImportFlow({
   const [preview, setPreview] = useState<SchemaPreview>();
   const [previewVersion, setPreviewVersion] = useState(0);
   const [createColumns, setCreateColumns] = useState(true);
+  /** What the server says about the keys in the file: null if there is nothing to ask, undefined until that is known. */
+  const [keys, setKeys] = useState<KeyImportPreview | null>();
+  const [keepKeys, setKeepKeys] = useState<boolean | null>(null);
   const [message, setMessage] = useState("");
   const draft = useRef<string>(undefined);
   const dispatching = useRef(false);
@@ -164,7 +173,10 @@ function ImportFlow({
   const spaces = [...new Map(options.map((option) => [option.workspaceId, option.space])).entries()];
   const destination = options.find((option) => option.workspaceId === workspaceId && option.parentId === parent);
   const databaseId = destination?.databaseId;
-  const mappings = useMemo(() => (picked?.rows && preview ? mapCsv(picked.rows, preview.properties, createColumns) : []), [picked, preview, createColumns]);
+  const mappings = useMemo(() => (picked?.rows && preview ? mapCsv(picked.rows, preview.properties, createColumns, itemKeys ? !!keepKeys : undefined) : []), [picked, preview, createColumns, itemKeys, keepKeys]);
+  // Keys of an ID column (WEB-7) can be kept, by people with full access: they are asked first, as on the web.
+  const asksKeys = !!picked?.rows && !!preview && itemKeys && preview.role === "full" && hasKeyColumn(picked.rows, preview.properties);
+  const keysReady = !asksKeys || keys === null || (!!keys && keepKeys !== null);
 
   useEffect(() => {
     mounted.current = true;
@@ -196,6 +208,25 @@ function ImportFlow({
     );
     return () => controller.abort();
   }, [databaseId, identity, online, picked, previewVersion, projection, t, view]);
+
+  useEffect(() => {
+    setKeys(undefined);
+    setKeepKeys(null);
+    if (!asksKeys || !databaseId || !picked || !online) return;
+    const controller = new AbortController();
+    void runtime.checkKeys(databaseId, picked, controller.signal).then(
+      (found) => {
+        if (controller.signal.aborted) return;
+        setKeys(found.kept ? found : null);
+        // With keys that can't be had nobody gives up the others without choosing to.
+        if (found.kept && !found.problems.length) setKeepKeys(true);
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted) setMessage((error instanceof ConnectionError && error.details.refusal) || t("mobileImport.keysUnchecked"));
+      },
+    );
+    return () => controller.abort();
+  }, [asksKeys, databaseId, online, picked, previewVersion, runtime, t]);
 
   function pickError(error: PickError, name?: string) {
     switch (error) {
@@ -249,14 +280,14 @@ function ImportFlow({
   }
 
   async function start() {
-    if (!picked || !destination || (csv && !preview) || dispatching.current || !online) return;
+    if (!picked || !destination || (csv && !preview) || dispatching.current || !online || !keysReady) return;
     const id = picked.id;
     dispatching.current = true;
     setMessage("");
     setActive(id);
     setView("job");
     try {
-      await jobs.start(id, { workspaceId: destination.workspaceId, parentId: destination.parentId, databaseId }, picked.files, csv ? createColumns : undefined);
+      await jobs.start(id, { workspaceId: destination.workspaceId, parentId: destination.parentId, databaseId }, picked.files, csv ? createColumns : undefined, csv && itemKeys ? !!keepKeys : undefined);
       if (!jobs.getSnapshot().some((row) => row.id === id)) throw new Error("Import was not started.");
     } catch {
       if (mounted.current) {
@@ -319,7 +350,7 @@ function ImportFlow({
     setView("source");
   };
   const hasPrimary = view === "destination" || view === "source";
-  const canStart = online && !!destination && (view === "destination" || (!busy && !!picked && (!csv || !!preview)));
+  const canStart = online && !!destination && (view === "destination" || (!busy && !!picked && (!csv || (!!preview && keysReady))));
   const recentBySpace = new Map<string, ImportRecord[]>();
   for (const row of records) {
     const rows = recentBySpace.get(row.destination.workspaceId) ?? [];
@@ -455,7 +486,7 @@ function ImportFlow({
                     <Copy header>{t("mobileImport.mapping")}</Copy>
                     <Copy>{t("mobileImport.csvRows", { count: (picked.rows?.length ?? 1) - 1 })}</Copy>
                     {preview?.limited && <Copy>{t("mobileImport.previewLimited")}</Copy>}
-                    {preview ? (
+                    {preview && !(asksKeys && !keys && keys !== null) ? (
                       <View style={styles.bar}>
                         <Copy>{t("mobileImport.createColumns")}</Copy>
                         <Switch accessibilityLabel={t("mobileImport.createColumns")} value={createColumns} onValueChange={setCreateColumns} />
@@ -472,6 +503,7 @@ function ImportFlow({
                     ) : (
                       <Copy>{t("common.loading")}</Copy>
                     )}
+                    {keys && <KeyChoice preview={keys} keep={keepKeys} choose={setKeepKeys} Copy={Copy} Option={KeyOption} />}
                   </>
                 )}
               </View>
@@ -574,6 +606,37 @@ function DestinationRow({
         <Copy>{label}</Copy>
         <Text allowFontScaling={false} style={{ color: colors.labelSecondary[scheme], fontSize: typography.propertyValue.size * fontScale }}>
           {path}
+        </Text>
+      </View>
+    </Pressable>
+  );
+}
+
+function KeyOption({ label, detail, checked, disabled, onPress }: { label: string; detail: string; checked: boolean; disabled: boolean; onPress(): void }) {
+  const { scheme } = useAccountPresentation();
+  const { fontScale } = useWindowDimensions();
+  return (
+    <Pressable
+      accessibilityRole="radio"
+      accessibilityLabel={label + ", " + detail}
+      accessibilityState={{ checked, disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.destinationRow,
+        {
+          opacity: disabled ? 0.5 : 1,
+          paddingStart: space[2],
+          backgroundColor: (pressed ? colors.fillPressed : checked ? colors.fillSelected : colors.background)[scheme],
+          borderColor: (checked ? colors.focusRing : colors.separator)[scheme],
+        },
+      ]}
+    >
+      <SystemSymbol symbol={checked ? "checkmark.circle.fill" : "circle"} color={(checked ? colors.tint : colors.labelSecondary)[scheme]} style={styles.symbol} />
+      <View style={styles.rowCopy}>
+        <Copy>{label}</Copy>
+        <Text allowFontScaling={false} style={{ color: colors.labelSecondary[scheme], fontSize: typography.propertyValue.size * fontScale }}>
+          {detail}
         </Text>
       </View>
     </Pressable>
@@ -686,7 +749,8 @@ function JobDetails({
           {sending && percent !== undefined && percent < 100 && <Copy>{t("fileImport.uploading", { percent })}</Copy>}
         </>
       )}
-      {detail && (!row.retryPaused || row.reason === "diskFull") && <Copy>{detail}</Copy>}
+      {row.refusedKeys && <RefusedKeyList keys={row.refusedKeys} Copy={Copy} />}
+      {detail && !row.refusedKeys && (!row.retryPaused || row.reason === "diskFull") && <Copy>{detail}</Copy>}
       {row.undoCounts && (
         <>
           <Copy>{t("mobileImport.undoTrashed", { count: row.undoCounts.trashed })}</Copy>
@@ -699,6 +763,7 @@ function JobDetails({
       {csv && (
         <>
           <Copy>{t("import.done", { count: csv.imported })}</Copy>
+          {!!csv.keptKeys && <Copy>{t("mobileImport.keptKeys", { count: csv.keptKeys })}</Copy>}
           {!!csv.createdColumns.length && <Copy>{t("import.created", { names: csv.createdColumns.join(", ") })}</Copy>}
           {!!csv.ignoredColumns.length && <Copy>{t("import.ignored", { names: csv.ignoredColumns.join(", ") })}</Copy>}
         </>

@@ -6,12 +6,13 @@ export const maxCsvBytes = 5 * 1024 * 1024;
 export type Property = { name: string; type: string };
 export type Mapping = { header: string; target?: Property; action: "match" | "create" | "ignore" };
 
-export function csvBody(csv: string, createColumns: boolean) {
-  return { csv, createColumns };
+/** `keepKeys`: whether the rows keep the keys (WEB-7) the file has. Left out by an import from before it was asked. */
+export function csvBody(csv: string, createColumns: boolean, keepKeys?: boolean) {
+  return { csv, createColumns, ...(keepKeys !== undefined && { keepKeys }) };
 }
 
 export function readCsv(csv: string): { error: "emptyCsv" | "csvTooLarge" | "tooManyRows" } | { rows: string[][] } {
-  if (new TextEncoder().encode(JSON.stringify(csvBody(csv, false))).length > maxCsvBytes) return { error: "csvTooLarge" };
+  if (new TextEncoder().encode(JSON.stringify(csvBody(csv, false, false))).length > maxCsvBytes) return { error: "csvTooLarge" };
   const source = csv.replace(/^\uFEFF/, "");
   const firstLine = source.slice(0, source.search(/\r?\n|$/));
   const count = (c: string) => firstLine.split(c).length;
@@ -110,17 +111,34 @@ function inferType(lines: string[][], index: number) {
   return "text";
 }
 
-export function mapCsv([header = [], ...lines]: string[][], properties: readonly Property[], createColumns: boolean): Mapping[] {
+/** Whether the file has a column named like an ID column, whose keys its rows could keep. */
+export const hasKeyColumn = ([header = []]: string[][], properties: readonly Property[]) =>
+  properties.some(({ name, type }) => type === "unique_id" && header.some((column) => nameKey(column) === nameKey(name)));
+
+export function mapCsv([header = [], ...lines]: string[][], properties: readonly Property[], createColumns: boolean, keepKeys?: boolean): Mapping[] {
   const title = properties.find(({ type }) => type === "title");
   if (!title) return [];
   const byName = new Map(properties.map((property) => [nameKey(property.name), property]));
   const titleIndex = header.findIndex((column) => nameKey(column) === nameKey(title.name));
+  const known = (column: string) => byName.get(nameKey(column));
+  const isId = (column: string) => known(column)?.type === "unique_id";
+  let titleAt = Math.max(0, titleIndex);
+  if (titleIndex < 0 && keepKeys !== undefined && isId(header[0] ?? "")) {
+    // "ID, Status, Summary": the first column that is none of the database's, else the first that holds no keys.
+    const other = header.findIndex((column) => column.trim() && !known(column));
+    titleAt = Math.max(other >= 0 ? other : header.findIndex((column) => !isId(column)), 0);
+  }
+  const keyed = new Set<Property>();
   return header.map((column, index) => {
     const header = column.trim();
     const key = nameKey(header);
-    if (index === Math.max(0, titleIndex)) return { header, target: title, action: "match" };
+    if (index === titleAt) return { header, target: title, action: "match" };
     const property = byName.get(key);
     if (property && property.type !== "title" && writable.has(property.type)) return { header, target: property, action: "match" };
+    if (keepKeys && property?.type === "unique_id" && !keyed.has(property)) {
+      keyed.add(property);
+      return { header, target: property, action: "match" };
+    }
     if (property || !header || !createColumns) return { header, action: "ignore" };
     byName.set(key, title);
     return { header, target: { name: header.slice(0, 100), type: inferType(lines, index) }, action: "create" };

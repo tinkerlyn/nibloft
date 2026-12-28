@@ -628,6 +628,8 @@ export const fr: Messages = {
   "mobileImport.interrupted": "La connexion a été interrompue. L’iPad réessaiera après la reconnexion.",
   "mobileImport.jobListFailed": "Impossible d’actualiser les importations récentes. Les tâches enregistrées sur cet iPad sont affichées.",
   "mobileImport.jobUnavailable": "Le serveur n’a plus la progression de cette tâche. Vérifiez les éléments importés à la destination.",
+  "mobileImport.keptKeys": { one: "{count} ligne a gardé sa clé.", other: "{count} lignes ont gardé leur clé." },
+  "mobileImport.keysUnchecked": "Impossible de vérifier les clés du fichier. Réessayez.",
   "mobileImport.mapping": "Correspondance des colonnes",
   "mobileImport.mappingIgnore": "Ignorer cette colonne",
   "mobileImport.mappingMatch": "Utiliser {name} ({type})",

@@ -15,7 +15,7 @@ import { ConnectionError } from "../../src/connection/errors";
 import { accountKey } from "../../src/connection/types";
 import { DatabaseReplica } from "../../src/database/model/replica";
 import { databaseTransport } from "../../src/database/model/wire";
-import { databaseSchema, importApi } from "../../src/import/api";
+import { checkKeys, databaseSchema, importApi } from "../../src/import/api";
 import { mapCsv, readCsv } from "../../src/import/csv";
 import { ImportJobs, fileUndoAvailable, uuid7 } from "../../src/import/jobs";
 import { ImportJournal } from "../../src/import/journal";
@@ -678,3 +678,72 @@ it("replays an accepted upload after the write recording the reply is interrupte
     { title: "Second", count: 1 },
   ]);
 }, 120_000);
+
+it("keeps the keys of a CSV file, once, and refuses one with a key that is used, with its line", async () => {
+  const f = await fixture();
+  const { browser } = f;
+  const space = await browser.personalWorkspace();
+  const database = async (title) => ok(await browser.post("/api/databases", { workspaceId: space, parentId: null, title })).database.id;
+  const column = async (id, body) => ok(await browser.post(`/api/databases/${id}/properties`, body)).property.id;
+  const [projects, tasks] = [await database("Projects"), await database("Tasks")];
+  const key = await column(projects, { name: "Key", type: "text" });
+  const ref = await column(tasks, { name: "ID", type: "unique_id" });
+  const project = await column(tasks, { name: "Project", type: "relation", config: { databaseId: projects } });
+  ok(await browser.post(`/api/databases/${projects}/rows`, { title: "Website", values: { [key]: "WEB" } }));
+  ok(await browser.put(`/api/databases/${tasks}/properties/${ref}/meaning`, { numberBy: { relationPropertyId: project, keyPropertyId: key } }));
+  const owner = await f.signIn(f.instance.cookie);
+  const { signal } = new AbortController();
+  const kept = async () =>
+    ok(await browser.get(`/api/databases/${tasks}`))
+      .database.rows.map((row) => [row.title, row.keys?.[ref] ?? null])
+      .sort();
+  const schema = await databaseSchema(owner.remote, tasks, true, signal);
+  expect(schema.role).toBe("full");
+
+  const csv = "ID,Project,Summary\nWEB-7,Website,Header\n,Website,Footer";
+  expect(await checkKeys(owner.remote, tasks, csv, signal)).toEqual({ columns: ["ID"], kept: 1, without: 1, problems: [] });
+  expect(await kept()).toEqual([]);
+  const jobs = await owner.open();
+  const file = await owner.stage([["tasks.csv", csv]]);
+  const destination = { workspaceId: space, parentId: tasks, databaseId: tasks };
+  // The answer is lost: the same job goes out again and nothing is imported twice.
+  let lose = true;
+  f.hooks.request = async (request, send) => {
+    const response = await send();
+    if (lose && request.url.endsWith("/import")) {
+      lose = false;
+      throw new ConnectionError("timeout", { delivery: "unknown" });
+    }
+    return response;
+  };
+  await jobs.start(file.id, destination, file.files, true, true);
+  expect(jobs.getSnapshot()[0]).toMatchObject({ state: "sending", keepKeys: true });
+  f.turn();
+  await jobs.tick();
+  expect(jobs.getSnapshot()[0]).toMatchObject({ state: "done", csv: { imported: 2, keptKeys: 1, createdColumns: [] } });
+  expect(await kept()).toEqual([
+    ["Footer", "WEB-8"],
+    ["Header", "WEB-7"],
+  ]);
+  // The preview names the columns as the server used them.
+  expect(mapCsv(readCsv(csv).rows, schema.properties, true, true).map(({ target }) => target?.name)).toEqual(["ID", "Project", schema.properties.find((p) => p.type === "title").name]);
+
+  const again = "ID,Project,Summary\nWEB-20,Website,New\nWEB-7,Website,Copy\nAPP-1,Website,Foreign";
+  const { problems } = await checkKeys(owner.remote, tasks, again, signal);
+  expect(problems).toEqual([
+    { key: "WEB-7", problem: "taken", column: "ID", line: 3 },
+    { key: "APP-1", problem: "project", column: "ID", line: 4 },
+  ]);
+  const refused = await owner.stage([["more.csv", again]]);
+  await jobs.start(refused.id, destination, refused.files, true, true);
+  const failed = jobs.getSnapshot().find(({ id }) => id === refused.id);
+  expect(failed).toMatchObject({ state: "failed", errorCode: "keys_refused", refusedKeys: { total: 2, rows: problems } });
+  expect(await kept()).toHaveLength(2);
+
+  // Somebody who may only edit isn't asked, and can't keep keys: a changed app gets the browser's refusal.
+  const editor = await inviteUser(f.instance.app, browser, { name: "Editor", email: "editor@example.test", password: "editor-password" });
+  ok(await browser.put(`/api/pages/${tasks}/shares`, { userId: await editor.id(), role: "editor" }));
+  const device = await f.signIn(editor.cookie);
+  expect((await databaseSchema(device.remote, tasks, true, signal)).role).toBe("editor");
+  await expect(checkKeys(device.remote, tasks, csv, signal)).rejects.toMatchObject({ details: { status: 403, serverCode: "keys_need_full" } });
+});

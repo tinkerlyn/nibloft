@@ -3,6 +3,7 @@ import { ConnectionError, record } from "../connection/errors";
 import { accountKey, type AccountIdentity } from "../connection/types";
 import type { FileImportJob, FileImportStatus } from "../reuse/fileImport";
 import { csvBody, type Property } from "./csv";
+import { keyImportPreviewSchema, type KeyImportPreview } from "../reuse/rowKeys";
 import { maxUploadBytes, type CsvResult, type ImportRecord, type Source, type UndoResult, type WriteAttempt } from "./jobs";
 import { fileSelectionError } from "./sources";
 
@@ -42,10 +43,11 @@ function jobFrom(value: unknown, workspaceId: string): FileImportJob {
 
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every((part) => typeof part === "string");
 
-export type SchemaPreview = { properties: Property[]; limited: boolean };
+export type SchemaPreview = { properties: Property[]; limited: boolean; /** What the person may do with the whole database. Absent with `limited`. */ role?: "editor" | "full" };
 
 export async function databaseSchema(remote: Remote, id: string, projection: boolean, signal: AbortSignal): Promise<SchemaPreview> {
   let properties: unknown;
+  let role: SchemaPreview["role"];
   if (projection) {
     const path = mobileApiPrefix + "/database/projection" + query("databaseId", id) + "&limit=1";
     const { changes } = record(data(await remote.request(path, { signal })));
@@ -53,6 +55,7 @@ export async function databaseSchema(remote: Remote, id: string, projection: boo
     const frame = record(change?.frame);
     if (frame.databaseId !== id || record(frame.database).locked || !["editor", "full"].includes(String(frame.role))) throw new ConnectionError("forbidden");
     properties = frame.properties;
+    role = frame.role as SchemaPreview["role"];
   } else {
     // S12b installations can return the names and types via JSON export.
     // That shape excludes button properties and does not report structure locks.
@@ -73,7 +76,23 @@ export async function databaseSchema(remote: Remote, id: string, projection: boo
     if (typeof name !== "string" || typeof type !== "string") throw new ConnectionError("malformed");
     return { name, type };
   });
-  return { properties: columns, limited: !projection };
+  return { properties: columns, limited: !projection, ...(role && { role }) };
+}
+
+/** What the keys in the file would give. Only the server knows which are free: it is asked before the import, and nothing is written. */
+export async function checkKeys(remote: Remote, databaseId: string, csv: string, signal: AbortSignal): Promise<KeyImportPreview> {
+  const answer = data(
+    await remote.request(databaseRoute(databaseId) + "/import/keys", {
+      method: "POST",
+      body: csvBody(csv, true),
+      signal,
+      timeoutMs: 120_000,
+      maxResponseBytes: 16 * 1024 * 1024,
+    }),
+  );
+  const preview = keyImportPreviewSchema.safeParse(answer);
+  if (!preview.success) throw new ConnectionError("malformed");
+  return preview.data;
 }
 
 export function importUploadTimeout(files: readonly Source[]) {
@@ -111,13 +130,14 @@ export function importApi(
         const result = data(
           await remote.request<CsvResult>(databaseRoute(databaseId) + "/import", {
             method: "POST",
-            body: csvBody(csv, row.createColumns ?? true),
+            body: csvBody(csv, row.createColumns ?? true, row.keepKeys),
             signal,
             contentWrite,
             timeoutMs: 120_000,
           }),
         );
-        if (!Number.isSafeInteger(result.imported) || result.imported < 0 || !strings(result.createdColumns) || !strings(result.ignoredColumns))
+        if (!Number.isSafeInteger(result.imported) || result.imported < 0 || !strings(result.createdColumns) || !strings(result.ignoredColumns) ||
+          (result.keptKeys !== undefined && !Number.isSafeInteger(result.keptKeys)))
           throw new ConnectionError("malformed");
         return { csv: result };
       }

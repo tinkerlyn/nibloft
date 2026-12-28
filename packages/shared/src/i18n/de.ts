@@ -632,6 +632,8 @@ export const de: Catalogue = {
   "mobileImport.interrupted": "Die Verbindung wurde unterbrochen. Das iPad versucht es erneut, sobald die Verbindung wieder da ist.",
   "mobileImport.jobListFailed": "Die letzten Importe konnten nicht aktualisiert werden. Die auf diesem iPad gespeicherten Importe werden angezeigt.",
   "mobileImport.jobUnavailable": "Der Server hat keinen Fortschrittsstand für diesen Import mehr. Prüfe das Ziel auf importierte Inhalte.",
+  "mobileImport.keptKeys": { one: "{count} Zeile hat ihren Schlüssel behalten.", other: "{count} Zeilen haben ihre Schlüssel behalten." },
+  "mobileImport.keysUnchecked": "Die Schlüssel in der Datei konnten nicht geprüft werden. Versuche es noch einmal.",
   "mobileImport.mapping": "Spaltenzuordnung",
   "mobileImport.mappingIgnore": "Diese Spalte überspringen",
   "mobileImport.mappingMatch": "{name} verwenden ({type})",

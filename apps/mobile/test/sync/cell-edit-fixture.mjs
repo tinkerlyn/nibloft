@@ -8,6 +8,7 @@ import { ConnectionClient, mobileApiPrefix } from "../../src/connection/client";
 import { ConnectionError } from "../../src/connection/errors";
 import { DatabaseModel } from "../../src/database/model";
 import { databaseTransport } from "../../src/database/model/wire";
+import { uuid7 } from "../../src/import/jobs";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine } from "../../src/sync";
 import { connectionTransport } from "../../src/sync/wire";
@@ -164,6 +165,7 @@ export async function fixture(cleanup, { legacy = false, devicePolicy = true, mi
       sync: engine,
       transport: databaseTransport(client, identity),
       plugins: () => [{ id: "rating", enabled: true }],
+      newId: () => uuid7(randomUUID(), Date.now()),
     });
     return { replica, engine, transport, model, manager };
   }

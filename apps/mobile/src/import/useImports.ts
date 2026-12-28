@@ -59,5 +59,5 @@ export function useImports(
     const available = importOptions(committed, role, capability);
     return (destination.databaseId ? available.csv : available.files).some((option) => sameDestination(option, destination));
   }
-  return { ...options, online, runtime: enabled ? runtime : undefined, projection: server?.descriptor.operations.database?.projection === true, canWrite };
+  return { ...options, online, runtime: enabled ? runtime : undefined, projection: server?.descriptor.operations.database?.projection === true, itemKeys: server?.descriptor.operations.database?.itemKeys === true, canWrite };
 }

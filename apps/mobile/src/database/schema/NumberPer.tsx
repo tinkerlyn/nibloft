@@ -94,8 +94,6 @@ export function NumberPer({
       clearTimeout(timer);
       controller.abort();
     };
-    // `words` only translates.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [asked, asking, databaseId, model, online, property.id]);
 
   const waiting = unsent.has(property.id) || (!!relation && unsent.has(relation.id));

@@ -68,18 +68,19 @@ export const refusedKeySchema = z.object({
   line: z.number().int().positive().optional(),
 }) satisfies z.ZodType<RefusedKey>;
 
-export function keyProblemText({ key, problem, column }: RefusedKey): string {
+/** `say`: another catalogue than the one of the page, for the iPad app, where each account has its language. */
+export function keyProblemText({ key, problem, column }: RefusedKey, say: typeof t = t): string {
   switch (problem) {
     case "taken":
-      return t("error.keyTaken", { key });
+      return say("error.keyTaken", { key });
     case "twice":
-      return t("error.keyTwice", { key });
+      return say("error.keyTwice", { key });
     case "project":
-      return t("error.keyProject", { key });
+      return say("error.keyProject", { key });
     case "paused":
-      return t("numberPer.paused");
+      return say("numberPer.paused");
     case "format":
-      return t("error.keyFormat", { key, name: column });
+      return say("error.keyFormat", { key, name: column });
   }
 }
 
