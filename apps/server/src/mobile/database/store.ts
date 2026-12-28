@@ -54,7 +54,7 @@ type Revisions = {
 };
 
 /** Of what a device has. Raised when frames change their form: every device then loads its copies again completely. */
-const FORMAT = 5;
+const FORMAT = 6;
 
 interface Checkpoint extends Environment {
   format: typeof FORMAT;

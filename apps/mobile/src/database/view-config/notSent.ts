@@ -23,7 +23,7 @@ const labels: Record<string, Parameters<Translate>[0]> = {
   "config:timelineScale": "view.layout",
 };
 
-export function describeViewFailure({ reason, values, outcome }: NotSent, command: ViewCommand, title: string | undefined, t: Translate) {
+export function describeViewFailure({ reason, values, outcome, filterRows }: NotSent, command: ViewCommand, title: string | undefined, t: Translate) {
   const keys = Object.keys(values).map((field) => labels[field] ?? "mobileView.settings");
   const label =
     command.type === "view.create"
@@ -41,7 +41,7 @@ export function describeViewFailure({ reason, values, outcome }: NotSent, comman
     title: title ?? t("view.tabs"),
     label,
     message,
-    intent: command.type === "view.create" ? command.payload.name : typeof name?.intent === "string" ? name.intent : undefined,
+    intent: command.type === "view.create" ? command.payload.name : typeof name?.intent === "string" ? name.intent : filterRows?.map((title) => title.trim() || t("common.untitled")).join(", "),
     current: typeof name?.current === "string" ? name.current : undefined,
     canRetry: !deleted && reason !== "target_deleted" && reason !== "not_found",
     copyText: undefined,

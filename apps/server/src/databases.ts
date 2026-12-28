@@ -24,7 +24,10 @@ import {
   PEOPLE_TYPES,
   THIS_PAGE,
   filterText,
+  FOUND_ROWS,
   viewFilters,
+  searchableRow,
+  searchRows,
   type FoundRow,
   type RelatedRow,
   type RollupValue,
@@ -58,6 +61,7 @@ import { attachments, databaseProperties, databaseViews, pages, users } from "./
 import { columnName, computedCells, computingOutside, stampOf, turnNow, type Pass, type Spend } from "./formula-turns.js";
 import { HttpError } from "./http.js";
 import { addKeys, onlyKeys, settleKeys } from "./item-keys.js";
+import { findByKey } from "./key-lookup.js";
 import { databaseAccess, getChain, getPageRole, isTrashed, requirePageRole, type DatabaseAccess } from "./permissions.js";
 import { pluginFormulaPolicy, requirePluginRequestPage, withPluginFormulaScope } from "./plugin-policy.js";
 import { effectivePolicy, workspaceScope } from "./policy.js";
@@ -181,11 +185,25 @@ export function createDatabase(db: Db, input: { workspaceId: string; parentId: s
   return db.transaction((tx) => {
     const id = randomUUID();
     tx.insert(pages)
-      .values({ id, kind: "database", workspaceId: input.workspaceId, parentId: input.parentId, title: input.title, position: input.position, createdBy: input.userId })
+      .values({
+        id,
+        kind: "database",
+        workspaceId: input.workspaceId,
+        parentId: input.parentId,
+        title: input.title,
+        position: input.position,
+        createdBy: input.userId,
+      })
       .run();
-    tx.insert(databaseProperties).values({ id: randomUUID(), databaseId: id, name: t("database.defaultTitle"), type: "title", position: 0 }).run();
-    tx.insert(databaseProperties).values({ id: randomUUID(), databaseId: id, name: t("database.defaultTags"), type: "multi_select", config: { options: [] }, position: 1 }).run();
-    tx.insert(databaseViews).values({ id: randomUUID(), databaseId: id, name: t("view.defaultTable"), type: "table", position: 0 }).run();
+    tx.insert(databaseProperties)
+      .values({ id: randomUUID(), databaseId: id, name: t("database.defaultTitle"), type: "title", position: 0 })
+      .run();
+    tx.insert(databaseProperties)
+      .values({ id: randomUUID(), databaseId: id, name: t("database.defaultTags"), type: "multi_select", config: { options: [] }, position: 1 })
+      .run();
+    tx.insert(databaseViews)
+      .values({ id: randomUUID(), databaseId: id, name: t("view.defaultTable"), type: "table", position: 0 })
+      .run();
     return id;
   });
 }
@@ -227,7 +245,11 @@ export const liveRowsNamed = (databaseId: string, ids: Iterable<string>, include
 
 /** One row of a database (not a template, not in the trash), without reading the others. */
 export function getRowPage(db: DbLike, databaseId: string, rowId: string): RowPage | undefined {
-  return db.select(rowPageColumns).from(pages).where(and(eq(pages.id, rowId), liveRowOf(databaseId))).get();
+  return db
+    .select(rowPageColumns)
+    .from(pages)
+    .where(and(eq(pages.id, rowId), liveRowOf(databaseId)))
+    .get();
 }
 
 export function listRowPages(
@@ -306,7 +328,12 @@ export function collectPeople(
   }
   const people: Record<string, string> = {};
   if (personIds.size) {
-    for (const u of db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, [...personIds])).all()) people[u.id] = u.name;
+    for (const u of db
+      .select({ id: users.id, name: users.name })
+      .from(users)
+      .where(inArray(users.id, [...personIds]))
+      .all())
+      people[u.id] = u.name;
   }
   return people;
 }
@@ -346,14 +373,29 @@ export function loadDecided(db: Db, page: PageMeta, role: PageRole, canRead: Can
   const people = collectPeople(db, properties, rows, rollupTargets);
   const templates = listRowTemplates(db, page.id);
   const defaultTemplateId = templates.some((t) => t.id === page.defaultTemplateId) ? page.defaultTemplateId : null;
-  const data: DatabaseData = { id: page.id, title: page.title, icon: page.icon, role, locked: page.locked, properties, views, rows, people, related, rollupTargets, templates, defaultTemplateId, ...(linked ? { linked } : {}) };
+  const data: DatabaseData = {
+    id: page.id,
+    title: page.title,
+    icon: page.icon,
+    role,
+    locked: page.locked,
+    properties,
+    views,
+    rows,
+    people,
+    related,
+    rollupTargets,
+    templates,
+    defaultTemplateId,
+    ...(linked ? { linked } : {}),
+  };
   return { data, undecided };
 }
 
 /**
  * The rows that filters of views name by their ids, with their titles, and the page the views lie on if a relation can
  * name it: those of them this reader can read, without those in `known`. A filter that names another one doesn't say
- * whether it is hidden, in the trash or gone.
+ * whether it is hidden, in the trash or gone. `numbered` hears of the number of each, and of its column as this reader gets it.
  */
 export function namedInFilters(
   db: DbLike,
@@ -362,6 +404,7 @@ export function namedInFilters(
   canRead: CanRead,
   known: Record<string, RelatedRow>,
   page?: string,
+  numbered?: (rowId: string, column: DatabaseProperty, number: CellValue) => void,
 ): Record<string, RelatedRow> {
   const wanted = new Map<string, Set<string>>();
   const relations = new Map(properties.flatMap((p) => (p.type === "relation" && p.config.databaseId ? [[p.id, p.config.databaseId] as const] : [])));
@@ -390,7 +433,8 @@ export function namedInFilters(
       rows.map(({ id }) => id),
     );
     for (const { id, title, icon, pageType } of rows) {
-      const { keys } = keysOf(id);
+      const { keys, column, number } = keysOf(id);
+      if (column && number != null) numbered?.(id, column, number);
       named[id] = { title, icon, pageType: pageType ?? "document", databaseId, ...(keys && { keys }) };
     }
   }
@@ -401,7 +445,12 @@ export function namedInFilters(
  * The present keys of rows for this reader, who may read them, and `key`: the text of the first ID column they get
  * (WEB-12, TASK-12). `ids`: only these rows; all of them is for somebody who reads the whole database.
  */
-function rowKeysFor(db: DbLike, databaseId: string, canRead: CanRead, ids?: string[]): (rowId: string) => { keys?: RowKeys; key?: string } {
+function rowKeysFor(
+  db: DbLike,
+  databaseId: string,
+  canRead: CanRead,
+  ids?: string[],
+): (rowId: string) => { keys?: RowKeys; key?: string; column?: DatabaseProperty; number?: CellValue } {
   const all = listProperties(db, databaseId);
   const idColumns = all.filter((p) => p.type === "unique_id");
   if (!idColumns.length || (ids && !ids.length)) return () => ({});
@@ -438,25 +487,16 @@ function rowKeysFor(db: DbLike, databaseId: string, canRead: CanRead, ids?: stri
     const keys = onlyKeys(row.keys, (id) => columns.some((p) => p.id === id));
     const number = row.values[first.id];
     const key = number == null ? "" : rowKeyText(first.config, number, keys?.[first.id]);
-    return { ...(keys && { keys }), ...(key && { key }) };
+    return { ...(keys && { keys }), ...(key && { key }), column: first, number };
   };
 }
-
-/** Rows a picker of related rows offers at once. */
-const FOUND_ROWS = 20;
 
 /**
  * The rows of a database whose title or present key (WEB-12) contains a text, as text filters compare it: the one with that
  * very title or key first, then those that begin with it, then in the order of the database. Null: this person can read none of it.
- * `named`: the rows that the text is a key of, also a former one, as far as this person may know it (key-lookup.ts).
+ * A row that the text is a key of comes first too, also a former key, as far as this person may know it (`findByKey`).
  */
-export function findRows(
-  db: DbLike,
-  userId: string,
-  databaseId: string,
-  text: string,
-  named: ReadonlySet<string> = new Set(),
-): { rows: FoundRow[]; more: boolean } | null {
+export function findRows(db: DbLike, userId: string, databaseId: string, text: string): { rows: FoundRow[]; more: boolean } | null {
   const access = databaseAccess(db, userId, databaseId);
   if (!access) return null;
   const wanted = filterText(text);
@@ -472,20 +512,16 @@ export function findRows(
     .limit(wanted ? -1 : FOUND_ROWS + 1)
     .all();
   const keysOf = rowKeysFor(db, databaseId, canRead, wanted ? readable : rows.map(({ id }) => id));
-  const ranks: (typeof rows)[] = [[], [], []];
-  const rank = (text: string) => (text === wanted ? 0 : text.startsWith(wanted) ? 1 : text.includes(wanted) ? 2 : 3);
-  for (const row of rows) {
-    const at = !wanted || named.has(row.id) ? 0 : Math.min(rank(filterText(row.title)), rank(filterText(keysOf(row.id).key ?? "")));
-    ranks[at]?.push(row);
-  }
-  const found = ranks.flat();
-  return {
-    rows: found.slice(0, FOUND_ROWS).map((row) => {
+  const named = new Set(findByKey(db, userId, text, { databaseId }).map(({ id }) => id));
+  const { rows: found, more } = searchRows(
+    rows.map((row) => {
       const { key } = keysOf(row.id);
-      return { ...row, pageType: row.pageType ?? "document", ...(key && { key }) };
+      const searchable = searchableRow({ ...row, pageType: row.pageType ?? "document", ...(key && { key }) });
+      return named.has(row.id) ? { ...searchable, keyText: wanted } : searchable;
     }),
-    more: found.length > FOUND_ROWS,
-  };
+    wanted,
+  );
+  return { rows: found.map(({ titleText: _title, keyText: _key, ...row }) => row), more };
 }
 
 /** Formulas that read the clock give another result as time passes. */
@@ -553,7 +589,9 @@ export function databaseVersion(db: DbLike, page: Pick<PageMeta, "id">, role: Pa
 
 /** Row templates of a database, in the order they were made. */
 function rowTemplates(db: DbLike, databaseId: string, id?: string) {
-  return db.select({ id: pages.id, title: pages.title, icon: pages.icon }).from(pages)
+  return db
+    .select({ id: pages.id, title: pages.title, icon: pages.icon })
+    .from(pages)
     .where(and(eq(pages.parentId, databaseId), eq(pages.kind, "row"), eq(pages.template, true), isNull(pages.deletedAt), id ? eq(pages.id, id) : undefined));
 }
 
@@ -573,10 +611,17 @@ export function addImagePreviews(db: DbLike, rows: DatabaseRow[]) {
   const found = db
     .select({
       id: pages.id,
-      src: sql<string | null>`(select j.value from json_tree(${pages.contentJson}) j where j.key = 'src' and j.type = 'text' and j.path like '%.attrs' limit 1)`,
+      src: sql<
+        string | null
+      >`(select j.value from json_tree(${pages.contentJson}) j where j.key = 'src' and j.type = 'text' and j.path like '%.attrs' limit 1)`,
     })
     .from(pages)
-    .where(inArray(pages.id, missing.map((r) => r.id)))
+    .where(
+      inArray(
+        pages.id,
+        missing.map((r) => r.id),
+      ),
+    )
     .all();
   const byId = new Map(found.map((f) => [f.id, f.src]));
   for (const r of missing) r.cover = byId.get(r.id) ?? null;
@@ -602,11 +647,7 @@ interface EnrichOptions {
 /** Stands for the values of a row, to tell whether what was computed from them still holds. */
 const ownStamp = (row: EvaluationRow) => stampOf([row.title, row.values, row.keys]);
 
-export type RecomputeDatabaseClock = (
-  at: number,
-  columns: ReadonlySet<string>,
-  relatedColumns: ReadonlyMap<string, ReadonlySet<string>>,
-) => DatabaseRow[];
+export type RecomputeDatabaseClock = (at: number, columns: ReadonlySet<string>, relatedColumns: ReadonlyMap<string, ReadonlySet<string>>) => DatabaseRow[];
 
 /**
  * Fills relation, rollup and formula cells. Relations keep only live rows of databases the reader can see; rollups follow
@@ -653,22 +694,29 @@ export function enrichRows(
   const target = (databaseId: string) => {
     const cached = targetCache.get(databaseId);
     if (cached) return cached;
-    const isDatabase = db.select({ id: pages.id }).from(pages).where(and(eq(pages.id, databaseId), eq(pages.kind, "database"), isNull(pages.deletedAt))).get();
+    const isDatabase = db
+      .select({ id: pages.id })
+      .from(pages)
+      .where(and(eq(pages.id, databaseId), eq(pages.kind, "database"), isNull(pages.deletedAt)))
+      .get();
     let result: EvaluationInput<Target>;
     if (!isDatabase) result = { kind: "empty" };
     else if (!canRead(databaseId)) result = { kind: "redacted" };
     else {
       // Only the rows that are named and may be read: a reader of a part of a large database gets no other near.
       const ids = [...(referenced.get(databaseId) ?? [])].filter((id) => canRead.row(databaseId, id));
-      const { properties: props, rows: targetRows } = relatedEvaluation ? relatedEvaluation.load(databaseId, ids) : (() => {
-        const properties = listProperties(db, databaseId);
-        return { properties, rows: ids.length ? listRowPages(db, databaseId, { ids }).map((r) => toRow(r, properties)) : [] };
-      })();
+      const { properties: props, rows: targetRows } = relatedEvaluation
+        ? relatedEvaluation.load(databaseId, ids)
+        : (() => {
+            const properties = listProperties(db, databaseId);
+            return { properties, rows: ids.length ? listRowPages(db, databaseId, { ids }).map((r) => toRow(r, properties)) : [] };
+          })();
       if (project) for (const row of targetRows) project(row, props, databaseId);
       addKeys(db, props, targetRows, canRead);
       const whole = canRead.grants(databaseId) === true;
       // Formulas of either database may read these rows' relations.
-      if (!whole || properties.some((p) => p.type === "formula") || props.some((p) => p.type === "formula")) keepReadableRelations(db, props, targetRows, canRead);
+      if (!whole || properties.some((p) => p.type === "formula") || props.some((p) => p.type === "formula"))
+        keepReadableRelations(db, props, targetRows, canRead);
       const published = whole ? props : narrowRelated(db, databaseId, props, targetRows, canRead);
       const columns = relatedFormulas(derived, databaseId, props, parseCached);
       if (columns.size) {
@@ -708,15 +756,18 @@ export function enrichRows(
     for (const row of rows) {
       const ids = (row.values[prop.id] as string[] | null) ?? [];
       // Access to the database covers its live rows, including those reached by a public link.
-      const live = found?.kind === "available" ? ids.filter((id) => {
-        const target = found.value.rows.get(id)?.row;
-        if (!target) return false;
-        if (!Object.hasOwn(related, id)) {
-          const keys = onlyKeys(target.keys, (column) => sent.has(column));
-          related[id] = { title: target.title, icon: target.icon, pageType: target.pageType, databaseId: databaseId!, ...(keys && { keys }) };
-        }
-        return true;
-      }) : [];
+      const live =
+        found?.kind === "available"
+          ? ids.filter((id) => {
+              const target = found.value.rows.get(id)?.row;
+              if (!target) return false;
+              if (!Object.hasOwn(related, id)) {
+                const keys = onlyKeys(target.keys, (column) => sent.has(column));
+                related[id] = { title: target.title, icon: target.icon, pageType: target.pageType, databaseId: databaseId!, ...(keys && { keys }) };
+              }
+              return true;
+            })
+          : [];
       row.values[prop.id] = live.length ? live : null;
     }
   }
@@ -796,7 +847,12 @@ export function enrichRows(
     withPluginFormulaScope(db, copied[0]?.id, () =>
       evaluateServerDatabaseRows(
         {
-          ...environment, databaseId: "", properties, rows: copied, columns, cells,
+          ...environment,
+          databaseId: "",
+          properties,
+          rows: copied,
+          columns,
+          cells,
           relatedDatabase: (id) => {
             const value = anchored.get(id);
             return value ? { kind: "available", value } : relatedDatabase(id);
@@ -815,7 +871,9 @@ export function enrichRows(
     const found = databaseId ? targetCache.get(databaseId) : undefined;
     return (
       found?.kind === "available" &&
-      ((row.values[config.relationPropertyId!] as string[] | null) ?? []).some((id) => isLimitError(found.value.rows.get(id)?.row.values[config.targetPropertyId!]))
+      ((row.values[config.relationPropertyId!] as string[] | null) ?? []).some((id) =>
+        isLimitError(found.value.rows.get(id)?.row.values[config.targetPropertyId!]),
+      )
     );
   };
   /** The columns computed for a formula column, here and in linked databases, by columnName. */
@@ -823,7 +881,9 @@ export function enrichRows(
     const own = columnsToCompute(properties, [propertyId]);
     const reading = properties.filter((p) => own.has(p.id) || p.type === "relation");
     const linked = [...targetCache].flatMap(([id, found]) =>
-      found.kind === "available" ? [...relatedFormulas(reading, id, found.value.input.properties, parseCached)].map((column) => columnName(linkedTable(id), column)) : [],
+      found.kind === "available"
+        ? [...relatedFormulas(reading, id, found.value.input.properties, parseCached)].map((column) => columnName(linkedTable(id), column))
+        : [],
     );
     return [...[...own].map((column) => columnName(table, column)), ...linked];
   };
@@ -911,16 +971,29 @@ export function keepReadableRelations(db: DbLike, properties: DatabaseProperty[]
   }
 }
 
-function evaluationEnvironment(db: DbLike, timeZone: string, now = turnNow, personName?: ServerEvaluationEnvironment["personName"]): ServerEvaluationEnvironment {
+function evaluationEnvironment(
+  db: DbLike,
+  timeZone: string,
+  now = turnNow,
+  personName?: ServerEvaluationEnvironment["personName"],
+): ServerEvaluationEnvironment {
   let names: Map<string, string> | undefined;
   return {
     locale: currentLocale(),
     timeZone,
     now,
-    personName: personName ?? ((id) => {
-      names ??= new Map(db.select({ id: users.id, name: users.name }).from(users).all().map((u) => [u.id, u.name]));
-      return names.get(id) ?? "";
-    }),
+    personName:
+      personName ??
+      ((id) => {
+        names ??= new Map(
+          db
+            .select({ id: users.id, name: users.name })
+            .from(users)
+            .all()
+            .map((u) => [u.id, u.name]),
+        );
+        return names.get(id) ?? "";
+      }),
     functions: registeredFormulaFunction,
     parse: parseCached,
   };
@@ -981,7 +1054,12 @@ export function checkFormula(properties: DatabaseProperty[], propId: string | nu
  */
 export class InvalidDatabaseCell extends HttpError {
   /** `rowId`: the row, where a write is about several. */
-  constructor(readonly propertyId: string, code: string, message: string, readonly rowId?: string) {
+  constructor(
+    readonly propertyId: string,
+    code: string,
+    message: string,
+    readonly rowId?: string,
+  ) {
     super(400, code, message);
   }
 }
@@ -1039,7 +1117,15 @@ export function validateValues(db: DbLike, properties: DatabaseProperty[], rowId
         ? db
             .select({ id: attachments.id })
             .from(attachments)
-            .where(and(eq(attachments.pageId, rowId), inArray(attachments.id, files.map((f) => f.id))))
+            .where(
+              and(
+                eq(attachments.pageId, rowId),
+                inArray(
+                  attachments.id,
+                  files.map((f) => f.id),
+                ),
+              ),
+            )
             .all()
         : [];
       if (owned.length !== new Set(files.map((f) => f.id)).size) throw new InvalidDatabaseCell(propId, "unknown_file", t("error.unknownFile"));
@@ -1076,7 +1162,10 @@ export function valueToText(value: CellValue, prop: DatabaseProperty): string {
     case "status":
       return opts.get(value as string) ?? "";
     case "multi_select":
-      return (value as string[]).map((v) => opts.get(v) ?? "").filter(Boolean).join(", ");
+      return (value as string[])
+        .map((v) => opts.get(v) ?? "")
+        .filter(Boolean)
+        .join(", ");
     case "date": {
       const d = value as { start: string; end?: string | null };
       return d.end ? `${d.start} → ${d.end}` : d.start;
@@ -1310,7 +1399,17 @@ export function evaluateExpressions(
   const rows = page ? [toRow(page, properties)] : [];
   const all = [...properties, ...temporary];
   if (page) {
-    const { columnsFor } = computingOutside(() => enrichRows(db, all, rows, canRead, { now, columns: columnsToCompute(all, temporary.map((p) => p.id)) }), spend);
+    const { columnsFor } = computingOutside(
+      () =>
+        enrichRows(db, all, rows, canRead, {
+          now,
+          columns: columnsToCompute(
+            all,
+            temporary.map((p) => p.id),
+          ),
+        }),
+      spend,
+    );
     if (reads) for (const { id, config } of temporary) reads(config.expression!, columnsFor?.(id) ?? []);
   }
   for (const { id, config } of temporary)

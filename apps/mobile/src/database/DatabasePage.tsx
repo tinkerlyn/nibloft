@@ -2,6 +2,7 @@ import { rowDefaults } from "./defaults";
 import { FormControls } from "../forms/admin/FormControls";
 import { canConfigureForms } from "../forms/admin/projection";
 import { viewField } from "./view-config/command";
+import { relatedRowsOf } from "./view-config/relatedRows";
 import { ViewControls } from "./view-config/ViewControls";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActionSheetIOS, Alert, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
@@ -119,6 +120,7 @@ function DatabaseView({
     setEditedColumn(undefined);
   }, []);
   const retainDraft = useCallback(() => model?.protectViewing(selection) ?? (() => undefined), [model, selection]);
+  const relatedRows = useMemo(() => model && relatedRowsOf(model, selection, online), [model, online, selection]);
   const latestInfo = useRef(info);
   latestInfo.current = info;
 
@@ -288,12 +290,13 @@ function DatabaseView({
       {model && (
         <PropertySettings {...{ model, selection, info, online, send, visibility, openRow }} column={editedColumn} open={panel === "properties"} onClose={closePanel} />
       )}
-      {canChangeViews && model && (
+      {canChangeViews && model && relatedRows && (
         <ViewControls
           info={info}
           creatable={creatable}
           newId={nativePageId}
           editorOptions={editorOptions}
+          relatedRows={relatedRows}
           open={panel === "settings" ? "menu" : panel === "create" ? "create" : undefined}
           onClose={closePanel}
           submit={async (action) => {

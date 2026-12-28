@@ -40,7 +40,7 @@ them is done.
   blocked"). It is there while dependencies are on; switched off, the filter is skipped, and a public page that has it
   shows no rows.
 - On a public page, a row has the mark when visitors are shown the link, the other row and its status.
-- On the iPad, such views show the same rows, also offline. The filter is made on the web for now, and the mark comes later.
+- On the iPad, such views show the same rows, also offline, and the filter can be set there. The mark comes later.
 
 - Dependencies can't go round in a loop: a row can't end up waiting for itself, directly or through other rows.
 - **When a row's dates move, move the rows it blocks too**: with this box ticked (under the option), moving the end
@@ -94,8 +94,10 @@ fits. For rows that have all of several, add one rule for each to the advanced f
   account. Restored from the trash, the row counts again.
 - On a public page, a filter that names a row which is deleted, or which the person who made the link can't read, shows no
   rows at all, also beside other filters joined by "or".
-- On the iPad, exact filters show the same rows, also offline. They are made on the web for now; the iPad can turn "is"
-  into "is not" and remove them.
+- On the iPad, exact filters are made and changed the same way, also offline, and show the same rows. Offline, the iPad
+  offers all rows of the linked database if you have opened or downloaded that one; otherwise the rows it already has, and
+  it says so. A row that was chosen once keeps its name there without a connection. The iPad shows no views that lie on a
+  page yet, so "This page" is set on the web for now.
 
 ## One entry only
 

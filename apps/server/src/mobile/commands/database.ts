@@ -2,10 +2,12 @@ import {
   hasOptions,
   buttonConfigSchema,
   mergeButtonForm,
+  namedRowCount,
   preservingButtonUpdateInput,
   propertyConfigSchema,
   subItemProps,
   t,
+  VIEW_FILTER_MAX_ROWS,
   viewConfigSchema,
   type MobileDatabaseCommand,
   type MobileCommandTarget,
@@ -415,6 +417,8 @@ export const databaseHandlers: DatabaseHandlers = {
     if (!state.view) throw notFound();
     const merged = settings.length ? { ...state.view.config, ...config } : undefined;
     for (const setting of unset) delete merged![setting];
+    // The command holds only what was changed: together with what the view has, it can be too much.
+    if (merged && namedRowCount(merged) > VIEW_FILTER_MAX_ROWS) throw invalidCommand(t("filter.viewRowsLimit", { max: VIEW_FILTER_MAX_ROWS }));
     updateDatabaseView(tx, actor.userId, databaseId, id, { name, type, position, config: merged });
     recordDatabaseReceipt(ctx, command.id, databaseId, true, owner);
     return viewState(ctx, command.payload).snapshot();

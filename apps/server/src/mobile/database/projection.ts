@@ -321,6 +321,9 @@ export function projectDatabase(
   for (const [id, target] of targets) {
     const rawRows: DatabaseRow[] = [];
     const columns = relatedColumns(id);
+    // The number of each row, whose key (SPR-12) finds it on the device too.
+    const numbered = [...columns.values()].find((p) => p.type === "unique_id");
+    if (numbered) for (const rowId of target.rows.keys()) requireField(target, rowId, numbered.id);
     const disposable = relatedInputs(target, (rowId, databaseId) => result.related[rowId]?.databaseId === databaseId && !!databaseId);
     for (const [rowId, row] of target.rows) {
       const found = result.related[rowId];
@@ -349,17 +352,30 @@ export function projectDatabase(
     for (const [id, name] of Object.entries(collectPeople(db, selected, rawRows))) publishedPeople.set(id, name);
   }
   for (const [id, name] of publishedPeople) collected.push({ type: "person", id, name });
-  // The rows that filters name, for their titles. A slice doesn't send them: `projectDelta` leaves a change of one to the whole.
+  function sendColumn(databaseId: string, column: DatabaseProperty) {
+    const sent = (relatedSchemas[databaseId] ??= []);
+    if (sent.includes(column.id)) return;
+    sent.push(column.id);
+    const schema = collected.find((frame) => frame.type === "relatedSchema" && frame.databaseId === databaseId);
+    if (schema?.type === "relatedSchema") schema.properties = [...schema.properties, column];
+    else collected.push({ type: "relatedSchema", databaseId, properties: [column] });
+  }
+  // The rows that filters name, and the page the views lie on if a relation can name it, for their titles. A slice doesn't send them: `projectDelta` leaves a change of one to the whole.
   if (!slice) {
-    const named = Object.entries(namedInFilters(db, properties, views, canRead, result.related));
+    const numbers = new Map<string, { column: DatabaseProperty; number: CellValue }>();
+    const named = Object.entries(
+      namedInFilters(db, properties, views, canRead, result.related, owner?.pageId, (id, column, number) => numbers.set(id, { column, number })),
+    );
     if (relatedCount + named.length > MAX_ROWS) tooLarge();
     for (const [id, { keys, ...label }] of named) {
       relatedDetails.set(id, { shape: "[]" });
+      const numbered = numbers.get(id);
+      if (numbered) sendColumn(label.databaseId!, numbered.column);
       collected.push({
         type: "relatedRow",
         databaseId: label.databaseId,
         label,
-        raw: { id, title: label.title, values: {}, ...(keys && { keys }), cellAccess: {} },
+        raw: { id, title: label.title, values: numbered ? { [numbered.column.id]: numbered.number } : {}, ...(keys && { keys }), cellAccess: {} },
       });
     }
   }

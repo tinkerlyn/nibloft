@@ -8,9 +8,17 @@ import {
   calcFunctionsFor,
   canGroupBy,
   canSortBy,
+  FILTER_MAX_ROWS,
+  namedRowCount,
+  offersThisPage,
   orderedColumns,
+  THIS_PAGE,
+  VIEW_FILTER_MAX_ROWS,
+  withRowToggled,
   type CalcFunction,
   type DatabaseViewInfo,
+  type FoundRow,
+  type RelatedRow,
   type ViewConfig,
   type ViewSort,
 } from "../../reuse/database";
@@ -20,7 +28,9 @@ import { calendarProperty, calendarPropertyTypes } from "../model/calendar";
 import type { ViewEditorOptions, ViewInfo } from "../model/types";
 import { isNativeView, nativeViewTypes, viewField, type NativeViewType, type ViewPatch } from "./command";
 import { Action, ChoiceField, Field, Heading, InputDraft, InputValidity, SettingsGroup, SettingsRow, styles, type Choice, type OpenPicker } from "./controls";
-import { editorToday, Filters } from "./Filters";
+import { editorToday, Filters, rowName, type FilterSetting } from "./Filters";
+import type { RelatedRows } from "./relatedRows";
+import { RowsPicker } from "./RowsPicker";
 import type { ViewAction } from "./writes";
 
 type Mode = "layout" | "menu" | "rename" | "create" | "filter" | "sort" | "group" | "date" | "columns" | "calculations";
@@ -31,6 +41,8 @@ type Props = {
   newId: () => string;
   submit: (action: ViewAction) => Promise<void>;
   editorOptions: () => Promise<ViewEditorOptions | undefined>;
+  /** The rows of related databases to choose from in filters. */
+  relatedRows: RelatedRows;
 };
 
 function moveItem<T>(list: readonly T[], index: number, step: -1 | 1) {
@@ -59,13 +71,18 @@ export function ViewControls({ open: shown, onClose, ...props }: Props & { open?
   );
 }
 
-function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptions }: Props & { initial: Mode; close: () => void }) {
+function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptions, relatedRows }: Props & { initial: Mode; close: () => void }) {
   const { scheme, t } = useAccountPresentation();
   const { fontScale } = useWindowDimensions();
   const [mode, setMode] = useState(initial);
   const [base] = useState(info.view);
   const [picker, setPicker] = useState<Picker>();
-  const [options, setOptions] = useState<ViewEditorOptions>();
+  const [loaded, setOptions] = useState<ViewEditorOptions>();
+  /** The condition whose rows are being chosen. */
+  const [rowsOf, setRowsOf] = useState<{ setting: FilterSetting; index: number }>();
+  /** The rows chosen here: the copy has the title of one only when something names it already. */
+  const [chosen, setChosen] = useState<Record<string, RelatedRow>>({});
+  const options = loaded && { ...loaded, related: { ...chosen, ...loaded.related } };
   const [draft, setDraft] = useState<ViewConfig>({});
   const [name, setName] = useState(base?.name ?? "");
   const [type, setType] = useState<NativeViewType>("table");
@@ -105,6 +122,7 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
   const dismiss = () => {
     if (busy) return;
     if (picker) setPicker(undefined);
+    else if (rowsOf) setRowsOf(undefined);
     else close();
   };
   const run = async (action: ViewAction) => {
@@ -146,7 +164,7 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
   function updateView(view: DatabaseViewInfo, patch: ViewPatch) {
     const keys = [...Object.keys(patch.config ?? {}).map((key) => "config:" + key), ...(patch.name !== undefined ? ["name"] : [])];
     const expected = Object.fromEntries(keys.map((key) => [key, viewField(view, key)]));
-    return run({ kind: "update", id: view.id, patch, expected, placementId: placementId?.() });
+    return run({ kind: "update", id: view.id, patch, expected, placementId: placementId?.(), ...(Object.keys(chosen).length && { named: chosen }) });
   }
 
   function save() {
@@ -181,6 +199,18 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
   const unusedSorts = sortChoices.filter(({ id }) => !sorts.some(({ propertyId }) => propertyId === id));
   const columns = orderedColumns(props, config.columns).map(({ col }) => col);
   const setSort = (index: number, sort: ViewSort) => update({ sorts: sorts.map((item, i) => (i === index ? sort : item)) });
+  const choose = (databaseId: string, { id, title, icon, pageType }: FoundRow) => setChosen((prior) => ({ ...prior, [id]: { title, icon, pageType, databaseId } }));
+  const condition = rowsOf && config[rowsOf.setting]?.[rowsOf.index];
+  const relation = condition && props.find(({ id, type }) => id === condition.propertyId && type === "relation");
+  const relatedId = relation?.config.databaseId;
+  const pageId = info.schema.linked?.pageId;
+  const rowLimit =
+    (condition?.rowIds?.length ?? 0) >= FILTER_MAX_ROWS
+      ? t("filter.rowsLimit", { max: FILTER_MAX_ROWS })
+      : namedRowCount(config) >= VIEW_FILTER_MAX_ROWS
+        ? t("filter.viewRowsLimit", { max: VIEW_FILTER_MAX_ROWS })
+        : undefined;
+  const picking = !!picker || !!relatedId;
   const separator = { borderColor: colors.separator[scheme] };
   const propertyName = (id: string | null | undefined) => props.find((prop) => prop.id === id)?.name;
   /** The current value shown on each settings row, as in Settings. */
@@ -223,14 +253,14 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
         <NativeSheetContent
           style={styles.sheet}
           prefersLargeDetent={fontScale >= 1.6}
-          acceptsSubmit={!picker && mode !== "menu" && !saveDisabled}
+          acceptsSubmit={!picking && mode !== "menu" && !saveDisabled}
           onSheetCommand={({ nativeEvent }) => (nativeEvent.command === "submit" ? save() : dismiss())}
           onAccessibilityEscape={dismiss}
         >
           <View style={styles.header}>
-            <Action label={t(picker ? "common.back" : "common.cancel")} press={dismiss} disabled={busy} />
-            <Heading>{picker?.label ?? t(labels[mode])}</Heading>
-            {!picker && mode !== "menu" && <Action label={t("common.save")} press={save} disabled={saveDisabled} />}
+            <Action label={t(picking ? "common.back" : "common.cancel")} press={dismiss} disabled={busy} />
+            <Heading>{picker?.label ?? relation?.name ?? t(labels[mode])}</Heading>
+            {!picking && mode !== "menu" && <Action label={t("common.save")} press={save} disabled={saveDisabled} />}
           </View>
           {picker && (
             <FlatList
@@ -250,9 +280,24 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
               )}
             />
           )}
+          {rowsOf && condition && relatedId && options && (
+            <RowsPicker
+              source={relatedRows}
+              propertyId={condition.propertyId}
+              databaseId={relatedId}
+              ids={condition.rowIds ?? []}
+              name={(id) => ({ label: rowName(id, options, t), keyText: id === THIS_PAGE ? undefined : Object.values(options.related[id]?.keys ?? {})[0] })}
+              thisPage={offersThisPage(pageId ? options.related[pageId] : undefined, relatedId)}
+              full={rowLimit}
+              toggle={(id, row) => {
+                if (row) choose(relatedId, row);
+                update({ [rowsOf.setting]: config[rowsOf.setting]?.map((filter, index) => (index === rowsOf.index ? withRowToggled(filter, id) : filter)) });
+              }}
+            />
+          )}
           <ScrollView
-            style={picker ? { display: "none" } : undefined}
-            accessibilityElementsHidden={!!picker}
+            style={picking ? { display: "none" } : undefined}
+            accessibilityElementsHidden={picking}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="interactive"
             contentContainerStyle={styles.content}
@@ -386,6 +431,12 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
                 <Filters
                   properties={props}
                   options={options}
+                  rows={relatedRows}
+                  openRows={(setting, index) => {
+                    Keyboard.dismiss();
+                    setRowsOf({ setting, index });
+                  }}
+                  choose={choose}
                   config={config}
                   creatable={creatable}
                   today={() => editorToday(info.timeZone)}

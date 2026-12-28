@@ -70,6 +70,8 @@ export function databaseDeltaProjection(sqlite: Db["$client"], journal: ReturnTy
     // As in the projection: a placement whose views were never saved shows the first one of the database.
     if (databases.length && selection.owner && !views.length) views = listViews(tx, source, null, 1);
     const named = new Set(views.flatMap((view) => viewFilters(view.config).flatMap((f) => f.rowIds ?? [])));
+    // The page the views lie on, for "this page".
+    if (selection.owner) named.add(selection.owner.pageId);
     if (named.size && events.some((event) => named.has(event.rowId))) return;
     const sourceEvents = events.filter((event) => event.databaseId === source);
     const changed = new Set(sourceEvents.map((event) => event.rowId));

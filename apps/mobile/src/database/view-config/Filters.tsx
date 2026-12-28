@@ -6,7 +6,11 @@ import {
   BLOCKED_FILTER_ID,
   dayIn,
   localDay,
+  dependencyProps,
   FILTER_OPERATORS_BY_KIND,
+  firstOperator,
+  isExactFilter,
+  madeExact,
   NUMBER_OPERATORS,
   formatDateRange,
   formatRelativePeriod,
@@ -14,6 +18,9 @@ import {
   PAGE_TYPES,
   parseNumberInput,
   parseRelativePeriod,
+  RELATION_OPERATORS,
+  relationOperator,
+  relationOperatorKey,
   RELATIVE_DATES,
   RELATIVE_DIRECTIONS,
   RELATIVE_UNITS,
@@ -22,22 +29,44 @@ import {
   orderedOptions,
   THIS_PAGE,
   withFilterOperator,
+  withRelationOperator,
   type DatabaseProperty,
   type FilterKind,
   type FilterOperator,
+  type FoundRow,
+  type RelationOperator,
   type RelativePeriod,
   type ViewConfig,
   type ViewFilter,
 } from "../../reuse/database";
 import type { ViewEditorOptions } from "../model/types";
+import type { Translate } from "../../sidebar/model";
 import { optionName } from "../schema/options";
-import { Action, ChoiceField, Field, Heading, InputDraft, Note, styles, type OpenPicker } from "./controls";
+import { knownFilter } from "./command";
+import { Action, ChoiceField, Field, Heading, InputDraft, Note, styles, ValueButton, type OpenPicker } from "./controls";
+import type { RelatedRows } from "./relatedRows";
+import { MakeExact } from "./RowsPicker";
 
 const day = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+
+export type FilterSetting = "simpleFilters" | "filters";
+
+/** What a row named by a filter is called. Never its id: one without a title is one the web can't name either, or says so. */
+export function rowName(id: string, { related, hiddenRows }: Pick<ViewEditorOptions, "related" | "hiddenRows">, t: Translate): string {
+  if (id === THIS_PAGE) return t("filter.thisPage");
+  const row = related[id];
+  if (row) return row.title.trim() || t("common.untitled");
+  return t(hiddenRows.includes(id) ? "filter.hiddenRow" : "mobileView.rowUnnamed");
+}
 
 type Props = {
   properties: DatabaseProperty[];
   options: ViewEditorOptions;
+  rows: RelatedRows;
+  /** Opens the picker of the rows a condition names. */
+  openRows: (setting: FilterSetting, index: number) => void;
+  /** A row was chosen: its title is kept until the copy brings it. */
+  choose: (databaseId: string, row: FoundRow) => void;
   creatable: readonly string[];
   config: ViewConfig;
   today: () => string;
@@ -45,7 +74,7 @@ type Props = {
   update: (patch: ViewConfig) => void;
 };
 
-export function Filters({ properties, options, creatable, config, today, open, update }: Props) {
+export function Filters({ properties, options, rows: source, openRows, choose, creatable, config, today, open, update }: Props) {
   const { t, scheme } = useAccountPresentation();
   const [ruleKeys, setRuleKeys] = useState(() => ({
     simpleFilters: (config.simpleFilters ?? []).map((_, index) => index),
@@ -56,15 +85,20 @@ export function Filters({ properties, options, creatable, config, today, open, u
   if (pageTypes.length > 1 || [...(config.filters ?? []), ...(config.simpleFilters ?? [])].some(({ propertyId }) => propertyId === PAGE_TYPE_FILTER_ID)) {
     fields.push({ id: PAGE_TYPE_FILTER_ID, label: t("filter.pageType") });
   }
-  // Made on the web until C2.4 offers it here: read, turned around and removed.
-  if ([...(config.filters ?? []), ...(config.simpleFilters ?? [])].some(({ propertyId }) => propertyId === BLOCKED_FILTER_ID)) {
+  // Only with dependencies: without them there is nothing to be blocked by.
+  if (dependencyProps(properties) || [...(config.filters ?? []), ...(config.simpleFilters ?? [])].some(({ propertyId }) => propertyId === BLOCKED_FILTER_ID)) {
     fields.push({ id: BLOCKED_FILTER_ID, label: t("filter.blocked") });
   }
   const kindFor = (id: string): FilterKind =>
     id === PAGE_TYPE_FILTER_ID ? "page_type" : id === BLOCKED_FILTER_ID ? "blocked" : (options.filterKinds[id] ?? "text");
-  const rowName = (id: string) =>
-    id === THIS_PAGE ? t("filter.thisPage") : options.related[id] ? options.related[id].title || t("common.untitled") : t("filter.hiddenRow");
-  const ruleFor = (propertyId: string): ViewFilter => ({ propertyId, operator: FILTER_OPERATORS_BY_KIND[kindFor(propertyId)][0]!, value: null });
+  const ruleFor = (propertyId: string): ViewFilter => ({
+    propertyId,
+    operator: firstOperator(
+      kindFor(propertyId),
+      properties.find(({ id }) => id === propertyId),
+    ),
+    value: null,
+  });
   return (
     <>
       {(["simpleFilters", "filters"] as const).map((setting) => {
@@ -99,21 +133,42 @@ export function Filters({ properties, options, creatable, config, today, open, u
               const kind = kindFor(rule.propertyId);
               const prop = properties.find(({ id }) => id === rule.propertyId);
               const setRule = (replacement: ViewFilter) => set(rules.map((item, i) => (i === index ? replacement : item)));
+              if (!knownFilter(rule)) {
+                return (
+                  <View key={keys[index]} style={[styles.block, { borderColor: colors.separator[scheme] }]}>
+                    <Heading>{t("filter.number", { n: index + 1 })}</Heading>
+                    <Note>{[prop?.name, t("mobileView.keptCondition")].filter(Boolean).join(" · ")}</Note>
+                    <Action label={t("filter.remove")} press={() => remove(index)} />
+                  </View>
+                );
+              }
+              const relation = prop?.type === "relation" ? prop : undefined;
               const choices = advanced ? fields : fields.filter(({ id }) => id === rule.propertyId || !rules.some((item) => item.propertyId === id));
               return (
                 <View key={keys[index]} style={[styles.block, { borderColor: colors.separator[scheme] }]}>
                   <Heading>{t("filter.number", { n: index + 1 })}</Heading>
-                  <ChoiceField label={t("filter.search")} value={rule.propertyId} options={choices} open={open} change={(id) => setRule(ruleFor(id))} />
+                  <ChoiceField label={t("filter.search")} value={rule.propertyId} options={choices} missing={t("mobileDatabase.deletedProperty")} open={open} change={(id) => setRule(ruleFor(id))} />
                   <ChoiceField
                     label={t("filter.condition")}
-                    value={rule.operator}
-                    options={FILTER_OPERATORS_BY_KIND[kind].map((id) => ({ id, label: t(operatorKey(id, rule.rowIds, kind)) }))}
+                    value={relation ? relationOperator(rule) : rule.operator}
+                    options={
+                      relation
+                        ? RELATION_OPERATORS.map((id) => ({ id, label: t(relationOperatorKey(id, rule.rowIds)) }))
+                        : FILTER_OPERATORS_BY_KIND[kind].map((id) => ({ id, label: t(operatorKey(id, rule.rowIds, kind)) }))
+                    }
                     open={open}
-                    change={(id) => setRule(withFilterOperator(rule, kind, id as FilterOperator))}
+                    change={(id) => setRule(relation ? withRelationOperator(rule, id as RelationOperator) : withFilterOperator(rule, kind, id as FilterOperator))}
                   />
-                  {/* A filter on exact rows is made on the web: here it can be read, inverted and removed. */}
-                  {rule.rowIds && <Note>{rule.rowIds.map(rowName).join(", ")}</Note>}
-                  {!rule.rowIds && !VALUELESS_OPERATORS.includes(rule.operator) && (
+                  {relation && isExactFilter(rule) && (
+                    <ValueButton
+                      label={t("filter.value")}
+                      value={rule.rowIds?.map((id) => rowName(id, options, t)).join(", ")}
+                      press={() => openRows(setting, index)}
+                    />
+                  )}
+                  {/* The column is gone, or is no relation any more: what the condition named can still be read. */}
+                  {!relation && rule.rowIds && <Note>{rule.rowIds.map((id) => rowName(id, options, t)).join(", ")}</Note>}
+                  {!rule.rowIds && !(relation && isExactFilter(rule)) && !VALUELESS_OPERATORS.includes(rule.operator) && (
                     <FilterValue
                       key={rule.propertyId + ":" + rule.operator}
                       kind={kind}
@@ -124,6 +179,17 @@ export function Filters({ properties, options, creatable, config, today, open, u
                       today={today}
                       open={open}
                       change={(value) => setRule({ ...rule, value })}
+                    />
+                  )}
+                  {relation?.config.databaseId && typeof rule.value === "string" && !!rule.value.trim() && (
+                    <MakeExact
+                      source={source}
+                      filter={rule}
+                      databaseId={relation.config.databaseId}
+                      change={(row) => {
+                        choose(relation.config.databaseId!, row);
+                        setRule(madeExact(rule, row.id));
+                      }}
                     />
                   )}
                   <Action label={t("filter.remove")} press={() => remove(index)} />

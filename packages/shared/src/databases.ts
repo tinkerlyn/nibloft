@@ -342,7 +342,10 @@ export const viewConfigSchema = z
     cardSize: z.enum(["small", "medium", "large"]).optional(),
   })
   .passthrough()
-  .refine((config) => viewFilters(config).reduce((count, f) => count + (f.rowIds?.length ?? 0), 0) <= VIEW_FILTER_MAX_ROWS, { path: ["filters"] });
+  .refine((config) => viewFilters(config).reduce((count, f) => count + (f.rowIds?.length ?? 0), 0) <= VIEW_FILTER_MAX_ROWS, {
+    path: ["filters"],
+    error: () => t("filter.viewRowsLimit", { max: VIEW_FILTER_MAX_ROWS }),
+  });
 
 export interface DatabaseViewInfo {
   id: string;

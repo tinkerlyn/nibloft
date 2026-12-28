@@ -82,6 +82,19 @@ describe.each([
 ] as const)("access to a part switched %s", (_, on) => {
   beforeAll(() => usePartialDatabases(on));
 
+  /** Rows to choose from, in the browser and on the device, which must find the same. */
+  const rowsToChoose = async (account: Account, id: string, q = "") => {
+    const answer = await searched(tracker, account).get(`/api/databases/${id}/rows/search?${new URLSearchParams({ q })}`);
+    const device = await app.inject({
+      method: "GET",
+      url: `/api/mobile/v1/database/rows?${new URLSearchParams({ databaseId: id, q })}`,
+      headers: await tracker.device(account),
+    });
+    withoutTrace(tracker, `${JSON.stringify(device.headers)}\n${device.body}`, `${account}: the device's rows`);
+    expect([device.statusCode, device.body], `${account}: the device's rows`).toEqual([answer.statusCode, answer.body]);
+    return answer;
+  };
+
   describe(line("Page of the item, and its subpages"), () => {
     const pageOf = (account: Account, id: string) => searched(tracker, account).get(`/api/pages/${id}`);
 
@@ -622,8 +635,6 @@ describe.each([
   });
 
   describe(line("Rows to choose from for a filter"), () => {
-    const search = (account: Account, id: string, q = "") => searched(tracker, account).get(`/api/databases/${id}/rows/search?${new URLSearchParams({ q })}`);
-
     it("are the readable ones, and the database is unknown without any", async () => {
       const { page } = tracker;
       const unknown = (await tracker.client.G.get(`/api/databases/${randomUUID()}/rows/search`)).body;
@@ -635,7 +646,7 @@ describe.each([
         ["S", page.items, [page.alone]],
         ["E", page.notes, [page.elsewhere]],
       ] as const) {
-        const answer = await search(account, databaseId);
+        const answer = await rowsToChoose(account, databaseId);
         if (!on) expect([answer.statusCode, answer.body], account).toEqual([404, unknown]);
         else
           expect(
@@ -654,12 +665,12 @@ describe.each([
         ["S", page.projects],
         ["G", page.notes],
       ] as const)
-        expect([(await search(account, databaseId)).statusCode, (await search(account, databaseId, SECRET)).body]).toEqual([404, unknown]);
+        expect([(await rowsToChoose(account, databaseId)).statusCode, (await rowsToChoose(account, databaseId, SECRET)).body]).toEqual([404, unknown]);
     });
 
     it("say nothing of a hidden one that has the text", async () => {
       for (const account of partial) {
-        const answer = await search(account, tracker.page.items, SECRET);
+        const answer = await rowsToChoose(account, tracker.page.items, SECRET);
         if (on) expect(ok(answer)).toEqual({ rows: [], more: false });
         else expect(answer.statusCode).toBe(404);
       }
@@ -731,7 +742,7 @@ describe.each([
 
     it("offers no row to choose for a key left behind in a project that isn't theirs", async () => {
       const { page } = tracker;
-      const choose = (account: Account, q: string) => searched(tracker, account).get(`/api/databases/${page.items}/rows/search?q=${q}`);
+      const choose = (account: Account, q: string) => rowsToChoose(account, page.items, q);
       for (const account of partial) {
         const never = await choose(account, "A-999");
         for (const key of [keyOf(page.inB), keyOf(page.moved, 0)]) {
@@ -739,8 +750,11 @@ describe.each([
           expect([answer.statusCode, answer.body], account).toEqual([never.statusCode, never.body]);
         }
       }
-      const found = ok(await tracker.client.T.get(`/api/databases/${page.items}/rows/search?q=${keyOf(page.moved, 0)}`)).rows;
+      const former = keyOf(page.moved, 0);
+      const found = ok(await tracker.client.T.get(`/api/databases/${page.items}/rows/search?q=${former}`)).rows;
       expect(found.map(({ id }: { id: string }) => id)).toEqual([page.moved]);
+      const device = { method: "GET", url: `/api/mobile/v1/database/rows?databaseId=${page.items}&q=${former}`, headers: await tracker.device("T") } as const;
+      expect(ok(await app.inject(device)).rows).toEqual(found);
     });
 
     it("is unknown once the item left the project, or the share ended", async () => {

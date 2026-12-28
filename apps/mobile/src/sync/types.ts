@@ -4,7 +4,7 @@ import type { CoverDraft, PrepareCover } from "../page-actions/covers";
 import type { PageActionCapability } from "../page-actions/commands";
 import type { PresentationCommand } from "../database/presentation/command";
 import type { ViewCommand, ViewTarget } from "../database/view-config/command";
-import type { DatabaseViewInfo } from "../reuse/database";
+import type { DatabaseViewInfo, RelatedRow } from "../reuse/database";
 import type { RequestOptions } from "../connection/client";
 import type { PersonalTransport } from "./personal/wire";
 import type { TimerCommand, TimerEffect } from "../plugins/timer/core/wire";
@@ -64,7 +64,8 @@ export type LocalEffect = {
   task?: { date: string | null; repeat: string | null; after?: string; checked?: string };
   timer?: TimerEffect;
   /** Optimistic view values and the original fields for journal review. */
-  view?: { created?: DatabaseViewInfo; original?: Record<string, MobileCommandTarget["fields"][string]["value"]> };
+  /** `named`: what the rows were called that a filter names by their ids, until the server's copy has their titles. */
+  view?: { created?: DatabaseViewInfo; named?: Record<string, RelatedRow>; original?: Record<string, MobileCommandTarget["fields"][string]["value"]> };
   /** Property definition seen before a dependent edit. */
   propertyName?: string;
   propertyBase?: MobileCommandTarget["fields"][string]["value"];
@@ -108,6 +109,8 @@ export type LocalEffect = {
 
 export type NotSent = {
   propertyName?: string;
+  /** The titles of the rows a view's filters were to name. */
+  filterRows?: string[];
   command: JournalCommand;
   reason: string;
   outcome: MobileCommandOutcome | null;

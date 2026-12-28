@@ -7,7 +7,7 @@ import { isPresentationCommand, presentationCommandSql } from "../database/prese
 import { isPropertyCommand, propertyCommandSql, propertyDatabase } from "../database/schema/definition";
 import { mobileTimerLogReuseFieldsSchema } from "../reuse/timer";
 import { confirmTimerLogPrerequisite, hasTimerLogRun, releaseTimerRun } from "../plugins/timer/tracking/journal";
-import { isViewCommand, viewCommandSql, viewScopeKey, viewScopeSql } from "../database/view-config/command";
+import { isViewCommand, knownFilter, viewCommandSql, viewScopeKey, viewScopeSql, type ViewCommand } from "../database/view-config/command";
 import { hasUnsentTrashDocument } from "../page-actions/trashGuard";
 import { saveLifecycleReceipt } from "../page-actions/revisions";
 import { isPageActionCommand, isSidebarCommand, pageActionCapabilities } from "../page-actions/commands";
@@ -166,6 +166,7 @@ export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent
         ...(coverPage && trash.has(coverPage) && { coverPageTrashed: true }),
         ...(liveCoverPage?.type === "page" && canEditPageTitle(liveCoverPage) && { coverCanRetry: true }),
         ...(entry.effect.propertyName && { propertyName: entry.effect.propertyName }),
+        ...(entry.effect.view?.named && { filterRows: Object.values(entry.effect.view.named).map(({ title }) => title) }),
         ...(entry.effect.timer?.log && {
           timerLog: {
             ...entry.effect.timer.log,
@@ -217,7 +218,25 @@ function payloadBytes(value: string) {
 const maxPayload = 256 * 1024;
 const batchBytes = (incarnation: string, commands: JournalCommand[]) => payloadBytes(JSON.stringify({ incarnation, commands }));
 
+/**
+ * A view keeps the conditions this app doesn't know, as a newer server or browser wrote them: the schema would drop what it
+ * doesn't know of one, or refuse the whole edit. Those it knows are checked, and the lists go out as they were.
+ */
+function parseViewEdit(command: Extract<ViewCommand, { type: "view.update" }>): JournalCommand | undefined {
+  const { config } = command.payload;
+  const lists = (["filters", "simpleFilters"] as const).flatMap((setting) => {
+    const list = config?.[setting];
+    return list?.some((filter) => !knownFilter(filter)) ? [[setting, list] as const] : [];
+  });
+  if (!lists.length) return;
+  const known = Object.fromEntries(lists.map(([setting, list]) => [setting, list.filter(knownFilter)]));
+  const parsed = mobileDatabaseCommandSchema.parse({ ...command, payload: { ...command.payload, config: { ...config, ...known } } }) as typeof command;
+  return { ...parsed, payload: { ...parsed.payload, config: { ...parsed.payload.config, ...Object.fromEntries(lists) } } };
+}
+
 function parseDatabaseEdit<T extends JournalCommand>(command: T, generation?: string): T {
+  const view = isViewCommand(command) && command.type === "view.update" ? parseViewEdit(command) : undefined;
+  if (view) return view as T;
   const parsed = mobileDatabaseCommandSchema.safeParse(command);
   if (parsed.success) return parsed.data as T;
   // Keep the command-size feedback when the shared schema rejects the raw config first.
@@ -297,7 +316,7 @@ export function* enqueueIn(
     skippedBaseFields: supersedes ? undefined : effect.skippedBaseFields,
     adoptedRowBases: undefined,
     propertyBase: undefined,
-    view: effect.view?.created && { created: effect.view.created },
+    view: (effect.view?.created || effect.view?.named) && { created: effect.view.created, named: effect.view.named },
     rowBase: effect.rowBase && { createdAt: effect.rowBase.createdAt },
   });
   if (effect.create && (!creation(command) || effect.create.id !== targetId(command))) throw new Error("The new frame must match its command.");
@@ -604,7 +623,10 @@ async function canReplay(
     case "view.update":
     case "view.delete": {
       const { databaseId, owner } = command.payload;
-      return owner ? !!page(databaseId) && !!page(owner.pageId) && (editor(databaseId) || editor(owner.pageId)) : editor(databaseId);
+      if (!owner) return editor(databaseId);
+      if (!page(databaseId)) return false;
+      // The page of a database row is not a catalog frame: ask whether it is still there, and let the server check the grant.
+      return page(owner.pageId) ? editor(databaseId) || editor(owner.pageId) : row(owner.pageId);
     }
     case "row.create":
       return editor(command.payload.databaseId);

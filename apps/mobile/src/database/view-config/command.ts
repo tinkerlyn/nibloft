@@ -1,6 +1,6 @@
 import type { MobileDatabaseCommand } from "../../reuse/contracts";
-import type { DatabaseViewInfo, ViewConfig } from "../../reuse/database";
-import type { FieldValue, FieldValues } from "../../sync/editValues";
+import { viewFilterSchema, type DatabaseViewInfo, type ViewConfig } from "../../reuse/database";
+import { equalValue, type FieldValue, type FieldValues } from "../../sync/editValues";
 
 export const nativeViewTypes = ["table", "board", "list", "gallery", "calendar", "timeline"] as const;
 export type NativeViewType = (typeof nativeViewTypes)[number];
@@ -54,4 +54,10 @@ export function viewField(view: DatabaseViewInfo, field: string): FieldValue {
   if (field === "position") return position;
   const setting = field.slice("config:".length);
   return Object.hasOwn(config, setting) ? ({ value: config[setting as keyof ViewConfig] } as FieldValue) : null;
+}
+
+/** Whether this app understands all of a saved condition. One it doesn't is kept as it is, and can only be taken out. */
+export function knownFilter(filter: unknown): boolean {
+  const parsed = viewFilterSchema.safeParse(filter);
+  return parsed.success && equalValue(parsed.data as unknown as FieldValue, filter as FieldValue);
 }

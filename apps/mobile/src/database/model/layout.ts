@@ -21,6 +21,7 @@ import {
 } from "../../reuse/database";
 import { boardCellKey, boardSubGroupProperty, viewGroupProperty } from "./board";
 import { calendarDayKey, calendarDays, calendarProperty } from "./calendar";
+import { knownFilter } from "../view-config/command";
 import { sameCell } from "./overlay";
 import type { ViewGroup, ViewSummary } from "./types";
 
@@ -124,7 +125,12 @@ export class ViewLayout {
   private server?: ServerOrder;
   private serverChanged = false;
 
-  constructor(private readonly view: DatabaseViewInfo | null) {}
+  /** A condition of a newer server: leaving it out would show other rows than the browser. */
+  private readonly foreign: boolean;
+
+  constructor(private readonly view: DatabaseViewInfo | null) {
+    this.foreign = viewFilters(view).some((filter) => !knownFilter(filter));
+  }
 
   /** Use the server's list while the view cannot be ordered here. Rows it names and the replica lacks are hidden. */
   serve(order: ServerOrder | undefined) {
@@ -144,7 +150,7 @@ export class ViewLayout {
   }
 
   get disabled() {
-    return this.blocked.size > 0;
+    return this.foreign || this.blocked.size > 0;
   }
 
   update(ctx: ViewContext, manual: readonly string[], facts: ReadonlyMap<string, Fact>, dirty: ReadonlySet<string>, at: number, invalidate: boolean): number {

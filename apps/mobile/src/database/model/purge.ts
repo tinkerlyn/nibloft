@@ -77,7 +77,7 @@ export function* revokeDatabaseGrants(tx: WriteTransaction, scope?: DatabaseSele
     { table: "sync_outbox" },
     `UPDATE sync_outbox SET receipt = NULL, receipt_visible = 0, review_values = '{}',
          base_values = CASE WHEN state IN ('queued', 'sent') THEN base_values ELSE '{}' END,
-         effect = json_replace(effect, '$.view.created.config', json('{}'))
+         effect = json_remove(json_replace(effect, '$.view.created.config', json('{}')), '$.view.named')
      WHERE ${commands} OR ${definitions}`,
   );
 }
@@ -104,8 +104,15 @@ export function* purgeDatabasePage(tx: WriteTransaction, pageId: string, exceptK
   yield* tx.run(
     { table: "sync_outbox", key: pageId },
     `UPDATE sync_outbox SET receipt = NULL, receipt_visible = 0, base_values = '{}', review_values = '{}',
-       effect = json_replace(effect, '$.view.created.config', json('{}'))
+       effect = json_remove(json_replace(effect, '$.view.created.config', json('{}')), '$.view.named')
      WHERE (${commands} AND (${ROW} = ? OR ${DB} = ?)) OR ${affectsView}`,
     [pageId, pageId, pageId, pageId],
+  );
+  // The titles kept with an edit of a view: of this page's row, or of the rows of this database.
+  yield* tx.run(
+    { table: "sync_outbox", key: pageId },
+    `UPDATE sync_outbox SET effect = json_remove(effect, '$.view.named') WHERE EXISTS (
+       SELECT 1 FROM json_each(effect, '$.view.named') n WHERE n.key = ? OR n.value->>'databaseId' = ?)`,
+    [pageId, pageId],
   );
 }

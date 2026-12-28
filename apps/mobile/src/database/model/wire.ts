@@ -1,5 +1,5 @@
 import { mobileCommandRevisionSchema } from "../../reuse/contracts";
-import { mobileDatabaseMembershipSchema, mobileDatabaseMembershipTag, mobileDatabasePeopleSchema } from "../../reuse/database";
+import { mobileDatabaseMembershipSchema, mobileDatabaseMembershipTag, mobileDatabasePeopleSchema, mobileDatabaseRowsSchema } from "../../reuse/database";
 import { presentationRevisionQuery } from "../presentation/command";
 import { viewRevisionQuery } from "../view-config/command";
 import { mobileApiPrefix, type ConnectionClient } from "../../connection/client";
@@ -59,6 +59,16 @@ export function databaseTransport(connection: ConnectionClient, identity: Accoun
       const tag = mobileDatabaseMembershipTag(membership.views.map(({ revision }) => revision));
       if (response.etag !== undefined && response.etag !== tag) throw new ConnectionError("malformed");
       return membership;
+    },
+    supportsRowSearch: () => operations()?.database?.rowSearch === true,
+    async rows(databaseId, text, session, signal) {
+      if (!pin || pin.session !== session) throw new ConnectionError("cancelled");
+      const response = await pin.account.request(mobileApiPrefix + "/database/rows?" + new URLSearchParams({ databaseId, q: text }), {
+        maxResponseBytes: 256 * 1024,
+        signal,
+      });
+      if (response.notModified) throw new ConnectionError("malformed");
+      return mobileDatabaseRowsSchema.parse(response.data);
     },
     async viewRevisions(target, session, signal, beforeSend) {
       if (!pin || pin.session !== session) throw new ConnectionError("cancelled");

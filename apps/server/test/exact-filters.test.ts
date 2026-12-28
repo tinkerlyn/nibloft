@@ -475,6 +475,26 @@ describe("the iPad", () => {
     expect(JSON.stringify([...theirs.frames.values()])).not.toContain("Renamed");
   });
 
+  it("gets the page a placed view lies on, for this page, if the relation can name it, and follows its title", async () => {
+    const { view } = await placed(s.twin, "placement");
+    ok(await owner.patch(`/api/databases/${tasks.id}/rows/${task.inTwin}`, { values: { [sprint.id]: [] } }));
+    const reader = deviceDatabase(app, bearer((await signInDevice(new Client(app), owner)).access_token));
+    const place = { databaseId: tasks.id, pageId: s.twin, blockId: "placement" };
+    const { frames, page } = await collect(reader, place);
+    // No row is linked to it, and no filter names it.
+    expect(frames.get(JSON.stringify(["relatedRow", sprints.id, s.twin]))).toMatchObject({ label: { title: "Sprint 1", databaseId: sprints.id } });
+    ok(await owner.patch(`/api/pages/${s.twin}`, { title: "Autumn" }));
+    const changes = responsePage(await reader("changes", place, page.cursor));
+    if (changes.replace) frames.clear();
+    applyPage(frames, changes);
+    expect(related(frames).get(s.twin)).toBe("Autumn");
+    ok(await save({ filters: [exactly("@page")] }, view));
+    // On a page that is no sprint, and in the database itself, there is nothing to name.
+    const note = await owner.createPage(ws, "Note");
+    expect(related((await collect(reader, { ...place, pageId: note })).frames).has(note)).toBe(false);
+    expect(related((await collect(reader, { databaseId: tasks.id })).frames).has(s.twin)).toBe(false);
+  });
+
   it("lists the rows of this page, and another list for other rows", async () => {
     const { view, place } = await placed(s.one);
     ok(await save({ filters: [exactly("@page")] }, view));
