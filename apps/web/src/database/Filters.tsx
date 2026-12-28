@@ -514,14 +514,16 @@ function AdvancedFilterChip({
   );
 }
 
-function AdvancedFilterEditor({
+export function AdvancedFilterEditor({
   data,
   config,
+  heading = t("filter.advanced"),
   onChange,
   onDeleteAll,
 }: {
   data: DatabaseData;
   config: ViewConfig;
+  heading?: string;
   onChange: (patch: Partial<ViewConfig>) => void;
   onDeleteAll: () => void;
 }) {
@@ -533,7 +535,7 @@ function AdvancedFilterEditor({
 
   return (
     <div className="space-y-1.5 p-1">
-      <div className="px-1 text-xs font-medium text-neutral-500">{t("filter.advanced")}</div>
+      <div className="px-1 text-xs font-medium text-neutral-500">{heading}</div>
       {!filters.length && <p className="px-1 text-neutral-500">{t("filter.none")}</p>}
       {filters.map((f, i) => {
         const prop = fieldOf(data, f.propertyId);

@@ -122,7 +122,7 @@ export const matrix: Line[] = [
   {
     place: "Groups of a board",
     expected: { a: "A", b: "no", none: "no", moved: "no", ended: 404, counts: "readable only", writes: "to B: refused" },
-    pending: "C28.3",
+    routes: ["GET /api/databases/:id/groups"],
   },
   { place: "Columns, layout, templates, buttons", expected: { a: "of A and general", b: "no", ended: 404, writes: 404 }, pending: "C28.3" },
   {

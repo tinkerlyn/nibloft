@@ -1,6 +1,6 @@
 import { dayIn } from "./recurrence.js";
 import { z } from "zod";
-import type { CellValue, DatabaseProperty, DatabaseRow, DateValue, FileValue, PropertyType, RelatedRow, RollupValue, SelectOption } from "./databases.js";
+import type { CellValue, DatabaseProperty, DatabaseRow, DateValue, FileValue, FoundRow, PropertyType, RelatedRow, RollupValue, SelectOption, ViewConfig } from "./databases.js";
 import type { FormulaResult } from "./formula.js";
 import { dateTimeFormat, intlLocale, t, tIn, type Locale } from "./i18n/index.js";
 import { daysIntoWeek } from "./dates.js";
@@ -116,6 +116,21 @@ export const viewFilterSchema = z
   .refine((f) => !f.rowIds || ((f.operator === "contains" || f.operator === "not_contains") && (f.value === undefined || f.value === null)), {
     path: ["rowIds"],
   });
+/**
+ * Grouped by a relation: which rows of the related database are groups. "all": those without a row here too. "used": those
+ * with one. With filters: those that match them (on the related database's columns), with or without a row; the rows that
+ * are in none of them aren't shown.
+ */
+export type RelatedGroups = "all" | "used" | { filters: ViewFilter[]; filterMode?: "and" | "or" };
+export const relatedGroupsSchema = z.union([
+  z.enum(["all", "used"]),
+  z.strictObject({
+    // Not on exact rows: a view says nothing yet about rows two databases away.
+    filters: z.array(viewFilterSchema.refine((f) => !f.rowIds, { path: ["rowIds"] })).min(1).max(20),
+    filterMode: z.enum(["and", "or"]).optional(),
+  }),
+]);
+
 export const viewSortSchema = z.object({ propertyId: z.string().min(1).max(64), direction: z.enum(["asc", "desc"]) });
 
 /** How a column behaves in filters and sorts. */
@@ -693,12 +708,46 @@ export function canMoveBetweenGroups(type: PropertyType): boolean {
   return ["select", "status", "multi_select", "checkbox", "person", "text", "url", "email", "phone", "number", "currency", "percent", "plugin"].includes(type);
 }
 
+/** Types whose groups can receive rows where the rows of a relation are groups that can be asked for (`GET /databases/:id/groups`). */
+export const takesDroppedRows = (type: PropertyType): boolean => type === "relation" || canMoveBetweenGroups(type);
+
 export interface RowGroup {
   /** "" is the group of rows without a value. */
   key: string;
   label: string;
   option?: SelectOption;
+  /** Grouped by a relation: the related row, when it is known. */
+  related?: Pick<RelatedRow, "title" | "icon" | "pageType"> & { key?: string };
   rows: DatabaseRow[];
+}
+
+/** By which of its two groupings a view splits its rows, and the settings that go with each. */
+export type GroupAxis = "groupBy" | "subGroupBy";
+export const GROUP_SETTINGS = {
+  groupBy: { collapsed: "collapsedGroups", order: "groupOrder", related: "relatedGroups" },
+  subGroupBy: { collapsed: "collapsedSubGroups", order: "subGroupOrder", related: "relatedSubGroups" },
+} as const;
+
+/** The settings of a view once it is grouped by another column: what was folded, put in order or chosen belonged to the former groups. */
+export const groupedBy = (axis: GroupAxis, propertyId: string | null) => {
+  const { collapsed, order, related } = GROUP_SETTINGS[axis];
+  return { [axis]: propertyId, [collapsed]: [], [order]: [], [related]: undefined } as Pick<ViewConfig, GroupAxis>;
+};
+
+/**
+ * Which related rows are groups of a view: only a board has empty ones. Unless it says so itself: all of them ("Sprint 13",
+ * with no card yet), but only the used ones where every card would be a column too (a relation of the database to itself).
+ */
+export function relatedGroupsOf(view: { type: ViewType; config: ViewConfig }, axis: GroupAxis, prop: DatabaseProperty, databaseId: string): RelatedGroups {
+  if (view.type !== "board") return "used";
+  return view.config[GROUP_SETTINGS[axis].related] ?? (prop.config.databaseId === databaseId ? "used" : "all");
+}
+
+/** The rows of a related database that are groups, in their order. `empty`: also those without a row. `only`: and no others. */
+export interface RelatedGroupRows {
+  rows: readonly (Pick<FoundRow, "id" | "title" | "icon" | "key"> & { pageType?: string })[];
+  empty?: boolean;
+  only?: boolean;
 }
 
 const viewText = (ctx: ViewContext, key: Parameters<typeof t>[0], args?: Record<string, string>) => (ctx.locale ? tIn(ctx.locale, key, args) : t(key, args));
@@ -753,9 +802,10 @@ function groupKeysOf(prop: DatabaseProperty, row: DatabaseRow, ctx: ViewContext)
 /**
  * Groups the (already filtered and sorted) rows by a column. Select columns list all their options,
  * in order, so empty groups can still receive rows; other groups follow their natural order,
- * unless the view puts them in its own (`order`, groups moved by hand).
+ * unless the view puts them in its own (`order`, groups moved by hand). With `related`, the groups of a relation follow the
+ * order of these rows; the others come after them, by title.
  */
-export function groupRows(prop: DatabaseProperty, rows: DatabaseRow[], ctx: ViewContext, order?: string[] | null): RowGroup[] {
+export function groupRows(prop: DatabaseProperty, rows: DatabaseRow[], ctx: ViewContext, order?: string[] | null, related?: RelatedGroupRows): RowGroup[] {
   const groups = new Map<string, RowGroup>();
   const empty: RowGroup = { key: "", label: viewText(ctx, "group.none", { name: prop.name.toLowerCase() }), rows: [] };
   if (hasOptions(prop.type)) {
@@ -779,8 +829,25 @@ export function groupRows(prop: DatabaseProperty, rows: DatabaseRow[], ctx: View
   else if (NUMBER_TYPES.includes(prop.type)) list.sort((a, b) => Number(a.key) - Number(b.key));
   else if (!hasOptions(prop.type) && prop.type !== "checkbox")
     list.sort((a, b) => (ctx.locale ? compareText(a.label, b.label, intlLocale(ctx.locale, null)) : collator.compare(a.label, b.label)));
+  if (prop.type === "relation" && related) list = relatedGroups(list, related, ctx);
   if (prop.type !== "checkbox") list = [...list, empty];
   return orderGroups(list, order);
+}
+
+function relatedGroups(used: RowGroup[], { rows, empty, only }: RelatedGroupRows, ctx: ViewContext): RowGroup[] {
+  const known = new Map(used.map((g) => [g.key, g]));
+  // A row named by a cell comes with the rows on screen: its title there is as new as they are.
+  const named = (g: RowGroup, key?: string): RowGroup => {
+    const row = ctx.related[g.key];
+    return row ? { ...g, related: { title: row.title, icon: row.icon, pageType: row.pageType, key: key ?? Object.values(row.keys ?? {})[0] } } : g;
+  };
+  const listed = rows.flatMap(({ id, title, icon, pageType, key }) => {
+    const group = known.get(id);
+    if (group) return [named(group, key)];
+    return empty ? [{ key: id, label: title || viewText(ctx, "common.untitled"), related: { title, icon, pageType, key }, rows: [] }] : [];
+  });
+  const placed = new Set(rows.map(({ id }) => id));
+  return only ? listed : [...listed, ...used.flatMap((g) => (placed.has(g.key) ? [] : [named(g)]))];
 }
 
 /**
@@ -814,6 +881,7 @@ export function moveToGroup(prop: DatabaseProperty, value: CellValue, from: stri
     case "checkbox":
       return to === "true";
     case "multi_select":
+    case "relation":
     case "person": {
       if (holdsOne(prop)) return to ? [to] : [];
       const list = ((value as string[] | null) ?? []).filter((id) => id !== from && id !== to);
@@ -856,9 +924,11 @@ function requiredFilters(ctx: Pick<ViewContext, "properties" | "rows">, config: 
 export function newRowValues(
   ctx: Pick<ViewContext, "properties" | "rows" | "me" | "page" | "weekStartsOn" | "timeZone"> & { related?: Record<string, { title: string }> },
   config: { filters?: ViewFilter[]; filterMode?: "and" | "or"; simpleFilters?: ViewFilter[] },
-  group?: { prop: DatabaseProperty; key: string },
+  /** The group it was added to; on a board with two groupings, the column and the row of columns. */
+  group?: { prop: DatabaseProperty; key: string } | { prop: DatabaseProperty; key: string }[],
   now = new Date(),
 ): NewRowValues {
+  const groups = group ? [group].flat() : [];
   const values: Record<string, CellValue> = {};
   const links: Record<string, string[]> = {};
   const texts: { prop: DatabaseProperty; text: string }[] = [];
@@ -899,7 +969,9 @@ export function newRowValues(
       if (day) values[prop.id] = { start: day, end: null };
     }
   }
-  if (group?.key && group.prop.type === "relation") links[group.prop.id] = pushUnique(links[group.prop.id], group.key);
+  // In a column with "one entry only", the group it was added to counts and not another row the view is filtered on.
+  for (const { prop, key } of groups)
+    if (key && prop.type === "relation") links[prop.id] = holdsOne(prop) ? [key] : pushUnique(links[prop.id], key);
   // "Contains Autumn" in the column "Autumn break": that row fits the text already, which may be the whole title of another.
   const exact = new Map(Object.entries(links));
   for (const { prop, text } of texts) {
@@ -908,7 +980,7 @@ export function newRowValues(
     const rows = exact.get(prop.id);
     if (!rows || !(holdsOne(prop) || rows.some(fits))) links[prop.id] = pushUnique(links[prop.id], text);
   }
-  if (group && canMoveBetweenGroups(group.prop.type)) values[group.prop.id] = moveToGroup(group.prop, values[group.prop.id] ?? null, "", group.key);
+  for (const { prop, key } of groups) if (canMoveBetweenGroups(prop.type)) values[prop.id] = moveToGroup(prop, values[prop.id] ?? null, "", key);
   return pageType ? { values, links, pageType } : { values, links };
 }
 

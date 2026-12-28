@@ -799,6 +799,46 @@ describe.each([
     });
   });
 
+  describe(line("Groups of a board"), () => {
+    const ask = (account: Account, id: string, property: string) => searched(tracker, account).get(`/api/databases/${id}/groups?${new URLSearchParams({ property })}`);
+    const columnOf = async (name: string) => byName(ok(await tracker.client.O.get(`/api/databases/${tracker.page.items}/properties`)).properties, name)!.id;
+
+    it("are the readable projects, and the database is unknown to who doesn't have it", async () => {
+      const { page, column } = tracker;
+      const unknown = (await tracker.client.G.get(`/api/databases/${randomUUID()}/groups?property=${column.project}`)).body;
+      for (const [account, ids] of [
+        ...(["G", "E", "V"] as const).map((account) => [account, [page.a, page.empty]] as const),
+        ["H", [page.a]],
+        ["S", null],
+      ] as const) {
+        const answer = await ask(account, page.items, column.project);
+        if (!on || !ids) expect([answer.statusCode, answer.body], account).toEqual([404, unknown]);
+        else {
+          const { rows, nextCursor, writable } = ok(answer);
+          expect([rows.map(({ id }: { id: string }) => id).sort(), nextCursor, writable], account).toEqual([[...ids].sort(), null, false]);
+        }
+      }
+      for (const [account, id] of [
+        ["G", page.sprints],
+        ["S", page.projects],
+        ["G", page.notes],
+      ] as const)
+        expect((await ask(account, id, column.project)).body).toBe(unknown);
+    });
+
+    it("say nothing of a related database that is hidden, nor that there is one", async () => {
+      const sprint = await columnOf("Sprint");
+      for (const account of ["G", "E", "V", "H"] as const) {
+        const answer = await ask(account, tracker.page.items, sprint);
+        const invented = await ask(account, tracker.page.items, randomUUID());
+        if (!on) expect([answer.statusCode, answer.body]).toEqual([404, invented.body]);
+        // A column they are sent is one without rows; one they are not sent is unknown.
+        else if (answer.statusCode === 200) expect(answer.json()).toEqual({ rows: [], nextCursor: null, writable: false });
+        else expect([answer.statusCode, answer.json().error]).toEqual([400, invented.json().error]);
+      }
+    });
+  });
+
   describe(line("The iPad: related rows after one of two shares ended"), () => {
     it("the copy starts anew, without the row", async () => {
       const { page, client } = tracker;
@@ -959,6 +999,7 @@ describe.each([
         "PATCH /api/databases/:id/rows/:rowId",
         "POST /api/databases/:id/rows/delete",
         "GET /api/databases/:id/rows/search",
+        "GET /api/databases/:id/groups",
       ];
       expect(Object.keys(routes("x")).concat(single).sort()).toEqual([...registered].filter((route) => route.includes(" /api/databases/:id")).sort());
       const unknown = Object.values(routes(randomUUID()));

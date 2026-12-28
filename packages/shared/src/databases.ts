@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { PageRole } from "./pages.js";
 import { CALC_FUNCTIONS, type CalcFunction, type CalcResult } from "./calculations.js";
 import type { FormulaResult } from "./formula.js";
-import { VIEW_FILTER_MAX_ROWS, VIEW_TYPES, viewFilters, viewFilterSchema, viewSortSchema, type ViewFilter, type ViewSort, type ViewType } from "./views.js";
+import { relatedGroupsSchema, VIEW_FILTER_MAX_ROWS, VIEW_TYPES, viewFilters, viewFilterSchema, viewSortSchema, type GroupAxis, type RelatedGroups, type ViewFilter, type ViewSort, type ViewType } from "./views.js";
 import { t } from "./i18n/index.js";
 import { buttonConfigSchema } from "./buttons.js";
 import { propertyMeaningSettingsSchema, statusGroupOf } from "./property-meanings.js";
@@ -310,12 +310,16 @@ export interface ViewConfig {
   collapsedGroups?: string[];
   /** Groups (board columns) put in order by hand, by group key; groups missing from it keep their natural place. */
   groupOrder?: string[];
+  /** Grouped by a relation: which related rows are groups. Absent: see `relatedGroupsOf`. */
+  relatedGroups?: RelatedGroups;
   /** Board: property whose values split the cards into groups across all the columns (rows of columns). */
   subGroupBy?: string | null;
   /** Board: groups of `subGroupBy` folded away, by group key. */
   collapsedSubGroups?: string[];
   /** Board: groups of `subGroupBy` put in order by hand, by group key. */
   subGroupOrder?: string[];
+  /** Board: as `relatedGroups`, for `subGroupBy`. */
+  relatedSubGroups?: RelatedGroups;
   /** Calendar and timeline: the date column rows are placed on (else the first date column). */
   dateProperty?: string | null;
   /** Calendar: a month or a week at a time. */
@@ -350,9 +354,11 @@ export const viewConfigSchema = z
     groupBy: z.string().min(1).max(64).nullable().optional(),
     collapsedGroups: z.array(z.string().max(500)).max(500).optional(),
     groupOrder: z.array(z.string().max(500)).max(500).optional(),
+    relatedGroups: relatedGroupsSchema.optional(),
     subGroupBy: z.string().min(1).max(64).nullable().optional(),
     collapsedSubGroups: z.array(z.string().max(500)).max(500).optional(),
     subGroupOrder: z.array(z.string().max(500)).max(500).optional(),
+    relatedSubGroups: relatedGroupsSchema.optional(),
     dateProperty: z.string().min(1).max(64).nullable().optional(),
     calendarMode: z.enum(["month", "week"]).optional(),
     timelineScale: z.enum(["day", "week", "month"]).optional(),
@@ -373,6 +379,17 @@ export interface DatabaseViewInfo {
   position: number;
   /** On a public page: the rows of the view, in order, already filtered and sorted by the server. */
   rowIds?: string[];
+  /** On a public page: the related rows its relations are grouped by, in order. Those without a row of the view aren't among them. */
+  relatedGroups?: Partial<Record<GroupAxis, string[]>>;
+}
+
+/** What `GET /api/databases/:id/groups` answers: rows a relation can be grouped by, some at a time. */
+export interface RelatedGroupsPage {
+  rows: FoundRow[];
+  /** Asks for those after them. */
+  nextCursor: string | null;
+  /** Whether the asker may link rows to them: else no row can be dropped in these groups. */
+  writable: boolean;
 }
 
 /** A row as a picker of related rows offers it (`GET /api/databases/:id/rows/search`). `key`: what its first ID column shows. */

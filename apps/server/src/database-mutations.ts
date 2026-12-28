@@ -28,7 +28,7 @@ import type { z } from "zod";
 import { columnsByHand, settleControlled, startingColumns } from "./conditional-columns.js";
 import type { DbLike } from "./db/index.js";
 import { databaseProperties, databaseViews, pages } from "./db/schema.js";
-import { checkFormula, convertColumn, findView, listProperties, listRowPages, needsPageError, toRow, viewScope, wholeOrNothing } from "./databases.js";
+import { canReadAs, checkFormula, convertColumn, findView, keepUnreadGroups, listProperties, listRowPages, needsPageError, readableGroups, toRow, toViewInfo, viewScope, wholeOrNothing } from "./databases.js";
 import { HttpError, notFound } from "./http.js";
 import { addKeys, clearNumbers, settleKeys } from "./item-keys.js";
 import { releaseKeyColumn } from "./numbering.js";
@@ -319,7 +319,7 @@ export function updateDatabaseView(db: DbLike, userId: string, databaseId: strin
     .set({
       ...(input.name ? { name: input.name } : {}),
       ...(input.type ? { type: input.type } : {}),
-      ...(config ? { config: { ...config } } : {}),
+      ...(config ? { config: { ...keepUnreadGroups(db, listProperties(db, databaseId), toViewInfo(view), config, canReadAs(db, userId)) } } : {}),
       ...(input.position !== undefined ? { position: input.position } : {}),
     })
     .where(eq(databaseViews.id, view.id))
@@ -349,7 +349,8 @@ export function createDatabaseView(db: DbLike, userId: string, databaseId: strin
   db.insert(databaseViews)
     .values({ ...view, ownerPageId: owner?.pageId ?? null, ownerBlockId: owner?.blockId ?? null })
     .run();
-  return { view: { id: view.id, name: view.name, type: view.type, config: view.config, position: view.position } };
+  const { databaseId: _databaseId, ...made } = view;
+  return { view: readableGroups(db, listProperties(db, databaseId), [made], canReadAs(db, userId))[0]! };
 }
 
 export function deleteDatabaseView(db: DbLike, userId: string, databaseId: string, viewId: string) {

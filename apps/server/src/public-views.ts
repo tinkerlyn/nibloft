@@ -13,6 +13,7 @@ import {
   FILTER_OPERATORS_BY_KIND,
   filterKind,
   FormulaError,
+  GROUP_SETTINGS,
   groupRows,
   hasOptions,
   isActiveFilter,
@@ -24,6 +25,7 @@ import {
   orderedColumns,
   PAGE_TYPE_FILTER_ID,
   parseFormula,
+  relatedGroupsOf,
   walkFormula,
   type CellValue,
   type DatabaseData,
@@ -241,11 +243,54 @@ function rowsShown(
   return applyView(ctx, { ...config, filters }, now);
 }
 
+/** The rows a relation cell names, among those the reader may know of. */
+const cellIds = (row: Pick<DatabaseRow, "values">, propertyId: string) => (row.values[propertyId] as string[] | null | undefined) ?? [];
+
+/**
+ * The related rows a view's relations are grouped by, as whoever made the link sees them. With conditions that no longer
+ * work there are none, as with the filters of a view (`rowsShown`).
+ */
+function relatedGroupsIn(
+  db: Db,
+  hostId: string,
+  view: DatabaseViewInfo,
+  { properties, canRead, author, now }: { properties: DatabaseProperty[]; canRead: CanRead; author: string | null; now: Date },
+): Record<string, RelatedKeys> {
+  const groups: Record<string, RelatedKeys> = {};
+  for (const axis of ["groupBy", "subGroupBy"] as const) {
+    const prop = properties.find((p) => p.id === view.config[axis] && p.type === "relation");
+    const databaseId = prop?.config.databaseId;
+    if (!prop || !databaseId || view.type !== "board") continue;
+    const chosen = relatedGroupsOf(view, axis, prop, hostId);
+    const rows = canRead(databaseId) ? listRowPages(db, databaseId).filter((row) => canRead.row(databaseId, row.id)) : [];
+    if (typeof chosen !== "object") {
+      groups[prop.id] = { ids: new Set(rows.map((row) => row.id)), only: false };
+      continue;
+    }
+    const theirs = listProperties(db, databaseId);
+    const all = rows.map((row) => toRow(row, theirs));
+    const { related, rollupTargets, undecided } = enrichRows(db, theirs, all, canRead, { pass: "published", columns: columnsToCompute(theirs, orderingColumns(chosen)) });
+    const ctx: ViewContext = { properties: theirs, rows: all, people: collectPeople(db, theirs, all, rollupTargets), related, rollupTargets, me: author, undecided };
+    const lost = (!author && chosen.filters.some((f) => f.value === "me")) || canRead.grants(databaseId) !== true;
+    const shown = lost ? [] : rowsShown(db, ctx, chosen, now, readsHidden(db, theirs, canRead), related);
+    groups[prop.id] = { ids: new Set(shown.map((row) => row.id)), only: true };
+  }
+  return groups;
+}
+
 interface EvaluatedView {
   view: DatabaseViewInfo;
   /** Rows of the view, in its order. */
   rowIds: string[];
   columns: Set<string>;
+  /** By the relation columns it is grouped by. */
+  groups: Record<string, RelatedKeys>;
+}
+
+/** The related rows that are groups of a view, in order. `only`: a row in none of them isn't shown. */
+interface RelatedKeys {
+  ids: ReadonlySet<string>;
+  only: boolean;
 }
 
 interface Evaluated {
@@ -311,7 +356,11 @@ function evaluateViews(db: Db, link: PublicLink, databaseId: string, reachable: 
     const lost = !author && viewFilters(view.config).some((f) => f.value === "me");
     const named = { ...related, ...namedInFilters(db, properties, [view], canRead, related, page && needsPage(view.config) ? page : undefined) };
     const shown = lost ? [] : rowsShown(db, { ...ctx, page }, view.config, now, unreadable, named);
-    views.set(view.id, { view, rowIds: shown.map((r) => r.id), columns: shownColumns(view, properties) });
+    const groups = relatedGroupsIn(db, databaseId, view, { properties, canRead, author, now });
+    // A row in none of the columns a board shows isn't on it.
+    const inGroups = (row: DatabaseRow) => Object.entries(groups).every(([id, { ids, only }]) => !only || !cellIds(row, id).length || cellIds(row, id).some((key) => ids.has(key)));
+    const columns = shownColumns(view, properties);
+    views.set(view.id, { view, rowIds: shown.filter(inGroups).map((r) => r.id), columns, groups });
   }
   cache.delete(key);
   cache.set(key, { version, views });
@@ -716,9 +765,10 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
       role: "viewer",
       locked: meta.locked,
       properties: columns,
-      views: views.map(({ view, rowIds }, position) => {
+      views: views.map(({ view, rowIds, groups }, position) => {
         const shown = rowIds.flatMap((id) => byId.get(id) ?? []);
-        return { ...view, position, config: publicConfig(view, all, { ...ctx, rows: shown }), rowIds: shown.map((r) => r.id) };
+        const config = publicConfig(view, all, { ...ctx, rows: shown }, inScope);
+        return { ...view, position, config, rowIds: shown.map((r) => r.id), ...publicGroups(config, groups, shown) };
       }),
       rows,
       people: {},
@@ -755,19 +805,19 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
  * A view's settings for visitors, `ctx` holding what they get of it. Its filters and sorts are already applied
  * (`rowIds`), and may name hidden columns.
  */
-function publicConfig(view: DatabaseViewInfo, all: DatabaseProperty[], ctx: ViewContext): ViewConfig {
+function publicConfig(view: DatabaseViewInfo, all: DatabaseProperty[], ctx: ViewContext, published: (databaseId: string) => boolean): ViewConfig {
   const sent = new Set(ctx.properties.map((p) => p.id));
-  const { filters: _filters, simpleFilters: _simple, filterMode: _mode, sorts: _sorts, columns, calculations, ...config } = view.config;
+  const { filters: _filters, simpleFilters: _simple, filterMode: _mode, sorts: _sorts, relatedGroups: _groups, relatedSubGroups: _subGroups, columns, calculations, ...config } = view.config;
   // Chosen among all the columns, not only those sent, for the view to look as it does in the app.
   if (view.type === "board") config.groupBy = boardGroupProp({ properties: all }, view)?.id ?? null;
   if (view.type === "calendar" || view.type === "timeline") config.dateProperty = calendarDateProp(all, config.dateProperty)?.id ?? null;
   for (const key of ["groupBy", "subGroupBy", "dateProperty"] as const) if (config[key] && !sent.has(config[key])) config[key] = null;
   // Groups are named by their values: only those visitors see, not those of rows left out or of a column grouped by before.
-  for (const [by, order, folded] of [
-    ["groupBy", "groupOrder", "collapsedGroups"],
-    ["subGroupBy", "subGroupOrder", "collapsedSubGroups"],
-  ] as const) {
+  for (const by of ["groupBy", "subGroupBy"] as const) {
+    const { order, collapsed: folded } = GROUP_SETTINGS[by];
     const prop = ctx.properties.find((p) => p.id === config[by]);
+    // Grouped by rows the link says nothing of, all are in the same group: not grouped then. A board keeps that one column.
+    if (prop?.type === "relation" && !published(prop.config.databaseId ?? "") && (by === "subGroupBy" || view.type !== "board")) config[by] = null;
     const keys = new Set(prop && groupRows(prop, ctx.rows, ctx).map((g) => g.key));
     for (const key of [order, folded]) if (config[key]) config[key] = config[key].filter((k) => keys.has(k));
   }
@@ -778,6 +828,18 @@ function publicConfig(view: DatabaseViewInfo, all: DatabaseProperty[], ctx: View
       calculations: Object.fromEntries(Object.entries(calculations).filter(([id]) => sent.has(id) && !columns?.some((c) => c.propertyId === id && c.hidden))),
     }),
   };
+}
+
+/** The columns of a board of related rows, for visitors: those with a card, in the order the app shows them in. */
+function publicGroups(config: ViewConfig, groups: EvaluatedView["groups"], rows: DatabaseRow[]): Pick<DatabaseViewInfo, "relatedGroups"> {
+  const shown: NonNullable<DatabaseViewInfo["relatedGroups"]> = {};
+  for (const by of ["groupBy", "subGroupBy"] as const) {
+    const id = config[by];
+    if (!id || !groups[id]) continue;
+    const used = new Set(rows.flatMap((row) => cellIds(row, id)));
+    shown[by] = [...groups[id].ids].filter((key) => used.has(key));
+  }
+  return Object.keys(shown).length ? { relatedGroups: shown } : {};
 }
 
 function reachedDatabases(db: DbLike, link: Reach) {

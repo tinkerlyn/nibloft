@@ -42,7 +42,9 @@ import {
   type ViewType,
   atLeast,
   boardGroupProp,
+  groupedBy,
   orderedColumns,
+  type GroupAxis,
 } from "@nibloft/shared";
 import type { KeyImportPreview } from "@nibloft/shared/row-keys";
 import { Popover } from "./Popover";
@@ -80,6 +82,8 @@ const menuItem = "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left h
 
 const NumberPer = lazy(() => import("./NumberPer"));
 const KeyImport = lazy(() => import("./KeyImport"));
+const RelatedGroupsSetting = lazy(() => import("./RelatedGroupsSetting"));
+const RelatedGroupsFilter = lazy(() => import("./RelatedGroupsSetting").then((m) => ({ default: m.RelatedGroupsFilter })));
 
 /** View tabs, and the buttons that set the filters, sorts, groups and visible properties of the current view. */
 export function ViewBar({
@@ -107,6 +111,7 @@ export function ViewBar({
 }) {
   const [menu, setMenu] = useState<{ kind: "view" | "add" | "filter" | "sort" | "group" | "date" | "props" | "more" | "templates"; anchor: HTMLElement } | null>(null);
   const close = () => setMenu(null);
+  const [groupFilter, setGroupFilter] = useState<{ axis: GroupAxis; anchor: HTMLElement } | null>(null);
   const exportEvents = contentLinkEvents(captureContentAccess(data.id), close);
   const [automations, setAutomations] = useState(false);
   const mobile = useIsMobile();
@@ -334,12 +339,7 @@ export function ViewBar({
                       className={menuItem}
                       // The cards can't be grouped by their columns' property.
                       onClick={() => (
-                        save({
-                          groupBy: p.id,
-                          collapsedGroups: [],
-                          groupOrder: [],
-                          ...(config.subGroupBy === p.id ? { subGroupBy: null, collapsedSubGroups: [], subGroupOrder: [] } : {}),
-                        }),
+                        p.id !== config.groupBy && save({ ...groupedBy("groupBy", p.id), ...(config.subGroupBy === p.id && groupedBy("subGroupBy", null)) }),
                         close()
                       )}
                     >
@@ -352,19 +352,17 @@ export function ViewBar({
             )}
             <div className="px-2 py-1 text-xs text-neutral-500">{t("view.groupBy")}</div>
             {(() => {
-              const field = view.type === "board" ? "subGroupBy" : "groupBy";
-              const folded = view.type === "board" ? "collapsedSubGroups" : "collapsedGroups";
-              const ordered = view.type === "board" ? "subGroupOrder" : "groupOrder";
+              const axis = view.type === "board" ? "subGroupBy" : "groupBy";
               const current = view.type === "board" ? subGroupProp : groupProp;
               return (
                 <>
-                  <button className={menuItem} onClick={() => (save({ [field]: null, [folded]: [], [ordered]: [] }), close())}>
+                  <button className={menuItem} onClick={() => (save(groupedBy(axis, null)), close())}>
                     <span className="w-3.5" /> {t("calc.none")} {!current && <span className="ml-auto text-blue-600">✓</span>}
                   </button>
                   {data.properties
                     .filter((p) => canGroupBy(p.type) && !(view.type === "board" && p.id === groupProp?.id))
                     .map((p) => (
-                      <button key={p.id} className={menuItem} onClick={() => (save({ [field]: p.id, [folded]: [], [ordered]: [] }), close())}>
+                      <button key={p.id} className={menuItem} onClick={() => (p.id !== config[axis] && save(groupedBy(axis, p.id)), close())}>
                         <PropertyIcon type={p.type} /> <span className="truncate">{p.name}</span>
                         {current?.id === p.id && <span className="ml-auto text-blue-600">✓</span>}
                       </button>
@@ -372,6 +370,26 @@ export function ViewBar({
                 </>
               );
             })()}
+            {view.type === "board" &&
+              ([["groupBy", groupProp], ["subGroupBy", subGroupProp]] as const).map(
+                ([axis, prop]) =>
+                  prop?.type === "relation" && (
+                    <Suspense key={axis}>
+                      <div className="my-1 border-t border-neutral-200 dark:border-neutral-700" />
+                      <RelatedGroupsSetting
+                        data={data}
+                        view={view}
+                        axis={axis}
+                        prop={prop}
+                        onChange={save}
+                        onEditFilter={() => {
+                          setGroupFilter({ axis, anchor: menu.anchor });
+                          close();
+                        }}
+                      />
+                    </Suspense>
+                  ),
+              )}
             {/* Groups moved by hand (by dragging their titles) go back to their natural order. */}
             {(config.groupOrder?.length || config.subGroupOrder?.length) && (groupProp || subGroupProp) ? (
               <>
@@ -383,6 +401,19 @@ export function ViewBar({
             ) : null}
           </div>
         </Popover>
+      )}
+      {groupFilter && (groupFilter.axis === "groupBy" ? groupProp : subGroupProp)?.type === "relation" && (
+        <Suspense>
+          <RelatedGroupsFilter
+            data={data}
+            view={view}
+            axis={groupFilter.axis}
+            prop={(groupFilter.axis === "groupBy" ? groupProp : subGroupProp)!}
+            onChange={save}
+            anchor={groupFilter.anchor}
+            onClose={() => setGroupFilter(null)}
+          />
+        </Suspense>
       )}
       {menu?.kind === "date" && (
         <Popover anchor={menu.anchor} onClose={close} width={240}>

@@ -42,6 +42,10 @@ import { isPart, keepPresentation, presentationKey } from "./presentation";
 export const dbKey = (id: string) => ["database", id] as const;
 /** A linked view's copy: the same database with that block's views (refreshed along with the database's key). */
 const linkedKey = (id: string, owner?: ViewOwner | null) => (owner ? (["database", id, owner.pageId, owner.blockId] as const) : dbKey(id));
+/** The rows its relations are grouped by. Not under "database": everything there is taken for a database. */
+export const relatedGroupsKey = (id: string) => ["database-groups", id] as const;
+/** Groups made of the rows of this database, in views of others. */
+const groupedByRowsOf = (id: string) => ({ predicate: ({ queryKey: [kind, , target] }: Query) => kind === "database-groups" && target === id });
 const linkedQuery = (owner?: ViewOwner | null) => (owner ? `?${new URLSearchParams({ page: owner.pageId, block: owner.blockId })}` : "");
 
 interface RowResponse {
@@ -110,6 +114,8 @@ export const databaseQuery = (id: string, owner?: ViewOwner | null) =>
       // Without network, a saved cell doesn't go back to what it was; rows no longer accessible are left out as ever.
       if (res.fromOffline && kept && savedSince.has(kept) && !kept.rows.some((row) => hasPageAccessLoss(row.id))) return kept;
       if (res.etag) versions.set(res.data.database, res.etag);
+      // Something changed, here or in a database it links to: a new sprint is a column, one in the trash no longer is.
+      if (kept && !res.fromOffline) void client.invalidateQueries({ queryKey: relatedGroupsKey(id) });
       noteRead(queryKey);
       return res.data.database;
     },
@@ -148,12 +154,14 @@ export function useDatabaseList() {
   return useQuery({ queryKey: ["databases"], queryFn: async () => (await api<{ databases: DatabaseSummary[] }>("/databases")).databases });
 }
 
-interface CellEdit {
-  rowId: string;
-  propId: string;
-  value: CellValue;
-  pluginId?: string;
-}
+/** One cell, or several cells of a row that are changed together or not at all. */
+type CellEdit = { rowId: string; pluginId?: string } & ({ propId: string; value: CellValue; values?: undefined } | { values: Cells; propId?: undefined; value?: undefined });
+type Cells = Record<string, CellValue>;
+const cellsOf = (edit: CellEdit): Cells => edit.values ?? { [edit.propId]: edit.value };
+const without = (cells: Cells, edits: CellEdit[]): Cells => {
+  const others = new Set(edits.flatMap((edit) => Object.keys(cellsOf(edit))));
+  return Object.fromEntries(Object.entries(cells).filter(([propId]) => !others.has(propId)));
+};
 type CellMutation = Mutation<RowResponse | null, Error, CellEdit>;
 
 const cellEditKey = (databaseId: string) => ["database-cell", databaseId] as const;
@@ -166,9 +174,9 @@ const answeredLater = (all: CellMutation[], edit: CellEdit) =>
     .slice(all.findIndex((m) => m.state.variables === edit) + 1)
     .flatMap(({ state }) => (state.status === "success" && state.data && state.variables?.rowId === edit.rowId ? [state.variables] : []));
 
-function withCell(row: DatabaseRow, { propId, value }: CellEdit, properties: DatabaseProperty[]): DatabaseRow {
-  const title = properties.find((p) => p.id === propId)?.type === "title" ? String(value ?? "") : row.title;
-  return { ...row, title, values: { ...row.values, [propId]: value } };
+function withCells(row: DatabaseRow, cells: Cells, properties: DatabaseProperty[]): DatabaseRow {
+  const title = properties.find((p) => p.type === "title" && p.id in cells);
+  return { ...row, title: title ? String(cells[title.id] ?? "") : row.title, values: { ...row.values, ...cells } };
 }
 
 /**
@@ -176,10 +184,17 @@ function withCell(row: DatabaseRow, { propId, value }: CellEdit, properties: Dat
  * answer from before them can bring an old value back, and a refused one leaves nothing to undo.
  */
 export function pendingCells(qc: QueryClient, databaseId: string) {
+  return pendingEdits(qc, databaseId).map(({ mutation }) => mutation);
+}
+
+/** With their cells, without those that an edit answered since has changed. */
+function pendingEdits(qc: QueryClient, databaseId: string) {
   const all = cellMutations(qc, databaseId);
-  return all.filter(({ state }) => {
-    const edit = state.status === "pending" && state.variables;
-    return edit && !answeredLater(all, edit).some((later) => later.propId === edit.propId);
+  return all.flatMap((mutation) => {
+    const edit = mutation.state.status === "pending" && mutation.state.variables;
+    if (!edit) return [];
+    const cells = without(cellsOf(edit), answeredLater(all, edit));
+    return Object.keys(cells).length ? [{ mutation, rowId: edit.rowId, cells }] : [];
   });
 }
 
@@ -187,25 +202,24 @@ export function pendingCells(qc: QueryClient, databaseId: string) {
 export function useCellEdits(databaseId: string) {
   const qc = useQueryClient();
   const ids = useSyncExternalStore(qc.getMutationCache().subscribe, () =>
-    pendingCells(qc, databaseId)
-      .map((m) => m.mutationId)
+    pendingEdits(qc, databaseId)
+      .map(({ mutation, cells }) => [mutation.mutationId, ...Object.keys(cells)].join(" "))
       .join(),
   );
   return useMemo(() => {
     if (!ids) return null;
-    const edits = pendingCells(qc, databaseId).map((m) => m.state.variables!);
+    const edits = pendingEdits(qc, databaseId);
     return (row: DatabaseRow, properties: DatabaseProperty[]) =>
-      edits.reduce((shown, edit) => (edit.rowId === row.id ? withCell(shown, edit, properties) : shown), row);
+      edits.reduce((shown, { rowId, cells }) => (rowId === row.id ? withCells(shown, cells, properties) : shown), row);
   }, [qc, databaseId, ids]);
 }
 
-/** Changes a cell, shown at once (`useCellEdits`) in every view of the database and on the row's page. */
+/** Changes a cell, or several of a row in one write, shown at once (`useCellEdits`) in every view of the database and on the row's page. */
 export const cellMutation = (qc: QueryClient, id: string) =>
   mutationOptions({
     mutationKey: cellEditKey(id),
     // Kept for later when the server can't be reached.
-    mutationFn: ({ rowId, propId, value, pluginId }: CellEdit) =>
-      sendOrQueue<RowResponse>(`/databases/${id}/rows/${rowId}`, { values: { [propId]: value } }, pluginId, true),
+    mutationFn: (edit: CellEdit) => sendOrQueue<RowResponse>(`/databases/${id}/rows/${edit.rowId}`, { values: cellsOf(edit) }, edit.pluginId, true),
     onMutate: (edit) => ({
       since: readMark(),
       // Edits of the same row on their way before this one.
@@ -218,10 +232,11 @@ export const cellMutation = (qc: QueryClient, id: string) =>
       // Answered meanwhile, and not taken before this one by the server's clock: this answer may lack their cell; of two
       // edits of the same cell, nothing else tells which one it took last.
       const meanwhile = before.flatMap(({ state: { data, variables } }) =>
-        data && data.row.updatedAt >= row.updatedAt ? [{ propId: variables!.propId, saved: data.row.values }] : [],
+        data && data.row.updatedAt >= row.updatedAt ? Object.keys(cellsOf(variables!)).map((propId) => ({ propId, saved: data.row.values })) : [],
       );
-      const sameCell = meanwhile.some((e) => e.propId === edit.propId);
-      const lacksOne = meanwhile.some(({ propId, saved }) => propId !== edit.propId && replaceEqualDeep(saved[propId], row.values[propId]) !== saved[propId]);
+      const cells = cellsOf(edit);
+      const sameCell = meanwhile.some((e) => e.propId in cells);
+      const lacksOne = meanwhile.some(({ propId, saved }) => !(propId in cells) && replaceEqualDeep(saved[propId], row.values[propId]) !== saved[propId]);
       const shownIn = (key: QueryKey) => {
         const copy = qc.getQueryData<DatabaseData | RowData>(key);
         return copy && ("rows" in copy ? copy.rows.find((r) => r.id === row.id) : copy.row);
@@ -238,9 +253,10 @@ export const cellMutation = (qc: QueryClient, id: string) =>
         related: replaceEqualDeep(d.related, { ...d.related, ...related }),
         people: replaceEqualDeep(d.people, { ...d.people, ...people }),
       });
-      // An answer that may be older than what is shown only brings its own cell, if still current.
+      // An answer that may be older than what is shown only brings its own cells, those still current.
+      const own = without(cells, later);
       const updated = (key: QueryKey, r: DatabaseRow, properties: DatabaseProperty[]) =>
-        !newer(key, r) ? row : later.some((e) => e.propId === edit.propId) ? r : withCell(r, edit, properties);
+        !newer(key, r) ? row : Object.keys(own).length ? withCells(r, own, properties) : r;
 
       // What may be newer than this answer is read again after the update. So is what is being read: a read sent before
       // this answer may still bring the old value.
@@ -265,8 +281,7 @@ export const cellMutation = (qc: QueryClient, id: string) =>
       }
 
       const known = qc.getQueryData<RowData>(rowKey(row.id)) ?? rowFromDatabase(qc, id, row.id);
-      const prop = known?.properties.find((p) => p.id === edit.propId);
-      const touchesOtherRows = (prop?.type === "relation" && prop.config.databaseId === id) || prop?.type === "date";
+      const touchesOtherRows = !!known?.properties.some((p) => p.id in cells && ((p.type === "relation" && p.config.databaseId === id) || p.type === "date"));
       // Other databases may show this row through relations and rollups; in this one, a relation to itself (sub-items,
       // dependencies) changes the other side, and moving a date can move the rows waiting on it.
       void qc.invalidateQueries({ predicate: (q) => again.has(q) || (q.queryKey[0] === "database" && (q.queryKey[1] !== id || touchesOtherRows)) });
@@ -303,14 +318,16 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
   const addRow = useMutation({
     mutationFn: (values: Partial<NewRowValues> = {}) => createRow(id, values),
     onMutate: readMark,
-    onSuccess: ({ row, related, people }, _values, since) =>
-      add(since, "rows", row.id, (d) => ({ ...d, related: { ...d.related, ...related }, people: { ...d.people, ...people }, rows: [...d.rows, row] })),
+    onSuccess: ({ row, related, people }, _values, since) => {
+      add(since, "rows", row.id, (d) => ({ ...d, related: { ...d.related, ...related }, people: { ...d.people, ...people }, rows: [...d.rows, row] }));
+      void qc.invalidateQueries(groupedByRowsOf(id));
+    },
   });
 
   const deleteRows = useMutation({
     mutationFn: (ids: string[]) => api(`/databases/${id}/rows/delete`, { method: "POST", body: { ids } }),
     onMutate: (ids) => patch((d) => ({ ...d, rows: d.rows.filter((r) => !ids.includes(r.id)) })),
-    onSettled: () => Promise.all([refresh(), qc.invalidateQueries({ queryKey: ["trash"] })]),
+    onSettled: () => Promise.all([refresh(), qc.invalidateQueries(groupedByRowsOf(id)), qc.invalidateQueries({ queryKey: ["trash"] })]),
   });
 
   /** A new row right after another one (null: first). */
@@ -409,6 +426,8 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
     mutationFn: ({ viewId, ...body }: { viewId: string; config?: ViewConfig; name?: string; type?: ViewType }) =>
       api(`/databases/${id}/views/${viewId}`, { method: "PATCH", body }),
     onMutate: ({ viewId, ...changes }) => patch((d) => ({ ...d, views: d.views.map((v) => (v.id === viewId ? { ...v, ...changes } : v)) })),
+    // Which related rows are groups is asked of the server by the view: it may have been asked before this arrived.
+    onSuccess: (_res, { config }) => config && qc.invalidateQueries({ queryKey: relatedGroupsKey(id) }),
     onError: (err) => {
       toastError(err);
       return refresh();

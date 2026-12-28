@@ -85,6 +85,7 @@ import {
 } from "../row-creation.js";
 import { creationReceipt, declaredPageType, findCreation, readCreationKey, recordCreation } from "../page-creation.js";
 import { readRow } from "../narrowing.js";
+import { groupsAccess, relationGroups } from "../relation-groups.js";
 import { publishedViewIds } from "../public-views.js";
 import { presentationFor, previewPresentation, readPresentation, savePresentation } from "../presentations.js";
 import { setStructure } from "../link-kinds.js";
@@ -110,6 +111,13 @@ import { recordChanges } from "../row-changes.js";
 export function attachmentHeader(filename: string) {
   return `attachment; filename="${filename.replace(/[^\x20-\x7e]|"/g, "_")}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
 }
+
+const groupsInput = z.object({
+  /** The id of a relation column, or its name. */
+  property: z.string().min(1).max(200),
+  viewId: z.string().min(1).max(100).optional(),
+  cursor: z.coerce.number().int().min(0).default(0),
+});
 
 const queryInput = z.object({
   viewId: z.string().min(1).optional(),
@@ -332,6 +340,18 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const found = findRows(db, user.id, req.params.id, q);
     if (!found) throw notFound();
     return found;
+  });
+
+  // The rows a relation can be grouped by, those without a card too: some at a time, never the whole related database.
+  app.get<{ Params: { id: string } }>("/:id/groups", async (req) => {
+    requireUser(req);
+    const input = parseBody(groupsInput, req.query);
+    return app.reads.member(
+      req,
+      (userId) => groupsAccess(db, userId, req.params.id),
+      (access, userId) => relationGroups(db, userId, req.params.id, access, input),
+      { without: ["text"] },
+    );
   });
 
   // --- Row templates ---

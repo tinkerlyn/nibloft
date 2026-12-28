@@ -25,6 +25,7 @@ import {
   THIS_PAGE,
   filterText,
   FOUND_ROWS,
+  GROUP_SETTINGS,
   viewFilters,
   searchableRow,
   searchRows,
@@ -102,7 +103,7 @@ export function optionValueById(prop: DatabaseProperty, value: unknown): unknown
   return isSingleOption(prop.type) ? option(value) : prop.type === "multi_select" && Array.isArray(value) ? value.map(option) : value;
 }
 
-const toViewInfo = (v: typeof databaseViews.$inferSelect): DatabaseViewInfo => ({
+export const toViewInfo = (v: typeof databaseViews.$inferSelect): DatabaseViewInfo => ({
   id: v.id,
   name: v.name,
   type: (VIEW_TYPES as readonly string[]).includes(v.type) ? (v.type as ViewType) : "table",
@@ -344,7 +345,7 @@ export const loadDatabase = (...input: Parameters<typeof loadDecided>): Database
 export function loadDecided(db: Db, page: PageMeta, role: PageRole, canRead: CanRead, linked?: DatabaseData["linked"], project?: ProjectRow) {
   const properties = listProperties(db, page.id);
   const rows = listRowPages(db, page.id).map((r) => toRow(r, properties));
-  const views = linked ? ensureLinkedViews(db, page.id, linked) : listViews(db, page.id);
+  const views = readableGroups(db, properties, linked ? ensureLinkedViews(db, page.id, linked) : listViews(db, page.id), canRead);
   if (views.some((v) => v.type === "gallery")) addImagePreviews(db, rows);
   const { related, rollupTargets, undecided } = enrichRows(db, properties, rows, canRead, { project });
   const conditions = conditionsOf(storedPresentation(db, page.id).document);
@@ -412,10 +413,49 @@ export function namedInFilters(
 }
 
 /**
+ * Views with what their settings say of groups, as this reader may know it. Grouped by a relation, the groups put in order
+ * or folded are rows of another database: of those the reader can't read, and those that are gone, nothing is said. Which
+ * rows are groups is told by conditions on the columns of that database, for those who read all of it.
+ */
+export function readableGroups(db: DbLike, properties: DatabaseProperty[], views: DatabaseViewInfo[], canRead: CanRead): DatabaseViewInfo[] {
+  return views.map((view) => {
+    const config = { ...view.config };
+    for (const axis of ["groupBy", "subGroupBy"] as const) {
+      const prop = properties.find((p) => p.id === config[axis] && p.type === "relation");
+      if (!prop) continue;
+      const databaseId = prop.config.databaseId;
+      const { order, collapsed, related } = GROUP_SETTINGS[axis];
+      if (typeof config[related] === "object" && !(databaseId && canRead.grants(databaseId) === true)) delete config[related];
+      const named = [...new Set([...(config[order] ?? []), ...(config[collapsed] ?? [])])].filter((id) => id && databaseId && canRead.row(databaseId, id));
+      const live = new Set(named.length ? db.select({ id: pages.id }).from(pages).where(liveRowsNamed(databaseId!, named)).all().map(({ id }) => id) : []);
+      for (const list of [order, collapsed] as const) if (config[list]?.length) config[list] = config[list].filter((id) => !id || live.has(id));
+    }
+    return { ...view, config };
+  });
+}
+
+/** Settings saved by somebody, with what `readableGroups` kept from them: they didn't take it out. */
+export function keepUnreadGroups(db: DbLike, properties: DatabaseProperty[], stored: DatabaseViewInfo, saved: ViewConfig, canRead: CanRead): ViewConfig {
+  const sent = readableGroups(db, properties, [stored], canRead)[0]!.config;
+  const config = { ...saved };
+  for (const axis of ["groupBy", "subGroupBy"] as const) {
+    if (config[axis] !== stored.config[axis]) continue;
+    const { order, collapsed, related } = GROUP_SETTINGS[axis];
+    if (stored.config[related] && !sent[related] && !config[related]) Object.assign(config, { [related]: stored.config[related] });
+    for (const list of [order, collapsed] as const) {
+      const shown = new Set([...(sent[list] ?? []), ...(config[list] ?? [])]);
+      const kept = (stored.config[list] ?? []).filter((id) => !shown.has(id));
+      if (kept.length) config[list] = [...(config[list] ?? []), ...kept].slice(0, 500);
+    }
+  }
+  return config;
+}
+
+/**
  * The present keys of rows for this reader, who may read them, and `key`: the text of the first ID column they get
  * (WEB-12, TASK-12). `ids`: only these rows; all of them is for somebody who reads the whole database.
  */
-function rowKeysFor(
+export function rowKeysFor(
   db: DbLike,
   databaseId: string,
   canRead: CanRead,
