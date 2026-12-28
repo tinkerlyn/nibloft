@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { assertMayHaveChildren } from "./page-types.js";
 import { getPageMeta } from "./pages.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -434,13 +435,20 @@ export function readableGroups(db: DbLike, properties: DatabaseProperty[], views
   });
 }
 
-/** Settings saved by somebody, with what `readableGroups` kept from them: they didn't take it out. */
+/**
+ * Settings saved by somebody, with what `readableGroups` kept from them: they didn't take it out. Conditions on the rows of
+ * one database go when the view is grouped by another: a device sends the grouping alone, and doesn't know of them.
+ */
 export function keepUnreadGroups(db: DbLike, properties: DatabaseProperty[], stored: DatabaseViewInfo, saved: ViewConfig, canRead: CanRead): ViewConfig {
   const sent = readableGroups(db, properties, [stored], canRead)[0]!.config;
   const config = { ...saved };
   for (const axis of ["groupBy", "subGroupBy"] as const) {
-    if (config[axis] !== stored.config[axis]) continue;
     const { order, collapsed, related } = GROUP_SETTINGS[axis];
+    if (config[axis] !== stored.config[axis]) {
+      const [now, before] = [config, stored.config].map((c) => properties.find((p) => p.id === c[axis])?.config.databaseId);
+      if (typeof config[related] === "object" && now !== before && isDeepStrictEqual(config[related], stored.config[related])) delete config[related];
+      continue;
+    }
     if (stored.config[related] && !sent[related] && !config[related]) Object.assign(config, { [related]: stored.config[related] });
     for (const list of [order, collapsed] as const) {
       const shown = new Set([...(sent[list] ?? []), ...(config[list] ?? [])]);

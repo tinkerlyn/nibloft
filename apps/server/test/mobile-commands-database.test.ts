@@ -320,6 +320,26 @@ it("conflicts on the same view setting even after an ABA edit, merges independen
   });
 });
 
+it("keeps which linked rows a board has columns for, which a device doesn't know, until it is grouped by another database", async () => {
+  const [db, sprints, projects] = [await database(), await database(), await database()];
+  const state = await property(sprints, { name: "Open", type: "checkbox", config: {} });
+  const sprint = await property(db, { name: "Sprint", type: "relation", config: { databaseId: sprints } });
+  const project = await property(db, { name: "Project", type: "relation", config: { databaseId: projects } });
+  const id = await view(db, { name: "Board", type: "board" });
+  const relatedGroups = { filters: [{ propertyId: state, operator: "checked" as const }] };
+  ok(await owner.patch(web(db, `/views/${id}`), { config: { groupBy: sprint, relatedGroups } }));
+  const saved = async () => (await webDatabase(db)).views.find((v) => v.id === id)!.config;
+  const p = { id, databaseId: db };
+  const update = async (config: object) =>
+    applied(command("view.update", { ...p, config }, bases(await viewRevision(id, db), ...Object.keys(config).map((key) => `config:${key}`))));
+
+  await update({ collapsedGroups: [], cardSize: "large" });
+  expect(await saved()).toMatchObject({ groupBy: sprint, relatedGroups, cardSize: "large" });
+  await update({ groupBy: project, collapsedGroups: [], groupOrder: [] });
+  expect(await saved()).toMatchObject({ groupBy: project });
+  expect(await saved()).not.toHaveProperty("relatedGroups");
+});
+
 it("fences both sides of a column type race and reports a browser-deleted column as null", async () => {
   const db = await database();
   const field = await property(db, { name: "Number", type: "text" });
