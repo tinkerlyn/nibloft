@@ -1,6 +1,7 @@
 import { useContext, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Plus, Trash2 } from "lucide-react";
-import { SkeletonLines } from "../components/Skeleton";
+import { isLost } from "../lib/busy-read";
+import { ReadState } from "./ReadState";
 import {
   applyView,
   nestRows,
@@ -69,8 +70,8 @@ export function DatabaseTable({ id, compact, owner, chrome }: { id: string; comp
   const db = useDatabase(id, owner);
   const actions = useDatabaseActions(id, owner);
   const workspaceId = usePluginResourceWorkspace(id, true);
-  if (db.isLoading) return <SkeletonLines count={5} className="py-4" />;
-  if (db.isError || !db.data) return <div className="py-4 text-sm text-neutral-500">{t("database.notFound")}</div>;
+  if (!db.data || isLost(db.error))
+    return <ReadState read={db} lost={<div className="py-4 text-sm text-neutral-500">{t("database.notFound")}</div>} className="py-4" />;
   return (
     <DatabasePluginWorkspace.Provider value={workspaceId ?? null}>
       <DatabaseViews data={db.data} actions={actions} compact={compact} chrome={chrome} rowHref={rowPage} />

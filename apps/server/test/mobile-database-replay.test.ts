@@ -4,6 +4,7 @@ import { MOBILE_CLIENT_ID, mobileDatabaseFrameKey, mobileDatabaseRows, type Mobi
 import { buildApp } from "../src/app.js";
 import { databaseProperties, databaseViews, pages, workspaceMembers, workspaces } from "../src/db/schema.js";
 import { projectDatabase, selectionAccess } from "../src/mobile/database/projection.js";
+import { computingOutside } from "../src/formula-turns.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { newToken } from "../src/auth/tokens.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
@@ -108,7 +109,7 @@ function strip(frame: MobileDatabaseFrame) {
 
 function expected(db: FastifyInstance["db"], userId: string, selection = { databaseId: "A" }) {
   const access = selectionAccess(db, userId, selection);
-  const { frames } = projectDatabase(db, userId, selection, access, Date.now());
+  const { frames } = computingOutside(() => projectDatabase(db, userId, selection, access, Date.now()));
   return new Map(frames.map((f) => [mobileDatabaseFrameKey(f), JSON.stringify(strip(f))]));
 }
 

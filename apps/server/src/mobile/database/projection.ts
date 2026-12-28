@@ -27,6 +27,7 @@ import {
   toRow,
   type RecomputeDatabaseClock,
 } from "../../databases.js";
+import { computedCells, stampOf } from "../../formula-turns.js";
 import type { DbLike } from "../../db/index.js";
 import { pages } from "../../db/schema.js";
 import { notFound } from "../../http.js";
@@ -248,31 +249,32 @@ export function projectDatabase(
       if (!permissions.has(id)) permissions.set(id, canRead(id));
       return permissions.get(id)!;
     },
-    undefined,
-    () => evaluatedAt,
     {
-      load: (id, ids) => {
-        const properties = listProperties(db, id, MAX_PROPERTIES + 1);
-        if (properties.length > MAX_PROPERTIES) tooLarge();
-        const records = ids.length ? readRows(id, MAX_ROWS - relatedCount + 1, ids) : [];
-        relatedCount += records.length;
-        relatedOrderTied ||= records.some((row, i) => i > 0 && row.position === records[i - 1]!.position && +row.createdAt === +records[i - 1]!.createdAt);
-        peopleProperties ||= properties.some((p) => PEOPLE_TYPES.includes(p.type));
-        plugin ||= usesPlugin(properties);
-        const rows = records.map((record) => toRow(record, properties));
-        for (const [id, name] of Object.entries(peopleFor(properties, rows))) names.set(id, name);
-        targets.set(id, { properties, rows: new Map(rows.map((row) => [row.id, row])), required: new Map(), schema: new Set() });
-        return { properties, rows };
+      now: () => evaluatedAt,
+      relatedEvaluation: {
+        load: (id, ids) => {
+          const properties = listProperties(db, id, MAX_PROPERTIES + 1);
+          if (properties.length > MAX_PROPERTIES) tooLarge();
+          const records = ids.length ? readRows(id, MAX_ROWS - relatedCount + 1, ids) : [];
+          relatedCount += records.length;
+          relatedOrderTied ||= records.some((row, i) => i > 0 && row.position === records[i - 1]!.position && +row.createdAt === +records[i - 1]!.createdAt);
+          peopleProperties ||= properties.some((p) => PEOPLE_TYPES.includes(p.type));
+          plugin ||= usesPlugin(properties);
+          const rows = records.map((record) => toRow(record, properties));
+          for (const [id, name] of Object.entries(peopleFor(properties, rows))) names.set(id, name);
+          targets.set(id, { properties, rows: new Map(rows.map((row) => [row.id, row])), required: new Map(), schema: new Set() });
+          return { properties, rows };
+        },
+        personName: (id) => names.get(id) ?? "",
+        readProperty: (id, rowId, p) => requireField(targets.get(id)!, rowId, p.id),
+        ...(digestAt !== evaluatedAt
+          ? {
+              captureClock: (run: RecomputeDatabaseClock) => {
+                recomputeClock = run;
+              },
+            }
+          : {}),
       },
-      personName: (id) => names.get(id) ?? "",
-      readProperty: (id, rowId, p) => requireField(targets.get(id)!, rowId, p.id),
-      ...(digestAt !== evaluatedAt
-        ? {
-            captureClock: (run: RecomputeDatabaseClock) => {
-              recomputeClock = run;
-            },
-          }
-        : {}),
     },
   );
   const relatedClocks = new Map([...targets].map(([id, target]) => [id, clockProperties(target.properties)]));
@@ -342,8 +344,25 @@ export function projectDatabase(
     for (const p of derived) delete values[p.id];
     return { ...row, values };
   });
+  // As the device will compute them, from what is sent to it.
+  const inputs = mobileDatabaseInputs(collected);
+  const labels = new Map(collected.flatMap((frame) => (frame.type === "relatedRow" ? [[frame.raw.id, frame.label]] : [])));
+  const sent = new Map(
+    collected.flatMap((frame) => {
+      if (frame.type !== "relatedRow") return [];
+      const further = targets.get(frame.databaseId)!.properties.flatMap((p) => (p.type === "relation" ? ((frame.raw.values[p.id] as string[] | null) ?? []) : []));
+      return [[frame.raw.id, stampOf([frame.label, frame.raw, further.map((id) => labels.get(id)?.title)])]];
+    }),
+  );
+  const surroundings = () =>
+    stampOf([locale, timeZone, evaluatedAt, properties, Object.entries(relatedSchemas), collected.filter((frame) => frame.type === "person" || frame.type === "relatedSchema")]);
+  const { cells } = computedCells("device", databaseId, surroundings, (row) =>
+    stampOf([row, relations.map((p) => ((row.values[p.id] as string[] | null) ?? []).map((id) => sent.get(id) ?? ""))]),
+  );
   const local = evaluateDatabaseRows({
-    ...mobileDatabaseInputs(collected),
+    ...inputs,
+    cells,
+    relatedCells: (id) => computedCells("device", `linked ${id}`, surroundings, stampOf).cells,
     databaseId,
     properties,
     rows: rawRows,

@@ -12,7 +12,8 @@ import {
   type MobileDatabaseViewMembership,
   type ViewOwner,
 } from "@nibloft/shared";
-import { canReadAs, collectPeople, enrichRows, listProperties, listRowPages, listViews, toRow } from "../../databases.js";
+import { canReadAs, collectPeople, enrichRows, listProperties, listRowPages, listViews, ordersByFormulas, toRow } from "../../databases.js";
+import { formulasWithheld } from "../../formula-turns.js";
 import type { DbLike } from "../../db/index.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 import { MAX_DATABASES, MAX_MEMBERSHIP_ROWS, MAX_PROPERTIES, MAX_RELATION_VALUES, MAX_ROWS, MAX_VIEWS, tooLarge } from "./limits.js";
@@ -52,7 +53,9 @@ export function databaseMembership(
   if (requested.some(({ view }) => view)) {
     try {
       const context = evaluationContext(tx, user.id, databaseId, evaluatedAt);
-      applied = (view) => applyView(context, view.config, new Date(evaluatedAt)).map((row) => row.id);
+      // An answer without its formulas can't say which rows they let through: as over a bound.
+      const withheld = (view: DatabaseViewInfo) => formulasWithheld() && ordersByFormulas(context.properties, context.rollupTargets, view.config);
+      applied = (view) => (withheld(view) ? undefined : applyView(context, view.config, new Date(evaluatedAt)).map((row) => row.id));
     } catch (error) {
       if (!(error instanceof OverBound)) throw error;
       // Over a bound the projection also refuses: every requested view is too_large, with no ids and no count.
@@ -105,16 +108,19 @@ function evaluationContext(tx: DbLike, userId: string, databaseId: string, evalu
   };
   count(properties, rows);
   let relatedRows = 0;
-  const { related, rollupTargets } = enrichRows(tx, properties, rows, canReadAs(tx, userId), undefined, () => evaluatedAt, {
-    load: (id, ids) => {
-      const properties = listProperties(tx, id, MAX_PROPERTIES + 1);
-      if (properties.length > MAX_PROPERTIES) over();
-      const records = ids.length ? listRowPages(tx, id, { limit: MAX_ROWS - relatedRows + 1, ids }) : [];
-      relatedRows += records.length;
-      if (relatedRows > MAX_ROWS) over();
-      const rows = records.map((record) => toRow(record, properties));
-      count(properties, rows);
-      return { properties, rows };
+  const { related, rollupTargets, undecided } = enrichRows(tx, properties, rows, canReadAs(tx, userId), {
+    now: () => evaluatedAt,
+    relatedEvaluation: {
+      load: (id, ids) => {
+        const properties = listProperties(tx, id, MAX_PROPERTIES + 1);
+        if (properties.length > MAX_PROPERTIES) over();
+        const records = ids.length ? listRowPages(tx, id, { limit: MAX_ROWS - relatedRows + 1, ids }) : [];
+        relatedRows += records.length;
+        if (relatedRows > MAX_ROWS) over();
+        const rows = records.map((record) => toRow(record, properties));
+        count(properties, rows);
+        return { properties, rows };
+      },
     },
   });
   const people = collectPeople(tx, properties, rows, rollupTargets);
@@ -125,6 +131,7 @@ function evaluationContext(tx: DbLike, userId: string, databaseId: string, evalu
     related,
     rollupTargets,
     me: userId,
+    undecided,
     locale: currentLocale(),
     timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
   };

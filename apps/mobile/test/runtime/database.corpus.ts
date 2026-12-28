@@ -1,6 +1,7 @@
 import {
   applyView,
   computeCalc,
+  computeFormula,
   evaluateFormula,
   formulaReferences,
   groupRows,
@@ -39,6 +40,55 @@ export const databaseCorpus = defineCorpus("Database", (test) => {
           return toFormulaResult(evaluateFormula(parseFormula(src), (name) => props[name] ?? null));
         } finally {
           setLocaleResolver(() => "en");
+        }
+      },
+      expected,
+    );
+  }
+  // The app's engine has regular expressions of its own: formulas must not use them.
+  const patterns: [string, string, string, Value][] = [
+    ["Invoice 1234567", "\\B(?=(\\d{3})+(?!\\d))", " ", { kind: "text", value: "Invoice 1 234 567" }],
+    ["2026-12-27", "(?<y>\\d+)-(\\d+)-(\\d+)", "$3/$2/$<y>", { kind: "text", value: "27/12/2026" }],
+    ["the the end", "\\b(\\w+) \\1\\b", "$1", { kind: "text", value: "the end" }],
+    ["Été ÉTÉ été", "(?i:É)t", "[$&]", { kind: "text", value: "[Ét]é ÉTÉ [ét]é" }],
+    ["aéb\u2028c d", "[^\\w\\s]|^b|\\s$", "<$`|$'>", { kind: "text", value: "a<a|b\u2028c d>b\u2028c d" }],
+    ["ab", "(z)?(?:(a)|b)*?$", "$1-$2", { kind: "text", value: "--" }],
+    ["x8", "[^]*?_^|x", "y", { kind: "text", value: "y8" }],
+    ["a".repeat(5000), "(a*)*b", "", { kind: "text", value: "a".repeat(5000) }],
+    ["a".repeat(5000), "(?=(a*))a", "$1", { kind: "error", value: "replaceAllRegex(): this regular expression is too long, or takes too much work on this text." }],
+    ["a", "(a", "", { kind: "error", value: "replaceAllRegex(): invalid regular expression “(a”." }],
+  ];
+  for (const [text, pattern, by, expected] of patterns) {
+    test(
+      `formula pattern ${pattern}`,
+      () => {
+        const columns: Record<string, FValue> = { Text: text, Pattern: pattern, By: by };
+        try {
+          return toFormulaResult(evaluateFormula(parseFormula('replaceAllRegex(prop("Text"), prop("Pattern"), prop("By"))'), (name) => columns[name] ?? null));
+        } catch (error) {
+          return { kind: "error", value: (error as Error).message };
+        }
+      },
+      expected,
+    );
+  }
+  // What a cell may compute is counted the same everywhere: these are just within the allowance, and just beyond.
+  const demanding: [string, Value][] = [
+    ['split(repeat("x,", 3279), ",").map(split(repeat("y,", 200), ",").length()).sum()', { kind: "number", value: 659_280 }],
+    ['split(repeat("x,", 3280), ",").map(split(repeat("y,", 200), ",").length()).sum()', { kind: "error", value: "This formula has too much to compute in one cell: its lists or texts are too long." }],
+    ['sort(split(repeat("éa,ea,", 3), ","))', { kind: "list", value: ["ea", "ea", "ea", "éa", "éa", "éa", ""] }],
+    ['replace("a-b-c", "-", "[$&$$$`]")', { kind: "text", value: "a[-$a]b-c" }],
+    [`replaceAll("${"ab".repeat(80)}", "${"ab".repeat(40)}", "$&")`, { kind: "text", value: "$&$&" }],
+    ['replaceAllRegex("red, blue1, green, blue1, red", "([^,]+), (?=.*\\\\1)", "")', { kind: "text", value: "green, blue1, red" }],
+  ];
+  for (const [expression, expected] of demanding) {
+    test(
+      `formula within the allowance ${expression.slice(0, 60)}`,
+      () => {
+        try {
+          return computeFormula(parseFormula(expression), () => null);
+        } catch (error) {
+          return { kind: "error", value: (error as Error).message };
         }
       },
       expected,

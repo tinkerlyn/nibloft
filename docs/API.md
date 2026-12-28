@@ -61,7 +61,9 @@ token is read-only." }` (the message is in your interface language):
 | 403 | `token_read_only` | Writing with a read-only token. |
 | 403 | `api_off` | An administrator switched the API off for the instance or for an owner of the token's spaces. |
 | 404 | `not_found` | It doesn't exist, or the token can't reach it (they are not told apart). |
-| 429 | `too_many_requests` | More than 300 requests in a minute with this token (`API_RATE_LIMIT` on the server changes it), or more than an owner's limit of calls per minute (the body has `limit`, and `Retry-After` says when to try again). |
+| 429 | `too_many_requests` | More than 300 requests in a minute with this token (`API_RATE_LIMIT` on the server changes it), or more than an owner's limit of calls per minute (the body has `limit`, and `Retry-After` says when to try again). Also when 100 reads of databases already wait for one person (with `Retry-After`). |
+| 422 | `formulas_too_long` | The formulas give too much text together for a query that filters or sorts by them, or for an export. |
+| 503 | `try_again` | A database whose formulas take very long couldn't be read, since its columns kept changing or the server is stopping. `Retry-After` says when to try again. |
 
 Ids are UUIDs. Dates are ISO 8601.
 

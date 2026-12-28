@@ -21,6 +21,7 @@ import {
   type OptionColor,
 } from "@nibloft/shared";
 import { api } from "../lib/api";
+import { busyRetry, isLost, pollingAfter } from "../lib/busy-read";
 import { useModuleOn } from "../lib/modules";
 import { moduleQuery } from "../lib/queries";
 import { sendOrQueue, useOfflineQueue, withQueuedChanges } from "../lib/offline";
@@ -29,6 +30,7 @@ import { CalendarGrid, calendarTypeButton, moveDate, placeRow, type CalendarEntr
 import { colorLabel, OPTION_CLASSES } from "./format";
 import { databaseQuery, dbKey, useDatabaseList } from "./hooks";
 import { Popover } from "./Popover";
+import { ReadState } from "./ReadState";
 import { copyText } from "../lib/browser";
 import { useChangePolling } from "../lib/live-stream";
 import { pageIcon } from "../lib/icons";
@@ -39,7 +41,10 @@ export interface Loaded {
   data: DatabaseData;
 }
 
-/** Databases of calendar sources, as the reader sees them; `hidden` counts those they can't open. */
+/**
+ * Databases of calendar sources, as the reader sees them; `hidden` counts those they can't open, `unread` is the first
+ * one there is nothing of yet for another reason.
+ */
 export function useSourceDatabases(sources: CalendarSource[], token: string | null) {
   const { pending, locked } = useOfflineQueue();
   const polling = useChangePolling("database", 5000);
@@ -49,15 +54,16 @@ export function useSourceDatabases(sources: CalendarSource[], token: string | nu
         ? {
             queryKey: ["public", token, "database", s.databaseId],
             queryFn: async () => (await api<{ database: DatabaseData }>(`/public/${token}/databases/${s.databaseId}`)).database,
+            ...busyRetry,
           }
         : databaseQuery(s.databaseId)),
       select: !token && (pending || locked) ? (data: DatabaseData) => withQueuedChanges(data) : undefined,
-      retry: false,
-      ...(!token && polling),
+      ...(!token && { ...polling, refetchInterval: ({ state }: { state: { error: unknown; data: unknown } }) => pollingAfter(polling.refetchInterval, state) }),
     })),
   });
   const loaded: Loaded[] = sources.flatMap((source, i) => (queries[i]?.data ? [{ source, data: queries[i].data }] : []));
-  return { loaded, hidden: queries.every((q) => !q.isLoading) ? sources.length - loaded.length : 0 };
+  const missing = queries.filter((q) => !q.data);
+  return { loaded, hidden: missing.filter((q) => isLost(q.error)).length, unread: missing.find((q) => !isLost(q.error)) };
 }
 
 /** Calendar block: the dated rows of one or several databases, each in its colour, on one calendar. */
@@ -74,7 +80,7 @@ export function CalendarBlockView({ node, updateAttributes, editor, extension }:
 
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const { loaded, hidden } = useSourceDatabases(sources, token);
+  const { loaded, hidden, unread } = useSourceDatabases(sources, token);
 
   const entries = (() => {
     const map = new Map<string, CalendarEntry[]>();
@@ -156,10 +162,11 @@ export function CalendarBlockView({ node, updateAttributes, editor, extension }:
             );
           })}
           {hidden > 0 && (
-            <span className="text-neutral-400">🔒 {t("calendarBlock.hidden", { count: sources.length - loaded.length })}</span>
+            <span className="text-neutral-400">🔒 {t("calendarBlock.hidden", { count: hidden })}</span>
           )}
         </div>
       )}
+      {unread?.failureReason && <ReadState read={unread} lost={null} lines={1} className="mb-2" />}
       {sources.length === 0 ? (
         <div className="flex flex-col items-start gap-2 rounded border border-dashed border-neutral-300 px-3 py-4 text-sm text-neutral-500 dark:border-neutral-700">
           <span>📅 {editable ? t("calendarBlock.empty") : t("calendarBlock.emptyReadOnly")}</span>

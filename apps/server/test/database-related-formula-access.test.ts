@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { CellValue, DatabaseData, DatabaseProperty, MobileDatabaseFrame } from "@nibloft/shared";
 import { projectDatabase, selectionAccess } from "../src/mobile/database/projection.js";
+import { computingOutside } from "../src/formula-turns.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -160,7 +161,7 @@ describe("formulas over relations follow the reader's access", () => {
     await share(s.tasks.id, "viewer");
     const project = (userId: string) => {
       const selection = { databaseId: s.projects.id };
-      return projectDatabase(app.db, userId, selection, selectionAccess(app.db, userId, selection), Date.now());
+      return computingOutside(() => projectDatabase(app.db, userId, selection, selectionAccess(app.db, userId, selection), Date.now()));
     };
     const computed = (projection: ReturnType<typeof project>) => {
       const row = projection.frames.find((f): f is Extract<MobileDatabaseFrame, { type: "row" }> => f.type === "row")!;

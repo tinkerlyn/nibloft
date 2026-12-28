@@ -1,0 +1,70 @@
+import type { FastifyRequest } from "fastify";
+import { currentLocale } from "@nibloft/shared";
+import { currentTokenScope, withoutTokenScope, withTokenScope } from "./api-tokens.js";
+import { rowResponse } from "./databases.js";
+import type { Db } from "./db/index.js";
+import type { Asked, Turns, Withheld } from "./formula-turns.js";
+import { requireUser } from "./http.js";
+import { recheckMobileAccess } from "./mobile/access.js";
+import { recheckRequest } from "./request-credentials.js";
+import { requireRow } from "./row-creation.js";
+
+interface Options {
+  /** For which reasons the answer may have a message in place of its formulas (by default none: the read is refused). */
+  without?: readonly Withheld[];
+}
+
+/** What a table shows even when its formulas can't be computed, so that they can be changed. */
+export const TABLE_WITHOUT = ["text", "long"] as const;
+
+/**
+ * Every read that computes the formulas of a database goes through here: it takes turns with the others, and may be run
+ * several times (formula-turns.ts). Each time, the caller is checked anew, then `access`, then `read` gets what `access`
+ * returned. Both are needed, so that no route can read with rights from before a pause.
+ */
+export function createDatabaseReads(db: Db, turns: Turns) {
+  const gone = (req: FastifyRequest) => () => req.raw.socket?.destroyed === true;
+  return {
+    /**
+     * For someone with an account: in the browser, with a token, on a device, or the server itself in their name. Their
+     * session, token or device must still be valid, and their account active. `access` checks the page.
+     */
+    member<A, T>(req: FastifyRequest, access: (userId: string) => A, read: (access: A, userId: string) => T, options: Options & Pick<Asked<A, T>, "always"> = {}): Promise<T> {
+      const check = <R>(then: (userId: string) => R): R => {
+        if (!req.mobilePrincipal) return recheckRequest(db, req, then);
+        recheckMobileAccess(db, req);
+        return then(req.mobilePrincipal.user.id);
+      };
+      return turns.ask({
+        ...options,
+        owner: `person ${requireUser(req).id}`,
+        gone: gone(req),
+        // A token may have been given fewer spaces since: what is read follows its scope of now too.
+        access: () => check((userId) => ({ userId, allowed: access(userId), scope: currentTokenScope() ?? null })),
+        read: ({ userId, allowed, scope }) => withoutTokenScope(() => withTokenScope(scope, () => read(allowed, userId))),
+      });
+    },
+
+    /**
+     * For whoever opens a public link. `access` checks that the link is open to them. `same` names the answer among
+     * those of the link: all who ask for it meanwhile get the same one, so it must not depend on the request.
+     */
+    visitor<A, T>(req: FastifyRequest, token: string, same: string, access: () => A, read: (access: A) => T, options: Pick<Asked<A, T>, "always"> = {}): Promise<T> {
+      return turns.ask({ ...options, owner: `link ${token}`, gone: gone(req), same: JSON.stringify([currentLocale(), same]), access, read, without: ["text"] });
+    },
+  };
+}
+
+export type DatabaseReads = ReturnType<typeof createDatabaseReads>;
+
+/** A row as it is after a change to it, for whoever made the change. Changing it once more (`replayed`) only says that it is done. */
+export function savedRow(req: FastifyRequest, databaseId: string, rowId: string, replayed = req.creationReplay) {
+  const { db, reads } = req.server;
+  return reads.member(
+    req,
+    // Even if the row is in the trash by then.
+    (userId) => requireRow(db, userId, databaseId, rowId, "viewer", { includeTrashed: replayed }),
+    (_access, userId) => rowResponse(db, userId, databaseId, rowId),
+    { without: TABLE_WITHOUT, always: true },
+  );
+}

@@ -8,13 +8,13 @@ import {
   type ViewType,
   COMPUTED_TYPES,
   FormulaError,
-  evaluateFormula,
+  isLimitError,
+  computeFormula,
   type EvaluationInput,
   type EvaluationRelatedDatabase,
   type EvaluationRelatedRow,
   formulaReferences as formulaReferencesOf,
   parseFormula,
-  toFormulaResult,
   type FormulaNode,
   type FormulaResult,
   valueSchema,
@@ -36,21 +36,28 @@ import {
   type PropertyConfig,
   type PropertyType,
   type SelectOption,
+  type ViewConfig,
   type ViewOwner,
 } from "@nibloft/shared";
 import {
+  computedColumns,
   evaluateServerDatabaseRows,
   evaluateServerRelatedFormulas,
+  formulaFunctionsRevision,
+  relatedFormulas,
   registeredFormulaFunction,
   UnknownFormulaFunction,
+  type EvaluationRow,
   type ServerEvaluationEnvironment,
+  type TakenWork,
 } from "@nibloft/shared/server/database-evaluation";
 import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages, users } from "./db/schema.js";
-import { HttpError } from "./http.js";
+import { columnName, computedCells, computingOutside, stampOf, turnNow, type Pass, type Spend } from "./formula-turns.js";
+import { HttpError, notFound } from "./http.js";
 import { settleKeys } from "./item-keys.js";
 import { getChain, getPageRole, isTrashed, requirePageRole } from "./permissions.js";
-import { requirePluginRequestPage, withPluginFormulaScope } from "./plugin-policy.js";
+import { pluginFormulaPolicy, requirePluginRequestPage, withPluginFormulaScope } from "./plugin-policy.js";
 import { effectivePolicy, workspaceScope } from "./policy.js";
 import type { PageMeta } from "./pages.js";
 import { currentLocale, t } from "@nibloft/shared";
@@ -259,7 +266,9 @@ export function toRow(r: RowPage, properties: DatabaseProperty[]): DatabaseRow {
 export function rowResponse(db: DbLike, userId: string, databaseId: string, rowId: string) {
   const properties = listProperties(db, databaseId);
   // Read on its own. listRowPages leaves out row templates.
-  const row = toRow(db.select().from(pages).where(eq(pages.id, rowId)).get()!, properties);
+  const stored = db.select().from(pages).where(eq(pages.id, rowId)).get();
+  if (!stored) throw notFound();
+  const row = toRow(stored, properties);
   const { related, rollupTargets } = enrichRows(db, properties, [row], canReadAs(db, userId));
   return { row, related, people: collectPeople(db, properties, [row], rollupTargets) };
 }
@@ -297,16 +306,20 @@ export function collectPeople(
 export type CanRead = ((pageId: string) => boolean) & { row?: (databaseId: string, rowId: string) => boolean };
 export type ProjectRow = (row: DatabaseRow, properties: DatabaseProperty[]) => void;
 
-export function loadDatabase(db: Db, page: PageMeta, role: PageRole, canRead: CanRead, linked?: DatabaseData["linked"], project?: ProjectRow): DatabaseData {
+export const loadDatabase = (...input: Parameters<typeof loadDecided>): DatabaseData => loadDecided(...input).data;
+
+/** With what decides on the rows of a view (ViewContext). */
+export function loadDecided(db: Db, page: PageMeta, role: PageRole, canRead: CanRead, linked?: DatabaseData["linked"], project?: ProjectRow) {
   const properties = listProperties(db, page.id);
   const rows = listRowPages(db, page.id).map((r) => toRow(r, properties));
   const views = linked ? ensureLinkedViews(db, page.id, linked) : listViews(db, page.id);
   if (views.some((v) => v.type === "gallery")) addImagePreviews(db, rows);
-  const { related, rollupTargets } = enrichRows(db, properties, rows, canRead, project);
+  const { related, rollupTargets, undecided } = enrichRows(db, properties, rows, canRead, { project });
   const people = collectPeople(db, properties, rows, rollupTargets);
   const templates = listRowTemplates(db, page.id);
   const defaultTemplateId = templates.some((t) => t.id === page.defaultTemplateId) ? page.defaultTemplateId : null;
-  return { id: page.id, title: page.title, icon: page.icon, role, locked: page.locked, properties, views, rows, people, related, rollupTargets, templates, defaultTemplateId, ...(linked ? { linked } : {}) };
+  const data: DatabaseData = { id: page.id, title: page.title, icon: page.icon, role, locked: page.locked, properties, views, rows, people, related, rollupTargets, templates, defaultTemplateId, ...(linked ? { linked } : {}) };
+  return { data, undecided };
 }
 
 /** Formulas that read the clock give another result as time passes. */
@@ -340,7 +353,7 @@ export function databaseVersion(db: DbLike, page: Pick<PageMeta, "id">, role: Pa
       const owner = db.select({ workspaceId: pages.workspaceId }).from(pages).where(eq(pages.id, databaseId)).get();
       if (owner) {
         const { features, pluginAllowlist } = effectivePolicy(db, workspaceScope(db, owner.workspaceId));
-        parts.push(features.plugins, pluginAllowlist);
+        parts.push(features.plugins, pluginAllowlist, formulaFunctionsRevision());
       }
     }
     for (const p of props) {
@@ -368,7 +381,7 @@ export function databaseVersion(db: DbLike, page: Pick<PageMeta, "id">, role: Pa
   visit(page.id, 0);
   parts.push(db.get(sql`select count(*), group_concat(id || ':' || name) from users`));
   // Formulas reading now() or today(): a new answer every minute.
-  if (clock) parts.push(Math.floor(Date.now() / 60_000));
+  if (clock) parts.push(Math.floor(turnNow() / 60_000));
   return `W/"${createHash("sha1").update(JSON.stringify(parts)).digest("base64url").slice(0, 22)}"`;
 }
 
@@ -403,10 +416,6 @@ export function addImagePreviews(db: DbLike, rows: DatabaseRow[]) {
   for (const r of missing) r.cover = byId.get(r.id) ?? null;
 }
 
-/**
- * Fills relation and rollup cells. Relations keep only live rows of databases the reader can see;
- * rollups follow a relation and compute a property of the related rows.
- */
 interface RelatedEvaluation {
   load: (databaseId: string, ids: string[]) => { properties: DatabaseProperty[]; rows: DatabaseRow[] };
   personName?: ServerEvaluationEnvironment["personName"];
@@ -414,32 +423,65 @@ interface RelatedEvaluation {
   captureClock?: (recompute: RecomputeDatabaseClock) => void;
 }
 
+interface EnrichOptions {
+  project?: ProjectRow;
+  now?: () => number;
+  relatedEvaluation?: RelatedEvaluation;
+  /** What the cells are for (formula-turns.ts). */
+  pass?: Pass;
+  /** The formula and rollup columns to compute. Those they read must be among them. */
+  columns?: ReadonlySet<string>;
+}
+
+/** Stands for the values of a row, to tell whether what was computed from them still holds. */
+const ownStamp = (row: EvaluationRow) => stampOf([row.title, row.values]);
+
 export type RecomputeDatabaseClock = (
   at: number,
   columns: ReadonlySet<string>,
   relatedColumns: ReadonlyMap<string, ReadonlySet<string>>,
 ) => DatabaseRow[];
 
-export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: DatabaseRow[], canRead: CanRead, project?: ProjectRow, now?: () => number, relatedEvaluation?: RelatedEvaluation) {
+/**
+ * Fills relation, rollup and formula cells. Relations keep only live rows of databases the reader can see; rollups follow
+ * a relation and compute a property of the related rows. `undecided` tells whether a limit kept a cell from having its
+ * value (ViewContext).
+ */
+export function enrichRows(
+  db: DbLike,
+  properties: DatabaseProperty[],
+  rows: DatabaseRow[],
+  canRead: CanRead,
+  { project, now, relatedEvaluation, pass = "answer", columns: only }: EnrichOptions = {},
+) {
   if (project) for (const row of rows) project(row, properties);
   const related: Record<string, RelatedRow> = {};
   const rollupTargets: Record<string, DatabaseProperty | null> = {};
-  if (!properties.some((p) => p.type === "relation" || p.type === "rollup" || p.type === "formula")) return { related, rollupTargets };
+  if (!properties.some((p) => p.type === "relation" || p.type === "rollup" || p.type === "formula")) return { related, rollupTargets, undecided: () => false };
 
+  // Names this database among those one read may compute, with the databases it links to.
+  const table = properties[0]!.id;
+  const linkedTable = (databaseId: string) => `${table} linked ${databaseId}`;
   const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
   type TargetRow = { row: DatabaseRow; evaluation?: EvaluationInput<EvaluationRelatedRow> };
   type Target = { rows: Map<string, TargetRow>; input: EvaluationRelatedDatabase };
   const targetCache = new Map<string, EvaluationInput<Target>>();
+  // The pages named by relation cells: no other row of their databases is read or computed.
   const referenced = new Map<string, Set<string>>();
-  if (relatedEvaluation) {
-    for (const prop of properties) {
-      const id = prop.config.databaseId;
-      if (prop.type !== "relation" || !id) continue;
-      const ids = referenced.get(id) ?? new Set<string>();
-      for (const row of rows) for (const rowId of (row.values[prop.id] as string[] | null) ?? []) ids.add(rowId);
-      referenced.set(id, ids);
-    }
+  for (const prop of properties) {
+    const id = prop.config.databaseId;
+    if (prop.type !== "relation" || !id) continue;
+    const ids = referenced.get(id) ?? new Set<string>();
+    for (const row of rows) for (const rowId of (row.values[prop.id] as string[] | null) ?? []) ids.add(rowId);
+    referenced.set(id, ids);
   }
+  const derived = only ? properties.filter((p) => (p.type !== "formula" && p.type !== "rollup") || only.has(p.id)) : properties;
+  let names: string | undefined;
+  // What the formulas of a page's database depend on besides its columns and rows.
+  const surroundings = (at: ServerEvaluationEnvironment, pageId: string | undefined) => {
+    names ??= stampOf(db.select({ id: users.id, name: users.name }).from(users).all());
+    return [at.locale, at.timeZone, at.now(), names, formulaFunctionsRevision(), pluginFormulaPolicy(db, pageId)];
+  };
   const target = (databaseId: string) => {
     const cached = targetCache.get(databaseId);
     if (cached) return cached;
@@ -448,17 +490,22 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
     if (!isDatabase) result = { kind: "empty" };
     else if (!canRead(databaseId)) result = { kind: "redacted" };
     else {
+      // A few pages of a large database are read alone: a button does this for each of its steps.
       const { properties: props, rows: loadedRows } = relatedEvaluation ? relatedEvaluation.load(databaseId, [...(referenced.get(databaseId) ?? [])]) : (() => {
         const properties = listProperties(db, databaseId);
-        return { properties, rows: listRowPages(db, databaseId).map((r) => toRow(r, properties)) };
+        const ids = referenced.get(databaseId);
+        return { properties, rows: ids?.size ? listRowPages(db, databaseId, ids.size <= 500 ? { ids: [...ids] } : {}).flatMap((r) => (ids.has(r.id) ? toRow(r, properties) : [])) : [] };
       })();
       const targetRows = canRead.row ? loadedRows.filter((row) => canRead.row!(databaseId, row.id)) : loadedRows;
       if (project) for (const row of targetRows) project(row, props);
       // Formulas of either database may read these rows' relations.
       if (properties.some((p) => p.type === "formula") || props.some((p) => p.type === "formula")) keepReadableRelations(db, props, targetRows, canRead);
-      withPluginFormulaScope(db, databaseId, () =>
-        evaluateServerRelatedFormulas({ ...evaluationEnvironment(db, timeZone, now, relatedEvaluation?.personName), properties: props, rows: targetRows }),
-      );
+      const columns = relatedFormulas(derived, databaseId, props, parseCached);
+      if (columns.size) {
+        const environment = evaluationEnvironment(db, timeZone, now, relatedEvaluation?.personName);
+        const { cells } = computedCells(pass, linkedTable(databaseId), () => stampOf([surroundings(environment, databaseId), props, [...columns]]), ownStamp);
+        withPluginFormulaScope(db, databaseId, () => evaluateServerRelatedFormulas({ ...environment, properties: props, rows: targetRows, columns, cells }));
+      }
       const byId = new Map<string, TargetRow>(targetRows.map((row) => [row.id, { row }]));
       result = {
         kind: "available",
@@ -498,16 +545,47 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
       row.values[prop.id] = live.length ? live : null;
     }
   }
-  if (!properties.some((p) => p.type === "formula" || p.type === "rollup")) return { related, rollupTargets };
+  if (!derived.some((p) => p.type === "formula" || p.type === "rollup")) return { related, rollupTargets, undecided: () => false };
 
   const relatedDatabase = (id: string): EvaluationInput<EvaluationRelatedDatabase> => {
     const found = target(id);
     return found.kind === "available" ? { kind: "available", value: found.value.input } : found;
   };
 
+  // What a row's formulas read of its linked pages: their cells, and the names of the pages those link to.
+  const linkedPages = properties.flatMap((p) => (p.type === "relation" && p.config.databaseId ? { id: p.id, databaseId: p.config.databaseId } : []));
+  const linkedStamps = new Map<DatabaseRow, string>();
+  const withLinked = (row: EvaluationRow) => {
+    const stamps = linkedPages.flatMap(({ id, databaseId }) => {
+      const found = targetCache.get(databaseId);
+      if (found?.kind !== "available") return [];
+      return ((row.values[id] as string[] | null) ?? []).map((pageId) => {
+        const linked = found.value.rows.get(pageId)?.row;
+        if (!linked) return "";
+        let stamp = linkedStamps.get(linked);
+        if (!stamp) {
+          const further = found.value.input.properties.flatMap((p) => (p.type === "relation" ? ((linked.values[p.id] as string[] | null) ?? []) : []));
+          stamp = further.length ? stampOf([ownStamp(linked), further.map((id) => related[id]?.title)]) : ownStamp(linked);
+          linkedStamps.set(linked, stamp);
+        }
+        return stamp;
+      });
+    });
+    return stamps.length ? stampOf([ownStamp(row), stamps]) : ownStamp(row);
+  };
+  const databaseStamp = (at: ServerEvaluationEnvironment) =>
+    stampOf([
+      surroundings(at, rows[0]?.id),
+      properties,
+      only && [...only],
+      [...targetCache].map(([id, found]) => [id, found.kind, found.kind === "available" && found.value.input.properties]),
+    ]);
+
+  const environment = evaluationEnvironment(db, timeZone, now, relatedEvaluation?.personName);
+  const { cells, readRelated } = computedCells(pass, table, () => databaseStamp(environment), withLinked, relatedEvaluation?.readProperty);
   const targets = withPluginFormulaScope(db, rows[0]?.id, () =>
     evaluateServerDatabaseRows(
-      { ...evaluationEnvironment(db, timeZone, now, relatedEvaluation?.personName), databaseId: "", properties, rows, relatedDatabase, readRelatedProperty: relatedEvaluation?.readProperty },
+      { ...environment, databaseId: "", properties, rows, relatedDatabase, readRelatedProperty: readRelated, cells, columns: only },
       (id) => related[id]?.title,
     ),
   );
@@ -521,8 +599,9 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
       if (found?.kind !== "available") continue;
       const { rows, input } = found.value;
       const clones = new Map([...rows].map(([key, { row }]) => [key, { ...row, values: { ...row.values } }]));
+      const { cells } = computedCells("clock", linkedTable(id), () => stampOf([surroundings(environment, id), input.properties, [...selected]]), ownStamp);
       withPluginFormulaScope(db, id, () =>
-        evaluateServerRelatedFormulas({ ...environment, properties: input.properties, rows: [...clones.values()], columns: selected }),
+        evaluateServerRelatedFormulas({ ...environment, properties: input.properties, rows: [...clones.values()], columns: selected, cells }),
       );
       anchored.set(id, {
         properties: input.properties,
@@ -532,10 +611,12 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
         },
       });
     }
+    // The stamps of linked pages hold their formulas as computed for now. Those for `at` follow from the same values.
+    const { cells } = computedCells("clock", table, () => stampOf([databaseStamp(environment), [...columns]]), withLinked);
     withPluginFormulaScope(db, copied[0]?.id, () =>
       evaluateServerDatabaseRows(
         {
-          ...environment, databaseId: "", properties, rows: copied, columns,
+          ...environment, databaseId: "", properties, rows: copied, columns, cells,
           relatedDatabase: (id) => {
             const value = anchored.get(id);
             return value ? { kind: "available", value } : relatedDatabase(id);
@@ -546,8 +627,42 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
     );
     return copied;
   });
-  return { related, rollupTargets: targets };
+  // A rollup leaves out the cells without a value, and doesn't show that one is missing because of a limit.
+  const undecided = (row: DatabaseRow, propertyId: string): boolean => {
+    if (targets[propertyId]?.type !== "formula") return isLimitError(row.values[propertyId]);
+    const { config } = properties.find((p) => p.id === propertyId)!;
+    const databaseId = properties.find((p) => p.id === config.relationPropertyId)?.config.databaseId;
+    const found = databaseId ? targetCache.get(databaseId) : undefined;
+    return (
+      found?.kind === "available" &&
+      ((row.values[config.relationPropertyId!] as string[] | null) ?? []).some((id) => isLimitError(found.value.rows.get(id)?.row.values[config.targetPropertyId!]))
+    );
+  };
+  /** The columns computed for a formula column, here and in linked databases, by columnName. */
+  const columnsFor = (propertyId: string): string[] => {
+    const own = columnsToCompute(properties, [propertyId]);
+    const reading = properties.filter((p) => own.has(p.id) || p.type === "relation");
+    const linked = [...targetCache].flatMap(([id, found]) =>
+      found.kind === "available" ? [...relatedFormulas(reading, id, found.value.input.properties, parseCached)].map((column) => columnName(linkedTable(id), column)) : [],
+    );
+    return [...[...own].map((column) => columnName(table, column)), ...linked];
+  };
+  return { related, rollupTargets: targets, undecided, columnsFor };
 }
+
+/** The columns a view is filtered and sorted by. */
+export const orderingColumns = ({ filters, simpleFilters, sorts }: Pick<ViewConfig, "filters" | "simpleFilters" | "sorts">) =>
+  [...(filters ?? []), ...(simpleFilters ?? []), ...(sorts ?? [])].map((f) => f.propertyId);
+
+/** Whether which rows a view shows, or in what order, depends on formulas: its columns are formulas, or rollups of some. */
+export const ordersByFormulas = (
+  properties: DatabaseProperty[],
+  rollupTargets: Record<string, DatabaseProperty | null>,
+  config: Parameters<typeof orderingColumns>[0],
+): boolean => orderingColumns(config).some((id) => rollupTargets[id]?.type === "formula" || properties.some((p) => p.id === id && p.type === "formula"));
+
+/** `ids`, with the formula and rollup columns they read: what to compute for them. */
+export const columnsToCompute = (properties: DatabaseProperty[], ids: string[]) => computedColumns(properties, ids, parseCached);
 
 /**
  * The relation cells of related rows, cut down to the live rows of databases the reader can read, as the reader's own
@@ -596,7 +711,7 @@ function keepReadableRelations(db: DbLike, properties: DatabaseProperty[], rows:
   }
 }
 
-function evaluationEnvironment(db: DbLike, timeZone: string, now = Date.now, personName?: ServerEvaluationEnvironment["personName"]): ServerEvaluationEnvironment {
+function evaluationEnvironment(db: DbLike, timeZone: string, now = turnNow, personName?: ServerEvaluationEnvironment["personName"]): ServerEvaluationEnvironment {
   let names: Map<string, string> | undefined;
   return {
     locale: currentLocale(),
@@ -938,27 +1053,59 @@ export const canReadAs =
     atLeast(getPageRole(db, userId, databaseId), "viewer");
 
 /**
- * Computes an expression as a formula column of a row would (its columns, relations and rollups included), or with no
- * columns at all when there is no row. Throws FormulaError when the expression is wrong or fails.
+ * Computes expressions as formula columns of a row would (its columns, relations and rollups included), or with no
+ * columns at all when there is no row. One that is wrong or fails has a FormulaError. For buttons and automations, inside
+ * the transaction that carries out their steps, and so outside the queue: `spend` bounds it (computingOutside).
+ * `reads` is told the columns each expression had computed, itself included, by the names `spend` has for them.
  */
-export function evaluateExpression(db: DbLike, expression: string, row: { databaseId: string; id: string } | null, canRead: CanRead, now?: () => number): FormulaResult | null {
-  const node = parseCached(expression);
+export function evaluateExpressions(
+  db: DbLike,
+  expressions: string[],
+  row: { databaseId: string; id: string } | null,
+  canRead: CanRead,
+  { now, spend, reads }: { now?: () => number; spend?: Spend; reads?: (expression: string, columns: string[]) => void } = {},
+): Map<string, FormulaResult | FormulaError | null> {
+  const results = new Map<string, FormulaResult | FormulaError | null>();
+  const attempt = (expression: string, compute: () => FormulaResult | null) => {
+    try {
+      results.set(expression, compute());
+    } catch (error) {
+      if (!(error instanceof FormulaError)) throw error;
+      results.set(expression, error);
+    }
+  };
   if (!row) {
-    return toFormulaResult(
-      evaluateFormula(node, (name) => {
-        throw new FormulaError(t("formula.error.unknownColumn", { name }));
-      }, { now }),
-    );
+    const unknown = (name: string) => {
+      throw new FormulaError(t("formula.error.unknownColumn", { name }));
+    };
+    for (const expression of expressions) {
+      const taken: TakenWork = { units: 0 };
+      attempt(expression, () => computeFormula(parseCached(expression), unknown, { now }, taken));
+      spend?.(taken, expression);
+      reads?.(expression, [expression]);
+    }
+    return results;
   }
   const properties = listProperties(db, row.databaseId);
   const page = getRowPage(db, row.databaseId, row.id);
-  if (!page) throw new FormulaError(t("button.noRow"));
-  // A formula column for the time of the computation, filled like the others.
-  const id = `expression-${randomUUID()}`;
-  const temporary: DatabaseProperty = { id, name: id, type: "formula", config: { expression }, position: properties.length };
-  const rows = [toRow(page, properties)];
-  enrichRows(db, [...properties, temporary], rows, canRead, undefined, now);
-  const result = (rows[0]!.values[id] as FormulaResult | null) ?? null;
-  if (result?.kind === "error") throw new FormulaError(result.value);
-  return result;
+  // Formula columns for the time of the computation, filled like the others.
+  const temporary = expressions.map((expression, i): DatabaseProperty => {
+    const id = `expression-${randomUUID()}`;
+    return { id, name: id, type: "formula", config: { expression }, position: properties.length + i };
+  });
+  const rows = page ? [toRow(page, properties)] : [];
+  const all = [...properties, ...temporary];
+  if (page) {
+    const { columnsFor } = computingOutside(() => enrichRows(db, all, rows, canRead, { now, columns: columnsToCompute(all, temporary.map((p) => p.id)) }), spend);
+    if (reads) for (const { id, config } of temporary) reads(config.expression!, columnsFor?.(id) ?? []);
+  }
+  for (const { id, config } of temporary)
+    attempt(config.expression!, () => {
+      parseCached(config.expression!);
+      if (!page) throw new FormulaError(t("button.noRow"));
+      const result = (rows[0]!.values[id] as FormulaResult | null) ?? null;
+      if (result?.kind === "error") throw new FormulaError(result.value);
+      return result;
+    });
+  return results;
 }

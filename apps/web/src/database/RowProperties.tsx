@@ -10,6 +10,7 @@ import {
   type SelectOption,
 } from "@nibloft/shared";
 import { api } from "../lib/api";
+import { isLost } from "../lib/busy-read";
 import { isQueuedPageHeld, useOfflineQueue, withQueuedRow } from "../lib/offline";
 import { readMark, readSince } from "../lib/reads";
 import { Cell } from "./Cell";
@@ -17,6 +18,7 @@ import { cellMutation, dbKey, rowFromDatabase, rowKey, rowQuery, useCellEdits, t
 import { PropertyIcon } from "./icons";
 import { newOption } from "./OptionPicker";
 import { t } from "@nibloft/shared";
+import { ReadState } from "./ReadState";
 import { RowStructure } from "./subItems";
 import { DatabasePluginWorkspace, usePluginResourceWorkspace } from "../plugins/resourceScope";
 
@@ -55,18 +57,24 @@ export function RowProperties({
   const key = rowKey(rowId);
   const { pending } = useOfflineQueue();
   const withEdits = useCellEdits(databaseId);
+  // Values on their way to the server, or changed offline, show until the server has them.
+  const laid = withEdits || pending ? (d: RowData) => ({ ...d, row: withQueuedRow(databaseId, withEdits ? withEdits(d.row, d.properties) : d.row) }) : undefined;
   const q = useQuery({
     ...rowQuery(databaseId, rowId),
     // Opened from a view of its database: what that view has shows until the answer.
     placeholderData: () => rowFromDatabase(qc, databaseId, rowId),
-    // Values on their way to the server, or changed offline, show until the server has them.
-    select: withEdits || pending ? (d: RowData) => ({ ...d, row: withQueuedRow(databaseId, withEdits ? withEdits(d.row, d.properties) : d.row) }) : undefined,
+    select: laid,
   });
 
   const update = useMutation(cellMutation(qc, databaseId));
 
-  if (!q.data || view === "hidden" || isQueuedPageHeld(rowId)) return null;
-  const { properties, row, role, people, related, rollupTargets } = q.data;
+  if (view === "hidden" || isQueuedPageHeld(rowId)) return null;
+  // While it loads nothing is shown: many rows have no properties to show.
+  // What a view had of it stays when the server couldn't answer.
+  const kept = q.error && !isLost(q.error) ? rowFromDatabase(qc, databaseId, rowId) : undefined;
+  const data = q.data ?? (kept && laid ? laid(kept) : kept);
+  if (!data) return q.failureReason ? <ReadState read={q} lost={null} lines={2} className="mt-4" /> : null;
+  const { properties, row, role, people, related, rollupTargets } = data;
   const shown = properties.filter((p) => p.type !== "title" && (view === "all" || cellHasValue(p, row.values[p.id])));
   // A row locked on its own keeps its cells too.
   const editable = atLeast(role, "editor") && !locked;

@@ -175,6 +175,10 @@ shared, commented and searched). Columns, cell values, views and relations are i
 computed by `packages/shared` (`formula.ts`, `views.ts`, `calculations.ts`), the same code on the server (API
 queries, exports, automations) and in the browser (instant display, offline).
 
+A route that returns formulas reads them through `app.reads` (`database-reads.ts`), never with `loadDatabase` or
+`enrichRows` directly: it puts the reads of costly tables in a queue, so that others are answered in between
+([DATABASES.md](DATABASES.md#large-tables)). Tests fail when a route forgets it.
+
 The numbers of ID columns are given out in one place, `settleKeys` (`item-keys.ts`), inside the transaction of every
 write that can create a row. Each column has a counter that only goes up (`id_counters`), and every number it gave stays
 in `item_keys`, also after its row is deleted for good, so that no number is used twice. Code that creates rows in a new

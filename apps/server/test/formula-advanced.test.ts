@@ -107,9 +107,10 @@ describe("Database formulas", () => {
     expect(run('dateEnd(dateRange(parseDate("2026-01-01"), parseDate("2026-01-15")))')).toEqual({ kind: "date", value: "2026-01-15" });
   });
 
-  it("refuses what could hang the server", () => {
-    expect(() => run('test("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!", "(a+)+$")')).toThrow(/trop complexe/);
-    expect(() => run('test("x", "(a|aa)*b")')).toThrow(/trop complexe/);
+  it("answers or refuses at once what could hang the server", () => {
+    expect(run('test("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!", "(a+)+$")')).toEqual({ kind: "boolean", value: false });
+    expect(run('test("x", "(a|aa)*b")')).toEqual({ kind: "boolean", value: false });
+    expect(() => run('test("x", repeat("a", 201))')).toThrow(/trop longue/);
     expect(() => run('test("x", "(")')).toThrow(/invalide/);
     expect(() => run('repeat("abc", 1000000)')).toThrow(/trop long/);
   });

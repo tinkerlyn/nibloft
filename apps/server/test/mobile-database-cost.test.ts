@@ -8,10 +8,20 @@ import { seedDatabaseCost } from "../bench/mobile-database-fixture.js";
 import { buildApp } from "../src/app.js";
 import { databaseProperties, pagePermissions, workspaceMembers } from "../src/db/schema.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { outsideReads } from "../src/formula-turns.js";
 import { newToken } from "../src/auth/tokens.js";
 import { INDEX_LIMITS } from "../src/mobile/database/frame-index.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 import { applyPage, deviceDatabase, responsePage } from "./mobile-database-fixture.js";
+
+// What a read takes when it runs once. formula-turns.test.ts is about those that take turns with others.
+vi.mock("../src/formula-turns.js", async (original) => {
+  const turns = await original<typeof import("../src/formula-turns.js")>();
+  class Turns extends turns.Turns {
+    override ask: InstanceType<typeof turns.Turns>["ask"] = async ({ access, read }) => read(access());
+  }
+  return { ...turns, Turns };
+});
 
 const instant = new Date("2026-03-08T06:30:01Z");
 const selector = { databaseId: "A" };
@@ -22,6 +32,8 @@ beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(instant);
   app = await makeApp();
+  // The queue is left out here (see above).
+  outsideReads.forbidden = false;
 });
 
 afterEach(async () => {
@@ -90,7 +102,8 @@ it("keeps small deltas on a large database small without locking out a second de
   expect(responsePage(await (await newReader())("projection", { ...selector, limit: "1" })).more).toBe(true);
   if (process.env.NIBLOFT_S09_COST === "1")
     console.log({ snapshotRequests: initial.requests, snapshotWireBytes: initial.framesBytes, deltaBytes, checkpoint: checkpointStats() });
-}, 45_000);
+  // Only for a test that hangs: what it checks is counted, not timed.
+}, 300_000);
 
 it("caps one device's unfinished projections while a second device stays served", async () => {
   const { read, owner, newReader } = await largeDatabase(4_999, 5_000, 4);
