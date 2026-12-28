@@ -3,7 +3,7 @@ import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
-import { rowKeyText, wishedKeysInput } from "@nibloft/shared/row-keys";
+import { parseItemKey, rowKeyText, wishedKeysInput, type KeyMatch } from "@nibloft/shared/row-keys";
 import {
   anchorQuote,
   BLOCKED_FILTER_ID,
@@ -53,6 +53,7 @@ const VERSION = "1.4.0";
 const INSTRUCTIONS = `Nibloft is a self-hosted app for notes and databases. Each space holds a tree of pages.
 Pages and database rows have a pageType describing their body. Databases describe the columns and views of their rows.
 Find things with search or list_pages. Read Documents as Markdown with read_page, and query databases with query_database.
+An item with a key (WEB-12) can be named by it in read_page and update_database_row.
 Columns and select options are named by their names. Shape a database with add_column, update_options, create_view and create_row_template, and check the result with get_database. Changes show at once to people who have the page open, and each version you write is kept in the page's history, marked with your name.
 Prefer append_to_page to add to a page; replace_page_content rewrites all of it.`;
 
@@ -123,6 +124,33 @@ interface QueryAnswer {
   nextCursor: string | null;
   people: Record<string, string>;
   related: Record<string, RelatedRow>;
+}
+
+/**
+ * The id of the item a key names (WEB-12), among those the token can read, in one database if it is said. What isn't a
+ * key, or names nothing, stays as it is: the API then answers as for a page that doesn't exist.
+ */
+async function itemId(call: Call, value: string, databaseId?: string): Promise<string> {
+  if (!parseItemKey(value)) return value;
+  const matches = await call<{ matches: KeyMatch[] }>("GET", `/items/by-key/${encodeURIComponent(value)}`).then(
+    (answer) => answer.matches,
+    (err: unknown) => {
+      if (err instanceof ApiError) return [];
+      throw err;
+    },
+  );
+  const here = databaseId ? matches.filter((match) => match.databaseId === databaseId) : matches;
+  const current = here.filter((match) => match.current);
+  const one = here.length === 1 ? here[0] : current.length === 1 ? current[0] : undefined;
+  if (one) return one.id;
+  if (!here.length) return value;
+  // Nothing of the items is listed: the database is named by the caller.
+  const several = here.every((match) => match.databaseId === here[0]!.databaseId);
+  throw new ApiError(
+    several
+      ? `The key "${value}" names more than one item of this database: give the item's id (search finds them).`
+      : `The key "${value}" names an item in more than one database: say which with databaseId (see list_databases), or give the item's id.`,
+  );
 }
 
 /** The tools a token gets: reading always, writing unless it is read-only. */
@@ -204,11 +232,14 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
       title: "Read a page",
       description:
         "A page's title, place and type. Documents include Markdown, and rows include permitted cell values. For a database, use get_database and query_database.",
-      inputSchema: { pageId: id("page") },
+      inputSchema: {
+        pageId: z.string().min(1).describe("The page's id, or an item's key such as WEB-12."),
+        databaseId: z.string().min(1).optional().describe("With a key that two databases use: the database of the item."),
+      },
       annotations: read,
     },
-    async ({ pageId }) => {
-      const pid = encodeURIComponent(pageId);
+    async ({ pageId, databaseId }) => {
+      const pid = encodeURIComponent(await itemId(call, pageId, databaseId));
       const { page } = await call<{
         page: PageDetail;
       }>("GET", `/pages/${pid}`);
@@ -496,11 +527,12 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
     {
       title: "Change a row",
       description: "Changes cells of a database row; cells not named stay as they are.",
-      inputSchema: { databaseId: id("database"), rowId: id("row"), values: cellValues },
+      inputSchema: { databaseId: id("database"), rowId: z.string().min(1).describe("The row's id, or its key such as WEB-12."), values: cellValues },
       annotations: { ...write, idempotentHint: true },
     },
     async ({ databaseId, rowId, values }) => {
-      await call("PATCH", `/databases/${encodeURIComponent(databaseId)}/rows/${encodeURIComponent(rowId)}`, { values });
+      const row = await itemId(call, rowId, databaseId);
+      await call("PATCH", `/databases/${encodeURIComponent(databaseId)}/rows/${encodeURIComponent(row)}`, { values });
       return json({ ok: true });
     },
   );

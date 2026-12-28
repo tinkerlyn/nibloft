@@ -2533,6 +2533,8 @@ export const it: Catalogue = {
   "page.new": "Nuova pagina",
   "page.notFound": "Pagina non trovata",
   "page.notFoundHelp": "Non esiste, è stata spostata nel cestino o non è stata condivisa con te.",
+  "page.severalKeys": "Più elementi hanno la chiave {key}",
+  "page.severalKeysHelp": "Scegli quello che cerchi.",
   "page.openNewTab": "Apri in una nuova scheda",
   "page.openNewWindow": "Apri in una nuova finestra",
   "page.options": "Opzioni della pagina",

@@ -21,6 +21,8 @@ import {
   SEARCH_WEIGHTS,
   searchExtract,
   updateSavedSearchInput,
+  type DatabaseProperty,
+  type PageRole,
 } from "@nibloft/shared";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { getPageChains, memberWorkspaceIds, pageReader, pageRolesFromChains, pagesOutsideSpaces, readablePageTitles } from "../permissions.js";
@@ -28,7 +30,11 @@ import { currentTokenScope, scopeAllows } from "../api-tokens.js";
 import { pages, savedSearches } from "../db/schema.js";
 import { MAX_SAVED_SEARCHES, toSavedSearch } from "../saved-searches.js";
 import type { Db } from "../db/index.js";
-import { refreshCellsText } from "../search-index.js";
+import { cellsTexts, refreshCellsText } from "../search-index.js";
+import { canReadAs, listProperties } from "../databases.js";
+import { limitedColumns, narrowedToRow } from "../narrowing.js";
+import { findByKey } from "../key-lookup.js";
+import { parseItemKey } from "@nibloft/shared/row-keys";
 import { prosemirrorToText, type ProseMirrorNode } from "../collab.js";
 
 // The query and the extract follow the rule shared with the iPad's offline search (packages/shared/src/search.ts).
@@ -90,6 +96,8 @@ type Row = {
   ftsRowid?: number;
   /** Found in a synced block: the row is the page holding it. */
   inBlock?: boolean;
+  /** Found by its key: what it shows as its key today. */
+  key?: string;
   body?: string;
   cells?: string;
   titleSnippet?: string;
@@ -231,7 +239,7 @@ function findCandidates(db: Db, query: string | null, filters: SearchFilters, sc
     rows = client
       .prepare(
         `${scope.cte}
-         SELECT p.id, p.title, p.icon, p.kind, p.page_type AS pageType, p.updated_at AS updatedAt, -p.updated_at AS score,
+         SELECT p.id, p.title, p.icon, p.kind, p.page_type AS pageType, p.parent_id AS parentId, p.updated_at AS updatedAt, -p.updated_at AS score,
                 substr(coalesce(p.content_text, ''), 1, 160) AS body, substr(coalesce(p.cells_text, ''), 1, 160) AS cells
            FROM pages p
           WHERE ${c.where} AND p.template = 0 AND p.kind <> 'block' AND ${scope.where}
@@ -255,6 +263,31 @@ function findCandidates(db: Db, query: string | null, filters: SearchFilters, sc
       .all(scope.params, ...c.params) as Row[];
   }
   return [...rows, ...files].sort((a, b) => a.score - b.score);
+}
+
+/** Of the items whose key only begins with what was typed, at most so many go before the matches of the words. */
+const LONGER_KEYS = 10;
+
+/**
+ * The items that what was typed names by their key, among those the filters keep, the key itself first. They come before
+ * the matches of the words. Only a text that has the form of a key is looked up: an ordinary search does none of this.
+ */
+function keyCandidates(db: Db, userId: string, input: string, filters: SearchFilters, scope: Reach): Row[] {
+  if (filters.kind === "file" || !parseItemKey(input)) return [];
+  const found = findByKey(db, userId, input, { longer: LONGER_KEYS, outside: scope.params.reachPages });
+  if (!found.length) return [];
+  const c = conditions(filters, false);
+  // No extract: none of the words of a text were matched. What an item is found by here is its key, which the result shows.
+  const kept = db.$client
+    .prepare(
+      `${scope.cte}
+       SELECT p.id, p.title, p.icon, p.kind, p.page_type AS pageType, p.parent_id AS parentId, p.updated_at AS updatedAt, 0 AS score
+         FROM pages p
+        WHERE p.id IN (SELECT value FROM json_each(?)) AND ${c.where} AND ${scope.where}`,
+    )
+    .all(scope.params, JSON.stringify(found.map(({ id }) => id)), ...c.params) as Row[];
+  const byId = new Map(kept.map((row) => [row.id, row]));
+  return found.flatMap(({ id, shown }) => (byId.has(id) ? [{ ...byId.get(id)!, key: shown }] : []));
 }
 
 // The extracts of the results kept, read in one pass over the matches of each table: "+rowid" keeps SQLite from looking
@@ -283,10 +316,46 @@ function withExtracts(db: Db, query: string, kept: Row[]): Row[] {
 }
 
 /**
- * Recheck matches and make snippets from the reader's text, where its links read otherwise than in the index: a page this
- * person may not see, or one renamed since the text was saved.
+ * cells_text is one text for everybody who may read a row, with every column. Somebody without a role on the database
+ * isn't sent all of them: the rows among the candidates where what they are sent reads otherwise, with that text.
  */
-function readerExtracts(db: Db, userId: string, query: string | null, candidates: Row[]) {
+function partCells(db: Db, userId: string, candidates: Row[], roleOf: (userId: string, pageId: string) => PageRole | null) {
+  const rows = candidates.filter((row) => row.kind === "row" && !row.fileId && row.parentId && !roleOf(userId, row.parentId));
+  if (!rows.length) return [];
+  const stored = db.$client
+    .prepare<[string], { id: string; databaseId: string; title: string; props: string | null; body: string | null; cells: string | null }>(
+      `SELECT id, parent_id AS databaseId, title, props, content_text AS body, cells_text AS cells
+         FROM pages WHERE id IN (SELECT value FROM json_each(?))`,
+    )
+    .all(JSON.stringify(rows.map(({ id }) => id)));
+  // Only where the layout limits a column that is in the text can anybody be sent less of it.
+  const columns = new Map<string, { all: DatabaseProperty[]; limited: boolean }>();
+  const of = (databaseId: string) => {
+    let found = columns.get(databaseId);
+    if (!found) {
+      const all = listProperties(db, databaseId);
+      columns.set(databaseId, (found = { all, limited: limitedColumns(db, databaseId, all.filter(({ type }) => type === "unique_id")).size > 0 }));
+    }
+    return found;
+  };
+  // One reader for all the rows: what they have of a database is read once.
+  const canRead = canReadAs(db, userId);
+  const narrowed = stored.filter((row) => of(row.databaseId).limited);
+  const theirs = narrowed.map((row) => {
+    const { all } = of(row.databaseId);
+    const part = narrowedToRow(db, userId, row.databaseId, row.id, roleOf(userId, row.id)!, { canRead, properties: all });
+    const sent = new Set(part.properties.map(({ id }) => id));
+    return { id: row.id, props: JSON.parse(row.props ?? "null") as Record<string, unknown> | null, properties: all.filter(({ id }) => sent.has(id)) };
+  });
+  const texts = cellsTexts(db, theirs);
+  return narrowed.flatMap(({ id, title, body, cells }) => (texts.get(id) === (cells ?? "") ? [] : [{ id, title, body: body ?? "", cells: texts.get(id)! }]));
+}
+
+/**
+ * Recheck matches and make snippets from the reader's text, where it reads otherwise than in the index: links to a page
+ * this person may not see, or one renamed since the text was saved, and columns of a row that they aren't sent.
+ */
+function readerExtracts(db: Db, userId: string, query: string | null, candidates: Row[], roleOf: (userId: string, pageId: string) => PageRole | null) {
   const client = db.$client;
   const ids = candidates.filter((row) => !row.fileId).map((row) => row.id);
   const documents = client.prepare<[string], { id: string; title: string; json: string; indexed: string | null; cells: string | null }>(`
@@ -298,10 +367,14 @@ function readerExtracts(db: Db, userId: string, query: string | null, candidates
     return { ...r, body, references: documentPageReferenceIds(body) };
   });
   const titles = readablePageTitles(db, userId, documents.flatMap(({ references }) => [...references]));
-  const redacted = documents
-    .map(({ id, title, body, indexed, cells }) => ({ id, title, indexed, body: prosemirrorToText(body, (page) => titles.get(page)).trim(), cells: cells ?? "" }))
-    .filter(({ body, indexed }) => body !== indexed);
-  const affected = new Map(redacted.map(({ id, body }) => [id, body]));
+  const affected = new Map(
+    documents
+      .map(({ id, title, body, indexed, cells }) => ({ id, title, indexed, body: prosemirrorToText(body, (page) => titles.get(page)).trim(), cells: cells ?? "" }))
+      .filter(({ body, indexed }) => body !== indexed)
+      .map(({ id, title, body, cells }) => [id, { id, title, body, cells }]),
+  );
+  for (const row of partCells(db, userId, candidates, roleOf)) affected.set(row.id, { ...row, body: affected.get(row.id)?.body ?? row.body });
+  const redacted = [...affected.values()];
   const extracts = new Map<string, Partial<Row>>();
 
   if (query && redacted.length) {
@@ -323,9 +396,10 @@ function readerExtracts(db: Db, userId: string, query: string | null, candidates
   }
 
   return (row: Row): Row | null => {
-    const body = !row.fileId ? affected.get(row.id) : undefined;
-    if (body === undefined) return row;
-    if (!query) return { ...row, body: [...body.replace(/\s+/g, " ")].slice(0, 160).join("") };
+    const own = !row.fileId ? affected.get(row.id) : undefined;
+    if (!own) return row;
+    const start = (text: string) => [...text.replace(/\s+/g, " ")].slice(0, 160).join("");
+    if (!query) return { ...row, body: start(own.body), cells: start(own.cells) };
     const extract = extracts.get(row.id);
     return extract ? { ...row, ...extract, fts: undefined } : null;
   };
@@ -355,7 +429,10 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
     const scope = reach(db, user.id);
     // Rows changed a moment ago are found at once, without waiting for the background indexer: those in reach.
     if (!rowTitles) refreshCellsText(db, 2000, scope.spaceIds());
-    const merged = findCandidates(db, query, filters, scope, rowTitles ? normalizeSearchText(input.trim()) : undefined);
+    const merged = [
+      ...keyCandidates(db, user.id, input, filters, scope),
+      ...findCandidates(db, query, filters, scope, rowTitles ? normalizeSearchText(input.trim()) : undefined),
+    ];
 
     const kept: Row[] = [];
     const paths: string[][] = [];
@@ -373,7 +450,7 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
       const roleOf = pageRolesFromChains(db, [user.id], allChains);
       const readable = batch.filter((row) => atLeast(roleOf(user.id, row.id), "viewer"));
       // Row suggestions never read content, references or cells and never return an extract.
-      const readerExtract = rowTitles ? (row: Row) => row : readerExtracts(db, user.id, query, readable);
+      const readerExtract = rowTitles ? (row: Row) => row : readerExtracts(db, user.id, query, readable, roleOf);
       for (const found of readable) {
         const source = chains.get(found.id)!;
         // Words found in a synced block lead to the page where it lives.
@@ -385,7 +462,8 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
         const id = host?.id ?? found.id;
         const key = found.annotationId ? `a:${found.annotationId}` : (found.fileId ?? id);
         if (seen.has(key)) continue;
-        const projected = readerExtract(found);
+        // Found by its key, not by words its text would have to hold for this reader. It has no extract of the text.
+        const projected = found.key ? found : readerExtract(found);
         if (!projected) continue;
         seen.add(key);
         const parents = source.slice(host ? 2 : 1).filter((page) => atLeast(roleOf(user.id, page.id), "viewer"));
@@ -401,6 +479,7 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
       kind: r.kind as SearchResult["kind"],
       pageType: resolvePageType(r.kind as SearchResult["kind"], r.pageType),
       path: paths[i]!,
+      ...(r.key ? { key: r.key } : {}),
       // A synced block's title isn't its page's.
       ...describe(r.inBlock ? { ...r, titleSnippet: undefined } : r),
       updatedAt: new Date(r.updatedAt).toISOString(),

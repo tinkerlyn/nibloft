@@ -3,7 +3,7 @@
 **Work in progress: filled in as the packages land.** Nibloft is getting what a tracker for projects needs: keys such as
 `WEB-12`, page layouts, links between items, an activity list, projects shared on their own. That is built in many
 packages, several of which change the same format. This page fixes those formats before anything is built on them.
-**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C1.6, C2.1, C18.7, C28.1, C28.2.
+**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C1.3, C1.6, C2.1, C18.7, C28.1, C28.2.
 
 Codes such as C20 are the names of packages in the plan for this work, which isn't part of the repository. A
 **Decision** is a point the plan left open, or where the code or a limit speaks against the plan; the reason stands
@@ -280,7 +280,7 @@ capitals (`projectKeySchema`). A row's key is a project key, `-` and the number 
 | A rollup of an ID column with `numberBy` | The list holds the finished texts instead of numbers, which `rowKeyText` leaves as they are. Without `numberBy` it holds the numbers, as today |
 | The frame `relatedRow` | `raw.keys` only; the app fills in `label.keys` from it, as nothing is sent twice |
 | A row that only a filter names (C8.1) | `RelatedRow.keys` and `raw.keys`, as for the rows in cells |
-| The list of rows to choose from (`rows/search`) | `FoundRow.key`: the finished text of the first ID column, also of one that counts all rows together. It finds rows as well; present keys only |
+| The list of rows to choose from (`rows/search`) | `FoundRow.key`: the finished text of the first ID column, also of one that counts all rows together. It finds rows as well: present keys by any part, a former key only typed in full and only for whoever may know it (`findByKey`) |
 
 Related rows are in an answer only if the reader may read them, and their keys come with them.
 
@@ -344,14 +344,30 @@ number is given out, and a conflict is reported, never overwritten. A CSV file's
 it the column is left out and named, as the iPad's import expects.
 
 **Partial readers** get the current key of the rows they may read. An old key only if `item_keys` names its project
-and they may read that project; an empty project counts as hidden. Prefixes and "next number" only for readable
-projects. The key of a hidden row gets the same answer as one that never existed, and a refusal names the key and
-nothing else.
+and they may read that project; an empty project counts as hidden, and so does one in the trash. `mayKnowFormerKey`
+(`item-keys.ts`) is the one function for it, for what a row's `keys` holds and for what a typed key finds. Prefixes and
+"next number" only for readable projects. The key of a hidden row gets the same answer as one that never existed, and a
+refusal names the key and nothing else. Search shows cell text only from the columns they are sent.
+
+**Finding by key** (C1.3). `findByKey` (`apps/server/src/key-lookup.ts`) is the one place that says what a typed key
+finds for a person; the route `GET /api/items/by-key/:key`, search, the routes that take a row and the MCP tools go
+through it. `parseItemKey` (shared) says what has the form of a key: a project key or the prefix of a plain column, `-`,
+a number, in any case. `item_keys` is the index of current and old keys; a plain column has its numbers there ("12") and
+its prefix in its settings, so its former prefixes are not found. No item: 404, the same for a key of nothing, of an
+item the person can't read, of one in the trash and of one deleted for good. An item is judged by the role on it; an
+old key, or one left behind by a former project, needs the whole database or a role on the project `item_keys` names.
+Keys are only looked for in the databases the person reads as a whole and in the rows shared with them, so what others
+have neither takes a place among the matches nor costs time that would show.
+On the web, `/item/:key` opens the one match, or offers the choice.
 
 **iPad.** `keys` is a field of the row frame. The app never makes a key: a row made offline shows an empty ID until it
-is synced.
+is synced. For C1.7: the app looks keys up in its own copy, which holds readable rows and their present keys only, so
+search offline, the pickers and `/item/WEB-12` in the app need no request. Old keys aren't in the copy; finding one
+needs the route above, which device credentials don't reach yet. While access to a part is off, a device may not notice
+through a left-behind key that a share of its project ended.
 
-**Filled in by** C1.1 (tables, `settleKeys`), C1.2 (`numberBy`, `keys`, all places that show an ID), C1.3 (find by key),
+**Filled in by** C1.1 (tables, `settleKeys`), C1.2 (`numberBy`, `keys`, all places that show an ID), C1.3 (find by key,
+in use),
 C1.5 (change a project's key), C1.6 (imports, wished keys), C1.7 (iPad).
 
 ## The change record and events

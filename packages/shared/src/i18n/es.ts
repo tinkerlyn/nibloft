@@ -2535,6 +2535,8 @@ export const es: Catalogue = {
   "page.new": "Nueva página",
   "page.notFound": "Página no encontrada",
   "page.notFoundHelp": "No existe, se movió a la papelera o no se ha compartido contigo.",
+  "page.severalKeys": "Varios elementos tienen la clave {key}",
+  "page.severalKeysHelp": "Elige el que buscas.",
   "page.openNewTab": "Abrir en una pestaña nueva",
   "page.openNewWindow": "Abrir en una ventana nueva",
   "page.options": "Opciones de la página",

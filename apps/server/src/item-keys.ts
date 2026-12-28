@@ -477,10 +477,27 @@ export function dropUnfitKeys(tx: DbLike, databaseId: string, rowId: string, val
 const LOOKED_UP_ALONE = 500;
 
 /**
+ * Whether a key is the one of the row's present project, or of the rows without one. Such a key goes with the row to
+ * whoever may read it; one left behind by a former project is only for some (`mayKnowFormerKey`).
+ */
+export function goesWithRow({ relationPropertyId, prefix }: NumberBy, values: DatabaseRow["values"], key: { key: string; projectId: string | null }): boolean {
+  const project = (values[relationPropertyId] as string[] | null | undefined)?.[0] ?? null;
+  return project ? project === key.projectId : !key.projectId && !!prefix && key.key.startsWith(`${prefix}-`);
+}
+
+/**
+ * Who gets a key that a row left behind, beside its cells (`addKeys`) and as something to find it by (key-lookup.ts):
+ * whoever reads the whole database, and whoever may read the project it names. Nobody reads a project that is gone, for
+ * good or to the trash.
+ */
+export const mayKnowFormerKey = (canRead: Pick<CanRead, "page">, whole: boolean, projectId: string | null) =>
+  whole || (!!projectId && canRead.page(projectId));
+
+/**
  * Puts the keys of rows beside their cells (`DatabaseRow.keys`), for the columns whose projects count for themselves. The
- * key of a row's project goes with the row. One it kept from an earlier project names that project: somebody who can't
- * read the whole database gets it only if they may read the project, and a project that is gone counts as hidden. So does a
- * visitor, whatever a public link shows. With `canRead` always false: the keys that go with their rows for everybody.
+ * key of a row's project goes with the row. One it kept from an earlier project names that project, and is only for some
+ * (`mayKnowFormerKey`); a visitor never counts as reading the whole database, whatever a public link shows. With `canRead`
+ * always false: the keys that go with their rows for everybody.
  *
  * Call it before relations are cut down to what the reader may read: it asks for the project in the cell.
  */
@@ -488,7 +505,6 @@ export function addKeys(db: DbLike, properties: DatabaseProperty[], rows: Pick<D
   if (!rows.length) return;
   for (const { id, config } of properties) {
     if (!config.numberBy) continue;
-    const { relationPropertyId, prefix } = config.numberBy;
     const found = db.all<{ pageId: string; key: string; projectId: string | null }>(
       rows.length > LOOKED_UP_ALONE
         ? sql`SELECT page_id AS pageId, key, project_id AS projectId FROM item_keys WHERE property_id = ${id} AND current = 1 AND key <> CAST(number AS TEXT)`
@@ -500,15 +516,11 @@ export function addKeys(db: DbLike, properties: DatabaseProperty[], rows: Pick<D
     const databaseId = db.select({ id: databaseProperties.databaseId }).from(databaseProperties).where(eq(databaseProperties.id, id)).get()!.id;
     // The one place that asks who reads.
     const whole = canRead.grants(databaseId) === true && !canRead.visitor;
-    const projectsIn = properties.find((p) => p.id === relationPropertyId)?.config.databaseId;
-    const readsProject = (projectId: string | null) => !!projectId && !!projectsIn && canRead(projectsIn) && canRead.row(projectsIn, projectId);
     for (const row of rows) {
       const key = keys.get(row.id);
       // Without its number the cell is hidden (a public page), or not there yet.
       if (!key || row.values[id] == null) continue;
-      const project = (row.values[relationPropertyId] as string[] | null | undefined)?.[0] ?? null;
-      const present = project ? project === key.projectId : !key.projectId && !!prefix && key.key.startsWith(`${prefix}-`);
-      if (whole || present || readsProject(key.projectId)) (row.keys ??= {})[id] = key.key;
+      if (goesWithRow(config.numberBy, row.values, key) || mayKnowFormerKey(canRead, whole, key.projectId)) (row.keys ??= {})[id] = key.key;
     }
   }
 }

@@ -189,7 +189,7 @@ of body. A row directly shared with the caller can be read through the single-ro
 | `POST /api/databases/:id/query` | Rows filtered and sorted, including typed rows, a page at a time (below). |
 | `POST /api/databases` | Creates one: `{ "workspaceId", "parentId": null, "title" }`. A typed parent returns `409 page_type_leaf`. Sending a type returns `409 page_type_immutable`. |
 | `POST /api/databases/:id/rows` | Adds a row: `{ "values": { … }, "pageType"?, "markdown"?, "after"?, "keys"? }`. `keys` asks for a key of your own: see [Wished keys](#wished-keys). With `after` (a row id, or `null` for first), the row is placed right after that row instead of last. Enabled Notebook and Whiteboard rows start with an empty body and supplied cells. Use PDF upload to create a File row. |
-| `GET /api/databases/:id/rows/search?q=…` | Rows to choose from: `{ "rows": [{ id, title, icon, pageType, key? }], "more" }`, 20 at most, those whose title or key contains `q` (the closest first), or the first ones without it. `key` is what the first ID column shows, such as `WEB-12`; former keys find nothing here. |
+| `GET /api/databases/:id/rows/search?q=…` | Rows to choose from: `{ "rows": [{ id, title, icon, pageType, key? }], "more" }`, 20 at most, those whose title or key contains `q` (the closest first), or the first ones without it. `key` is what the first ID column shows, such as `WEB-12`; a former key, typed in full, finds its row too, for whoever may know it. |
 | `GET /api/databases/:id/rows/:rowId` | A row and its property definitions and cell dependencies, including for typed rows. |
 | `PATCH /api/databases/:id/rows/:rowId` | Changes cells: `{ "values": { … } }` (cells not named stay as they are; `null` empties one). Works on typed rows, subject to the row lock. Changing the type returns `409 page_type_immutable`. |
 | `POST /api/databases/:id/rows/:rowId/duplicate` | Copies a row right after it. Typed bodies follow the [copy rules](PAGE_TYPES.md#duplicating-exporting-and-importing-file-pages) and [surface contract](SURFACE_SYNC.md#derived-data). |
@@ -284,6 +284,18 @@ every such key.
 `problem` is `taken` (a row has or had it), `twice` (the file has it twice), `project` (it isn't a key of the row's
 project), `format` (it isn't a key of this column) or `paused` (the column counts by project, but its relation or key
 column is no longer usable).
+
+### Items by their key
+
+`GET /api/items/by-key/WEB-12` (any case) finds the items with a key among those you can read:
+`{ "matches": [{ "id", "databaseId", "databaseTitle", "workspaceId", "title", "icon", "path", "key", "shown", "current" }] }`.
+`shown` is what the item shows today: another key than `key` when the one asked for is an old one (`"current": false`).
+Two databases can use the same key, so there can be several matches. The number of a column with a prefix (`TASK-12`) is
+a key too. No item: 404, also for one you can't read, in the trash or deleted. An old key is found only by people with a
+role on the whole database, or who may read the project it was given in.
+
+`GET` and `PATCH /api/databases/:id/rows/:rowId`, and its `duplicate` and `move`, take a row's key in place of `:rowId`.
+`GET /api/search?q=WEB-12` puts that item first, with its `key` in the result; `q=WEB-1` also finds `WEB-10`, `WEB-11`…
 
 ### Query
 

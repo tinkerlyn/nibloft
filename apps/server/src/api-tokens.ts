@@ -120,6 +120,7 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["GET", /^\/api\/workspaces$/],
   ["GET", /^\/api\/workspaces\/[^/]+\/pages$/],
   ["GET", /^\/api\/search$/],
+  ["GET", /^\/api\/items\/by-key\/[^/]+$/],
   ["GET", /^\/api\/attachments\/[^/]+$/],
   // The file reader (routes/annotations.ts): annotations, where you stopped reading, your reader settings.
   ["GET", /^\/api\/attachments\/[^/]+\/(info|thumbnail|references|annotations)$/],

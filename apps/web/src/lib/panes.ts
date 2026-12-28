@@ -49,7 +49,7 @@ export const usePaneNarrow = () => useContext(PaneNarrowContext);
 
 /** The places of the app a pane or a tab can show: those of routes.tsx (whose module is on), so not the setup assistant or public links. */
 const PLACE_PATH =
-  /^\/(page\/[^/]+|file\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|tasks|capture|account(\/[^/]+)?|admin(\/(?!setup\/?$)[^/]+)?)?\/?$/;
+  /^\/(page\/[^/]+|item\/[^/]+|file\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|tasks|capture|account(\/[^/]+)?|admin(\/(?!setup\/?$)[^/]+)?)?\/?$/;
 const pathnameOf = (path: string) => path.split(/[?#]/)[0]!;
 export const isPlacePath = (path: string) => PLACE_PATH.test(pathnameOf(path)) && moduleOn(path);
 

@@ -610,8 +610,8 @@ describe.each([
         expect(await keyOf("T", page.inB)).toMatch(`${SECRET}B-`);
         for (const account of ["S", "E"] as const) expect(await keyOf(account, page.inB), account).toBeUndefined();
         expect(await keyOf("S", page.alone)).toBeUndefined();
-        if (on) expect(await keyOf("E", page.alone)).toMatch(/^A-\d+$/);
-        else expect(await keyOf("E", page.alone)).toBeUndefined();
+        // Also with access to a part off: E may read the project it names.
+        expect(await keyOf("E", page.alone)).toMatch(/^A-\d+$/);
       } finally {
         await move(page.alone, [page.a]);
         await move(page.inB, [page.b]);
@@ -662,6 +662,105 @@ describe.each([
         const answer = await search(account, tracker.page.items, SECRET);
         if (on) expect(ok(answer)).toEqual({ rows: [], more: false });
         else expect(answer.statusCode).toBe(404);
+      }
+    });
+  });
+
+  describe(line("A page by the key of an item"), () => {
+    const keyOf = (id: string, current = 1) =>
+      app.db.$client
+        .prepare("SELECT key FROM item_keys WHERE property_id = ? AND page_id = ? AND current = ?")
+        .pluck()
+        .get(tracker.column.id, id, current) as string;
+    const byKey = (account: Account, key: string) => searched(tracker, account).get(`/api/items/by-key/${key}`);
+    /** The answer as it is, to compare with that of a key that never existed. */
+    const asked = async (account: Account, key: string) => {
+      const { statusCode, body } = await byKey(account, key);
+      return [statusCode, body];
+    };
+    const opens = async (account: Account, key: string) => ok(await byKey(account, key)).matches.map(({ id }: { id: string }) => id);
+    /** What search finds by the key; hidden items are in no answer at all (`searched`). */
+    const bySearch = async (account: Account, key: string) =>
+      ok(await searched(tracker, account).get(`/api/search?q=${key}`)).results.flatMap((r: { id: string; key?: string }) => (r.key ? [r.id] : []));
+
+    it("opens an item of the project, and is unknown like a key that never existed for any other", async () => {
+      const { page } = tracker;
+      const secret = [keyOf(page.inB), keyOf(page.none), keyOf(page.moved, 0)];
+      expect(secret.every((key) => key.startsWith(SECRET))).toBe(true);
+      // The item in two projects is hidden whichever project its key is from: an earlier write may have given it one of A.
+      const hidden = [...secret, keyOf(page.two)];
+      for (const account of ["G", "E", "V", "H"] as const) {
+        const never = await asked(account, "A-999");
+        expect(never[0]).toBe(404);
+        for (const id of [page.inA, page.plain, page.moved]) {
+          expect(await opens(account, keyOf(id).toLowerCase()), account).toEqual([id]);
+          expect(await bySearch(account, keyOf(id)), account).toEqual([id]);
+        }
+        for (const key of hidden) {
+          expect(await asked(account, key), `${account}: ${key}`).toEqual(never);
+          expect(await bySearch(account, key), `${account}: ${key}`).toEqual([]);
+        }
+      }
+      for (const account of ["T", "O"] as const) {
+        for (const [key, id] of [
+          [keyOf(page.inB), page.inB],
+          [keyOf(page.moved, 0), page.moved],
+        ] as const)
+          expect(ok(await tracker.client[account].get(`/api/items/by-key/${key}`)).matches, account).toMatchObject([{ id }]);
+      }
+      expect(await opens("S", keyOf(page.alone))).toEqual([page.alone]);
+      for (const key of [keyOf(page.inA), ...hidden]) expect(await asked("S", key), key).toEqual(await asked("S", "A-999"));
+    });
+
+    it("answers a row route and an assistant the same way", async () => {
+      const { page } = tracker;
+      const row = (account: Account, key: string) => searched(tracker, account).get(`/api/databases/${page.items}/rows/${key}`);
+      for (const account of ["G", "E", "S"] as const) {
+        const never = await row(account, "A-999");
+        for (const key of [keyOf(page.inB), keyOf(page.moved, 0)]) {
+          const answer = await row(account, key);
+          expect([answer.statusCode, answer.body], account).toEqual([never.statusCode, never.body]);
+          const told = await tracker.assistant(account, "read_page", { pageId: key });
+          withoutTrace(tracker, told.body.replaceAll(key, "A-999"), `${account}: assistant`);
+          expect(told.body.replaceAll(key, "A-999"), account).toBe((await tracker.assistant(account, "read_page", { pageId: "A-999" })).body);
+        }
+      }
+      expect(ok(await row("E", keyOf(page.inA))).row.id).toBe(page.inA);
+      expect((await tracker.assistant("E", "read_page", { pageId: keyOf(page.inA) })).body).toContain("Item of A");
+    });
+
+    it("offers no row to choose for a key left behind in a project that isn't theirs", async () => {
+      const { page } = tracker;
+      const choose = (account: Account, q: string) => searched(tracker, account).get(`/api/databases/${page.items}/rows/search?q=${q}`);
+      for (const account of partial) {
+        const never = await choose(account, "A-999");
+        for (const key of [keyOf(page.inB), keyOf(page.moved, 0)]) {
+          const answer = await choose(account, key);
+          expect([answer.statusCode, answer.body], account).toEqual([never.statusCode, never.body]);
+        }
+      }
+      const found = ok(await tracker.client.T.get(`/api/databases/${page.items}/rows/search?q=${keyOf(page.moved, 0)}`)).rows;
+      expect(found.map(({ id }: { id: string }) => id)).toEqual([page.moved]);
+    });
+
+    it("is unknown once the item left the project, or the share ended", async () => {
+      const { page, column, client } = tracker;
+      const key = keyOf(page.inA);
+      const move = async (project: string) =>
+        ok(await client.O.patch(`/api/databases/${page.items}/rows/${page.inA}`, { values: { [column.project]: [project] } }));
+      const never = await asked("V", "A-999");
+      await move(page.b);
+      try {
+        for (const one of [key, keyOf(page.inA)]) expect(await asked("V", one), one).toEqual(never);
+      } finally {
+        await move(page.a);
+      }
+      expect([keyOf(page.inA), await opens("V", key)]).toEqual([key, [page.inA]]);
+      tracker.unshare("V", page.a);
+      try {
+        expect(await asked("V", key)).toEqual(never);
+      } finally {
+        tracker.share("V", page.a, "viewer");
       }
     });
   });
@@ -872,12 +971,18 @@ describe.each([
 
   it("answers the same after something hidden was changed, added or deleted", async () => {
     const { page, column, client } = tracker;
+    const currentKey = (id: string) =>
+      app.db.$client.prepare("SELECT key FROM item_keys WHERE property_id = ? AND page_id = ? AND current = 1").pluck().get(column.id, id) as string;
     const places = [
       `/api/pages/${page.inA}`,
       `/api/databases/${page.items}/rows/${page.inA}`,
       `/api/databases/${page.items}/rows/${page.plain}`,
       `/api/databases/${page.items}/presentation?row=${page.inA}`,
       `/api/databases/${page.items}`,
+      // By key: an item they read, then one they don't, and the key its project would give next.
+      ...[page.inA, page.inB].map((id) => `/api/items/by-key/${currentKey(id)}`),
+      `/api/items/by-key/${SECRET}B-999`,
+      `/api/search?q=${currentKey(page.inB)}`,
     ];
     const headers = await tracker.device("E");
     const read = deviceDatabase(app, headers);

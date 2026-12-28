@@ -35,6 +35,8 @@ import { byRowid, nextPosition, treeKinds } from "../pages.js";
 import { assertDocumentCreation, assertMayHaveChildren, assertPageTypeUnspecified } from "../page-types.js";
 import { createOfflineSurfaceRow, dispatchSurfaceRowCreation, offlineSurfaceCreate } from "../surface-creation.js";
 import { settleKeys } from "../item-keys.js";
+import { findByKey, rowIdOfKey } from "../key-lookup.js";
+import { parseItemKey } from "@nibloft/shared/row-keys";
 import { recheckRequest } from "../request-credentials.js";
 import { commitFileCellUploads, isFileCellCommit, prepareFileCellUpload } from "../file-cell-uploads.js";
 import { duplicateRow } from "../row-duplication.js";
@@ -126,6 +128,14 @@ const queryInput = z.object({
 
 export const databaseRoutes: FastifyPluginAsync = async (app) => {
   const db = app.db;
+
+  // Where a route takes a row of this database, its key does too (WEB-12). One that names no row this person may read
+  // stays as it is: a row that doesn't exist. Devices name rows by their ids.
+  app.addHook("preHandler", async (req) => {
+    const params = req.params as { id?: string; rowId?: string };
+    if (!req.user || req.mobilePrincipal || !params.id || !params.rowId || !parseItemKey(params.rowId)) return;
+    params.rowId = rowIdOfKey(db, req.user.id, params.id, params.rowId) ?? params.rowId;
+  });
 
   // Databases the user can link to from a relation.
   app.get("/", async (req) => {
@@ -319,7 +329,8 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   app.get<{ Params: { id: string }; Querystring: { q?: string } }>("/:id/rows/search", async (req) => {
     const user = requireUser(req);
     const { q } = parseBody(z.object({ q: z.string().max(500).default("") }), req.query);
-    const found = findRows(db, user.id, req.params.id, q);
+    const named = findByKey(db, user.id, q, { databaseId: req.params.id }).map(({ id }) => id);
+    const found = findRows(db, user.id, req.params.id, q, new Set(named));
     if (!found) throw notFound();
     return found;
   });

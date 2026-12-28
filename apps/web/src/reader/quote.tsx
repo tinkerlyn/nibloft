@@ -98,10 +98,11 @@ function QuotePageDialog({
   });
   const choices = useMemo(() => {
     const q = query.trim().toLocaleLowerCase();
-    const candidates = new Map<string, Pick<PageSummary, "id" | "title" | "icon" | "pageType"> & { kind: string }>(pages);
+    const candidates = new Map<string, Pick<PageSummary, "id" | "title" | "icon" | "pageType"> & { kind: string; key?: string }>(pages);
     if (hasDocumentBody(info.page)) candidates.set(info.page.id, info.page);
     for (const result of rows.data?.results ?? []) candidates.set(result.id, result);
-    const list = [...candidates.values()].filter((p) => hasDocumentBody(p) && pageTitle(p.title).toLocaleLowerCase().includes(q));
+    // Also a row found by its key, which the search says with `key`.
+    const list = [...candidates.values()].filter((p) => hasDocumentBody(p) && (p.key || pageTitle(p.title).toLocaleLowerCase().includes(q)));
     list.sort((a, b) => (a.id === info.page.id ? -1 : b.id === info.page.id ? 1 : pageTitle(a.title).localeCompare(pageTitle(b.title))));
     return list.slice(0, 50);
   }, [pages, query, info.page, rows.data]);

@@ -197,6 +197,12 @@ describe("the service worker's offline copies", () => {
     if (!path.startsWith("/api/public/")) expect(await sw.caches.match(path)).toBeUndefined();
   });
 
+  it.each(["/api/search?q=web-1", "/api/items/by-key/web-1"])("never keeps %s: it answers what was typed", async (path) => {
+    const sw = worker();
+    // Left to the browser: nothing is kept, and nothing kept can answer it once the access has ended.
+    expect(await sw.request(path)).toBeUndefined();
+  });
+
   it("asks for a part of a file without the browser's copy", async () => {
     const sw = worker();
     sw.fetch.mockResolvedValueOnce(new Response("part", { status: 206 }));

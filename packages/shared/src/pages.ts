@@ -291,6 +291,8 @@ export interface SearchResult {
   kind: "page" | "database" | "row";
   /** Titles of the parent pages the user can see, from the top. */
   path: string[];
+  /** Set when the words are the key of this item (WEB-12), or the beginning of it: what the item shows as its key today. */
+  key?: string;
   /** Extract of the content; matched words are between \u0001 and \u0002. */
   snippet: string;
   /** Set when the match is in a file attached to the page (its name or its text). */

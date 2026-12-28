@@ -80,6 +80,7 @@ import { exportRoutes } from "./routes/export.js";
 import { fileImportRoutes } from "./routes/import-files.js";
 import { notionRoutes } from "./routes/notion.js";
 import { searchRoutes } from "./routes/search.js";
+import { itemRoutes } from "./routes/items.js";
 import { taskRoutes } from "./routes/tasks.js";
 import { createLinkCleaner } from "./page-links.js";
 import { createTaskIndexer } from "./tasks.js";
@@ -705,6 +706,7 @@ export async function buildApp(opts: {
   await app.register(linkPreviewRoutes, { prefix: "/api" });
   await app.register(databaseRoutes, { prefix: "/api/databases" });
   await app.register(exportRoutes, { prefix: "/api" });
+  await app.register(itemRoutes, { prefix: "/api/items" });
   await app.register(searchRoutes, { prefix: "/api/search" });
   await app.register(notionRoutes, { prefix: "/api/import/notion" });
   await app.register(fileImportRoutes, { prefix: "/api/import/files" });

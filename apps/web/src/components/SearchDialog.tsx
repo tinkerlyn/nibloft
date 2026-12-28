@@ -503,7 +503,16 @@ export function SearchDialog({ onClose, initial }: { onClose: () => void; initia
                   <ResultIcon r={r} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium">{r.title || t("common.untitled")}</span>
+                  <span className="block truncate text-sm font-medium">
+                    {r.key && (
+                      // With a space after it, so that the key and the title aren't read out as one word.
+                      <span className="mr-0.5 font-normal tabular-nums text-neutral-500" data-result-key>
+                        {r.key}
+                      </span>
+                    )}
+                    {r.key && " "}
+                    {r.title || t("common.untitled")}
+                  </span>
                   {r.path.length > 0 && <span className="block truncate text-xs text-neutral-500">{r.path.join(" / ")}</span>}
                   {r.file && (
                     <a

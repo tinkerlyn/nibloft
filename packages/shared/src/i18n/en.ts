@@ -2507,6 +2507,8 @@ export const en = {
   "page.new": "New page",
   "page.notFound": "Page not found",
   "page.notFoundHelp": "It doesn't exist, was moved to the trash, or wasn't shared with you.",
+  "page.severalKeys": "Several items have the key {key}",
+  "page.severalKeysHelp": "Choose the one you mean.",
   "page.openNewTab": "Open in a new tab",
   "page.openNewWindow": "Open in a new window",
   "page.options": "Page options",

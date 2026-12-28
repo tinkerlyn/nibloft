@@ -79,6 +79,8 @@ const publicPage = code(() => import("../pages/PublicPage"));
 const places = code(() => import("../places"));
 const account = code(() => import("../pages/AccountPage"));
 const graph = code(() => import("../pages/GraphPage"));
+/** "/item/WEB-12": only for who follows such an address, and it needs the server anyway. Not loaded ahead. */
+const item = code(() => import("../pages/ItemPage"));
 const notionImport = code(() => import("../components/NotionImport"));
 /** Drawn by components/LateDialogs.tsx, not as screens: one that isn't there yet must not hide what is open. */
 export const dialogs = code(() => import("../dialogs"));
@@ -100,6 +102,7 @@ export const TasksPage = screen(places, (m) => m.TasksPage);
 export const CapturePage = screen(places, (m) => m.CapturePage);
 export const AccountPage = screen(account, (m) => m.AccountPage);
 export const GraphPage = screen(graph, (m) => m.GraphPage);
+export const ItemPage = screen(item, (m) => m.ItemPage);
 /** A part of the import settings, apart because its module can be off. */
 export const NotionImport = screen(notionImport, (m) => m.NotionImport);
 export const AdminPage = screen(admin, ([m]) => m.AdminPage);
@@ -110,6 +113,7 @@ const OWN_CODE = new Map<string, { loaded: () => unknown; preload: () => Promise
   ["account", account],
   ["graph", graph],
   ["admin", admin],
+  ["item", item],
 ]);
 const ownCode = (path: string) => (moduleOn(path) ? OWN_CODE.get(path.split(/[/?#]/)[1] ?? "") : undefined);
 
@@ -140,7 +144,7 @@ export function preloadRest(user: Pick<PublicUser, "role">): () => void {
     await dialogs.preload();
     for (const [place, part] of OWN_CODE) {
       await idle();
-      if ((place !== "admin" || user.role === "admin") && moduleOn(`/${place}`)) await part.preload();
+      if (place !== "item" && (place !== "admin" || user.role === "admin") && moduleOn(`/${place}`)) await part.preload();
     }
   }, 1_500);
   return () => clearTimeout(timer);
