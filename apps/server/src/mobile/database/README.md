@@ -24,6 +24,12 @@ A person newly added to a person cell must be an active account that the editor'
 
 `GET /api/mobile/v1/database/rows?databaseId=<id>&q=<text>` answers what the browser's `GET /api/databases/:id/rows/search` answers the same account (`findRows`): `{ rows: [{ id, title, icon, pageType, key? }], more }`, at most 20 rows, the best match first, and the first rows of the database for an empty text. A former key, typed in full, finds its row too, with the key it has now, for whoever may know it (`findByKey`). The iPad's filter menu asks it for rows of a related database that its copy doesn't hold. Rows this account can't read are left out; a database it can't open answers `404`, like an unknown one. Device sessions only, 120 requests a minute per session, `Cache-Control: private, no-store`. Discovery advertises it as `operations.database.rowSearch`. Nothing is written: a row chosen here reaches the device's copy as a `relatedRow` frame once a view names it. Every `relatedRow` carries the number of the related database's first ID column in `raw.values`, and `relatedSchema` that column, if this account gets it, so that the device finds these rows by their keys offline.
 
+## Keys
+
+A row frame has the row's keys in `keys`, by ID column, and those it had before in `formerKeys`, left out when there are none. `mayKnowFormerKey` decides about each of these as it does for the browser: whoever reads the whole database may know them all, others those of projects they may read. Frames have had them since stored format 7, for which devices load their copies once again.
+
+Discovery advertises `operations.database.itemKeys`. With it, device sessions may use four routes of the browser, with its checks and answers: `GET /api/items/by-key/:key`, `GET /api/databases/:id/properties/:propId/numbering`, `PUT /api/databases/:id/properties/:propId/meaning` and `POST /api/databases/:id/import/keys`. They have the budgets of [content administration](../parity/content-admin/README.md); the write needs `X-Nibloft-Generation` and an `Idempotency-Key`.
+
 ## Saved-view membership
 
 `GET /api/mobile/v1/database/membership?databaseId=<id>[&pageId=<id>&blockId=<id>]&views=<id>,<id>…` tells, for up to

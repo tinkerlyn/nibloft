@@ -21,6 +21,12 @@ D03 opens the model with `openAccountDatabaseModel(identity)` from `src/sync/nat
 
 A condition that this version of the app doesn't know (another operator, further fields) is kept as it is, at its place, whenever other conditions change. The view then shows the server's list, or says that it is not exact.
 
+## Keys of rows
+
+A row's key (`WEB-12`) comes from the server in `row.keys`, its earlier ones in `formerKeys`; the app never makes one, so a row created offline has an empty ID until it is synced. `rowKeys.ts` keeps both in `database_row_keys` (migration **507**), by prefix and number: `putBatch` writes a row's keys in the transaction that writes its frame, and a trigger removes them with the frame, so an unfollowed, denied or cleared selection leaves none behind. A frame with fewer keys drops the others. The migration fills the table from the copies that are there. `keyLookup.ts` reads it for search, the pickers and links to items. Cost: about 50 bytes and 7 µs a row (1 MB at 20,000 rows; 0.1 s of CPU time on their first download).
+
+`model.numbering` (`numbering.ts`) reads the preview of "Number per" (`preview`) and saves it (`save`), through the browser's routes and with a connection only: the server numbers all rows in one transaction. A save whose answer was lost is sent again under the same ID.
+
 ## What the device computes
 
 The model uses the shared evaluator for formulas and rollups, including authorized related rows from the projection and local edits to separately followed databases. Projected relation IDs already omit unreadable targets. It applies the shared browser filter, sort, group, sub-item and calculation functions with the projection's locale and time zone. Direct and reciprocal local relation edits are reflected where the needed rows are present. The device retains only view columns, derived cells, IDs and dependency references in the open view index. It reads complete row bodies from SQLite in chunks for evaluation and only materializes full rows for the requested window.

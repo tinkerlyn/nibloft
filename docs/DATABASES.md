@@ -121,9 +121,8 @@ fits. For rows that have all of several, add one rule for each to the advanced f
   rows at all, also beside other filters joined by "or".
 - On the iPad, exact filters are made and changed the same way, also offline, and show the same rows. Offline, the iPad
   offers all rows of the linked database if you have opened or downloaded that one; otherwise the rows it already has,
-  and it says so. A key a row had [before](#finding-by-key) finds it only with a connection. A row that was chosen once
-  keeps its name there without a connection. The iPad shows no views that lie on a page yet, so "This page" is set on
-  the web for now.
+  and it says so. A row that was chosen once keeps its name there without a connection. The iPad shows no views that lie
+  on a page yet, so "This page" is set on the web for now.
 
 ## One entry only
 
@@ -174,6 +173,10 @@ the key, in any case:
 
 A key an item had before it moved to another project still finds it, for people who can read the whole database or that
 former project. A key of an item you can't read, of one in the trash or of one deleted for good is "not found".
+
+On the iPad, search, the pickers and links to `/item/WEB-12` in your pages find items by their present and earlier keys
+also without a connection, in the databases that are on the iPad. From another app or a shortcut, `nibloft://item/WEB-12`
+opens the item. An address that starts with `https://` opens in the browser there.
 
 ## Customising the page of a row
 
