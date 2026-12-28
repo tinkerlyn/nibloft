@@ -758,8 +758,11 @@ describe("rows to choose from, and those a filter names", () => {
     expect(await find("WEB-2")).toEqual([["WEB-2", "About WEB-1"]]);
     ok(await edit(first.id, { [project]: [mobile] }));
     expect(await find("app-1")).toEqual([["APP-1", "Draft"]]);
-    // A former key isn't one of the row's here.
-    expect(await find("web-1")).toEqual([["WEB-2", "About WEB-1"]]);
+    // A former key, typed in full, finds its row too: with its present key, before a title that has the text.
+    expect(await find("web-1")).toEqual([
+      ["APP-1", "Draft"],
+      ["WEB-2", "About WEB-1"],
+    ]);
   });
 
   it("have it in the app, on the iPad and for an agent, though no cell links to them", async () => {
