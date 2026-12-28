@@ -4,10 +4,26 @@ import { eq, sql } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import * as Y from "yjs";
 import { z } from "zod";
-import { encodeContent, readContent, saveDocumentContent, setProsemirrorJSON, writeInitialContent, type ProseMirrorNode } from "../../../collab.js";
+import {
+  encodeContent,
+  readContent,
+  saveDocumentContent,
+  setProsemirrorJSON,
+  STORED_ORIGIN,
+  writeInitialContent,
+  type ProseMirrorNode,
+} from "../../../collab.js";
 import type { DbLike } from "../../../db/index.js";
 import { pages } from "../../../db/schema.js";
-import { finishHistoryRestore, getSnapshot, listVersions, prepareHistoryRestore, recordSnapshot, requireHistoryPage } from "../../../history.js";
+import {
+  finishHistoryRestore,
+  getSnapshot,
+  listVersions,
+  prepareHistoryRestore,
+  recordSnapshot,
+  requireHistoryPage,
+  shownSnapshotContent,
+} from "../../../history.js";
 import { HttpError, notFound, parseBody } from "../../../http.js";
 import { getPageMeta } from "../../../pages.js";
 import { syncReminders } from "../../../reminders.js";
@@ -32,7 +48,7 @@ export function replaceDocument(app: FastifyInstance, tx: DbLike, id: string, co
     saveDocumentContent(tx, id, encoded);
     syncReminders(tx, id, encoded.json);
     return () => {
-      Y.applyUpdate(live, encoded.state, { source: "local", skipStoreHooks: true });
+      Y.applyUpdate(live, encoded.state, STORED_ORIGIN);
       app.collab.storeHooks.onStored?.(id, encoded.json);
     };
   } finally {
@@ -83,7 +99,7 @@ export function historyRoutes(app: FastifyInstance) {
       requireHistoryPage(tx, req.mobilePrincipal!.user.id, id, "viewer");
       const snapshot = getSnapshot(tx, id, versionId);
       if (!snapshot) throw notFound();
-      return { content: snapshot.content, title: snapshot.title };
+      return { content: shownSnapshotContent(tx, req.mobilePrincipal!.user.id, snapshot), title: snapshot.title };
     });
   });
   app.post(

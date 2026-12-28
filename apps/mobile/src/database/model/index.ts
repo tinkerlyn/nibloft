@@ -367,6 +367,24 @@ export class DatabaseModel {
     if (this.canRead()) return result;
   }
 
+  /** The titles of those pages that are rows of databases kept here, in one read. */
+  async readRowTitles(ids: readonly string[]): Promise<Map<string, string>> {
+    if (!ids.length || !this.canRead() || this.replica.restoredFromBackup) return new Map();
+    const rows = await this.replica.readSnapshot(function* (tx) {
+      return yield* tx.all<{ id: string; title: string | null }>(
+        `SELECT j.value AS id, max(f.body ->> '$.row.title') AS title
+         FROM json_each(?) j CROSS JOIN sync_catalog c CROSS JOIN database_selections s
+         CROSS JOIN database_frames f ON f.selection = s.key AND f.kind = 'row' AND f.subject = j.value
+         WHERE c.singleton = 1 AND c.reset IS NULL AND NOT EXISTS (SELECT 1 FROM sync_recovery)
+           AND s.state IS NOT NULL AND s.session = c.session AND s.generation = c.watermark ->> 'incarnation'
+           AND EXISTS (SELECT 1 FROM sync_frames d WHERE d.key = 'page:' || f.source)
+         GROUP BY j.value`,
+        [JSON.stringify(ids)],
+      );
+    });
+    return new Map(this.canRead() ? rows.map(({ id, title }) => [id, title ?? ""]) : []);
+  }
+
   subscribeRelationChoices(listener: () => void) {
     return this.replica.subscribe(({ changes }) => {
       if (changes.some(({ table }) => ["database_frames", "database_selections", "sync_catalog", "sync_frames", "sync_recovery"].includes(table))) listener();

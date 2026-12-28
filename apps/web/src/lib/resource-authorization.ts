@@ -1,4 +1,4 @@
-import { atLeast, type FileInfo, type PageDetail, type PageRole, type SyncedBlockInfo } from "@nibloft/shared";
+import { atLeast, type FileInfo, type LinkedPages, type PageDetail, type PageRole, type SyncedBlockInfo } from "@nibloft/shared";
 import { matchPolicyPrincipal, resolveWorkspacePolicy, waitForAccountPolicy } from "./client-policy";
 import {
   accountAuthorization,
@@ -26,6 +26,7 @@ const ATTACHMENT = /^attachment:/;
 export const attachmentAccessId = (id: string) => `attachment:${id}`;
 const blockPath = /^\/synced-blocks\/([^/?#]+)/;
 const databasePath = /^\/databases\/([^/?#]+)/;
+const linkedPagesPath = /^\/pages\/[^/?#]+\/links$/;
 const pageDetailPath = /^\/pages\/([^/?#]+)(?:\?|$)/;
 const accountData = /^\/(?:me\/reader-settings|home|plugins|users|groups)(?:[/?#]|$)/;
 const pageLists = new Set(["/favorites", "/pages/shared"]);
@@ -96,9 +97,16 @@ export function offlineResponse(path: string, data: unknown): { data: unknown } 
   if ([page, related?.page?.id, related?.block?.host?.id, related?.row?.id].some((id) => id && hasPageAccessLoss(id))) return;
   const detail = related?.block ?? related?.page;
   const cachedEdit = fileInfo ? (data as FileInfo | null)?.permissions?.canAnnotate : detail?.role && atLeast(detail.role, "editor") && !detail.locked;
-  if (page && hasPageEditLoss(page) && cachedEdit !== false) return;
+  const links = !!page && linkedPagesPath.test(path);
+  if (page && !links && hasPageEditLoss(page) && cachedEdit !== false) return;
   if (Array.isArray(related?.database?.rows)) {
     data = { ...related, database: { ...related.database, rows: related.database.rows.filter(({ id }) => !hasPageAccessLoss(id)) } };
+  }
+  if (links) {
+    // A page lost since keeps its place in the text, without its title.
+    const { pages, unavailable } = data as LinkedPages;
+    const lost = pages.filter(({ id }) => hasPageAccessLoss(id)).map(({ id }) => id);
+    if (lost.length) data = { pages: pages.filter(({ id }) => !lost.includes(id)), unavailable: [...unavailable, ...lost] } satisfies LinkedPages;
   }
   const legacy = isLegacyAuthorization();
   if (!legacy && accountAuthorization() !== "bounded") return;

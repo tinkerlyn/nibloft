@@ -66,7 +66,7 @@ const table = (rows: string[][]): N => ({
 });
 const doc = (...content: N[]): N => ({ type: "doc", content });
 const databaseBlock = (pageId: string): N => ({ type: "databaseBlock", attrs: { pageId } });
-const pageLink = (pageId: string, title: string): N => p({ type: "pageLink", attrs: { pageId, title } });
+const pageLink = (pageId: string): N => p({ type: "pageLink", attrs: { pageId } });
 
 type Day = (offset: number) => string;
 
@@ -403,8 +403,8 @@ function wiki(L: Text, day: Day) {
     doc(
       callout("👋", L("wiki.intro")),
       h(2, L("wiki.startHere")),
-      pageLink(start, L("wiki.start")),
-      pageLink(glossary, L("wiki.glossary")),
+      pageLink(start),
+      pageLink(glossary),
       h(2, L("wiki.articles")),
       databaseBlock(db.id),
       quote(L("wiki.tip")),

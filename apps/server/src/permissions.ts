@@ -7,6 +7,7 @@ import {
   WORKSPACE_ROLE_TO_PAGE_ROLE,
   type PageKind,
   type PageRole,
+  type PageTitleLookup,
   type ProseMirrorNode,
   type WorkspaceRole,
 } from "@nibloft/shared";
@@ -361,10 +362,13 @@ export function readablePageTitles(db: DbLike, userId: string, ids: Iterable<str
   return titles;
 }
 
-export function documentPageReader(db: DbLike, userId: string, documents: Iterable<ProseMirrorNode | null | undefined>) {
+/** The titles of the pages these documents link to, for a reader: one lookup for all of them. */
+export function documentPageTitles(db: DbLike, userId: string, documents: Iterable<ProseMirrorNode | null | undefined>): PageTitleLookup {
   const ids = new Set<string>();
   for (const document of documents) if (document) documentPageReferenceIds(document, ids);
-  return pageReader(db, userId, ids);
+  if (!ids.size) return () => undefined;
+  const titles = readablePageTitles(db, userId, ids);
+  return (id) => titles.get(id);
 }
 
 /**

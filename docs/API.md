@@ -112,6 +112,7 @@ leave controls, focus cues and text contrast to the user's theme. Keep the actua
 | `POST /api/pages/:id/duplicate` | With a session, copies a page tree and its typed bodies, subject to destination creation switches. For a row use its database duplicate route. |
 | `DELETE /api/pages/:id/permanent` | With a session, purges a trashed page and its descendants. File mappings and surface bodies are removed with their pages. |
 | `GET /api/pages/:id/backlinks` | Pages that link to it. |
+| `GET /api/pages/:id/links` | With a session, the pages its text links to: `{ "pages": [ … ], "unavailable": [ …ids ] }`. `unavailable` are those you can't read and those that are gone. |
 | `GET /api/pages/all` | Every page and database you can read, with its space, `path`, author and dates. |
 | `GET /api/pages/graph` | The same pages as `nodes`, and `links` between them: `child` (a subpage) or `link` (a link or mention in the content). `404` when the administrator switched the graph off. |
 | `GET /api/pages/:id/history` | Document versions. `GET /api/pages/:id/history/:versionId` reads one and `POST /api/pages/:id/history/:versionId/restore` restores it. All three refuse File, Notebook and Whiteboard. |
@@ -157,6 +158,8 @@ server's files (`/api/attachments/…`).
 The JSON form takes the editor's blocks only (toggles, callouts, columns, dates, links to pages…); read a page's
 `content` to see how they are written. A date with a reminder keeps it only if the reminder is yours. A person is
 `{ "type": "userMention", "attrs": { "id", "userId", "name" } }`: they are told once per `id`, the mention being yours.
+A link to a page is `{ "type": "pageLink", "attrs": { "pageId" } }`. Only the id is stored, and a `title` sent along is
+ignored. When you read a page, each link has the `title` its page has now if you can read that page, and none otherwise.
 
 A synced block is `{ "type": "syncedBlock", "attrs": { "sourceId" } }`: the same blocks shown in several pages. Its
 content lives in a hidden page of its own (kind `block`, under the page where it was made), read and written like any

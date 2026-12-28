@@ -23,7 +23,7 @@ import {
   updateSavedSearchInput,
 } from "@nibloft/shared";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import { getPageChains, memberWorkspaceIds, pageReader, pageRolesFromChains, pagesOutsideSpaces } from "../permissions.js";
+import { getPageChains, memberWorkspaceIds, pageReader, pageRolesFromChains, pagesOutsideSpaces, readablePageTitles } from "../permissions.js";
 import { currentTokenScope, scopeAllows } from "../api-tokens.js";
 import { pages, savedSearches } from "../db/schema.js";
 import { MAX_SAVED_SEARCHES, toSavedSearch } from "../saved-searches.js";
@@ -282,22 +282,25 @@ function withExtracts(db: Db, query: string, kept: Row[]): Row[] {
   return kept.map((r) => ({ ...r, ...found.get(`${r.fts}:${r.ftsRowid}`) }));
 }
 
-/** Recheck matches and make snippets from the reader's text when a page reference is hidden. */
+/**
+ * Recheck matches and make snippets from the reader's text, where its links read otherwise than in the index: a page this
+ * person may not see, or one renamed since the text was saved.
+ */
 function readerExtracts(db: Db, userId: string, query: string | null, candidates: Row[]) {
   const client = db.$client;
   const ids = candidates.filter((row) => !row.fileId).map((row) => row.id);
-  const documents = client.prepare<[string], { id: string; title: string; json: string; cells: string | null }>(`
-    SELECT id, title, content_json AS json, cells_text AS cells FROM pages
+  const documents = client.prepare<[string], { id: string; title: string; json: string; indexed: string | null; cells: string | null }>(`
+    SELECT id, title, content_json AS json, content_text AS indexed, cells_text AS cells FROM pages
     WHERE id IN (SELECT value FROM json_each(?))
       AND (instr(content_json, '"pageLink"') > 0 OR instr(content_json, '"pageMention"') > 0)
   `).all(JSON.stringify(ids)).map(({ json, ...r }) => {
     const body = JSON.parse(json) as ProseMirrorNode;
     return { ...r, body, references: documentPageReferenceIds(body) };
   });
-  const canReadPage = pageReader(db, userId, documents.flatMap(({ references }) => [...references]));
+  const titles = readablePageTitles(db, userId, documents.flatMap(({ references }) => [...references]));
   const redacted = documents
-    .filter(({ references }) => [...references].some((id) => !canReadPage(id)))
-    .map(({ id, title, body, cells }) => ({ id, title, body: prosemirrorToText(body, canReadPage).trim(), cells: cells ?? "" }));
+    .map(({ id, title, body, indexed, cells }) => ({ id, title, indexed, body: prosemirrorToText(body, (page) => titles.get(page)).trim(), cells: cells ?? "" }))
+    .filter(({ body, indexed }) => body !== indexed);
   const affected = new Map(redacted.map(({ id, body }) => [id, body]));
   const extracts = new Map<string, Partial<Row>>();
 

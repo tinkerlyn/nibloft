@@ -10,6 +10,7 @@ import {
   storedDay,
   TASKS_DONE_DAYS,
   type TaskEntry,
+  type PageTitleLookup,
   type TasksResponse,
 } from "@nibloft/shared";
 import { backgroundIndexer, type IndexerLog } from "./background-indexer.js";
@@ -17,7 +18,8 @@ import type { Db, DbLike } from "./db/index.js";
 import { pages, pageTasks } from "./db/schema.js";
 import { CONTENT_FIELD, prosemirrorToText, readStoredContents, yDocToProsemirrorJSON, type ProseMirrorNode } from "./collab.js";
 import { canonicalPayloadHash } from "./page-creation.js";
-import { groupIdsOf, memberWorkspaceIds, pageReader, pageRolesForReaders, readablePageTitles, sharedPageIdsOf } from "./permissions.js";
+import { cleanPageLinks } from "./page-links.js";
+import { groupIdsOf, memberWorkspaceIds, pageRolesForReaders, readablePageTitles, sharedPageIdsOf } from "./permissions.js";
 
 type MentionVisibility = (attrs: ProseMirrorNode["attrs"]) => boolean;
 
@@ -39,19 +41,24 @@ const isChecked = (v: unknown) => v === true || v === "true";
 
 export function taskText(
   line: ProseMirrorNode | undefined,
-  canReadPage?: (id: string) => boolean,
-  pageTitle?: (id: string) => string | undefined,
+  pageTitle?: PageTitleLookup,
   canShowMention?: MentionVisibility,
 ): string {
   if (!line) return "";
   const content = (line.content ?? []).filter(
     (node) => node.type !== "dateMention" && (node.type !== "userMention" || !canShowMention || canShowMention(node.attrs)),
   );
-  return prosemirrorToText({ ...line, content }, canReadPage, pageTitle)
+  return prosemirrorToText({ ...line, content }, pageTitle)
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, TEXT_MAX);
 }
+
+/**
+ * The line as it is kept to know the to-do again: nobody is shown it. Links count with the id of their page, so that two
+ * to-dos that differ only in the page they name are told apart.
+ */
+export const storedTaskText = (line: ProseMirrorNode | undefined) => taskText(line, (id) => id);
 
 /** The to-dos of a page's content, in their order (a to-do nested in another comes after it). */
 export function findTasks(content: ProseMirrorNode | null | undefined): FoundTask[] {
@@ -76,7 +83,7 @@ export function findTasks(content: ProseMirrorNode | null | undefined): FoundTas
       out.push({
         position: out.length,
         blockId: typeof node.attrs?.blockId === "string" && node.attrs.blockId ? node.attrs.blockId : null,
-        text: taskText(line),
+        text: storedTaskText(line),
         line,
         checked: isChecked(node.attrs?.checked),
         date,
@@ -185,6 +192,11 @@ export function refreshPageTasks(db: Db, max = 500): number {
       }
     }
     if (r.template !== null) {
+      try {
+        cleanPageLinks(db, r.id);
+      } catch {
+        // It stays in the list of page-links.ts, which logs it. The to-dos of the other pages are read all the same.
+      }
       rebuildPageTasks(db, r.id, content);
       if (content && r.state) {
         const doc = new Y.Doc();
@@ -378,11 +390,9 @@ export function listOrderedTasks(
     if (line) documentPageReferenceIds(line, ids);
   }
   if (deviceReferences) for (const id of ids) deviceReferences.add(id);
-  const titles = deviceReferences && readablePageTitles(db, userId, ids);
-  const canReadPage = titles ? (id: string) => titles.has(id) : pageReader(db, userId, ids);
-  const pageTitle = titles ? (id: string) => titles.get(id) : undefined;
+  const titles = readablePageTitles(db, userId, ids);
   const render = ({ updatedAt: _u, position, ...e }: (typeof tasks)[number]): TaskEntry =>
-    ({ ...e, text: taskText(lines.get(e.pageId)?.[position]?.line, canReadPage, pageTitle, canShowMention) });
+    ({ ...e, text: taskText(lines.get(e.pageId)?.[position]?.line, (id) => titles.get(id), canShowMention) });
   return {
     tasks: openTasks.map((task) => ({ ...render(task), order: { updatedAt: task.updatedAt, position: task.position } })),
     done: doneTasks.map(render),

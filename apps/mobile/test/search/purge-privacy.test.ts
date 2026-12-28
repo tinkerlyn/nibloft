@@ -154,7 +154,8 @@ for (const [name, run] of Object.entries(scenarios)) {
     const f = await seeded();
     const { titleGone, bodyGone } = await run(f);
     // Losing access or the download marks the index for a scrub. Sign-out and recovery clear the whole index instead.
-    if (bodyGone && !name.startsWith("recovery")) expect(await f.replica.read("SELECT pending FROM search_scrub"), name + " scrub marker").toEqual([{ pending: 1 }]);
+    if (bodyGone && !name.startsWith("recovery"))
+      expect(await f.replica.read("SELECT pending FROM search_scrub"), name + " scrub marker").toEqual([{ pending: 1 }]);
     await finishSearchPurges(f.replica);
     const report: Record<string, unknown> = {};
     for (const [word, gone] of [
@@ -206,11 +207,10 @@ it("leak: removing a download that has no search entries scrubs the log its dele
   await catalog(f.replica, [page("p")]);
   const word = "qzxdownloadonly";
   await f.replica.write((tx) =>
-    tx.run(
-      { table: "download_pages", key: "p" },
-      "INSERT INTO download_pages(page_id, kind, generation, version, body) VALUES ('p', 'document', ?, 'v1', ?)",
-      [generation, Buffer.from(`alpha ${word} omega`)],
-    ),
+    tx.run({ table: "download_pages", key: "p" }, "INSERT INTO download_pages(page_id, kind, generation, version, body) VALUES ('p', 'document', ?, 'v1', ?)", [
+      generation,
+      Buffer.from(`alpha ${word} omega`),
+    ]),
   );
   expect(await filesWith(f.root, word)).not.toEqual([]);
   await f.replica.write((tx) => removePage(tx, "p"));
@@ -537,23 +537,23 @@ function linkAndText(target: string, saved: string, other: string) {
   return bytes;
 }
 
-it("leak: losing access to a linked page hides its saved title in a linking page that keeps other blocks", async () => {
+it("leak: losing access to a linked page hides its title in a linking page that keeps other blocks", async () => {
   const f = await open();
   const parent = page("p");
-  const child = { ...page("q"), title: "Linked target", parentId: "p" };
+  const child = { ...page("q"), title: "Linked zqsavedword", parentId: "p" };
   await catalog(f.replica, [parent, child]);
-  await f.replica.write((tx) => saveBody(tx, "p", linkAndText("q", "Saved zqsavedword", "plain other words")));
+  await f.replica.write((tx) => saveBody(tx, "p", linkAndText("q", "Saved title", "plain other words")));
   await resumeSearchIndex(f.replica, () => true);
-  expect((await searchReplica(f.replica, "zqsavedword")).map(({ id }) => id)).toEqual(["p"]);
+  expect((await searchReplica(f.replica, "zqsavedword")).map(({ id }) => id).sort()).toEqual(["p", "q"]);
   await finishSearchPurges(f.replica);
   await catalog(f.replica, [parent]);
-  // In the same commit: no result, no indexed body holding the saved title, and the index marked for a scrub.
+  // In the same commit: no result, no indexed body holding the title, and the index marked for a scrub.
   expect(await searchReplica(f.replica, "zqsavedword")).toEqual([]);
   expect(await f.replica.read("SELECT body FROM search_pages WHERE page_id = 'p'")).toEqual([{ body: "" }]);
   expect(await f.replica.read("SELECT pending FROM search_scrub")).toEqual([{ pending: 1 }]);
   await resumeSearchIndex(f.replica, () => true);
   expect(await searchReplica(f.replica, "zqsavedword")).toEqual([]);
   expect((await searchReplica(f.replica, "plain other")).map(({ id }) => id)).toEqual(["p"]);
-  // The page's own download keeps the link (its Document's bytes); the index holds the saved title nowhere.
+  // The index holds the title nowhere.
   expect(await indexHolding(f.replica, "zqsavedword")).toEqual([]);
 });

@@ -1,5 +1,6 @@
 import { Mark, Slice, Fragment, type Node as ProseMirrorNode, type NodeType } from "@tiptap/pm/model";
 import { contentFor } from "./code";
+import type { HtmlLabels } from "./html";
 import { documentSchema as schema, validAttribute, type Attribute } from "./schema";
 import { COPY_ALLOWANCE, COPY_LIMIT } from "./weight";
 
@@ -306,7 +307,7 @@ class Reader {
         const href = isRecord(raw) ? own(raw, "href") : undefined;
         if (typeof href !== "string" || !href) return attrs.pageId ? undefined : make({ pageId: null, title: attrs.title ?? "" });
         const page = id(this.rules.page(href));
-        if (page && (!attrs.pageId || attrs.pageId === page)) return make({ pageId: page, title: attrs.title ?? "" });
+        if (page && (!attrs.pageId || attrs.pageId === page)) return make({ pageId: page });
         this.weigh(href.length, []);
         return this.link({ href }) ?? undefined;
       }
@@ -393,11 +394,17 @@ export function readFragment(value: unknown, rules: FragmentRules, limit = COPY_
   }
 }
 
-/** A fragment as `readFragment` takes it. `pageAddress`: a page of this server, so that another one takes it for what it is. */
-export function writeFragment({ slice: { content, openStart, openEnd } }: CleanFragment, pageAddress: (pageId: string) => string): unknown {
+/**
+ * A fragment as `readFragment` takes it. A page of this server goes with its address, so that another server takes it for
+ * what it is, and with its title, the words of the link it is there.
+ */
+export function writeFragment(
+  { slice: { content, openStart, openEnd } }: CleanFragment,
+  { pageAddress, pageTitle }: Pick<HtmlLabels, "pageAddress" | "pageTitle">,
+): unknown {
   const json = (node: ProseMirrorNode): Raw => {
     const { pageId } = node.attrs;
-    const attrs = typeof pageId === "string" ? { ...node.attrs, href: pageAddress(pageId) } : node.attrs;
+    const attrs = typeof pageId === "string" ? { ...node.attrs, title: pageTitle(pageId) ?? null, href: pageAddress(pageId) } : node.attrs;
     return { ...(node.toJSON() as Raw), ...(Object.keys(attrs).length && { attrs }), ...(node.content.size && { content: node.content.content.map(json) }) };
   };
   return { version: FRAGMENT_VERSION, openStart, openEnd, content: content.content.map(json) };

@@ -11,6 +11,7 @@ import { reasons } from "../../downloads/messages";
 import { usePluginCatalog } from "../../plugins/usePluginCatalog";
 import { ShellContext } from "../../shell/context";
 import { ScrollerContext, type Scroller } from "../../tabs/scroller";
+import { usePageTitles } from "../pageTitles";
 import { pageAt, type Place } from "../places";
 import { PageStatus } from "../UnsentStatus";
 import { blockGap, DocumentBlock } from "./blocks";
@@ -127,6 +128,7 @@ function ReadBody({ pageId, pages, otherwise, place, scroller: own, access, loca
   const images = usePageImages(queue, pageId, readiness, document?.blocks);
 
   const previews = useCardPreviews(queue, pageId, document?.version);
+  const pageTitle = usePageTitles(pages);
   const pane = useContext(ScrollerContext);
   const scroller = own ?? pane;
   const { jump, settled, jumpTo, jumpToKey } = useJump(queue, pageId, document, place, scroller);
@@ -137,7 +139,7 @@ function ReadBody({ pageId, pages, otherwise, place, scroller: own, access, loca
       locale: presentation.locale,
       dateOrder: presentation.dateOrder,
       pageId,
-      pages,
+      pageTitle,
       // A link to a block of this page moves within it.
       openPage: shell ? (id, block) => (block && id === pageId ? jumpTo({ block }) : shell.open(pageAt(id, block))) : undefined,
       showBlock: jumpToKey,
@@ -145,7 +147,7 @@ function ReadBody({ pageId, pages, otherwise, place, scroller: own, access, loca
       previews,
       plugins,
     }),
-    [presentation, pageId, pages, shell, jumpTo, jumpToKey, images, previews, plugins],
+    [presentation, pageId, pageTitle, shell, jumpTo, jumpToKey, images, previews, plugins],
   );
 
   const state = readerState({ queue: !!queue, document, readiness });

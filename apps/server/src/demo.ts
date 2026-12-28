@@ -5,7 +5,7 @@ import * as Y from "yjs";
 import { localDay, type Locale } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages, users } from "./db/schema.js";
-import { encodeContent, saveDocumentContent, setProsemirrorJSON, type ProseMirrorNode } from "./collab.js";
+import { contentSearchText, encodeContent, saveDocumentContent, setProsemirrorJSON, type ProseMirrorNode } from "./collab.js";
 import { fileStore, holdFiles } from "./files.js";
 import { nextPosition } from "./pages.js";
 import { ownSpace } from "./own-space.js";
@@ -118,8 +118,8 @@ function writePage(db: Db, values: typeof pages.$inferInsert, content?: N) {
   if (content) {
     const doc = new Y.Doc();
     setProsemirrorJSON(doc, content);
-    const { state, json, text: plain } = encodeContent(doc);
-    extra = { contentState: state, contentJson: json, contentText: plain };
+    const { state, json } = encodeContent(doc);
+    extra = { contentState: state, contentJson: json, contentText: contentSearchText(db, json) };
   }
   db.insert(pages)
     .values({ ...values, ...extra })
@@ -327,7 +327,7 @@ export async function createDemo(db: Db, dataDir: string, userId: string): Promi
             L(", une personne, ", ", a person, "),
             { type: "userMention", attrs: { id: randomUUID(), userId, name: user.name, by: null } },
             L(", ou une page : ", ", or a page: "),
-            { type: "pageLink", attrs: { pageId: notesId, title: notesTitle } },
+            { type: "pageLink", attrs: { pageId: notesId } },
             ".",
           ),
           h(3, L("Listes", "Lists")),
@@ -459,7 +459,7 @@ export async function createDemo(db: Db, dataDir: string, userId: string): Promi
           widget("upcomingEvents", { sources: [{ databaseId: dbId, propertyId: when.id, color: "blue" }], days: 30 }),
           widget("quoteOfDay", { databaseId: null, viewId: null, authorProp: null }),
           widget("imageCarousel", { images, interval: 5, ratio: "16 / 9" }),
-          p({ type: "pageLink", attrs: { pageId: notesId, title: notesTitle } }),
+          p({ type: "pageLink", attrs: { pageId: notesId } }),
           p(),
         ],
       };

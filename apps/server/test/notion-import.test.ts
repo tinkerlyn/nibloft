@@ -903,14 +903,14 @@ describe("Notion import", () => {
       expectCounted();
     });
 
-    it("links to a page out of reach by its name in Notion, not the one it has there", async () => {
+    it("links to a page out of reach without its name", async () => {
       await move(notes, elsewhere);
       expect((await boris.patch(`/api/pages/${notes}`, { title: "Layoff list" })).statusCode).toBe(200);
       await move(home, ws);
       await runImport({ refresh: true }, "done", alice);
       const doc = JSON.stringify(content(home));
       expect(doc).toContain(notes);
-      expect(doc).toContain('"title":"Notes"');
+      expect(doc).toContain(JSON.stringify({ type: "pageLink", attrs: { pageId: notes } }));
       expect(doc).not.toContain("Layoff list");
       expect(getPage("Layoff list")).toMatchObject({ id: notes, workspaceId: elsewhere });
     });

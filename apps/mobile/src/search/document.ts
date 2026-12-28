@@ -4,8 +4,8 @@ import { drawingText, linkCards } from "../reuse/content";
 import { DOCUMENT_FIELD } from "../reuse/document";
 import type { ProseMirrorNode } from "../reuse/search";
 
-/** A page link: its saved title, the text the server indexes, shown only while the target is readable. */
-type Part = string | { pageId: string; title: string };
+/** A page link: the ID it holds. Its text is the title this iPad has for the page. */
+type Part = string | { pageId: string };
 export type DocumentPassage = { key: string; locator: { block: string }; parts: readonly Part[] };
 /** The passages that locate a match, the linked pages, and the body as ProseMirror JSON for the page's indexed text. */
 export type IndexableDocument = { passages: readonly DocumentPassage[]; targets?: readonly string[]; doc: ProseMirrorNode };
@@ -92,7 +92,7 @@ export function projectDocument(doc: Y.Doc): Indexable {
         case "pageLink":
         case "pageMention": {
           const pageId = attr("pageId");
-          return typeof pageId === "string" && pageId ? [{ pageId, title: text("title") }] : [];
+          return typeof pageId === "string" && pageId ? [{ pageId }] : [text("title")];
         }
         case "linkChip":
           return [text("title")];

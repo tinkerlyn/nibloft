@@ -3,11 +3,11 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { generateVAPIDKeys, sendNotification } from "web-push";
-import { appName, documentPageReferenceIds, type EmailKind, type Reminder } from "@nibloft/shared";
+import { appName, documentPageReferenceIds, type EmailKind, type PageTitleLookup, type Reminder } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { pages, pushSubscriptions, reminders } from "./db/schema.js";
 import { prosemirrorToText, readContent, readStoredContents, type ProseMirrorNode } from "./collab.js";
-import { documentPageReader, pageReader, readablePageTitles } from "./permissions.js";
+import { documentPageTitles, pageReader, readablePageTitles } from "./permissions.js";
 import type { MobilePush } from "./mobile/push/service.js";
 import { personalEventRecipients } from "./mobile/personal/recipients.js";
 
@@ -22,11 +22,14 @@ interface Found {
 const DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$/;
 
 /** The line of text a date is in, without the dates themselves (shown apart). */
-const lineText = (block: ProseMirrorNode, canReadPage?: (id: string) => boolean, pageTitle?: (id: string) => string | undefined) =>
-  prosemirrorToText({ ...block, content: (block.content ?? []).filter((c) => c.type !== "dateMention") }, canReadPage, pageTitle)
+const lineText = (block: ProseMirrorNode, pageTitle?: PageTitleLookup) =>
+  prosemirrorToText({ ...block, content: (block.content ?? []).filter((c) => c.type !== "dateMention") }, pageTitle)
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 300);
+
+/** The line as it is kept to know when it changes: nobody is shown it, and links count with the id of their page. */
+export const storedLineText = (block: ProseMirrorNode) => lineText(block, (id) => id);
 
 /** Dates with a reminder in a page's content, with the line of text each one is in. */
 export function findReminders(content: ProseMirrorNode | null | undefined): Found[] {
@@ -78,7 +81,7 @@ export function syncReminders(db: DbLike, pageId: string, content: ProseMirrorNo
       if (seen.has(f.mentionId)) continue;
       seen.add(f.mentionId);
       const old = existing.get(f.mentionId);
-      const text = lineText(block);
+      const text = storedLineText(block);
       if (!old) {
         tx.insert(reminders)
           .values({ id: randomUUID(), pageId, ...f, text })
@@ -126,9 +129,7 @@ export function listReminders(db: DbLike, userId: string, now = new Date(), budg
     return block;
   });
   if (deviceReferences) for (const id of ids) deviceReferences.add(id);
-  const titles = deviceReferences && readablePageTitles(db, userId, ids);
-  const canReadPage = titles ? (id: string) => titles.has(id) : pageReader(db, userId, ids);
-  const pageTitle = titles ? (id: string) => titles.get(id) : undefined;
+  const titles = readablePageTitles(db, userId, ids);
   return readable.map(({ r, title, icon }, index) => {
     const block = blocks[index];
     return {
@@ -138,7 +139,7 @@ export function listReminders(db: DbLike, userId: string, now = new Date(), budg
       pageIcon: icon,
       date: r.date,
       remindAt: r.remindAt.toISOString(),
-      text: block ? lineText(block, canReadPage, pageTitle) : "",
+      text: block ? lineText(block, (id) => titles.get(id)) : "",
       due: r.remindAt <= now,
     };
   });
@@ -248,7 +249,7 @@ export function createNotifier(
           : markDue(db);
         if (!eligible) continue;
         const block = reminderBlock(findReminders(readContent(null, db, r.pageId)), r);
-        const text = block ? lineText(block, documentPageReader(db, r.userId, [block])) : "";
+        const text = block ? lineText(block, documentPageTitles(db, r.userId, [block])) : "";
         await push(
           r.userId,
           { title: `${icon ? `${icon} ` : ""}${title || appName()}`, body: text || r.date.replace("T", " "), url: `/page/${r.pageId}`, tag: r.id },

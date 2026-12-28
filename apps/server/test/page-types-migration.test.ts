@@ -8,7 +8,7 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { expect, it } from "vitest";
 import * as Y from "yjs";
-import { encodeContent, setProsemirrorJSON } from "../src/collab.js";
+import { encodeContent, prosemirrorToText, setProsemirrorJSON } from "../src/collab.js";
 import { openDb } from "../src/db/index.js";
 
 const migrations = fileURLToPath(new URL("../migrations", import.meta.url));
@@ -60,7 +60,8 @@ it("upgrades the populated pre-type SQLite schema without changing any existing 
         for (const { id, kind, parent, template, props } of pageData) {
           const ydoc = new Y.Doc();
           setProsemirrorJSON(ydoc, { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: `Before upgrade: ${id}` }] }] });
-          const { state, json, text } = encodeContent(ydoc);
+          const { state, json } = encodeContent(ydoc);
+          const text = prosemirrorToText(json).trim();
           add.run(
             id,
             id,

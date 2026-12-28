@@ -91,7 +91,7 @@ export function applyTask(app: FastifyInstance, ctx: CommandContext, command: Ta
     const { task, line, identity } = current;
     const directory = directoryFor(tx, actor.userId);
     const titles = readablePageTitles(tx, actor.userId, task.line ? documentPageReferenceIds(task.line) : []);
-    const render = (task: typeof current.task) => taskText(task.line, (id) => titles.has(id), (id) => titles.get(id), directory.canShowMention);
+    const render = (task: typeof current.task) => taskText(task.line, (id) => titles.get(id), directory.canShowMention);
     const text = render(task);
     const before = taskState(revisions, id, page.createdAt, task, identity, text);
     if (base !== before.fieldState(field).revision) throw new CommandConflict(before.snapshot());

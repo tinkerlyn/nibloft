@@ -16,7 +16,7 @@ describe("ProseMirror JSON to Yjs", () => {
             { type: "text", text: " and " },
             { type: "text", text: "link", marks: [{ type: "link", attrs: { ...LINK_DEFAULTS, href: "https://example.org" } }] },
             { type: "hardBreak" },
-            { type: "pageLink", attrs: { pageId: "p1", title: "Other" } },
+            { type: "pageLink", attrs: { pageId: "p1" } },
           ],
         },
         {

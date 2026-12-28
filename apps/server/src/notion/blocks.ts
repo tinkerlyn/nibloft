@@ -32,9 +32,14 @@ function linkedText(label: string, url: string): ProseMirrorNode {
   return text(label, href ? [link(href)] : []);
 }
 
-/** Notion's rich text as inline nodes: marks, links, and mentions of pages turned into links to the imported pages. */
-export function richText(items: RichText[] | undefined, ctx: Pick<ConvertContext, "pageFor" | "note">): ProseMirrorNode[] {
+/**
+ * Notion's rich text as inline nodes: marks, links, and mentions of pages turned into links to the imported pages, or,
+ * for a line that holds text only (`textOnly`), into the titles of those pages.
+ */
+export function richText(items: RichText[] | undefined, ctx: Pick<ConvertContext, "pageFor" | "note">, textOnly = false): ProseMirrorNode[] {
   const out: ProseMirrorNode[] = [];
+  const pageLink = (target: { id: string; title: string }, label: string): ProseMirrorNode =>
+    textOnly ? text(target.title || label) : { type: "pageLink", attrs: { pageId: target.id } };
   for (const item of Array.isArray(items) ? items : []) {
     const a = item.annotations ?? { bold: false, italic: false, strikethrough: false, underline: false, code: false, color: "default" };
     const marks: Mark[] = [];
@@ -52,7 +57,7 @@ export function richText(items: RichText[] | undefined, ctx: Pick<ConvertContext
       const id = item.mention.page?.id ?? item.mention.database?.id ?? "";
       const target = ctx.pageFor(id);
       if (target) {
-        out.push({ type: "pageLink", attrs: { pageId: target.id, title: target.title || item.plain_text } });
+        out.push(pageLink(target, item.plain_text));
         continue;
       }
     }
@@ -71,7 +76,7 @@ export function richText(items: RichText[] | undefined, ctx: Pick<ConvertContext
     // Notion's own links to its pages point to the imported page.
     const internal = href && /^\/[0-9a-f]{32}(\?|#|$)/.test(href) ? ctx.pageFor(href.slice(1, 33)) : null;
     if (internal) {
-      out.push({ type: "pageLink", attrs: { pageId: internal.id, title: internal.title || item.plain_text } });
+      out.push(pageLink(internal, item.plain_text));
       continue;
     }
     if (href) marks.push(link(href));
@@ -122,7 +127,7 @@ async function convertBlocks(blocks: BlockTree[], ctx: ConvertContext): Promise<
 
 const LISTS = new Set(["bulletList", "orderedList", "taskList"]);
 
-/** Toggle block: its summary holds plain text only (links to pages keep their title). */
+/** Toggle block: its summary holds plain text only. */
 function toggle(summary: ProseMirrorNode[], content: ProseMirrorNode[], level?: number): ProseMirrorNode {
   const texts = summary.flatMap((n): ProseMirrorNode[] =>
     n.type === "text" ? [n] : n.attrs?.title ? [{ type: "text", text: String(n.attrs.title), ...(n.marks ? { marks: n.marks } : {}) }] : [],
@@ -140,6 +145,7 @@ function toggle(summary: ProseMirrorNode[], content: ProseMirrorNode[], level?: 
 async function convertBlock(block: BlockTree, ctx: ConvertContext): Promise<ProseMirrorNode[]> {
   const data = (block[block.type] ?? {}) as { rich_text?: RichText[]; color?: string; [key: string]: unknown };
   const inline = () => richText(data.rich_text, ctx);
+  const summary = () => richText(data.rich_text, ctx, true);
   const note = (what: string, info?: string) => ctx.note(what, { blockId: block.id, ...(info ? { info } : {}) });
   const children = () => convertBlocks(block.children ?? [], ctx);
 
@@ -154,7 +160,7 @@ async function convertBlock(block: BlockTree, ctx: ConvertContext): Promise<Pros
     case "heading_3": {
       const level = Number(block.type.slice(-1));
       const heading: ProseMirrorNode = { type: "heading", attrs: { level }, ...(inline().length ? { content: inline() } : {}) };
-      if (data.is_toggleable) return [toggle(inline(), await children(), level)];
+      if (data.is_toggleable) return [toggle(summary(), await children(), level)];
       return [heading, ...(await children())];
     }
     case "bulleted_list_item":
@@ -167,7 +173,7 @@ async function convertBlock(block: BlockTree, ctx: ConvertContext): Promise<Pros
       return [{ type: "taskList", content: [item] }];
     }
     case "toggle":
-      return [toggle(inline(), await children())];
+      return [toggle(summary(), await children())];
     case "quote": {
       return [{ type: "blockquote", content: [paragraph(inline()), ...(await children())] }];
     }
@@ -272,7 +278,7 @@ async function convertBlock(block: BlockTree, ctx: ConvertContext): Promise<Pros
         note("pageNotShared", String(data.title ?? "") || `https://www.notion.so/${id.replace(/-/g, "")}`);
         return block.type === "child_page" ? [paragraph([text(String(data.title ?? ""))])] : [];
       }
-      return [paragraph([{ type: "pageLink", attrs: { pageId: target.id, title: target.title } }])];
+      return [paragraph([{ type: "pageLink", attrs: { pageId: target.id } }])];
     }
     case "child_database": {
       const target = ctx.pageFor(block.id);
@@ -282,7 +288,7 @@ async function convertBlock(block: BlockTree, ctx: ConvertContext): Promise<Pros
       }
       // Inline databases show in the page; full-page ones are linked.
       return target.inline === false
-        ? [paragraph([{ type: "pageLink", attrs: { pageId: target.id, title: target.title } }])]
+        ? [paragraph([{ type: "pageLink", attrs: { pageId: target.id } }])]
         : [{ type: "databaseBlock", attrs: { pageId: target.id } }];
     }
     case "column_list": {

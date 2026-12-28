@@ -81,6 +81,7 @@ import { fileImportRoutes } from "./routes/import-files.js";
 import { notionRoutes } from "./routes/notion.js";
 import { searchRoutes } from "./routes/search.js";
 import { taskRoutes } from "./routes/tasks.js";
+import { createLinkCleaner } from "./page-links.js";
 import { createTaskIndexer } from "./tasks.js";
 import { builtinPluginsDir, PluginManager } from "./plugins.js";
 import { requirePluginRequestRoute, withPluginRequest } from "./plugin-policy.js";
@@ -314,6 +315,10 @@ export async function buildApp(opts: {
   const taskIndexer = createTaskIndexer(opts.db, app.log);
   app.addHook("onReady", async () => taskIndexer.wake());
   app.addHook("onClose", async () => taskIndexer.stop());
+  // After an upgrade from a version that stored links to pages with their titles.
+  const linkCleaner = createLinkCleaner(opts.db, app.log);
+  app.addHook("onReady", async () => linkCleaner.start());
+  app.addHook("onClose", async () => linkCleaner.stop());
   // Sends reminders to the devices of their users as they fall due.
   // E-mail, once administrators set a provider.
   const mailer = createMailer({ db: opts.db, appSecret: opts.config.appSecret, appUrl: opts.config.appUrl, log: app.log, sender: opts.mailSender });

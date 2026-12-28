@@ -61,7 +61,7 @@ const inline = {
   code: () => text("a < b", ["code"]),
   mention: () => schema.node("userMention", { userId: "u1", name: "Ann" }),
   chip: () => schema.node("linkChip", { href: "https://example.com/x", title: 'A "chip"' }),
-  page: () => schema.node("pageLink", { pageId: "p-1", title: "Target & co" }),
+  page: () => schema.node("pageLink", { pageId: "p-1" }),
   date: () => schema.node("dateMention", { date: "2026-12-31" }),
   math: () => schema.node("mathInline", { latex: "x<y" }),
 };

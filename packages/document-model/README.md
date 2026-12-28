@@ -638,7 +638,7 @@ them, also when they carry our own mark. A fragment is built anew from the model
 | An unknown attribute, or a value the schema does not allow, as a colour or an alignment that is none of the palette's | Left out |
 | The address of a link, a chip or an icon | Kept if `rules.address` takes it, as for a typed link. Otherwise the text stays, without the link |
 | How a link opens (`target`, `rel`, `class`) | Left out: this package's own values |
-| A page link | A page link if `rules.page` says that its address is a page of this server, otherwise a link to that address. With an ID and no address, its title: the ID does not say which server's page it is |
+| A page link | A page link, without its title, if `rules.page` says that its address is a page of this server, otherwise a link to that address. With an ID and no address, its title: the ID does not say which server's page it is |
 | A date that is no day of the calendar, or no time of the clock | Its text |
 | A block ID, who edited a block and when, the ID of a mention or a date and who made it, a reminder | Left out, as on the web. The server tells a person of a mention by its ID, so a pasted one tells nobody |
 | A mark, a mention or a chip in code | Its text. The web's editor deletes a code block that holds one, for everyone |

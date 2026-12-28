@@ -221,8 +221,29 @@ export function codeLanguageLabel(language: string | null): string | null {
   return Object.hasOwn(codeLanguages, language) ? codeLanguages[language]! : language;
 }
 
-/** Plain text of inline content, for labels, summaries and the table of contents. */
-export function proseText(prose: Prose): string {
+/** A page's title on this iPad: null for a page it does not have, undefined while that is not known. */
+export type PageTitles = (pageId: string) => string | null | undefined;
+
+/**
+ * What a link to a page is shown as: the title this iPad has for the page, or that it has none. A link that names no page
+ * keeps its words.
+ */
+export function pageLinkLabel(
+  { pageId, title }: { pageId: string | null; title: string },
+  pageTitle: PageTitles | undefined,
+  t: (key: "common.untitled" | "page.notFound") => string,
+): string {
+  if (!pageId && title.trim()) return title.trim();
+  const current = pageId ? pageTitle?.(pageId) : null;
+  if (current === undefined) return "…";
+  return current === null ? `🔒 ${t("page.notFound")}` : current.trim() || t("common.untitled");
+}
+
+/**
+ * Plain text of inline content, for labels, summaries and the table of contents. `pageLabel`: what a link to a page is
+ * shown as. The table of contents leaves it out, as on the web.
+ */
+export function proseText(prose: Prose, pageLabel?: (link: Extract<Span, { kind: "page" }>) => string): string {
   return prose.spans
     .map((span) => {
       switch (span.kind) {
@@ -231,7 +252,7 @@ export function proseText(prose: Prose): string {
         case "break":
           return "\n";
         case "page":
-          return span.title;
+          return pageLabel ? pageLabel(span) : span.title;
         case "user":
           return "@" + span.name;
         case "date":
@@ -299,7 +320,9 @@ export function readSpans(nodes: readonly ProseMirrorNode[] | undefined): Span[]
         break;
       case "pageLink":
       case "pageMention":
-        spans.push({ kind: "page", pageId: typeof attrs.pageId === "string" ? attrs.pageId : null, title: string(attrs.title) });
+        // The title of the page a link leads to is never taken from the text: this iPad looks it up.
+        if (typeof attrs.pageId === "string" && attrs.pageId) spans.push({ kind: "page", pageId: attrs.pageId, title: "" });
+        else spans.push({ kind: "page", pageId: null, title: string(attrs.title) });
         break;
       case "userMention":
         spans.push({ kind: "user", name: string(attrs.name) });

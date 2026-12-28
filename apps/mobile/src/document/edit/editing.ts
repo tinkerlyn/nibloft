@@ -148,11 +148,11 @@ export class DocumentEditing {
    */
   place(pageId: string, place: Place): string[] | undefined {
     const doc = this.documents.get(pageId)?.();
-    const element = doc && !doc.isDestroyed ? locate(doc, place) : undefined;
+    const element = doc && !doc.isDestroyed ? locate(doc, place, this.labels.pageTitle) : undefined;
     return element && displayRefs(element);
   }
 
-  /** New labels describe the next update's inline content and cards with them. */
+  /** New labels: open pages show their mentions, dates and links with them at once. */
   setLabels(labels: EditorLabels) {
     const current = this.labels;
     if (
@@ -165,6 +165,7 @@ export class DocumentEditing {
       return;
     this.labels = labels;
     this.labelVersion++;
+    for (const pageId of this.documents.keys()) this.sessions.session(pageId)?.refreshLabels();
   }
 
   /**

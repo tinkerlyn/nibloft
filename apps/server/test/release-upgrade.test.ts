@@ -9,12 +9,14 @@ import { MOBILE_CLIENT_ID } from "@nibloft/shared";
 import Database from "better-sqlite3";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
 import { makeTestTempDir, removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { newToken } from "../src/auth/tokens.js";
 import { readContent } from "../src/collab.js";
 import { openDb } from "../src/db/index.js";
+import { cleanPageLinks } from "../src/page-links.js";
 import { effectivePolicy, workspaceScope } from "../src/policy.js";
 import { captureScopedBackup, verifyScopedBackup } from "../src/scoped-backup.js";
 import { scopedWorkspaces } from "../src/scoped-backup-source.js";
@@ -25,6 +27,7 @@ import v040 from "./fixtures/release-v0.4.0/facts.json" with { type: "json" };
 import { ordered, pull, snapshot, type Replica } from "./fixtures/mobile-changes.js";
 import { Client } from "./helpers.js";
 import { bearer } from "./mobile-session-helpers.js";
+import { body, line, placesOf, storeText, text, titled } from "./stored-links.js";
 
 // Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -83,6 +86,13 @@ function expectRowsKept(before: Tables, after: Tables) {
     if (name === "__drizzle_migrations" || name === "_nibloft_mobile_migrations") expect(now, name).toEqual(expect.arrayContaining(rows));
     else expect(now, name).toEqual(rows);
   }
+}
+
+/** The text in an editing document, as the iPad gets it. */
+function bodyOf(update: string) {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, Buffer.from(update, "base64url"));
+  return doc.getXmlFragment("default").toJSON();
 }
 
 function readSidecar(text: string) {
@@ -379,7 +389,9 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
     const { id, sequence } = document;
     const changed = ok(await anon().post(`${mobile}/documents/changes`, { incarnation: document.incarnation, documents: [{ id, sequence }] }, auth));
     expect(JSON.stringify(changed)).not.toContain("reset");
-    expect(ok(await anon().request("GET", `${mobile}/documents/snapshot?id=${id}`, undefined, auth)).update).toBe(document.update);
+    // The same text, but for the titles of the pages it links to, which newer versions don't store.
+    const received = ok(await anon().request("GET", `${mobile}/documents/snapshot?id=${id}`, undefined, auth)).update as string;
+    expect(bodyOf(received)).toBe(bodyOf(document.update).replace(/(<pagelink\b[^>]*) title="[^"]*"/g, "$1"));
     // Copies of databases got a new kind of frame since: the iPad starts them again, once.
     const copy = (mode: string, at = {}) =>
       anon().request("GET", `${mobile}/database/${mode}?${new URLSearchParams({ databaseId: pages.invoices, ...at })}`, undefined, auth);
@@ -698,3 +710,126 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
     90_000,
   );
 });
+
+/**
+ * Links as the released versions stored them, with the title of their page, in texts of all kinds: they lose the title,
+ * and nothing else changes for anybody who may see the pages.
+ */
+it("takes the titles out of links stored by v0.4.0, and shows them to those who may read them", async () => {
+  const release = fileURLToPath(new URL("./fixtures/release-v0.4.0", import.meta.url));
+  const { pages, publicLinks, devices, generatedAt } = v040 as unknown as Facts;
+  vi.useFakeTimers({ toFake: ["Date"], now: generatedAt + 60_000 });
+  const dir = makeTestTempDir("nibloft-release-links-");
+  const file = path.join(dir, "nibloft.db");
+  fs.writeFileSync(file, gunzipSync(fs.readFileSync(path.join(release, "nibloft.db.gz"))));
+  fs.copyFileSync(path.join(release, "nibloft.db.mobile-generation"), `${file}.mobile-generation`);
+  fs.cpSync(path.join(release, "files"), dir, { recursive: true });
+  const gone = "00000000-0000-4000-8000-00000000dead";
+  // Titles nobody reads anywhere else, so that they are found wherever they stay.
+  const old = (name: string) => `Titel-von-damals ${name}`;
+  const targets = { child: pages.child, "other space": pages.confidential, trashed: pages.trashed, row: pages.supplier, own: pages.own, gone };
+  const content = body(
+    line(text("Links: "), ...Object.entries(targets).flatMap(([name, id]) => [titled(id, old(name)), text("; ")])),
+    line(text("Mentions: "), ...Object.entries(targets).flatMap(([name, id]) => [titled(id, old(name), "pageMention"), text("; ")])),
+    line(text("Broken: "), titled(null, "No page")),
+  );
+  const holders = [pages.plan, pages.child, pages.template, pages.trashed, pages.confidential, pages.synced, pages.supplier, pages.locked];
+  const about = (db: Database.Database) => ({
+    pages: db
+      .prepare("SELECT id, parent_id, title, position, created_at, updated_at, updated_by, created_by, deleted_at, content_text FROM pages ORDER BY id")
+      .all(),
+    versions: db.prepare("SELECT id, page_id, title, authors, created_at FROM page_snapshots ORDER BY id").all(),
+    links: db.prepare("SELECT id FROM pages WHERE instr(content_json, 'pageLink') ORDER BY id").pluck().all(),
+  });
+  const before = readFile(file, (db) => {
+    for (const id of holders) storeText(db, id, content, "Links");
+    db.prepare("UPDATE page_snapshots SET content = ?").run(JSON.stringify(content));
+    expect(placesOf(db, "Titel-von-damals").sort()).toEqual(["page_snapshots.content", "pages.content_json", "pages.content_state"]);
+    return about(db);
+  });
+  // The release's own texts hold some too.
+  expect(before.links).toEqual(expect.arrayContaining(holders));
+  expect(before.versions.length).toBeGreaterThan(0);
+
+  const config = loadConfig({
+    APP_SECRET: "release-fixture-secret",
+    APP_URL: "http://localhost:3000",
+    DATA_DIR: dir,
+    DEMO_PAGE: "false",
+    UPDATE_CHECK: "false",
+  });
+  // A server that was stopped after its first page: the next one does the rest.
+  const first = openDb(file);
+  // The migration's own line, which its generator doesn't write: without it nothing would be cleaned in the background.
+  expect(first.$client.prepare("SELECT page_id FROM page_link_work").pluck().all()).toEqual(expect.arrayContaining(before.links));
+  expect(cleanPageLinks(first, holders[0]!)).toBe(true);
+  first.$client.close();
+  const app = await buildApp({ db: openDb(file), config, mailSender: async () => undefined });
+  const { $client } = app.db;
+  try {
+    await app.ready();
+    await expect.poll(() => $client.prepare("SELECT count(*) FROM page_link_work").pluck().get(), { timeout: 20_000 }).toBe(0);
+    expect(placesOf($client, "Titel-von-damals")).toEqual([]);
+    expect(about($client)).toEqual(before);
+    expect($client.prepare("SELECT count(*) FROM row_changes").pluck().get()).toBe(0);
+    const stored = $client.prepare("SELECT content_json FROM pages WHERE id = ?").pluck();
+    for (const id of before.links) expect(stored.get(id), id as string).not.toMatch(/"pageId":"[^"]*","title"|"title":"[^"]*","pageId":"/);
+    const bare = JSON.parse(
+      JSON.stringify(content, (key, value: unknown) =>
+        key === "attrs" && (value as { pageId?: string }).pageId ? { pageId: (value as { pageId: string }).pageId } : value,
+      ),
+    ) as unknown;
+    for (const id of holders) {
+      expect(JSON.parse($client.prepare<[string], string>("SELECT content_json FROM pages WHERE id = ?").pluck().get(id)!), id).toEqual(bare);
+      expect(readContent(app.collab, app.db, id), id).toEqual(bare);
+    }
+
+    const browser = (name: keyof Facts["cookies"]) => {
+      const client = new Client(app);
+      client.cookie = (v040 as unknown as Facts).cookies[name];
+      return client;
+    };
+    const read = async (client: Client, url: string) => {
+      const answer = await client.get(url);
+      expect(answer.statusCode, `${url} ${answer.body}`).toBe(200);
+      return answer.body;
+    };
+    const titleOf = (id: string) => $client.prepare<[string], string>("SELECT title FROM pages WHERE id = ?").pluck().get(id)!;
+    const markdown = `/api/pages/${pages.plan}/content?format=markdown`;
+    const [forAdmin, forReader, forVisitor] = await Promise.all([
+      read(browser("admin"), markdown),
+      read(browser("reader"), markdown),
+      read(new Client(app), `/api/public/${publicLinks.open}/pages/${pages.plan}`),
+    ]);
+    for (const shown of [forAdmin, forReader, forVisitor]) {
+      expect(shown).toContain(titleOf(pages.child));
+      expect(shown).not.toContain(titleOf(pages.trashed));
+      expect(shown).not.toContain(titleOf(pages.own));
+    }
+    for (const id of [pages.confidential]) {
+      expect(forAdmin).toContain(titleOf(id));
+      expect(forReader).not.toContain(titleOf(id));
+      expect(forVisitor).not.toContain(titleOf(id));
+    }
+    const { versions } = JSON.parse(await read(browser("reader"), `/api/pages/${pages.plan}/history`)) as { versions: { id: string }[] };
+    const version = await read(browser("reader"), `/api/pages/${pages.plan}/history/${versions[0]!.id}`);
+    expect(version).toContain(titleOf(pages.child));
+    expect(version).not.toContain(titleOf(pages.confidential));
+    // The iPad gets the text with the ids alone.
+    const copy = await new Client(app).request(
+      "GET",
+      `${mobile}/documents/snapshot?id=${pages.plan}`,
+      undefined,
+      bearer(Object.values(devices)[0]!.tokens.access_token),
+    );
+    expect(copy.statusCode, copy.body).toBe(200);
+    const update = Buffer.from((copy.json() as { update: string }).update, "base64url");
+    expect(update.includes(Buffer.from(pages.child))).toBe(true);
+    for (const words of ["Titel-von-damals", titleOf(pages.child), titleOf(pages.confidential)]) expect(update.includes(Buffer.from(words)), words).toBe(false);
+  } finally {
+    await app.close();
+    if ($client.open) $client.close();
+    vi.useRealTimers();
+    removeTestTempDirSync(dir);
+  }
+}, 60_000);

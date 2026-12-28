@@ -316,7 +316,15 @@ it("rejects queries on a restored backup before reading and after a read started
   }
 });
 
-it.each(["BEGIN", "SELECT p.page_id, s.rowid", "SELECT j.value AS page_id, f.frame", "SELECT j.value AS page_id FROM json_each(?) j\n  JOIN download_pages", "SELECT p.id FROM json_each", "SELECT rowid, snippet", "WITH RECURSIVE lineage"])("stops a superseded query after %s and leaves the next read usable", async (boundary) => {
+it.each([
+  "BEGIN",
+  "SELECT p.page_id, s.rowid",
+  "SELECT j.value AS page_id, f.frame",
+  "SELECT j.value AS page_id FROM json_each(?) j\n  JOIN download_pages",
+  "SELECT p.id FROM json_each",
+  "SELECT rowid, snippet",
+  "WITH RECURSIVE lineage",
+])("stops a superseded query after %s and leaves the next read usable", async (boundary) => {
   const probe = readObserver();
   const { replica } = await open(probe.driver);
   await catalog(replica, [{ ...page("p"), title: "Atlas" }]);
@@ -430,7 +438,7 @@ function linkBody(pageId: string) {
   return bytes;
 }
 
-it("shows a link's saved title only while its target is readable, as the server's reader text", async () => {
+it("indexes a link with its page's title while the page is readable, never with one saved in the text", async () => {
   const { replica } = await open();
   const parent = page("p");
   const child = { ...page("q"), title: "Amberchild", parentId: "p" };
@@ -440,21 +448,23 @@ it("shows a link's saved title only while its target is readable, as the server'
   expect(await searchReplica(replica, "amberchild")).toEqual([]);
   await catalog(replica, [parent, child]);
   await resumeSearchIndex(replica, () => true);
-  // The server indexes the title saved in the link, not the target's current title.
-  expect((await searchReplica(replica, "untrusted")).map(({ id }) => id)).toEqual(["p"]);
-  expect((await searchReplica(replica, "amberchild")).map(({ id }) => id)).toEqual(["q"]);
+  const found = async (words: string) => (await searchReplica(replica, words)).map(({ id }) => id).sort();
+  expect(await found("untrusted")).toEqual([]);
+  expect(await found("amberchild")).toEqual(["p", "q"]);
   await catalog(replica, [parent, { ...child, title: "Willowchild" }]);
-  expect((await searchReplica(replica, "untrusted")).map(({ id }) => id)).toEqual(["p"]);
-  expect((await searchReplica(replica, "willowchild")).map(({ id }) => id)).toEqual(["q"]);
+  // The old title is gone at once, the new one is there once the text is read again.
+  expect([await found("amberchild"), await found("willowchild")]).toEqual([[], ["q"]]);
+  await resumeSearchIndex(replica, () => true);
+  expect(await found("willowchild")).toEqual(["p", "q"]);
   await catalog(replica, [parent]);
-  // Revocation hides the saved title in the same commit, before the passage is rebuilt.
-  expect(await searchReplica(replica, "untrusted")).toEqual([]);
+  // Revocation hides the title in the same commit, before the passage is rebuilt.
+  expect(await found("willowchild")).toEqual([]);
   expect(await readSearchPassage(replica, { pageId: "p", block: "linked" })).toBeUndefined();
   await resumeSearchIndex(replica, () => true);
   expect(await searchReplica(replica, "untrusted")).toEqual([]);
   expect(await searchReplica(replica, "read")).toMatchObject([{ id: "p" }]);
   expect(await readSearchPassage(replica, { pageId: "p", block: "linked" })).toBe("Read  ");
-  expect(await replica.read("SELECT id FROM search_pages WHERE instr(body, 'Untrusted') > 0")).toEqual([]);
+  expect(await replica.read("SELECT id FROM search_pages WHERE instr(body, 'Untrusted') + instr(body, 'child') > 0")).toEqual([]);
 });
 
 it("clears old jobs when a page is purged and when recovery scrubs the account", async () => {
@@ -595,7 +605,10 @@ it("finds the block to open with one lookup per result, however deep in the Docu
 
 it("opens the first block holding the word without case or accents, as the web's findText does", async () => {
   const { replica } = await open();
-  await catalog(replica, [{ ...page("case"), title: "Fruit" }, { ...page("accent"), title: "Pastry" }]);
+  await catalog(replica, [
+    { ...page("case"), title: "Fruit" },
+    { ...page("accent"), title: "Pastry" },
+  ]);
   const filler = Array.from({ length: 40 }, (_, i) => "filler" + i).join(" ");
   // The extract shows the later, lower-case word; an earlier block holds it capitalized or accented.
   await replica.write((tx) => saveBody(tx, "case", body("Apple pie first", filler, "an apple later")));

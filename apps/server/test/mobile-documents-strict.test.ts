@@ -6,7 +6,7 @@ import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import * as Y from "yjs";
-import { CONTENT_FIELD, encodeContent } from "../src/collab.js";
+import { CONTENT_FIELD, contentSearchText, encodeContent } from "../src/collab.js";
 import { SNAPSHOT_INTERVAL } from "../src/history.js";
 import { withLocale } from "../src/i18n.js";
 import { HttpError } from "../src/http.js";
@@ -193,7 +193,8 @@ const latestAuthors = () =>
   JSON.parse(scalar<string>("SELECT authors FROM page_snapshots WHERE page_id = ? ORDER BY created_at DESC LIMIT 1", page)) as string[];
 
 function seedBody(doc: Y.Doc, id = page) {
-  const { state, json, text } = encodeContent(doc);
+  const { state, json } = encodeContent(doc);
+  const text = contentSearchText(app.db, json);
   app.db.$client.prepare("UPDATE pages SET content_state = ?, content_json = ?, content_text = ? WHERE id = ?").run(state, JSON.stringify(json), text, id);
   return state;
 }

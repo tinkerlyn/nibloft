@@ -7,14 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PageSkeleton, SkeletonLines } from "../src/components/Skeleton";
 import { PageLinkView } from "../src/editor/PageLinkView";
 import { liveStream } from "../src/lib/live-stream";
-import * as queries from "../src/lib/queries";
-
-const { cachedPageTitle, keys, knownPage, pageQuery, showSavedPage, workspacePagesQuery } = queries;
-
-vi.mock("../src/lib/queries", async (importOriginal) => {
-  const original = await importOriginal<typeof import("../src/lib/queries")>();
-  return { ...original, usePage: vi.fn(original.usePage) };
-});
+import { cachedPageTitle, keys, knownPage, pageQuery, showSavedPage, workspacePagesQuery } from "../src/lib/queries";
 
 vi.mock("../src/lib/offline", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/lib/offline")>()),
@@ -48,16 +41,35 @@ afterEach(() => {
 });
 
 const render = (element: ReactElement) => renderToStaticMarkup(createElement(QueryClientProvider, { client: qc }, createElement(MemoryRouter, null, element)));
-const link = (pageId: string) =>
-  render(createElement(PageLinkView as unknown as FunctionComponent<{ node: object }>, { node: { attrs: { pageId, title: "Old title" } } }));
-const asked = () => vi.mocked(queries.usePage).mock.lastCall?.[1];
+/** A link in the text of the page "home". */
+const link = (pageId: string, title: string | null = null) =>
+  render(
+    createElement(PageLinkView as unknown as FunctionComponent<{ node: object; extension: object }>, {
+      node: { attrs: { pageId, title } },
+      extension: { options: { source: "home" } },
+    }),
+  );
+const LINKS = [...keys.page("home"), "links"];
 
-it("shows a page link from the sidebar's lists, and asks only for a page in none of them", () => {
+it("shows a page link from the sidebar's lists, and the others from the one answer for the text", () => {
   expect(link("sub")).toMatch(/🚀.* Plan</);
-  expect(asked()).toBe(false);
-  // A database's row, or a page not shared.
-  expect(link("row")).toContain("Old title");
-  expect(asked()).toBe(true);
+  // A database's row, or a page not shared. The title an older text brings along is not shown.
+  expect(link("row", "Old title")).toMatch(/…</);
+  qc.setQueryData(
+    LINKS,
+    new Map([
+      ["row", page("row", "Task")],
+      ["hidden", null],
+    ]),
+  );
+  expect(link("row", "Old title")).toContain("Task");
+  expect(link("hidden", "Old title")).toContain("🔒");
+  expect(link("hidden", "Old title")).not.toContain("Old title");
+  expect([cachedPageTitle(qc, "row"), cachedPageTitle(qc, "hidden"), cachedPageTitle(qc, "elsewhere")]).toEqual(["Task", null, undefined]);
+  // Written a moment ago, and so not in the answer: asked for alone.
+  expect(link("new")).toMatch(/…</);
+  qc.setQueryData(keys.page("new"), page("new", "Just made"));
+  expect(link("new")).toContain("Just made");
   // Taken out of the trash: an earlier refusal doesn't hide it.
   qc.getQueryCache()
     .build(qc, { queryKey: keys.page("sub") })
@@ -66,12 +78,29 @@ it("shows a page link from the sidebar's lists, and asks only for a page in none
   expect(cachedPageTitle(qc, "sub")).toBe("Plan");
 });
 
+it("shows the titles that an older version comes with, and none for a page its reader may not see", () => {
+  const old = (title: string | null) =>
+    render(
+      createElement(PageLinkView as unknown as FunctionComponent<{ node: object; extension: object }>, {
+        node: { attrs: { pageId: "row", title } },
+        extension: { options: {} },
+      }),
+    );
+  expect(old("As it is called")).toContain("As it is called");
+  expect(old(null)).toContain("🔒");
+});
+
+it("puts a new title in the links that show it", async () => {
+  qc.setQueryData(LINKS, new Map([["row", page("row", "Task")]]));
+  await showSavedPage(qc, "row", { title: "Renamed" });
+  expect(link("row")).toContain("Renamed");
+});
+
 it("waits for the first lists before asking for a linked page", async () => {
   qc.removeQueries({ queryKey: ["pages"] });
   const list = Promise.withResolvers<PageSummary[]>();
   const loading = qc.fetchQuery({ queryKey: keys.pages("w1"), queryFn: () => list.promise });
-  expect(link("sub")).toContain("Old title");
-  expect(asked()).toBe(false);
+  expect(link("sub")).toMatch(/…</);
   list.resolve([page("sub", "Plan")]);
   await loading;
   expect(link("sub")).toContain("Plan");

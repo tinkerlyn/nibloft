@@ -9,6 +9,40 @@ export interface ProseMirrorNode {
   content?: ProseMirrorNode[];
 }
 
+/**
+ * The title of a page for whoever reads a text: undefined for a page this person may not see, or that is gone. A link to
+ * a page stores the page's id only, so every text that shows links asks for their titles with the rights of its reader.
+ */
+export type PageTitleLookup = (id: string) => string | undefined;
+
+/** The page a link or mention leads to. Undefined for any other node, and for a broken link, which has only its label. */
+export function pageReferenceId(node: ProseMirrorNode): string | undefined {
+  if (node.type !== "pageLink" && node.type !== "pageMention") return undefined;
+  return typeof node.attrs?.pageId === "string" && node.attrs.pageId ? node.attrs.pageId : undefined;
+}
+
+/**
+ * The document with the titles its links have for a reader, and none on the links whose page the lookup doesn't know.
+ * Without a lookup: the document as it is stored, with ids only. Parts without links are kept as they are, not copied.
+ */
+export function withPageTitles(node: ProseMirrorNode, pageTitle?: PageTitleLookup): ProseMirrorNode {
+  const id = pageReferenceId(node);
+  if (id !== undefined) {
+    const title = pageTitle?.(id);
+    if (title === undefined ? !Object.hasOwn(node.attrs!, "title") : node.attrs!.title === title) return node;
+    const { title: _stored, ...attrs } = node.attrs!;
+    return { ...node, attrs: title === undefined ? attrs : { ...attrs, title } };
+  }
+  if (!node.content) return node;
+  let changed = false;
+  const content = node.content.map((child) => {
+    const next = withPageTitles(child, pageTitle);
+    changed ||= next !== child;
+    return next;
+  });
+  return changed ? { ...node, content } : node;
+}
+
 const PAGE_HREF = /\/page\/([0-9a-f-]{36})/g;
 
 /** The pages a page's content links to or mentions. */
@@ -22,7 +56,8 @@ export function documentPageReferenceIds(node: ProseMirrorNode, found = new Set<
 }
 
 function collectLinkedIds(node: ProseMirrorNode, found: Set<string>, textLinks: boolean): Set<string> {
-  if ((node.type === "pageLink" || node.type === "pageMention") && typeof node.attrs?.pageId === "string") found.add(node.attrs.pageId);
+  const id = pageReferenceId(node);
+  if (id !== undefined) found.add(id);
   for (const m of (textLinks ? node.marks : undefined) ?? []) {
     if (m.type === "link" && typeof m.attrs?.href === "string") for (const [, id] of m.attrs.href.matchAll(PAGE_HREF)) found.add(id!);
   }
@@ -40,15 +75,15 @@ export function documentLinksTo(node: ProseMirrorNode, pageId: string): boolean 
 }
 
 /** Text of the first block that holds the link. */
-export function backlinkExcerpt(node: ProseMirrorNode, pageId: string, canRead?: (id: string) => boolean): string | null {
+export function backlinkExcerpt(node: ProseMirrorNode, pageId: string, pageTitle?: PageTitleLookup): string | null {
   for (const child of node.content ?? []) {
     if (!documentLinksTo(child, pageId)) continue;
     const isTextBlock = (child.content ?? []).some((c) => c.type === "text" || c.type === "pageLink" || c.type === "pageMention");
     if (isTextBlock || !child.content?.length) {
-      const text = prosemirrorToText(child, canRead).replace(/\s+/g, " ").trim();
+      const text = prosemirrorToText(child, pageTitle).replace(/\s+/g, " ").trim();
       return text.length > EXCERPT ? `${text.slice(0, EXCERPT - 1)}…` : text;
     }
-    return backlinkExcerpt(child, pageId, canRead);
+    return backlinkExcerpt(child, pageId, pageTitle);
   }
   return null;
 }
@@ -66,17 +101,15 @@ const BLOCK_TYPES = new Set([
   "detailsSummary",
 ]);
 
-/** Plain text of a document, one line per block. Used for search. */
-export function prosemirrorToText(node: ProseMirrorNode, canRead?: (id: string) => boolean, pageTitle?: (id: string) => string | undefined): string {
+/**
+ * Plain text of a document, one line per block. Used for search. A link to a page reads as the title the lookup gives it,
+ * else as a space, so that the words around it stay apart.
+ */
+export function prosemirrorToText(node: ProseMirrorNode, pageTitle?: PageTitleLookup): string {
   if (node.type === "text") return node.text ?? "";
   if (node.type === "pageLink" || node.type === "pageMention") {
-    const id = node.attrs?.pageId;
-    if (typeof id === "string") {
-      if (canRead && !canRead(id)) return " ";
-      const title = pageTitle?.(id);
-      if (title !== undefined) return title;
-    }
-    return String(node.attrs?.title ?? "");
+    const id = pageReferenceId(node);
+    return id === undefined ? String(node.attrs?.title ?? "") : (pageTitle?.(id) ?? " ");
   }
   if (node.type === "linkChip") return String(node.attrs?.title ?? "");
   if (node.type === "linkCards")
@@ -92,7 +125,7 @@ export function prosemirrorToText(node: ProseMirrorNode, canRead?: (id: string) 
   if (node.type === "buttonBlock") return String((node.attrs?.config as { label?: string } | undefined)?.label ?? "");
   // A tab's title is found too, on its own line before the tab's content.
   const title = node.type === "tabsPanel" && typeof node.attrs?.title === "string" ? node.attrs.title.trim() : "";
-  const lines = (node.content ?? []).map((child) => prosemirrorToText(child, canRead, pageTitle));
+  const lines = (node.content ?? []).map((child) => prosemirrorToText(child, pageTitle));
   const inner = (title ? [title, ...lines] : lines).join(BLOCK_TYPES.has(node.type) ? "" : "\n");
   return inner.replace(/\n{2,}/g, "\n");
 }

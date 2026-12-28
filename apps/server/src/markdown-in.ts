@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { ProseMirrorNode } from "./collab.js";
 import { fitContent, MAX_CONTENT_DEPTH, MAX_LATEX, passageOf, type Simplified } from "./import-fit.js";
 import { seeker } from "./scan.js";
-import { fileQuoteAttrs, linkCards, MAX_TAB_TITLE, OPTION_COLORS, safeHref } from "@nibloft/shared";
+import { fileQuoteAttrs, linkCards, MAX_TAB_TITLE, OPTION_COLORS, pageReferenceId, safeHref } from "@nibloft/shared";
 
 type Mark = { type: string; attrs?: Record<string, unknown> };
 
@@ -165,7 +165,7 @@ function inlineNodes(src: string, marks: Mark[], o: Opts): ProseMirrorNode[] {
       // "[[F# notes]]" is a page of that name when there is one, before a heading of the page "F".
       const page = (m[2] && o.links?.page((m[1]! + m[2]).trim(), true)) || o.links?.page(target, true);
       const file = page ? null : o.links?.file(target, true);
-      if (page) out.push({ type: "pageLink", attrs: { pageId: page.id, title: page.title } });
+      if (page) out.push({ type: "pageLink", attrs: { pageId: page.id } });
       else if (file) out.push(text(label, [...marks, linkMark(file.url)]));
       else if (label) out.push(text(label, marks));
       i += m[0].length;
@@ -199,7 +199,7 @@ function inlineNodes(src: string, marks: Mark[], o: Opts): ProseMirrorNode[] {
         // A link to another file of the import.
         const page = o.links?.page(href, false);
         const file = page ? null : o.links?.file(href, false);
-        if (page) out.push({ type: "pageLink", attrs: { pageId: page.id, title: page.title } });
+        if (page) out.push({ type: "pageLink", attrs: { pageId: page.id } });
         else if (file) out.push(...parseInline(label || file.name, [...marks, linkMark(file.url)]));
         else if (safe && label) out.push(...parseInline(label, [...marks, linkMark(safe)]));
         else if (label) out.push(...parseInline(label, marks));
@@ -354,7 +354,7 @@ function parseBlocks(lines: string[], outer: Opts = BASIC): ProseMirrorNode[] {
     }
     if (!image && !wiki) return null; // a link to a page alone on its line stays a paragraph with that link
     const page = o.links.page(raw, wiki);
-    return page ? { type: "paragraph", content: [{ type: "pageLink", attrs: { pageId: page.id, title: page.title } }] } : null;
+    return page ? { type: "paragraph", content: [{ type: "pageLink", attrs: { pageId: page.id } }] } : null;
   };
   const out: ProseMirrorNode[] = [];
   const mathBlockEnd = mathBlockEnds(lines);
@@ -642,6 +642,8 @@ export function checkContent(json: unknown, userId: string, maxNodes = 20_000): 
     }
     let attrs = n.attrs && typeof n.attrs === "object" ? { ...n.attrs } : undefined;
     if (attrs) {
+      // A link to a page is its id: the title sent with it isn't kept.
+      if (pageReferenceId(n) !== undefined) delete attrs.title;
       for (const key of ["src", "url"]) if (key in attrs && attrs[key] !== null && !SAFE_URL.test(String(attrs[key]))) attrs[key] = null;
       if ("href" in attrs) attrs.href = safeHref(attrs.href) ?? null;
       // A mention sent through the API is the sender's.

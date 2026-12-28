@@ -28,7 +28,7 @@ declare module "@tiptap/core" {
     video: { insertVideo: (src?: string) => ReturnType };
     callout: { setCallout: () => ReturnType };
     fileAttachment: { insertFile: (attrs: { url: string; name: string; size: number; mimeType: string }) => ReturnType };
-    pageLink: { insertPageLink: (attrs: { pageId: string; title: string }) => ReturnType };
+    pageLink: { insertPageLink: (attrs: { pageId: string }) => ReturnType };
     databaseBlock: { insertDatabase: (pageId: string) => ReturnType; insertLinkedView: () => ReturnType };
     calendarBlock: { insertCalendar: () => ReturnType };
     widget: { insertWidget: (name: WidgetName) => ReturnType };
@@ -101,10 +101,11 @@ export const FileAttachment = Node.create({
 });
 
 /**
- * Inline link to another page. In the app the title is looked up live (and hidden when the reader
- * has no access); in public views the stored attributes are rendered as-is.
+ * Inline link to another page. It is stored as the page's id. In the app the title is looked up live (and hidden when the
+ * reader has no access), with the others of the page `source`; public views and older versions come with the titles their
+ * reader may see. `title` is the label of a broken link, which leads to no page.
  */
-export const PageLink = Node.create<{ live: boolean; hrefFor: (pageId: string) => string; titleFor?: PageTitleLookup }>({
+export const PageLink = Node.create<{ live: boolean; source?: string; hrefFor: (pageId: string) => string; titleFor?: PageTitleLookup }>({
   name: "pageLink",
   group: "inline",
   inline: true,
@@ -115,7 +116,7 @@ export const PageLink = Node.create<{ live: boolean; hrefFor: (pageId: string) =
   },
   addAttributes() {
     // Only read the validated attributes below, never the anchor's title tooltip or a raw pageId.
-    return { pageId: { default: null, parseHTML: () => null }, title: { default: "", parseHTML: () => null } };
+    return { pageId: { default: null, parseHTML: () => null }, title: { default: null, parseHTML: () => null } };
   },
   parseHTML() {
     // Before the ordinary a[href] mark, after link chips.

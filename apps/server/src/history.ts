@@ -1,13 +1,13 @@
 import { assertDocumentBody, assertPageTypeUnspecified, isTypedPage } from "./page-types.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray } from "drizzle-orm";
-import type { PageVersion } from "@nibloft/shared";
+import { withPageTitles, type PageVersion } from "@nibloft/shared";
 import type { DbLike } from "./db/index.js";
 import { pages, pageSnapshots, users } from "./db/schema.js";
 import type { ProseMirrorNode } from "./collab.js";
 import { notFound } from "./http.js";
 import { assertUnlocked } from "./locks.js";
-import { requirePageRole } from "./permissions.js";
+import { documentPageTitles, requirePageRole } from "./permissions.js";
 import { currentTokenScope } from "./api-tokens.js";
 
 /** Minimum time between two versions made while editing. */
@@ -25,6 +25,7 @@ export function recordSnapshot(
   opts: { content: ProseMirrorNode; authors?: Iterable<string>; force?: boolean; restoredFrom?: Date; agent?: string; now?: Date },
 ): boolean {
   const now = opts.now ?? new Date();
+  const content = withPageTitles(opts.content);
   const page = db.select({ title: pages.title, kind: pages.kind, pageType: pages.pageType }).from(pages).where(eq(pages.id, pageId)).get();
   if (!page || isTypedPage(page)) return false;
   const last = db
@@ -37,13 +38,13 @@ export function recordSnapshot(
   // First the check that doesn't read the last version's content: most saves end here.
   if (last && !opts.force && now.getTime() - last.createdAt.getTime() < SNAPSHOT_INTERVAL) return false;
   const saved = last && !opts.restoredFrom ? getSnapshot(db, pageId, last.id) : undefined;
-  if (saved?.title === page.title && JSON.stringify(saved.content) === JSON.stringify(opts.content)) return false;
+  if (saved?.title === page.title && JSON.stringify(saved.content) === JSON.stringify(content)) return false;
   db.insert(pageSnapshots)
     .values({
       id: randomUUID(),
       pageId,
       title: page.title,
-      content: opts.content,
+      content,
       authors: [...new Set(opts.authors ?? [])],
       restoredFrom: opts.restoredFrom ?? null,
       agent: opts.agent ?? null,
@@ -127,6 +128,12 @@ export function getSnapshot(db: DbLike, pageId: string, id: string) {
     .from(pageSnapshots)
     .where(and(eq(pageSnapshots.pageId, pageId), eq(pageSnapshots.id, id)))
     .get();
+}
+
+/** An older version as a person reads it: its links with the titles their pages have now, for those this person may see. */
+export function shownSnapshotContent(db: DbLike, userId: string, snapshot: NonNullable<ReturnType<typeof getSnapshot>>): ProseMirrorNode {
+  const content = snapshot.content as ProseMirrorNode;
+  return withPageTitles(content, documentPageTitles(db, userId, [content]));
 }
 
 export function requireHistoryPage(db: DbLike, userId: string, id: string, minimum: "viewer" | "editor") {

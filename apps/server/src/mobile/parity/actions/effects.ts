@@ -33,7 +33,7 @@ export async function deliverAction(app: FastifyInstance, eventId: string, effec
         case "link": {
           const page = db.select({ id: pages.id, parentId: pages.parentId, title: pages.title }).from(pages).where(eq(pages.id, delivery.pageId)).get();
           if (page?.parentId === delivery.parentId && !hasLinkLine(collab, db, delivery.parentId, page.id))
-            await linkChildPage(collab, db, delivery.parentId, page);
+            await linkChildPage(collab, db, delivery.parentId, page.id);
           break;
         }
         case "content":

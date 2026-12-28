@@ -67,8 +67,9 @@ it("shares the browser Library sort and searchable filters, with localized blank
 it("projects hrefs, links and mentions and uses the first linked block, while hiding unauthorized mention labels", () => {
   const document = readReferenceDocument(bytes())!;
   expect([...documentLinkedIds(document)]).toEqual([targetId, relatedId]);
-  expect(backlinkExcerpt(document, targetId)).toBe("See also Somewhere else.");
-  expect(backlinkExcerpt(document, targetId, (id) => id !== relatedId)).toBe("See also .");
+  const titles = new Map([[relatedId, "Somewhere now"]]);
+  expect(backlinkExcerpt(document, targetId, (id) => titles.get(id))).toBe("See also Somewhere now.");
+  expect(backlinkExcerpt(document, targetId)).toBe("See also .");
   expect(
     backlinkExcerpt(
       {
@@ -137,7 +138,7 @@ it("backfills existing downloads, bounds scope by account and clears discovery d
     expect((await discovery.graphLinks(root.id, 0, true))?.rows).toEqual(expect.arrayContaining(edges.slice(0, 2)));
     expect((await discovery.graphLinks(child.id, 0, true))?.rows).toEqual(expect.arrayContaining([edges[0], edges[2]]));
     expect((await discovery.graphLinks(root.id, 0, false))?.rows).toEqual([edges[1]]);
-    expect((await discovery.backlinks(root.id, 0))?.rows).toMatchObject([{ page: { id: source.id }, excerpt: "See also Somewhere else." }]);
+    expect((await discovery.backlinks(root.id, 0))?.rows).toMatchObject([{ page: { id: source.id }, excerpt: `See also ${child.title}.` }]);
     expect(
       await new DiscoveryReplica(
         otherStore,

@@ -164,3 +164,5 @@ Newest last. Keep this list up to date with each significant change.
   the length), for as long as the history limit of the space allows. Nothing shows them yet.
 - 2026-12-28: the iPad app edits the columns of databases as the web does, also offline: every type, options, relations,
   rollups, formulas, "one entry only", order and deletion.
+- 2026-12-28: a link to a page is stored as the page's id alone, and its title is looked up for each reader; titles that
+  were stored with links before are removed after the upgrade.

@@ -17,20 +17,23 @@ import { toastError } from "./Toasts";
 
 const when = (iso: string) => new Date(iso).toLocaleString(intlLocale(), { dateStyle: "medium", timeStyle: "short" });
 
+/** A link as text. The server sends a version with the titles of the pages its reader may see. */
+const linkText = ({ attrs }: Node) => `📄 ${attrs?.title === undefined ? t("page.notFound") : pageTitle(String(attrs.title))}`;
+
 /** Lines of text of a document, one per block, with list and heading markers: what the history compares. */
 function textLines(node: Node | null | undefined, prefix = ""): string[] {
   if (!node) return [];
   const children = node.content ?? [];
-  if (children.some((c) => c.type === "text" || c.type === "hardBreak" || c.type === "pageMention" || c.type === "dateMention")) {
+  if (children.some((c) => c.type === "text" || c.type === "hardBreak" || c.type === "pageLink" || c.type === "pageMention" || c.type === "dateMention")) {
     const text = children
-      .map((c) => c.text ?? (c.type === "pageMention" ? `@${String(c.attrs?.title ?? "")}` : c.type === "dateMention" ? `@${formatMentionDate(String(c.attrs?.date))}` : " "))
+      .map((c) => c.text ?? (c.type === "pageLink" || c.type === "pageMention" ? linkText(c) : c.type === "dateMention" ? `@${formatMentionDate(String(c.attrs?.date))}` : " "))
       .join("");
     const mark = node.type === "heading" ? `${"#".repeat(Number(node.attrs?.level) || 1)} ` : "";
     return [`${prefix}${mark}${text}`];
   }
   if (!children.length) {
     if (node.type === "paragraph" || node.type === "hardBreak" || node.type === "doc") return [];
-    const label = node.type === "pageLink" ? `📄 ${String(node.attrs?.title ?? "")}` : node.type === "image" ? "🖼" : node.type;
+    const label = node.type === "image" ? "🖼" : node.type;
     return [`${prefix}[${label}]`];
   }
   // A tab: its title (a renamed tab shows), then its blocks.

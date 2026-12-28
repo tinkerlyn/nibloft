@@ -9,6 +9,7 @@ import { holdDocumentEdits } from "../../../src/policy/document-access";
 import { blockText, type Delivery } from "../../../src/document/input/protocol";
 import { content, writeContent, type ContentNode } from "../../../src/document/input/prototypeDocument";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
+import { tIn } from "../../../src/reuse/i18n";
 import { purgeReplicaDerivedData } from "../../../src/storage";
 import type { PageFrame } from "../../../src/sync/types";
 import { page } from "../../downloads/fixtures";
@@ -194,6 +195,34 @@ it("reads a card's block for its sheet, named as the card is", async () => {
   expect(editing.card("p", card.ref)).toBeUndefined();
 });
 
+it("shows a link's title on the open page as soon as it is known, and again once the page is renamed", async () => {
+  const w = await world(cleanup);
+  seed(w, [
+    paragraph(null, "see ", node("pageLink", { pageId: "target" })),
+    node("tabsBlock", {}, node("tabsPanel", { title: "Tab" }, paragraph(null, node("pageLink", { pageId: "target" })))),
+  ]);
+  const d = await w.launch();
+  await d.download();
+  const { editing } = screen(w, d);
+  const labels = (pageTitle: () => string | null | undefined) =>
+    editing.setLabels({ t: (key) => tIn("en", key), locale: "en", dateOrder: "mdy", pageTitle, pluginName: () => undefined });
+  labels(() => undefined);
+  const a = pane(editing);
+  await settle(w, d, editing);
+  const shown = () => JSON.stringify(a.view!.blocks);
+  expect(shown().split("…")).toHaveLength(3);
+  for (const title of ["Reading list", "Renamed"]) {
+    labels(() => title);
+    // In the text at once, in the card with its next refresh.
+    expect(shown().split(title)).toHaveLength(2);
+    await vi.waitFor(() => expect(shown().split(title)).toHaveLength(3), 5000);
+  }
+  labels(() => null);
+  await vi.waitFor(() => expect(shown().split("🔒 Page not found")).toHaveLength(3), 5000);
+  expect(shown()).not.toContain("Renamed");
+  expect(await d.drafts.editorBlock("p")).toMatchObject({ draft: false });
+});
+
 it("shows a sender block with the unsent typing for Copy, and Discard reopens the page without it", async () => {
   const w = await world(cleanup);
   seed(w, [p("alpha")]);
@@ -324,9 +353,21 @@ it("offers one line of typing per unsent row for Copy, without the rows that giv
   const writer = author();
   const entry = { pageId: "p", session: w.catalog.session, generation: w.catalog.generation };
   await d.replica.write(function* (tx) {
-    yield* appendDocumentEdit(tx, { ...entry, operationId: w.newId(), update: writer.append("second line"), typed: "second line", record: untold("second line") });
+    yield* appendDocumentEdit(tx, {
+      ...entry,
+      operationId: w.newId(),
+      update: writer.append("second line"),
+      typed: "second line",
+      record: untold("second line"),
+    });
     yield* appendDocumentEdit(tx, { ...entry, operationId: w.newId(), update: writer.extend(0, "!"), typed: "", record: untold() });
-    yield* prependDocumentEdit(tx, { ...entry, operationId: w.newId(), update: writer.append("the server lost this"), typed: "the server lost this", record: emptyRecord("server") });
+    yield* prependDocumentEdit(tx, {
+      ...entry,
+      operationId: w.newId(),
+      update: writer.append("the server lost this"),
+      typed: "the server lost this",
+      record: emptyRecord("server"),
+    });
   });
   writer.destroy();
   expect(await d.drafts.editorTyped("p")).toBe(" first\nsecond line");
@@ -386,7 +427,11 @@ function pathsToText(root: object, skip = new Set(["replica", "drafts", "options
   const found = new Set<string>();
   const seen = new Set<unknown>();
   const visit = (value: unknown, path: string) => {
-    if (typeof value === "string" ? TOKENS.some((token) => value.includes(token)) : value instanceof Uint8Array && TOKENS.some((token) => Buffer.from(value).includes(token)))
+    if (
+      typeof value === "string"
+        ? TOKENS.some((token) => value.includes(token))
+        : value instanceof Uint8Array && TOKENS.some((token) => Buffer.from(value).includes(token))
+    )
       return void found.add(path);
     if (typeof value === "function" && path.startsWith(".documents")) return visit((value as () => unknown)(), `${path}()`);
     // Every path to a document counts, not only the first.
@@ -432,8 +477,7 @@ function expectForgotten({ editing, panes, card }: Opened) {
     const target = { block: card.ref, offset: 0 };
     opened.receive({ type: "edits", revision: 1, edits: [{ sequence: 99, edit: { type: "insert", at: target, text: "x" } }] });
     // A closed pane gets nothing any more; the pane of an ended session has its typing refused.
-    for (const delivery of deliveries.slice(from))
-      expect(delivery).toEqual({ type: "acks", acks: [{ sequence: 99, status: "refused", reason: "read-only" }] });
+    for (const delivery of deliveries.slice(from)) expect(delivery).toEqual({ type: "acks", acks: [{ sequence: 99, status: "refused", reason: "read-only" }] });
     expect(pathsToText(opened)).toEqual([]);
   }
   expect(pathsToText(editing)).toEqual([]);

@@ -546,6 +546,11 @@ export class DocumentSession {
     void this.reload();
   }
 
+  /** Shows the page's labels again, after what they are read from changed (`DocumentController.refreshLabels`). */
+  refreshLabels() {
+    for (const pane of this.panes) pane.controller?.refreshLabels();
+  }
+
   get state(): SessionState {
     return this.value;
   }

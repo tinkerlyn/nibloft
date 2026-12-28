@@ -5,7 +5,7 @@ import type {} from "@fastify/websocket";
 import { eq, sql } from "drizzle-orm";
 import * as Y from "yjs";
 import type { WebSocket } from "ws";
-import { atLeast, prosemirrorToText, type ProseMirrorNode } from "@nibloft/shared";
+import { atLeast, documentPageReferenceIds, pageReferenceId, prosemirrorToText, withPageTitles, type ProseMirrorNode } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { pages, pageSnapshots } from "./db/schema.js";
 import { findSessionUser, SESSION_COOKIE } from "./auth/sessions.js";
@@ -16,6 +16,7 @@ import { guestBarrier } from "./sharing-policy.js";
 import { recordSnapshot } from "./history.js";
 import { syncReminders } from "./reminders.js";
 import { preserveMentionExcerpts } from "./mentions.js";
+import { cleanPageLinks } from "./page-links.js";
 import { isLocked } from "./locks.js";
 import { listDescendants } from "./pages.js";
 import { writeWithButtonVersions } from "./mobile/parity/actions/block-versions.js";
@@ -53,7 +54,8 @@ function yToJson(item: Y.XmlElement | Y.XmlText | Y.XmlFragment): ProseMirrorNod
     const attrs = item.getAttributes();
     if (Object.keys(attrs).length) node.attrs = attrs;
     if (children.length) node.content = children;
-    return [node];
+    // A link is its page's id. An older editor may have written the title along: it is never read.
+    return [withPageTitles(node)];
   }
   return children;
 }
@@ -173,7 +175,8 @@ function fillY(parent: Y.XmlFragment | Y.XmlElement, nodes: ProseMirrorNode[], a
   parent.insert(at, items);
   for (const { el, run } of texts) fillText(el, run);
   for (const { el, node } of pending) {
-    for (const [key, value] of Object.entries(node.attrs ?? {})) if (value !== null && value !== undefined) el.setAttribute(key, value as string);
+    const { attrs } = withPageTitles({ type: node.type, attrs: node.attrs });
+    for (const [key, value] of Object.entries(attrs ?? {})) if (value !== null && value !== undefined) el.setAttribute(key, value as string);
     if (node.content?.length) fillY(el, node.content);
   }
 }
@@ -187,21 +190,65 @@ export function setProsemirrorJSON(doc: Y.Doc, json: ProseMirrorNode, field = CO
   });
 }
 
+/** The origin of a change the server makes to an open document along with storing it: it reaches everyone, and isn't stored again. */
+export const STORED_ORIGIN = { source: "local", skipStoreHooks: true } as const;
+
+/**
+ * Takes the titles out of the links of a document, where an older editor left them: whoever may read the text would
+ * otherwise read the titles of pages they may not see. Yjs forgets the text of what is deleted, so nothing of them is
+ * in the bytes of the document either. Returns whether there were any.
+ */
+export function dropLinkTitles(doc: Y.Doc): boolean {
+  const titled: Y.XmlElement[] = [];
+  const walk = (parent: Y.XmlFragment | Y.XmlElement) => {
+    for (const child of parent.toArray()) {
+      if (!(child instanceof Y.XmlElement)) continue;
+      if (child.nodeName !== "pageLink" && child.nodeName !== "pageMention") walk(child);
+      else if (child.getAttribute("title") !== undefined && pageReferenceId({ type: child.nodeName, attrs: child.getAttributes() }) !== undefined) titled.push(child);
+    }
+  };
+  walk(doc.getXmlFragment(CONTENT_FIELD));
+  if (titled.length) doc.transact(() => titled.forEach((link) => link.removeAttribute("title")), STORED_ORIGIN);
+  return titled.length > 0;
+}
+
+/** A document as it is stored. */
 export function encodeContent(doc: Y.Doc) {
-  const json = yDocToProsemirrorJSON(doc);
-  return { state: Buffer.from(Y.encodeStateAsUpdate(doc)), json, text: prosemirrorToText(json).trim() };
+  dropLinkTitles(doc);
+  return { state: Buffer.from(Y.encodeStateAsUpdate(doc)), json: yDocToProsemirrorJSON(doc) };
+}
+
+/** The titles of pages, whoever may read them: only for what checks the rights of its reader itself. */
+export function pageTitlesOf(db: DbLike, ids: Iterable<string>): Map<string, string> {
+  const wanted = JSON.stringify([...ids]);
+  if (wanted === "[]") return new Map();
+  return new Map(
+    db.select({ id: pages.id, title: pages.title }).from(pages)
+      .where(sql`${pages.id} IN (SELECT value FROM json_each(${wanted}))`)
+      .all().map(({ id, title }) => [id, title]),
+  );
+}
+
+/**
+ * The text of a page for the search index. Its links count with the titles their pages have now, whoever may read them:
+ * the index never leaves the server, and a search checks what it found again with the titles its reader may see.
+ */
+export function contentSearchText(db: DbLike, json: ProseMirrorNode): string {
+  const titles = pageTitlesOf(db, documentPageReferenceIds(json));
+  return prosemirrorToText(json, (id) => titles.get(id)).trim();
 }
 
 /** The shared write path for an existing document, including direct edits made while no editor is connected. */
 export function saveDocumentContent(
   db: DbLike,
   pageId: string,
-  { state, json, text }: ReturnType<typeof encodeContent>,
+  { state, json }: ReturnType<typeof encodeContent>,
   stamp: Pick<Partial<typeof pages.$inferInsert>, "updatedAt" | "updatedBy"> = {},
 ) {
+  cleanPageLinks(db, pageId);
   writeWithButtonVersions(db, pageId, json, (tx) => {
     preserveMentionExcerpts(tx, pageId);
-    tx.update(pages).set({ contentState: state, contentJson: json, contentText: text, ...stamp }).where(eq(pages.id, pageId)).run();
+    tx.update(pages).set({ contentState: state, contentJson: json, contentText: contentSearchText(tx, json), ...stamp }).where(eq(pages.id, pageId)).run();
   });
 }
 
@@ -344,6 +391,7 @@ export function createCollab(db: Db) {
 
     async onLoadDocument({ document, documentName, context }) {
       requireDocumentRoom(documentName);
+      cleanPageLinks(db, documentName);
       const row = db.select({ state: pages.contentState, json: pages.contentJson }).from(pages).where(eq(pages.id, documentName)).get();
       if (row?.state) Y.applyUpdate(document, new Uint8Array(row.state));
       roomSizes.set(document, row?.state?.byteLength ?? 2);
@@ -447,7 +495,7 @@ export function createCollab(db: Db) {
       if (!version) noteEditor(pageId, author);
       const room = hocuspocus.documents.get(pageId);
       if (!room) return;
-      if (update) Y.applyUpdate(room, update, { source: "local", skipStoreHooks: true });
+      if (update) Y.applyUpdate(room, update, STORED_ORIGIN);
       if (update && !isAside(pageId)) passiveRooms.delete(room);
       committedRooms.add(room);
       dirtyRooms.delete(room);
@@ -670,14 +718,14 @@ export async function appendContent(collab: Collab, db: Db, pageId: string, node
  * Adds a link to a new subpage at the end of its parent, as if someone had written it there (it can be removed
  * like any link). It goes before a trailing empty paragraph, so the line people type on stays last.
  */
-export async function linkChildPage(collab: Collab, db: Db, parentId: string, page: { id: string; title: string }) {
+export async function linkChildPage(collab: Collab, db: Db, parentId: string, childId: string) {
   // A locked page's content stays as it is: the subpage is still in the sidebar.
   if (isLocked(db, parentId)) return;
-  const block = { type: "paragraph", content: [{ type: "pageLink", attrs: { pageId: page.id, title: page.title } }] };
+  const block = { type: "paragraph", content: [{ type: "pageLink", attrs: { pageId: childId } }] };
   await editContent(collab, db, parentId, (d) =>
     d.transact(() => {
       const fragment = d.getXmlFragment(CONTENT_FIELD);
-      if (fragment.toArray().some((node) => isLinkLine(node, page.id))) return;
+      if (fragment.toArray().some((node) => isLinkLine(node, childId))) return;
       const last = fragment.length ? fragment.get(fragment.length - 1) : null;
       const blankLast = last instanceof Y.XmlElement && last.nodeName === "paragraph" && last.length === 0 && fragment.length > 1;
       fillY(fragment, [block], blankLast ? fragment.length - 1 : fragment.length);

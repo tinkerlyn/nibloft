@@ -22,6 +22,8 @@ export interface HtmlLabels {
   label(name: InlineAtomName, attrs: Attributes): string;
   /** The address of a page of this server. */
   pageAddress(pageId: string): string;
+  /** A page's title, where it is known: a Document holds only its ID. */
+  pageTitle(pageId: string): string | undefined;
 }
 
 type Values = Record<string, unknown>;
@@ -69,7 +71,8 @@ function atom({ type, attrs }: ProseMirrorNode, labels: HtmlLabels): string {
       );
     case "pageLink": {
       const [look, href] = attrs.pageId ? ["page-link", labels.pageAddress(attrs.pageId)] : ["page-link page-link-private", null];
-      return element("a", { "data-page-link": attrs.pageId ?? "", "data-title": attrs.title, class: look, href }, label);
+      const title = attrs.pageId ? (labels.pageTitle(attrs.pageId) ?? null) : attrs.title;
+      return element("a", { "data-page-link": attrs.pageId ?? "", "data-title": title, class: look, href }, label);
     }
     case "dateMention":
       return element("span", { "data-date-mention": "", "data-date": attrs.date ?? "", class: "date-mention" }, label);

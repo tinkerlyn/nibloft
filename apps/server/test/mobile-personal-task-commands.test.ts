@@ -418,7 +418,7 @@ it("keeps unchanged mentions and unrelated inline bytes and notifies only newly 
   const [keptId, addedId, removedId, outsiderId] = await Promise.all([kept.id(), added.id(), removed.id(), outsider.id()]);
   const mark = { type: "text", text: "Styled", marks: [{ type: "bold" }, { type: "link", attrs: { ...LINK_DEFAULTS, href: "https://example.test/a" } }] };
   const unknown = { type: "futureInline", attrs: { version: 3, data: ["x", 2] } };
-  const link = { type: "pageMention", attrs: { pageId: "elsewhere", title: "Keep me" } };
+  const link = { type: "pageMention", attrs: { pageId: "elsewhere" } };
   const keptNode = person(keptId, "kept");
   const dateNode = date("2031-02-01");
   const original = [mark, unknown, keptNode, person(removedId, "removed"), link, dateNode];

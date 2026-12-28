@@ -6,7 +6,7 @@ import { fileStore } from "../files.js";
 import { attachments, pages, publicLinks } from "../db/schema.js";
 import { fetchModeOf, sendAttachment } from "../attachments.js";
 import { imageWidth, sendImageVariant } from "../image-variants.js";
-import type { ProseMirrorNode } from "../collab.js";
+import { pageTitlesOf, type ProseMirrorNode } from "../collab.js";
 import { HttpError, notFound, parseBody } from "../http.js";
 import { verifyPassword } from "../auth/password.js";
 import { isExpired, isProtected, requireOpen, setUnlockCookie, tooManyAttempts, UNLOCK_ATTEMPTS_PER_MINUTE } from "../public-access.js";
@@ -23,6 +23,7 @@ import { publicationOf, ViewsNeeded, type PublicLink } from "../public-views.js"
 import {
   calendarDateProp,
   calendarSources,
+  documentPageReferenceIds,
   linkCards,
   publicLinkUnlockInput,
   resolvePageType,
@@ -335,6 +336,10 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
       return copy ?? value;
     };
 
+    // The titles of the pages the link publishes, looked up in one go. Its visitors don't learn those of any other.
+    const linked = [...documentPageReferenceIds(root)].filter((id) => inScope(link, id));
+    const titles = pageTitlesOf(db, linked);
+
     const walk = (node: ProseMirrorNode): ProseMirrorNode => {
       if (node.type === "fileQuote" && typeof node.attrs?.attachmentId === "string" && lookup(node.attrs.attachmentId)?.served === false)
         return { type: "paragraph" };
@@ -346,11 +351,8 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
       // Calendars only show the databases the link already publishes.
       if (attrs && node.type === "calendarBlock") attrs.sources = calendarSources(attrs.sources).flatMap((s) => publicSource(link, s) ?? []);
       if (attrs && (node.type === "pageLink" || node.type === "pageMention")) {
-        const pageId = typeof attrs.pageId === "string" ? attrs.pageId : null;
-        if (!pageId || !inScope(link, pageId)) {
-          attrs.pageId = null;
-          attrs.title = t("page.private");
-        }
+        const title = titles.get(attrs.pageId as string);
+        Object.assign(attrs, title === undefined ? { pageId: null, title: t("page.private") } : { title });
       }
       // What buttons do (databases, webhooks) is not published: they show without it, and do nothing.
       if (attrs && node.type === "buttonBlock") attrs.config = { label: (attrs.config as { label?: string } | undefined)?.label ?? "", steps: [], form: null };

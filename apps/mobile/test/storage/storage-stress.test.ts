@@ -315,9 +315,10 @@ describe("migrations", () => {
     const old = await new ReplicaManager(nodeSql, files, prefix).open(identity);
     try {
       await old.write(function* (tx) {
-        yield* tx.run({ table: "download_settings" }, last === 702
-          ? "UPDATE download_settings SET wifi = 0, budget = 123456"
-          : "UPDATE download_settings SET automatic = 1, wifi = 0, budget = 123456");
+        yield* tx.run(
+          { table: "download_settings" },
+          last === 702 ? "UPDATE download_settings SET wifi = 0, budget = 123456" : "UPDATE download_settings SET automatic = 1, wifi = 0, budget = 123456",
+        );
         yield* tx.run(
           { table: "download_pages" },
           "INSERT INTO download_pages(page_id, kind, generation, version, body, bytes) VALUES ('home', 'document', 'g', '1', x'0000', 2)",
@@ -325,8 +326,9 @@ describe("migrations", () => {
         if (last === 702) {
           yield* tx.run({ table: "download_pages" }, "UPDATE download_pages SET cached = 1");
           yield* tx.run({ table: "download_pins" }, "INSERT INTO download_pins(kind,id) VALUES ('page','home')");
-          yield* tx.run({ table: "download_assets" },
-            "INSERT INTO download_assets(page_id,asset_id,hash,size,verified) VALUES ('home','pdf',?,2,1)", ["a".repeat(64)]);
+          yield* tx.run({ table: "download_assets" }, "INSERT INTO download_assets(page_id,asset_id,hash,size,verified) VALUES ('home','pdf',?,2,1)", [
+            "a".repeat(64),
+          ]);
           yield* appendDocumentUpdate(tx, { pageId: "home", operationId: "local", origin: "local", bytes: Uint8Array.of(0, 0) });
         }
         if (last === 1002) {
@@ -375,7 +377,10 @@ describe("migrations", () => {
 
   test("a missing File table on a pre-203 image cannot hide queued commands or detached edits", async () => {
     const { files } = await fixture();
-    const prefix = replicaMigrations.slice(0, replicaMigrations.findIndex(({ id }) => id === 203));
+    const prefix = replicaMigrations.slice(
+      0,
+      replicaMigrations.findIndex(({ id }) => id === 203),
+    );
     const old = await new ReplicaManager(nodeSql, files, prefix).open(identity);
     const directory = old.accountDirectory;
     await old.close();
@@ -461,6 +466,7 @@ describe("migrations", () => {
       { id: 104, owner: "R02", checksum: "f8b23c9e9c82b8933882dff5b4ba9399a0ef1208844c7095a93670fe9ed81002" },
       { id: 704, owner: "Surface", checksum: "e3e000edbf36e252ced59a082b115a0a5a3f77d538a724208acbff143fd04fe0" },
       { id: 608, owner: "Document", checksum: "99a92bab8c9700becb25a0d0ee8ddf77a7a9a6af740157072e5018036000f254" },
+      { id: 403, owner: "R05", checksum: "7cdf96bf6097f347f98112c8858091b4f5efd857d2f5f0d37da7299c0d80e63b" },
     ]);
   });
 
@@ -499,7 +505,7 @@ describe("migrations", () => {
     const { files } = await fixture();
     const broken = [
       ...replicaMigrations,
-      { owner: "R05" as const, id: 403, statements: ["CREATE VIRTUAL TABLE x USING fts5(t)", "INSERT INTO missing VALUES (1)"] },
+      { owner: "R05" as const, id: 404, statements: ["CREATE VIRTUAL TABLE x USING fts5(t)", "INSERT INTO missing VALUES (1)"] },
     ];
     expect(await code(new ReplicaManager(nodeSql, files, broken).open(identity))).toBe("migration");
     const store = await new ReplicaManager(nodeSql, files).open(identity);
@@ -767,7 +773,10 @@ describe("publication recovery", () => {
     await store.write(function* (tx) {
       yield* tx.run({ table: "download_pages" }, "INSERT INTO download_pages(page_id, kind, generation) VALUES ('page', 'document', 'generation')");
       yield* tx.run({ table: "download_assets" }, "INSERT INTO download_assets(page_id, asset_id, size, stage) VALUES ('page', 'asset', 1, ?)", [download!]);
-      yield* tx.run({ table: "sync_outbox" }, "INSERT INTO sync_outbox(id, command, effect, generation, session, state) VALUES ('draft', '{}', '{}', 'generation', 'session', 'queued')");
+      yield* tx.run(
+        { table: "sync_outbox" },
+        "INSERT INTO sync_outbox(id, command, effect, generation, session, state) VALUES ('draft', '{}', '{}', 'generation', 'session', 'queued')",
+      );
       yield* tx.run({ table: "page_cover_drafts" }, "INSERT INTO page_cover_drafts(command_id, upload_id) VALUES ('draft', ?)", [draft!]);
     });
     const paths = [download!, draft!, orphan!, recent!].map(staging);
@@ -790,14 +799,19 @@ describe("publication recovery", () => {
       ...nodeSql,
       async open(directory) {
         const db = await nodeSql.open(directory);
-        return { ...db, all: async (sql, args) => {
-          if (sql === "SELECT hash FROM replica_blobs") throw new ReplicaError("busy", "Registry busy");
-          return await db.all(sql, args);
-        } };
+        return {
+          ...db,
+          all: async (sql, args) => {
+            if (sql === "SELECT hash FROM replica_blobs") throw new ReplicaError("busy", "Registry busy");
+            return await db.all(sql, args);
+          },
+        };
       },
     };
     const warnings: unknown[] = [];
-    const reopened = await new ReplicaManager(unreadable, files, replicaMigrations, { onPublicationCleanupError: (error) => warnings.push(error) }).open(identity);
+    const reopened = await new ReplicaManager(unreadable, files, replicaMigrations, { onPublicationCleanupError: (error) => warnings.push(error) }).open(
+      identity,
+    );
     expect(warnings).toMatchObject([{ code: "busy" }]);
     expect(await Promise.all([stage.path, stage.path + ".provisional", original].map((path) => files.exists(path)))).toEqual([true, true, true]);
     await reopened.close();

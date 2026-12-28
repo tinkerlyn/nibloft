@@ -27,7 +27,8 @@ export const dateMention = (id: string, date: string, remindUser: string | null)
   name: "dateMention",
   attrs: { id, date, reminder: remindUser ? 0 : null, remindAt: remindUser ? reminderTime(date, 0).toISOString() : null, remindUser },
 });
-export const pageLink = (page: { id: string; title: string }): InlineNode => ({ name: "pageLink", attrs: { pageId: page.id, title: page.title } });
+/** By its ID alone: whoever reads the page looks the title up. */
+export const pageLink = (pageId: string): InlineNode => ({ name: "pageLink", attrs: { pageId } });
 
 export type MentionChoice = {
   /** Stable while the list changes under a highlighted entry. */
@@ -87,7 +88,7 @@ export function mentionChoices(query: string, { directory, pages, pageId, userId
     if (found.length === LIMITS.pages) break;
     const title = page.title.trim() || untitled;
     if (id === pageId || page.kind === "row" || !fold(title).includes(wanted)) continue;
-    found.push({ key: `page:${id}`, kind: "page", title, pageId: id, node: () => pageLink({ id, title: page.title }) });
+    found.push({ key: `page:${id}`, kind: "page", title, pageId: id, node: () => pageLink(id) });
   }
   const dates = (text: string): MentionChoice[] => {
     const date = parseNaturalDate(text, now, dateOrder ?? currentDateOrder());

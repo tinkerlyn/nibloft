@@ -8,8 +8,6 @@ export interface CopyRules extends FragmentRules, HtmlLabels {
   opaque(inline: Extract<Inline, { kind: "opaque-inline" }>, block: Extract<Block, { kind: "text-block" }>): string;
   /** What stands for a block this package does not know: copies hold its text, and never the block. */
   card(block: Extract<Block, { kind: "opaque-block" }>): string;
-  /** A page's title now, if it is known: the Document can predate a rename. */
-  pageTitle(pageId: string): string | undefined;
 }
 
 export interface Copied {
@@ -60,7 +58,7 @@ export function copyRange(inspection: Inspection, { from, to }: TextRange, rules
   const raw = { version: FRAGMENT_VERSION, openStart: open(ends[0]!), openEnd: open(ends.at(-1)!), content: roots.flatMap(read) };
   // The same reading as of a pasted one leaves out what no copy carries.
   const clean = readFragment(raw, rules, COPIED_LIMIT);
-  return clean && { fragment: JSON.stringify(writeFragment(clean, rules.pageAddress)), html: writeHtml(clean, rules) };
+  return clean && { fragment: JSON.stringify(writeFragment(clean, rules)), html: writeHtml(clean, rules) };
 }
 
 function inlineIn(part: Inline, block: Extract<Block, { kind: "text-block" }>, from: number, to: number, rules: CopyRules): Raw[] {
@@ -75,7 +73,7 @@ function inlineIn(part: Inline, block: Extract<Block, { kind: "text-block" }>, f
     case "inline-atom": {
       const { pageId } = part.attrs;
       if (part.name !== "pageLink" || typeof pageId !== "string") return [{ type: part.name, attrs: part.attrs }];
-      return [{ type: part.name, attrs: { pageId, title: rules.pageTitle(pageId) ?? part.attrs.title, href: rules.pageAddress(pageId) } }];
+      return [{ type: part.name, attrs: { pageId, href: rules.pageAddress(pageId) } }];
     }
   }
 }

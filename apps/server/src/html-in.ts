@@ -18,6 +18,8 @@ export interface HtmlInOptions {
   links?: MarkdownLinks;
   /** An image held in the page itself ("data:" address, as Word documents give them): copied as a file of the page. */
   dataFile?: (mimeType: string, data: Buffer) => ImportedFile | null;
+  /** Titles of the pages linked to so far, for text taken out of the content: a link holds only the id of its page. */
+  titles?: ReadonlyMap<string, string>;
   /** Something left out or changed, for the report: "embed", "form"… */
   note?: (what: string, info?: string) => void;
   /** A passage kept as plain text, for the report. */
@@ -71,7 +73,15 @@ const linkMark = (href: string): Mark => ({ type: "link", attrs: { href, target:
 const hasClass = (el: HTMLElement, name: string) => el.classList.contains(name);
 
 /** An HTML page (another tool's export, a saved web page, a Word document once converted) as the editor's JSON. */
-export function parseHtml(html: string, o: HtmlInOptions = {}): HtmlPage {
+export function parseHtml(html: string, options: HtmlInOptions = {}): HtmlPage {
+  const { links } = options;
+  const titles = new Map<string, string>();
+  const page = (target: string, wiki: boolean) => {
+    const found = links!.page(target, wiki);
+    if (found) titles.set(found.id, found.title);
+    return found;
+  };
+  const o: HtmlInOptions = links ? { ...options, titles, links: { ...links, page } } : options;
   const root = readHtml(html, (text) => o.simplified?.(passageOf(text)));
   const body = root.querySelector("body") ?? root;
 
@@ -90,10 +100,10 @@ export function parseHtml(html: string, o: HtmlInOptions = {}): HtmlPage {
   // The first heading repeats the title: left out (or taken as the title when there is none).
   const first = content[0];
   if (o.title !== undefined) {
-    if (first?.type === "heading" && plain(first).trim() === o.title.trim()) content = content.slice(1);
+    if (first?.type === "heading" && plain(first, titles).trim() === o.title.trim()) content = content.slice(1);
     title = o.title;
   } else if (first?.type === "heading" && (first.attrs?.level === 1 || !title)) {
-    const text = plain(first);
+    const text = plain(first, titles);
     if (!title || text === title) {
       title ||= text;
       content = content.slice(1);
@@ -102,10 +112,11 @@ export function parseHtml(html: string, o: HtmlInOptions = {}): HtmlPage {
   return { doc: fitContent({ type: "doc", content }, o.simplified), title: title.slice(0, 500), icon };
 }
 
-function plain(n: ProseMirrorNode): string {
+/** The text of a heading, with the titles of the pages it links to. */
+function plain(n: ProseMirrorNode, titles?: ReadonlyMap<string, string>): string {
   if (n.type === "text") return n.text ?? "";
-  if (n.type === "pageLink") return String(n.attrs?.title ?? "");
-  return (n.content ?? []).map(plain).join("");
+  if (n.type === "pageLink") return titles?.get(String(n.attrs?.pageId)) ?? "";
+  return (n.content ?? []).map((child) => plain(child, titles)).join("");
 }
 
 /** Text of an element as written (spaces and lines kept), for code. */
@@ -284,7 +295,7 @@ function anchor(el: HTMLElement, marks: Mark[], o: HtmlInOptions): ProseMirrorNo
   const page = o.links?.page(href, false);
   if (page) {
     const images = convert(el.childNodes, [], o).filter((n) => n.type === "image");
-    return [{ type: "pageLink", attrs: { pageId: page.id, title: page.title } }, ...images];
+    return [{ type: "pageLink", attrs: { pageId: page.id } }, ...images];
   }
   const file = o.links?.file(href, false);
   if (file) {
@@ -410,7 +421,14 @@ function table(el: HTMLElement, o: HtmlInOptions): ProseMirrorNode[] {
   const width = cells.reduce((most, r) => Math.max(most, r.length), 1);
   if (cells.reduce((added, r) => added + width - r.length, 0) > MAX_ADDED_CELLS) {
     const content = cells.flatMap((r) => r.flatMap((c) => c.content));
-    o.simplified?.(passageOf(content.slice(0, 20).map(plain).join(" ")));
+    o.simplified?.(
+      passageOf(
+        content
+          .slice(0, 20)
+          .map((block) => plain(block, o.titles))
+          .join(" "),
+      ),
+    );
     return [...before, ...content];
   }
   return [

@@ -78,8 +78,7 @@ const CHOICES: Record<string, { node: InlineNode; web: (chain: ReturnType<Editor
     node: dateMention(ID, "2026-11-15T17:30", "me"),
     web: (chain) => chain.insertDate({ date: "2026-11-15T17:30", reminder: 0, remindUser: "me" }),
   },
-  page: { node: pageLink({ id: "p1", title: "Plans" }), web: (chain) => chain.insertPageLink({ pageId: "p1", title: "Plans" }) },
-  "page without a title": { node: pageLink({ id: "p1", title: "" }), web: (chain) => chain.insertPageLink({ pageId: "p1", title: "" }) },
+  page: { node: pageLink("p1"), web: (chain) => chain.insertPageLink({ pageId: "p1" }) },
 };
 
 /** Lines that hold "@a" at one place; the choice replaces it. */

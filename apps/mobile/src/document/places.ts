@@ -4,6 +4,7 @@ import { DOCUMENT_FIELD } from "../reuse/document";
 import { base64ToBytes } from "../reuse/surface";
 import type { SearchLocator } from "../search/query";
 import { fold } from "../search/text";
+import type { PageTitles } from "./read/model";
 
 /**
  * A place inside a page, as a search result, a task or a link names it: a block, by its `blockId` or by the Yjs ID of
@@ -59,7 +60,7 @@ function first(parent: Y.XmlFragment, match: (element: Y.XmlElement) => boolean)
 }
 
 /** The words an element shows itself: a block of text, a tab's title or the text of a block without content. */
-function ownText(element: Y.XmlElement): string {
+function ownText(element: Y.XmlElement, pageTitle?: PageTitles): string {
   const attrs = element.getAttributes() as Record<string, unknown>;
   const text = (name: string) => (typeof attrs[name] === "string" ? attrs[name] : "");
   switch (element.nodeName) {
@@ -76,10 +77,10 @@ function ownText(element: Y.XmlElement): string {
     case "linkCards":
       return linkCards(attrs.cards).map((card) => `${card.title} ${card.description}`).join("\n");
   }
-  return textBlocks.has(element.nodeName) ? inlineText(element) : "";
+  return textBlocks.has(element.nodeName) ? inlineText(element, pageTitle) : "";
 }
 
-function inlineText(block: Y.XmlElement): string {
+function inlineText(block: Y.XmlElement, pageTitle?: PageTitles): string {
   return block
     .toArray()
     .map((child) => {
@@ -88,6 +89,7 @@ function inlineText(block: Y.XmlElement): string {
       }
       if (!(child instanceof Y.XmlElement)) return "";
       const attrs = child.getAttributes() as Record<string, unknown>;
+      if (typeof attrs.pageId === "string" && attrs.pageId) return pageTitle?.(attrs.pageId) ?? "";
       return ["title", "name", "date", "latex"].map((name) => (typeof attrs[name] === "string" ? attrs[name] : "")).join("");
     })
     .join("");
@@ -104,12 +106,12 @@ function inPage(element: Y.XmlElement, root: Y.XmlFragment): boolean {
 /**
  * The element at a place, or undefined when the page no longer holds it. A block can be a whole list, table or toggle
  * (search reads one with everything in it that has no ID): the block of text in it that holds the found word is the
- * place then, as on the web (`findText`, `findBlockById` and `findTaskByRank` in apps/web/src/editor/blockAttrs.ts).
+ * place then, with the pages it links to under the titles of `pageTitle`, as on the web (`findText`, `findBlockById` and `findTaskByRank` in apps/web/src/editor/blockAttrs.ts).
  */
-export function locate(doc: Y.Doc, { block, find, task }: Place): Y.XmlElement | undefined {
+export function locate(doc: Y.Doc, { block, find, task }: Place, pageTitle?: PageTitles): Y.XmlElement | undefined {
   const root = doc.getXmlFragment(DOCUMENT_FIELD);
   const words = fold(find?.trim() ?? "");
-  const holds = (element: Y.XmlElement) => fold(ownText(element)).includes(words);
+  const holds = (element: Y.XmlElement) => fold(ownText(element, pageTitle)).includes(words);
   if (block) {
     let named = first(root, (element) => element.getAttribute("blockId") === block);
     if (!named) {

@@ -113,6 +113,18 @@ Hocuspocus on a websocket: each editor sends its changes, they are merged withou
 save the server also keeps the content as ProseMirror JSON (for exports, public pages, the API's Markdown) and as
 plain text (for search, SQLite FTS5). Those two are derived: only the Yjs document is the truth.
 
+A link to a page (`pageLink`, and `pageMention` in older texts) is stored as the page's id alone, in the Yjs document,
+in the JSON and in older versions: whoever may read a text may read all of it, and not every page it links to. Whatever
+writes a text drops the title of such a link (`encodeContent`, `withPageTitles`), and whatever shows one asks for the
+titles its reader may see, once for the whole text: `documentPageTitles` in `permissions.ts` on the server,
+`GET /api/pages/:id/links` for the web's editor, the device's own catalog on the iPad. Only the search index has the
+titles as text, and a search reads what it found again with the titles of the person searching. Links stored with a
+title by version 0.4 and before are cleaned by `page-links.ts` in the background after the upgrade, and at once when
+their page is opened or changed. A page is cleaned in one go, with its older versions: about a second for 3.6 MB with 30
+versions, in which the server answers nobody else. A browser tab still running such a version writes titles into the live
+session, where others who have the page open receive them; they are taken out when the page is stored, up to 10 seconds
+later while somebody keeps typing.
+
 Server-side writes to an existing Document (including the API's Markdown and MCP content tools) use
 `writeContent` or `appendContent` in `collab.ts`, so that people with the page open see the change arrive like anyone
 else's. `markdown.ts` and `markdown-in.ts` turn content into Markdown and back; `history.ts` keeps versions.

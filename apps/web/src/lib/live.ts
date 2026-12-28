@@ -7,7 +7,7 @@ import { instanceSettingsSaved } from "./api";
 import { capabilitiesKey } from "./capabilities";
 import { joinStream } from "./live-share";
 import { forgetEdits, isOwnEdit, liveStream, setLiveTells } from "./live-stream";
-import { isPageView, keys } from "./queries";
+import { isLinkedPages, isPageView, keys } from "./queries";
 import { readerKeys } from "./reader";
 import { dispatchPluginLive } from "../plugins/registry";
 import { flush } from "./offline";
@@ -58,6 +58,8 @@ export const refreshTree = (qc: QueryClient, workspaceId?: string) => {
         query.observers.some((observer) => isPageView(observer.options.meta)) &&
         (!workspaceId || (query.state.data as PageDetail | undefined)?.workspaceId === workspaceId),
     }),
+    // Titles of the pages that the texts on the screen link to: one request for each text.
+    qc.invalidateQueries({ queryKey: ["page"], predicate: isLinkedPages }),
     qc.invalidateQueries({ queryKey: keys.shared }),
     qc.invalidateQueries({ queryKey: ["plugin-database-workspaces"] }),
     qc.invalidateQueries({ queryKey: ["plugin-resource-workspace"] }),

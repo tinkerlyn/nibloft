@@ -12,7 +12,7 @@ import WebSocket from "ws";
 import * as Y from "yjs";
 import { createSession } from "../src/auth/sessions.js";
 import { hashToken } from "../src/auth/tokens.js";
-import { CONTENT_FIELD, encodeContent } from "../src/collab.js";
+import { CONTENT_FIELD, contentSearchText, encodeContent } from "../src/collab.js";
 import { groupMembers, groups, pageGroupPermissions, pagePermissions, teamMembers, teams, workspaceOwnership } from "../src/db/schema.js";
 import { createMobileCollabAccess, DEVICE_COLLAB_LIMITS } from "../src/mobile/collab-access.js";
 import { deviceSessions } from "../src/mobile/sessions/schema.js";
@@ -534,7 +534,8 @@ it("refuses device writes in both SyncStep2 and Update without dirtying the room
   const baseline = new Y.Doc();
   cleanup.push(() => baseline.destroy());
   append(baseline, "Stored version");
-  const { state, json, text: bodyText } = encodeContent(baseline);
+  const { state, json } = encodeContent(baseline);
+  const bodyText = contentSearchText(app.db, json);
   app.db.$client
     .prepare("UPDATE pages SET content_state = ?, content_json = ?, content_text = ? WHERE id = ?")
     .run(state, JSON.stringify(json), bodyText, page);
@@ -1043,7 +1044,8 @@ it("releases the awareness reservation so the same identity can reconnect", asyn
 it("leaves a passive room's history untouched on unload and closes its socket when discarded", async () => {
   const stored = new Y.Doc();
   append(stored, "Stored Document");
-  const { state, json, text: bodyText } = encodeContent(stored);
+  const { state, json } = encodeContent(stored);
+  const bodyText = contentSearchText(app.db, json);
   stored.destroy();
   app.db.$client
     .prepare("UPDATE pages SET content_state = ?, content_json = ?, content_text = ? WHERE id = ?")

@@ -21,15 +21,17 @@ export function pastedPageLink(el: HTMLElement) {
     if (url.origin !== location.origin || url.username || url.password || !id || (marker && marker !== id)) return false;
     pageId = id;
   } else if (pageId && !/^[\w-]+$/.test(pageId)) return false;
+  // The title of a page is looked up for each reader, and never kept with the link.
+  if (pageId) return { pageId, title: null };
   // Older copies only have the decorated text. Keep punctuation and emoji in explicitly saved titles.
   const icon = /^\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier}|\u200D\p{Extended_Pictographic})*\s+/u;
   const title = el.getAttribute("data-title") ?? (el.textContent ?? "").trim().replace(icon, "");
-  return { pageId, title };
+  return { pageId: null, title };
 }
 
 export type PageTitleLookup = (id: string) => string | null | undefined;
 
-/** Copy the current label when known. A failed page read must not expose the saved title or target. */
+/** Copy the current label when known. A page that can't be read must not expose its target. */
 export function copiedPageLink(attrs: Attrs, lookup?: PageTitleLookup) {
   const current = attrs.pageId ? lookup?.(attrs.pageId) : undefined;
   return current === null ? { pageId: null, title: t("page.notFound") } : { pageId: attrs.pageId, title: current ?? attrs.title ?? "" };

@@ -346,6 +346,7 @@ export class DocumentController {
     if (this.local || this.destroyed || this.context.stepping) return;
     const patch = this.adapter.update(this.context.binding.project());
     if (patch) this.options.send({ type: "remote", patch });
+    this.scheduleCards("all");
   }
 
   private scheduleCards(scope: CardScope) {

@@ -142,7 +142,7 @@ export const galleryRoutes: FastifyPluginAsync = async (app) => {
           // A receipt can predate the link. Recheck edit access and repair the link without duplicating it.
           galleryMember(db, req);
           destination(db, req, userId, input);
-          await linkChildPage(app.collab, db, parentId, created);
+          await linkChildPage(app.collab, db, parentId, created.id);
         }
       }
       return { pageId };

@@ -323,7 +323,7 @@ describe("mentions, dates and pages", () => {
   });
   test("a page of this server is linked by its ID, one of another server by its address", () => {
     const page = (attrs: Json) => atom("pageLink", { title: "Title", ...attrs })!;
-    expect(page({ pageId: "p-1", href: "https://notes.example/page/p-1" }).attrs).toEqual({ pageId: "p-1", title: "Title" });
+    expect(page({ pageId: "p-1", href: "https://notes.example/page/p-1" }).attrs).toEqual({ pageId: "p-1", title: null });
     // One that names another page than it leads to, and one of a server where the same ID is another page.
     for (const href of ["https://notes.example/page/p-2", "https://other.example/page/p-1"]) {
       expect([page({ pageId: "p-1", href }).text, page({ pageId: "p-1", href }).marks[0]!.attrs.href]).toEqual(["Title", href]);
@@ -560,18 +560,20 @@ describe("a copy", () => {
     expect(copied.fragment + copied.html).not.toMatch(/secret-id/);
   });
 
-  test("a page has its title of now, where that is known", () => {
+  test("a link to a page is copied with the title of now where that is known, and pasted as the page alone", () => {
     const copied = page(
       p(["pageLink", { pageId: "p-1", title: "Plans" }], ["pageLink", { pageId: "renamed", title: "Old" }], ["pageLink", { title: "Gone" }], "x"),
     ).all()!;
-    expect(copied.fragment + copied.html).not.toMatch(/Old/);
+    // For another server or app the title is the link's words. The one stored with a link says nothing.
+    expect(copied.fragment + copied.html).not.toMatch(/Old|Plans/);
+    for (const part of [copied.fragment, copied.html]) expect(part).toMatch(/New name/);
     expect(
       both(copied)
         .content.firstChild!.content.content.slice(0, 3)
         .map(({ attrs }) => attrs),
     ).toEqual([
-      { pageId: "p-1", title: "Plans" },
-      { pageId: "renamed", title: "New name" },
+      { pageId: "p-1", title: null },
+      { pageId: "renamed", title: null },
       { pageId: null, title: "Gone" },
     ]);
   });

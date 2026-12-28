@@ -293,7 +293,7 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
           method: "POST",
           body: { workspaceId: ctx.workspaceId, parentId: ctx.pageId, title: "", linkInParent: false },
         });
-        e.chain().focus().insertPageLink({ pageId: res.page.id, title: "" }).run();
+        e.chain().focus().insertPageLink({ pageId: res.page.id }).run();
         ctx.onPageCreated();
       },
       "subpage",
@@ -607,7 +607,7 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
 
 function pageItem(page: PageSummary | SearchResult, hint = "") {
   return item(pageTitle(page.title), hint, <PageGlyph icon={page.icon} kind={page.kind} pageType={page.pageType} size={16} />, (e, r) =>
-    e.chain().focus().deleteRange(r).insertPageLink({ pageId: page.id, title: page.title }).run(),
+    e.chain().focus().deleteRange(r).insertPageLink({ pageId: page.id }).run(),
   );
 }
 

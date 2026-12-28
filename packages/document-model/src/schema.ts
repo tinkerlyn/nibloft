@@ -8,7 +8,8 @@ const inlineAtom = { group: "inline", inline: true, atom: true, selectable: true
 const inlineAtomNodes = {
   linkChip: { ...inlineAtom, draggable: true, attrs: { href: { default: "" }, title: { default: "" }, icon: { default: null } } },
   mathInline: { ...inlineAtom, attrs: { latex: { default: "" } } },
-  pageLink: { ...inlineAtom, attrs: { pageId: { default: null }, title: { default: "" } } },
+  // The ID alone is stored: each reader's app looks the title up. Only a link without an ID keeps the words it had.
+  pageLink: { ...inlineAtom, attrs: { pageId: { default: null }, title: { default: null } } },
   dateMention: {
     ...inlineAtom,
     attrs: { id: { default: null }, date: { default: null }, reminder: { default: null }, remindAt: { default: null }, remindUser: { default: null } },

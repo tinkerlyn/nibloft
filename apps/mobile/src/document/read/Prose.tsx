@@ -7,7 +7,7 @@ import type { tIn } from "../../reuse/i18n";
 import { documentPlugin } from "../../plugins/fallback/document";
 import type { PluginCatalog } from "../../plugins/fallback/catalog";
 import type { cardPreviews } from "./cardPreview";
-import { linkTarget, type LinkTarget, type Prose, type Span } from "./model";
+import { linkTarget, pageLinkLabel, type LinkTarget, type PageTitles, type Prose, type Span } from "./model";
 
 export type Translate = (key: Parameters<typeof tIn>[1], values?: Parameters<typeof tIn>[2]) => string;
 
@@ -18,8 +18,8 @@ export type Reader = {
   locale: Parameters<typeof formatMentionDate>[2];
   dateOrder?: Parameters<typeof formatMentionDate>[3];
   pageId: string;
-  /** Current account catalog. The downloaded document can predate a rename. */
-  pages?: ReadonlyMap<string, { title: string }>;
+  /** What this iPad calls a page: a Document names the pages it links to by their IDs alone. */
+  pageTitle?: PageTitles;
   /** Opens a page of this account in the same pane, at a block of it if one is named. Absent where no shell can navigate. */
   openPage?: (pageId: string, block?: string) => void;
   /** Shows a block of this page, by its key: an entry of the contents block. Absent where the page itself is not shown. */
@@ -112,7 +112,7 @@ function spanText(span: Span, reader: Reader, key: number, inherited: Inherited)
           onLongPress={held}
           style={[styles.page, { textDecorationColor: colors.separatorStrong[scheme] }]}
         >
-          {(pageId && reader.pages?.get(pageId)?.title.trim()) || span.title.trim() || reader.t("common.untitled")}
+          {pageLinkLabel(span, reader.pageTitle, reader.t)}
         </Text>
       );
     }

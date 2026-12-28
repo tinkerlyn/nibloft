@@ -86,9 +86,8 @@ describe("what a choice puts in the text", () => {
   it("a person, a group and a page, by their IDs", () => {
     expect(node("ann", "Ann Example")).toEqual({ name: "userMention", attrs: { id: "new", userId: "u0", groupId: null, name: "Ann Example", by: "me" } });
     expect(node("choir", "Choir")).toEqual({ name: "userMention", attrs: { id: "new", userId: null, groupId: "g0", name: "Choir", by: "me" } });
-    expect(node("plans", "Plans")).toEqual({ name: "pageLink", attrs: { pageId: "plans", title: "Plans" } });
-    // The stored title stays empty: "Untitled" is what each reader's language calls it.
-    expect(node("", "Untitled")).toEqual({ name: "pageLink", attrs: { pageId: "blank", title: " " } });
+    expect(node("plans", "Plans")).toEqual({ name: "pageLink", attrs: { pageId: "plans" } });
+    expect(node("", "Untitled")).toEqual({ name: "pageLink", attrs: { pageId: "blank" } });
   });
 
   it("a date without a reminder, and one with a reminder for the person who writes", () => {
