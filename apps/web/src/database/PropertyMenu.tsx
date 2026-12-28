@@ -1,4 +1,5 @@
 import { useContext, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { ArrowRightLeft, EyeOff, Plus, Trash2, X } from "lucide-react";
 import {
   buttonConfigSchema,
@@ -25,6 +26,9 @@ import {
   type PropertyConfig,
   type PropertyType,
 } from "@nibloft/shared";
+import { canHoldOne, featuresUsing, type SetPropertyMeaning, type SeveralEntries } from "@nibloft/shared/property-meanings";
+import { ApiError } from "../lib/api";
+import { toastError } from "../components/Toasts";
 import { colorLabel, CURRENCIES, OPTION_CLASSES, typeLabel } from "./format";
 import { useDatabase } from "./hooks";
 import { pageTitle } from "../lib/tree";
@@ -41,6 +45,7 @@ export function PropertyMenu({
   onRename,
   onChangeType,
   onChangeConfig,
+  onSetMeaning,
   onHide,
   onDelete,
 }: {
@@ -51,6 +56,7 @@ export function PropertyMenu({
   onRename: (name: string) => void;
   onChangeType: (type: PropertyType) => void;
   onChangeConfig: (config: PropertyConfig) => void;
+  onSetMeaning: (change: SetPropertyMeaning) => Promise<unknown>;
   onHide?: () => void;
   onDelete: () => void;
 }) {
@@ -81,7 +87,8 @@ export function PropertyMenu({
           disabled={prop.type === "title" || STRUCTURAL_TYPES.includes(prop.type)}
           onChange={(e) => {
             const next = e.target.value as PropertyType;
-            if (confirm(t("property.confirmType", { name: prop.name, type: typeLabel(next) }))) onChangeType(next);
+            const ends = prop.config.single ? t("property.oneEntryEnds") : "";
+            if (confirm(withUse(prop, t("property.confirmType", { name: prop.name, type: typeLabel(next) }), ends))) onChangeType(next);
           }}
         >
           {(prop.type === "title" || STRUCTURAL_TYPES.includes(prop.type) ? [prop.type] : CREATABLE_TYPES.filter((t) => !STRUCTURAL_TYPES.includes(t))).map((t) => (
@@ -169,6 +176,7 @@ export function PropertyMenu({
         </label>
       )}
       {prop.type === "relation" && <RelationInfo prop={prop} />}
+      {canHoldOne(prop) && <OneEntryOnly prop={prop} onSetMeaning={onSetMeaning} />}
       {prop.type === "rollup" && <RollupSettings prop={prop} properties={properties} onChange={onChangeConfig} field={field} />}
       {prop.type === "date" && (
         <label className="flex items-center gap-2 px-1">
@@ -186,13 +194,80 @@ export function PropertyMenu({
         )}
         {prop.type !== "title" && (
           <button
-            onClick={() => confirm(t("property.confirmDelete", { name: prop.name })) && onDelete()}
+            onClick={() => confirm(withUse(prop, t("property.confirmDelete", { name: prop.name }))) && onDelete()}
             className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
           >
             <Trash2 size={14} /> {t("property.delete")}
           </button>
         )}
       </div>
+    </div>
+  );
+}
+
+/** A question about a column, followed by what else ends with it: its settings, and the features that use it. */
+function withUse(prop: DatabaseProperty, question: string, ends = "") {
+  const features = featuresUsing(prop).map((feature) => t(`property.usedBy.${feature}`));
+  return [question, ends, features.length ? t("property.usedBy", { features: features.join(", ") }) : ""].filter(Boolean).join("\n\n");
+}
+
+/** "One entry only", for people and relations. Turning it on names the rows that have more, and asks what to do with them. */
+function OneEntryOnly({ prop, onSetMeaning }: { prop: DatabaseProperty; onSetMeaning: (change: SetPropertyMeaning) => Promise<unknown> }) {
+  const [several, setSeveral] = useState<SeveralEntries | null>(null);
+  const [busy, setBusy] = useState(false);
+  const change = async (input: SetPropertyMeaning) => {
+    setBusy(true);
+    setSeveral(null);
+    try {
+      await onSetMeaning(input);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "several_entries" && err.data) setSeveral(err.data as SeveralEntries);
+      else toastError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="space-y-1">
+      <label className="flex items-center gap-2 px-1">
+        <input type="checkbox" checked={!!prop.config.single} disabled={busy} onChange={(e) => void change({ single: e.target.checked })} />
+        {t("property.oneEntry")}
+      </label>
+      {prop.config.single && <p className="px-1 text-xs text-neutral-500">{t("property.oneEntryHelp")}</p>}
+      {several && (
+        <div role="alert" className="space-y-1 rounded border border-neutral-200 p-2 text-xs dark:border-neutral-700">
+          <p>{t("error.severalEntries", { name: prop.name, count: several.total })}</p>
+          <ul className="max-h-40 overflow-y-auto">
+            {several.rows.map((row) => (
+              <li key={row.id} className="flex items-baseline justify-between gap-2 py-0.5">
+                {row.trashed ? (
+                  <span className="truncate">
+                    {pageTitle(row.title)} <span className="text-neutral-500">({t("trash.title")})</span>
+                  </span>
+                ) : (
+                  <Link to={`/page/${row.id}`} className="truncate underline">
+                    {pageTitle(row.title)}
+                  </Link>
+                )}
+                <span className="shrink-0 text-neutral-500">{row.entries}</span>
+              </li>
+            ))}
+          </ul>
+          {several.total > several.rows.length && <p>{t("property.oneEntryMore", { count: several.total - several.rows.length })}</p>}
+          <div className="flex flex-wrap gap-1 pt-1">
+            <button
+              type="button"
+              onClick={() => void change({ single: true, keep: "first" })}
+              className="rounded bg-neutral-900 px-2 py-1 text-white hover:bg-neutral-700 dark:bg-white dark:text-neutral-900"
+            >
+              {t("property.oneEntryKeepFirst")}
+            </button>
+            <button type="button" onClick={() => setSeveral(null)} className="rounded px-2 py-1 hover:bg-neutral-100 dark:hover:bg-neutral-800">
+              {t("common.cancel")}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

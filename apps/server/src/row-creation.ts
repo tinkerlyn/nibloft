@@ -1,5 +1,6 @@
 import { and, eq, isNull, placeholder, sql } from "drizzle-orm";
 import { matchTitle, t, type CellValue, type DatabaseProperty, type KnownPageType, type PageRole } from "@nibloft/shared";
+import { holdsOne } from "@nibloft/shared/property-meanings";
 import type { DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
 import { listProperties, listRowPages, optionValueById, syncTwin, validateValues } from "./databases.js";
@@ -11,7 +12,7 @@ import { nextPosition } from "./pages.js";
 import { catalogReorder } from "./mobile/catalog/reorder.js";
 import { requirePageRole } from "./permissions.js";
 import { requirePluginRequestPage } from "./plugin-policy.js";
-import { checkRoleLinks, keepOneParent, shiftDependents } from "./subitems.js";
+import { checkRoleLinks, shiftDependents } from "./subitems.js";
 
 export function requireDatabase(db: DbLike, userId: string, id: string, min: PageRole, opts: { structure?: boolean; includeTrashed?: boolean } = {}) {
   const access = requirePageRole(db, userId, id, min, opts);
@@ -40,21 +41,6 @@ export function valuesByIds(properties: DatabaseProperty[], values: Record<strin
   return out;
 }
 
-/** After a row's links were written: a row given as a sub-item leaves its previous parent. */
-export function afterRoleLinks(
-  tx: DbLike,
-  databaseId: string,
-  properties: DatabaseProperty[],
-  rowId: string,
-  values: Record<string, CellValue>,
-  before: Record<string, CellValue> = {},
-) {
-  const children = properties.find((p) => p.type === "relation" && p.config.role === "children");
-  if (!children || !(children.id in values)) return;
-  const list = (v: CellValue | undefined) => (Array.isArray(v) ? (v as string[]) : []);
-  keepOneParent(tx, databaseId, properties, rowId, list(before[children.id]), list(values[children.id]));
-}
-
 /** Writing a relation needs edit access for a backlink and read access for a one-way link. */
 export const canWriteRelation = (db: DbLike, userId: string, prop: DatabaseProperty) => {
   const { databaseId, twinPropertyId } = prop.config;
@@ -81,8 +67,8 @@ export const inaccessibleRelations = (db: DbLike, userId: string, properties: Da
 
 /**
  * Relation cells of a new row added from a view filtered on them ("Course contains Biological psychology"): the rows
- * of the related database matching the filters' texts. Columns already given, texts that match no row or several, and
- * databases the user can't link to are left out, so the row is still created.
+ * of the related database matching the filters' texts. Columns already given, texts that match no row or several,
+ * databases the user can't link to, and two rows for a column that takes one are left out, so the row is still created.
  */
 const linkedByTitle = (
   db: DbLike,
@@ -98,7 +84,7 @@ const linkedByTitle = (
     if (!canWriteRelation(db, userId, prop)) continue;
     const candidates = listRowPages(db, prop.config.databaseId).filter((row) => row.id !== id);
     const ids = [...new Set(texts.map((text) => matchTitle(text, candidates)).filter((id): id is string => !!id))];
-    if (ids.length) out[prop.id] = ids;
+    if (ids.length && !(ids.length > 1 && holdsOne(prop))) out[prop.id] = ids;
   }
   return out;
 };
@@ -191,7 +177,6 @@ export function finishRow(tx: DbLike, input: NewRow, properties: DatabasePropert
     const targets = values[p.id];
     if (p.type === "relation" && Array.isArray(targets)) syncTwin(tx, p, input.id, [], targets as string[]);
   }
-  afterRoleLinks(tx, input.databaseId, properties, input.id, values);
   if (input.after !== undefined) placeRow(tx, input.databaseId, input.id, input.after);
   settleKeys(tx, input.databaseId, [input.id]);
 }
@@ -242,7 +227,6 @@ export function writeRowEdit(tx: DbLike, userId: string, databaseId: string, row
   for (const p of properties) {
     if (p.type === "relation" && p.id in values) syncTwin(tx, p, rowId, (before[p.id] as string[] | null) ?? [], (props[p.id] as string[] | null) ?? []);
   }
-  afterRoleLinks(tx, databaseId, properties, rowId, values, before);
   // Rows waiting on this one follow its dates, when the database asks for it.
   shiftDependents(tx, databaseId, properties, rowId, before, props);
   settleKeys(tx, databaseId, [rowId]);

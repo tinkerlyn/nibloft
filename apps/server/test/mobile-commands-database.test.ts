@@ -1364,3 +1364,67 @@ it("rejects deeply nested and oversized opaque button JSON before the parsed fal
   expect(mobileDatabaseCommandSchema.safeParse(update({ button: { ...original.button, description: tooMuchText } })).success).toBe(false);
   expect(mobileDatabaseCommandSchema.safeParse(update({ button: { ...original.button, [tooMuchText]: true } })).success).toBe(false);
 });
+
+it("sets what a column means through its own command, and an ordinary change leaves it", async () => {
+  const db = await database();
+  const who = await property(db, { name: "Assignee", type: "person" });
+  const p = { id: who, databaseId: db };
+  const stored = () => app.db.select().from(databaseProperties).where(eq(databaseProperties.id, who)).get()!.config;
+  const target = await applied(
+    command("property.setMeaning", { ...p, single: true, meaning: ["task.assignee"] }, bases(await propertyRevision(who, db), "property")),
+  );
+  expect(target.fields.property!.value).toMatchObject({ config: { single: true, meaning: ["task.assignee"] } });
+
+  await applied(command("property.update", { ...p, name: "Who", config: {} }, bases(await propertyRevision(who, db), "property")));
+  expect(stored()).toMatchObject({ single: true, meaning: ["task.assignee"] });
+  await applied(command("property.update", { ...p, config: { meaning: ["tracker.owner"] } }, bases(await propertyRevision(who, db), "property")));
+  expect(stored()).toMatchObject({ single: true, meaning: ["task.assignee"] });
+
+  // Two entries are refused, naming the cell.
+  const me = await owner.id();
+  const other = await (await inviteUser(app, owner, { name: "Alice", email: "alice@example.test", password: "alice-passphrase" })).id();
+  const rowId = await row(db, "Task", { [who]: [me] });
+  const field = `p:${who}`;
+  const base = async () => bases(await revise(rowId), field);
+  expect((await outcomes([command("row.setCells", { id: rowId, databaseId: db, values: { [who]: [me, other] } }, await base())]))[0]).toMatchObject({
+    outcome: "refused",
+    reason: "validation",
+    cell: { rowId, propertyId: who },
+  });
+  await applied(command("row.setCells", { id: rowId, databaseId: db, values: { [who]: [other] } }, await base()));
+
+  await applied(command("property.update", { ...p, type: "text" }, bases(await propertyRevision(who, db), "property", "cells")));
+  expect(stored()).not.toHaveProperty("meaning");
+  expect(stored()).not.toHaveProperty("single");
+});
+
+it("asks before cells are cut down to one entry, needs the cells the person saw, and the right to do it", async () => {
+  const db = await database();
+  const who = await property(db, { name: "Assignee", type: "person" });
+  const me = await owner.id();
+  const guest = await inviteUser(app, owner, { name: "Alice", email: "alice@example.test", password: "alice-passphrase" });
+  const rowId = await row(db, "Task", { [who]: [me, await guest.id()] });
+  const p = { id: who, databaseId: db };
+  const cell = () => (app.db.select().from(pages).where(eq(pages.id, rowId)).get()!.props as Record<string, unknown>)[who];
+  const seen = await propertyRevision(who, db);
+  expect((await outcomes([command("property.setMeaning", { ...p, single: true }, bases(seen, "property"))]))[0]).toMatchObject({
+    outcome: "refused",
+    reason: "validation",
+  });
+  // Without the cells' revision, or with an old one, nothing is cut.
+  expect((await outcomes([command("property.setMeaning", { ...p, single: true, keep: "first" }, bases(seen, "property"))]))[0]!.outcome).not.toBe("applied");
+  ok(await owner.patch(web(db, `/rows/${rowId}`), { values: { [who]: [await guest.id(), me] } }));
+  expect((await outcomes([command("property.setMeaning", { ...p, single: true, keep: "first" }, bases(seen, "property", "cells"))]))[0]!.outcome).toBe(
+    "conflicted",
+  );
+  expect(cell()).toHaveLength(2);
+  await applied(command("property.setMeaning", { ...p, single: true, keep: "first" }, bases(await propertyRevision(who, db), "property", "cells")));
+  expect(cell()).toEqual([await guest.id()]);
+
+  const stranger = await device(guest);
+  expect(
+    (await outcomes([command("property.setMeaning", { ...p, single: false }, bases(await propertyRevision(who, db), "property"))], stranger))[0],
+  ).toMatchObject({
+    outcome: "refused",
+  });
+});

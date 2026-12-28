@@ -28,8 +28,8 @@ export const email = "person@example.test";
 const discovery = {
   issuer,
   instanceId,
-  contractVersion: 1,
-  minContractVersion: 1,
+  contractVersion: 3,
+  minContractVersion: 3,
   version: "1.0.0",
   oauthMetadataUrl: issuer + "/.well-known/oauth-authorization-server",
   sourceCodeUrl: "https://code.example.test/nibloft",
@@ -85,7 +85,7 @@ export async function ipad() {
   cleanup.push(() => removeTestTempDir(root));
   let catalog = JSON.stringify({
     version: 1,
-    profiles: [{ profile: { issuer, instanceId, contractVersion: 1, descriptor: discovery }, retired: false }],
+    profiles: [{ profile: { issuer, instanceId, contractVersion: 3, descriptor: discovery }, retired: false }],
     accounts: [account, neighbour].map((identity) => ({ identity, status: "active" })),
   });
   const keychain = new Map<string, Credentials>(

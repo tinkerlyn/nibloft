@@ -6,6 +6,7 @@ import type { FormulaResult } from "./formula.js";
 import { VIEW_TYPES, viewFilterSchema, viewSortSchema, type ViewFilter, type ViewSort, type ViewType } from "./views.js";
 import { t } from "./i18n/index.js";
 import { buttonConfigSchema } from "./buttons.js";
+import { propertyMeaningSettingsSchema } from "./property-meanings.js";
 
 export const PROPERTY_TYPES = [
   "title",
@@ -130,6 +131,10 @@ export const propertyConfigSchema = z
     role: z.enum(["parent", "children", "blocks", "blockedBy"]).optional(),
     /** relation with the "blocks" role: moving a row's dates moves the rows it blocks by as many days. */
     shiftDependents: z.boolean().optional(),
+    /** relation, person: one entry only. With `meaning`, set in a way of its own, see property-meanings.ts. */
+    single: propertyMeaningSettingsSchema.shape.single,
+    /** What the column is for Nibloft, whatever its name. Read it with `rolesOf` only. */
+    meaning: propertyMeaningSettingsSchema.shape.meaning,
     /** rollup: relation of this database to follow */
     relationPropertyId: z.string().min(1).optional(),
     /** rollup: property of the related database to compute */

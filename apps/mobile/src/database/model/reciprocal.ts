@@ -1,10 +1,10 @@
-import type { CellValue, DatabaseProperty } from "../../reuse/database";
+import { holdsOne, type CellValue, type DatabaseProperty } from "../../reuse/database";
 import type { ReadTransaction, Task } from "../../storage";
 import { overlayRow, rowCommands } from "./overlay";
 import { frameBodies, frameKey, type ProjectionState } from "./replica";
 import type { RowFrame } from "./types";
 
-type Links = { add: string[]; remove: string[] };
+type Links = { add: string[]; remove: string[]; /** The column takes one entry: an added link replaces the one there. */ one?: true };
 export type Reciprocal = Map<string, Record<string, Links>>;
 
 const ids = (v: CellValue | undefined): string[] => (Array.isArray(v) ? v.filter((id): id is string => typeof id === "string") : []);
@@ -12,8 +12,9 @@ const ids = (v: CellValue | undefined): string[] => (Array.isArray(v) ? v.filter
 export function applyReciprocal(frame: RowFrame | undefined, changes?: Record<string, Links>): RowFrame | undefined {
   if (!frame || !changes) return frame;
   const values = { ...frame.row.values };
-  for (const [property, { add, remove }] of Object.entries(changes)) {
-    const linked = [...new Set([...ids(values[property]).filter((id) => !remove.includes(id)), ...add])];
+  for (const [property, { add, remove, one }] of Object.entries(changes)) {
+    const all = [...new Set([...ids(values[property]).filter((id) => !remove.includes(id)), ...add])];
+    const linked = one && add.length ? all.slice(-1) : all;
     values[property] = linked.length ? linked : null;
   }
   return { ...frame, row: { ...frame.row, values } };
@@ -63,7 +64,7 @@ export function* reciprocalEdits(tx: ReadTransaction, state: ProjectionState, pr
           if (!action) continue;
           let patch = changes.get(id);
           if (!patch) changes.set(id, (patch = Object.create(null) as Record<string, Links>));
-          (patch[prop.id] ??= { add: [], remove: [] })[action].push(target);
+          (patch[prop.id] ??= { add: [], remove: [], ...(holdsOne(prop) && { one: true as const }) })[action].push(target);
         }
       }
     }

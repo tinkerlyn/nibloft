@@ -2,12 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { changeDate, dateDraft, dateValue, formatPickerDay, todayForPicker } from "../../src/database/cells/advanced/date";
 import { parseAdvancedDraft } from "../../src/database/cells/advanced/draft";
 import { personChoice } from "../../src/database/cells/advanced/people";
-import { advancedCells, linkChoice, scopedCellReason } from "../../src/database/cells/advanced/registry";
+import { advancedCells, linkChoice, linkLimit, scopedCellReason } from "../../src/database/cells/advanced/registry";
 import { cellFormat, cellWriteReason, formatCell } from "../../src/database/cells/core/value";
 import { ConnectionError } from "../../src/connection/errors";
 import type { ViewInfo } from "../../src/database/model";
 import { relationWindowSize } from "../../src/database/model/relationChoices";
-import { formatDate, intlLocale, LOCALES, tIn, valueSchema, type MobileDatabaseFrame } from "../../src/reuse/database";
+import { formatDate, intlLocale, LOCALES, tIn, valueSchema, type DatabaseProperty, type MobileDatabaseFrame } from "../../src/reuse/database";
 import { dataset, device, fakeProjection, follow, linkedRow, property, relation, row, selection, target } from "./fixture";
 
 vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
@@ -89,6 +89,12 @@ it("uses the browser's empty and ordered list values, a single parent, and the s
       500,
     ),
   ).toBeUndefined();
+});
+
+it("takes one entry in a column with one entry only, and in a parent column", () => {
+  const limit = (type: DatabaseProperty["type"], config: DatabaseProperty["config"] = {}) => linkLimit({ type, config });
+  expect([limit("person"), limit("relation"), limit("relation", { role: "children" })]).toEqual([100, 500, 500]);
+  expect([limit("person", { single: true }), limit("relation", { single: true }), limit("relation", { role: "parent" })]).toEqual([1, 1, 1]);
 });
 
 it("registers advanced editors, preserves database-lock editing, and refuses marked, read-only and single-row guest cells", () => {
@@ -225,7 +231,7 @@ it("refuses direct edits that bypass the person, one-parent and projected-row pi
   await expect(model.setCells(selection, "source-row", { who: ["previous-member", "someone-unknown"] }, { checkAdvancedChoices: true })).rejects.toThrow(
     "person is unavailable",
   );
-  await expect(model.setCells(selection, "source-row", { parent: ["target-a", "another"] }, { checkAdvancedChoices: true })).rejects.toThrow("one parent");
+  await expect(model.setCells(selection, "source-row", { parent: ["target-a", "another"] }, { checkAdvancedChoices: true })).rejects.toThrow("one entry");
   await expect(model.setCells(selection, "source-row", { parent: ["another"] }, { checkAdvancedChoices: true })).rejects.toThrow("related row is unavailable");
   await expect(model.setCells(selection, "source-row", { parent: ["target-a"] }, { checkAdvancedChoices: true })).resolves.toBeTruthy();
 });

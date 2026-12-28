@@ -14,6 +14,7 @@ import {
 } from "./databases.js";
 import { mobileCatalogWatermarkSchema, mobileCommandFieldRevisionSchema as revision } from "./mobile-catalog.js";
 import { localeSchema, updateMeInput } from "./auth.js";
+import { setPropertyMeaningInput } from "./property-meanings.js";
 import { BUILTIN_TEMPLATES } from "./gallery.js";
 import { emailPrefsInput } from "./mail.js";
 import { readerPreferencesInput } from "./annotations.js";
@@ -139,6 +140,7 @@ export const mobileDatabaseCommandSchema = z.discriminatedUnion("type", [
         config: propertyUpdateConfig.optional(),
       }),
   ),
+  command("property.setMeaning", setPropertyMeaningInput.safeExtend(propertyTarget)),
   command("property.delete", z.strictObject(propertyTarget)),
   command("properties.reorder", z.strictObject({ id, propertyIds: z.array(id).min(1).max(128) })),
   command(

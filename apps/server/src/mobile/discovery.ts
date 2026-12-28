@@ -76,8 +76,8 @@ export const mobileDiscoveryRoutes: FastifyPluginAsync<{ describe: () => MobileA
       const { pageTypes } = pageTypeCapabilities(app.db);
       const advertisement = describe();
       const { body, tag } = answer({
-        contractVersion: 2,
-        minContractVersion: 2,
+        contractVersion: 3,
+        minContractVersion: 3,
         issuer,
         oauthMetadataUrl: `${issuer}${OAUTH_SERVER_METADATA_PATH}`,
         instanceId,
