@@ -52,6 +52,17 @@ it("shows a public view's rows as the server filtered and ordered them", () => {
   expect(html).not.toContain("Of another view");
 });
 
+it("marks a blocked row in a public table also when it doesn't show the column of the other direction", () => {
+  const link = (role: "blockedBy" | "blocks", twinPropertyId: string, position: number) =>
+    ({ id: role, name: role, type: "relation", config: { databaseId: "db", role, twinPropertyId }, position }) as DatabaseData["properties"][number];
+  const [blockedBy, blocks] = [link("blockedBy", "blocks", 1), link("blocks", "blockedBy", 2)];
+  const marks = (more: Partial<DatabaseData>, shown = [blockedBy]) =>
+    render({ ...data, properties: [...data.properties, ...shown], ...more }).match(/aria-label="Blocked by [^"]*"/g);
+  expect(marks({ blockers: { a: ["b"] } })).toEqual(['aria-label="Blocked by Second"']);
+  expect(marks({ blockers: { a: ["b"] } }, [blockedBy, blocks])).toEqual(['aria-label="Blocked by Second"']);
+  expect(marks({})).toBeNull();
+});
+
 it("renders a database without any published view", () => {
   expect(render({ ...data, views: [], rows: [] })).not.toContain("First");
 });

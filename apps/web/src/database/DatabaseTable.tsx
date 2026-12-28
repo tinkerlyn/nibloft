@@ -354,7 +354,8 @@ export function TableView({
     sorted,
     rowHref,
     fileUrl,
-    dependencies: !!dependencyProps(data.properties),
+    // A public page may show one of the two columns only: there the server says what is blocked.
+    dependencies: !!dependencyProps(data.properties) || !!data.blockers,
     fence: `${lossGeneration()} ${sessionStamp()}`,
     locale: intlLocale(),
     on,
