@@ -56,6 +56,8 @@ export function ColumnEditor({
   const typeName = useTypeName();
   const { id, name, type, config } = property;
   const at = properties.indexOf(property);
+  // Said before the relation goes that an ID column counts by.
+  const pauses = properties.some((other) => other.config.numberBy?.relationPropertyId === id) ? t("numberPer.ends", { name }) : "";
   const set = (patch: Partial<PropertyConfig>) =>
     void change((current) => {
       if (current.type !== type) throw new PropertyEditError("changed", "The type of the property changed.");
@@ -81,7 +83,7 @@ export function ColumnEditor({
   // The two columns of a kind of link go together.
   const otherSide = config.role && properties.find((p) => p.id !== id && p.id === config.twinPropertyId);
   const remove = () =>
-    Alert.alert(t("property.delete"), withUse(property, t("property.confirmDelete", { name }), t, otherSide ? t("linkKinds.deletedWith", { name: otherSide.name }) : ""), [
+    Alert.alert(t("property.delete"), withUse(property, t("property.confirmDelete", { name }), t, otherSide ? t("linkKinds.deletedWith", { name: otherSide.name }) : pauses), [
       { text: t("common.cancel"), style: "cancel" },
       { text: t("common.delete"), style: "destructive", onPress: () => void change((current) => ({ kind: "delete", expected: current })) },
     ]);
@@ -124,7 +126,7 @@ export function ColumnEditor({
             </SettingsGroup>
           )}
           <NumberSettings property={property} set={set} open={open} />
-          {type === "unique_id" && (
+          {type === "unique_id" && !config.numberBy && (
             <View style={styles.field}>
               <SavedField
                 label={t("property.prefix")}
@@ -145,7 +147,7 @@ export function ColumnEditor({
             </View>
           )}
           {type === "relation" && <RelationInfo config={config} choices={choices} />}
-          {canHoldOne(property) && <OneEntryOnly {...{ model, selection, property, change, openRow }} />}
+          {canHoldOne(property) && <OneEntryOnly {...{ model, selection, property, pauses, change, openRow }} />}
           {type === "rollup" && <RollupFields config={config} choices={choices} open={open} save={(next) => set(next)} />}
           {type === "date" && (
             <SettingsGroup>
@@ -348,12 +350,15 @@ function OneEntryOnly({
   model,
   selection,
   property,
+  pauses,
   change,
   openRow,
 }: {
   model: DatabaseModel;
   selection: DatabaseSelection;
   property: DatabaseProperty;
+  /** What ends without the limit, asked about first. */
+  pauses: string;
   change: ChangeColumn;
   openRow?: (id: string) => void;
 }) {
@@ -369,10 +374,17 @@ function OneEntryOnly({
     else await change((current) => ({ kind: "meaning", expected: current, change: { single, ...(keep && { keep }) } }));
     setBusy(false);
   };
+  const choose = (single: boolean) => {
+    if (single || !pauses) return void apply(single);
+    Alert.alert(t("property.oneEntry"), pauses, [
+      { text: t("common.cancel"), style: "cancel" },
+      { text: t("twoFactor.disable"), onPress: () => void apply(false) },
+    ]);
+  };
   return (
     <View style={styles.field}>
       <SettingsGroup>
-        <SwitchRow label={t("property.oneEntry")} value={!!config.single} disabled={busy} change={(single) => void apply(single)} last />
+        <SwitchRow label={t("property.oneEntry")} value={!!config.single} disabled={busy} change={choose} last />
       </SettingsGroup>
       {config.single && <Note>{t("property.oneEntryHelp")}</Note>}
       {several && (

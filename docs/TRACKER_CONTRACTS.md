@@ -3,7 +3,7 @@
 **Work in progress: filled in as the packages land.** Nibloft is getting what a tracker for projects needs: keys such as
 `WEB-12`, page layouts, links between items, an activity list, projects shared on their own. That is built in many
 packages, several of which change the same format. This page fixes those formats before anything is built on them.
-**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C28.1, C28.2.
+**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C2.1, C28.1, C28.2.
 
 Codes such as C20 are the names of packages in the plan for this work, which isn't part of the repository. A
 **Decision** is a point the plan left open, or where the code or a limit speaks against the plan; the reason stands

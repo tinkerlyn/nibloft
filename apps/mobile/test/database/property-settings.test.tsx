@@ -387,6 +387,26 @@ it("moves a column in the database's order and deletes it after a question", asy
   expect(has("B, " + t("type.text"))).toBe(false);
 });
 
+it("asks before the relation goes that an ID column counts by, and offers that column no prefix", async () => {
+  const s = await sheet([
+    property("project", "relation", "Project", { databaseId: target.databaseId, single: true }),
+    property("number", "unique_id", "Number", { numberBy: { relationPropertyId: "project", keyPropertyId: "short" } }),
+  ]);
+  const ends = t("numberPer.ends", { name: "Project" });
+  await press("Number, " + t("type.unique_id"));
+  await element("input", t("property.name"));
+  expect(find("input", t("property.prefix"))).toBeUndefined();
+  await press(t("common.back"));
+  await press("Project, " + t("type.relation"));
+  await press(t("property.delete"));
+  expect(native.alert.mock.calls.at(-1)?.[1]).toContain(ends);
+  await toggle(t("property.oneEntry"), false);
+  expect(native.alert.mock.calls.at(-1)?.[1]).toBe(ends);
+  expect(await s.commands()).toEqual([]);
+  await answer(t("twoFactor.disable"));
+  await s.queues({ type: "property.setMeaning", payload: { id: "project", single: false } });
+});
+
 it("hides a column in the view that is on screen, but not one the server doesn't have yet", async () => {
   const s = await sheet([property("a", "text", "A")]);
   await press("A, " + t("type.text"));

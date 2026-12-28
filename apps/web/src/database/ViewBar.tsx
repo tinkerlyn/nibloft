@@ -1,4 +1,4 @@
-import { Fragment, lazy, Suspense, useState, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, useState } from "react";
 import { captureContentAccess, contentLinkEvents } from "../lib/content-access";
 import {
   ArrowUpDown,
