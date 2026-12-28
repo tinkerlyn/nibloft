@@ -3347,6 +3347,9 @@ export const fr: Messages = {
   "mobileForm.newerButton": "Ce bouton utilise des paramètres que cette version ne peut pas modifier. Modifiez-le dans le navigateur.",
   "mobileForm.unavailable": "La modification des formulaires est indisponible pour cette base de données.",
   "mobileForm.tooLarge": "Ce formulaire est trop volumineux pour être synchronisé depuis l’iPad.",
+  "mobileProperty.numberPerOffline": "« Numéroter par » ne peut être modifié qu’avec une connexion : le serveur compte les lignes et leur donne leurs clés.",
+  "mobileProperty.numberPerFailed": "Impossible de charger ou d’enregistrer ce réglage. Réessayez.",
+  "mobileProperty.numberPerUnsure": "Le serveur n’a pas répondu : il n’est pas certain que ce réglage soit enregistré. Enregistrez à nouveau : rien ne sera fait deux fois.",
   "mobileProperty.position": "Position dans la base",
   "mobileProperty.reorder": "Ordre des colonnes",
   "mobileProperty.unavailable": "Les colonnes de cette base ne peuvent pas être modifiées ici pour le moment.",
@@ -4345,6 +4348,8 @@ export const fr: Messages = {
   "automation.creationInterrupted": "Le serveur a redémarré avant la fin de cette automatisation. Certaines actions ont peut-être déjà été exécutées.",
 
   // iPad sidebar
+  "mobileItem.notOnDevice": "Aucun élément avec cette clé n’est sur cet iPad. Connectez-vous à Internet pour chercher aussi sur le serveur.",
+  "mobileItem.otherServer": "Ce lien appartient à un serveur dont vous n’avez aucun compte sur cet iPad.",
   "mobileSearch.offline": "Hors ligne. La recherche plein texte se limite au contenu téléchargé sur cet iPad.",
   "mobileSearch.downloadedOnly": "Le texte n’est recherché que dans les pages téléchargées sur cet iPad.",
   "mobileSearch.failed": "Impossible d’effectuer la recherche sur cet iPad.",

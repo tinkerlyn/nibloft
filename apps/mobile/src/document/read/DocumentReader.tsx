@@ -142,6 +142,7 @@ function ReadBody({ pageId, pages, otherwise, place, scroller: own, access, loca
       pageTitle,
       // A link to a block of this page moves within it.
       openPage: shell ? (id, block) => (block && id === pageId ? jumpTo({ block }) : shell.open(pageAt(id, block))) : undefined,
+      openItem: shell?.openItem,
       showBlock: jumpToKey,
       images,
       previews,

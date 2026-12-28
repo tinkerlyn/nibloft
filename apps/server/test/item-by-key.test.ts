@@ -169,12 +169,12 @@ describe("GET /api/items/by-key/:key", () => {
     expect(await found("TASK-1")).toEqual([]);
   });
 
-  it("answers the signed out, and an iPad's credential, with a refusal", async () => {
+  it("refuses the signed out, and answers an iPad like the browser of the same person", async () => {
     await add();
     ok(await byKey("TASK-1", new Client(app)), 401);
     const headers = bearer((await signInDevice(new Client(app), boris)).access_token);
     const answer = await new Client(app).request("GET", "/api/items/by-key/TASK-1", undefined, headers);
-    expect([answer.statusCode, answer.json().error]).toEqual([403, "mobile_route_not_allowed"]);
+    expect([answer.statusCode, answer.body]).toEqual([200, (await byKey("TASK-1")).body]);
   });
 
   it("keeps a token to its spaces", async () => {

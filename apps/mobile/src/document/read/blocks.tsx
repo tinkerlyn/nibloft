@@ -8,6 +8,7 @@ import { ExternalImage } from "./ExternalImage";
 import { InheritedContext, openLink, ProseText, prosePlugins, typeStyle, useReader, type Reader, type TypeToken } from "./Prose";
 import { codeLanguageLabel, linkTarget, listMarker, pageLinkLabel, pathOf, proseText, type ListItem, type ReadBlock } from "./model";
 import { Spot, useJumpInto } from "./reveal";
+import { itemKeyOf } from "../../search/itemLinks";
 import { blockSpace, headingGap, itemSpace } from "./spacing";
 
 const headingTokens: Record<1 | 2 | 3, TypeToken> = { 1: typography.heading1, 2: typography.heading2, 3: typography.heading3 };
@@ -591,7 +592,7 @@ function LinkCardsBlock({ block }: { block: Extract<ReadBlock, { kind: "linkCard
     <View style={styles.cards}>
       {block.cards.map((card, index) => {
         const path = card.attachmentId ? reader.images.get(card.attachmentId) : null;
-        const target = card.href.startsWith("/") ? linkTarget(card.href) : null;
+        const target = card.href.startsWith("/") || itemKeyOf(card.href) !== undefined ? linkTarget(card.href) : null;
         let host = card.href;
         try {
           host = new URL(card.href).host || card.href;

@@ -38,6 +38,7 @@ export function ColumnEditor({
   openRow,
   open,
   openFormula,
+  openNumberPer,
   openOption,
 }: {
   model: DatabaseModel;
@@ -50,6 +51,7 @@ export function ColumnEditor({
   openRow?: (id: string) => void;
   open: OpenPicker;
   openFormula: () => void;
+  openNumberPer: () => void;
   openOption: (id: string) => void;
 }) {
   const { t } = useAccountPresentation();
@@ -126,6 +128,16 @@ export function ColumnEditor({
             </SettingsGroup>
           )}
           <NumberSettings property={property} set={set} open={open} />
+          {type === "unique_id" && model.numbering.supported() && (
+            <SettingsGroup>
+              <SettingsRow
+                label={t("numberPer.title")}
+                value={config.numberBy ? (properties.find(({ id }) => id === config.numberBy!.relationPropertyId)?.name ?? t("relation.unavailable")) : t("numberPer.all")}
+                press={openNumberPer}
+                last
+              />
+            </SettingsGroup>
+          )}
           {type === "unique_id" && !config.numberBy && (
             <View style={styles.field}>
               <SavedField

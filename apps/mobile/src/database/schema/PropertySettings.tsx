@@ -26,6 +26,7 @@ import { ColumnEditor, RollupFields, useTypeName, type ViewVisibility } from "./
 import { completeRollup, uniqueName, type SchemaChoices } from "./definition";
 import { FormulaEditor } from "./FormulaEditor";
 import { typeLabel } from "./labels";
+import { NumberPer } from "./NumberPer";
 import { OptionEditor } from "./OptionEditors";
 import { optionName } from "./options";
 import type { ProjectedProperty } from "./projection";
@@ -39,7 +40,7 @@ type Props = {
   send: () => void;
   visibility?: ViewVisibility;
   /** Opens one of the database's rows, after the sheet has closed. */
-  openRow?: (id: string) => void;
+  openRow?: (id: string, databaseId?: string) => void;
   /** Opens on this column, as from its header, and closes from there. Without it the sheet starts with all columns. */
   column?: string;
 };
@@ -59,7 +60,7 @@ type Screen =
   | { kind: "list" }
   /** Those that need a choice before they can be made. */
   | { kind: "relation" | "rollup" }
-  | { kind: "column"; id: string; option?: string; formula?: boolean };
+  | { kind: "column"; id: string; option?: string; formula?: boolean; numberPer?: boolean };
 type Picker = { label: string; value: string; options: readonly Choice[]; change: (value: string) => void };
 const list: Screen = { kind: "list" };
 /** Show a search field once a list is longer than this, as in components.md. */
@@ -78,7 +79,7 @@ function PropertySheet({ model, selection, info, online, send, visibility, openR
   const option = screen.kind === "column" && screen.option ? property?.config.options?.find(({ id }) => id === screen.option) : undefined;
   // A column that is gone leaves the list, or nothing if the sheet was opened for it.
   const gone = screen.kind === "column" && !!columns && !property;
-  const first = screen.kind === "list" || gone || (screen.kind === "column" && screen.id === column && !option && !screen.formula);
+  const first = screen.kind === "list" || gone || (screen.kind === "column" && screen.id === column && !option && !screen.formula && !screen.numberPer);
   const goneEntry = gone && screen.id === column;
   useEffect(() => {
     if (goneEntry) close();
@@ -98,7 +99,7 @@ function PropertySheet({ model, selection, info, online, send, visibility, openR
   };
   const back = () => {
     if (picker) setPicker(undefined);
-    else if (screen.kind === "column" && property && (option || screen.formula)) show({ kind: "column", id: screen.id });
+    else if (screen.kind === "column" && property && (option || screen.formula || screen.numberPer)) show({ kind: "column", id: screen.id });
     else if (first) close();
     else show(list);
   };
@@ -205,6 +206,25 @@ function PropertySheet({ model, selection, info, online, send, visibility, openR
                     change={(make) => change(property.id, make)}
                     close={() => setScreen((now) => (now === screen ? { kind: "column", id: property.id } : now))}
                   />
+                ) : screen.numberPer && property.type === "unique_id" ? (
+                  <NumberPer
+                    key={property.id}
+                    model={model}
+                    selection={selection}
+                    property={property}
+                    columns={columns}
+                    online={online}
+                    open={openPicker}
+                    openRow={
+                      openRow &&
+                      ((id, databaseId) => {
+                        close();
+                        openRow(id, databaseId);
+                      })
+                    }
+                    send={send}
+                    close={() => setScreen((now) => (now === screen ? { kind: "column", id: property.id } : now))}
+                  />
                 ) : (
                   <ColumnEditor
                     key={property.id}
@@ -224,6 +244,7 @@ function PropertySheet({ model, selection, info, online, send, visibility, openR
                     }
                     open={openPicker}
                     openFormula={() => show({ kind: "column", id: property.id, formula: true })}
+                    openNumberPer={() => show({ kind: "column", id: property.id, numberPer: true })}
                     openOption={(option) => show({ kind: "column", id: property.id, option })}
                   />
                 )

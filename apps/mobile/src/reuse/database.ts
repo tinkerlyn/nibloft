@@ -204,10 +204,17 @@ export {
   canHoldOne,
   featuresUsing,
   holdsOne,
+  NEXT_NUMBER_MAX,
+  numberingPreviewSchema,
   setMeaning,
   SEVERAL_ENTRIES_MAX,
+  unfitKeysSchema,
   withStoredMeaning,
+  type KeyProblem,
+  type NumberBy,
+  type NumberingPreview,
   type SetPropertyMeaning,
   type SeveralEntries,
+  type UnfitKeys,
 } from "@nibloft/shared/property-meanings";
-export { parseItemKey, projectKeySchema, rowKeyText, spokenKey, type KeyMatch, type RowKeys } from "@nibloft/shared/row-keys";
+export { keyMatchesSchema, parseItemKey, projectKeySchema, rowKeyText, spokenKey, type KeyMatch, type RowKeys } from "@nibloft/shared/row-keys";

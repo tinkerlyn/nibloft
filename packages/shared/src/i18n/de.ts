@@ -3351,6 +3351,9 @@ export const de: Catalogue = {
   "mobileForm.newerButton": "Dieser Button enthält Einstellungen, die diese Version nicht bearbeiten kann. Bearbeite ihn im Browser.",
   "mobileForm.unavailable": "In dieser Datenbank können keine Formulare bearbeitet werden.",
   "mobileForm.tooLarge": "Dieses Formular ist zu groß, um es vom iPad zu synchronisieren.",
+  "mobileProperty.numberPerOffline": "Diese Nummerierung lässt sich nur mit Verbindung ändern: Der Server zählt die Zeilen und gibt ihnen ihre Schlüssel.",
+  "mobileProperty.numberPerFailed": "Die Einstellung konnte nicht geladen oder gespeichert werden. Versuche es noch einmal.",
+  "mobileProperty.numberPerUnsure": "Der Server hat nicht geantwortet, daher ist nicht sicher, ob gespeichert wurde. Speichere noch einmal: Nichts geschieht doppelt.",
   "mobileProperty.position": "Position in der Datenbank",
   "mobileProperty.reorder": "Reihenfolge der Spalten",
   "mobileProperty.unavailable": "Die Spalten dieser Datenbank können hier gerade nicht geändert werden.",
@@ -4349,6 +4352,8 @@ export const de: Catalogue = {
     "Der Server wurde neu gestartet, bevor diese Automatisierung abgeschlossen war. Einige Aktionen wurden möglicherweise bereits ausgeführt.",
 
   // iPad sidebar
+  "mobileItem.notOnDevice": "Auf diesem iPad ist kein Eintrag mit diesem Schlüssel. Stelle eine Verbindung her, um auch auf dem Server zu suchen.",
+  "mobileItem.otherServer": "Dieser Link gehört zu einem Server, für den es auf diesem iPad kein Konto gibt.",
   "mobileSearch.offline": "Offline. Die Volltextsuche ist auf Inhalte beschränkt, die auf dieses iPad geladen wurden.",
   "mobileSearch.downloadedOnly": "Text wird nur in Seiten gesucht, die auf dieses iPad geladen wurden.",
   "mobileSearch.failed": "Die Suche auf diesem iPad ist fehlgeschlagen.",

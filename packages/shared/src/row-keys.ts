@@ -61,6 +61,13 @@ export interface RefusedKey {
   line?: number;
 }
 
+export const refusedKeySchema = z.object({
+  key: z.string(),
+  problem: z.enum(["taken", "twice", "project", "paused", "format"]),
+  column: z.string(),
+  line: z.number().int().positive().optional(),
+}) satisfies z.ZodType<RefusedKey>;
+
 export function keyProblemText({ key, problem, column }: RefusedKey): string {
   switch (problem) {
     case "taken":
@@ -85,6 +92,12 @@ export interface KeyImportPreview {
   without: number;
   problems: RefusedKey[];
 }
+export const keyImportPreviewSchema = z.object({
+  columns: z.array(z.string()),
+  kept: z.number().int().nonnegative(),
+  without: z.number().int().nonnegative(),
+  problems: z.array(refusedKeySchema),
+}) satisfies z.ZodType<KeyImportPreview>;
 
 /**
  * A text that has the form of a key, whatever column it may be of: a project key, or the prefix of a column that counts
@@ -117,3 +130,21 @@ export interface KeyMatch {
   /** Whether the key asked for is the one the item has now. */
   current: boolean;
 }
+
+/** The answer of `GET /api/items/by-key/:key`, for a reader that checks what it gets. */
+export const keyMatchesSchema = z.object({
+  matches: z.array(
+    z.object({
+      id: z.string(),
+      databaseId: z.string(),
+      databaseTitle: z.string().nullable(),
+      workspaceId: z.string(),
+      title: z.string(),
+      icon: z.string().nullable(),
+      path: z.array(z.string()),
+      key: z.string(),
+      shown: z.string(),
+      current: z.boolean(),
+    }) satisfies z.ZodType<KeyMatch>,
+  ),
+});

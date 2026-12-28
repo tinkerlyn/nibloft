@@ -50,7 +50,7 @@ export type DatabasePageProps = {
   createFile?: (props?: string) => void;
   viewId?: string;
   selectView: (id?: string) => void;
-  openRow: (id: string) => void;
+  openRow: (id: string, databaseId?: string) => void;
   inspectRow: (id: string) => void;
   canEditRow: (id: string) => boolean;
   pendingCopies?: readonly { id: string; title: string }[];

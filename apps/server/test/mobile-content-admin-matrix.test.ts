@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { timeOrderedId } from "../src/audit.js";
-import { groupMembers, groups, pageGroupPermissions, pagePermissions, pages, workspaceMembers, workspaces } from "../src/db/schema.js";
+import { databaseProperties, groupMembers, groups, itemKeys, pageGroupPermissions, pagePermissions, pages, workspaceMembers, workspaces } from "../src/db/schema.js";
 import { recordSnapshot } from "../src/history.js";
 import { mobileGeneration } from "../src/mobile/commands/generation.js";
 import { createUser } from "../src/users.js";
@@ -14,6 +14,14 @@ import { bearer, PATH, signInDevice } from "./mobile-session-helpers.js";
 
 const content = "/api/mobile/v1/content";
 const roles = ["owner", "administrator", "member", "guest direct", "guest group", "viewer", "commenter", "editor"] as const;
+/** Read, or put as it was already, so that both give the very same. */
+const sameAnswer = new Set([
+  "GET /api/pages/:id/history/:versionId",
+  "POST /api/databases/:id/import/keys",
+  "GET /api/databases/:id/properties/:propId/numbering",
+  "PUT /api/databases/:id/properties/:propId/meaning",
+  "GET /api/items/by-key/:key",
+]);
 let app: FastifyInstance;
 
 afterEach(async () => {
@@ -24,8 +32,8 @@ afterEach(async () => {
 it("matches the route inventory to the registry and records each online policy", async () => {
   app = await makeApp();
   await app.ready();
-  expect(contentInventory).toHaveLength(26);
-  expect(admittedContent.size).toBe(21);
+  expect(contentInventory).toHaveLength(30);
+  expect(admittedContent.size).toBe(25);
   expect(contentInventory.filter(({ deviceBehavior }) => deviceBehavior !== "—").map(({ browser }) => browser)).toEqual([
     "POST /api/databases/:id/rows",
     "GET /api/databases/:id/export",
@@ -132,6 +140,9 @@ it.each(roles)(
     const templateId = randomUUID();
     const databaseId = randomUUID();
     const rowTemplateId = randomUUID();
+    const [projectsId, projectId, itemId] = [randomUUID(), randomUUID(), randomUUID()];
+    const column = { key: randomUUID(), ref: randomUUID(), project: randomUUID() };
+    const numberBy = { relationPropertyId: column.project, keyPropertyId: column.key };
     app.db
       .insert(pages)
       .values([
@@ -139,8 +150,20 @@ it.each(roles)(
         { id: templateId, workspaceId, title: "Template", template: true },
         { id: databaseId, workspaceId, title: "Database", kind: "database", parentId: id, defaultTemplateId: rowTemplateId },
         { id: rowTemplateId, workspaceId, title: "Row template", kind: "row", parentId: databaseId, template: true },
+        { id: projectsId, workspaceId, title: "Projects", kind: "database", parentId: id },
+        { id: projectId, workspaceId, title: "Web", kind: "row", parentId: projectsId, props: { [column.key]: "WEB" } },
+        { id: itemId, workspaceId, title: "Item", kind: "row", parentId: databaseId, props: { [column.ref]: 5, [column.project]: [projectId] } },
       ])
       .run();
+    app.db
+      .insert(databaseProperties)
+      .values([
+        { id: column.key, databaseId: projectsId, name: "Key", type: "text" },
+        { id: column.ref, databaseId, name: "ID", type: "unique_id", config: { prefix: "TASK" } },
+        { id: column.project, databaseId, name: "Project", type: "relation", config: { databaseId: projectsId } },
+      ])
+      .run();
+    app.db.insert(itemKeys).values({ propertyId: column.ref, key: "5", number: 5, pageId: itemId }).run();
     recordSnapshot(app.db, id, { content: { type: "doc", content: [{ type: "paragraph" }] }, force: true });
     const versionId = app.db.$client.prepare("SELECT id FROM page_snapshots WHERE page_id = ?").pluck().get(id) as string;
     if (role === "guest group") {
@@ -174,6 +197,8 @@ it.each(roles)(
       const label = `${role} ${row.browser}`;
       const renderedBrowser = row.browserUrl
         .replace(":versionId", versionId)
+        .replace(":propId", column.ref)
+        .replace(":key", "task-5")
         .replace(
           ":id",
           row.browserUrl.includes("/databases/")
@@ -230,6 +255,15 @@ it.each(roles)(
         case "POST /api/databases/:id/import":
           legacyBody = deviceBody = { csv: "Name\nValue" };
           break;
+        case "POST /api/databases/:id/import/keys":
+          legacyBody = deviceBody = { csv: "Name,ID\nValue,TASK-9\nOther,TASK-5" };
+          break;
+        case "GET /api/databases/:id/properties/:propId/numbering":
+          suffix = "?" + new URLSearchParams(numberBy);
+          break;
+        case "PUT /api/databases/:id/properties/:propId/meaning":
+          legacyBody = deviceBody = { numberBy };
+          break;
         case "GET /api/import/files":
           suffix = "?workspaceId=" + workspaceId;
           break;
@@ -260,7 +294,7 @@ it.each(roles)(
       }
       if (web.statusCode >= 400) {
         expect(mobile.json().error, label).toBe(web.json().error);
-      } else if (row.browser === "GET /api/pages/:id/history/:versionId") {
+      } else if (sameAnswer.has(row.browser)) {
         expect(mobile.json(), label).toEqual(web.json());
       }
     }

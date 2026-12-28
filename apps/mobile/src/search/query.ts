@@ -222,6 +222,15 @@ export async function querySearch(
   return signal?.aborted || replica.restoredFromBackup ? unavailable : response;
 }
 
+/** The rows that have or had exactly this key, in the copies on this iPad. */
+export async function findItemsByKey(replica: Replica, key: string): Promise<SearchHit[]> {
+  if (replica.restoredFromBackup) return [];
+  return replica.readSnapshot(function* (tx) {
+    const [scope] = yield* tx.all("SELECT 1 FROM sync_catalog WHERE reset IS NULL AND NOT EXISTS (SELECT 1 FROM sync_recovery)");
+    return scope ? yield* keyHits(tx, key, {}, 0) : [];
+  });
+}
+
 /** The titles of the pages above each page, from the top down, starting at the parent given for it. */
 function* pathsAbove(tx: ReadTransaction, parents: Record<string, string | null | undefined>): Task<Map<string, string[]>> {
   const ancestors = yield* tx.all<{ id: string; title: string }>(
@@ -248,8 +257,8 @@ function* pathsAbove(tx: ReadTransaction, parents: Record<string, string | null 
  * The rows that the input names by their key (WEB-12), as the server puts them before the matches of the words. Only an
  * input that has the form of a key is looked up: any other search does none of this.
  */
-function* keyHits(tx: ReadTransaction, input: string, filters: SearchFilters): Task<SearchHit[]> {
-  const found = yield* findRowKeys(tx, input, "", { longer: longerKeys });
+function* keyHits(tx: ReadTransaction, input: string, filters: SearchFilters, longer = longerKeys): Task<SearchHit[]> {
+  const found = yield* findRowKeys(tx, input, "", { longer });
   if (!found.length) return [];
   const spaces = new Map(
     (yield* tx.all<{ id: string; space: string }>(

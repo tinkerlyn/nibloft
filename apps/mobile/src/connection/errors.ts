@@ -3,6 +3,8 @@ import { mobileStepUpActionClass, type MobileStepUpActionClass } from "../reuse/
 import { mobileSharingConflictSchema, type PageRole } from "../reuse/sharing";
 import { WORKSPACE_ROLES, type WorkspaceRole } from "../reuse/spaces";
 import type { StorageLimitReason } from "../reuse/storage";
+import { unfitKeysSchema, type UnfitKeys } from "../reuse/database";
+import { refusedKeysOf, type RefusedKeys } from "../reuse/rowKeys";
 
 const messages = {
   invalid_url: "Enter a valid server address.",
@@ -78,6 +80,12 @@ export class ConnectionError extends Error {
       importLimitMessage?: string;
       /** Why a team can't take the person in yet, in the server's words: it is full, or its administrator has to approve them. */
       memberLimitMessage?: string;
+      /** Why the settings or the keys of an ID column can't be saved, in the server's words. */
+      refusal?: string;
+      /** With `project_keys_unfit`: the projects whose keys can't be used. */
+      unfitKeys?: UnfitKeys;
+      /** With `keys_refused`: the keys of a file that can't be kept. */
+      refusedKeys?: RefusedKeys;
       maxBytes?: number;
       /** Which limit a `storage_limit` refusal names. Absent when the server names none or one this app doesn't know. */
       storageReason?: StorageLimitReason;
@@ -125,6 +133,20 @@ const apiCodes: Record<string, ConnectionErrorCode> = {
   invalid_contract_version: "upgrade_required",
 };
 
+/** The refusals about row keys, and about the settings that give them, name columns, projects and keys: their own words are shown. */
+const keyRefusals = new Set([
+  "project_keys_unfit",
+  "project_key_used",
+  "project_key_format",
+  "next_number_low",
+  "meaning_taken",
+  "meaning_unfit",
+  "link_unfit",
+  "several_entries",
+  "keys_refused",
+  "keys_need_full",
+]);
+
 export function apiError(status: number, body: unknown, retryAfterMs?: number, oauth = false): ConnectionError {
   const { error, error_reason: reason, actionClass: requestedClass, reason: resetReason, retryAfter, retryAfterSeconds, message, spaces, maxBytes } = record(body);
   const actionClass = status === 403 && error === "step_up_required" ? mobileStepUpActionClass.safeParse(requestedClass).data : undefined;
@@ -148,6 +170,9 @@ export function apiError(status: number, body: unknown, retryAfterMs?: number, o
     status,
     ...(status === 413 && (error === "too_large" || error === "file_too_large") && { importLimitMessage: displayText(message, 512) }),
     ...(status === 409 && error === "team_member_limit" && { memberLimitMessage: displayText(message, 500) }),
+    ...(status >= 400 && status < 500 && typeof error === "string" && keyRefusals.has(error) && { refusal: displayText(message, 500) }),
+    ...(status === 409 && error === "project_keys_unfit" && { unfitKeys: unfitKeysSchema.safeParse(body).data }),
+    ...(status === 409 && error === "keys_refused" && { refusedKeys: refusedKeysOf(record(body).problems) }),
     ...(status === 413 && Number.isSafeInteger(maxBytes) && typeof maxBytes === "number" && maxBytes > 0 && { maxBytes }),
     ...(storageReason && { storageReason }),
     ...(actionClass && { actionClass }),

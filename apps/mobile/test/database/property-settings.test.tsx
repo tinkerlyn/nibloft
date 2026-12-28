@@ -2,10 +2,11 @@
 import { createRequire } from "node:module";
 import { act, isValidElement, useId, useLayoutEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ViewInfo } from "../../src/database/model";
+import { ConnectionError } from "../../src/connection/errors";
+import type { DatabaseTransport, ViewInfo } from "../../src/database/model";
 import { straightQuote } from "../../src/database/schema/FormulaEditor";
 import { PropertySettings } from "../../src/database/schema/PropertySettings";
-import { CREATABLE_TYPES, STRUCTURAL_TYPES, type DatabaseProperty, type MobileDatabaseFrame } from "../../src/reuse/database";
+import { CREATABLE_TYPES, STRUCTURAL_TYPES, type DatabaseProperty, type MobileDatabaseFrame, type NumberingPreview } from "../../src/reuse/database";
 import { tIn } from "../../src/reuse/i18n";
 import { readOutbox } from "../../src/sync/outbox";
 import type { PageFrame } from "../../src/sync/types";
@@ -167,14 +168,19 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function sheet(properties: DatabaseProperty[], rows: MobileDatabaseFrame[] = [], column?: string) {
+async function sheet(
+  properties: DatabaseProperty[],
+  rows: MobileDatabaseFrame[] = [],
+  column?: string,
+  { online = false, server }: { online?: boolean; server?: Partial<DatabaseTransport> } = {},
+) {
   const all = [title, ...properties].map((entry, position) => ({ ...entry, position }));
   const projection = fakeProjection([
     { type: "schema", ...selection, database: opened, properties: all, role: "full" },
     { type: "relatedSchema", databaseId: target.databaseId, properties: [price] },
     ...rows,
   ]);
-  const local = await device(projection.transport, undefined, {
+  const local = await device({ ...projection.transport, ...server }, undefined, {
     catalog: [page(selection.databaseId, "Journal"), page(target.databaseId, "Places")],
     propertyCommands: true,
   });
@@ -196,14 +202,14 @@ async function sheet(properties: DatabaseProperty[], rows: MobileDatabaseFrame[]
   const close = vi.fn();
   const openRow = vi.fn();
   const visibility = { hidden: () => false, setHidden: vi.fn(async () => {}) };
-  const render = (patch: Partial<ViewInfo> = {}, on: object = selection) =>
+  const render = (patch: Partial<ViewInfo> = {}, on: object = selection, connected = online) =>
     act(async () =>
       root.render(
         <PropertySettings
           model={local.model}
           selection={{ ...selection, ...on }}
           info={{ ...info, ...patch }}
-          online={false}
+          online={connected}
           send={send}
           visibility={visibility}
           openRow={openRow}
@@ -547,4 +553,101 @@ it("is not there for a linked placement, a shared row or a locked database", asy
     schema: { type: "schema", ...selection, properties: [], role: "full", database: { title: "Journal", icon: null, locked: true } },
   });
   expect(native.elements.size).toBe(0);
+});
+
+describe("Number per", () => {
+  const project = property("project", "relation", "Project", { databaseId: target.databaseId, single: true });
+  const id = property("ref", "unique_id", "ID", { prefix: "TASK" });
+  const key = property("key", "text", "Key");
+  const numbered: NumberingPreview = {
+    several: 0,
+    total: 1,
+    projects: [{ id: "web", title: "Website", key: "WEB", items: 3, given: 3, next: 1 }],
+    without: { items: 1, given: 0, next: 5 },
+  };
+  async function setting({ online = true, refuse = [] as (Error | undefined)[] } = {}) {
+    const numbering = vi.fn(async () => numbered);
+    const setMeaning = vi.fn(async () => {
+      const error = refuse.shift();
+      if (error) throw error;
+    });
+    const s = await sheet([project, id], [], undefined, { online, server: { supportsItemKeys: () => true, numbering, setMeaning } });
+    s.projection.snapshot(target.databaseId, [{ type: "schema", ...target, database: opened, properties: [title, key], role: "full" }]);
+    await press("ID, " + t("type.unique_id"));
+    await press(t("numberPer.title") + ", " + t("numberPer.all"));
+    return { ...s, numbering, setMeaning };
+  }
+  const by = { relationPropertyId: "project", keyPropertyId: "key", prefix: "TASK" };
+  const next = t("numberPer.next") + ": WEB";
+  /** The columns of the projects, then the preview, then the preview with the prefix: each follows from what the last one drew. */
+  const settles = async (check: () => boolean) => {
+    for (let step = 0; step < 100 && !check(); step++) await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(check()).toBe(true);
+  };
+  const canSave = () => find("pressable", t("common.save"))?.disabled === false;
+  const saves = async () => {
+    await settles(canSave);
+    await press(t("common.save"));
+  };
+
+  it("is switched on with the preview and a next number, and nothing waits in the queue", async () => {
+    const s = await setting();
+    await choose(t("numberPer.title"), "Project");
+    await settles(canSave);
+    expect((await element("input", next)).value).toBe("1");
+    expect(says("3 rows · WEB-1 to WEB-3")).toBe(true);
+    expect((await element("input", t("numberPer.prefix", { name: "Project" }))).value).toBe("TASK");
+    await type(next, "40", false);
+    expect(says("3 rows · WEB-40 to WEB-42")).toBe(true);
+    await saves();
+    await settles(() => has(t("numberPer.title") + ", " + t("numberPer.all")));
+    expect(s.setMeaning.mock.calls).toEqual([[selection.databaseId, "ref", { numberBy: by, next: { web: 40 } }, { generation: expect.any(String), id: expect.any(String) }, expect.any(String)]]);
+    expect(await s.commands()).toEqual([]);
+    expect(s.send).toHaveBeenCalled();
+  });
+
+  it("names the projects when the server refuses their keys, and says when it isn't sure", async () => {
+    const rows = [{ id: "app", title: "App", key: "WEB", problem: "taken" as const }];
+    const s = await setting({
+      refuse: [
+        new ConnectionError("timeout", { delivery: "unknown" }),
+        new ConnectionError("api_error", { status: 409, serverCode: "project_keys_unfit", refusal: "The key of 1 row can't be used.", unfitKeys: { total: 1, rows } }),
+      ],
+    });
+    await choose(t("numberPer.title"), "Project");
+    await saves();
+    expect(says(t("mobileProperty.numberPerUnsure"))).toBe(true);
+    s.numbering.mockResolvedValue({ ...numbered, projects: [...numbered.projects, { id: "app", title: "App", key: "WEB", items: 0, given: 0, problem: "taken" }] });
+    await saves();
+    await settles(() => says("App"));
+    expect(says("The key of 1 row can't be used.")).toBe(true);
+    expect(says("App")).toBe(true);
+    expect(says(t("error.projectKeyTaken", { key: "WEB" }))).toBe(true);
+    expect(find("pressable", t("common.save"))?.disabled).toBe(true);
+  });
+
+  it("can only be read without a connection, and says why", async () => {
+    const s = await setting({ online: false });
+    expect(says(t("mobileProperty.numberPerOffline"))).toBe(true);
+    expect(find("pressable", t("numberPer.title"))?.disabled).toBe(true);
+    expect(find("pressable", t("common.save"))?.disabled).toBe(true);
+    expect(s.numbering).not.toHaveBeenCalled();
+  });
+
+  it("checks the prefix before anything is sent", async () => {
+    const s = await setting();
+    await choose(t("numberPer.title"), "Project");
+    await settles(canSave);
+    await type(t("numberPer.prefix", { name: "Project" }), "1A", false);
+    expect(says(t("error.projectKeyFormat"))).toBe(true);
+    expect(find("pressable", t("common.save"))?.disabled).toBe(true);
+    expect(s.setMeaning).not.toHaveBeenCalled();
+  });
+
+  it("isn't offered by a server that doesn't take it from an iPad", async () => {
+    await sheet([project, id]);
+    await press("ID, " + t("type.unique_id"));
+    await element("input", t("property.prefix"));
+    expect(has(t("numberPer.title") + ", " + t("numberPer.all"))).toBe(false);
+  });
 });

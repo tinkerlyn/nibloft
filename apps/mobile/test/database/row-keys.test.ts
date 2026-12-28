@@ -9,7 +9,7 @@ import { clearDatabaseProjections, purgeDatabasePage } from "../../src/database/
 import type { RowFrame } from "../../src/database/model/types";
 import type { DatabaseProperty, MobileDatabaseFrame } from "../../src/reuse/database";
 import type { MobileCatalogEntry } from "../../src/reuse/contracts";
-import { querySearch } from "../../src/search/query";
+import { findItemsByKey, querySearch } from "../../src/search/query";
 import type { Replica } from "../../src/storage";
 import { ReplicaManager } from "../../src/storage/manager";
 import { replicaMigrations } from "../../src/storage/migrations";
@@ -255,4 +255,13 @@ it("search doesn't find a row that is being deleted here, and shows a title chan
   );
   expect(await found(replica, "WEB-1", 10)).toEqual(["a:WEB-1"]);
   expect((await querySearch(replica, "WEB-1")).hits).toMatchObject([{ id: "a", key: "WEB-1", title: "Renamed here" }]);
+});
+
+it("the address of an item finds it by its key today and by a former one, and never by the beginning of a key", async () => {
+  const { replica } = await setup();
+  const ids = async (key: string) => (await findItemsByKey(replica, key)).map(({ id, databaseId, key: shown, path }) => ({ id, databaseId, shown, path }));
+  expect(await ids("WEB-12")).toEqual([{ id: "c", databaseId: "source", shown: "WEB-12", path: ["Area", "Items"] }]);
+  expect(await ids("APP-3")).toEqual([{ id: "c", databaseId: "source", shown: "WEB-12", path: ["Area", "Items"] }]);
+  expect((await ids("WEB-1")).map(({ id }) => id)).toEqual(["a"]);
+  expect(await ids("WEB-99")).toEqual([]);
 });
