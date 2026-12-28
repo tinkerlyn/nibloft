@@ -17,6 +17,7 @@ import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { pages } from "../src/db/schema.js";
 import { MAX_DATABASES, MAX_PROPERTIES, MAX_RELATION_VALUES, MAX_ROWS as MAX_RELATED_ROWS } from "../src/mobile/database/limits.js";
 import { deviceSessions } from "../src/mobile/sessions/schema.js";
+import { refreshCellsText } from "../src/search-index.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
@@ -312,6 +313,8 @@ describe("bounds and revisions", () => {
     ok(await admin.patch(`/api/databases/${tasks}/rows/${row.a}`, { values: { [link]: [linked] } }));
     const headers = await device(admin);
     const query = { databaseId: tasks, views: `${view.plugin},${view.secret}` };
+    // The search index reads new rows in the background, which would be counted too.
+    refreshCellsText(app.db, 30_000);
     const first = await rowsRead(() => read(headers, query));
     expect(listed(membership(first.result), view.plugin)).toEqual(await browserView(admin, tasks, view.plugin));
     expect(first.rows).toBeLessThan(500);
