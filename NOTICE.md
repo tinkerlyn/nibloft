@@ -183,3 +183,5 @@ Newest last. Keep this list up to date with each significant change.
   address /item/WEB-12, through the API and by AI assistants.
 - 2026-12-28: the iPad app sets filters on exact rows and on blocked rows, finds the rows by title or key, also offline, and
   sends filters of a view on a database row's page.
+- 2026-12-28: the pages of a database's rows can be customised on the web: the order of properties, sections, and one
+  condition under which a section or property is shown, also on public pages, in tables and in forms for new rows.

@@ -205,8 +205,24 @@ section  { id, kind, title, folded, when?, … }
   document.
 - **A layout is not protection.** A property hidden by a condition still reaches people who may read the row. Public
   pages are different: there the server evaluates the conditions and sends only what is visible. A hidden value still
-  decides which rows a public view shows and in which order, though the value itself is never sent: C3.2 decides whether
-  it stays so.
+  decides which rows a public view shows and in which order, because the author of the view chose that, but nothing
+  that would print it is sent: no cell, file, group heading or result of a formula.
+
+**What it means for a row** is one function, `arrangePage` in `@nibloft/shared/page-arrangement`: the document, the
+columns and the cells of the row give the sections to show and the hidden columns with the reason. The web, the server
+(public pages) and the iPad use it, and nothing else evaluates a condition (`conditionHolds`, `hiddenProperties`, in
+`@nibloft/shared/show-when`). It is given the cells that the reader gets, so that a row they can't read counts for
+nothing. Columns that have another place on the page are left out with `elsewhere`; conditions still ask about them. The
+steps of an editor (move, add a section, limit) are in `@nibloft/shared/arrange-page`. They leave alone what the editor
+doesn't show.
+
+**Tables.** When a document is saved, `settleViews` (`apps/server/src/conditional-columns.ts`) hides each column that has
+a condition in every view of the database, linked ones too, except where a filter that every row passes leaves only
+rows that meet it: a relation "is" with rows of the condition only, a select or status "is", a multi-select or person
+"contains", a checkbox. An older filter on a title counts when every row that it fits is in the condition. The mark
+`auto` on a view's column says that the server hid it: it goes with the condition, and a column that somebody placed,
+showed or hid by hand is left alone. It is judged when the arrangement is saved, not when a filter changes later. New
+views start with these columns hidden.
 
 **Decisions**
 
@@ -243,8 +259,9 @@ value in it, and an option that a condition names for a row that uses it. Never 
 first row opened from a table would wait for another request (31 ms more on a connection with a delay of 50 ms). A row
 opened by its address asks for it at the same time as for its cells, which costs nothing. The event
 `{ type: "presentation", pageId, databaseId }` tells of a change; a partial reader gets it, with the id of a row they can
-read, only when their part changed. `presentationQuery` keeps one document for each database, which is right for whole
-readers only. Nothing shows it yet: the first package that does keeps a part (`version: null`) by row.
+read, only when their part changed. Whole readers have one document for each database (`presentationKey`); a part
+(`version: null`) is kept by row and never shown on another (`apps/web/src/database/presentation.ts`). `canArrange` in the
+answer for a row says who may change it.
 
 **iPad.** A frame `{ type: "presentation", databaseId, version, document }` in every copy of a database, with `null`
 when there is none. Changed offline by the command `presentation.update` with the payload `{ databaseId, document }`.

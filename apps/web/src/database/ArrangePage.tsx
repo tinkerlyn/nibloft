@@ -264,7 +264,7 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
     const details = `details-${id}`;
     const controls = controlsSomething(draft, id);
     return (
-      <li key={id} data-property={id} className={`rounded ${mark(id)} ${dragged?.id === id ? "opacity-50" : ""}`} {...dropZone("property", id)}>
+      <li key={id} data-property={id} className={`rounded py-0.5 ${mark(id)} ${dragged?.id === id ? "opacity-50" : ""}`} {...dropZone("property", id)}>
         <div className="flex items-center gap-1">
           {grip({ kind: "property", id }, property.name)}
           <button
@@ -285,7 +285,7 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
           </button>
           {section && (
             <Select
-              className="w-32 shrink-0 max-sm:w-28"
+              className="w-32 shrink-0 py-1! max-sm:w-28"
               aria-label={t("arrange.showProperty", { name: property.name })}
               value={show}
               onChange={(event) => setDraft(showProperty(draft, id, event.target.value as PropertyShow))}
@@ -476,7 +476,7 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
       </section>
 
       {/* In sight while the list is long. */}
-      <div className="sticky bottom-0 -mx-5 -mb-5 space-y-2 rounded-b-xl border-t border-neutral-200 bg-white px-5 py-3 dark:border-neutral-800 dark:bg-neutral-900">
+      <div className="sticky -bottom-4 -mx-5 -mb-5 space-y-2 rounded-b-xl border-t border-neutral-200 bg-white px-5 py-3 dark:border-neutral-800 dark:bg-neutral-900">
         {changed && dirty && (
           <div role="alert" className="space-y-1 rounded bg-amber-50 p-2 text-amber-900 dark:bg-amber-950 dark:text-amber-200" data-arrange-changed>
             <p>{t("arrange.changed")}</p>

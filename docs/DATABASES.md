@@ -150,6 +150,39 @@ the key, in any case:
 A key an item had before it moved to another project still finds it, for people who can read the whole database or that
 former project. A key of an item you can't read, of one in the trash or of one deleted for good is "not found".
 
+## Customising the page of a row
+
+The page of a row lists its properties in the order of the columns. **⋯ › Customise page** on any row changes that for
+all rows of the database at once. The entry is there for people who may change the database's columns, while it isn't
+locked.
+
+- **Order and sections.** Drag a property by its handle, or focus the handle and press the arrow keys; on a phone, tap
+  the property and use *Move up*, *Move down* or *Section*. A section has a name, can start folded, and can be deleted: its
+  properties then move to "More".
+- **Always, when filled, never.** Each property in a section is shown always, only with a value, or never.
+- **One condition.** A property or a section can be shown only when another property has one of the values you tick, for
+  instance "when Project is Web". The other property is a select, status, multi-select, relation, person or checkbox and
+  has no condition itself. If something differs from project to project, give the property the condition. If it differs
+  by type, put the properties into a section and give the section the condition.
+- **"More"** is the last section. It holds every property in no section, and new columns.
+- The button says how many items a change is for. **Back to standard** removes the arrangement and keeps all values.
+
+On the page, a line such as "2 hidden properties · show" opens what is hidden, for this visit. When the value that
+decides changes, the page follows at once, also when somebody else changes it. A field that you are editing stays until
+you leave it.
+
+Hidden is not deleted: the value stays, and views can filter and sort by it. It is not secret either: whoever can open
+the row can show it. On **public pages**, what a condition or "never" hides isn't sent. It still decides which rows a
+public view shows and in what order, but not as a group heading.
+
+A property with a condition is also hidden in tables, boards and other views, except in those filtered to the values of
+its condition. A column that somebody placed or showed there by hand stays. "Filtered" means a filter that leaves only such
+rows, at the time the arrangement is saved; show or hide the column in the view yourself after changing a filter. The
+form of a button that adds a row, and the values for quick capture, leave out what the new row wouldn't show.
+
+A copied database has the arrangement too. The iPad app still shows the properties in the order of the columns. If two
+people change the arrangement at the same time, the second one is asked whether to load the other's or to replace it.
+
 ## Database evaluation
 
 `@nibloft/shared` exports `evaluateDatabaseRows` for one database at a time. Supply the ordered property definitions,

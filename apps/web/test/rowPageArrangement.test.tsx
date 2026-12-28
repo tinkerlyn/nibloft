@@ -78,9 +78,12 @@ it("is one plain list without an arrangement, without anything of one", () => {
 
 it("waits for the arrangement, and shows the standard page when it can't be had", () => {
   expect(page({}, undefined)).toBe("");
+  const { queryKey } = presentationQuery("db", "r");
+  const error = new Error("offline");
+  const failed = { status: "error", fetchStatus: "idle", errorUpdateCount: 1, fetchFailureCount: 1, fetchFailureReason: error, error } as const;
   qc.getQueryCache()
-    .build(qc, presentationQuery("db", "r"))
-    .setState({ status: "error", fetchStatus: "idle", failureCount: 1, errorUpdateCount: 1, failureReason: new Error("offline"), error: new Error("offline") });
+    .build(qc, { queryKey: queryKey as readonly unknown[] })
+    .setState(failed);
   expect(outline(page({}, undefined))).toEqual(["Project", "Browser", "Due", "Notes", "New"]);
 });
 
@@ -104,7 +107,7 @@ it("follows a property's condition, also where the page shows only what is fille
   const arranged = document([section("a", "", [item("Project"), item("Browser"), item("Notes")])], { Browser: web });
   expect(outline(page({ Project: "web" }, arranged))).toEqual(["# Properties", "Project", "Browser", "Notes", "# More", "Due", "New"]);
   expect(outline(page({ Project: "app", Browser: "kept" }, arranged))).toEqual(["# Properties", "Project", "Notes", "# More", "Due", "New"]);
-  expect(outline(page({ Project: "web" }, arranged, "filled"))).toEqual(["Project"]);
+  expect(outline(page({ Project: "web" }, arranged, "filled"))).toEqual(["# Properties", "Project"]);
 });
 
 it("starts folded where the arrangement says so", () => {
