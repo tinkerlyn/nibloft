@@ -188,7 +188,7 @@ of body. A row directly shared with the caller can be read through the single-ro
 | `GET /api/databases/:id?page=…&block=…` | The same database as shown in a linked view: `views` are those of the block `block` (its `linkId`) in the page `page`, made from the database's first view the first time. |
 | `POST /api/databases/:id/query` | Rows filtered and sorted, including typed rows, a page at a time (below). |
 | `POST /api/databases` | Creates one: `{ "workspaceId", "parentId": null, "title" }`. A typed parent returns `409 page_type_leaf`. Sending a type returns `409 page_type_immutable`. |
-| `POST /api/databases/:id/rows` | Adds a row: `{ "values": { … }, "pageType"?, "markdown"?, "after"? }`. With `after` (a row id, or `null` for first), the row is placed right after that row instead of last. Enabled Notebook and Whiteboard rows start with an empty body and supplied cells. Use PDF upload to create a File row. |
+| `POST /api/databases/:id/rows` | Adds a row: `{ "values": { … }, "pageType"?, "markdown"?, "after"?, "keys"? }`. `keys` asks for a key of your own: see [Wished keys](#wished-keys). With `after` (a row id, or `null` for first), the row is placed right after that row instead of last. Enabled Notebook and Whiteboard rows start with an empty body and supplied cells. Use PDF upload to create a File row. |
 | `GET /api/databases/:id/rows/search?q=…` | Rows to choose from: `{ "rows": [{ id, title, icon, pageType, key? }], "more" }`, 20 at most, those whose title or key contains `q` (the closest first), or the first ones without it. `key` is what the first ID column shows, such as `WEB-12`; former keys find nothing here. |
 | `GET /api/databases/:id/rows/:rowId` | A row and its property definitions and cell dependencies, including for typed rows. |
 | `PATCH /api/databases/:id/rows/:rowId` | Changes cells: `{ "values": { … } }` (cells not named stay as they are; `null` empties one). Works on typed rows, subject to the row lock. Changing the type returns `409 page_type_immutable`. |
@@ -198,7 +198,8 @@ of body. A row directly shared with the caller can be read through the single-ro
 | `POST /api/databases/:id/templates` | Creates a Document row template. A non-Document type declaration is refused. |
 | `PUT /api/databases/:id/default-template` | Chooses a Document row template. Explicit typed row creation bypasses it. |
 | `GET /api/databases/:id/export` | Exports database values. JSON includes each row's `pageType`; CSV uses the ordinary property columns. Export the page or workspace ZIP to get a typed body. Query: `format` (`json`, otherwise CSV), `sep=semicolon` (CSV only) and `viewId`, to export a view's filters, sorts and columns. A `viewId` that is neither one of the database's own views nor a linked view on a page you can read answers `404`. |
-| `POST /api/databases/:id/import` | Imports CSV into ordinary rows. Use the File interchange ZIP to import File rows. |
+| `POST /api/databases/:id/import` | Imports CSV into ordinary rows: `{ "csv", "createColumns"?: true, "keepKeys"? }`. The answer has `imported` (a number), `createdColumns` and `ignoredColumns`. With `keepKeys`, the rows get the keys that the file has in its ID column, and the answer has `keptKeys`, the number of rows with one: see [Wished keys](#wished-keys). Use the File interchange ZIP to import File rows. |
+| `POST /api/databases/:id/import/keys` | What the keys of a CSV file would come to, with the same body. Changes nothing. `{ "columns", "kept", "without", "problems" }`: the ID columns the file has, the rows with and without a key in it, and the keys that would be refused. |
 | `POST /api/databases/:id/properties` | Adds a column: `{ "name", "type", "config" }`. `PATCH`/`DELETE …/properties/:propId` change or remove one. A new rollup, or one pointed at another column, needs read access to the database it reads. |
 
 ### Kinds of links between rows
@@ -246,7 +247,43 @@ Rows read back have `values` keyed by column **id**, with option ids: `GET /api/
 `properties`) gives the names.
 
 An ID column holds a number. Where it counts by project ("Number per"), a row has its key as well, in `keys` by column
-id: `"keys": { "<column id>": "WEB-12" }`. Rows in `related` have theirs too. Keys are read only.
+id: `"keys": { "<column id>": "WEB-12" }`. Rows in `related` have theirs too. A row that exists keeps its key: only a new
+one can be given one.
+
+### Wished keys
+
+A new row can have a key of your choice, for instance the one it had in another tracker:
+
+```json
+{ "values": { "Name": "Login page", "Project": ["<row id>"] }, "keys": { "Ref": "WEB-7" } }
+```
+
+`keys` is keyed by the id or name of an ID column. Lower case is accepted and stored in capitals.
+
+- Where the column counts by project, give the whole key. Its prefix must be the key of the project that the row gets in
+  the same request, or the column's own prefix for a row without a project.
+- In any other ID column, give the number, with or without the column's prefix: `12`, `"12"` or `"TASK-12"`.
+- Every key can be used once. One that a row has or ever had is refused, also when that row is in the trash or deleted
+  for good. The refusal doesn't say which of these it is.
+- The next number moves on if the key is as high or higher. It never goes down, and a lower key changes nothing.
+- This needs full rights on the whole database. File rows (`POST /api/file-pages`) take no key.
+
+In a CSV file, the column with the name of the ID column holds the keys, with `keepKeys: true`. `false` skips it. Say one
+of the two if the file may begin with that column: it is then never taken for the title, and the first column that the
+database doesn't have is, or else the first other one. Without `keepKeys` the column is skipped as well, but the first
+column of a file is its title whatever its name, unless another one has the title's. All of them are reserved before any row is made.
+Lines without a key get the next numbers after them. If one key can't be had, nothing is imported and the answer lists
+every such key.
+
+| Refusal | Meaning |
+| --- | --- |
+| `403 keys_need_full` | You may edit the database, but don't have full rights on the whole of it. |
+| `400 not_an_id_column` | The column named in `keys` isn't an ID column, or is named twice. |
+| `409 keys_refused` | Nothing was made. `problems` has one entry for each key: `{ "key", "problem", "column", "line"? }`, `line` being the line of the CSV file. |
+
+`problem` is `taken` (a row has or had it), `twice` (the file has it twice), `project` (it isn't a key of the row's
+project), `format` (it isn't a key of this column) or `paused` (the column counts by project, but its relation or key
+column is no longer usable).
 
 ### Query
 

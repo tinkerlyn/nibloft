@@ -177,3 +177,5 @@ Newest last. Keep this list up to date with each significant change.
 - 2026-12-28: a relation can be filtered on exactly these rows, by their ids, and in a view on a page on "this page", on the
   web, through the API and in the iPad app, which shows them.
 - 2026-12-28: a row that waits for another one that isn't done carries a mark, and views can be filtered on blocked rows.
+- 2026-12-28: new rows can bring their own key, such as WEB-7, from a CSV file, through the API and through MCP; a key that a
+  row has or ever had is refused. Personal and team backups contain the ID columns.

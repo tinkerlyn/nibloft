@@ -21,10 +21,12 @@ import {
   viewSortSchema,
   viewOwnerSchema,
   type DatabaseData,
+  type DatabaseProperty,
 } from "@nibloft/shared";
 import { presentationInput } from "@nibloft/shared/presentation";
 import { setStructureInput } from "@nibloft/shared/link-kinds";
 import { numberBySchema, setPropertyMeaningInput } from "@nibloft/shared/property-meanings";
+import { wishedKeysInput, type KeyImportPreview, type RefusedKey } from "@nibloft/shared/row-keys";
 import { and, eq, inArray, isNull, max } from "drizzle-orm";
 import { databaseProperties, pages } from "../db/schema.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
@@ -43,6 +45,7 @@ import {
   collectPeople,
   createDatabase,
   enrichRows,
+  InvalidDatabaseCell,
   listProperties,
   listRowPages,
   listsOfOwnedRows,
@@ -62,7 +65,7 @@ import type { DbLike } from "../db/index.js";
 import { databaseCsv, databaseJson, exportRows, safeName } from "../export.js";
 import { savedRow, TABLE_WITHOUT } from "../database-reads.js";
 import { formulasWithheld, requireFormulas, turnNow } from "../formula-turns.js";
-import { IMPORT_MAX_ROWS, parseCsv, planImport, preparePageInsert } from "../import.js";
+import { IMPORT_MAX_ROWS, parseCsvLines, planImport, preparePageInsert, type ImportPlan } from "../import.js";
 import { t } from "@nibloft/shared";
 import { fromAutomation, rowSnapshot } from "../automations.js";
 import { requirePluginRequestDescendants } from "../plugin-policy.js";
@@ -85,6 +88,7 @@ import { presentationFor, readPresentation, savePresentation } from "../presenta
 import { setStructure } from "../link-kinds.js";
 import { previewNumbering } from "../numbering.js";
 import { setPropertyMeaning } from "../property-meanings.js";
+import { checkKeys, keysRefused, requireKeyWishes, reserveKeys } from "../wished-keys.js";
 import { checkRoleLinks } from "../subitems.js";
 import { mobileRowTemplateReceipt } from "../mobile/parity/content-admin/templates.js";
 import {
@@ -526,7 +530,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
 
   app.post<{ Params: { id: string } }>("/:id/import", async (req, reply) => {
     const user = requireUser(req);
-    const input = parseBody(z.object({ csv: z.string().min(1), createColumns: z.boolean().default(true) }), req.body);
+    const input = parseBody(importInput, req.body);
     // An import may add columns and options: not into a locked database.
     const guard = (tx: DbLike) => requireDatabase(tx, user.id, req.params.id, "editor", { structure: true });
     return contentWrite(
@@ -534,17 +538,9 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       reply,
       (connection) => {
         const { page: database } = guard(connection);
+        if (input.keepKeys) requireKeyWishes(connection, user.id, database.id);
         assertDocumentCreation(connection, req.body);
-        const csv = parseCsv(input.csv);
-        if (csv.length < 2) throw new HttpError(400, "empty_csv", t("error.emptyCsv"));
-        if (csv.length - 1 > IMPORT_MAX_ROWS) throw new HttpError(400, "too_many_rows", t("error.tooManyRows", { max: IMPORT_MAX_ROWS }));
-        const properties = listProperties(connection, database.id);
-        const plan = planImport(connection, properties, csv, {
-          createColumns: input.createColumns,
-          // The iPad app shows before the import which columns it makes and which it leaves out.
-          namedOnly: true,
-          canLink: (p) => canWriteRelation(connection, user.id, p),
-        });
+        const { properties, plan, lineOf } = planCsv(connection, user.id, database.id, input);
         // Named rather than cut: the answer has no place to say that a part of the cell is missing.
         const long = plan.cut[0];
         if (long) {
@@ -580,10 +576,16 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
               .where(eq(databaseProperties.id, propId))
               .run();
           }
+          // All keys of the file, before a row is made: the ordinary numbers go on after them.
+          const reserved = plan.keys.map(({ column, cells }) => ({ cells, ...reserveKeys(tx, database.id, column, wishesOf(plan, cells)) }));
+          const problems = reserved.flatMap(({ cells, problems }) => withLines(problems, cells, lineOf));
+          if (problems.length) throw keysRefused(problems);
+          const claims = new Map<number, ((rowId: string) => void)[]>();
+          for (const { cells, claim } of reserved) cells.forEach(({ row }, at) => claims.set(row, [...(claims.get(row) ?? []), (rowId) => claim(at, rowId)]));
           let rowPosition = nextPosition(tx, database.workspaceId, database.id);
           const insert = preparePageInsert(tx, "row", database.workspaceId, user.id);
           const imported: string[] = [];
-          for (const row of plan.rows) {
+          for (const [index, row] of plan.rows.entries()) {
             const values = Object.fromEntries(Object.entries(row.values).map(([k, v]) => [newIds.get(k) ?? k, v]));
             const id = randomUUID();
             try {
@@ -594,16 +596,84 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
             }
             imported.push(id);
             insert({ id, parentId: database.id, title: row.title, icon: null, position: rowPosition++, props: values });
+            for (const claim of claims.get(index) ?? []) claim(id);
             for (const p of properties) if (p.type === "relation" && values[p.id]) syncTwin(tx, p, id, [], values[p.id] as string[]);
           }
-          settleKeys(tx, database.id, imported);
+          try {
+            settleKeys(tx, database.id, imported);
+          } catch (err) {
+            // The key of a project that another one has, or that isn't one.
+            const index = err instanceof InvalidDatabaseCell && err.rowId ? imported.indexOf(err.rowId) : -1;
+            if (index >= 0) (err as Error).message = t("error.importKey", { line: lineOf(index), reason: (err as Error).message });
+            throw err;
+          }
         });
-        return { imported: plan.rows.length, createdColumns: plan.newColumns.map((c) => c.name), ignoredColumns: plan.ignored };
+        return {
+          imported: plan.rows.length,
+          createdColumns: plan.newColumns.map((c) => c.name),
+          ignoredColumns: plan.ignored,
+          ...(input.keepKeys && { keptKeys: rowsWithKeys(plan) }),
+        };
       },
       guard,
     );
   });
+
+  // What the keys in a CSV file would give: said before the import, which changes nothing if one of them can't be had.
+  app.post<{ Params: { id: string } }>("/:id/import/keys", async (req): Promise<KeyImportPreview> => {
+    const user = requireUser(req);
+    const input = parseBody(importInput, req.body);
+    const { page: database } = requireDatabase(db, user.id, req.params.id, "editor", { structure: true });
+    requireKeyWishes(db, user.id, database.id);
+    const { plan, lineOf } = planCsv(db, user.id, database.id, { ...input, keepKeys: true });
+    const kept = rowsWithKeys(plan);
+    return {
+      columns: plan.keys.map(({ column }) => column.name),
+      kept,
+      without: plan.rows.length - kept,
+      problems: plan.keys.flatMap(({ column, cells }) => withLines(checkKeys(db, database.id, column, wishesOf(plan, cells)), cells, lineOf)),
+    };
+  });
 };
+
+/**
+ * `keepKeys`: the rows get the keys (WEB-7) the file has in a column named like an ID column. With `false` that column is
+ * skipped. Left out too, but then the first column of a file is its title even if it is that one, as the iPad app expects.
+ */
+const importInput = z.object({ csv: z.string().min(1), createColumns: z.boolean().default(true), keepKeys: z.boolean().optional() });
+
+type KeyCells = ImportPlan["keys"][number]["cells"];
+const wishesOf = (plan: ImportPlan, cells: KeyCells) => cells.map(({ row, key }) => ({ key, values: plan.rows[row]!.values }));
+const rowsWithKeys = (plan: ImportPlan) => new Set(plan.keys.flatMap(({ cells }) => cells.map(({ row }) => row))).size;
+const withLines = (problems: ReturnType<typeof checkKeys>, cells: KeyCells, lineOf: (row: number) => number): RefusedKey[] =>
+  problems.map(({ at, ...problem }) => ({ ...problem, line: lineOf(cells[at]!.row) }));
+
+/** Reads a CSV file for a database, and what each of its lines gives. */
+function planCsv(db: DbLike, userId: string, databaseId: string, input: z.infer<typeof importInput>) {
+  const csv = parseCsvLines(input.csv);
+  if (csv.length < 2) throw new HttpError(400, "empty_csv", t("error.emptyCsv"));
+  if (csv.length - 1 > IMPORT_MAX_ROWS) throw new HttpError(400, "too_many_rows", t("error.tooManyRows", { max: IMPORT_MAX_ROWS }));
+  const properties = listProperties(db, databaseId);
+  // The same for every row: asked once for each column, not for each cell.
+  const links = new Map<string, boolean>();
+  const canLink = (p: DatabaseProperty) => {
+    if (!links.has(p.id)) links.set(p.id, canWriteRelation(db, userId, p));
+    return links.get(p.id)!;
+  };
+  const plan = planImport(
+    db,
+    properties,
+    csv.map(({ cells }) => cells),
+    {
+      createColumns: input.createColumns,
+      // The iPad app shows before the import which columns it makes and which it leaves out.
+      namedOnly: true,
+      keepKeys: input.keepKeys,
+      canLink,
+    },
+  );
+  return { properties, plan, lineOf: (row: number) => csv[row + 1]!.line };
+}
 
 export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply, contentAdmin = false) {
   const app = req.server;
@@ -611,7 +681,10 @@ export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply
   const user = requireUser(req);
   const raw = req.body as { pageType?: unknown; markdown?: unknown; content?: unknown } | null;
   const type = declaredPageType(raw);
-  const input = parseBody(createRowInput, type === "file" ? { ...raw, pageType: undefined } : raw);
+  const { keys } = parseBody(z.object({ keys: wishedKeysInput.optional() }), raw ?? {});
+  // The app never makes a key.
+  if (keys && req.mobilePrincipal) throw new HttpError(400, "invalid_input", t("error.invalidInput"));
+  const input = { ...parseBody(createRowInput, type === "file" ? { ...raw, pageType: undefined } : raw), ...(keys && { keys }) };
   const markdown = typeof raw?.markdown === "string" && raw.markdown.trim() ? raw.markdown : undefined;
   parseBody(markdownBody, { markdown });
   const databaseId = (req.params as { id?: string }).id ?? parseBody(z.object({ databaseId: z.string().min(1).max(200) }), req.query).databaseId;

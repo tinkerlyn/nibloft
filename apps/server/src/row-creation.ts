@@ -14,6 +14,7 @@ import { catalogReorder } from "./mobile/catalog/reorder.js";
 import { requirePageRole } from "./permissions.js";
 import { requirePluginRequestPage } from "./plugin-policy.js";
 import { checkRoleLinks, shiftDependents } from "./subitems.js";
+import { requireKeyWishes, wishKeys } from "./wished-keys.js";
 
 export function requireDatabase(db: DbLike, userId: string, id: string, min: PageRole, opts: { structure?: boolean; includeTrashed?: boolean } = {}) {
   const access = requirePageRole(db, userId, id, min, opts);
@@ -134,11 +135,14 @@ export interface NewRow {
   links?: Record<string, string[]>;
   after?: string | null;
   pageType?: KnownPageType;
+  /** Keys it is to have, by the id or name of the ID column: see wished-keys.ts. */
+  keys?: Record<string, string | number>;
 }
 
 /** Shared validation for blank, typed and template-based rows. */
 export function prepareRow(db: DbLike, input: NewRow) {
   const { page: database } = requireDatabase(db, input.userId, input.databaseId, "editor");
+  if (input.keys) requireKeyWishes(db, input.userId, database.id);
   const properties = listProperties(db, database.id);
   const valuesById = valuesByIds(properties, input.values, input.pageType === "file");
   if (input.links) Object.assign(valuesById, linkedByView(db, input, properties, valuesById, input.links));
@@ -174,6 +178,8 @@ export function insertRow(tx: DbLike, input: NewRow, prepared = prepareRow(tx, i
 }
 
 export function finishRow(tx: DbLike, input: NewRow, properties: DatabaseProperty[], values: Record<string, CellValue>) {
+  // First of all: linking the row to its project can make the project number its rows.
+  if (input.keys) wishKeys(tx, input.databaseId, properties, input.id, values, input.keys);
   for (const p of properties) {
     const targets = values[p.id];
     if (p.type === "relation" && Array.isArray(targets)) syncTwin(tx, p, input.id, [], targets as string[]);

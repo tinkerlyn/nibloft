@@ -3,7 +3,7 @@ import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
-import { rowKeyText } from "@nibloft/shared/row-keys";
+import { rowKeyText, wishedKeysInput } from "@nibloft/shared/row-keys";
 import {
   anchorQuote,
   BLOCKED_FILTER_ID,
@@ -466,12 +466,24 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
       title: "Add a row",
       description:
         "Adds a row to a database, with its cell values by column name and, optionally, Document content in Markdown. Use REST POST /api/file-pages for PDF File rows.",
-      inputSchema: { databaseId: id("database"), values: cellValues, pageType: jsonPageTypeSchema.optional(), markdown: markdown.optional() },
+      inputSchema: {
+        databaseId: id("database"),
+        values: cellValues,
+        keys: wishedKeysInput
+          .optional()
+          .describe(
+            'Only to keep the number an item had elsewhere: the key it is to have, by the name of the ID column, e.g. {"ID": "WEB-7"}. ' +
+              "Its prefix is the key of the project set in values. A key that was ever used is refused. Needs full access; without it, the row gets the next number.",
+          ),
+        pageType: jsonPageTypeSchema.optional(),
+        markdown: markdown.optional(),
+      },
       annotations: write,
     },
-    async ({ databaseId, values, pageType, markdown: md }) => {
+    async ({ databaseId, values, keys, pageType, markdown: md }) => {
       const { row } = await call<{ row: { id: string } }>("POST", `/databases/${encodeURIComponent(databaseId)}/rows`, {
         values,
+        keys,
         pageType,
         ...(md ? { markdown: md } : {}),
       });

@@ -68,7 +68,7 @@ Agents that only know OAuth connect as Claude does above.
 | `update_options` | Adds, renames, recolours, orders and deletes the options of a select, multi-select or status column. |
 | `create_view`, `update_view`, `delete_view` | Views of a database: layout, filters, sorts, groups, shown columns. |
 | `create_row_template`, `update_row_template`, `delete_row_template` | Row templates, their preset values and text, and which one new rows start from. |
-| `add_database_row`, `update_database_row` | Adds a Document, Notebook or Whiteboard row with the supplied cells, subject to the creation switch. Markdown is for Documents. Cell updates work on all row types, including File. |
+| `add_database_row`, `update_database_row` | Adds a Document, Notebook or Whiteboard row with the supplied cells, subject to the creation switch. Markdown is for Documents. `keys` gives a new row a key of your choice, such as `{ "Ref": "WEB-7" }`, under the [same rules as in the API](API.md#wished-keys). Cell updates work on all row types, including File. |
 
 Notebook and Whiteboard items use the HTTP [surface sync API](SURFACE_SYNC.md). Their frames and database cells are available through the usual MCP tools.
 

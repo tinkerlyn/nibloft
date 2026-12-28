@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { t } from "./i18n/index.js";
 
 /**
  * Keys of rows (WEB-12). The ID cell holds the number, which is what is sorted and compared; the key is written by the server
@@ -33,4 +34,51 @@ export function rowKeyText(config: { prefix?: string; numberBy?: unknown }, valu
   if (typeof value === "string") return value;
   if (typeof value !== "number") return "";
   return config.prefix && !config.numberBy ? `${config.prefix}-${value}` : String(value);
+}
+
+/**
+ * Keys a new row is to have (WEB-7), by the id or the name of the ID column, for people with `full` on the whole database.
+ * In a column that counts all its rows together, the number is enough. Not part of `createRowInput`: a device never sends one.
+ */
+export const wishedKeysInput = z.record(z.string().min(1).max(100), z.union([z.string().trim().min(1).max(100), z.number()]));
+
+/**
+ * Why a wished key can't be given: it isn't a key of that column, its prefix isn't the one of the row's project, the column
+ * gives no keys for now, it was asked for twice, or it is used. "taken" never says by what.
+ */
+export type WishedKeyProblem = "format" | "project" | "paused" | "twice" | "taken";
+
+/** Sent with the 409 `keys_refused`, in `problems`: all of them. Nothing was created. */
+export interface RefusedKey {
+  key: string;
+  problem: WishedKeyProblem;
+  /** The name of the ID column. */
+  column: string;
+  /** An import: the line of the file, as a spreadsheet counts it. */
+  line?: number;
+}
+
+export function keyProblemText({ key, problem, column }: RefusedKey): string {
+  switch (problem) {
+    case "taken":
+      return t("error.keyTaken", { key });
+    case "twice":
+      return t("error.keyTwice", { key });
+    case "project":
+      return t("error.keyProject", { key });
+    case "paused":
+      return t("numberPer.paused");
+    case "format":
+      return t("error.keyFormat", { key, name: column });
+  }
+}
+
+/** What the keys of a CSV file would give, before it is imported. */
+export interface KeyImportPreview {
+  /** The ID columns the file has a column for. */
+  columns: string[];
+  /** Rows that bring a key, and rows that get the next number. */
+  kept: number;
+  without: number;
+  problems: RefusedKey[];
 }

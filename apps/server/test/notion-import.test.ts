@@ -651,6 +651,71 @@ describe("Notion import", () => {
     expect((await boris.post(`/api/databases/${tasks.id}/rows`, {})).json().row.values).toMatchObject({ [ref]: 10, [own]: 4 });
   });
 
+  it("keeps Notion's ID as a wished key where the project has its prefix", async () => {
+    notion.paintComesLater(true);
+    await runImport();
+    const find = async (title: string) => getDb((await tree()).find((p) => p.title === title)!.id);
+    const projects = await find("Projects");
+    const key = (await boris.post(`/api/databases/${projects.id}/properties`, { name: "Key", type: "text" })).json().property.id as string;
+    const house = projects.rows.find((r) => r.title === "House")!.id;
+    expect((await boris.patch(`/api/databases/${projects.id}/rows/${house}`, { values: { [key]: "TASK" } })).statusCode).toBe(200);
+    let tasks = await find("Tasks");
+    const ref = prop(tasks, "Ref").id;
+    // It has no number in Notion, and shows TASK-1 here until each project counts for itself.
+    expect(tasks.rows.map((r) => [r.title, r.values[ref]])).toEqual([["Call plumber", 1]]);
+    const numberBy = { relationPropertyId: prop(tasks, "Project").id, keyPropertyId: key };
+    const meaning = await boris.put(`/api/databases/${tasks.id}/properties/${ref}/meaning`, { numberBy });
+    expect(meaning.statusCode, meaning.body).toBe(200);
+    const keyOf = (title: string) => tasks.rows.find((r) => r.title === title)?.keys?.[ref];
+
+    // A row that is new to this database brings TASK-7, which nobody has had here.
+    notion.paintComesLater(false);
+    let { job } = await runImport({ refresh: true });
+    expect(job.report.notes.numberTaken).toBeUndefined();
+    tasks = await find("Tasks");
+    expect([keyOf("Buy paint"), keyOf("Call plumber")]).toEqual(["TASK-7", "TASK-1"]);
+
+    // Deleted for good, the row has had TASK-7: the next one gets another number, and the report says so.
+    const paint = tasks.rows.find((r) => r.title === "Buy paint")!.id;
+    await boris.delete(`/api/pages/${paint}`);
+    expect((await boris.delete(`/api/pages/${paint}/permanent`)).statusCode).toBe(200);
+    ({ job } = await runImport({ refresh: true }));
+    expect(job.report.details.numberTaken).toMatchObject([{ item: "Ref", info: "TASK-7" }]);
+    tasks = await find("Tasks");
+    expect([keyOf("Buy paint"), keyOf("Call plumber")]).toEqual(["TASK-8", "TASK-1"]);
+  });
+
+  // The column counted the other way when a row had the number.
+  it.each(["then by project", "then together again"])("gives no row a number that another one had: %s", async (now) => {
+    await runImport();
+    const find = async (title: string) => getDb((await tree()).find((p) => p.title === title)!.id);
+    const projects = await find("Projects");
+    const key = (await boris.post(`/api/databases/${projects.id}/properties`, { name: "Key", type: "text" })).json().property.id as string;
+    const house = projects.rows.find((r) => r.title === "House")!.id;
+    expect((await boris.patch(`/api/databases/${projects.id}/rows/${house}`, { values: { [key]: "TASK" } })).statusCode).toBe(200);
+    let tasks = await find("Tasks");
+    const ref = prop(tasks, "Ref").id;
+    const set = async (body: object) => {
+      const res = await boris.put(`/api/databases/${tasks.id}/properties/${ref}/meaning`, body);
+      expect(res.statusCode, res.body).toBe(200);
+    };
+    await set({ numberBy: { relationPropertyId: prop(tasks, "Project").id, keyPropertyId: key } });
+    const sqlite = app.db.$client;
+    if (now === "then together again") {
+      await set({ numberBy: null });
+      // Only the key of a former count is left of the number that Notion brings.
+      sqlite.prepare("DELETE FROM item_keys WHERE property_id = ? AND key = '7'").run(ref);
+      sqlite.prepare("INSERT INTO item_keys (property_id, key, number, current) VALUES (?, 'TASK-7', 7, 0)").run(ref);
+    }
+    const paint = tasks.rows.find((r) => r.title === "Buy paint")!.id;
+    await boris.delete(`/api/pages/${paint}`);
+    expect((await boris.delete(`/api/pages/${paint}/permanent`)).statusCode).toBe(200);
+    const { job } = await runImport({ refresh: true });
+    expect(job.report.details.numberTaken).toMatchObject([{ item: "Ref", info: "TASK-7" }]);
+    tasks = await find("Tasks");
+    expect(tasks.rows.find((r) => r.title === "Buy paint")!.values[ref]).not.toBe(7);
+  });
+
   it("leaves a project its key, which rows here count with", async () => {
     await runImport();
     const projects = (await tree()).find((p) => p.title === "Projects")!.id;

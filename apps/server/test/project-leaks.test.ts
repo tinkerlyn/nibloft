@@ -812,6 +812,7 @@ describe.each([
         "DELETE /api/databases/:id/views/:viewId": [`${at}/views/any`],
         "GET /api/databases/:id/export": [`${at}/export`],
         "POST /api/databases/:id/import": [`${at}/import`, { csv: "Name\nNew", createColumns: false }],
+        "POST /api/databases/:id/import/keys": [`${at}/import/keys`, { csv: "Name,ID\nNew,WEB-1", createColumns: false }],
         "GET /api/databases/:id/automations": [`${at}/automations`],
         "POST /api/databases/:id/automations": [`${at}/automations`, { trigger: { type: "row_added" }, steps: [{ type: "update_row", values: {} }] }],
       };

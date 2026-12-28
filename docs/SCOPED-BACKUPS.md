@@ -38,8 +38,11 @@ they are. An import makes the person importing the author of every page and give
 Each workspace is a ZIP of its own. A link, relation, rollup, synced block, linked view or file whose source is in
 another space is left out, also when that space is in the same backup, and the manifest reports it.
 
-An ID column is kept as the texts it shows ("TASK-12"): its counter, and the numbers of rows deleted for good, are not in
-the archive. A [backup of the instance](DEPLOYMENT.md#verified-instance-backup-and-restore-drills) has them.
+An ID column is kept as the texts it shows ("TASK-12"). After an import it is an ordinary text column, or a number column
+if it has no prefix: it no longer counts, and new rows get nothing in it. Not in the archive are its counters, what it
+counts by ("Number per"), the keys rows had before, and the numbers of rows deleted for good. An ID column with the same
+name as another column is left out. A [backup of the instance](DEPLOYMENT.md#verified-instance-backup-and-restore-drills)
+has all of it.
 
 What a column is for ("One entry only" and its use by a feature) is not in the archive either: an imported database has
 the columns and values without it.

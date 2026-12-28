@@ -112,6 +112,29 @@ the person in charge of a task or the project it belongs to.
   `PUT /api/databases/:id/properties/:propertyId/meaning` with `{ "single": true }`, and `"keep": "first"` to keep the
   first entries; an ordinary change of the column leaves it as it is.
 
+## Bringing keys from another tracker
+
+New rows can keep the keys they had elsewhere, such as `WEB-7`, if you have full rights on the whole database.
+
+- **From a CSV file**: give the file a column with the name of your ID column. Before anything is imported, Nibloft says
+  how many keys it found and lists those it can't keep, with the line and the reason. Then choose whether to keep the keys
+  or to give every row a new number.
+- **Lines without a key** get the next numbers, after the highest key of the file.
+- **A key is used once.** One that another row has or had is refused, also when that row is in the trash or deleted for
+  good. Then nothing is imported until you correct the file.
+- **In a column that counts by project**, each line also needs its project, and the key must begin with that project's key.
+  In any other ID column, write the number, with or without the column's prefix.
+- **The next number** goes on after the highest key. It never goes back: a lower key fills a gap and changes nothing else.
+
+An import from Notion keeps its numbers by itself. In a column that you have since made to count by project, a row that
+Notion sends for the first time keeps its ID if the row's project has that prefix as its key, and otherwise gets the
+project's next number. If another row here has or had the ID, the import's report names it.
+
+**Copies.** A copied row gets a new key. A copied database, or one made from a template, keeps the numbers of its rows and
+goes on after them with counters of its own; keys that rows had before aren't copied.
+
+The [API](API.md#wished-keys) and [assistants](MCP.md) can set a key for a single new row.
+
 ## Database evaluation
 
 `@nibloft/shared` exports `evaluateDatabaseRows` for one database at a time. Supply the ordered property definitions,

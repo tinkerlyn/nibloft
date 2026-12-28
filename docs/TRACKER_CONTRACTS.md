@@ -3,7 +3,7 @@
 **Work in progress: filled in as the packages land.** Nibloft is getting what a tracker for projects needs: keys such as
 `WEB-12`, page layouts, links between items, an activity list, projects shared on their own. That is built in many
 packages, several of which change the same format. This page fixes those formats before anything is built on them.
-**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C2.1, C18.7, C28.1, C28.2.
+**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C1.6, C2.1, C18.7, C28.1, C28.2.
 
 Codes such as C20 are the names of packages in the plan for this work, which isn't part of the repository. A
 **Decision** is a point the plan left open, or where the code or a limit speaks against the plan; the reason stands
@@ -293,7 +293,13 @@ Related rows are in an answer only if the reader may read them, and their keys c
   not among them: a visitor's `CanRead` is marked (`visitor`), because its `grants` says `true` for what the link reaches.
 - Whoever doesn't get the whole settings of a column with `numberBy` (public pages, partial readers) doesn't get the prefix
   it had before either: a row without its key would show a made-up one.
-- Only the server writes `keys`. A client that sends it is refused.
+- Only the server writes `keys`. A client can wish for one when it makes a row (C1.6, next rule), and never change one.
+- **Wished keys** (`wished-keys.ts`): `reserveKeys` writes them into `item_keys`, without a row, before any number of the
+  request is given out, and raises the counter where needed. `claim` then gives each to its row, right after the row is
+  inserted, and `settleKeys` finds it there. It is all one transaction, so nothing stays reserved without a row. A key in
+  the table is refused, whoever has or had it. A column that was switched has keys of both forms, "12" and "TASK-12", which
+  are the same text to people: whoever looks for a key looks for both (`sameText`). `keys` of a
+  request isn't part of `createRowInput`, which is also the form of the iPad's command.
 - Numbers are given out by `settleKeys` alone, inside the transaction of the write (C1.1). Counters only go up, and a
   key stays reserved when its row is deleted for good.
 - **On the server one function reads them**: `addKeys` (`item-keys.ts`), called by `enrichRows`. It has the one place that
@@ -334,7 +340,8 @@ Related rows are in an answer only if the reader may read them, and their keys c
 
 **Copies and files.** A copied row gets a new key. A copied database keeps its numbers and gets counters of its own;
 old keys aren't copied. Exports contain the whole key. An import can bring keys (C1.6): they are reserved before any
-number is given out, and a conflict is reported, never overwritten.
+number is given out, and a conflict is reported, never overwritten. A CSV file's keys count only with `keepKeys`: without
+it the column is left out and named, as the iPad's import expects.
 
 **Partial readers** get the current key of the rows they may read. An old key only if `item_keys` names its project
 and they may read that project; an empty project counts as hidden. Prefixes and "next number" only for readable

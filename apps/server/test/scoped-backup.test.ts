@@ -13,6 +13,7 @@ import { openDb } from "../src/db/index.js";
 import {
   attachments,
   databaseProperties,
+  itemKeys,
   filePageBodies,
   pages,
   teamMembers,
@@ -622,8 +623,32 @@ it.each(["surface", "mixed"] as const)("round-trips a scoped %s ZIP with verifie
   f.db.insert(databaseProperties).values({ id: randomUUID(), databaseId: database, name: "Title", type: "title" }).run();
   const number = randomUUID();
   f.db.insert(databaseProperties).values({ id: number, databaseId: database, name: "Count", type: "number" }).run();
-  const row = f.addPage(f.teamSpace, "A row", { parentId: database, kind: "row", props: { [number]: 42 }, contentJson: document(text("Row body")) });
-  const fileRow = f.addPage(f.teamSpace, "A row", { parentId: database, kind: "row", pageType: "file", props: { [number]: 7 } });
+  // ID columns: one counts all rows together, one the rows of each project, whose keys stand beside the cells.
+  const [task, ref, project] = [randomUUID(), randomUUID(), randomUUID()];
+  f.db
+    .insert(databaseProperties)
+    .values([
+      { id: task, databaseId: database, name: "Task", type: "unique_id", config: { prefix: "TASK" } },
+      { id: ref, databaseId: database, name: "Ref", type: "unique_id", config: { numberBy: { relationPropertyId: project, keyPropertyId: randomUUID() } } },
+      // Named like another column: left out, and the backup is made all the same.
+      { id: randomUUID(), databaseId: database, name: "Count", type: "unique_id", config: {} },
+    ])
+    .run();
+  const row = f.addPage(f.teamSpace, "A row", {
+    parentId: database,
+    kind: "row",
+    props: { [number]: 42, [task]: 3, [ref]: 12 },
+    contentJson: document(text("Row body")),
+  });
+  const fileRow = f.addPage(f.teamSpace, "A row", { parentId: database, kind: "row", pageType: "file", props: { [number]: 7, [task]: 4, [ref]: 3 } });
+  f.db
+    .insert(itemKeys)
+    .values([
+      { propertyId: ref, key: "WEB-12", number: 12, pageId: row },
+      { propertyId: ref, key: "APP-3", number: 3, pageId: fileRow },
+      { propertyId: ref, key: "APP-1", number: 1, pageId: row, current: false },
+    ])
+    .run();
   const rowOriginal = await f.addFile(fileRow, await fs.readFile(new URL("./fixtures/scan.pdf", import.meta.url)), "original.pdf", "application/pdf");
   f.db.insert(filePageBodies).values({ pageId: fileRow, attachmentId: rowOriginal.file }).run();
   f.db.$client.exec("COMMIT");
@@ -701,6 +726,14 @@ it.each(["surface", "mixed"] as const)("round-trips a scoped %s ZIP with verifie
       .find(({ name }) => name === "Count")!;
     expect(count.type).toBe("number");
     expect([copiedRow.props, copiedFileRow.props]).toMatchObject([{ [count.id]: 42 }, { [count.id]: 7 }]);
+    // They come back as texts, which show what they showed.
+    const columns = target.db.select().from(databaseProperties).where(eq(databaseProperties.databaseId, copiedDb.id)).all();
+    expect(columns.map(({ name, type }) => `${name}: ${type}`).sort()).toEqual(["Count: number", "Ref: text", "Task: text", "Title: title"]);
+    const shown = ({ props }: typeof copiedRow) => ["Task", "Ref"].map((name) => props![columns.find((column) => column.name === name)!.id]);
+    expect([shown(copiedRow), shown(copiedFileRow)]).toEqual([
+      ["TASK-3", "WEB-12"],
+      ["TASK-4", "APP-3"],
+    ]);
     const clonedDrawings = restored.filter(({ pageType }) => pageType === "notebook" || pageType === "whiteboard");
     expect(clonedDrawings.map(({ pageType }) => pageType)).toEqual(format === "surface" ? ["notebook", "whiteboard"] : []);
     const content = JSON.stringify(copy.contentJson);

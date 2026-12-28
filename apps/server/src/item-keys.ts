@@ -1,7 +1,7 @@
 import { projectKeySchema } from "@nibloft/shared/row-keys";
 import { holdsOne, rolesOf, type NumberBy } from "@nibloft/shared/property-meanings";
 import { t, type CellValue, type DatabaseProperty, type DatabaseRow } from "@nibloft/shared";
-import { and, eq, isNull, placeholder, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, placeholder, sql } from "drizzle-orm";
 import { InvalidDatabaseCell, listProperties, type CanRead } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { databaseProperties, idCounters, itemKeys, pages } from "./db/schema.js";
@@ -41,7 +41,7 @@ const idColumns = (db: DbLike, databaseId: string) =>
     .where(and(eq(databaseProperties.databaseId, databaseId), eq(databaseProperties.type, "unique_id")))
     .orderBy(databaseProperties.position)
     .all()
-    .map(({ id, config }) => ({ id, numberBy: (config as DatabaseProperty["config"]).numberBy }));
+    .map(({ id, config }) => ({ id, config: config as DatabaseProperty["config"], numberBy: (config as DatabaseProperty["config"]).numberBy }));
 
 const among = (ids: string[]) => sql`(SELECT value FROM json_each(${JSON.stringify(ids)}))`;
 
@@ -197,30 +197,56 @@ export function numberingOf(db: DbLike, databaseId: string, numberBy: NumberBy):
   return { relation, projectsIn, keyId: numberBy.keyPropertyId, prefix: numberBy.prefix };
 }
 
+/**
+ * The other form in which `item_keys` can have the text of a key. A column that counts all its rows together has "12" there
+ * and shows TASK-12; one that counts by project has TASK-12. A column that was switched has some of both.
+ */
+export function sameText({ numberBy, prefix }: DatabaseProperty["config"], key: string, number: number): string | undefined {
+  const text = prefix && `${prefix.normalize("NFC").toUpperCase()}-${number}`;
+  if (!text) return undefined;
+  if (!numberBy) return text;
+  return key === text ? String(number) : undefined;
+}
+
 /** The key a project's cell holds; none when it is empty or isn't one. */
 export const projectKey = (value: unknown) => projectKeySchema.safeParse(value).data;
+
+type ActiveNumbering = Extract<Numbering, { paused?: undefined }>;
+
+/** The project a row's cells name. */
+export const projectOf = (props: Props, { relation }: ActiveNumbering) => (props[relation.id] as string[] | null | undefined)?.[0] ?? null;
+
+/** What projects give their rows as prefix now, by their ids; nothing for one without a key of its own. */
+export function projectPrefixes(db: DbLike, propertyId: string, { projectsIn, keyId }: ActiveNumbering, ids: (string | null)[]) {
+  const projects = new Map(
+    db
+      .select({ id: pages.id, key: sql<unknown>`json_extract(${pages.props}, ${`$."${keyId}"`})` })
+      .from(pages)
+      .where(and(sql`${pages.id} IN ${among([...new Set(ids.flatMap((id) => id ?? []))])}`, sql`+${pages.parentId} = ${projectsIn}`))
+      .all()
+      .map(({ id, key }) => [id, projectKey(key)]),
+  );
+  for (const [id, key] of projects) if (key && keyTaken(db, propertyId, projectsIn, keyId, key, id)) projects.set(id, undefined);
+  return projects;
+}
 
 /** Each project for itself. A row keeps its last key when it has no project any more, and gets the old one back when it returns. */
 function settleByProject(tx: DbLike, databaseId: string, propertyId: string, numbering: Numbering, rows: Row[], rowIds: string[] | undefined, put: Put) {
   // The keys stay as they are, and new rows get none.
   if (numbering.paused) return;
-  const { relation, projectsIn, keyId, prefix } = numbering;
-  const projectOf = (row: Row) => (row.props[relation.id] as string[] | null | undefined)?.[0] ?? null;
-  const projects = new Map(
-    tx
-      .select({ id: pages.id, key: sql<unknown>`json_extract(${pages.props}, ${`$."${keyId}"`})` })
-      .from(pages)
-      .where(and(sql`${pages.id} IN ${among([...new Set(rows.flatMap((row) => projectOf(row) ?? []))])}`, sql`+${pages.parentId} = ${projectsIn}`))
-      .all()
-      .map(({ id, key }) => [id, projectKey(key)]),
+  const { prefix } = numbering;
+  const projects = projectPrefixes(
+    tx,
+    propertyId,
+    numbering,
+    rows.map((row) => projectOf(row.props, numbering)),
   );
-  for (const [id, key] of projects) if (key && keyTaken(tx, propertyId, projectsIn, keyId, key, id)) projects.set(id, undefined);
   const keys = keysOf(tx, propertyId, rowIds);
   const counters = new Map<string, { next: number; projectId: string | null }>();
   for (const row of rows) {
     // One in the trash gets its key when it is restored.
     if (row.deletedAt) continue;
-    const projectId = projectOf(row);
+    const projectId = projectOf(row.props, numbering);
     const by = projectId ? projects.get(projectId) : prefix;
     const had = keys.held.get(row.id);
     let key = had;
@@ -378,8 +404,8 @@ function settleProjects(tx: DbLike, databaseId: string, rowIds?: string[]) {
     .where(rowIds ? and(sql`${pages.id} IN ${among(rowIds)}`, sql`+${pages.parentId} = ${databaseId}`, isNumberedRow) : numberedRow(databaseId))
     .orderBy(pages.createdAt, pages.position)
     .all();
-  const refuse = (code: string, message: string) => new InvalidDatabaseCell(keyId, code, message);
   for (const { id, props } of projects) {
+    const refuse = (code: string, message: string) => new InvalidDatabaseCell(keyId, code, message, id);
     const value = (props as Props | null)?.[keyId];
     const key = projectKey(value);
     if (rowIds) {
@@ -524,25 +550,39 @@ export function reserveNumbers(tx: DbLike, databaseId: string, propertyId: strin
   raiseCounter(tx, propertyId, Math.max(nextNumber(tx, databaseId, propertyId).next, highest + 1));
 }
 
+/** The same where each project counts for itself, for the rows that have no key here yet. Only a prefix that counts already. */
+export function reserveKeyNumbers(tx: DbLike, databaseId: string, propertyId: string, prefix: string, rows: { id: string; number: number }[]) {
+  if (!nextNumber(tx, databaseId, propertyId, prefix).stored) return;
+  const { held } = keysOf(
+    tx,
+    propertyId,
+    rows.map((row) => row.id),
+  );
+  const highest = rows.reduce((most, { id, number }) => (held.has(id) ? most : Math.max(most, number)), 0);
+  if (highest) raiseCounter(tx, propertyId, highest + 1, prefix);
+}
+
 /**
  * Takes out of a row's cells the numbers an import brings that another row has, or had: `settleKeys` then gives it one
  * of its own. A number the row shows already stays. Returns the columns concerned. Where each project counts for itself,
- * the row's key decides on the number, and none that is brought counts.
+ * the row's key decides on the number: a key that is brought is a wish (`takeKey`, wished-keys.ts).
  */
 export function dropTakenNumbers(tx: DbLike, databaseId: string, rowId: string, values: Props): string[] {
   const brought = idColumns(tx, databaseId).filter(({ id }) => isNumber(values[id]));
   for (const { id, numberBy } of brought) if (numberBy) delete values[id];
-  const columns = brought.flatMap(({ id, numberBy }) => (numberBy ? [] : [id]));
+  const columns = brought.filter(({ numberBy }) => !numberBy);
   if (!columns.length) return [];
   const shown = tx.select({ props: pages.props }).from(pages).where(eq(pages.id, rowId)).get()?.props ?? {};
-  const taken = columns.filter((id) => {
-    if (shown[id] === values[id]) return false;
-    const holder = tx
+  const taken = columns.flatMap(({ id, config }) => {
+    if (shown[id] === values[id]) return [];
+    const key = String(values[id]);
+    const other = sameText(config, key, values[id] as number) ?? key;
+    const holders = tx
       .select({ pageId: itemKeys.pageId })
       .from(itemKeys)
-      .where(and(eq(itemKeys.propertyId, id), eq(itemKeys.key, String(values[id]))))
-      .get();
-    return !!holder && holder.pageId !== rowId;
+      .where(and(eq(itemKeys.propertyId, id), inArray(itemKeys.key, [key, other])))
+      .all();
+    return holders.some(({ pageId }) => pageId !== rowId) ? [id] : [];
   });
   for (const id of taken) delete values[id];
   return taken;
