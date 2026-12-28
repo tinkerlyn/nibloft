@@ -7,6 +7,7 @@ import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core";
 import { migrateMobile } from "./mobile-migrations.js";
 import { startMobileGeneration } from "../mobile/changes/generation.js";
+import { checkRowScopes } from "./row-scopes.js";
 import * as schema from "./schema.js";
 
 export type Db = BetterSQLite3Database<typeof schema> & { $client: Database.Database };
@@ -55,6 +56,7 @@ export function openDb(file: string): Db {
     // still in both. The connection is new, so any change so far comes from a migration.
     if (sqlite.prepare("SELECT total_changes()").pluck().get() !== 0) sqlite.pragma("wal_checkpoint(TRUNCATE)");
     migrateMobile(sqlite, migrations.mobile);
+    checkRowScopes(sqlite);
     startMobileGeneration(sqlite, sqlite.name);
     return db;
   } catch (error) {

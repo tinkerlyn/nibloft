@@ -263,13 +263,17 @@ it("hides missing and invisible resources through the same query path", async ()
   const visible = await inviteUser(app, admin, MEMBER);
   const token = await signIn(visible);
   const prepare = vi.spyOn(app.db.$client, "prepare");
+  // The statement that reads the shares is kept: it shows where it runs, not where it is prepared.
+  const all = vi.spyOn(Object.getPrototypeOf(app.db.$client.prepare("SELECT 1")), "all");
   const denied = async (path: string) => {
     prepare.mockClear();
+    all.mockClear();
     const body = await checkError(await call(token, path), "not_found");
     const operations = prepare.mock.calls.map(([sql]) => sql.replace(/\?(,\s*\?)+/g, "?"));
-    expect(operations.some((sql) => sql.includes("effective_page_permissions"))).toBe(true);
+    const shares = all.mock.contexts.map((statement) => (statement as { source: string }).source).filter((sql) => sql.includes("effective_page_access"));
+    expect(shares.length).toBeGreaterThan(0);
     expect(operations.some((sql) => sql.includes("effective_workspace_members"))).toBe(true);
-    return { body, operations };
+    return { body, operations, shares };
   };
   expect(await denied(`/page/viewer/${refs.page}`)).toEqual(await denied("/page/viewer/unknown"));
   expect(await denied(`/row/viewer/${refs.database}/${refs.row}`)).toEqual(await denied(`/row/viewer/${refs.database}/unknown`));

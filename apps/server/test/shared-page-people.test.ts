@@ -139,6 +139,8 @@ it("asks the database as often for forty shared pages as for one", async () => {
     return queries;
   };
   await share(project, "Eva");
+  // Statements that are prepared once and kept are not counted.
+  await count();
   const one = await count();
   expect(one).toBeGreaterThan(0);
   for (let i = 0; i < 40; i++) await share(await owner.createPage(space, `Page ${i}`, clients), "Eva", "viewer");

@@ -3,7 +3,7 @@
 **Work in progress: filled in as the packages land.** Nibloft is getting what a tracker for projects needs: keys such as
 `WEB-12`, page layouts, links between items, an activity list, projects shared on their own. That is built in many
 packages, several of which change the same format. This page fixes those formats before anything is built on them.
-**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1.
+**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C28.1.
 
 Codes such as C20 are the names of packages in the plan for this work, which isn't part of the repository. A
 **Decision** is a point the plan left open, or where the code or a limit speaks against the plan; the reason stands
@@ -600,9 +600,9 @@ count, order and version. Nothing says that something was left out. A hidden id 
 | `databaseAccess(db, userId, databaseId)` | What somebody may do with a database and its rows; null = "not found" | C28.2 |
 | `CanRead` with `row` | May this row be read? `row`, optional today, becomes mandatory, so that no caller can leave it out | C28.2 |
 | `narrowDatabase(data, readable)` | An answer without what a partial reader must not get | C28.2, C28.3 |
-| `getPageRole`, `roleFromChain`, `pageRolesFromChains` | The role on a page, through shares and projects | exist; C28.1 widens the last two |
+| `getPageRole`, `roleFromChain`, `pageRolesFromChains` | The role on a page, through shares and projects | C28.1 |
 | `historyStart(db, userId, pageId)` | From when on somebody may see an item's past, in milliseconds; 0 = everything | C28.2 |
-| `setAccessColumn` | The only one that writes which column gives access | C28.9 |
+| `setAccessColumn(tx, userId, databaseId, propertyId, { earlierHistory })` | The only one that writes which column gives access. Refuses while `partialDatabases` is off | C28.1; its route in C28.9 |
 
 ```ts
 interface DatabaseAccess {
@@ -629,8 +629,21 @@ interface DatabaseAccess {
   in hidden rows, and the answer doesn't mention it.
 - *The past* of an item reached only through a project begins when it entered a project they may read: versions,
   activity, comments, time in status, notices.
-- No new SQL reads `page_permissions` or `effective_page_permissions` directly.
+- Who can read a page is asked of the view `effective_page_access`. No new SQL reads `page_permissions`,
+  `page_group_permissions` or `effective_page_permissions` for that: `access-sources.test.ts` (server) fails until the
+  use is on its list, with the reason.
+- Ask that view with the person or the pages given as values, or through `permissions.ts`. Never for one page inside a
+  query over others (`WHERE page_id = p.id`): SQLite then works out the shares of everybody first. `project-access-scale`
+  checks the plans of the most common requests.
 - The access column is in the table `access_columns`. An answer carries `accessPropertyId` for whole readers only.
+- The access column is a relation that takes one entry only (`holdsOne`). `setAccessColumn` asks for it, and until C28.9
+  nothing stops it from being switched off later. An item that ends up with two projects is in neither.
+- `row_scopes` holds the project of each item and since when, `row_scope_past` the earlier ones. Triggers write both, in
+  the statement that changes the item, and nothing else does. A row that is inserted with its project was made there
+  (`since` = 0). Whatever makes a row in several statements calls `madeInItsScope` at the end, in the same transaction.
+  A migration that makes `pages` anew, or replaces its triggers, puts back those of `src/db/row-scopes.ts` (server).
+- The times of a row only go up. `since` equals the `until` before it exactly when the row went straight from one project
+  to the other; after any gap it is later.
 - `partialDatabases`, a constant, stays off until C28.11. It guards two lines: one in `databaseAccess`, one in
   `setAccessColumn`. What only *removes* something from an answer doesn't wait for it.
 
@@ -653,7 +666,8 @@ which they may make a row), and `role` on each row where it is higher.
 
 This is done for **every** database whose columns are in an answer, so also for the targets of rollups.
 
-**The standing leak test.** The suite `project-leaks` (C28.2) has three general tests: it searches every answer for
+**The standing leak test.** The suite `project-leaks` has the plan as a table (C28.1, `test/project-leaks-matrix.ts`) and
+three general tests (C28.2; the list of routes runs already): it searches every answer for
 hidden texts and ids; it changes only hidden rows and expects equal answers, ETag and order included; and it lists all
 routes, so that a new one fails until it is entered. **Each package adds its routes, live events and frames in the same
 pull request**, and a review checks that first.

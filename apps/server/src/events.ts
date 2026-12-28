@@ -89,7 +89,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
   // about one page costs a few queries, and one per session or token, rather than some per open stream on the instance.
   const readers = sqlite.prepare(
     `SELECT user_id AS userId FROM effective_workspace_members WHERE workspace_id = ?
-     UNION SELECT user_id FROM effective_page_permissions WHERE page_id IN (SELECT value FROM json_each(?))`,
+     UNION SELECT user_id FROM effective_page_access WHERE page_id IN (SELECT value FROM json_each(?))`,
   );
   const reach = (pageId: string) => {
     const chain = getChain(db, pageId);
@@ -111,11 +111,13 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       told.add(key);
       send(userId, { type: "pages", workspaceId });
     };
-    // The triggers fire before commit: a new page is told of only if it is still there.
+    // The triggers fire before commit: a new page is told of only if it is still there. `shared` asks the tables: for one
+    // page inside a query, SQLite would work out all of effective_page_access, the shares of everybody.
     const found = sqlite
       .prepare(
         `SELECT p.id, p.workspace_id AS workspaceId, p.parent_id AS parentId,
-           EXISTS (SELECT 1 FROM page_permissions WHERE page_id = p.id) OR EXISTS (SELECT 1 FROM page_group_permissions WHERE page_id = p.id) AS shared
+           EXISTS (SELECT 1 FROM page_permissions WHERE page_id = p.id) OR EXISTS (SELECT 1 FROM page_group_permissions WHERE page_id = p.id)
+             OR EXISTS (SELECT 1 FROM row_scopes WHERE row_id = p.id) AS shared
          FROM json_each(?) changed JOIN pages p ON p.id = changed.value`,
       )
       .all(JSON.stringify([...created, ...places])) as { id: string; workspaceId: string; parentId: string | null; shared: number }[];
@@ -127,8 +129,8 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       .prepare("SELECT DISTINCT user_id AS userId, page_id AS pageId FROM effective_page_permissions WHERE user_id IN (SELECT value FROM json_each(?))")
       .all(JSON.stringify([...clients.keys()])) as { userId: string; pageId: string }[];
     if (!shares.length) return;
-    // Without a share of its own, a page is read by whoever reads the one above it: a batch (an import, a copy) is checked
-    // once per parent, not once per page.
+    // Without a share of its own, or one that a column of its row gives, a page is read by whoever reads the one above it:
+    // a batch (an import, a copy) is checked once per parent, not once per page.
     const checked = new Map<string, string>();
     for (const { id, workspaceId, parentId, shared } of found) {
       if (shared) checked.set(id, id);

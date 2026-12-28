@@ -88,6 +88,14 @@ These sit beside it:
   `effective_workspace_members` and `effective_page_permissions` join them with the direct memberships and shares, and
   `permissions.ts` and the lists of spaces, shared pages and people read those views, taking the best role. A group
   is never owner of a space and never holds a guest. `groups.test.ts` covers it.
+- **Access through a column** (switched off, `partialDatabases` in `permissions.ts`): the rows of a database can follow
+  one of its relations, so that whoever has a share of a project can open its items. The table `access_columns` says
+  which relation, and only `access-columns.ts` writes it. `row_scopes` holds the row each item points to and since when,
+  `row_scope_past` where it was before; six triggers keep both in the statement that changes the item, whoever writes it,
+  and `db/row-scopes.ts` compares them with the cells at every start. The view `effective_page_access` joins this with
+  the shares. **Who can read a page is asked of that view**, by way of `permissions.ts` wherever possible, and never of
+  `page_permissions` or `effective_page_permissions`, which are the shares alone: `access-sources.test.ts` fails for a
+  new use of those. `project-access.test.ts` covers the rules, `project-leaks.test.ts` lists what each place gives.
 - **Guests** (`guests.ts`) are accounts with the role `guest`, invited on a page: never in a
   space, so `permissions.ts` gives them only the pages shared with them. What they may not do besides (tokens,
   looking people up, sharing, Home and quick capture…) is one list of routes, refused in a hook of `app.ts` for every
