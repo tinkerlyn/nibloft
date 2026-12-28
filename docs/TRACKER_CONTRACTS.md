@@ -3,7 +3,7 @@
 **Work in progress: filled in as the packages land.** Nibloft is getting what a tracker for projects needs: keys such as
 `WEB-12`, page layouts, links between items, an activity list, projects shared on their own. That is built in many
 packages, several of which change the same format. This page fixes those formats before anything is built on them.
-**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C1.6, C2.1, C18.7, C28.1, C28.2.
+**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C1.3, C1.6, C2.1, C18.7, C28.1, C28.2.
 
 Codes such as C20 are the names of packages in the plan for this work, which isn't part of the repository. A
 **Decision** is a point the plan left open, or where the code or a limit speaks against the plan; the reason stands
@@ -348,10 +348,22 @@ and they may read that project; an empty project counts as hidden. Prefixes and 
 projects. The key of a hidden row gets the same answer as one that never existed, and a refusal names the key and
 nothing else.
 
-**iPad.** `keys` is a field of the row frame. The app never makes a key: a row made offline shows an empty ID until it
-is synced.
+**Finding by key** (C1.3). `findByKey` (`apps/server/src/key-lookup.ts`) is the one place that says what a typed key
+finds for a person; the route `GET /api/items/by-key/:key`, search, the routes that take a row and the MCP tools go
+through it. `parseItemKey` (shared) says what has the form of a key: a project key or the prefix of a plain column, `-`,
+a number, in any case. `item_keys` is the index of current and old keys; a plain column has its numbers there ("12") and
+its prefix in its settings, so its former prefixes are not found. No item: 404, the same for a key of nothing, of an
+item the person can't read, of one in the trash and of one deleted for good. An item is judged by the role on it; an
+old key, or one left behind by a former project, needs the whole database or a role on the project `item_keys` names.
+On the web, `/item/:key` opens the one match, or offers the choice.
 
-**Filled in by** C1.1 (tables, `settleKeys`), C1.2 (`numberBy`, `keys`, all places that show an ID), C1.3 (find by key),
+**iPad.** `keys` is a field of the row frame. The app never makes a key: a row made offline shows an empty ID until it
+is synced. For C1.7: the app looks keys up in its own copy, which holds readable rows and their present keys only, so
+search offline, the pickers and `/item/WEB-12` in the app need no request. Old keys aren't in the copy; finding one
+needs the route above, which device credentials don't reach yet.
+
+**Filled in by** C1.1 (tables, `settleKeys`), C1.2 (`numberBy`, `keys`, all places that show an ID), C1.3 (find by key,
+in use),
 C1.5 (change a project's key), C1.6 (imports, wished keys), C1.7 (iPad).
 
 ## The change record and events

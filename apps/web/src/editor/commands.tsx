@@ -626,11 +626,16 @@ export function mentionRowItems(ctx: CommandContext) {
     for (const row of results) {
       if (row.kind !== "row" || row.file || seen.has(row.id)) continue;
       const title = norm(row.title.trim());
-      if (!words.every((word) => title.includes(word))) continue;
+      // What was typed is its key, or the title has the words.
+      if (!row.key && !words.every((word) => title.includes(word))) continue;
       seen.add(row.id);
-      (title === normalized ? exact : partial).push(row);
+      // The server puts the item with the key itself first.
+      (row.key || title === normalized ? exact : partial).push(row);
     }
-    return [...exact, ...partial].slice(0, 6).map((row) => pageItem(row, row.path.at(-1) ?? t("search.kind.row")));
+    return [...exact, ...partial].slice(0, 6).map((row) => {
+      const where = row.path.at(-1) ?? t("search.kind.row");
+      return pageItem(row, row.key ? `${row.key} · ${where}` : where);
+    });
   };
 }
 

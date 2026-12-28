@@ -2537,6 +2537,8 @@ export const fr: Messages = {
   "page.new": "Nouvelle page",
   "page.notFound": "Page introuvable",
   "page.notFoundHelp": "Elle n'existe pas, a été mise à la corbeille, ou ne vous a pas été partagée.",
+  "page.severalKeys": "Plusieurs éléments ont la clé {key}",
+  "page.severalKeysHelp": "Choisissez celui que vous voulez ouvrir.",
   "page.openNewTab": "Ouvrir dans un nouvel onglet",
   "page.openNewWindow": "Ouvrir dans une nouvelle fenêtre",
   "page.options": "Options de la page",

@@ -9,6 +9,7 @@ import {
   GraphPage,
   GuestHomePage,
   HomePage,
+  ItemPage,
   LibraryPage,
   PagePage,
   PageSkeleton,
@@ -41,6 +42,7 @@ export function placeRoutes(user: Pick<PublicUser, "role">) {
     <Route element={<Place />}>
       <Route index element={user.role === "guest" ? <GuestHomePage /> : <HomePage />} />
       <Route path="/page/:id" element={<PagePage />} />
+      <Route path="/item/:key" element={<ItemPage />} />
       <Route path="/file/:attachmentId" element={<FilePage />} />
       <Route path="/workspace/:id" element={<WorkspacePage />} />
       <Route path="/trash" element={<TrashPage />} />

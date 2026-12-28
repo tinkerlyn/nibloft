@@ -166,6 +166,8 @@ The owning area names the device contract, where one exists. For outside routes,
 | `GET`, `POST` | `/api/inbox` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/inbox/target` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `HEAD` | `/api/invitations/:token` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
+| `HEAD` | `/api/items/by-key/:key` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
+| `GET` | `/api/items/by-key/:key` | Outside device scope | Legacy route policy | — | Items by their key, for the web and API tokens; the iPad finds keys in its own copy. |
 | `HEAD` | `/api/link-preview` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET` | `/api/link-preview` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/me/reader-settings` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |

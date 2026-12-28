@@ -77,6 +77,7 @@ import { PageTypeIcon } from "../page-types/PageTypeIcon";
 import { pageIcon } from "../lib/icons";
 import { DatabaseIntro } from "../components/DatabaseIntro";
 import { PageSkeleton } from "../components/Skeleton";
+import { PageNotFound } from "../components/PageNotFound";
 import { waitOf } from "../components/WaitingLines";
 import { hasSplitRoom, openInSidePane, usePane, usePaneNarrow } from "../lib/panes";
 import { saveSoon, useEditedText } from "../lib/editedText";
@@ -104,14 +105,7 @@ export function PagePage({ id: given }: { id?: string }) {
   }
   // An open page put in the trash or no longer shared stops loading, and shows as one that can't be opened. One already
   // shown stays when only a refetch failed (the network).
-  if (!page.data || unavailable) {
-    return (
-      <div className="mx-auto max-w-3xl px-(--nt-gutter) py-(--nt-gutter-y) text-neutral-500">
-        <h1 className="text-xl font-semibold text-neutral-900 dark:text-neutral-100">{t("page.notFound")}</h1>
-        <p className="mt-2">{t("page.notFoundHelp")}</p>
-      </div>
-    );
-  }
+  if (!page.data || unavailable) return <PageNotFound />;
   // The content of a synced block (a link to it, a reminder in it): shown in the page where it lives.
   if (page.data.kind === "block" && page.data.parentId) return <Navigate to={`/page/${page.data.parentId}`} replace />;
   return (

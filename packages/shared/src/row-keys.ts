@@ -82,3 +82,35 @@ export interface KeyImportPreview {
   without: number;
   problems: RefusedKey[];
 }
+
+/**
+ * A text that has the form of a key, whatever column it may be of: a project key, or the prefix of a column that counts
+ * all its rows together (TASK-12), then `-` and a number. In any case. Whether there is such an item only the server knows.
+ */
+export function parseItemKey(text: string): { key: string; prefix: string; number: string } | null {
+  const found = /^([\p{L}\p{N}_]{1,20})-([1-9]\d{0,15})$/u.exec(text.trim().normalize("NFC"));
+  if (!found) return null;
+  const prefix = found[1]!.toUpperCase();
+  const number = found[2]!;
+  return { key: `${prefix}-${number}`, prefix, number };
+}
+
+/** An item that `GET /api/items/by-key/:key` found. */
+export interface KeyMatch {
+  id: string;
+  databaseId: string;
+  /** Null for somebody who may read the item and not the database. */
+  databaseTitle: string | null;
+  /** The space the item is in. */
+  workspaceId: string;
+  title: string;
+  icon: string | null;
+  /** The pages above the item that the reader may open, from the top down. */
+  path: string[];
+  /** The key that was asked for, as it is written. */
+  key: string;
+  /** What the item shows in that ID column today: another key if the one asked for is an old one. */
+  shown: string;
+  /** Whether the key asked for is the one the item has now. */
+  current: boolean;
+}

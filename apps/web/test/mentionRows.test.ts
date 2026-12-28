@@ -114,6 +114,15 @@ describe("@ suggestions", () => {
     expect(items.map((item) => item.title)).toEqual(["Task 1", "Tásk 1", "Task 10", "Task 11", "Task 12", "Task 13"]);
   });
 
+  it("keeps a row found by its key, whatever its title says, first and with the key", async () => {
+    vi.mocked(api).mockResolvedValueOnce({ results: [row("keyed", "Fix the header", { key: "WEB-12" }), row("words", "About web-12")] });
+    const items = await mentionRowItems(ctx)({ query: "web-12", signal: new AbortController().signal });
+    expect(items.map((item) => [item.title, item.hint])).toEqual([
+      ["Fix the header", "WEB-12 · Projects"],
+      ["About web-12", "Projects"],
+    ]);
+  });
+
   it("preserves server ranking, labels rows by database, and inserts the selected id", async () => {
     vi.mocked(api).mockResolvedValueOnce({
       results: [

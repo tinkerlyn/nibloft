@@ -186,7 +186,8 @@ export const matrix: Line[] = [
     expected: { ...hidden, points: "itself alone", moved: "no", ended: 404, counts: '"more": readable only' },
     routes: ["GET /api/databases/:id/rows/search"],
   },
-  { place: "A page by the key of an item", expected: { ...page, writes: "a wished key: refused" }, pending: "C28.5" },
+  // Nothing takes a wished key yet: the package that lets somebody ask for one (C1.6) refuses it.
+  { place: "A page by the key of an item", expected: { ...page, writes: "a wished key: refused" }, routes: ["GET /api/items/by-key/:key"] },
   { place: "Old keys of an item that came from B", expected: { a: "not listed, 404" } },
   {
     place: "Backlinks, mentions, linked pages",

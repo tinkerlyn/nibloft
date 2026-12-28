@@ -2540,6 +2540,8 @@ export const de: Catalogue = {
   "page.new": "Neue Seite",
   "page.notFound": "Seite nicht gefunden",
   "page.notFoundHelp": "Sie existiert nicht, wurde in den Papierkorb verschoben oder nicht mit dir geteilt.",
+  "page.severalKeys": "Mehrere Einträge haben den Schlüssel {key}",
+  "page.severalKeysHelp": "Wähle den Eintrag, den du meinst.",
   "page.openNewTab": "In neuem Tab öffnen",
   "page.openNewWindow": "In neuem Fenster öffnen",
   "page.options": "Seitenoptionen",

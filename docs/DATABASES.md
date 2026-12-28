@@ -135,6 +135,18 @@ goes on after them with counters of its own; keys that rows had before aren't co
 
 The [API](API.md#wished-keys) and [assistants](MCP.md) can set a key for a single new row.
 
+## Finding by key
+
+An item with a key (`WEB-12` where an ID column counts by project, `TASK-12` where it has a prefix) is found by typing
+the key, in any case:
+
+- into search and the command palette, where it comes first (`WEB-1` also offers `WEB-10`, `WEB-11`…);
+- into the address of your Nibloft, as `/item/WEB-12`. If two databases use the key, you choose the item;
+- when you choose rows for a relation or link one with "@".
+
+A key an item had before it moved to another project still finds it, for people who can read the whole database or that
+former project. A key of an item you can't read, of one in the trash or of one deleted for good is "not found".
+
 ## Database evaluation
 
 `@nibloft/shared` exports `evaluateDatabaseRows` for one database at a time. Supply the ordered property definitions,

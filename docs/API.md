@@ -285,6 +285,18 @@ every such key.
 project), `format` (it isn't a key of this column) or `paused` (the column counts by project, but its relation or key
 column is no longer usable).
 
+### Items by their key
+
+`GET /api/items/by-key/WEB-12` (any case) finds the items with a key among those you can read:
+`{ "matches": [{ "id", "databaseId", "databaseTitle", "workspaceId", "title", "icon", "path", "key", "shown", "current" }] }`.
+`shown` is what the item shows today: another key than `key` when the one asked for is an old one (`"current": false`).
+Two databases can use the same key, so there can be several matches. The number of a column with a prefix (`TASK-12`) is
+a key too. No item: 404, also for one you can't read, in the trash or deleted. An old key is found only by people with a
+role on the whole database, or who may read the project it was given in.
+
+`GET` and `PATCH /api/databases/:id/rows/:rowId`, and its `duplicate` and `move`, take a row's key in place of `:rowId`.
+`GET /api/search?q=WEB-12` puts that item first, with its `key` in the result; `q=WEB-1` also finds `WEB-10`, `WEB-11`…
+
 ### Query
 
 Send this body to `POST /api/databases/:id/query`.

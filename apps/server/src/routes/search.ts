@@ -29,6 +29,8 @@ import { pages, savedSearches } from "../db/schema.js";
 import { MAX_SAVED_SEARCHES, toSavedSearch } from "../saved-searches.js";
 import type { Db } from "../db/index.js";
 import { refreshCellsText } from "../search-index.js";
+import { findByKey } from "../key-lookup.js";
+import { parseItemKey } from "@nibloft/shared/row-keys";
 import { prosemirrorToText, type ProseMirrorNode } from "../collab.js";
 
 // The query and the extract follow the rule shared with the iPad's offline search (packages/shared/src/search.ts).
@@ -90,6 +92,8 @@ type Row = {
   ftsRowid?: number;
   /** Found in a synced block: the row is the page holding it. */
   inBlock?: boolean;
+  /** Found by its key: what it shows as its key today. */
+  key?: string;
   body?: string;
   cells?: string;
   titleSnippet?: string;
@@ -257,6 +261,31 @@ function findCandidates(db: Db, query: string | null, filters: SearchFilters, sc
   return [...rows, ...files].sort((a, b) => a.score - b.score);
 }
 
+/** Of the items whose key only begins with what was typed, at most so many go before the matches of the words. */
+const LONGER_KEYS = 10;
+
+/**
+ * The items that what was typed names by their key, among those the filters keep, the key itself first. They come before
+ * the matches of the words. Only a text that has the form of a key is looked up: an ordinary search does none of this.
+ */
+function keyCandidates(db: Db, userId: string, input: string, filters: SearchFilters, scope: Reach): Row[] {
+  if (filters.kind === "file" || !parseItemKey(input)) return [];
+  const found = findByKey(db, userId, input, { longer: LONGER_KEYS });
+  if (!found.length) return [];
+  const c = conditions(filters, false);
+  // No extract: no words were found, and the text of the cells names things that not every reader of the row is offered.
+  const kept = db.$client
+    .prepare(
+      `${scope.cte}
+       SELECT p.id, p.title, p.icon, p.kind, p.page_type AS pageType, p.parent_id AS parentId, p.updated_at AS updatedAt, 0 AS score
+         FROM pages p
+        WHERE p.id IN (SELECT value FROM json_each(?)) AND ${c.where} AND ${scope.where}`,
+    )
+    .all(scope.params, JSON.stringify(found.map(({ id }) => id)), ...c.params) as Row[];
+  const byId = new Map(kept.map((row) => [row.id, row]));
+  return found.flatMap(({ id, shown }) => (byId.has(id) ? [{ ...byId.get(id)!, key: shown }] : []));
+}
+
 // The extracts of the results kept, read in one pass over the matches of each table: "+rowid" keeps SQLite from looking
 // up the rows one by one, each lookup going through all the matches of a word's prefix again.
 const EXTRACTS = {
@@ -355,7 +384,10 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
     const scope = reach(db, user.id);
     // Rows changed a moment ago are found at once, without waiting for the background indexer: those in reach.
     if (!rowTitles) refreshCellsText(db, 2000, scope.spaceIds());
-    const merged = findCandidates(db, query, filters, scope, rowTitles ? normalizeSearchText(input.trim()) : undefined);
+    const merged = [
+      ...keyCandidates(db, user.id, input, filters, scope),
+      ...findCandidates(db, query, filters, scope, rowTitles ? normalizeSearchText(input.trim()) : undefined),
+    ];
 
     const kept: Row[] = [];
     const paths: string[][] = [];
@@ -385,7 +417,8 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
         const id = host?.id ?? found.id;
         const key = found.annotationId ? `a:${found.annotationId}` : (found.fileId ?? id);
         if (seen.has(key)) continue;
-        const projected = readerExtract(found);
+        // Found by its key, not by words its text would have to hold for this reader. It has no extract of the text.
+        const projected = found.key ? found : readerExtract(found);
         if (!projected) continue;
         seen.add(key);
         const parents = source.slice(host ? 2 : 1).filter((page) => atLeast(roleOf(user.id, page.id), "viewer"));
@@ -401,6 +434,7 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
       kind: r.kind as SearchResult["kind"],
       pageType: resolvePageType(r.kind as SearchResult["kind"], r.pageType),
       path: paths[i]!,
+      ...(r.key ? { key: r.key } : {}),
       // A synced block's title isn't its page's.
       ...describe(r.inBlock ? { ...r, titleSnippet: undefined } : r),
       updatedAt: new Date(r.updatedAt).toISOString(),

@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, FileText, Paperclip, Upload, X } from "lucide-react";
 import {
   buttonConfigSchema,
@@ -8,6 +8,7 @@ import {
   COMPUTED_TYPES,
   type CellValue,
   type DatabaseProperty,
+  type DatabaseRow,
   type DateValue,
   type FileValue,
   type FormulaResult,
@@ -29,13 +30,14 @@ import { fileCellSources, useAppPluginsVersion } from "../plugins/registry";
 import { DatabasePluginWorkspace } from "../plugins/resourceScope";
 import { formatCalc, formatDate, formatDateString, formatNumber, numberFormatOf, parseNumberInput } from "./format";
 import { useDatabase } from "./hooks";
+import { api } from "../lib/api";
 import { pageTitle } from "../lib/tree";
 import { OptionChip, OptionPicker } from "./OptionPicker";
 import { Popover } from "./Popover";
 import { ButtonAction } from "../buttons/ButtonAction";
 import { pluginCell } from "../plugins/PluginCell";
 import { linkHref, phoneHref, t } from "@nibloft/shared";
-import { rowKeyText, type RowKeys } from "@nibloft/shared/row-keys";
+import { parseItemKey, rowKeyText, type KeyMatch, type RowKeys } from "@nibloft/shared/row-keys";
 import { RowGlyph } from "../lib/icons";
 import { isPdfFile, readerPath } from "../lib/reader";
 import { fileCellUploadTarget } from "./file-cell-upload";
@@ -588,8 +590,31 @@ function RelationPicker({ prop, value, rowId, onChange }: CellProps) {
       .normalize("NFD")
       .replace(/[\u0300-\u036f]/g, "")
       .toLowerCase();
+  // A key typed (WEB-12) finds its row too. What the rows show is here; a key one of them had before, the server knows.
+  const key = parseItemKey(query);
+  const former = useQuery({
+    queryKey: ["item-by-key", key?.key],
+    queryFn: () => api<{ matches: KeyMatch[] }>(`/items/by-key/${encodeURIComponent(key!.key)}`),
+    enabled: !!key,
+    retry: false,
+  });
+  const idColumns = target.data?.properties.filter((p) => p.type === "unique_id") ?? [];
+  /** The key the row was found by, and whether it is the typed one itself or only begins with it. */
+  const foundBy = (r: DatabaseRow) => {
+    if (!key) return undefined;
+    for (const column of idColumns) {
+      const text = rowKeyText(column.config, r.values[column.id], r.keys?.[column.id]);
+      if (text.toUpperCase().startsWith(key.key)) return { text, exact: text.toUpperCase() === key.key };
+    }
+    const match = former.data?.matches.find((m) => m.id === r.id);
+    return match && { text: match.shown, exact: true };
+  };
   // No kind of link joins a row to itself.
-  const rows = (target.data?.rows ?? []).filter((r) => !(prop.config.role && r.id === rowId) && norm(pageTitle(r.title)).includes(norm(query)));
+  const rows = (target.data?.rows ?? [])
+    .filter((r) => !(prop.config.role && r.id === rowId))
+    .map((r) => ({ row: r, found: foundBy(r) }))
+    .filter(({ row, found }) => found || norm(pageTitle(row.title)).includes(norm(query)))
+    .sort((a, b) => Number(!!b.found?.exact) - Number(!!a.found?.exact) || Number(!!b.found) - Number(!!a.found));
   return (
     <div>
       <input
@@ -601,7 +626,7 @@ function RelationPicker({ prop, value, rowId, onChange }: CellProps) {
       />
       <div className="max-h-64 overflow-y-auto">
         {target.isError && <p className="px-2 py-1 text-neutral-500">{t("cell.relatedUnavailable")}</p>}
-        {rows.map((r) => (
+        {rows.map(({ row: r, found }) => (
           <button
             key={r.id}
             onClick={() => choose(r.id)}
@@ -609,6 +634,7 @@ function RelationPicker({ prop, value, rowId, onChange }: CellProps) {
           >
             <span className="flex min-w-0 items-center gap-1.5">
               <RowGlyph row={r} fallback={<FileText size={14} className="shrink-0 text-neutral-400" />} />
+              {found && <span className="shrink-0 tabular-nums text-neutral-500">{found.text}</span>}
               <span className="truncate">{pageTitle(r.title)}</span>
             </span>
             {selected.includes(r.id) && <Check size={14} />}

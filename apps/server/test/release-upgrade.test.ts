@@ -224,6 +224,26 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
     }
   });
 
+  it("finds every numbered row by its key, without anybody saving it", async () => {
+    const columns = app.db.$client
+      .prepare("SELECT id, database_id, json_extract(config, '$.prefix') AS prefix FROM database_properties WHERE type = 'unique_id'")
+      .all() as { id: string; database_id: string; prefix: string | null }[];
+    let looked = 0;
+    for (const { id, database_id, prefix } of columns.filter((column) => column.prefix)) {
+      const rows = released.rows.get("pages")!.filter((page) => page.parent_id === database_id && page.kind === "row" && !page.template && !page.deleted_at);
+      for (const row of rows) {
+        const number = (JSON.parse(String(row.props ?? "{}")) as Record<string, unknown>)[id];
+        if (typeof number !== "number") continue;
+        looked++;
+        const key = `${prefix}-${number}`;
+        expect((await browser("admin").get(`/api/items/by-key/${key}`)).body, key).toContain(String(row.id));
+        expect(ok(await browser("admin").get(`/api/search?q=${key}`)).results[0], key).toMatchObject({ id: row.id, key: `${prefix}-${number}` });
+      }
+    }
+    // Releases before 0.4.0 were set up without an ID column.
+    expect(looked > 0).toBe(version === "v0.4.0");
+  });
+
   it("records changes of rows from now on, and says since when", () => {
     const client = app.db.$client;
     expect(client.prepare("SELECT count(*) FROM row_changes").pluck().get()).toBe(0);
