@@ -1,5 +1,5 @@
 import { and, eq, isNull, placeholder, sql } from "drizzle-orm";
-import { matchTitle, t, type CellValue, type DatabaseProperty, type KnownPageType, type PageRole } from "@nibloft/shared";
+import { linkedRow, t, type CellValue, type DatabaseProperty, type KnownPageType, type PageRole } from "@nibloft/shared";
 import { holdsOne } from "@nibloft/shared/property-meanings";
 import type { DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
@@ -68,10 +68,10 @@ export const inaccessibleRelations = (db: DbLike, userId: string, properties: Da
 
 /**
  * Relation cells of a new row added from a view filtered on them ("Course contains Biological psychology"): the rows
- * of the related database matching the filters' texts. Columns already given, texts that match no row or several,
+ * of the related database that the filters name, by id or by a text matching the title. Columns already given, texts that match no row or several,
  * databases the user can't link to, and two rows for a column that takes one are left out, so the row is still created.
  */
-const linkedByTitle = (
+const linkedByView = (
   db: DbLike,
   { userId, id }: Pick<NewRow, "userId" | "id">,
   properties: DatabaseProperty[],
@@ -84,7 +84,7 @@ const linkedByTitle = (
     if (prop?.type !== "relation" || !prop.config.databaseId || prop.id in values || !texts.length) continue;
     if (!canWriteRelation(db, userId, prop)) continue;
     const candidates = listRowPages(db, prop.config.databaseId).filter((row) => row.id !== id);
-    const ids = [...new Set(texts.map((text) => matchTitle(text, candidates)).filter((id): id is string => !!id))];
+    const ids = [...new Set(texts.map((text) => linkedRow(text, candidates)).filter((id): id is string => !!id))];
     if (ids.length && !(ids.length > 1 && holdsOne(prop))) out[prop.id] = ids;
   }
   return out;
@@ -141,7 +141,7 @@ export function prepareRow(db: DbLike, input: NewRow) {
   const { page: database } = requireDatabase(db, input.userId, input.databaseId, "editor");
   const properties = listProperties(db, database.id);
   const valuesById = valuesByIds(properties, input.values, input.pageType === "file");
-  if (input.links) Object.assign(valuesById, linkedByTitle(db, input, properties, valuesById, input.links));
+  if (input.links) Object.assign(valuesById, linkedByView(db, input, properties, valuesById, input.links));
   checkRelationAccess(db, input.userId, properties, valuesById);
   // Before validateValues: an unknown account is refused exactly like one without access (no way to tell them apart).
   assertChoosablePeople(db, input.userId, database.id, properties, valuesById, null);

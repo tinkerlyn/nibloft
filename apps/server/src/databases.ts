@@ -22,6 +22,10 @@ import {
   isSingleOption,
   normalizeOptions,
   PEOPLE_TYPES,
+  THIS_PAGE,
+  filterText,
+  viewFilters,
+  type FoundRow,
   type RelatedRow,
   type RollupValue,
   type CellValue,
@@ -101,6 +105,9 @@ const toViewInfo = (v: typeof databaseViews.$inferSelect): DatabaseViewInfo => (
   position: v.position,
 });
 
+/** A filter asks for "this page", where there is none. */
+export const needsPageError = () => new HttpError(400, "view_needs_page", t("error.viewNeedsPage"));
+
 /** Which views: those of the database itself (no owner), or those of a linked view. */
 export const viewScope = (databaseId: string, owner?: ViewOwner | null) =>
   and(
@@ -123,16 +130,17 @@ export function listViews(db: DbLike, databaseId: string, owner?: ViewOwner | nu
 
 /**
  * Any view of a database, its own or a linked view's (the API and exports name views by id). A linked view belongs to
- * the page showing it: someone who cannot read that page gets a 404, as if it did not exist.
+ * the page showing it: someone who cannot read that page gets a 404, as if it did not exist. `page` is that page, for
+ * "this page" in its filters.
  */
-export function findView(db: DbLike, userId: string, databaseId: string, viewId: string): DatabaseViewInfo | undefined {
+export function findView(db: DbLike, userId: string, databaseId: string, viewId: string): { view: DatabaseViewInfo; page: string | null } | undefined {
   const v = db
     .select()
     .from(databaseViews)
     .where(and(eq(databaseViews.id, viewId), eq(databaseViews.databaseId, databaseId)))
     .get();
   if (v?.ownerPageId) requirePageRole(db, userId, v.ownerPageId, "viewer");
-  return v && toViewInfo(v);
+  return v && { view: toViewInfo(v), page: v.ownerPageId };
 }
 
 /**
@@ -332,11 +340,75 @@ export function loadDecided(db: Db, page: PageMeta, role: PageRole, canRead: Can
   const views = linked ? ensureLinkedViews(db, page.id, linked) : listViews(db, page.id);
   if (views.some((v) => v.type === "gallery")) addImagePreviews(db, rows);
   const { related, rollupTargets, undecided } = enrichRows(db, properties, rows, canRead, { project });
+  Object.assign(related, namedInFilters(db, properties, views, canRead, related, linked?.pageId));
   const people = collectPeople(db, properties, rows, rollupTargets);
   const templates = listRowTemplates(db, page.id);
   const defaultTemplateId = templates.some((t) => t.id === page.defaultTemplateId) ? page.defaultTemplateId : null;
   const data: DatabaseData = { id: page.id, title: page.title, icon: page.icon, role, locked: page.locked, properties, views, rows, people, related, rollupTargets, templates, defaultTemplateId, ...(linked ? { linked } : {}) };
   return { data, undecided };
+}
+
+/**
+ * The rows that filters of views name by their ids, with their titles, and the page the views lie on if a relation can
+ * name it: those of them this reader can read, without those in `known`. A filter that names another one doesn't say
+ * whether it is hidden, in the trash or gone.
+ */
+export function namedInFilters(
+  db: DbLike,
+  properties: DatabaseProperty[],
+  views: DatabaseViewInfo[],
+  canRead: CanRead,
+  known: Record<string, RelatedRow>,
+  page?: string,
+): Record<string, RelatedRow> {
+  const wanted = new Map<string, Set<string>>();
+  const relations = new Map(properties.flatMap((p) => (p.type === "relation" && p.config.databaseId ? [[p.id, p.config.databaseId] as const] : [])));
+  const want = (databaseId: string, id: string) => {
+    if (id === THIS_PAGE || Object.hasOwn(known, id)) return;
+    wanted.set(databaseId, (wanted.get(databaseId) ?? new Set()).add(id));
+  };
+  for (const f of views.flatMap((view) => viewFilters(view.config))) {
+    const databaseId = relations.get(f.propertyId);
+    if (databaseId) for (const id of f.rowIds ?? []) want(databaseId, id);
+  }
+  if (page) for (const databaseId of relations.values()) want(databaseId, page);
+  const named: Record<string, RelatedRow> = {};
+  for (const [databaseId, ids] of wanted) {
+    const readable = [...ids].filter((id) => canRead.row(databaseId, id));
+    if (!readable.length) continue;
+    const rows = db.select({ id: pages.id, title: pages.title, icon: pages.icon, pageType: pages.pageType }).from(pages).where(liveRowsNamed(databaseId, readable)).all();
+    for (const { id, title, icon, pageType } of rows) named[id] = { title, icon, pageType: pageType ?? "document", databaseId };
+  }
+  return named;
+}
+
+/** Rows a picker of related rows offers at once. */
+const FOUND_ROWS = 20;
+
+/**
+ * The rows of a database whose title contains a text, as text filters compare it: the one with that very title first, then
+ * those that begin with it, then in the order of the database. Null: this person can read none of it.
+ */
+export function findRows(db: DbLike, userId: string, databaseId: string, text: string): { rows: FoundRow[]; more: boolean } | null {
+  const access = databaseAccess(db, userId, databaseId);
+  if (!access) return null;
+  const wanted = filterText(text);
+  const where = access.kind === "whole" ? liveRowOf(databaseId) : liveRowsNamed(databaseId, access.rows.keys());
+  const rows = db
+    .select({ id: pages.id, title: pages.title, icon: pages.icon, pageType: pages.pageType })
+    .from(pages)
+    .where(where)
+    .orderBy(pages.position, pages.createdAt)
+    // Without a text the first ones do.
+    .limit(wanted ? -1 : FOUND_ROWS + 1)
+    .all();
+  const ranks: (typeof rows)[] = [[], [], []];
+  for (const row of rows) {
+    const title = filterText(row.title);
+    if (title.includes(wanted)) ranks[!wanted || title === wanted ? 0 : title.startsWith(wanted) ? 1 : 2]!.push(row);
+  }
+  const found = ranks.flat();
+  return { rows: found.slice(0, FOUND_ROWS).map((row) => ({ ...row, pageType: row.pageType ?? "document" })), more: found.length > FOUND_ROWS };
 }
 
 /** Formulas that read the clock give another result as time passes. */

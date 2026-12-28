@@ -539,6 +539,42 @@ describe.each([
     });
   });
 
+  describe(line("Rows to choose from for a filter"), () => {
+    const search = (account: Account, id: string, q = "") => searched(tracker, account).get(`/api/databases/${id}/rows/search?${new URLSearchParams({ q })}`);
+
+    it("are the readable ones, and the database is unknown without any", async () => {
+      const { page } = tracker;
+      const unknown = (await tracker.client.G.get(`/api/databases/${randomUUID()}/rows/search`)).body;
+      const readable = [page.inA, page.alone, page.plain, page.moved];
+      for (const [account, databaseId, ids] of [
+        ...(["G", "E", "V", "H"] as const).map((account) => [account, page.items, readable] as const),
+        ...(["G", "E", "V"] as const).map((account) => [account, page.projects, [page.a, page.empty]] as const),
+        ["H", page.projects, [page.a]],
+        ["S", page.items, [page.alone]],
+        ["E", page.notes, [page.elsewhere]],
+      ] as const) {
+        const answer = await search(account, databaseId);
+        if (!on) expect([answer.statusCode, answer.body], account).toEqual([404, unknown]);
+        else expect([ok(answer).rows.map(({ id }: { id: string }) => id).sort(), answer.json().more], account).toEqual([[...ids].sort(), false]);
+      }
+      for (const [account, databaseId] of [
+        ["G", page.sprints],
+        ["V", page.sprints],
+        ["S", page.projects],
+        ["G", page.notes],
+      ] as const)
+        expect([(await search(account, databaseId)).statusCode, (await search(account, databaseId, SECRET)).body]).toEqual([404, unknown]);
+    });
+
+    it("say nothing of a hidden one that has the text", async () => {
+      for (const account of partial) {
+        const answer = await search(account, tracker.page.items, SECRET);
+        if (on) expect(ok(answer)).toEqual({ rows: [], more: false });
+        else expect(answer.statusCode).toBe(404);
+      }
+    });
+  });
+
   describe(line("The iPad: related rows after one of two shares ended"), () => {
     it("the copy starts anew, without the row", async () => {
       const { page, client } = tracker;
@@ -692,7 +728,7 @@ describe.each([
 
     it("answers every route about the database like one that doesn't exist", async () => {
       // Those about single rows ask for the rights on each row.
-      const single = ["GET /api/databases/:id/rows/:rowId", "PATCH /api/databases/:id/rows/:rowId", "POST /api/databases/:id/rows/delete"];
+      const single = ["GET /api/databases/:id/rows/:rowId", "PATCH /api/databases/:id/rows/:rowId", "POST /api/databases/:id/rows/delete", "GET /api/databases/:id/rows/search"];
       expect(Object.keys(routes("x")).concat(single).sort()).toEqual([...registered].filter((route) => route.includes(" /api/databases/:id")).sort());
       const unknown = Object.values(routes(randomUUID()));
       for (const account of partial)

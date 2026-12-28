@@ -102,7 +102,7 @@ export function DatabaseViews(props: ViewProps) {
   // A linked view's views are its page's: the page's editors may change them, whatever the database's lock.
   const viewsEditable = data.linked ? !!actions && data.linked.canEditViews : structure;
   const me = useSession().user?.id ?? null;
-  const ctx: ViewContext = useMemo(() => ({ ...data, me }), [data, me]);
+  const ctx: ViewContext = useMemo(() => ({ ...data, me, page: data.linked?.pageId }), [data, me]);
   // On a public page the server has filtered and sorted the rows, by columns that may not be published.
   const rows = useMemo(() => {
     if (!view?.rowIds) return applyView(ctx, view?.config ?? {});

@@ -140,6 +140,8 @@ export type RelatedRowDraft = { id: string; title: string };
 
 export type ViewEditorOptions = {
   people: Record<string, string>;
+  /** The rows that relations and filters name. One that isn't there can't be seen, or is gone. */
+  related: Record<string, RelatedRow>;
   pageTypes: string[];
   filterKinds: Record<string, FilterKind>;
   calculationTypes: Record<string, PropertyType>;

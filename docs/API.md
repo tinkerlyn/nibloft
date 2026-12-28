@@ -189,6 +189,7 @@ of body. A row directly shared with the caller can be read through the single-ro
 | `POST /api/databases/:id/query` | Rows filtered and sorted, including typed rows, a page at a time (below). |
 | `POST /api/databases` | Creates one: `{ "workspaceId", "parentId": null, "title" }`. A typed parent returns `409 page_type_leaf`. Sending a type returns `409 page_type_immutable`. |
 | `POST /api/databases/:id/rows` | Adds a row: `{ "values": { … }, "pageType"?, "markdown"?, "after"? }`. With `after` (a row id, or `null` for first), the row is placed right after that row instead of last. Enabled Notebook and Whiteboard rows start with an empty body and supplied cells. Use PDF upload to create a File row. |
+| `GET /api/databases/:id/rows/search?q=…` | Rows to choose from: `{ "rows": [{ id, title, icon, pageType }], "more" }`, 20 at most, those whose title contains `q` (the closest first), or the first ones without it. |
 | `GET /api/databases/:id/rows/:rowId` | A row and its property definitions and cell dependencies, including for typed rows. |
 | `PATCH /api/databases/:id/rows/:rowId` | Changes cells: `{ "values": { … } }` (cells not named stay as they are; `null` empties one). Works on typed rows, subject to the row lock. Changing the type returns `409 page_type_immutable`. |
 | `POST /api/databases/:id/rows/:rowId/duplicate` | Copies a row right after it. Typed bodies follow the [copy rules](PAGE_TYPES.md#duplicating-exporting-and-importing-file-pages) and [surface contract](SURFACE_SYNC.md#derived-data). |
@@ -280,6 +281,12 @@ Operators, by column type:
 | person, created_by, last_edited_by | `contains`, `not_contains` | user id, or `me` for you |
 | relation, file | `contains`, `not_contains` | text found in a linked row's title or a file's name |
 | all | `is_empty`, `is_not_empty` | none |
+
+To filter a relation on exactly these rows, give their ids as `rowIds` instead of `value`: `{ "propertyId": "Sprint",
+"operator": "contains", "rowIds": ["…"] }`. `contains` lets through the rows that link to at least one of them,
+`not_contains` those that link to none, whatever the rows are called; for all of several, use one filter for each. A
+filter takes up to 100 ids, a view up to 1,000. In a linked view, `"@page"` among the ids is the page the view lies on. A
+query or a view of the database itself that asks for it has no such page: `400 view_needs_page`.
 
 ## Files
 

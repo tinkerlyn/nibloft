@@ -120,10 +120,10 @@ export function exportJson(prop: DatabaseProperty, value: CellValue, data: Datab
 
 const cellOf = (prop: DatabaseProperty, row: DatabaseRow): CellValue => (prop.type === "title" ? row.title : (row.values[prop.id] ?? null));
 
-/** Rows of a database, filtered and sorted like a view when one is given. */
-export function exportRows(data: DatabaseData, viewId?: string, undecided?: ViewContext["undecided"]): DatabaseRow[] {
+/** Rows of a database, filtered and sorted like a view when one is given: as that reader sees it, on the page it lies on. */
+export function exportRows(data: DatabaseData, viewId?: string, reader: Pick<ViewContext, "me" | "page" | "undecided"> = {}): DatabaseRow[] {
   const view = viewId ? data.views.find((v) => v.id === viewId) : undefined;
-  return view ? applyView({ ...data, undecided }, view.config, new Date(turnNow())) : data.rows;
+  return view ? applyView({ ...data, ...reader }, view.config, new Date(turnNow())) : data.rows;
 }
 
 /** Columns in the order of the view (or of the first view), hidden ones included unless a view is asked for. */

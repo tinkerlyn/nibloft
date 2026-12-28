@@ -55,7 +55,7 @@ export function databaseMembership(
       const context = evaluationContext(tx, user.id, databaseId, evaluatedAt);
       // An answer without its formulas can't say which rows they let through: as over a bound.
       const withheld = (view: DatabaseViewInfo) => formulasWithheld() && ordersByFormulas(context.properties, context.rollupTargets, view.config);
-      applied = (view) => (withheld(view) ? undefined : applyView(context, view.config, new Date(evaluatedAt)).map((row) => row.id));
+      applied = (view) => (withheld(view) ? undefined : applyView({ ...context, page: owner?.pageId }, view.config, new Date(evaluatedAt)).map((row) => row.id));
     } catch (error) {
       if (!(error instanceof OverBound)) throw error;
       // Over a bound the projection also refuses: every requested view is too_large, with no ids and no count.

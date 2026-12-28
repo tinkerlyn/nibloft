@@ -384,6 +384,7 @@ export class DatabaseView {
     const kind = { rows };
     return {
       people: active.context.people,
+      related: active.context.related,
       pageTypes: [...new Set(rows.map(({ pageType }) => pageType ?? "document"))],
       filterKinds: Object.fromEntries(properties.map((prop) => [prop.id, filterKind(prop, kind)])),
       calculationTypes: Object.fromEntries(properties.map((prop) => {
@@ -689,6 +690,7 @@ export class DatabaseView {
       related: context.related,
       rollupTargets: active.rollupTargets,
       me: this.account,
+      page: this.selection.owner?.pageId,
       locale: environment.locale,
       timeZone: environment.timeZone,
       weekStartsOn: this.options.weekStartsOn,

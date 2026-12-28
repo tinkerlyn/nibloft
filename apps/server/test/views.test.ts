@@ -16,7 +16,11 @@ import {
   initialValues,
   matchTitle,
   moveGroup,
+  linkedRow,
   newRowValues,
+  operatorKey,
+  withFilterOperator,
+  withoutPage,
   moveToGroup,
   orderGroups,
   rowDays,
@@ -326,6 +330,52 @@ describe("calendar", () => {
     expect(shiftDate("2026-03-28T09:30", 2)).toBe("2026-03-30T09:30");
     expect(daysBetween("2026-10-30", "2026-11-02")).toBe(3);
     expect(daysBetween("2026-03-30", "2026-03-28")).toBe(-2);
+  });
+});
+
+describe("filters on exact rows", () => {
+  const relation = { id: "sprint", name: "Sprint", type: "relation", config: { databaseId: "sprints" }, position: 9 } as DatabaseProperty;
+  const c = { properties: [relation], rows: [] as DatabaseRow[] };
+  const f = (operator: "contains" | "not_contains", ...rowIds: string[]): ViewFilter => ({ propertyId: "sprint", operator, rowIds });
+
+  it("give a new row what every row of the view has: one row, not one of several", () => {
+    const links = (config: ViewConfig, page?: string) => newRowValues({ ...c, page }, config).links;
+    expect(links({ filters: [f("contains", "a")] })).toEqual({ sprint: ["a"] });
+    expect(links({ filters: [f("contains", "a")], simpleFilters: [f("contains", "b")] })).toEqual({ sprint: ["b", "a"] });
+    expect(links({ filters: [f("contains", "a", "b")] })).toEqual({});
+    expect(links({ filters: [f("not_contains", "a")] })).toEqual({});
+    expect(links({ filterMode: "or", filters: [f("contains", "a"), f("contains", "b")] })).toEqual({});
+    expect(links({ filters: [f("contains", "@page")] }, "here")).toEqual({ sprint: ["here"] });
+    expect(links({ filters: [f("contains", "@page", "here")] }, "here")).toEqual({ sprint: ["here"] });
+    expect(links({ filters: [f("contains", "@page")] })).toEqual({});
+    expect(newRowValues(c, {}, { prop: relation, key: "twelve" }).links).toEqual({ sprint: ["twelve"] });
+    expect(newRowValues(c, {}, { prop: relation, key: "" }).links).toEqual({});
+  });
+
+  it("find the row to link by its id before any title", () => {
+    const rows = [
+      { id: "b", title: "a" },
+      { id: "a", title: "Sprint 1" },
+      { id: "c", title: "Sprint 12" },
+    ];
+    expect(["a", "sprint 1", "12", "sprint", "d"].map((link) => linkedRow(link, rows))).toEqual(["a", "a", "c", null, null]);
+  });
+
+  it("lose their rows with a condition that takes none, and keep them when it is turned round", () => {
+    const is = f("contains", "a", "b");
+    expect(withFilterOperator(is, "list", "not_contains")).toEqual(f("not_contains", "a", "b"));
+    expect(withFilterOperator(is, "list", "is_empty")).toEqual({ propertyId: "sprint", operator: "is_empty", value: null });
+    expect([operatorKey("contains", ["a"]), operatorKey("not_contains", ["a", "b"]), operatorKey("contains"), operatorKey("is_empty", [])]).toEqual([
+      "filter.op.is",
+      "filter.op.none_of",
+      "filter.op.contains",
+      "filter.op.is_empty",
+    ]);
+  });
+
+  it("name the page itself where a view leaves it", () => {
+    const config: ViewConfig = { filters: [f("contains", "@page", "a"), f("contains", "here", "@page")], sorts: [] };
+    expect(withoutPage(config, "here")).toEqual({ filters: [f("contains", "here", "a"), f("contains", "here")], sorts: [] });
   });
 });
 

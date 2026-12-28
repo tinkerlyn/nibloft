@@ -181,6 +181,11 @@ export const matrix: Line[] = [
     pending: "C28.5",
     routes: ["GET /api/search", "GET /api/search/saved", "POST /api/search/saved", "PATCH /api/search/saved/:id", "DELETE /api/search/saved/:id"],
   },
+  {
+    place: "Rows to choose from for a filter",
+    expected: { ...hidden, points: "itself alone", moved: "no", ended: 404, counts: '"more": readable only' },
+    routes: ["GET /api/databases/:id/rows/search"],
+  },
   { place: "A page by the key of an item", expected: { ...page, writes: "a wished key: refused" }, pending: "C28.5" },
   { place: "Old keys of an item that came from B", expected: { a: "not listed, 404" } },
   {

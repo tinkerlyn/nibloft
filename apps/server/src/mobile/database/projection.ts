@@ -26,6 +26,7 @@ import {
   listViews,
   liveRowOf,
   liveRowsNamed,
+  namedInFilters,
   toRow,
   type RecomputeDatabaseClock,
 } from "../../databases.js";
@@ -348,6 +349,15 @@ export function projectDatabase(
     for (const [id, name] of Object.entries(collectPeople(db, selected, rawRows))) publishedPeople.set(id, name);
   }
   for (const [id, name] of publishedPeople) collected.push({ type: "person", id, name });
+  // The rows that filters name, for their titles. A slice doesn't send them: `projectDelta` leaves a change of one to the whole.
+  if (!slice) {
+    const named = Object.entries(namedInFilters(db, properties, views, canRead, result.related));
+    if (relatedCount + named.length > MAX_ROWS) tooLarge();
+    for (const [id, label] of named) {
+      relatedDetails.set(id, { shape: "[]" });
+      collected.push({ type: "relatedRow", databaseId: label.databaseId, label, raw: { id, title: label.title, values: {}, cellAccess: {} } });
+    }
+  }
 
   const derived = published.filter((p) => p.type === "formula" || p.type === "rollup");
   const clock = new Set([...clockProperties(properties, clockRollups, relatedClockNames)].filter((id) => sentColumns.has(id)));

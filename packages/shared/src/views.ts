@@ -4,7 +4,7 @@ import type { CellValue, DatabaseProperty, DatabaseRow, DateValue, FileValue, Pr
 import type { FormulaResult } from "./formula.js";
 import { dateTimeFormat, intlLocale, t, tIn, type Locale } from "./i18n/index.js";
 import { daysIntoWeek } from "./dates.js";
-import { FILTER_OPERATORS, type FilterOperator } from "./filter-operators.js";
+import { FILTER_OPERATORS, THIS_PAGE, type FilterOperator } from "./filter-operators.js";
 import { holdsOne } from "./property-meanings.js";
 import { rowKeyText } from "./row-keys.js";
 
@@ -24,7 +24,7 @@ export function orderedOptions(prop: Pick<DatabaseProperty, "type" | "config">):
 export const VIEW_TYPES = ["table", "board", "list", "gallery", "calendar", "timeline"] as const;
 export type ViewType = (typeof VIEW_TYPES)[number];
 
-export { FILTER_OPERATORS, type FilterOperator };
+export { FILTER_OPERATORS, THIS_PAGE, type FilterOperator };
 
 /** Relative dates a date filter can compare to (or an exact YYYY-MM-DD date). */
 export const RELATIVE_DATES = ["today", "tomorrow", "yesterday", "one_week_ago", "one_week_from_now", "one_month_ago", "one_month_from_now"] as const;
@@ -80,6 +80,11 @@ export interface ViewFilter {
   operator: FilterOperator;
   /** Text, number, option id, user id ("me" for the reader), date or period. */
   value?: string | number | null;
+  /**
+   * Relations, instead of `value`: exactly these rows, or THIS_PAGE. "contains": the cell has at least one of them;
+   * "not_contains": none. Only the ids count, whatever the rows are called.
+   */
+  rowIds?: string[];
 }
 
 export interface ViewSort {
@@ -87,14 +92,27 @@ export interface ViewSort {
   direction: "asc" | "desc";
 }
 
-export const viewFilterSchema = z.object({
-  propertyId: z.string().min(1).max(64),
-  operator: z.enum(FILTER_OPERATORS),
-  value: z
-    .union([z.string().max(500), z.number().finite()])
-    .nullable()
-    .optional(),
-});
+export const FILTER_MAX_ROWS = 100;
+/** In all filters of a view together, as in the filter tree. */
+export const VIEW_FILTER_MAX_ROWS = 1000;
+
+export const viewFilterSchema = z
+  .object({
+    propertyId: z.string().min(1).max(64),
+    operator: z.enum(FILTER_OPERATORS),
+    value: z
+      .union([z.string().max(500), z.number().finite()])
+      .nullable()
+      .optional(),
+    // Never empty: "none of these" without a row would let every row through.
+    rowIds: z
+      .array(z.string().min(1).max(64))
+      .min(1)
+      .max(FILTER_MAX_ROWS)
+      .refine((ids) => new Set(ids).size === ids.length)
+      .optional(),
+  })
+  .refine((f) => !f.rowIds || ((f.operator === "contains" || f.operator === "not_contains") && (f.value === undefined || f.value === null)), { path: ["rowIds"] });
 export const viewSortSchema = z.object({ propertyId: z.string().min(1).max(64), direction: z.enum(["asc", "desc"]) });
 
 /** How a column behaves in filters and sorts. */
@@ -135,6 +153,8 @@ export interface ViewContext {
   weekStartsOn?: 0 | 1;
   /** The reader, for "me" in person filters. */
   me?: string | null;
+  /** The page the view lies on, for THIS_PAGE. Without one, a filter that names it lets no row through. */
+  page?: string | null;
   /**
    * Whether a limit kept a cell from having the value a filter asks for. Given where the filters decide who gets a row:
    * then no condition on that cell is met. The app shows such a row like one with an empty cell, and the reason in it.
@@ -151,6 +171,11 @@ const isDay = (value: unknown) => typeof value === "string" && /^\d{4}-\d{2}-\d{
 
 /** A filter with another condition, keeping what still makes sense of its value. */
 export function withFilterOperator(f: ViewFilter, kind: FilterKind, operator: FilterOperator): ViewFilter {
+  if (f.rowIds) {
+    if (operator === "contains" || operator === "not_contains") return { ...f, operator };
+    const { rowIds: _, ...rest } = f;
+    return { ...rest, operator, value: null };
+  }
   if (VALUELESS_OPERATORS.includes(operator)) return { ...f, operator, value: null };
   // An ID column is compared by its number or by the whole key: what was typed for one says nothing to the other.
   const other = kind === "key" && NUMBER_OPERATORS.includes(operator) !== NUMBER_OPERATORS.includes(f.operator);
@@ -192,7 +217,8 @@ export function filterKind(prop: DatabaseProperty, ctx: Pick<ViewContext, "rows"
   return "text";
 }
 
-const norm = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
+/** A text as text filters compare it: without accents, in lower case. */
+export const filterText = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
 const pad = (n: number) => String(n).padStart(2, "0");
 const localDay = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
@@ -364,9 +390,45 @@ export function isActiveFilter(f: ViewFilter, ctx: Pick<ViewContext, "properties
   }
   const prop = ctx.properties.find((p) => p.id === f.propertyId);
   if (!prop || !FILTER_OPERATORS_BY_KIND[kind ?? filterKind(prop, ctx)].includes(f.operator)) return false;
+  if (f.rowIds) return prop.type === "relation" && f.rowIds.length > 0 && (f.operator === "contains" || f.operator === "not_contains");
   if (f.operator === "between") return !!parseDateRange(f.value);
   if (f.operator === "within") return !!parseRelativePeriod(f.value);
   return VALUELESS_OPERATORS.includes(f.operator) || (f.value !== null && f.value !== undefined && f.value !== "");
+}
+
+/** The text of a condition. On exact rows, "contains" reads "is" or "is any of". */
+export function operatorKey(op: FilterOperator, rowIds?: readonly string[]): `filter.op.${FilterOperator | "any_of" | "none_of"}` {
+  if (!rowIds || (op !== "contains" && op !== "not_contains")) return `filter.op.${op}`;
+  if (rowIds.length > 1) return op === "contains" ? "filter.op.any_of" : "filter.op.none_of";
+  return op === "contains" ? "filter.op.is" : "filter.op.is_not";
+}
+
+/** A view's settings without "this page": what it named there, when they go where there is none. */
+export function withoutPage<T extends Pick<ViewOrderConfig, "filters" | "simpleFilters">>(config: T, page: string): T {
+  const named = (list: ViewFilter[]) => list.map((f) => (f.rowIds ? { ...f, rowIds: namedRows(f, page)! } : f));
+  return { ...config, ...(config.filters && { filters: named(config.filters) }), ...(config.simpleFilters && { simpleFilters: named(config.simpleFilters) }) };
+}
+
+/** The rows a filter names, on the page its view lies on. Null when it asks for that page and there is none. */
+export function namedRows(f: Pick<ViewFilter, "rowIds">, page: string | null | undefined): string[] | null {
+  const ids = f.rowIds ?? [];
+  if (!ids.includes(THIS_PAGE)) return ids;
+  return page ? [...new Set(ids.map((id) => (id === THIS_PAGE ? page : id)))] : null;
+}
+
+/** Every filter of a view: the simple ones, then the advanced ones. */
+export const viewFilters = (config: Pick<ViewOrderConfig, "filters" | "simpleFilters">): ViewFilter[] => [...(config.simpleFilters ?? []), ...(config.filters ?? [])];
+
+/** Whether a view can only be shown on a page: one of its filters asks for "this page". */
+export const needsPage = (config: Pick<ViewOrderConfig, "filters" | "simpleFilters">): boolean => viewFilters(config).some((f) => f.rowIds?.includes(THIS_PAGE));
+
+/** A filter on exactly these rows. Asked for "this page" without one, it lets no row through, also with "not_contains". */
+function exactFilter(f: ViewFilter, page: string | null | undefined): (row: DatabaseRow) => boolean {
+  const named = namedRows(f, page);
+  if (!named) return () => false;
+  const ids = new Set(named);
+  const wanted = f.operator === "contains";
+  return (row) => ((row.values[f.propertyId] as string[] | null | undefined) ?? []).some((id) => ids.has(id)) === wanted;
 }
 
 /** What the filters of a view compare of the row they are at, by column: a long text is read once, not by each of them. */
@@ -378,6 +440,7 @@ export function matchesFilter(row: DatabaseRow, f: ViewFilter, ctx: ViewContext,
     return f.operator === "is_not" ? !matches : matches;
   }
   const prop = ctx.properties.find((p) => p.id === f.propertyId)!;
+  if (f.rowIds) return exactFilter(f, ctx.page)(row);
   const kind = preparedKind ?? filterKind(prop, ctx);
   let cell = cells.get(prop.id);
   if (cell?.row !== row) cells.set(prop.id, (cell = { row, value: comparable(prop, kind, row, ctx) }));
@@ -394,8 +457,8 @@ export function matchesFilter(row: DatabaseRow, f: ViewFilter, ctx: ViewContext,
   switch (compared) {
     case "key":
     case "text": {
-      const s = (cell.text ??= norm(typeof v === "string" ? v : ""));
-      const t = norm(String(target));
+      const s = (cell.text ??= filterText(typeof v === "string" ? v : ""));
+      const t = filterText(String(target));
       switch (f.operator) {
         case "contains":
           return s.includes(t);
@@ -468,8 +531,8 @@ export function matchesFilter(row: DatabaseRow, f: ViewFilter, ctx: ViewContext,
       return f.operator === "contains" ? has : !has;
     }
     case "list": {
-      const t = norm(String(target));
-      const has = Array.isArray(v) && v.some((s) => norm(s).includes(t));
+      const t = filterText(String(target));
+      const has = Array.isArray(v) && v.some((s) => filterText(s).includes(t));
       return f.operator === "contains" ? has : !has;
     }
   }
@@ -537,7 +600,9 @@ export function prepareView(ctx: ViewContext, config: ViewOrderConfig, now = new
   const cells: FilteredCells = new Map();
   const makeFilter = (f: ViewFilter) => {
     const kind = kindOf(f.propertyId);
-    return isActiveFilter(f, ctx, kind) ? (r: DatabaseRow) => !ctx.undecided?.(r, f.propertyId) && matchesFilter(r, f, ctx, now, kind, cells) : undefined;
+    if (!isActiveFilter(f, ctx, kind)) return;
+    const matches = f.rowIds ? exactFilter(f, ctx.page) : (r: DatabaseRow) => matchesFilter(r, f, ctx, now, kind, cells);
+    return (r: DatabaseRow) => !ctx.undecided?.(r, f.propertyId) && matches(r);
   };
   const simple = (config.simpleFilters ?? []).flatMap((f) => makeFilter(f) ?? []);
   const filters = (config.filters ?? []).flatMap((f) => makeFilter(f) ?? []);
@@ -737,9 +802,10 @@ export function moveToGroup(prop: DatabaseProperty, value: CellValue, from: stri
 
 /**
  * What a new row added from a view starts with, so it shows up in that view: the values its filters ask for, and the group
- * it was added to. `links`: relation columns filtered on a title ("Course contains Biological psychology"), with
- * those texts; the server links the matching rows of the related database (see `matchTitle`). `pageType`: the type a
- * view filtered on one type asks for ("Page type is Notebook"); absent for Documents.
+ * it was added to. `links`: relation columns filtered on a row or on a title ("Course contains Biological psychology"),
+ * with that row's id or those texts; the server links the rows of the related database they name (see `linkedRow`), and
+ * leaves out what this person can't link. `pageType`: the type a view filtered on one type asks for ("Page type is
+ * Notebook"); absent for Documents.
  */
 export interface NewRowValues {
   values: Record<string, CellValue>;
@@ -760,7 +826,7 @@ function requiredFilters(ctx: Pick<ViewContext, "properties" | "rows">, config: 
 }
 
 export function newRowValues(
-  ctx: Pick<ViewContext, "properties" | "rows" | "me" | "weekStartsOn" | "timeZone">,
+  ctx: Pick<ViewContext, "properties" | "rows" | "me" | "page" | "weekStartsOn" | "timeZone">,
   config: { filters?: ViewFilter[]; filterMode?: "and" | "or"; simpleFilters?: ViewFilter[] },
   group?: { prop: DatabaseProperty; key: string },
   now = new Date(),
@@ -781,8 +847,11 @@ export function newRowValues(
       const id = f.value === "me" ? ctx.me : (f.value as string);
       // A view filtered on two people shows no row of a column with "one entry only": the first one is as good as the other.
       if (id && !(holdsOne(prop) && values[prop.id])) values[prop.id] = pushUnique(values[prop.id] as string[] | undefined, id);
-    } else if (prop.type === "relation" && op === "contains") links[prop.id] = pushUnique(links[prop.id], String(f.value).trim());
-    else if (prop.type === "checkbox" && (op === "checked" || op === "unchecked")) values[prop.id] = op === "checked";
+    } else if (prop.type === "relation" && op === "contains") {
+      // One of several rows: don't guess which.
+      const named = f.rowIds ? namedRows(f, ctx.page) : [String(f.value).trim()];
+      if (named?.length === 1) links[prop.id] = pushUnique(links[prop.id], named[0]!);
+    } else if (prop.type === "checkbox" && (op === "checked" || op === "unchecked")) values[prop.id] = op === "checked";
     else if (NUMBER_TYPES.includes(prop.type) && (op === "eq" || op === "gte" || op === "lte")) values[prop.id] = Number(f.value);
     else if (["text", "url", "email", "phone", "plugin"].includes(prop.type) && ["is", "contains", "starts_with", "ends_with"].includes(op))
       values[prop.id] = String(f.value);
@@ -798,6 +867,7 @@ export function newRowValues(
       if (day) values[prop.id] = { start: day, end: null };
     }
   }
+  if (group?.key && group.prop.type === "relation") links[group.prop.id] = pushUnique(links[group.prop.id], group.key);
   if (group && canMoveBetweenGroups(group.prop.type)) values[group.prop.id] = moveToGroup(group.prop, values[group.prop.id] ?? null, "", group.key);
   return pageType ? { values, links, pageType } : { values, links };
 }
@@ -816,13 +886,16 @@ export function initialValues(
  * case and accents), or else the only one whose title contains it. Null when none or several do.
  */
 export function matchTitle(text: string, rows: { id: string; title: string }[]): string | null {
-  const wanted = norm(text);
+  const wanted = filterText(text);
   if (!wanted) return null;
-  const exact = rows.filter((r) => norm(r.title) === wanted);
+  const exact = rows.filter((r) => filterText(r.title) === wanted);
   if (exact.length) return exact.length === 1 ? exact[0]!.id : null;
-  const partial = rows.filter((r) => norm(r.title).includes(wanted));
+  const partial = rows.filter((r) => filterText(r.title).includes(wanted));
   return partial.length === 1 ? partial[0]!.id : null;
 }
+
+/** The row that an entry of `NewRowValues.links` names, among those of the related database: by its id, or else by its title. */
+export const linkedRow = (link: string, rows: { id: string; title: string }[]): string | null => rows.find(({ id }) => id === link)?.id ?? matchTitle(link, rows);
 
 /** Property whose values are a board's columns: the chosen one, or else the first that suits. */
 export function boardGroupProp(data: { properties: DatabaseProperty[] }, view: { config: { groupBy?: string | null } }): DatabaseProperty | undefined {

@@ -26,7 +26,7 @@ export function rowDefaults(
   const at = new Date(info.evaluatedAt);
   const now = info.timeZone ? dateFromString(dayIn(at, info.timeZone)) : at;
   const prefill = newRowValues(
-    { properties, rows: [], me: accountId, weekStartsOn, timeZone: info.timeZone },
+    { properties, rows: [], me: accountId, page: info.schema.linked?.pageId, weekStartsOn, timeZone: info.timeZone },
     config,
     prop && group !== undefined ? { prop, key: group } : undefined,
     now,

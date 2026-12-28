@@ -13,6 +13,7 @@ import {
   atLeast,
   type DatabaseSummary,
   applyView,
+  needsPage,
   PAGE_TYPE_FILTER_ID,
   viewFilterSchema,
   viewSortSchema,
@@ -44,6 +45,7 @@ import {
   listRowPages,
   listsOfOwnedRows,
   findView,
+  findRows,
   findRowTemplate,
   loadDatabase,
   loadDecided,
@@ -51,6 +53,7 @@ import {
   toRow,
   canReadAs,
   databaseVersion,
+  needsPageError,
   ordersByFormulas,
 } from "../databases.js";
 import type { DbLike } from "../db/index.js";
@@ -103,7 +106,7 @@ export function attachmentHeader(filename: string) {
 const queryInput = z.object({
   viewId: z.string().min(1).optional(),
   filters: z
-    .array(viewFilterSchema.extend({ propertyId: z.string().min(1).max(200) }))
+    .array(viewFilterSchema.safeExtend({ propertyId: z.string().min(1).max(200) }))
     .max(50)
     .optional(),
   filterMode: z.enum(["and", "or"]).optional(),
@@ -204,8 +207,9 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       ({ page }, userId) => {
         const canRead = canReadAs(db, userId);
         const properties = listProperties(db, page.id);
-        const view = input.viewId ? findView(db, userId, page.id, input.viewId) : undefined;
-        if (input.viewId && !view) throw notFound();
+        const found = input.viewId ? findView(db, userId, page.id, input.viewId) : undefined;
+        if (input.viewId && !found) throw notFound();
+        const view = found?.view;
         const idOf = (key: string) => {
           const prop = findProperty(properties, key);
           if (!prop) throw new HttpError(400, "unknown_property", t("error.unknownColumnName", { name: key }));
@@ -228,11 +232,13 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
           simpleFilters: input.filters ? undefined : view?.config.simpleFilters,
           sorts: input.sorts?.map((s) => ({ ...s, propertyId: idOf(s.propertyId) })) ?? view?.config.sorts,
         };
+        // "This page" is the one the view lies on, never one the request names.
+        if (!found?.page && needsPage(config)) throw needsPageError();
         const all = listRowPages(db, page.id).map((r) => toRow(r, properties));
         const { related, rollupTargets, undecided } = enrichRows(db, properties, all, canRead);
         if (ordersByFormulas(properties, rollupTargets, config)) requireFormulas();
         const people = collectPeople(db, properties, all, rollupTargets);
-        const rows = applyView({ properties, rows: all, people, related, rollupTargets, me: userId, undecided }, config, new Date(turnNow()));
+        const rows = applyView({ properties, rows: all, people, related, rollupTargets, me: userId, page: found?.page, undecided }, config, new Date(turnNow()));
         const start = Number(input.cursor ?? 0);
         const slice = rows.slice(start, start + input.limit);
         const next = start + input.limit < rows.length ? String(start + input.limit) : null;
@@ -297,6 +303,15 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   // --- Rows ---
 
   app.post<{ Params: { id: string } }>("/:id/rows", createDatabaseRow);
+
+  // Rows to choose from by their title, for a filter on exactly these rows: never all of a large database.
+  app.get<{ Params: { id: string }; Querystring: { q?: string } }>("/:id/rows/search", async (req) => {
+    const user = requireUser(req);
+    const { q } = parseBody(z.object({ q: z.string().max(500).default("") }), req.query);
+    const found = findRows(db, user.id, req.params.id, q);
+    if (!found) throw notFound();
+    return found;
+  });
 
   // --- Row templates ---
 
@@ -471,15 +486,17 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         if (mobile) checkDatabaseExport(db, page.id);
         const { data, undecided } = loadDecided(db, page, role, canReadAs(db, userId));
         // A linked view's view is exported as well. A view that isn't there, or that one can't read, is not found.
+        let owner: string | null = null;
         if (req.query.viewId && !data.views.some((v) => v.id === req.query.viewId)) {
           const extra = findView(db, userId, page.id, req.query.viewId);
           if (!extra) throw notFound();
-          data.views.push(extra);
+          data.views.push(extra.view);
+          owner = extra.page;
         }
         // A file with the wrong rows would say nothing of it.
         const view = data.views.find((v) => v.id === req.query.viewId);
         if (view && ordersByFormulas(data.properties, data.rollupTargets, view.config)) requireFormulas();
-        return { data, rows: exportRows(data, req.query.viewId, undecided) };
+        return { data, rows: exportRows(data, req.query.viewId, { me: userId, page: owner, undecided }) };
       },
       { without: ["text"] },
     );

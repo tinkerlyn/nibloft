@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Layers, ListFilter, MoreHorizontal, Plus, Trash2, X } from "lucide-react";
 import {
   t,
@@ -18,6 +18,8 @@ import {
   formatRelativePeriod,
   intlLocale,
   isActiveFilter,
+  operatorKey,
+  THIS_PAGE,
   localDay,
   daysIntoWeek,
   weekStartDay,
@@ -33,11 +35,15 @@ import {
   type ViewFilter,
 } from "@nibloft/shared";
 import { Popover } from "./Popover";
+import { pageTitle } from "../lib/tree";
 import { PropertyIcon } from "./icons";
 import { formatDateString, parseNumberInput } from "./format";
 import { useCapabilities } from "../lib/capabilities";
 import { PageTypeIcon, pageTypeLabel } from "../page-types/PageTypeIcon";
 import { useUserDirectory } from "../lib/queries";
+
+const RowsPicker = lazy(() => import("./RowFilter").then((m) => ({ default: m.RowsPicker })));
+const MakeExact = lazy(() => import("./RowFilter").then((m) => ({ default: m.MakeExact })));
 
 /**
  * Filters of a view. Simple filters are chips above the rows, one column each, all applied;
@@ -50,6 +56,46 @@ const menuItem = "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left h
 
 const filterTypeLabel = (type: string) => (PAGE_TYPES.some((known) => known === type) ? pageTypeLabel(type) : type);
 const operatorLabel = (op: FilterOperator) => t(`filter.op.${op}` as MessageKey);
+
+/** What a row named by a filter is called. A row that isn't in the answer can't be read, or is gone: nobody is told which. */
+export function rowName(id: string, data: Pick<DatabaseData, "related">): string {
+  if (id === THIS_PAGE) return t("filter.thisPage");
+  const row = data.related[id];
+  return row ? pageTitle(row.title) : t("filter.hiddenRow");
+}
+
+/**
+ * A relation is filtered on exact rows ("is") or, as in older views, on a text in their titles ("contains"). Both are
+ * stored as "contains"; a text, also an empty one, says which.
+ */
+const isExact = (f: ViewFilter, prop: FilterField | undefined) =>
+  prop?.type === "relation" && (f.operator === "contains" || f.operator === "not_contains") && typeof f.value !== "string";
+const RELATION_OPERATORS: FilterOperator[] = ["is", "is_not", "contains", "not_contains", "is_empty", "is_not_empty"];
+
+/** The conditions to choose from, the chosen one, and the filter with another one. */
+function conditions(f: ViewFilter, prop: FilterField | undefined, kind: FilterKind) {
+  if (prop?.type !== "relation")
+    return {
+      value: f.operator,
+      options: FILTER_OPERATORS_BY_KIND[kind].map((op) => ({ op, label: operatorLabel(op) })),
+      change: (op: FilterOperator) => withFilterOperator(f, kind, op),
+    };
+  const exact = isExact(f, prop);
+  const rowIds = f.rowIds ?? [];
+  return {
+    value: !exact ? f.operator : f.operator === "contains" ? ("is" as const) : ("is_not" as const),
+    options: RELATION_OPERATORS.map((op) => ({
+      op,
+      label: op === "is" ? t(operatorKey("contains", rowIds)) : op === "is_not" ? t(operatorKey("not_contains", rowIds)) : operatorLabel(op),
+    })),
+    change: (op: FilterOperator): ViewFilter => {
+      const stored = op === "is" ? "contains" : op === "is_not" ? "not_contains" : op;
+      if (stored !== op) return { propertyId: f.propertyId, operator: stored, ...(f.rowIds ? { rowIds: f.rowIds } : { value: null }) };
+      if (op === "contains" || op === "not_contains") return { propertyId: f.propertyId, operator: op, value: typeof f.value === "string" ? f.value : "" };
+      return { propertyId: f.propertyId, operator: op, value: null };
+    },
+  };
+}
 const relativeDateLabel = (key: string) => t(`filter.relative.${key}` as MessageKey);
 const isRelativeDate = (v: unknown): v is string => (RELATIVE_DATES as readonly unknown[]).includes(v);
 const isDay = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
@@ -101,6 +147,10 @@ function useFilterSummary(prop: FilterField, kind: FilterKind, f: ViewFilter, da
       return start ? `${dateLabel(start)} → …` : "";
     }
     return "";
+  }
+  if (f.rowIds) {
+    const names = f.rowIds.map((id) => rowName(id, data)).join(", ");
+    return f.operator === "contains" ? names : `${t(operatorKey(f.operator, f.rowIds))} ${names}`;
   }
   const v = f.value!;
   const withOp = (s: string) => `${operatorLabel(f.operator)} ${s}`;
@@ -269,12 +319,12 @@ function SimpleFilterChip({
         <Popover anchor={el} onClose={onClose} width={kind === "date" && !VALUELESS_OPERATORS.includes(filter.operator) ? 300 : 280}>
           <div className="flex items-center gap-1 px-1 pb-1 text-xs text-neutral-500">
             <span className="max-w-28 truncate font-medium">{prop.name}</span>
-            <OperatorPicker kind={kind} value={filter.operator} onChange={(op) => onChange(withFilterOperator(filter, kind, op))} />
+            <OperatorPicker {...conditions(filter, prop, kind)} onChange={onChange} />
             <FilterMoreMenu onDelete={onDelete} onToAdvanced={onToAdvanced} />
           </div>
           {!VALUELESS_OPERATORS.includes(filter.operator) && (
             <div className="px-1 pb-1">
-              <FieldValue data={data} prop={prop} kind={kind} filter={filter} onChange={(value) => onChange({ ...filter, value })} />
+              <FieldValue data={data} prop={prop} kind={kind} filter={filter} onChange={onChange} />
             </div>
           )}
         </Popover>
@@ -284,7 +334,7 @@ function SimpleFilterChip({
 }
 
 /** The condition of a filter, as a small menu like the column name next to it. */
-function OperatorPicker({ kind, value, onChange }: { kind: FilterKind; value: FilterOperator; onChange: (op: FilterOperator) => void }) {
+function OperatorPicker({ value, options, change, onChange }: ReturnType<typeof conditions> & { onChange: (f: ViewFilter) => void }) {
   const [el, setEl] = useState<HTMLElement | null>(null);
   return (
     <>
@@ -294,13 +344,13 @@ function OperatorPicker({ kind, value, onChange }: { kind: FilterKind; value: Fi
         onClick={(e) => setEl(el ? null : e.currentTarget)}
         className="flex min-w-0 items-center gap-0.5 rounded px-1 py-0.5 hover:bg-neutral-100 dark:hover:bg-neutral-800"
       >
-        <span className="truncate">{operatorLabel(value)}</span>
+        <span className="truncate">{options.find(({ op }) => op === value)?.label ?? operatorLabel(value)}</span>
         <ChevronDown size={12} className="shrink-0" />
       </button>
       {el && (
         <Popover anchor={el} onClose={() => setEl(null)} width={220}>
           <div role="menu">
-            {FILTER_OPERATORS_BY_KIND[kind].map((op) => (
+            {options.map(({ op, label }) => (
               <button
                 key={op}
                 role="menuitemradio"
@@ -308,10 +358,10 @@ function OperatorPicker({ kind, value, onChange }: { kind: FilterKind; value: Fi
                 className={`${menuItem} ${op === value ? "bg-neutral-100 dark:bg-neutral-800" : ""}`}
                 onClick={() => {
                   setEl(null);
-                  if (op !== value) onChange(op);
+                  if (op !== value) onChange(change(op));
                 }}
               >
-                {operatorLabel(op)}
+                {label}
               </button>
             ))}
           </div>
@@ -488,8 +538,10 @@ function AdvancedFilterEditor({
       {filters.map((f, i) => {
         const prop = fieldOf(data, f.propertyId);
         const kind = prop ? fieldKind(prop, data) : "text";
+        const condition = conditions(f, prop, kind);
         return (
-          <div key={i} role="group" aria-label={t("filter.number", { n: i + 1 })} className="flex items-center gap-1.5">
+          // On a phone the value goes below the column and the condition.
+          <div key={i} role="group" aria-label={t("filter.number", { n: i + 1 })} className="flex flex-wrap items-center gap-1.5 sm:flex-nowrap">
             <div className="w-14 shrink-0 text-right text-neutral-500">
               {i === 0 ? (
                 t("filter.where")
@@ -521,7 +573,7 @@ function AdvancedFilterEditor({
                   ),
                 )
               }
-              className={`${control} w-36 min-w-0`}
+              className={`${control} w-28 min-w-0 sm:w-36`}
             >
               {properties.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -531,19 +583,19 @@ function AdvancedFilterEditor({
             </select>
             <select
               aria-label={t("filter.condition")}
-              value={f.operator}
-              onChange={(e) => replace(i, withFilterOperator(f, kind, e.target.value as FilterOperator))}
-              className={`${control} w-40`}
+              value={condition.value}
+              onChange={(e) => replace(i, condition.change(e.target.value as FilterOperator))}
+              className={`${control} w-28 min-w-0 sm:w-40`}
             >
-              {FILTER_OPERATORS_BY_KIND[kind].map((op) => (
+              {condition.options.map(({ op, label }) => (
                 <option key={op} value={op}>
-                  {operatorLabel(op)}
+                  {label}
                 </option>
               ))}
             </select>
-            <div className="min-w-0 flex-1">
+            <div className="order-last min-w-0 basis-full pl-15.5 empty:hidden sm:order-none sm:flex-1 sm:basis-0 sm:pl-0 sm:empty:block">
               {prop && !VALUELESS_OPERATORS.includes(f.operator) && (
-                <FieldValue compact data={data} prop={prop} kind={kind} filter={f} onChange={(value) => replace(i, { ...f, value })} />
+                <FieldValue compact data={data} prop={prop} kind={kind} filter={f} onChange={(next) => replace(i, next)} />
               )}
             </div>
             <button
@@ -589,12 +641,55 @@ function FieldValue({
   prop: FilterField;
   kind: FilterKind;
   filter: ViewFilter;
-  onChange: (value: ViewFilter["value"]) => void;
+  onChange: (filter: ViewFilter) => void;
   compact?: boolean;
   data: DatabaseData;
 }) {
-  if (prop.type === "page_type") return <PageTypeValue data={data} value={filter.value} onChange={onChange} />;
-  return <FilterValue prop={prop} kind={kind} filter={filter} onChange={onChange} compact={compact} />;
+  const setValue = (value: ViewFilter["value"]) => onChange({ ...filter, value });
+  if (prop.type === "page_type") return <PageTypeValue data={data} value={filter.value} onChange={setValue} />;
+  if (isExact(filter, prop)) return <RowsValue data={data} prop={prop} filter={filter} onChange={onChange} compact={compact} />;
+  const value = <FilterValue prop={prop} kind={kind} filter={filter} onChange={setValue} compact={compact} />;
+  if (prop.type !== "relation") return value;
+  return (
+    <>
+      {value}
+      <Suspense>
+        <MakeExact prop={prop} filter={filter} onChange={onChange} />
+      </Suspense>
+    </>
+  );
+}
+
+/** The rows a relation is filtered on. In a row of the advanced filter: their names, with the list in a menu. */
+function RowsValue({ compact, ...picker }: { data: DatabaseData; prop: DatabaseProperty; filter: ViewFilter; onChange: (filter: ViewFilter) => void; compact?: boolean }) {
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+  const list = (
+    <Suspense fallback={<div className="h-8" />}>
+      <RowsPicker {...picker} />
+    </Suspense>
+  );
+  if (!compact) return list;
+  const names = (picker.filter.rowIds ?? []).map((id) => rowName(id, picker.data)).join(", ");
+  return (
+    <>
+      <button
+        type="button"
+        aria-label={names ? `${t("filter.value")}: ${names}` : t("filter.value")}
+        aria-haspopup="listbox"
+        aria-expanded={!!anchor}
+        onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}
+        className={`${control} flex w-full items-center gap-1.5 text-left`}
+      >
+        <span className="truncate">{names || t("common.choose")}</span>
+        <ChevronDown size={12} className="ml-auto shrink-0" />
+      </button>
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={280}>
+          {list}
+        </Popover>
+      )}
+    </>
+  );
 }
 
 function PageTypeValue({ data, value, onChange }: { data: DatabaseData; value?: ViewFilter["value"]; onChange: (value: string) => void }) {

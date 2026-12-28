@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactElement } from "rea
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, FileUp, LayoutTemplate, Plus } from "lucide-react";
-import { atLeast, matchTitle, OPTIONAL_PAGE_TYPES, t, type DatabaseData, type KnownPageType, type NewRowValues } from "@nibloft/shared";
+import { atLeast, linkedRow, OPTIONAL_PAGE_TYPES, t, type DatabaseData, type KnownPageType, type NewRowValues } from "@nibloft/shared";
 import { api, ApiError, createFilePage, createPage, isOfflineError, useOnline } from "../lib/api";
 import { createSurface } from "../lib/create-surface";
 import { storageChanged } from "../lib/client-policy";
@@ -239,7 +239,7 @@ async function uploadDestination(destination: Destination, signal: AbortSignal) 
     const { database } = await api<{ database: DatabaseData }>(`/databases/${databaseId}`, { signal });
     const targets = new Map<string, Promise<DatabaseData | null>>();
     await Promise.all(
-      links.map(async ([propId, titles]) => {
+      links.map(async ([propId, named]) => {
         const prop = database.properties.find((p) => p.id === propId);
         const target = prop?.config.databaseId;
         if (prop?.type !== "relation" || !target || propId in props) return;
@@ -257,7 +257,7 @@ async function uploadDestination(destination: Destination, signal: AbortSignal) 
         }
         const related = await targets.get(target);
         if (!related || !atLeast(related.role, prop.config.twinPropertyId ? "editor" : "viewer")) return;
-        const ids = [...new Set(titles.map((title) => matchTitle(title, related.rows)).filter((id) => id !== null))];
+        const ids = [...new Set(named.map((link) => linkedRow(link, related.rows)).filter((id) => id !== null))];
         if (ids.length) props[propId] = ids;
       }),
     );

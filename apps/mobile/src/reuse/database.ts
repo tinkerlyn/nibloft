@@ -79,6 +79,8 @@ export {
   formulaCalcInput,
   groupRows,
   matchesFilter,
+  operatorKey,
+  THIS_PAGE,
   prepareView,
   isActiveFilter,
   mobileDatabaseCursorSchema,
