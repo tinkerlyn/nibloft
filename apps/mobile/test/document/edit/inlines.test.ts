@@ -40,9 +40,10 @@ describe("a choice in the @ list", () => {
     ["a person", ann, "@Ann Example"],
     ["a group", groupMention("m2", { id: "g1", name: "Choir" }, "me"), "@Choir"],
     ["a date", dateMention("m3", "2026-03-09", null), "@Tomorrow"],
-    ["a page", pageLink({ id: "p1", title: "Plans" }), "Plans"],
+    ["a page", pageLink("p1"), "Plans"],
   ])("%s goes in place of the typed word, with a space after it and the caret behind that", (_, node, label) => {
-    const session = open(p("Ask @an then"));
+    const session = editing(contentDocument([p("Ask @an then")]), {}, { pageTitle: () => "Plans" });
+    sessions.push(session);
     const ref = session.ref(0);
     expect(session.edit(choose(session, 0, 4, "@an", node))).toMatchObject({ status: "applied", selection: range(ref, 6) });
     expect(session.block(0).runs).toEqual([{ text: "Ask " }, { text: atom, atom: { kind: "known", label } }, { text: "  then" }]);

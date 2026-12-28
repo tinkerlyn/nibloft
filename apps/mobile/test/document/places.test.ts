@@ -112,13 +112,13 @@ describe("the element at a place", () => {
 
   it("finds the words of mentions, dates and blocks without text of their own", () => {
     const other = contentDocument([
-      { type: "paragraph", content: [{ type: "pageLink", attrs: { pageId: "p", title: "Garden plan" } }] },
+      { type: "paragraph", content: [{ type: "pageLink", attrs: { pageId: "p" } }] },
       { type: "paragraph", content: [{ type: "userMention", attrs: { name: "Ada" } }] },
       { type: "mathBlock", attrs: { latex: "e=mc^2" } },
       { type: "fileQuote", attrs: { quote: "A quoted line" } },
     ]);
     const kinds = ["garden", "ada", "mc", "quoted"].map((find) => {
-      const element = locate(other, { find });
+      const element = locate(other, { find }, (id) => (id === "p" ? "Garden plan" : null));
       return element && other.getXmlFragment(DOCUMENT_FIELD).toArray().indexOf(element);
     });
     expect(kinds).toEqual([0, 1, 2, 3]);

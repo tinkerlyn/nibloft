@@ -391,8 +391,9 @@ describe("what is on the pasteboard is not trusted", () => {
     const [mention, date, , page] = elements.map((element) => element.getAttributes() as Record<string, unknown>);
     expect(mention).toEqual({ userId: "u", name: "Ada" });
     expect(date).toEqual({ date: "2026-12-31" });
-    // The title is the page's own, as it is now.
-    expect(page).toEqual({ pageId: "p1", title: "Plans for 2027" });
+    // The page alone: its title is in what was copied, for other apps, and is not kept.
+    expect(copied.html).toContain("Plans for 2027");
+    expect(page).toEqual({ pageId: "p1" });
   });
 });
 

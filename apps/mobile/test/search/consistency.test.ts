@@ -58,7 +58,7 @@ export async function expectedIndex(replica: Replica): Promise<Row[]> {
     let indexed = false;
     for (const e of passages) {
       const parts = e.parts
-        .map((part) => (typeof part === "string" ? part : pages.has(part.pageId) ? part.title : " "))
+        .map((part) => (typeof part === "string" ? part : (pages.get(part.pageId)?.title ?? " ")))
         .join("")
         .replace(/\n{2,}/g, "\n");
       if (!parts.trim()) continue;
@@ -78,7 +78,7 @@ export async function expectedIndex(replica: Replica): Promise<Row[]> {
         if (from + 1200 >= chars.length) break;
       }
     }
-    if (indexed) rows.get(page_id)!.body = raw(prosemirrorToText(doc, (id) => pages.has(id)).trim());
+    if (indexed) rows.get(page_id)!.body = raw(prosemirrorToText(doc, (id) => pages.get(id)?.title).trim());
   }
   return out.sort((a, b) => (a.page_id + a.entry_key).localeCompare(b.page_id + b.entry_key));
 }
@@ -103,7 +103,10 @@ export async function actualIndex(replica: Replica): Promise<Row[]> {
 export async function assertIndexInStep(replica: Replica, label: string) {
   await finishSearchPurges(replica);
   await replica.write(function* (tx) {
-    yield* storageTransaction(tx).runInternal({ table: "replica_search_entries" }, "INSERT INTO replica_search(replica_search, rank) VALUES ('integrity-check', 1)");
+    yield* storageTransaction(tx).runInternal(
+      { table: "replica_search_entries" },
+      "INSERT INTO replica_search(replica_search, rank) VALUES ('integrity-check', 1)",
+    );
   });
   const [actual, expected] = [await actualIndex(replica), await expectedIndex(replica)];
   const key = (e: Row) => e.page_id + "|" + e.entry_key;

@@ -17,7 +17,7 @@ import { PageStatus } from "../UnsentStatus";
 import type { LivePane } from "../live/rooms";
 import { pageAt, type Place } from "../places";
 import { DocumentBlock } from "../read/blocks";
-import { linkTarget, type ReadBlock } from "../read/model";
+import { linkTarget, type PageTitles, type ReadBlock } from "../read/model";
 import { ReaderContext, typeStyle, type Reader } from "../read/Prose";
 import { usePageImages } from "../read/usePageImages";
 import { ScrollerContext, useScroller } from "../../tabs/scroller";
@@ -154,6 +154,8 @@ type Props = {
   locked?: boolean;
   /** The account's pages, which "@" offers. */
   pages?: MentionPages;
+  /** What this iPad calls a page, for the links in a card's sheet. */
+  pageTitle?: PageTitles;
   /** Where in the page to open it: shown once the document is. A page that no longer holds it opens at its top. */
   place?: Place;
   style?: StyleProp<ViewStyle>;
@@ -166,7 +168,7 @@ const PLACE_WAIT_MS = 10_000;
  * The native editor for one page in one pane. It opens the page's session while it is mounted (only while the page is
  * on screen) and closes it when it unmounts. Hardware keyboard, IME, Scribble and VoiceOver belong to the native view.
  */
-export function DocumentEditor({ pageId, editing, readView, flush, locked = false, pages, place, style }: Props) {
+export function DocumentEditor({ pageId, editing, readView, flush, locked = false, pages, pageTitle, place, style }: Props) {
   const { t, scheme } = useAccountPresentation();
   const shell = useContext(ShellContext);
   const input = useRef<DocumentInputHandle>(null);
@@ -480,12 +482,13 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
           </ScrollView>
         </ScrollerContext.Provider>
       )}
-      {sheet && <CardSheet pageId={pageId} card={sheet} openPage={openPage} showBlock={(key) => showPlace({ block: key })} onClose={() => setSheet(undefined)} />}
+      {sheet && <CardSheet pageId={pageId} card={sheet} pageTitle={pageTitle} openPage={openPage} showBlock={(key) => showPlace({ block: key })} onClose={() => setSheet(undefined)} />}
     </View>
   );
 }
 
 type CardSheetProps = {
+  pageTitle?: PageTitles;
   pageId: string;
   card: { block: ReadBlock; label: string };
   openPage: Reader["openPage"];
@@ -495,7 +498,7 @@ type CardSheetProps = {
 };
 
 /** A card's block, drawn by the read view in a sheet. What leads out of it, a link or a contents entry, closes it first. */
-function CardSheet({ pageId, card, openPage, showBlock, onClose }: CardSheetProps) {
+function CardSheet({ pageId, card, pageTitle, openPage, showBlock, onClose }: CardSheetProps) {
   const presentation = useAccountPresentation();
   const plugins = usePluginCatalog();
   const queue = useDownloadQueue();
@@ -516,12 +519,13 @@ function CardSheet({ pageId, card, openPage, showBlock, onClose }: CardSheetProp
       locale: presentation.locale,
       dateOrder: presentation.dateOrder,
       pageId,
+      pageTitle,
       openPage: openPage && ((id, block) => leave(() => openPage(id, block))),
       showBlock: (key) => leave(() => showBlock(key)),
       images,
       plugins,
     }),
-    [presentation, pageId, openPage, leave, showBlock, images, plugins],
+    [presentation, pageId, pageTitle, openPage, leave, showBlock, images, plugins],
   );
   return (
     <Sheet

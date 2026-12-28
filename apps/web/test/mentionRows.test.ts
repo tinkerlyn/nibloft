@@ -114,7 +114,7 @@ describe("@ suggestions", () => {
     expect(items.map((item) => item.title)).toEqual(["Task 1", "Tásk 1", "Task 10", "Task 11", "Task 12", "Task 13"]);
   });
 
-  it("preserves server ranking, labels rows by database, and inserts the selected id and full title", async () => {
+  it("preserves server ranking, labels rows by database, and inserts the selected id", async () => {
     vi.mocked(api).mockResolvedValueOnce({
       results: [
         row("current", "Reunion Alpha"),
@@ -136,6 +136,6 @@ describe("@ suggestions", () => {
     const range = { from: 4, to: 12 };
     items[1].runIn({ chain: () => chain } as unknown as Editor, range);
     expect(chain.deleteRange).toHaveBeenCalledWith(range);
-    expect(chain.insertPageLink).toHaveBeenCalledWith({ pageId: "other", title: "Réunion-Alpha" });
+    expect(chain.insertPageLink).toHaveBeenCalledWith({ pageId: "other" });
   });
 });

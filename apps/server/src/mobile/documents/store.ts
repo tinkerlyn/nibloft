@@ -15,6 +15,7 @@ import { pages } from "../../db/schema.js";
 import { HttpError } from "../../http.js";
 import { assertUnlocked } from "../../locks.js";
 import { findMentions } from "../../mentions.js";
+import { cleanPageLinks } from "../../page-links.js";
 import { assertDocumentBody, unsupportedPageType } from "../../page-types.js";
 import { requirePageRole } from "../../permissions.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
@@ -79,6 +80,7 @@ export function readDocumentState(tx: DbLike, collab: Pick<Collab, "documents">,
   const doc = live ?? new Y.Doc();
   try {
     if (!live) {
+      cleanPageLinks(tx, pageId);
       const state = storedState(tx, pageId);
       if (state) Y.applyUpdate(doc, state);
     }
@@ -143,6 +145,7 @@ export function applyDocumentUpdates(
   const outcomes = () => updates.map(({ id }) => previous.get(id)!);
   if (!fresh.size) return { outcomes: outcomes() };
 
+  cleanPageLinks(tx, pageId);
   const live = collab.documentRoomState(pageId);
   const size = storedSize(tx, pageId);
   const inputBytes = [...fresh.values()].reduce((sum, { bytes }) => sum + bytes.length, 0);

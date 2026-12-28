@@ -1,5 +1,15 @@
 import type { ProseMirrorNode } from "./collab.js";
-import { calendarSources, drawingStrokes, drawingToSvg, fileQuoteAttrs, linkCards, safeHref, t as translate } from "@nibloft/shared";
+import {
+  calendarSources,
+  drawingStrokes,
+  drawingToSvg,
+  fileQuoteAttrs,
+  linkCards,
+  pageReferenceId,
+  safeHref,
+  t as translate,
+  type PageTitleLookup,
+} from "@nibloft/shared";
 
 /** How links of an exported page point to the other files of the export. */
 export interface MarkdownLinks {
@@ -7,7 +17,10 @@ export interface MarkdownLinks {
   file: (attachmentId: string) => string | null;
   /** Relative path of another exported page (or database), or null when it isn't in the export. */
   page: (pageId: string) => string | null;
-  canReadPage?: (pageId: string) => boolean;
+  /** The title of a page for whoever reads the text. A link to a page without one leaves a space. */
+  pageTitle?: PageTitleLookup;
+  /** Where a link in the text leads instead, or null to keep its address. */
+  href?: (address: string) => string | null;
 }
 
 const ATTACHMENT = /^\/api\/attachments\/([0-9a-f-]{36})/;
@@ -32,10 +45,12 @@ function inline(nodes: ProseMirrorNode[] | undefined, links: MarkdownLinks): str
     .map((n) => {
       if (n.type === "hardBreak") return "  \n";
       if (n.type === "pageLink" || n.type === "pageMention") {
-        const id = n.attrs?.pageId;
-        if (links.canReadPage && typeof id === "string" && !links.canReadPage(id)) return " ";
-        const title = String(n.attrs?.title || translate("common.untitled"));
-        const target = typeof id === "string" ? links.page(id) : null;
+        const id = pageReferenceId(n);
+        // A broken link has its label only.
+        const known = id === undefined ? String(n.attrs?.title ?? "") : links.pageTitle?.(id);
+        if (known === undefined) return " ";
+        const title = known || translate("common.untitled");
+        const target = id === undefined ? null : links.page(id);
         return target ? `[${escapeText(title)}](${dest(target)})` : escapeText(title);
       }
       if (n.type === "linkChip") {
@@ -69,7 +84,8 @@ function inline(nodes: ProseMirrorNode[] | undefined, links: MarkdownLinks): str
       if (has("strike")) wrap("~~");
       if (has("underline")) wrap("<u>", "</u>");
       if (has("highlight")) wrap("==");
-      const href = safeHref(has("link")?.attrs?.href);
+      const address = safeHref(has("link")?.attrs?.href);
+      const href = address && (links.href?.(address) ?? address);
       if (href) t = `[${t}](${dest(href)})`;
       return t;
     })

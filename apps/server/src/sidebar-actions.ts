@@ -198,6 +198,6 @@ export function duplicatePage(
 export async function linkDuplicate(db: Db, collab: Collab, parentId: string, sourceId: string, copyId: string) {
   const copy = getPageMeta(db, copyId);
   if (copy?.parentId === parentId && hasLinkLine(collab, db, parentId, sourceId) && !hasLinkLine(collab, db, parentId, copyId)) {
-    await linkChildPage(collab, db, parentId, copy);
+    await linkChildPage(collab, db, parentId, copy.id);
   }
 }

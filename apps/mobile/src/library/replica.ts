@@ -1,6 +1,7 @@
 import { libraryLinkPhase } from "./links";
 import { backlinkExcerpt, documentLinkedIds, documentLinksTo, type PageGraph } from "../reuse/discovery";
 import type { ReadTransaction, Replica, Task } from "../storage";
+import { catalogTitles } from "../search/indexing";
 import type { PageFrame } from "../sync/types";
 import { readReferenceDocument } from "./document";
 
@@ -334,13 +335,8 @@ export class DiscoveryReplica {
             if (usingRemote) rows.push({ page, excerpt: "" });
             continue;
           }
-          const ids = [...documentLinkedIds(document)];
-          const readable = new Set(
-            (yield* tx.all<{ id: string }>("SELECT j.value AS id FROM json_each(?) j JOIN sync_frames f ON f.key = 'page:' || j.value", [
-              JSON.stringify(ids),
-            ])).map(({ id }) => id),
-          );
-          rows.push({ page, excerpt: backlinkExcerpt(document, target, (id) => readable.has(id)) ?? "" });
+          const pageTitle = yield* catalogTitles(tx, documentLinkedIds(document));
+          rows.push({ page, excerpt: backlinkExcerpt(document, target, pageTitle) ?? "" });
         }
         return { status: "ready", rows, next: pages.length > linkPageSize ? offset + linkPageSize : null, ...linkNotice(phase) };
       }, signal)) ?? unavailable

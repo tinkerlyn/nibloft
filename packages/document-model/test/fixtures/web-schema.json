@@ -272,7 +272,7 @@
           "default": null
         },
         "title": {
-          "default": ""
+          "default": null
         }
       }
     },

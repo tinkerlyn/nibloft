@@ -127,6 +127,19 @@ export function* indexStoredDocument(
   yield* indexDocumentEntries(tx, pageId, { ...projectDocument(doc), targets }, name);
 }
 
+/** The titles of the pages the account can read, from its catalog. */
+export function* catalogTitles(tx: ReadTransaction, ids: Iterable<string>): Task<(id: string) => string | undefined> {
+  const wanted = [...ids];
+  const rows = wanted.length
+    ? yield* tx.all<{ id: string; title: string }>(
+        "SELECT j.value AS id, f.frame ->> 'title' AS title FROM json_each(?) j JOIN sync_frames f ON f.key = 'page:' || j.value",
+        [JSON.stringify(wanted)],
+      )
+    : [];
+  const titles = new Map(rows.map(({ id, title }) => [id, title]));
+  return (id) => titles.get(id);
+}
+
 /** `searched`: the name of what `passages` hold besides the downloaded body (`staleDocument`). */
 export function* indexDocumentEntries(tx: WriteTransaction, pageId: string, { passages, targets, doc }: IndexableDocument, searched?: string): Task<void> {
   if (targets) {
@@ -147,13 +160,7 @@ export function* indexDocumentEntries(tx: WriteTransaction, pageId: string, { pa
     ...passages.flatMap(({ parts }) => parts.flatMap((part) => (typeof part === "string" ? [] : [part.pageId]))),
     ...documentPageReferenceIds(doc),
   ]);
-  const readable = new Set(
-    ids.size
-      ? (yield* tx.all<{ id: string }>("SELECT j.value AS id FROM json_each(?) j JOIN sync_frames f ON f.key = 'page:' || j.value", [
-          JSON.stringify([...ids]),
-        ])).map(({ id }) => id)
-      : [],
-  );
+  const pageTitle = yield* catalogTitles(tx, ids);
   const entries: IndexEntry[] = [];
   // The downloaded body can mention an unreadable target. Keep the opaque dependency in the
   // search ledger so discovery can rebuild its authorized edge if that target later arrives.
@@ -165,8 +172,8 @@ export function* indexDocumentEntries(tx: WriteTransaction, pageId: string, { pa
       .map((part) => {
         if (typeof part === "string") return part;
         targets.add(part.pageId);
-        // As the server's reader text: the saved title while the target is readable, a space otherwise.
-        return readable.has(part.pageId) ? part.title : " ";
+        // As the server's reader text: the page's title while the page is readable, a space otherwise.
+        return pageTitle(part.pageId) ?? " ";
       })
       .join("")
       .replace(/\n{2,}/g, "\n");
@@ -192,8 +199,8 @@ export function* indexDocumentEntries(tx: WriteTransaction, pageId: string, { pa
     ]);
   }
   // The page's row in the index gets the text the server indexes for it (content_text): the whole body, with the
-  // readable links' saved titles. Removing the passages clears it again (triggers of the search migration).
-  const body = entries.length ? indexedText(prosemirrorToText(doc, (id) => readable.has(id)).trim()) : "";
+  // titles of the readable pages it links to. Removing the passages clears it again (triggers of the search migration).
+  const body = entries.length ? indexedText(prosemirrorToText(doc, pageTitle).trim()) : "";
   yield* setPageBody(tx, pageId, body);
 }
 

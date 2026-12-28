@@ -9,7 +9,7 @@ import { openDb, type Db } from "../src/db/index.js";
 import { pagePermissions, pages, users, workspaceMembers, workspaces } from "../src/db/schema.js";
 import { libraryLinkIndexer } from "../src/mobile/library/link-index.js";
 import { toSummary } from "../src/pages.js";
-import { pageReader } from "../src/permissions.js";
+import { readablePageTitles } from "../src/permissions.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 // Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
@@ -212,15 +212,15 @@ function backlinksFromEverything(db: Db, userId: string, pageId: string): Backli
     if (p.kind === "block" && p.parentId) ids.add(p.parentId);
     documentPageReferenceIds(content, ids);
   }
-  const canReadPage = pageReader(db, userId, ids);
+  const titles = readablePageTitles(db, userId, ids);
   const result: Backlink[] = [];
   const seen = new Set<string>();
   for (const { p, content } of matched) {
-    if (!canReadPage(p.id)) continue;
+    if (!titles.has(p.id)) continue;
     const shown = p.kind === "block" && p.parentId ? db.select().from(pages).where(eq(pages.id, p.parentId)).get() : p;
-    if (!shown || shown.kind === "block" || shown.id === pageId || seen.has(shown.id) || !canReadPage(shown.id)) continue;
+    if (!shown || shown.kind === "block" || shown.id === pageId || seen.has(shown.id) || !titles.has(shown.id)) continue;
     seen.add(shown.id);
-    result.push({ ...toSummary(shown), excerpt: backlinkExcerpt(content, pageId, canReadPage) ?? "" });
+    result.push({ ...toSummary(shown), excerpt: backlinkExcerpt(content, pageId, (id) => titles.get(id)) ?? "" });
   }
   return result;
 }

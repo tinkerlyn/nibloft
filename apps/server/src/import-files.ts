@@ -5,7 +5,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { eq } from "drizzle-orm";
 import yauzl from "yauzl";
 import mammoth from "mammoth";
-import { FILE_IMPORT_DETAILS_MAX, t, type CellValue, type FileImportJob, type NotionImportDetail } from "@nibloft/shared";
+import { FILE_IMPORT_DETAILS_MAX, t, type CellValue, type FileImportJob, type NotionImportDetail, type PageTitleLookup } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages } from "./db/schema.js";
 import { fileStore, holdFiles, type FileStore } from "./files.js";
@@ -555,6 +555,8 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
   const allFiles = roots.flatMap((r) => r.files);
   // Where each file is linked from: paths as written in the archive (or the file's name when sent alone).
   const byPath = new Map<string, { node?: ImportNode; file?: SourceFile }>();
+  // Of the pages that texts link to: a link holds only the id of its page.
+  const titles = new Map<string, string>();
   const byName = new Map<string, { node?: ImportNode; file?: SourceFile }[]>();
   const key = (p: string) => p.normalize("NFC").toLowerCase();
   const addName = (name: string, target: { node?: ImportNode; file?: SourceFile }) => {
@@ -872,7 +874,9 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
         const hit = resolve(target, wiki);
         if (!hit?.node?.pageId) return null;
         report.links++;
-        return { id: hit.node.pageId, title: hit.node.title || t("common.untitled") };
+        const title = hit.node.title || t("common.untitled");
+        titles.set(hit.node.pageId, title);
+        return { id: hit.node.pageId, title };
       },
       file: (target, wiki) => {
         const hit = resolve(target, wiki);
@@ -935,7 +939,7 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
           for (const m of result.messages) note(m.type === "warning" ? "wordFormatting" : "unreadable", { where: n.file.path, info: m.message.slice(0, 200) });
           doc = parseHtml(result.value, { ...htmlOptions, title: n.title ?? n.name }).doc;
         }
-        const safe = safeDoc(doc, o.userId, simplified, n.file.size <= o.limits.maxFileBytes ? MAX_REST : Infinity);
+        const safe = safeDoc(doc, o.userId, simplified, n.file.size <= o.limits.maxFileBytes ? MAX_REST : Infinity, (id) => titles.get(id));
         cut ||= safe.cut || (n.file.size > MAX_TEXT_BYTES && ext !== ".docx");
         if (cut) note("truncated", { where: n.file.path });
         const content = cut || (ext === ".docx" && !wordArchive) ? [...safe.content, ...original()] : safe.content;
@@ -1022,14 +1026,14 @@ const nodesIn = (node: ProseMirrorNode): number => (node.content ?? []).reduce((
  * The content as the editor takes it: known blocks, safe addresses. Blocks past what a page holds are kept as plain text,
  * in Markdown, of at most `maxRest` characters; `cut` tells whether there was more.
  */
-function safeDoc(doc: ProseMirrorNode, userId: string, simplified: Simplified, maxRest: number) {
+function safeDoc(doc: ProseMirrorNode, userId: string, simplified: Simplified, maxRest: number, pageTitle: PageTitleLookup) {
   let cut = false;
   const content: ProseMirrorNode[] = [];
   let left = MAX_NODES;
   let rest: ProseMirrorNode[] = [];
   const keepRest = () => {
     if (!rest.length) return;
-    let text = toMarkdown({ type: "doc", content: rest }, { file: () => null, page: (id) => `/page/${id}` });
+    let text = toMarkdown({ type: "doc", content: rest }, { file: () => null, page: (id) => `/page/${id}`, pageTitle });
     rest = [];
     if (!text) return;
     if (text.length > maxRest) {

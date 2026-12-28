@@ -64,13 +64,12 @@ export function scopedDocument(body: ProseMirrorNode, scope: DocumentScope): Pro
       case "pageLink":
       case "databaseBlock": {
         const id = typeof attrs?.pageId === "string" ? attrs.pageId : "";
-        const title = scope.pageTitle(id);
-        if (title === undefined) {
+        if (scope.pageTitle(id) === undefined) {
           limit("out_of_archive_reference");
           return [];
         }
         if (node.type !== "pageLink") limit("document_formatting");
-        return [{ type: node.type, attrs: { pageId: id, title } }];
+        return [{ type: node.type, attrs: { pageId: id } }];
       }
       case "calendarBlock": {
         const sources = calendarSources(attrs?.sources);
@@ -125,7 +124,7 @@ export function scopedDocument(body: ProseMirrorNode, scope: DocumentScope): Pro
     if (node.type === "text" && typeof pageLink === "string") {
       const target = /^\/page\/([0-9a-f-]{36})$/.exec(pageLink)?.[1];
       if (target && scope.pageTitle(target) !== undefined) {
-        return [{ type: "pageLink", attrs: { pageId: target, title: node.text } }];
+        return [{ type: "text", text: node.text, marks: [{ type: "link", attrs: { href: pageLink } }] }];
       }
     }
     const marks = node.marks?.flatMap((mark) => {

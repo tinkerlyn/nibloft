@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { CONTENT_FIELD, encodeContent } from "../src/collab.js";
+import { CONTENT_FIELD, encodeContent, prosemirrorToText } from "../src/collab.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
@@ -77,7 +77,8 @@ it.each([
       const access = bearer((await signInDevice(anon, owner)).access_token);
       const space = await owner.personalWorkspace();
       const seed = large(paragraphs);
-      const { state, json, text } = encodeContent(seed);
+      const { state, json } = encodeContent(seed);
+      const text = prosemirrorToText(json).trim();
       const device = new Y.Doc({ gc: false });
       device.clientID = 900;
       Y.applyUpdate(device, state);

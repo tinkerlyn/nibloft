@@ -23,6 +23,7 @@ import {
   type FileInterchangeEntry,
   type FileValue,
   type FormulaResult,
+  type PageTitleLookup,
   type RollupValue,
   type ViewContext,
 } from "@nibloft/shared";
@@ -47,7 +48,7 @@ import { canReadSynced, inlineSyncedBlocks } from "./synced-blocks.js";
 import { listDescendants, type PageMeta } from "./pages.js";
 import { checkDatabaseExport, type mobileExport } from "./mobile/parity/content-admin/interchange.js";
 import { turnNow } from "./formula-turns.js";
-import { documentPageReader, pageReader, pageRolesForReaders } from "./permissions.js";
+import { documentPageTitles, pageReader, pageRolesForReaders } from "./permissions.js";
 import { requireDatabase, requireRow } from "./row-creation.js";
 import { zipSources } from "./zip-sources.js";
 
@@ -316,7 +317,7 @@ export async function exportPagesZip(
   for (const [id, row] of content) {
     if (row.json && !isTypedPage(readable.get(id)!)) documents.set(id, inlineSyncedBlocks(db, row.json as ProseMirrorNode, canReadBlock));
   }
-  const entries: ((canReadPage: (id: string) => boolean) => void)[] = [];
+  const entries: ((pageTitle: PageTitleLookup) => void)[] = [];
   const primaryPdfs = new Map(
     ids
       .filter((id) => readable.get(id)!.pageType === "file")
@@ -430,8 +431,8 @@ export async function exportPagesZip(
       });
     }
     if (Object.keys(overlapping).length) meta.rowProperties = overlapping;
-    entries.push((canReadPage) => {
-      let body = typed ? t("export.typedPageStub") : toMarkdown(documents.get(p.id), { ...links, canReadPage });
+    entries.push((pageTitle) => {
+      let body = typed ? t("export.typedPageStub") : toMarkdown(documents.get(p.id), { ...links, pageTitle });
       if (originalPath) {
         const url = portable ? relative(file, originalPath) : relative(file, originalPath).split("/").map(encodeURIComponent).join("/");
         body = `[${t("export.fileOriginal")}](<${url}>)`;
@@ -528,8 +529,8 @@ export async function exportPagesZip(
     const canStillRead = pageReader(db, userId, archiveIds);
     if (archiveIds.some((id) => !canStillRead(id))) throw notFound();
     // A label is optional. Render it against current grants after staging, without adding it to the archive's page cap.
-    const canReadPage = documentPageReader(db, userId, documents.values());
-    for (const addEntry of entries) addEntry(canReadPage);
+    const pageTitle = documentPageTitles(db, userId, documents.values());
+    for (const addEntry of entries) addEntry(pageTitle);
   } catch (error) {
     cleanup();
     throw error;

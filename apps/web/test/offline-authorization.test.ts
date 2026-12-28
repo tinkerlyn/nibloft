@@ -10,6 +10,7 @@ import {
   checkAuthorization,
   confirmOfflineInstance,
   deadlineFromHeaders,
+  invalidatePageAuthorization,
   mayServeLegacyAssets,
   pageAuthorization,
   subscribeAuthorizationFence,
@@ -19,7 +20,7 @@ import {
 import { changingSession } from "../src/lib/session-change";
 import { readJournal } from "../src/lib/offline-journal";
 import { mayUseDraft } from "../src/lib/draft-access";
-import { attachmentAccessId, mayServeOfflineAsset } from "../src/lib/resource-authorization";
+import { attachmentAccessId, mayServeOfflineAsset, offlineResponse } from "../src/lib/resource-authorization";
 
 const me = "/api/auth/me/policy";
 const policyPath = "/api/auth/workspaces/space/policy";
@@ -162,6 +163,23 @@ describe("browser offline authorization", () => {
     network.onLine = false;
     authorizationNetwork(false);
     await expect(api("/pages/page")).rejects.toMatchObject({ code: "offline_access_locked" });
+  });
+
+  it("keeps no title of a page lost since in the saved answer for a page's links", async () => {
+    await signIn();
+    await api("/pages/page");
+    const links = {
+      pages: [
+        { id: "kept", title: "Kept", icon: null },
+        { id: "lost", title: "Lost", icon: null },
+      ],
+      unavailable: ["gone"],
+    };
+    expect(offlineResponse("/pages/page/links", links)).toEqual({ data: links });
+    invalidatePageAuthorization("lost");
+    expect(offlineResponse("/pages/page/links", links)).toEqual({ data: { pages: [links.pages[0]], unavailable: ["gone", "lost"] } });
+    invalidatePageAuthorization("page");
+    expect(offlineResponse("/pages/page/links", links)).toBeUndefined();
   });
 
   it("requires a fresh read on offline startup for an instance with policy", async () => {
@@ -380,9 +398,7 @@ describe("browser offline authorization", () => {
     await api("/pages/page");
     await expect(sendOrQueue("/pages/page", { title: "Not yet editable" })).rejects.toMatchObject({ code: "offline_access_locked" });
     await sendOrQueue("/pages/page", { locked: false });
-    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH").map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
-      { locked: false },
-    ]);
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH").map(([, init]) => JSON.parse(String(init?.body)))).toEqual([{ locked: false }]);
   });
 
   it("preserves a reader's cached PDF access without granting annotation retries", async () => {
@@ -412,9 +428,7 @@ describe("browser offline authorization", () => {
     await signIn();
     fetchMock.mockImplementation(async () => unconfigured());
     await Promise.all([resolveWorkspacePolicy("one"), resolveWorkspacePolicy("two")]);
-    fetchMock.mockImplementation(async (path) =>
-      path === me ? unconfigured() : Response.json({ error: "not_found" }, { status: 404 }),
-    );
+    fetchMock.mockImplementation(async (path) => (path === me ? unconfigured() : Response.json({ error: "not_found" }, { status: 404 })));
     await refreshClientPolicy();
     expect(workspaceAuthorization("one")).toBe("unavailable");
     expect(workspaceAuthorization("two")).toBe("unavailable");

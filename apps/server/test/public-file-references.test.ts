@@ -575,6 +575,8 @@ describe("a public Document's references to files", () => {
     for (const node of links.slice(externals.length)) delete node.marks;
     expected.content!.find((b) => b.attrs?.alt === "kept")!.attrs!.src = null;
     expected.content!.find((b) => b.type === "imageCarousel")!.attrs!.images = ["https://example.com/1.png", null];
+    // A link is stored with the id of its page: its title is looked up for the visitor.
+    expected.content!.find((b) => b.type === "pageLink")!.attrs!.title = "Sub";
     expect((await visit(published)).content).toEqual(expected);
   });
 });

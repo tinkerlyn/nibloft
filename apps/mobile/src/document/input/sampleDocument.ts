@@ -42,7 +42,7 @@ export const sampleDocument: readonly ContentNode[] = [
     " on ",
     node("dateMention", { id: "date-march", date: "2026-03-12" }),
     ", see ",
-    node("pageLink", { pageId: "page-trail-map", title: "Trail map" }),
+    node("pageLink", { pageId: "page-trail-map" }),
     " and ",
     node("trailWeather", { station: "upper-gate" }, text("Plugin content")),
     ".",

@@ -164,7 +164,7 @@ export async function capture(db: Db, collab: Collab, user: UserRow, input: Capt
     return created;
   });
   if (content) collab.storeHooks.onStored?.(page.id, content);
-  await linkChildPage(collab, db, parentId, page);
+  await linkChildPage(collab, db, parentId, page.id);
   return toSummary(page);
 }
 

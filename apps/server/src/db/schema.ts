@@ -1613,6 +1613,16 @@ export const pageTasks = sqliteTable(
   (t) => [primaryKey({ columns: [t.pageId, t.position] }), index("page_tasks_checked_idx").on(t.checked, t.checkedAt)],
 );
 
+/**
+ * Pages whose stored links may still hold the title of the page they lead to, as versions up to 0.4 wrote them. Filled
+ * once by the migration, emptied by page-links.ts.
+ */
+export const pageLinkWork = sqliteTable("page_link_work", {
+  pageId: text("page_id")
+    .primaryKey()
+    .references(() => pages.id, { onDelete: "cascade" }),
+});
+
 /** Pages whose to-dos must be read again (their content changed): filled by triggers. */
 export const pageTasksStale = sqliteTable("page_tasks_stale", {
   pageId: text("page_id").primaryKey(),

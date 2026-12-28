@@ -6,7 +6,7 @@ import type { Db, DbLike } from "./db/index.js";
 import { madeInItsScope } from "./db/row-scopes.js";
 import { attachments, databaseProperties, databaseViews, pages } from "./db/schema.js";
 import { fileStore, holdFiles, type FileStore } from "./files.js";
-import { encodeContent, setProsemirrorJSON, writeContent, type Collab, type ProseMirrorNode } from "./collab.js";
+import { contentSearchText, encodeContent, setProsemirrorJSON, writeContent, type Collab, type ProseMirrorNode } from "./collab.js";
 import { assertDocumentBody, assertMayHaveChildren, assertPageTypeCreatable, isTypedPage, unsupportedPageType } from "./page-types.js";
 import { getOriginalPdf, unavailableFileBody, verifyOriginalPdf } from "./file-page-assets.js";
 import { copySurface } from "./surface-store.js";
@@ -283,7 +283,7 @@ export async function copyTree(
             createdBy: target.userId,
             contentState: encoded?.state ?? null,
             contentJson: encoded?.json ?? null,
-            contentText: encoded?.text ?? null,
+            contentText: encoded && contentSearchText(tx, encoded.json),
             props: remap(p.props),
             template: isRoot ? (target.template ?? false) : p.template,
             defaultTemplateId: p.defaultTemplateId ? (ids.get(p.defaultTemplateId) ?? null) : null,

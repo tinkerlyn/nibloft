@@ -338,8 +338,10 @@ export function planWorkspaceArchives(
         const item = projectedFiles.get(id);
         return item ? relative(target, item.member) : null;
       };
+      const pageTitle = (id: string) => (paths.has(id) ? live.get(id)?.title : undefined);
+      const pagePath = (id: string) => (paths.has(id) ? relative(target, paths.get(id)!) : null);
       const doc = scopedDocument(page.contentJson as ProseMirrorNode, {
-        pageTitle: (id) => (paths.has(id) ? live.get(id)?.title : undefined),
+        pageTitle,
         syncedBlock: (id) => {
           const source = live.get(id);
           if (source?.kind !== "block") return undefined;
@@ -349,7 +351,8 @@ export function planWorkspaceArchives(
         attachment: (id) => projectedFiles.get(id)?.filename,
         limit,
       });
-      body = toMarkdown(doc, { file, page: (id) => (paths.has(id) ? relative(target, paths.get(id)!) : null) });
+      // The text links that are left lead to pages of the archive.
+      body = toMarkdown(doc, { file, page: pagePath, pageTitle, href: (address) => pagePath(address.slice("/page/".length)) });
     }
     add(
       target,

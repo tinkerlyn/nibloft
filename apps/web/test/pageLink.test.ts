@@ -47,18 +47,19 @@ function copy(pageId: string | null, title: string, source = schema) {
 }
 
 describe("page and database row mentions on the clipboard", () => {
-  it.each(["📄 A & B", "", "🚀 Roadmap", "123"])("round-trips the exact title %j as a pageLink without a link mark", (title) => {
+  it.each(["📄 A & B", "", "🚀 Roadmap", "123"])("copies the exact title %j, and pastes the page alone, without a link mark", (title) => {
     const { attrs, slice, plain } = copy("row-1", title);
-    expect(slice.content.firstChild?.toJSON()).toEqual({ type: "pageLink", attrs: { pageId: "row-1", title } });
+    expect(slice.content.firstChild?.toJSON()).toEqual({ type: "pageLink", attrs: { pageId: "row-1", title: null } });
     expect(attrs.href).toBe("https://notes.example/page/row-1");
     if (title) expect(plain).toBe(title);
   });
 
-  it("reads legacy and public mentions, without mistaking a decorative icon for the title", () => {
-    expect(paste({ "data-page-link": "abc", href: "/page/abc" }, "📄 Example").content.firstChild?.attrs).toEqual({ pageId: "abc", title: "Example" });
-    expect(paste({ class: "page-link", href: "/p/token/row_1?view=1" }, "🚀 Launch").content.firstChild?.attrs).toEqual({ pageId: "row_1", title: "Launch" });
-    expect(paste({ "data-page-link": "abc" }, "# Project").content.firstChild?.attrs.title).toBe("# Project");
-    expect(copy(null, "Private").slice.content.firstChild?.attrs.pageId).toBeNull();
+  it("reads legacy and public mentions, without the title they were shown with", () => {
+    expect(paste({ "data-page-link": "abc", href: "/page/abc" }, "📄 Example").content.firstChild?.attrs).toEqual({ pageId: "abc", title: null });
+    expect(paste({ class: "page-link", href: "/p/token/row_1?view=1" }, "🚀 Launch").content.firstChild?.attrs).toEqual({ pageId: "row_1", title: null });
+    // A broken link keeps its words: there is no page to ask for a title.
+    expect(paste({ "data-page-link": "" }, "📄 # Project").content.firstChild?.attrs).toEqual({ pageId: null, title: "# Project" });
+    expect(copy(null, "Private").slice.content.firstChild?.attrs).toEqual({ pageId: null, title: "Private" });
   });
 
   it("copies a live rename and redacts failed lookups, including in plain text", async () => {
@@ -68,7 +69,7 @@ describe("page and database row mentions on the clipboard", () => {
     qc.setQueryData(queryKey, { id: "row-1", title: "Renamed" });
     const renamed = copy("row-1", "Original", live);
     expect(renamed.plain).toBe("Renamed");
-    expect(renamed.slice.content.firstChild?.attrs).toEqual({ pageId: "row-1", title: "Renamed" });
+    expect(renamed.slice.content.firstChild?.attrs).toEqual({ pageId: "row-1", title: null });
     await expect(qc.fetchQuery({ queryKey, queryFn: () => Promise.reject(new Error("Denied")) })).rejects.toThrow("Denied");
     const denied = copy("row-1", "Original", live);
     expect(denied.attrs.href).toBeUndefined();

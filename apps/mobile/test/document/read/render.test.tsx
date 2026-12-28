@@ -105,7 +105,7 @@ function render(blocks: readonly ReadBlock[], overrides: Partial<Reader> = {}) {
 }
 
 it("draws every block of the fixture with its text, roles and states", () => {
-  const { tree, reader } = render(readBlocks(everyBlockJson()));
+  const { tree, reader } = render(readBlocks(everyBlockJson()), { pageTitle: (id) => (id === ids.page ? "Reading list" : null) });
   const shown = text(tree);
   for (const line of [
     "Field notes",
@@ -208,10 +208,10 @@ it("does not open a held link when the finger lifts: a web link, a page link and
   const content = [
     { type: "text", text: "guide", marks: [{ type: "link", attrs: { href: "https://a.example/guide" } }] },
     { type: "text", text: "notes", marks: [{ type: "link", attrs: { href: "/page/" + pageId } }] },
-    { type: "pageLink", attrs: { pageId, title: "Reading list" } },
+    { type: "pageLink", attrs: { pageId } },
     { type: "linkChip", attrs: { href: "https://b.example", title: "Chip" } },
   ];
-  const { tree } = render(readBlocks({ type: "doc", content: [{ type: "paragraph", content }] }));
+  const { tree } = render(readBlocks({ type: "doc", content: [{ type: "paragraph", content }] }), { pageTitle: () => "Reading list" });
   const links = all(tree, (host) => host.props.accessibilityRole === "link");
   expect(links.map((link) => text([link]).trim())).toEqual(["guide", "notes", "Reading list", "Chip"]);
   // React Native calls onPress after a hold unless the text takes the hold itself.
@@ -226,21 +226,22 @@ it("resolves subpage links against the live catalog even when the downloaded blo
       { type: "paragraph", content: [{ type: "pageMention", attrs: { pageId: ids.page, title: "Stored" } }] },
     ],
   });
-  const links = (title?: string) => {
-    const pages = title === undefined ? new Map() : new Map([[ids.page, { title }]]);
-    const { tree } = render(blocks, { pages });
+  const links = (title: string | null | undefined) => {
+    const { tree } = render(blocks, { pageTitle: () => title });
     return all(tree, (host) => host.props.accessibilityRole === "link").map((link) => text([link]));
   };
   expect(links("[HU] Digitális kalauz")).toEqual(["[HU] Digitális kalauz", "[HU] Digitális kalauz"]);
   expect(links("Renamed")).toEqual(["Renamed", "Renamed"]);
-  expect(links(" ")).toEqual(["Untitled", "Stored"]);
-  expect(links()).toEqual(["Untitled", "Stored"]);
+  expect(links(" ")).toEqual(["Untitled", "Untitled"]);
+  // A page this iPad does not have, and one it is still looking for: the title in the text is never shown.
+  expect(links(null)).toEqual(["🔒 Page not found", "🔒 Page not found"]);
+  expect(links(undefined)).toEqual(["…", "…"]);
 });
 
 it("opens a child database from a body containing only its card and follows catalog renames", () => {
   const blocks = readBlocks({ type: "doc", content: [{ type: "databaseBlock", attrs: { pageId: ids.database } }] });
   for (const title of ["Document hub", "Archive"]) {
-    const { tree, reader } = render(blocks, { pages: new Map([[ids.database, { title }]]) });
+    const { tree, reader } = render(blocks, { pageTitle: () => title });
     const [card] = all(tree, (host) => host.type === "Pressable");
     expect(text(tree)).toContain(title);
     expect(card?.props.accessibilityLabel).toBe(`Database, ${title}`);

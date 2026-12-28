@@ -73,7 +73,7 @@ it.each(["browser", "device"])("keeps a surviving link dead after %s deletion an
   const applied = ok(await submit([original], auth)).outcomes[0];
   expect(applied).toMatchObject({ outcome: "applied", target: { id } });
   const source = await owner.createPage(space, "Page with a link");
-  const link = { type: "pageLink", attrs: { pageId: id, title: "Original secret" } };
+  const link = { type: "pageLink", attrs: { pageId: id } };
   ok(await owner.put(page(source) + "/content", { content: { type: "doc", content: [{ type: "paragraph", content: [link] }] } }));
   ok(await owner.get(page(id)));
   ok(await owner.delete(page(id)));

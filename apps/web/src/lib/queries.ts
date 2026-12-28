@@ -6,13 +6,14 @@ import type {
   DatabaseData,
   GroupSummary,
   LibraryPage,
+  LinkedPages,
   PageDetail,
   PageGraph,
   PageSummary,
   UserDirectoryEntry,
   WorkspaceSummary,
 } from "@nibloft/shared";
-import { api, ApiError, apiWithSource } from "./api";
+import { api, ApiError, apiWithSource, isOfflineError } from "./api";
 import { liveStream } from "./live-stream";
 import { canCacheSavedPage, isQueuedAccessRefusal, observeQueuedPageAccess, useOfflineQueue, withQueuedPage, withQueuedPages } from "./offline";
 import { sessionStamp } from "./session-change";
@@ -133,7 +134,11 @@ export function cachedPageTitle(qc: QueryClient, id: string) {
   if (page) return withQueuedPages([page])[0]!.title;
   const state = qc.getQueryState<PageDetail>(keys.page(id));
   if (state?.status === "error") return null;
-  return state?.data ? withQueuedPage(state.data).title : undefined;
+  if (state?.data) return withQueuedPage(state.data).title;
+  for (const [, linked] of qc.getQueriesData<Map<string, PageSummary | null>>({ predicate: isLinkedPages })) {
+    const target = linked?.get(id);
+    if (target !== undefined) return target && withQueuedPages([target])[0]!.title;
+  }
 }
 
 /**
@@ -162,6 +167,11 @@ export async function showSavedPage(qc: QueryClient, id: string, patch: Partial<
         updatedAt: state.dataUpdatedAt,
       });
   }
+  if (Object.keys(shown).length)
+    qc.setQueriesData<Map<string, PageSummary | null>>({ predicate: isLinkedPages }, (linked) => {
+      const page = linked?.get(id);
+      return page ? new Map(linked).set(id, { ...page, ...shown }) : linked;
+    });
   if (outdated.length) void qc.invalidateQueries({ predicate: (query) => outdated.includes(query) });
   if (reloading) void qc.invalidateQueries(page);
   // A row's title and icon are also in the databases kept from before: going back to one shows them at once.
@@ -212,6 +222,41 @@ export function usePage(id: string, enabled = true, meta?: typeof PAGE_VIEW) {
     enabled: !!id && enabled,
     meta,
   });
+}
+
+/** What a page links to, except those of the sidebar's lists: read once for all the links of the text. */
+const linkedPagesKey = (pageId: string) => [...keys.page(pageId), "links"] as const;
+export const isLinkedPages = ({ queryKey }: Pick<Query, "queryKey">) => queryKey[0] === "page" && queryKey[2] === "links";
+const linkedPagesQuery = (pageId: string) =>
+  queryOptions({
+    queryKey: linkedPagesKey(pageId),
+    queryFn: async () => {
+      const { pages, unavailable } = await api<LinkedPages>(`/pages/${pageId}/links`);
+      return new Map<string, PageSummary | null>([...pages.map((page) => [page.id, page] as const), ...unavailable.map((id) => [id, null] as const)]);
+    },
+    // As a page's own detail: what is renamed elsewhere may send no event.
+    staleTime: () => (liveStream.connected ? 10_000 : 0),
+    gcTime: 30 * MINUTE,
+  });
+
+/**
+ * A page that a text links to: null when it isn't there for this person, undefined while that isn't known. `source` is
+ * the page the text belongs to; without one, only the lists are looked at. A link written a moment ago may not be in the
+ * answer for it: its page is asked for alone.
+ */
+export function useLinkedPage(id: string, source: string | undefined): Pick<PageSummary, "title" | "icon" | "kind" | "pageType"> | null | undefined {
+  const { pending } = useOfflineQueue();
+  const { page: listed, loading } = useListedPage(id);
+  const ask = !!id && !!source && !listed && !loading;
+  const links = useQuery({ ...linkedPagesQuery(source ?? ""), enabled: ask });
+  const linked = links.data?.get(id);
+  const alone = usePage(id, ask && linked === undefined && !links.isFetching && !links.isPending);
+  if (!id) return null;
+  if (listed) return listed;
+  if (linked) return pending ? withQueuedPages([linked])[0]! : linked;
+  if (linked === null) return null;
+  if (alone.data) return alone.data;
+  return alone.isError && !isOfflineError(alone.error) ? null : undefined;
 }
 
 /** The pages that link to or mention this one. */

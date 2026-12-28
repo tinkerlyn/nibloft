@@ -78,7 +78,7 @@ const clearLastBody = `
 `;
 // A retired passage always clears the body. Passages are retired only when their page is removed, when a page they
 // link to gains or loses access (refreshLinkedDocuments), or when the page's unsent edits are locked or discarded
-// (retireDocumentSearch): the body may hold a link's saved title, or typed words, that must not stay searchable, and
+// (retireDocumentSearch): the body may hold the title of a page it links to, or typed words, that must not stay searchable, and
 // the page is queued to be indexed again in the same transaction.
 const clearBody = `
       UPDATE search_pages SET body = '' WHERE page_id = old.page_id AND length(body) > 0;
@@ -163,5 +163,19 @@ export const searchPagesMigration: Migration = {
     `INSERT OR IGNORE INTO search_backfill SELECT 'catalog', page_id FROM replica_search_entries WHERE source = 'catalog'`,
     `INSERT OR IGNORE INTO search_backfill SELECT 'document', page_id FROM download_pages
       WHERE kind = 'document' AND body IS NOT NULL AND reason IS NOT 'body_unavailable'`,
+  ],
+};
+
+/**
+ * A link to a page is indexed with the title the catalog has for the page, no longer with one saved in the Document. The
+ * Documents that hold a link are projected again in the background; until then they are found as before.
+ */
+export const searchLinkTitlesMigration: Migration = {
+  owner: "R05",
+  id: 403,
+  statements: [
+    `INSERT OR IGNORE INTO search_backfill SELECT DISTINCT 'document', l.page_id FROM search_links l
+      JOIN download_pages d ON d.page_id = l.page_id AND d.kind = 'document' AND d.body IS NOT NULL AND d.reason IS NOT 'body_unavailable'
+      WHERE l.entry_key <> 'searched'`,
   ],
 };

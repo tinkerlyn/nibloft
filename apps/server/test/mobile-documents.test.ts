@@ -20,7 +20,7 @@ import * as Y from "yjs";
 import { buildApp } from "../src/app.js";
 import { openDb } from "../src/db/index.js";
 import { createUser } from "../src/users.js";
-import { CONTENT_FIELD, encodeContent, setProsemirrorJSON } from "../src/collab.js";
+import { CONTENT_FIELD, contentSearchText, encodeContent, setProsemirrorJSON } from "../src/collab.js";
 import { groupMembers, groups, pageGroupPermissions, pagePermissions, pages, workspaces, workspaceMembers } from "../src/db/schema.js";
 import { SNAPSHOT_INTERVAL } from "../src/history.js";
 import * as documentWire from "../src/mobile/documents/wire.js";
@@ -122,7 +122,8 @@ const history = (id = page) => scalar<number>("SELECT count(*) FROM page_snapsho
 const documentChanges = (id = page) => scalar<string | undefined>("SELECT CAST(seq AS TEXT) FROM mobile_document_heads WHERE page_id = ?", id);
 
 function seedBody(doc: Y.Doc, id = page) {
-  const { state, json, text } = encodeContent(doc);
+  const { state, json } = encodeContent(doc);
+  const text = contentSearchText(app.db, json);
   app.db.$client.prepare("UPDATE pages SET content_state = ?, content_json = ?, content_text = ? WHERE id = ?").run(state, JSON.stringify(json), text, id);
   return state;
 }

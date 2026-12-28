@@ -65,7 +65,11 @@ function annotate(attachmentId: string, comment: string, createdBy: string): str
 }
 
 const long = (word: string) => `${"Lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(20)}${word} ${"Sed do eiusmod tempor. ".repeat(20)}`;
-const setText = (id: string, text: string) => app.db.$client.prepare(`UPDATE pages SET content_text = ? WHERE id = ?`).run(text, id);
+/** The page's text and what the search finds of it, which are always written together. */
+const setText = (id: string, text: string) =>
+  app.db.$client
+    .prepare(`UPDATE pages SET content_json = ?, content_text = ? WHERE id = ?`)
+    .run(JSON.stringify({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] }), text, id);
 
 beforeAll(async () => {
   app = await makeApp();

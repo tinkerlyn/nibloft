@@ -274,7 +274,7 @@ function InnerEditor({
       ...baseExtensions({
         collaborative: true,
         plugins,
-        pageLink: { titleFor: (target) => cachedPageTitle(qc, target) },
+        pageLink: { source: id, titleFor: (target) => cachedPageTitle(qc, target) },
         pageId: id,
         pluginCanWrite,
         navigate: (path) => navigateRef.current(path),

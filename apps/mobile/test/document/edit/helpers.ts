@@ -55,7 +55,7 @@ export function freshDisplay(
  * golden does not record anything that depends on the day it was written.
  */
 export function goldenDescriber(doc: Y.Doc) {
-  const describe = documentDescriber(doc, describeOptions);
+  const describe = documentDescriber(doc, { ...describeOptions, pageTitle: () => "Page" });
   return {
     ...describe,
     atom: (inline: Parameters<typeof describe.atom>[0]) => {

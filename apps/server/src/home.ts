@@ -5,7 +5,7 @@ import { t, type RecentPage } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { pages, pageVisits, users } from "./db/schema.js";
 import { accountSpace } from "./own-space.js";
-import { encodeContent, setProsemirrorJSON, type ProseMirrorNode } from "./collab.js";
+import { contentSearchText, encodeContent, setProsemirrorJSON, type ProseMirrorNode } from "./collab.js";
 import { getPageRole, pageReader } from "./permissions.js";
 import { pageMeta, toSummary } from "./pages.js";
 
@@ -27,7 +27,7 @@ export function ensureHomePage(db: Db, userId: string): string {
   if (user?.homePageId && getPageRole(db, userId, user.homePageId)) return user.homePageId;
   const doc = new Y.Doc();
   setProsemirrorJSON(doc, DEFAULT_HOME);
-  const { state, json, text } = encodeContent(doc);
+  const { state, json } = encodeContent(doc);
   const id = randomUUID();
   db.transaction((tx) => {
     const workspaceId = accountSpace(tx, userId);
@@ -42,7 +42,7 @@ export function ensureHomePage(db: Db, userId: string): string {
         createdBy: userId,
         contentState: state,
         contentJson: json,
-        contentText: text,
+        contentText: contentSearchText(tx, json),
       })
       .run();
     tx.update(users).set({ homePageId: id }).where(eq(users.id, userId)).run();

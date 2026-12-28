@@ -7,7 +7,7 @@ import WebSocket from "ws";
 import * as Y from "yjs";
 import { eq } from "drizzle-orm";
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
-import { encodeContent } from "../src/collab.js";
+import { contentSearchText, encodeContent } from "../src/collab.js";
 import { pages } from "../src/db/schema.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
@@ -57,7 +57,8 @@ async function connect(client: Client, token: "session" | "aside") {
 function storeWithoutVersion(text: string) {
   const doc = new Y.Doc();
   write(doc, text);
-  const { state, json, text: contentText } = encodeContent(doc);
+  const { state, json } = encodeContent(doc);
+  const contentText = contentSearchText(app.db, json);
   app.db.update(pages).set({ contentState: state, contentJson: json, contentText }).where(eq(pages.id, page)).run();
 }
 

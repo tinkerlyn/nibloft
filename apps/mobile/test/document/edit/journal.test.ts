@@ -20,8 +20,14 @@ import {
 import { DocumentJournal } from "../../../src/document/edit/journal";
 import { moveTypedToRecovery, readRecoveredText, recoverEditorRows, serverColumn } from "../../../src/document/edit/access";
 import { namingUpdate } from "../../../src/document/edit/strict";
-import { documentDraftBodyMigration, documentRecordMigration, documentRowSourceMigration, documentServerStateMigration } from "../../../src/document/edit/migration";
+import {
+  documentDraftBodyMigration,
+  documentRecordMigration,
+  documentRowSourceMigration,
+  documentServerStateMigration,
+} from "../../../src/document/edit/migration";
 import { logScrubMigration } from "../../../src/storage/base/migrations";
+import { searchLinkTitlesMigration } from "../../../src/search/migration";
 import { holdDocumentEdits } from "../../../src/policy/document-access";
 import { DocumentSender, SESSION_REQUESTS, UPDATE_REFUSALS, type DraftPolicy, type DraftState, type SendContext } from "../../../src/document/edit/send";
 import { DownloadFenced } from "../../../src/downloads/store";
@@ -196,7 +202,8 @@ describe("journal queue", () => {
             return (yield* tx.all("SELECT 1 FROM sync_frames WHERE key = 'page:p'")).length > 0;
           },
         );
-      const stored = () => replica.read<{ page_id: string; origin: string; bytes: Uint8Array }>("SELECT page_id, origin, bytes FROM document_updates ORDER BY sequence");
+      const stored = () =>
+        replica.read<{ page_id: string; origin: string; bytes: Uint8Array }>("SELECT page_id, origin, bytes FROM document_updates ORDER BY sequence");
       return { drafts, queueRead, repair, read, typed, elsewhere, stored, writes: () => writes, e };
     }
     const disk = () => new Error("disk I/O error");
@@ -594,7 +601,13 @@ describe("merging", () => {
     // Without it, all five are one row.
     const replica2 = await setup();
     const f = editor();
-    await append(replica2, entry(f.edit("one")), entry(f.edit("two")), entry(namingUpdate([{ client: f.doc.clientID, clock: 0, len: 1 }])), entry(f.edit("three")));
+    await append(
+      replica2,
+      entry(f.edit("one")),
+      entry(f.edit("two")),
+      entry(namingUpdate([{ client: f.doc.clientID, clock: 0, len: 1 }])),
+      entry(f.edit("three")),
+    );
     expect(await replica2.write((tx) => mergeUndispatched(tx, "p", newId))).toBe(1);
     expect(await rows(replica2)).toHaveLength(1);
   });
@@ -651,10 +664,14 @@ describe("text a strict round moves into the recovery text", () => {
     const [row] = await append(replica, entry(editor().edit("x"), "three"));
     await replica.write((tx) => moveTypedToRecovery(tx, "p", new Map(), "earlier"));
     const stored = () =>
-      replica.read("SELECT e.typed, u.written, x.bytes FROM document_edits e JOIN document_updates u USING (page_id, operation_id) JOIN sync_detached_updates x USING (page_id)");
+      replica.read(
+        "SELECT e.typed, u.written, x.bytes FROM document_edits e JOIN document_updates u USING (page_id, operation_id) JOIN sync_detached_updates x USING (page_id)",
+      );
     const before = await stored();
     await replica.write((tx) => holdDocumentEdits(tx, { pageId: "p" }, generation));
-    await expect(replica.write((tx) => moveTypedToRecovery(tx, "p", new Map([[row!, { text: "", record: untold() }]]), "three", { personal: true }))).rejects.toMatchObject({ code: "forbidden" });
+    await expect(
+      replica.write((tx) => moveTypedToRecovery(tx, "p", new Map([[row!, { text: "", record: untold() }]]), "three", { personal: true })),
+    ).rejects.toMatchObject({ code: "forbidden" });
     expect(await stored()).toEqual(before);
     expect(before).toMatchObject([{ typed: "three", written: expect.any(Uint8Array) }]);
     expect(await replica.readSnapshot((tx) => readRecords(tx, "p"))).toEqual([]);
@@ -732,6 +749,7 @@ describe("journal rows", () => {
       documentEditHoldMigration,
       teamDocumentDraftMigration,
       documentRecordMigration,
+      searchLinkTitlesMigration,
     ]);
     const device = await legacyDevice(before);
     const e = editor();
@@ -775,12 +793,13 @@ describe("journal rows", () => {
     const e = editor();
     await append(replica, entry(e.edit("a"), "secret"), entry(e.edit("b"), "kept", { pageId: "q" }));
     const { storageTransaction } = await import("../../../src/storage/transaction");
-    await replica.write((tx) => storageTransaction(tx).runInternal({ table: "document_updates", key: "p" }, "DELETE FROM document_updates WHERE page_id = 'p'"));
+    await replica.write((tx) =>
+      storageTransaction(tx).runInternal({ table: "document_updates", key: "p" }, "DELETE FROM document_updates WHERE page_id = 'p'"),
+    );
     await replica.write((tx) => deleteOrphanedEdits(tx));
     expect(await replica.read("SELECT page_id, typed FROM document_edits")).toEqual([{ page_id: "q", typed: "kept" }]);
   });
 });
-
 
 // Each editing build is a Yjs client, and a row of one build can be placed without another's: rows of two clients are
 // never merged. A row of deletions only (no items, so no client) between two rows of one client is that build's.
@@ -833,7 +852,11 @@ it("merges one client's rows with deletions, deletions of server items and forma
     const doc = new Doc();
     applyUpdate(doc, base);
     for (const update of list) applyUpdate(doc, update);
-    const result = { xml: doc.getXmlFragment("default").toString(), vector: encodeStateVector(doc), pending: !!(doc.store.pendingStructs || doc.store.pendingDs) };
+    const result = {
+      xml: doc.getXmlFragment("default").toString(),
+      vector: encodeStateVector(doc),
+      pending: !!(doc.store.pendingStructs || doc.store.pendingDs),
+    };
     doc.destroy();
     return result;
   };

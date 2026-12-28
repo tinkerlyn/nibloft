@@ -179,7 +179,7 @@ export const filePageRoutes: FastifyPluginAsync = async (app) => {
       if (created) {
         app.extractor.wake();
         // Like any new subpage, it gets a link at the end of its parent Document.
-        if (page.kind === "page" && page.parentId && input.linkInParent !== "false") await linkChildPage(app.collab, db, page.parentId, page);
+        if (page.kind === "page" && page.parentId && input.linkInParent !== "false") await linkChildPage(app.collab, db, page.parentId, page.id);
         if (input.databaseId) void app.automations.drainRowCreations().catch((err) => req.log.warn({ err }, "Couldn't dispatch a row creation"));
       }
       reply.code(created ? 201 : 200);

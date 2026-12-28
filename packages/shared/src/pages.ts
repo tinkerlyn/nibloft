@@ -386,6 +386,13 @@ export interface Backlink extends PageSummary {
   excerpt: string;
 }
 
+/** The pages a page's text links to, as its reader may see them: the text itself holds their ids only. */
+export interface LinkedPages {
+  pages: PageSummary[];
+  /** Linked to as well, but gone, in the trash, or not for this reader. */
+  unavailable: string[];
+}
+
 /** A page icon can be an emoji, or an image uploaded by someone ("icon:<id>"). */
 export const CUSTOM_ICON_PREFIX = "icon:";
 export const ICON_MAX_BYTES = 1024 * 1024;

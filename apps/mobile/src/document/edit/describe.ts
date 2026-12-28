@@ -5,7 +5,7 @@ import { displayHref } from "../../reuse/content";
 import { t as translate, type MessageKey } from "../../reuse/i18n";
 import { formatMentionDate } from "../../reuse/tasks";
 import { elementRef, headingElements, valueForRef } from "../places";
-import { proseText, readBlocks, readHeading, type Heading, type ReadBlock } from "../read/model";
+import { pageLinkLabel, proseText, readBlocks, readHeading, type Heading, type PageTitles, type ReadBlock } from "../read/model";
 import type { CardDescription, Describe } from "./adapter";
 
 export { valueForRef } from "../places";
@@ -19,8 +19,8 @@ export interface DescribeOptions {
   locale?: Parameters<typeof formatMentionDate>[2];
   dateOrder?: Parameters<typeof formatMentionDate>[3];
   now?: () => Date;
-  /** A page's current title in the account catalog: the Document can predate a rename. */
-  pageTitle?: (pageId: string) => string | undefined;
+  /** What this iPad calls a page: a Document names the pages it links to by their IDs alone. */
+  pageTitle?: PageTitles;
   /** The installed plugin's name for a plugin block's wire name. */
   pluginName?: (name: string) => string | undefined;
   /** Changes whenever `pageTitle` or `pluginName` would answer differently, such as a catalog revision. */
@@ -58,8 +58,7 @@ export function documentDescriber(source: Y.Doc | (() => Y.Doc), options: Descri
           return typeof attrs.reminder === "number" ? label : "@" + label;
         }
         case "pageLink": {
-          const pageId = typeof attrs.pageId === "string" ? attrs.pageId : null;
-          return (pageId && options.pageTitle?.(pageId)?.trim()) || text(attrs.title).trim() || t("common.untitled");
+          return pageLinkLabel({ pageId: text(attrs.pageId) || null, title: text(attrs.title) }, options.pageTitle, t);
         }
         case "linkChip": {
           const href = text(attrs.href);
@@ -75,7 +74,7 @@ export function documentDescriber(source: Y.Doc | (() => Y.Doc), options: Descri
       const text = node ? nodeJSON(node).map(plainText).join("").trim() : "";
       return text || options.pluginName?.(inline.name) || inline.name;
     },
-    card: (block: ModelBlock) => describeCard(current(), block, t, options.pluginName),
+    card: (block: ModelBlock) => describeCard(current(), block, t, options),
     // Labels depend on the day (relative dates) and on what the app's own version covers (page titles, plugins).
     version: () => `${dayKey(options.now?.() ?? new Date())}|${String(options.version?.() ?? "")}`,
   };
@@ -181,10 +180,12 @@ export function readCard(doc: Y.Doc, ref: string, issuer?: string): ReadBlock | 
   return readBlocks({ type: "doc", content }, issuer, holdsContents(content) ? pageHeadings(doc) : undefined)[0];
 }
 
-function describeCard(doc: Y.Doc, block: ModelBlock, t: (key: MessageKey) => string, pluginName?: (name: string) => string | undefined): CardDescription {
+function describeCard(doc: Y.Doc, block: ModelBlock, t: (key: MessageKey) => string, { pluginName, pageTitle }: DescribeOptions): CardDescription {
   const read = readCard(doc, block.ref);
   if (!read) return { label: t("mobileDocumentInput.unsupportedBlock"), icon: icons.unknown };
-  const preview = lines(read).slice(0, previewLines).join("\n");
+  const preview = lines(read, (link) => pageLinkLabel(link, pageTitle, t))
+    .slice(0, previewLines)
+    .join("\n");
   return { ...cardName(read, t, pluginName), ...(preview ? { preview } : {}) };
 }
 
@@ -246,25 +247,27 @@ export function cardName(read: ReadBlock, t: (key: MessageKey) => string, plugin
 
 const clip = (line: string) => (line.length > lineLength ? line.slice(0, lineLength - 1) + "…" : line);
 
+type PageLabel = Parameters<typeof proseText>[1];
+
 /** The visible text of a read block, line by line, without empty lines. */
-function lines(block: ReadBlock): string[] {
+function lines(block: ReadBlock, pageLabel: PageLabel): string[] {
   const split = (text: string) =>
     text
       .split("\n")
       .map((line) => clip(line.trim()))
       .filter(Boolean);
-  const all = (children: readonly ReadBlock[]) => children.flatMap(lines);
+  const all = (children: readonly ReadBlock[]) => children.flatMap((child) => lines(child, pageLabel));
   switch (block.kind) {
     case "paragraph":
     case "heading":
-      return split(proseText(block.prose));
+      return split(proseText(block.prose, pageLabel));
     case "list":
       return block.items.flatMap((item) => all(item.children));
     case "quote":
     case "callout":
       return all(block.children);
     case "toggle":
-      return [...split(proseText(block.summary)), ...all(block.children)];
+      return [...split(proseText(block.summary, pageLabel)), ...all(block.children)];
     case "code":
       return split(block.text);
     case "image":

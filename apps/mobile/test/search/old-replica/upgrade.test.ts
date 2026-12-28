@@ -109,8 +109,9 @@ it("upgrades through 402 and the rebuild without changing anything but search, a
     expect(statements.filter((sql) => /discovery_links/.test(sql) && !/^\s*SELECT/.test(sql))).toEqual([]);
     expect(ids(await searchReplica(replica, "kaffeehauser", { limit: 50 }))).toHaveLength(16);
     expect(await searchReplica(replica, "body pg03")).toMatchObject([{ id: "pg03", match: "content", locator: { pageId: "pg03", block: "block-0" } }]);
-    // A link shows the title it was saved with while its target is readable, and nothing otherwise.
-    expect(ids(await searchReplica(replica, "saved target name"))).toEqual(["pg20"]);
+    // A link counts with the title its page has here, never with one that was saved with it.
+    expect(ids(await searchReplica(replica, "visible target"))).toEqual(["pg20", "target"]);
+    expect(await searchReplica(replica, "saved target name")).toEqual([]);
     expect(await searchReplica(replica, "hidden target name")).toEqual([]);
   } finally {
     await replica.close();

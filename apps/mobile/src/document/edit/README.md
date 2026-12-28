@@ -56,8 +56,8 @@ individual families, are later work.
 title on the catalog. The describer reports a label version made of the local day and the catalog's version; the
 adapter checks it on every update and re-describes the inline content of every block when it changes, so the next
 patch carries the new labels. `controller.refreshLabels()` sends that patch at once when nothing else changed; the
-prototype screen calls it when the app returns to the foreground, and the session will call it when the catalog changes
-too. Golden files record dates by their ISO value, never by a label that depends on the day the test runs.
+prototype screen calls it when the app returns to the foreground, and new labels of the account's editing (`setLabels`:
+the language, the catalog, the titles of rows) call it for every open page. Golden files record dates by their ISO value, never by a label that depends on the day the test runs.
 
 ## Input protocol
 
@@ -433,8 +433,8 @@ pasted one and how it is written. Here is what the app adds:
   undo steps before such a paste stay. (Only an edit that fails while it writes takes them with it, as any
   [guarded step](#guarded-steps) that is given up.)
 - **A mention that is pasted tells nobody**, and a pasted date has no reminder, as on the web.
-- **A page link shows the page's title** as this iPad knows it. The title of a page it does not know is copied as the
-  Document has it, as the plain text always had it.
+- **A page link is copied with the page's title** as this iPad knows it, for other apps and servers. Pasted here, it is the
+  page alone: a Document holds no title of a page it links to.
 - **A card is never copied.** Its name and first line stand for it, in every form.
 - **A toggle that was copied is pasted as a toggle**, with its heading level, its colour and what it holds, and
   [open](#toggles), so that a person sees what they pasted. One that is not whole, with two titles or with its lines before

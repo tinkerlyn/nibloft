@@ -498,9 +498,8 @@ export async function replaceCatalog(
     if (lost.length || lostSpaces.length) yield* fenceLibraryScope(tx);
     yield* pruneSpaceMembership(tx, session, watermark.incarnation);
     yield* pruneTrashRevisions(tx);
-    // Indexed passages show a link's saved title while its target is readable, so only access changes rebuild them.
-    const prior = new Set(before.map(({ id }) => id));
-    yield* refreshLinkedDocuments(tx, [...lost.map(({ id }) => id), ...after.filter(({ id }) => hidden.has(id) || !prior.has(id)).map(({ id }) => id)]);
+    // Indexed passages hold the titles of the pages they link to: access changes and renames rebuild them.
+    yield* refreshLinkedDocuments(tx, [...lost.map(({ id }) => id), ...after.filter(({ id, title }) => hidden.has(id) || previousPages.get(id)?.title !== title).map(({ id }) => id)]);
     yield* settleTrash(tx, replica, trash, now, previousFrames);
     yield* settleDrafts(tx, session, watermark.incarnation);
     yield* saveCatalogState(tx, session, watermark, null, now);
@@ -656,8 +655,8 @@ export async function applyChanges(
         const old = removed.get(key);
         if (old?.type === "page" && old.pageType !== frame.pageType) yield* purgeInk(tx, frame.id);
         if (old?.type === "page" && hasDocumentBody(old) && !hasDocumentBody(frame)) yield* endDocumentPage(tx, replica, frame.id, now);
-        // A rename leaves indexed passages alone: they hold a link's saved title, as the server's index does.
-        if (old?.type !== "page") accessChanged.push(frame.id);
+        // Indexed passages hold the titles of the pages they link to.
+        if (old?.type !== "page" || old.title !== frame.title) accessChanged.push(frame.id);
       }
       yield* putFrame(tx, frame, read);
     }

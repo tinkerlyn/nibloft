@@ -31,7 +31,7 @@ import { groups, invitations, pageGroupPermissions, pagePermissions, pages, publ
 import { findGrantGroup, groupFitsWorkspace, memberCounts, requireGrantGroup } from "../groups.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import {
-  documentPageReader,
+  documentPageTitles,
   getChain,
   getPageRole,
   grantedPageWorkspaceReader,
@@ -43,7 +43,7 @@ import {
 } from "../permissions.js";
 import { listViews } from "../databases.js";
 import { getPageMeta, pageMeta, listDescendants, treePages, nextPosition, sortPages, toSummary } from "../pages.js";
-import { t } from "@nibloft/shared";
+import { documentPageReferenceIds, t, withPageTitles, type LinkedPages } from "@nibloft/shared";
 import type { DbLike } from "../db/index.js";
 import { assertDocumentBody, assertPageTypeUnspecified } from "../page-types.js";
 import { readablePageDetail } from "../page-detail.js";
@@ -52,7 +52,7 @@ import { recordVisit } from "../home.js";
 import { copyTree } from "../templates.js";
 import { syncReminders } from "../reminders.js";
 import { listBacklinks } from "../backlinks.js";
-import { finishHistoryRestore, getSnapshot, listVersions, prepareHistoryRestore, recordAgentVersion, recordSnapshot, requireHistoryPage } from "../history.js";
+import { finishHistoryRestore, getSnapshot, listVersions, prepareHistoryRestore, recordAgentVersion, recordSnapshot, requireHistoryPage, shownSnapshotContent } from "../history.js";
 import { appendContent, hasLinkLine, linkChildPage, unlinkChildPage, readContent, writeContent, writeInitialContent, type ProseMirrorNode } from "../collab.js";
 import { toMarkdown } from "../markdown.js";
 import { fromAutomation, rowSnapshot } from "../automations.js";
@@ -145,12 +145,13 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const base = app.config.appUrl;
     // Synced blocks are written out in the Markdown; the JSON keeps them as they are.
     const expanded = inlineSyncedBlocks(db, content, canReadSynced(db, user.id));
+    const pageTitle = documentPageTitles(db, user.id, [content, expanded]);
     const markdown = toMarkdown(expanded, {
       file: (id) => `${base}/api/attachments/${id}`,
       page: (id) => `${base}/page/${id}`,
-      canReadPage: documentPageReader(db, user.id, [expanded]),
+      pageTitle,
     });
-    return { id: page.id, title: page.title, markdown, content };
+    return { id: page.id, title: page.title, markdown, content: withPageTitles(content, pageTitle) };
   });
 
   // Replaces the content (PUT) or adds to its end (POST).
@@ -252,6 +253,18 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     return { pages: listBacklinks(db, user.id, req.params.id) };
   });
 
+  // The titles of the pages its text links to, in one go. What people are typing is included.
+  app.get<{ Params: { id: string } }>("/:id/links", async (req): Promise<LinkedPages> => {
+    const user = requireUser(req);
+    const { page } = requirePageRole(db, user.id, req.params.id, "viewer");
+    assertDocumentBody(page);
+    const ids = [...documentPageReferenceIds(readContent(app.collab, db, page.id))];
+    const canRead = pageReader(db, user.id, ids);
+    const readable = JSON.stringify(ids.filter(canRead));
+    const linked = db.select(pageMeta).from(pages).where(sql`${pages.id} IN (SELECT value FROM json_each(${readable}))`).all();
+    return { pages: linked.map(toSummary), unavailable: ids.filter((id) => !canRead(id)) };
+  });
+
   // --- History ---
 
   app.get<{ Params: { id: string } }>("/:id/history", async (req) => {
@@ -265,7 +278,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     requireHistoryPage(db, user.id, req.params.id, "viewer");
     const snapshot = getSnapshot(db, req.params.id, req.params.versionId);
     if (!snapshot) throw notFound();
-    return { content: snapshot.content, title: snapshot.title };
+    return { content: shownSnapshotContent(db, user.id, snapshot), title: snapshot.title };
   });
 
   // Puts an older version back. The current content is saved as a version first, so nothing is lost.
@@ -345,7 +358,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     // Its link moves from the old parent to the end of the new parent's content.
     if (input.parentId !== page.parentId) {
       if (page.parentId) await unlinkChildPage(app.collab, db, page.parentId, page.id);
-      if (input.parentId && !hasLinkLine(app.collab, db, input.parentId, page.id)) await linkChildPage(app.collab, db, input.parentId, page);
+      if (input.parentId && !hasLinkLine(app.collab, db, input.parentId, page.id)) await linkChildPage(app.collab, db, input.parentId, page.id);
     }
     // Its open editors (and its subpages') are checked again: members of the old space, and people it was shared with
     // through its old parents (shares are inherited), who lost access are cut off.
@@ -832,7 +845,7 @@ export async function createPage(req: FastifyRequest, reply: FastifyReply, conte
   };
   const finish = async (page: { id: string; parentId: string | null; title: string }, stored: ProseMirrorNode | null) => {
     if (stored) app.collab.storeHooks.onStored?.(page.id, stored);
-    if (!mobile && page.parentId && input.linkInParent) await linkChildPage(app.collab, db, page.parentId, page);
+    if (!mobile && page.parentId && input.linkInParent) await linkChildPage(app.collab, db, page.parentId, page.id);
     if (key) reply.code(201);
   };
 

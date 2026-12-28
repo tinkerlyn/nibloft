@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { and, desc, eq, inArray, isNull, ne } from "drizzle-orm";
-import { atLeast, documentPageReferenceIds, iconText, tIn, type CommentNotification, type Locale } from "@nibloft/shared";
+import { atLeast, documentPageReferenceIds, iconText, pageReferenceId, tIn, type CommentNotification, type Locale, type PageTitleLookup } from "@nibloft/shared";
 import { pageMentions, pages, users } from "./db/schema.js";
 import { findGroup, groupMemberIds } from "./groups.js";
 import type { DbLike } from "./db/index.js";
-import { prosemirrorToText, readContent, readStoredContents, type ProseMirrorNode } from "./collab.js";
-import { getPageRole, pageReader, pageRolesForReaders } from "./permissions.js";
+import { pageTitlesOf, prosemirrorToText, readContent, readStoredContents, type ProseMirrorNode } from "./collab.js";
+import { withStoredTitles } from "./page-links.js";
+import { getPageRole, pageReader, pageRolesForReaders, readablePageTitles } from "./permissions.js";
 import { withoutTokenScope } from "./api-tokens.js";
 
 const EXCERPT = 200;
@@ -21,19 +22,19 @@ interface Found {
   block: ProseMirrorNode;
 }
 
-const excerptOf = (block: ProseMirrorNode, canReadPage?: (id: string) => boolean) =>
-  prosemirrorToText(block, canReadPage).replace(/\s+/g, " ").trim().slice(0, EXCERPT);
+const excerptOf = (block: ProseMirrorNode, pageTitle?: PageTitleLookup) =>
+  prosemirrorToText(block, pageTitle).replace(/\s+/g, " ").trim().slice(0, EXCERPT);
 
-/** Keep a bounded prefix, with page IDs for the labels that may need filtering later. */
+/** Keep a bounded prefix. A link keeps the id of its page: whoever reads the excerpt sees the title if they may see the page. */
 function excerptSource(block: ProseMirrorNode): ProseMirrorNode {
   if (!documentPageReferenceIds(block).size) return { type: "text", text: excerptOf(block) };
   let textLeft = EXCERPT * 2;
   let bytesLeft = 4_096;
   function compact(node: ProseMirrorNode): ProseMirrorNode | undefined {
     if (textLeft <= 0 || bytesLeft <= 0) return undefined;
-    const id = node.attrs?.pageId;
-    if ((node.type === "pageLink" || node.type === "pageMention") && typeof id === "string") {
-      const result = { type: node.type, attrs: { pageId: id, title: String(node.attrs?.title ?? "").replace(/\s+/g, " ").slice(0, EXCERPT + 2) } };
+    const id = pageReferenceId(node);
+    if (id !== undefined) {
+      const result = { type: node.type, attrs: { pageId: id } };
       bytesLeft -= Buffer.byteLength(JSON.stringify(result)) + 1;
       return bytesLeft >= 0 ? result : undefined;
     }
@@ -123,6 +124,7 @@ export async function syncMentions(app: FastifyInstance, pageId: string, content
     const source = excerptSource(f.block);
     const ids = documentPageReferenceIds(source);
     ids.add(pageId);
+    const titles = pageTitlesOf(db, ids);
     const recipients = [];
     for (let offset = 0; offset < targets.length; offset += 200) {
       recipients.push(...db.select({ id: users.id, locale: users.locale, disabled: users.disabled })
@@ -143,7 +145,7 @@ export async function syncMentions(app: FastifyInstance, pageId: string, content
         const vars = { name: actor ?? tIn(locale, "mentions.someone"), page: `${iconText(page.icon)}${page.title || tIn(locale, "common.untitled")}` };
         return app.notifier.push(userId, {
           title: group ? tIn(locale, "mentions.pushGroup", { ...vars, group: group.name }) : tIn(locale, "mentions.push", vars),
-          body: excerptOf(source, (target) => atLeast(role(userId, target), "viewer")),
+          body: excerptOf(source, (target) => (atLeast(role(userId, target), "viewer") ? titles.get(target) : undefined)),
           url: `/page/${pageId}`,
           tag: id,
         }, "mentions");
@@ -155,7 +157,7 @@ export async function syncMentions(app: FastifyInstance, pageId: string, content
 const emptyLegacyExcerpt: ProseMirrorNode = { type: "text", text: "" };
 
 function verifiedLegacyExcerpt(row: { mentionId: string; excerpt: string }, found: Found[]) {
-  const mention = found.find((item) => item.mentionId === row.mentionId && excerptOf(item.block) === row.excerpt);
+  const mention = found.find((item) => item.mentionId === row.mentionId && excerptOf(withStoredTitles(item.block)) === row.excerpt);
   return mention ? excerptSource(mention.block) : emptyLegacyExcerpt;
 }
 
@@ -166,7 +168,7 @@ export function preserveMentionExcerpts(db: DbLike, pageId: string) {
   if (!legacy.length) return;
   const found = findMentions(readContent(null, db, pageId));
   for (const row of legacy) {
-    db.update(pageMentions).set({ excerptSource: verifiedLegacyExcerpt(row, found) }).where(eq(pageMentions.id, row.id)).run();
+    db.update(pageMentions).set({ excerptSource: verifiedLegacyExcerpt(row, found), excerpt: "" }).where(eq(pageMentions.id, row.id)).run();
   }
 }
 
@@ -191,13 +193,13 @@ export function listPageMentions(db: DbLike, userId: string, locale: Locale, ref
     if (!source && m.excerpt) {
       source = verifiedLegacyExcerpt(m, legacy.get(m.pageId) ?? []);
       // Remember the verification result, including failure, so later reads skip the body.
-      db.update(pageMentions).set({ excerptSource: source }).where(and(eq(pageMentions.id, m.id), isNull(pageMentions.excerptSource))).run();
+      db.update(pageMentions).set({ excerptSource: source, excerpt: "" }).where(and(eq(pageMentions.id, m.id), isNull(pageMentions.excerptSource))).run();
     }
     if (source) documentPageReferenceIds(source, ids);
     return source;
   });
   if (references) for (const id of ids) references.add(id);
-  const canReadPage = pageReader(db, userId, ids);
+  const titles = readablePageTitles(db, userId, ids);
   return readable.map(({ m, title, icon, actor }, index) => {
     const source = sources[index];
     return {
@@ -208,7 +210,7 @@ export function listPageMentions(db: DbLike, userId: string, locale: Locale, ref
       pageIcon: icon,
       threadId: null,
       actorName: actor ?? tIn(locale, "mentions.someone"),
-      excerpt: source ? excerptOf(source, canReadPage) : "",
+      excerpt: source ? excerptOf(source, (id) => titles.get(id)) : "",
       createdAt: m.createdAt.toISOString(),
       read: !!m.readAt,
     };

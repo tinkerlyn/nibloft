@@ -68,7 +68,7 @@ it("maps page links, mentions, dates and hard breaks inside text", () => {
   if (paragraph.kind !== "paragraph") throw new Error("paragraph expected");
   expect(paragraph.prose.spans).toEqual([
     { kind: "text", text: "See " },
-    { kind: "page", pageId: ids.page, title: "Reading list" },
+    { kind: "page", pageId: ids.page, title: "" },
     { kind: "text", text: ", ask " },
     { kind: "user", name: "Ada" },
     { kind: "text", text: " by " },

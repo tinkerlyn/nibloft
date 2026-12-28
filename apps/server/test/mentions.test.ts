@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
-import { pageMentions } from "../src/db/schema.js";
+import { pageMentions, pages } from "../src/db/schema.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -56,6 +56,12 @@ describe("mentions of people in pages", () => {
     expect(`${mail[0]!.text} ${mail[0]!.html}`).not.toContain("Field notes");
     expect(await notifications()).toEqual([expect.objectContaining({ excerpt: "Voir avec @Alice" })]);
 
+    // As a version before the source of excerpts wrote it, when links held the titles of their pages.
+    const stored = app.db.select({ json: pages.contentJson }).from(pages).where(eq(pages.id, page)).get()!;
+    app.db.update(pages)
+      .set({ contentJson: JSON.parse(JSON.stringify(stored.json).replace(`"pageId":"${hidden}"`, `"pageId":"${hidden}","title":"Field notes"`)) })
+      .where(eq(pages.id, page))
+      .run();
     app.db.update(pageMentions)
       .set({ excerptSource: null, excerpt: "Voir avec @Alice Field notes" })
       .where(eq(pageMentions.mentionId, "new-mention"))

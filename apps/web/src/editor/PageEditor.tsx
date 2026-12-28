@@ -251,7 +251,7 @@ function CollabEditor({
       ...baseExtensions({
         collaborative: true,
         plugins,
-        pageLink: { titleFor: (id) => cachedPageTitle(qc, id) },
+        pageLink: { source: page.id, titleFor: (id) => cachedPageTitle(qc, id) },
         pageId: page.id,
         workspaceId: page.workspaceId,
         pluginCanWrite,
