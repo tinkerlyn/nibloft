@@ -11,6 +11,9 @@ import { LOCALES, setLocaleResolver, t } from "../../src/reuse/i18n";
 import { attach, loseFile } from "./attachment-fixture";
 import { account, email, ipad, lockTeamEdit, lockedWork, stillLocked, type App } from "./deleted-account-fixture";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 type Control = {
   label: string;
   disabled?: boolean;

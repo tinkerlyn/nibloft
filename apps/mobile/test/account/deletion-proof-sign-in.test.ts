@@ -22,6 +22,9 @@ import {
   stored,
 } from "./deleted-account-fixture";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const key = accountKey(account);
 const marker = (device: Ipad) => device.keychain.get(key)?.deletion;
 

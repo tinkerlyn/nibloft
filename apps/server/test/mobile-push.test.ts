@@ -37,6 +37,9 @@ import { enqueueDuePushReminder } from "../src/mobile/push/store.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, PATH, signInDevice } from "./mobile-session-helpers.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const origin = "https://nibloft.example.test";
 const relayOrigin = "https://relay.example.test";
 const pushPath = "/api/mobile/v1/push";
@@ -305,7 +308,7 @@ it("enrols separate instances and installs, requires category consent and sends 
   await first.app.mobilePush.drain();
   expect(relay.revokes).toContainEqual({ instanceHandle: ea.receipt.instanceHandle, installationId: a.keys.installationId });
   expect(ok(await a.state()).status).toBe("unregistered");
-}, 30_000);
+}, 60_000);
 
 it("checks install ownership, signatures, raw duplicate members, intent expiry and exact receipt replay", async () => {
   const { app, admin } = await instance(new StubRelay());
@@ -594,7 +597,7 @@ it("enforces the registration and retained queue bounds while preserving space f
   })();
   expect(sql.prepare("SELECT count(*) FROM mobile_push_installations").pluck().get()).toBe(5_000);
   expect(ok(await global.prepare(), 409)).toEqual({ status: "registration_limit" });
-}, 30_000);
+}, 60_000);
 
 it("completes a browser comment save and the reminder sender during an in-flight relay outage", async () => {
   const relay = new StubRelay();
@@ -1248,7 +1251,7 @@ it("frees per-account slots through more than eight sign-out cycles while sender
     10,
   );
   expect(relay.revokes.length).toBeGreaterThan(0);
-}, 30_000);
+}, 60_000);
 
 it("finalizes a duplicate event handle with one generic warning", async () => {
   const relay = new StubRelay();

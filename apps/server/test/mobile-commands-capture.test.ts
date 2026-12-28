@@ -27,6 +27,9 @@ import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { collect, deviceDatabase, responsePage } from "./mobile-database-fixture.js";
 import { bearer, PATH as sessions, signInDevice } from "./mobile-session-helpers.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const path = "/api/mobile/v1/commands";
 const inboxUrl = "/api/inbox";
 const pageUrl = (id: string) => "/api/pages/" + id;

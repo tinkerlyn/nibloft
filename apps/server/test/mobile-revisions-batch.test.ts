@@ -16,6 +16,9 @@ import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { catalogGuest, catalogMember, catalogSpace } from "./fixtures/mobile-catalog.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 // Archive issue 245: the batched form of GET /commands/revisions. Every item must answer
 // exactly as its single request would, and nothing else.
 

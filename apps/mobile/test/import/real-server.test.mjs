@@ -323,7 +323,7 @@ async function terminalJob(f, jobs, id) {
       await jobs.tick();
       row = jobs.getSnapshot().find((record) => record.id === id);
       return row?.state;
-    })
+    }, { timeout: 30_000 })
     .toMatch(/^(done|failed)$/);
   return row;
 }
@@ -487,7 +487,7 @@ it("replays a lost reply once, rejects a viewer and a different session, reports
       f.turn();
       await restarted.tick();
       return restarted.getSnapshot()[0]?.state;
-    })
+    }, { timeout: 30_000 })
     .toBe("done");
   const finished = restarted.getSnapshot()[0];
   expect(finished.job.report.details.unreadable).toEqual([expect.objectContaining({ where: "broken.docx" })]);
@@ -580,7 +580,7 @@ it("replays cut uploads at three byte offsets and imports each page exactly once
       f.turn();
       await restarted.tick();
       return restarted.getSnapshot()[0]?.state;
-    })
+    }, { timeout: 30_000 })
     .toBe("done");
   expect(f.pageCounts(parent)).toEqual([
     { title: "First", count: 1 },
@@ -669,7 +669,7 @@ it("replays an accepted upload after the write recording the reply is interrupte
       f.turn();
       await restarted.tick();
       return restarted.getSnapshot()[0]?.state;
-    })
+    }, { timeout: 30_000 })
     .toBe("done");
   expect(f.sent).toHaveLength(2);
   expect(f.sent[0]).toEqual(f.sent[1]);

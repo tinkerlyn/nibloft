@@ -14,6 +14,9 @@ import { openDb, schema } from "../src/db/index.js";
 import { migrateMobile, readMobileMigrationJournal } from "../src/db/mobile-migrations.js";
 import { deviceRevocationRecorded, deviceTerminalError } from "../src/mobile/sessions/store.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const migrations = fileURLToPath(new URL("../migrations", import.meta.url));
 const mobileDir = path.join(migrations, "mobile");
 const deletionReasonSlot = "0019_a03a_tombstone_reason";

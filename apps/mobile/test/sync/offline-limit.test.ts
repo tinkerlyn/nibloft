@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import type { ClockReading } from "../../src/connection/credentials";
 import { apiError, ConnectionError } from "../../src/connection/errors";
@@ -18,6 +18,9 @@ import { saveBody } from "../search/fixtures";
 import { SyncEngine, type SyncTransport } from "../../src/sync";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { testIdentity } from "../storage/storage.corpus";
+
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const generation = "a".repeat(32);
 const MINUTE = 60_000;

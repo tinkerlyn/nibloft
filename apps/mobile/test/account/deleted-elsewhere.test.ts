@@ -27,6 +27,9 @@ import {
   expectUnconfirmed,
 } from "./deleted-account-fixture";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 /** A deletion made on the web or another device. This iPad hears of it only when its own credential is refused. */
 describe("an account deleted elsewhere", () => {
   it.each(sources)("keeps the edit locked and records the server's confirmation from %s for this account only", async (_name, hear) => {

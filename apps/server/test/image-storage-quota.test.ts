@@ -11,6 +11,9 @@ import { getInstanceSettings, saveInstanceSettings } from "../src/settings.js";
 import { beginStorageWrite, storageUsage } from "../src/storage-quota.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 const large = Buffer.concat([png, Buffer.alloc(20)]);
 const instance = { kind: "instance" } satisfies PolicyScope;

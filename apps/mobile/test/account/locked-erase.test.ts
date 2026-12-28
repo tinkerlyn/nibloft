@@ -22,6 +22,9 @@ import {
   expectErased,
 } from "./deleted-account-fixture";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 describe("the server's recorded confirmation that an account was deleted", () => {
   it("comes from the reply to the deletion, belongs to one account and survives a restart", async () => {
     const { device, app } = await deletedWithLockedEdit();

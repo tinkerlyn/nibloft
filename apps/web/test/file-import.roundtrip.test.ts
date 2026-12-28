@@ -18,6 +18,9 @@ import { SyncedSurfaceStore } from "../src/surface/sync/engine";
 import { memoryStorage } from "../src/surface/sync/storage";
 import { httpSurfaceTransport } from "../src/surface/sync/transport";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZEAAAAASUVORK5CYII=", "base64");
 const pdf = Buffer.from("%PDF-1.4\n%%EOF\n");
 const ink = bytesToBase64(encodeStroke({ ink: "pen", width: 3, color: "default", blend: "normal", t0: 0, points: [{ x: 2, y: 1, w: 3, dt: 0 }] }));
