@@ -6,8 +6,9 @@ import type { PresentationDocument } from "@nibloft/shared/presentation";
 import type { Db } from "./db/index.js";
 import { requireUser, unauthorized } from "./http.js";
 import { getChain, getPageChains, getPageRole, isTrashed, pageRolesFromChains, roleFromChain, sharedPageIdsOf, type ChainEntry } from "./permissions.js";
-import { presentationFor, storedPresentation } from "./presentations.js";
+import { presentationFor } from "./presentations.js";
 import { requestCredential, resolveCredential } from "./request-credentials.js";
+import { storedPresentation } from "./stored-presentation.js";
 import { guestsAllowed, isGuest } from "./guests.js";
 import { guestPolicyJournalScope, installGuestPolicyJournal } from "./guest-policy-sql.js";
 import { withTokenScope, withoutTokenScope, type TokenScope } from "./api-tokens.js";
@@ -153,10 +154,14 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
   };
 
   const rowsAmong = sqlite.prepare("SELECT id FROM pages WHERE parent_id = ? AND kind = 'row' AND deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))").pluck();
-  /** A row of the database that somebody can read who can't read the database: one shared on its own. */
-  const readableRow = (userId: string, databaseId: string) => {
+  /** The rows of the database that somebody can read who can't read the database: those shared on their own (of a project: C28.5). */
+  const readableRows = (userId: string, databaseId: string) => {
     const shared = sharedPageIdsOf(db, userId);
-    return shared.length ? (rowsAmong.all(databaseId, JSON.stringify(shared)) as string[]).find((id) => getPageRole(db, userId, id)) : undefined;
+    const ids = shared.length ? (rowsAmong.all(databaseId, JSON.stringify(shared)) as string[]) : [];
+    return ids.flatMap((id) => {
+      const role = getPageRole(db, userId, id);
+      return role ? [{ id, role }] : [];
+    });
   };
 
   const flush = () => {
@@ -244,10 +249,12 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       for (const userId of clients.keys()) {
         if (whole.has(userId)) continue;
         withoutTokenScope(() => {
-          const rowId = readableRow(userId, databaseId);
-          if (!rowId) return;
-          const [was, is] = [old, now].map((stored) => JSON.stringify(presentationFor(db, userId, databaseId, false, stored)));
-          if (was !== is) send(userId, { type: "presentation", pageId: rowId, databaseId });
+          // What they get of it depends on the row. One message is enough: it names the database.
+          const changed = readableRows(userId, databaseId).find((row) => {
+            const [was, is] = [old, now].map((stored) => JSON.stringify(presentationFor(db, userId, databaseId, row, stored)));
+            return was !== is;
+          });
+          if (changed) send(userId, { type: "presentation", pageId: changed.id, databaseId });
         });
       }
     }

@@ -378,7 +378,7 @@ it("seeks directly to the chosen row IDs for both size checks and evaluation", (
   mutate("UPDATE pages SET title = 'edit' WHERE id = 'a1'");
   const prepare = vi.spyOn(db.$client, "prepare");
   expect(read(0, cursor).paths).toEqual(["slice"]);
-  const queries = prepare.mock.calls.map(([sql]) => sql).filter((sql) => sql.includes("chosen_id"));
+  const queries = prepare.mock.calls.map(([sql]) => sql).filter((sql) => /IN \(SELECT value FROM json_each/.test(sql) && sql.includes('"props"'));
   prepare.mockRestore();
   expect(queries).toHaveLength(4);
   for (const sql of queries) {

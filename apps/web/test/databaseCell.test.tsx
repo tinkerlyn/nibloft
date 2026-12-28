@@ -126,3 +126,16 @@ it.each([
   expectClipped(urlCell!, "a");
   expect(html).toContain(">Next column</span>");
 });
+
+// Somebody who doesn't get the column that a rollup shows gets neither its id nor the column.
+it("shows the result of a rollup without the column it shows", () => {
+  const prop: DatabaseProperty = { id: "r", name: "Rollup", type: "rollup", config: { relationPropertyId: "links", rollupFunction: "count_all" }, position: 0 };
+  const shown = (value: CellProps["value"]) =>
+    renderToStaticMarkup(
+      <Cell prop={prop} value={value} rowId="row" people={{}} related={{}} rollupTarget={null} editable onChange={vi.fn()} variant="panel" />,
+    );
+  expect(shown({ kind: "count", value: 3 })).toContain(">3</div>");
+  // A list needs its column to be shown: nothing, and no error.
+  expect(shown({ kind: "list", values: ["x"] })).not.toContain("x</");
+  expect(shown(null)).toContain('aria-label="Rollup"');
+});

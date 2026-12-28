@@ -1,11 +1,11 @@
 import type { FastifyRequest } from "fastify";
 import { currentLocale } from "@nibloft/shared";
 import { currentTokenScope, withoutTokenScope, withTokenScope } from "./api-tokens.js";
-import { rowResponse } from "./databases.js";
 import type { Db } from "./db/index.js";
 import type { Asked, Turns, Withheld } from "./formula-turns.js";
 import { requireUser } from "./http.js";
 import { recheckMobileAccess } from "./mobile/access.js";
+import { readRow } from "./narrowing.js";
 import { recheckRequest } from "./request-credentials.js";
 import { requireRow } from "./row-creation.js";
 
@@ -64,7 +64,10 @@ export function savedRow(req: FastifyRequest, databaseId: string, rowId: string,
     req,
     // Even if the row is in the trash by then.
     (userId) => requireRow(db, userId, databaseId, rowId, "viewer", { includeTrashed: replayed }),
-    (_access, userId) => rowResponse(db, userId, databaseId, rowId),
+    ({ role }, userId) => {
+      const { row, related, people } = readRow(db, userId, databaseId, rowId, role);
+      return { row, related, people };
+    },
     { without: TABLE_WITHOUT, always: true },
   );
 }

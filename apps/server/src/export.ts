@@ -31,7 +31,7 @@ import { HttpError, notFound } from "./http.js";
 import { fileStore } from "./files.js";
 import { getOriginalPdf, verifyOriginalPdf } from "./file-page-assets.js";
 import type { ProseMirrorNode } from "./collab.js";
-import { canReadAs, collectPeople, enrichRows, getRowPage, listProperties, loadDatabase, toRow } from "./databases.js";
+import { canReadAs, getRowPage, loadDatabase, type CanRead } from "./databases.js";
 import { stageSurfaceArchive, SURFACE_ARCHIVE_SUFFIX } from "./surface-export.js";
 import {
   SURFACE_ASSET_FOLDER,
@@ -45,6 +45,7 @@ import type { Db } from "./db/index.js";
 import { attachments, pages } from "./db/schema.js";
 import { frontMatter, toMarkdown } from "./markdown.js";
 import { canReadSynced, inlineSyncedBlocks } from "./synced-blocks.js";
+import { readRow } from "./narrowing.js";
 import { listDescendants, type PageMeta } from "./pages.js";
 import { checkDatabaseExport, type mobileExport } from "./mobile/parity/content-admin/interchange.js";
 import { turnNow } from "./formula-turns.js";
@@ -218,12 +219,12 @@ export async function exportPagesZip(
   mobile?: ReturnType<typeof mobileExport>,
   scope: "page" | "workspace" = "page",
 ) {
-  const referenced = new Set<string>();
-  const track = (canRead: (id: string) => boolean) => (id: string) => {
-    if (!canRead(id)) return false;
-    referenced.add(id);
-    if (mobile && referenced.size > mobile.pages) mobile.tooLarge();
-    return true;
+  /** The pages read for it besides those in it: the content of synced blocks. */
+  const blocks = new Set<string>();
+  /** The related databases, with what gave access to them (`CanRead.grants`). */
+  const databasesRead = new Map<string, boolean | string>();
+  const checkReferences = () => {
+    if (mobile && blocks.size + databasesRead.size > mobile.pages) mobile.tooLarge();
   };
   const all = new Map<string, PageMeta>();
   for (const root of roots) {
@@ -311,8 +312,25 @@ export async function exportPagesZip(
     mobile?.countBytes(bytes.length, true);
     zip.addBuffer(bytes, name);
   };
-  const canReadDatabase = track(canReadAs(db, userId));
-  const canReadBlock = track(canReadSynced(db, userId));
+  /** Anew for each read: between them the export waits, and access may end. */
+  const canReadDatabases = (): CanRead => {
+    const { row, grants } = canReadAs(db, userId);
+    const opens = (id: string) => {
+      const given = grants(id);
+      if (!given) return false;
+      databasesRead.set(id, given);
+      checkReferences();
+      return true;
+    };
+    return Object.assign(opens, { row, grants });
+  };
+  const readsBlock = canReadSynced(db, userId);
+  const canReadBlock = (id: string) => {
+    if (!readsBlock(id)) return false;
+    blocks.add(id);
+    checkReferences();
+    return true;
+  };
   const documents = new Map<string, ProseMirrorNode>();
   for (const [id, row] of content) {
     if (row.json && !isTypedPage(readable.get(id)!)) documents.set(id, inlineSyncedBlocks(db, row.json as ProseMirrorNode, canReadBlock));
@@ -340,7 +358,7 @@ export async function exportPagesZip(
     if (!data) {
       const page = readable.get(id)!;
       if (mobile) checkDatabaseExport(db, id);
-      databases.set(id, (data = loadDatabase(db, page, role(userId, id)!, canReadDatabase)));
+      databases.set(id, (data = loadDatabase(db, page, role(userId, id)!, canReadDatabases())));
     }
     return data;
   };
@@ -402,15 +420,10 @@ export async function exportPagesZip(
       // A row exported on its own can show the same cells as its directly shared page.
       const databaseId = p.parentId;
       const found = await inTurn(() => {
-        requireRow(db, userId, databaseId, p.id, "viewer");
-        const source = getRowPage(db, databaseId, p.id);
-        if (!source) return undefined;
-        const properties = listProperties(db, databaseId);
-        const row = toRow(source, properties);
-        const { related, rollupTargets } = enrichRows(db, properties, [row], canReadDatabase);
-        return { row, data: { properties, related, rollupTargets, people: collectPeople(db, properties, [row], rollupTargets) } };
+        const { role } = requireRow(db, userId, databaseId, p.id, "viewer");
+        return getRowPage(db, databaseId, p.id) && readRow(db, userId, databaseId, p.id, role, canReadDatabases());
       });
-      if (found) rowMeta(found.row, found.data);
+      if (found) rowMeta(found.row, found);
     }
     let originalPath: string | undefined;
     if (p.pageType === "file") {
@@ -525,9 +538,10 @@ export async function exportPagesZip(
     }
     // A revoked archive member, synced block or relation invalidates the prepared export.
     mobile?.authorize();
-    const archiveIds = [...new Set([...ids, ...referenced])];
+    const archiveIds = [...new Set([...ids, ...blocks])];
     const canStillRead = pageReader(db, userId, archiveIds);
-    if (archiveIds.some((id) => !canStillRead(id))) throw notFound();
+    const { grants } = canReadAs(db, userId);
+    if (archiveIds.some((id) => !canStillRead(id)) || [...databasesRead].some(([id, given]) => grants(id) !== given)) throw notFound();
     // A label is optional. Render it against current grants after staging, without adding it to the archive's page cap.
     const pageTitle = documentPageTitles(db, userId, documents.values());
     for (const addEntry of entries) addEntry(pageTitle);

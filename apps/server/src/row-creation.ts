@@ -7,6 +7,7 @@ import { listProperties, listRowPages, optionValueById, syncTwin, validateValues
 import { HttpError, notFound } from "./http.js";
 import { settleKeys } from "./item-keys.js";
 import { assertUnlocked } from "./locks.js";
+import { columnsToWrite } from "./narrowing.js";
 import { assertChoosablePeople } from "./person-cells.js";
 import { nextPosition } from "./pages.js";
 import { catalogReorder } from "./mobile/catalog/reorder.js";
@@ -197,11 +198,12 @@ export function prepareRowEdit(
   idsOnly = false,
 ) {
   const properties = listProperties(db, databaseId);
-  const byId = valuesByIds(properties, input.values, idsOnly);
-  checkRelationAccess(db, userId, properties, byId);
+  const theirs = columnsToWrite(db, userId, databaseId, rowId, properties, valuesByIds(properties, input.values, idsOnly));
+  const byId = valuesByIds(theirs, input.values, idsOnly);
+  checkRelationAccess(db, userId, theirs, byId);
   const current = db.select({ props: pages.props }).from(pages).where(eq(pages.id, rowId)).get();
-  assertChoosablePeople(db, userId, databaseId, properties, byId, (current?.props ?? null) as Record<string, CellValue> | null);
-  const { values, title } = validateValues(db, properties, rowId, byId);
+  assertChoosablePeople(db, userId, databaseId, theirs, byId, (current?.props ?? null) as Record<string, CellValue> | null);
+  const { values, title } = validateValues(db, theirs, rowId, byId);
   checkRoleLinks(db, databaseId, properties, rowId, values);
   return { properties, values, title: title ?? input.title };
 }

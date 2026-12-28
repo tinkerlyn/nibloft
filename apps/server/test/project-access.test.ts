@@ -23,7 +23,7 @@ import { catalogRelevance } from "../src/mobile/changes/relevance.js";
 import { createMobileCollabAccess } from "../src/mobile/collab-access.js";
 import { personalReminderBadge } from "../src/mobile/personal/sidebar.js";
 import { deviceCredential } from "../src/mobile/sessions/store.js";
-import { getPageRole, pageRolesForReaders } from "../src/permissions.js";
+import { getPageRole, historyStart as startOfHistory, pageRolesForReaders } from "../src/permissions.js";
 import { stageSurfaceArchive } from "../src/surface-export.js";
 import { insertUser } from "../src/users.js";
 import { Client, makeApp, setupAdmin, usePartialDatabases } from "./helpers.js";
@@ -113,31 +113,7 @@ const pointer = (row: string) => sql().prepare("SELECT scope_row_id AS of, since
 const past = (row: string) =>
   sql().prepare("SELECT scope_row_id AS of, since, until FROM row_scope_past WHERE row_id = ? ORDER BY until").all(row) as Required<Stay>[];
 
-/** From when on somebody may see the past of a row: the query of the design. The server asks it from C28.2 on. */
-function historyStart(userId: string, pageId: string): number | null {
-  const above = `WITH RECURSIVE above(id, parent_id) AS (
-    SELECT id, parent_id FROM pages WHERE id = @page UNION ALL SELECT p.id, p.parent_id FROM above JOIN pages p ON p.id = above.parent_id)`;
-  const own = sql()
-    .prepare(
-      `${above} SELECT 1 FROM above WHERE id IN (SELECT page_id FROM effective_page_permissions WHERE user_id = @user)
-       UNION SELECT 1 FROM effective_workspace_members m JOIN pages p ON p.workspace_id = m.workspace_id WHERE p.id = @page AND m.user_id = @user`,
-    )
-    .get({ page: pageId, user: userId });
-  if (own) return 0;
-  return sql()
-    .prepare(
-      `${above},
-      mine(id) AS MATERIALIZED (SELECT page_id FROM effective_page_permissions WHERE user_id = @user),
-      run(row_id, since) AS (
-        SELECT row_id, since FROM row_scopes WHERE row_id IN (SELECT id FROM above) AND scope_row_id IN (SELECT id FROM mine)
-        UNION ALL
-        SELECT p.row_id, p.since FROM run JOIN row_scope_past p ON p.row_id = run.row_id AND p.until = run.since
-        WHERE p.scope_row_id IN (SELECT id FROM mine))
-      SELECT min(since) FROM run`,
-    )
-    .pluck()
-    .get({ page: pageId, user: userId }) as number | null;
-}
+const historyStart = (userId: string, pageId: string) => startOfHistory(app.db, userId, pageId);
 
 const POINTER = "row_id, database_id, scope_row_id, scope_database_id";
 /** What is stored is what the cells say, and no two stays of a row overlap (0 stands for all that came before). */

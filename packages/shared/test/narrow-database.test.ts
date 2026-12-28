@@ -1,0 +1,252 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { DatabaseProperty } from "../src/databases.js";
+import { namedInPart, narrowDatabase, type DatabasePart, type PartReader } from "../src/narrow-database.js";
+import type { PresentationDocument, ShowWhen } from "../src/presentation.js";
+
+type Column = [id: string, type: string, config?: object];
+/** Columns named like their id. The settings a later package adds to options and ID columns are given as they will be stored. */
+const columns = (...list: Column[]) => list.map(([id, type, config = {}], position) => ({ id, name: id, type, config, position }) as DatabaseProperty);
+const option = (id: string, when?: ShowWhen) => ({ id, name: `Option ${id}`, color: "gray", ...(when && { when }) });
+const project: Column = ["project", "relation", { databaseId: "projects" }];
+/** They can read project A, and know Ann. */
+const reader: PartReader = { row: (id) => id === "a", person: (id) => id === "ann", database: (id) => id === "open" };
+const inA = { propertyId: "project", isAnyOf: ["a"] };
+const inB = { propertyId: "project", isAnyOf: ["b"] };
+const narrow = (part: Partial<DatabasePart>) => narrowDatabase({ properties: [], document: null, rows: [], choosing: [], ...part }, reader);
+const sent = (part: Partial<DatabasePart>) => narrow(part).properties;
+const optionsOf = (properties: DatabaseProperty[], id: string) => properties.find((property) => property.id === id)?.config.options;
+const names = (properties: DatabaseProperty[]) => properties.map(({ id }) => id);
+
+test("an option is sent when a row uses it, or when it may be chosen", () => {
+  const properties = columns(
+    ["area", "select", { options: [option("used"), option("other")] }],
+    ["tags", "multi_select", { options: [option("x"), option("y")] }],
+  );
+  const row = { area: "used", tags: ["y"] };
+  assert.deepEqual(optionsOf(sent({ properties, rows: [row] }), "area"), [option("used")]);
+  assert.deepEqual(optionsOf(sent({ properties, rows: [row] }), "tags"), [option("y")]);
+  // Whoever changes the row chooses among all that are offered: here all of them.
+  assert.deepEqual(sent({ properties, rows: [row], choosing: [row] }), properties);
+  assert.deepEqual(optionsOf(sent({ properties }), "area"), []);
+});
+
+test("an option offered elsewhere is sent only where a row uses it, and without what it is offered for", () => {
+  const properties = columns(project, ["area", "select", { options: [option("everywhere"), option("a", inA), option("b", inB)] }]);
+  const of = (cells: Record<string, unknown>) => optionsOf(sent({ properties, rows: [cells as never], choosing: [cells as never] }), "area");
+  assert.deepEqual(of({ project: ["a"] }), [option("everywhere"), option("a", inA)]);
+  // The row moved here from B, and still has the option.
+  assert.deepEqual(of({ project: ["a"], area: "b" }), [option("everywhere"), option("a", inA), option("b")]);
+  // The project of the row is hidden: its options can be chosen, and say nothing of it.
+  assert.deepEqual(of({ project: ["b"] }), [option("everywhere"), option("b")]);
+  assert.deepEqual(of({}), [option("everywhere")]);
+});
+
+test("a condition names only what they can read", () => {
+  const both = { propertyId: "project", isAnyOf: ["b", "a", "c"] };
+  const properties = columns(
+    project,
+    ["lead", "person"],
+    ["area", "select", { options: [option("x", both), option("y", { propertyId: "lead", isAnyOf: ["bob", "ann"] })] }],
+  );
+  const row = { project: ["a"], lead: ["ann"] };
+  assert.deepEqual(optionsOf(sent({ properties, rows: [row], choosing: [row] }), "area"), [
+    option("x", inA),
+    option("y", { propertyId: "lead", isAnyOf: ["ann"] }),
+  ]);
+  assert.doesNotMatch(JSON.stringify(sent({ properties, rows: [row], choosing: [row] })), /"b"|"c"|bob/);
+  // Offered because of the hidden one: they would not find it among those for A.
+  const other = { project: ["b"], lead: ["ann"] };
+  assert.deepEqual(optionsOf(sent({ properties, rows: [other], choosing: [other] }), "area")?.[0], option("x"));
+});
+
+test("an option that depends on another option that is concealed is concealed too", () => {
+  const properties = columns(
+    project,
+    ["team", "select", { options: [option("red", inB), option("blue")] }],
+    [
+      "area",
+      "select",
+      { options: [option("of-red", { propertyId: "team", isAnyOf: ["red"] }), option("of-blue", { propertyId: "team", isAnyOf: ["red", "blue"] })] },
+    ],
+  );
+  const row = { project: ["a"], team: "blue" };
+  assert.deepEqual(optionsOf(sent({ properties, rows: [row], choosing: [row] }), "area"), [option("of-blue", { propertyId: "team", isAnyOf: ["blue"] })]);
+  assert.doesNotMatch(JSON.stringify(sent({ properties, rows: [row], choosing: [row] })), /red/);
+});
+
+test("options whose conditions lead back to their own column come to an end", () => {
+  const properties = columns(
+    ["one", "select", { options: [option("1", { propertyId: "two", isAnyOf: ["2"] })] }],
+    ["two", "select", { options: [option("2", { propertyId: "one", isAnyOf: ["1"] })] }],
+  );
+  const row = { one: "1", two: "2" };
+  assert.deepEqual(names(sent({ properties, rows: [row], choosing: [row] })), ["one", "two"]);
+});
+
+test("a condition over a column that is gone, or can't control anything, counts as met", () => {
+  const properties = columns(
+    ["note", "text"],
+    ["area", "select", { options: [option("x", { propertyId: "gone", isAnyOf: ["b"] }), option("y", { propertyId: "note", isAnyOf: ["b"] })] }],
+  );
+  assert.deepEqual(optionsOf(sent({ properties, rows: [{}], choosing: [{}] }), "area"), [option("x"), option("y")]);
+});
+
+const withProperties = (properties: Record<string, ShowWhen>, layouts: PresentationDocument["layouts"] = []): PresentationDocument => ({
+  format: 1,
+  layouts,
+  properties,
+});
+
+test("a column limited to hidden rows is left out, and so is what is worked out from it", () => {
+  const properties = columns(
+    ["title", "title"],
+    project,
+    ["secret", "text"],
+    ["links", "relation", { databaseId: "other" }],
+    ["count", "rollup", { relationPropertyId: "links", targetPropertyId: "t" }],
+    ["sum", "formula", { expression: 'prop("secret") + 1' }],
+    ["plain", "formula", { expression: 'prop("title")' }],
+    ["last", "number"],
+  );
+  const document = withProperties({ secret: inB, links: inB, last: inA, title: inB, sum: inB });
+  const result = narrow({ properties, document, rows: [{ project: ["a"] }] });
+  // A title is always shown. What a formula limited to B gives is no value of the row.
+  assert.deepEqual(names(result.properties), ["title", "project", "plain", "last"]);
+  assert.deepEqual(
+    result.properties.map(({ position }) => position),
+    [0, 1, 2, 3],
+  );
+  assert.deepEqual(result.document, withProperties({ last: inA }));
+  assert.doesNotMatch(JSON.stringify(result), /secret|links|"b"/);
+});
+
+test("a column limited to hidden rows stays where a row has a value in it, without its condition", () => {
+  const properties = columns(project, ["secret", "text"], ["area", "select", { options: [option("x", { propertyId: "secret", isAnyOf: ["1"] })] }]);
+  const document = withProperties({ secret: inB });
+  const result = narrow({ properties, document, rows: [{ project: ["a"], secret: "kept from B" }] });
+  assert.deepEqual(names(result.properties), ["project", "secret", "area"]);
+  assert.equal(result.document, null);
+});
+
+test("a column meant for a row they may change is there to fill in, though they can't read what it is meant for", () => {
+  const properties = columns(project, ["estimate", "number"]);
+  const document = withProperties({ estimate: inB });
+  const of = (cells: Record<string, unknown>, choosing = [cells as never]) => narrow({ properties, document, rows: [{}], choosing });
+  // Empty, in the hidden project itself: nothing says why it is there.
+  assert.deepEqual(of({ project: ["b"] }), { properties, document: null });
+  assert.deepEqual(names(of({ project: ["a"] }).properties), ["project"]);
+  // Whoever only reads the row has nothing to fill in.
+  assert.deepEqual(names(of({ project: ["b"] }, []).properties), ["project"]);
+  // Of several projects they can read some: a condition that doesn't fit their row would hide the column from them.
+  const both = withProperties({ estimate: { propertyId: "project", isAnyOf: ["a", "b"] } });
+  const seen = (id: string) => narrow({ properties, document: both, rows: [{}], choosing: [{ project: [id] }] }).document;
+  assert.deepEqual([seen("a"), seen("b")], [withProperties({ estimate: inA }), null]);
+});
+
+test("a condition over a column left out names it nowhere", () => {
+  const properties = columns(project, ["later", "text"], ["team", "select", { options: [option("red")] }], ["size", "text"]);
+  const ofRed = { propertyId: "team", isAnyOf: ["red"] };
+  const document = withProperties({ team: inB, size: ofRed, later: ofRed }, [{ id: "l", name: "", tabs: [tab("t", plain("kept"), plain("of-red", ofRed))] }]);
+  const row = { project: ["a"], size: "L" };
+  const result = narrow({ properties, document, rows: [row], choosing: [row] });
+  // `size` has a value there; `later` is empty.
+  assert.deepEqual(names(result.properties), ["project", "size"]);
+  assert.deepEqual(result.document, withProperties({}, [{ id: "l", name: "", tabs: [tab("t", plain("kept"))] }]));
+});
+
+test("a formula that names a column left out is sent without its expression", () => {
+  const properties = columns(
+    ["title", "title"],
+    project,
+    ["secret", "text"],
+    ["sum", "formula", { expression: 'prop("secret")' }],
+    ["odd", "formula", { expression: "((" }],
+  );
+  const [, , sum, odd] = sent({ properties, document: withProperties({ secret: inB }), rows: [{}] });
+  assert.deepEqual([sum?.config, odd?.config], [{}, {}]);
+  // Nothing left out: as it is.
+  assert.deepEqual(sent({ properties, rows: [{}] }), properties);
+});
+
+test("the prefix of the numbers of rows without a project isn't sent", () => {
+  const properties = columns(project, ["id", "unique_id", { numberBy: { relationPropertyId: "project", keyPropertyId: "key", prefix: "HID" } }]);
+  assert.deepEqual(sent({ properties })[1]?.config, { numberBy: { relationPropertyId: "project", keyPropertyId: "key" } });
+  assert.deepEqual(sent({ properties, document: withProperties({ project: { propertyId: "id", isAnyOf: ["x"] } }) })[1]?.config, {
+    numberBy: { relationPropertyId: "project", keyPropertyId: "key" },
+  });
+  const byTeam = columns(["team", "select", { options: [option("t", inB)] }], project, [
+    "id",
+    "unique_id",
+    { numberBy: { relationPropertyId: "project", keyPropertyId: "key" } },
+  ]);
+  assert.deepEqual(names(sent({ properties: byTeam, document: withProperties({ project: { propertyId: "team", isAnyOf: ["t"] } }) })), ["team", "id"]);
+  assert.deepEqual(sent({ properties: byTeam, document: withProperties({ project: { propertyId: "team", isAnyOf: ["t"] } }) })[1]?.config, {});
+});
+
+const plain = (id: string, when?: ShowWhen) => ({ id, title: id, folded: false, kind: "links" as const, ...(when && { when }) });
+const tab = (id: string, ...main: PresentationDocument["layouts"][number]["tabs"][number]["main"]) => ({ id, name: id, main, side: [] });
+
+test("sections, tabs and layouts for hidden rows leave no trace", () => {
+  const properties = columns(["title", "title"], project, ["secret", "text"], ["open", "text"]);
+  const list = (id: string, ...items: string[]) => ({
+    id,
+    title: id,
+    folded: false,
+    kind: "properties" as const,
+    items: items.map((propertyId) => ({ propertyId, show: "always" as const })),
+  });
+  const view = (id: string, databaseId: string) => ({ id, title: "", folded: false, kind: "view" as const, databaseId, viewId: "v" });
+  const document = withProperties({ secret: inB }, [
+    { id: "for-b", name: "Of B", when: inB, tabs: [tab("b", plain("b1"))] },
+    {
+      id: "for-all",
+      name: "General",
+      header: { icon: "above", cover: true, pinned: ["secret", "open"] },
+      tabs: [
+        tab("first", plain("kept"), plain("only-b", inB), plain("both", { propertyId: "project", isAnyOf: ["b", "a"] }), list("p", "secret", "open")),
+        tab("second", list("q", "secret"), plain("r", inB)),
+        tab("third", view("v1", "open"), view("v2", "closed"), { id: "later", kind: "of-a-later-version", databaseId: "closed" } as never),
+        tab("empty"),
+      ],
+    },
+  ]);
+  const result = narrow({ properties, document, rows: [{ project: ["a"] }] });
+  assert.deepEqual(result.document, {
+    format: 1,
+    properties: {},
+    layouts: [
+      {
+        id: "for-all",
+        name: "General",
+        header: { icon: "above", cover: true, pinned: ["open"] },
+        tabs: [tab("first", plain("kept"), plain("both", inA), list("p", "open")), tab("third", view("v1", "open")), tab("empty")],
+      },
+    ],
+  });
+});
+
+test("the reader is asked for what the settings and the layout name", () => {
+  const properties = columns(
+    project,
+    ["lead", "person"],
+    ["area", "select", { options: [option("x", inB), option("y", { propertyId: "lead", isAnyOf: ["bob"] })] }],
+  );
+  const document = withProperties({ area: inA }, [
+    {
+      id: "l",
+      name: "",
+      when: { propertyId: "area", isAnyOf: ["x"] },
+      tabs: [tab("t", { id: "v", title: "", folded: false, kind: "view", databaseId: "d", viewId: "v" })],
+    },
+  ]);
+  assert.deepEqual(namedInPart({ properties, document }), { rows: new Set(["b", "a"]), people: new Set(["bob"]), databases: new Set(["d"]) });
+});
+
+test("nothing given is changed", () => {
+  const properties = columns(project, ["area", "select", { options: [option("a", { propertyId: "project", isAnyOf: ["a", "b"] })] }], ["secret", "text"]);
+  const document = withProperties({ secret: inB });
+  const before = JSON.stringify([properties, document]);
+  narrow({ properties, document, rows: [{ project: ["a"] }], choosing: [{ project: ["a"] }] });
+  assert.equal(JSON.stringify([properties, document]), before);
+});
