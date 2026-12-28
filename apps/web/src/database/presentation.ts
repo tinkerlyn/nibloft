@@ -47,7 +47,13 @@ export const presentationQuery = (databaseId: string, rowId: string) =>
     ...kept,
     queryKey: partKey(databaseId, rowId),
     queryFn: async ({ client }): Promise<PresentationState | null> => {
-      const answer = await api<PresentationState>(path(databaseId, rowId));
+      const answer = await api<PresentationState>(path(databaseId, rowId)).catch(async (error: unknown) => {
+        if (!(error instanceof ApiError) || error.status) throw error;
+        // Without a connection, and never asked for: the database kept in this browser has it beside it.
+        const { presentation } = await api<{ presentation?: PresentationState }>(`/databases/${databaseId}`);
+        if (!presentation) throw error;
+        return presentation;
+      });
       if (answer.version === null) return answer;
       keepPresentation(client, databaseId, answer);
       return null;

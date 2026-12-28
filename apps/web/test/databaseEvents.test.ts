@@ -237,6 +237,21 @@ it("keeps a part of the arrangement by row, and the whole once for all rows", as
   expect(await qc.fetchQuery({ ...wholePresentation("db"), staleTime: 0 })).toBeNull();
 });
 
+it("takes the arrangement kept with the database when a row is opened without a connection", async () => {
+  const presentation = { version: 2, document: null };
+  const answers: Record<string, () => Response> = { "/api/databases/far": () => Response.json({ database: {}, presentation }) };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (!answers[url]) throw new TypeError("Failed to fetch");
+      return answers[url]();
+    }),
+  );
+  expect(await qc.fetchQuery(presentationQuery("far", "a"))).toBeNull();
+  expect(qc.getQueryData(presentationKey("far"))).toEqual(presentation);
+  await expect(qc.fetchQuery(presentationQuery("unknown", "a"))).rejects.toThrow();
+});
+
 it("reads how a database arranges the pages of its rows again within two seconds of a save, and never by itself", async () => {
   Stream.last.hello();
   let version = 0;
