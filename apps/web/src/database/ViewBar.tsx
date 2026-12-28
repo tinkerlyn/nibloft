@@ -155,6 +155,25 @@ export function ViewBar({
   const showTools = !!actions && !chrome?.hideTools;
   if (!showViews && !showTools) return null;
 
+  /** Which rows of the related database are groups, under the list the relation was picked from. */
+  const relatedSetting = (axis: GroupAxis, prop: DatabaseProperty | undefined, anchor: HTMLElement) =>
+    prop?.type === "relation" && (
+      <Suspense>
+        <div className="my-1 border-t border-neutral-200 dark:border-neutral-700" />
+        <RelatedGroupsSetting
+          data={data}
+          view={view}
+          axis={axis}
+          prop={prop}
+          onChange={save}
+          onEditFilter={() => {
+            setGroupFilter({ axis, anchor });
+            close();
+          }}
+        />
+      </Suspense>
+    );
+
   return (
     <div className="flex flex-wrap items-center gap-1 border-b border-neutral-200 pb-1 text-sm dark:border-neutral-800">
       <div role="tablist" aria-label={t("view.tabs")} className={`${showViews ? "flex" : "hidden"} min-w-0 flex-wrap items-center gap-0.5`}>
@@ -327,7 +346,7 @@ export function ViewBar({
       )}
       {menu?.kind === "group" && (
         <Popover anchor={menu.anchor} onClose={close} width={240}>
-          <div className="max-h-96 overflow-y-auto">
+          <div className="max-h-[60dvh] overflow-y-auto">
             {view.type === "board" && (
               <>
                 <div className="px-2 py-1 text-xs text-neutral-500">{t("view.columnPerValue")}</div>
@@ -347,6 +366,7 @@ export function ViewBar({
                       {groupProp?.id === p.id && <span className="ml-auto text-blue-600">✓</span>}
                     </button>
                   ))}
+                {relatedSetting("groupBy", groupProp, menu.anchor)}
                 <div className="my-1 border-t border-neutral-200 dark:border-neutral-700" />
               </>
             )}
@@ -370,26 +390,7 @@ export function ViewBar({
                 </>
               );
             })()}
-            {view.type === "board" &&
-              ([["groupBy", groupProp], ["subGroupBy", subGroupProp]] as const).map(
-                ([axis, prop]) =>
-                  prop?.type === "relation" && (
-                    <Suspense key={axis}>
-                      <div className="my-1 border-t border-neutral-200 dark:border-neutral-700" />
-                      <RelatedGroupsSetting
-                        data={data}
-                        view={view}
-                        axis={axis}
-                        prop={prop}
-                        onChange={save}
-                        onEditFilter={() => {
-                          setGroupFilter({ axis, anchor: menu.anchor });
-                          close();
-                        }}
-                      />
-                    </Suspense>
-                  ),
-              )}
+            {view.type === "board" && relatedSetting("subGroupBy", subGroupProp, menu.anchor)}
             {/* Groups moved by hand (by dragging their titles) go back to their natural order. */}
             {(config.groupOrder?.length || config.subGroupOrder?.length) && (groupProp || subGroupProp) ? (
               <>
