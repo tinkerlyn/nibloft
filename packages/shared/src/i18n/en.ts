@@ -2332,6 +2332,7 @@ export const en = {
   "notion.note.externalFile": "Files linked from another site, left out of file columns",
   "notion.note.fileMissing": "Files that couldn't be downloaded",
   "notion.note.icon": "Image icons that couldn't be copied",
+  "notion.note.numberTaken": "ID numbers another row already had: these rows got the next number",
   "notion.note.pageNotShared": "Links to pages the integration can't see",
   "notion.note.person": "People without a Nibloft account with the same email",
   "notion.note.propertyType": "Columns of a type Nibloft doesn't have (buttons…)",

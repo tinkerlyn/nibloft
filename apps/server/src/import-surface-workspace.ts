@@ -5,7 +5,7 @@ import path from "node:path";
 import { t, type CellValue, type NotionImportDetail } from "@nibloft/shared";
 import { z } from "zod";
 import { writeInitialContent, type ProseMirrorNode } from "./collab.js";
-import { assignUniqueIds, listProperties } from "./databases.js";
+import { listProperties } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages } from "./db/schema.js";
 import { insertFilePageBody } from "./file-pages.js";
@@ -14,6 +14,7 @@ import { HttpError } from "./http.js";
 import { IMPORT_MAX_ROWS, planImport } from "./import.js";
 import { isWorkspaceAssetPath, portableFileCellTargets, portableFileValues, type SurfaceWorkspaceArchive } from "./import-file-pages.js";
 import type { FileImportOptions, SourceFile } from "./import-files.js";
+import { settleKeys } from "./item-keys.js";
 import { checkContent, ContentError, splitFrontMatter, type ImportedFile, type MarkdownLinks } from "./markdown-in.js";
 import { nextPosition } from "./pages.js";
 import { assertPageTypeCreatable } from "./page-types.js";
@@ -379,10 +380,15 @@ export async function importSurfaceWorkspace(
               if (node.surface) insertSurfaceArchive(tx, node.id, userId, node.surface);
               if (node.pdf) insertFilePageBody(tx, node.id, userId, node.pdf.attachment);
               for (const child of node.children) publish(child, node.id, node.database ? "row" : "page");
-              if (node.database) assignUniqueIds(tx, node.id);
+              if (node.database) settleKeys(tx, node.id);
             };
             for (const node of roots) publish(node, parentId, kind);
-            if (kind === "row") assignUniqueIds(tx, parentId!);
+            if (kind === "row")
+              settleKeys(
+                tx,
+                parentId!,
+                roots.map(({ id }) => id),
+              );
             for (const { row } of staged) {
               if (!primaryIds.has(row.id)) tx.insert(attachments).values(row).run();
               consumeStorage(tx, { id: row.id, workspaceId, bytes: row.size });

@@ -16,7 +16,7 @@ import {
   type NotionImportDetail,
 } from "@nibloft/shared";
 import yauzl from "yauzl";
-import { assignUniqueIds, listProperties, validateValues } from "./databases.js";
+import { listProperties, validateValues } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { assertFilePageDestination, insertFilePageRecord } from "./file-pages.js";
 import { fileStore, holdFiles } from "./files.js";
@@ -412,7 +412,6 @@ export async function importFileInterchange(
               insertFilePageRecord(tx, { ...target, id, title: entry.title, attachment, props: values });
               consumeStorage(tx, { id: attachment.id, workspaceId: target.workspaceId, bytes: attachment.size });
             }
-            if (target.kind === "row") assignUniqueIds(tx, target.parentId!);
             return target.kind;
           },
           { behavior: "immediate" },

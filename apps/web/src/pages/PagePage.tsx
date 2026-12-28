@@ -42,7 +42,7 @@ import { offlineAccessMessage } from "../lib/offline-access-message";
 import { blockContentAction, captureContentAccess, contentLinkEvents } from "../lib/content-access";
 import { useWorkspacePolicy } from "../lib/client-policy";
 import { usePageGallery } from "../lib/gallery";
-import { canUseOfflineOwner, parkPageEdit, sendOrQueue } from "../lib/offline";
+import { canUseOfflineOwner, keepPageEdit, parkPageEdit, sendOrQueue } from "../lib/offline";
 import { sessionStamp } from "../lib/session-change";
 import { keys, knownPage, PAGE_VIEW, showSavedPage, usePage, useRefreshPages, useWorkspacePages } from "../lib/queries";
 import { useRegisterActions } from "../lib/actions";
@@ -79,7 +79,7 @@ import { DatabaseIntro } from "../components/DatabaseIntro";
 import { PageSkeleton } from "../components/Skeleton";
 import { waitOf } from "../components/WaitingLines";
 import { hasSplitRoom, openInSidePane, usePane, usePaneNarrow } from "../lib/panes";
-import { useEditedText } from "../lib/editedText";
+import { saveSoon, useEditedText } from "../lib/editedText";
 import { usePageInference } from "../text-inference/usePageInference";
 
 /** A page, by the id in the address (or the one given, for the home page). */
@@ -151,10 +151,10 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
   const qc = useQueryClient();
   const refresh = useRefreshPages();
   const navigate = useNavigate();
-  const saveTimer = useRef<number | undefined>(undefined);
+  const cancelTitleSave = useRef(() => {});
   const pendingTitle = useRef<string | undefined>(undefined);
   useEffect(() => subscribeAuthorizationFence(() => {
-    window.clearTimeout(saveTimer.current);
+    cancelTitleSave.current();
     const title = pendingTitle.current;
     pendingTitle.current = undefined;
     if (title === undefined) return;
@@ -249,24 +249,27 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
     const owner = user.id;
     const stamp = sessionStamp();
     pendingTitle.current = value;
-    window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(
-      () => {
-        pendingTitle.current = undefined;
-        if (stamp !== sessionStamp() || !canUseOfflineOwner(owner)) {
-          parkPageEdit(owner, `/pages/${page.id}`, { title: value });
-          return;
-        }
-        void save({ title: value }).then(
-          () => titleSettled(value, true),
-          (err: unknown) => {
-            titleSettled(value, false);
-            throw err;
-          },
-        );
-      },
-      400,
-    );
+    cancelTitleSave.current();
+    cancelTitleSave.current = saveSoon(400, (leaving) => {
+      pendingTitle.current = undefined;
+      if (stamp !== sessionStamp() || !canUseOfflineOwner(owner)) {
+        parkPageEdit(owner, `/pages/${page.id}`, { title: value });
+        return;
+      }
+      // A request would be dropped with the page.
+      if (leaving) {
+        keepPageEdit(owner, `/pages/${page.id}`, { title: value });
+        titleSettled(value, true);
+        return;
+      }
+      void save({ title: value }).then(
+        () => titleSettled(value, true),
+        (err: unknown) => {
+          titleSettled(value, false);
+          throw err;
+        },
+      );
+    });
   }
 
   async function trash() {

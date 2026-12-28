@@ -490,7 +490,10 @@ it("changes a personal cursor when an account enters the reader's browser direct
   const firstCatalog = await snapshot(auth, "", 1);
   const before = ok(await personal());
   expect(await directory()).not.toContain(thirdId);
+  // Not with a page the reader can't open: that is none of their business.
   ok(await admin.put(`/api/pages/${hidden}/shares`, { userId: thirdId, role: "viewer" }));
+  expect(await directory()).not.toContain(thirdId);
+  ok(await admin.put(`/api/pages/${shared}/shares`, { userId: thirdId, role: "viewer" }));
   expect(await directory()).toContain(thirdId);
   expect(ok(await personal())).toMatchObject({ changes: before.changes, cursor: { position: expect.not.stringMatching(before.cursor.position) } });
   expect((await snapshot(auth, "", 1)).responses).toEqual(firstCatalog.responses);

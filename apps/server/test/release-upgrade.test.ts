@@ -194,6 +194,23 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
     }
   });
 
+  it("keeps every number of an ID column, and counts on after the highest", () => {
+    // "keeps every row" compares the cells themselves.
+    const client = app.db.$client;
+    const columns = client.prepare("SELECT id, database_id FROM database_properties WHERE type = 'unique_id'").all() as { id: string; database_id: string }[];
+    expect(client.prepare("SELECT property_id FROM id_counters ORDER BY property_id").pluck().all()).toEqual(columns.map(({ id }) => id).sort());
+    for (const { id, database_id } of columns) {
+      const rows = released.rows.get("pages")!.filter((page) => page.parent_id === database_id && page.kind === "row" && !page.template);
+      const numbers = rows
+        .map((row) => (JSON.parse(String(row.props ?? "{}")) as Record<string, unknown>)[id])
+        .filter((n): n is number => typeof n === "number");
+      expect(client.prepare("SELECT number FROM item_keys WHERE property_id = ? AND current = 1 ORDER BY number").pluck().all(id)).toEqual(
+        [...new Set(numbers)].sort((a, b) => a - b),
+      );
+      expect(client.prepare("SELECT next FROM id_counters WHERE property_id = ?").pluck().get(id)).toBe(Math.max(0, ...numbers) + 1);
+    }
+  });
+
   it("gives everyone exactly the access they had", async () => {
     expect(upgraded.grants).toEqual(released.grants);
     for (const [name, expected] of Object.entries(facts.access)) {
@@ -503,6 +520,62 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
       const picture = await browser("alice").get(icon.url);
       expect(picture.headers["content-type"]).toBe("image/webp");
       expect(picture.rawPayload).toEqual(fs.readFileSync(path.join(release, "files/icons", `${icon.id}.webp`)));
+    });
+
+    it("reads a tracker as the release did: its columns, views, templates, links and automation, and the rows each view shows", async () => {
+      const { answers, shown } = news.tracker;
+      expect(answers).toHaveLength(5);
+      for (const { reader, url, answer } of answers) {
+        const now = ok(await browser(reader as "admin").get(url));
+        expect(now.database ?? now, url).toMatchObject(answer);
+      }
+      // 7 views, of the database and of its linked view, as two people see them
+      expect(shown).toHaveLength(14);
+      const issues = `/api/databases/${news.tracker.issues}`;
+      for (const { reader, view, rows } of shown) {
+        expect(rows.length).toBeGreaterThan(0);
+        const now = ok(await browser(reader as "admin").post(`${issues}/query`, { viewId: view })).rows as { id: string }[];
+        expect(
+          now.map(({ id }) => id),
+          `${reader}, ${view}`,
+        ).toEqual(rows);
+      }
+    });
+
+    it("goes on with the tracker: numbers, templates, both sides of links, moved dates, the automation and the button", async () => {
+      const admin = browser("admin");
+      const { projects, projectIssues, issues, rows, columns, template, automation } = news.tracker;
+      const url = `/api/databases/${issues}`;
+      const read = async (row: string, database = issues) => ok(await admin.get(`/api/databases/${database}/rows/${row}`)).row;
+      const change = (row: string, values: object) => admin.patch(`${url}/rows/${row}`, { values });
+
+      // The number 7 was given to a row that is in the trash.
+      const { row: made } = ok(await admin.post(`${url}/rows`, { templateId: template }));
+      expect(made.values).toMatchObject({
+        [columns.prefixed]: 8,
+        [columns.numbered]: 8,
+        [columns.keyText]: { kind: "text", value: "WEB-DEV-8" },
+        [columns.kind]: "bug",
+        [columns.labels]: ["web"],
+        [columns.project]: [rows.website],
+      });
+      expect(JSON.stringify(ok(await admin.get(`/api/pages/${made.id}/content`)).content)).toContain("What happens");
+      expect((await read(rows.website, projects)).values[projectIssues]).toContain(made.id);
+
+      ok(await change(made.id, { [columns.parent]: [rows.signIn] }));
+      expect((await read(rows.signIn)).values[columns.children]).toEqual([rows.layout, rows.checks, made.id]);
+      expect((await change(rows.signIn, { [columns.parent]: [rows.layout] })).statusCode).toBe(400);
+      expect((await change(rows.layout, { [columns.blockedBy]: [rows.crash] })).statusCode).toBe(400);
+      ok(await change(rows.checks, { [columns.due]: { start: "2030-01-16", end: null } }));
+      expect((await read(rows.crash)).values[columns.due]).toMatchObject({ start: "2030-01-26" });
+
+      const source = { kind: "column", databaseId: issues, propertyId: columns.finish, rowId: rows.crash };
+      ok(await admin.post("/api/buttons/run", { source, now: "2030-01-02T12:00" }));
+      expect((await read(rows.crash)).values[columns.status]).toBe("done");
+      ok(await change(rows.checks, { [columns.status]: "done" }));
+      await expect.poll(async () => (await read(rows.checks)).values[columns.closed]).toBe("Boris");
+      const { automations } = ok(await admin.get(`${url}/automations`)) as { automations: { id: string; runs: object[] }[] };
+      expect(automations.find(({ id }) => id === automation)!.runs).toContainEqual(expect.objectContaining({ rowId: rows.checks, error: null }));
     });
 
     it("keeps what was switched on and off, and the sites allowed for embeds", async () => {

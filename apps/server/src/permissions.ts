@@ -78,7 +78,7 @@ export function memberWorkspaceIds(db: Db, userId: string): string[] {
 }
 
 /** Direct grant seeds, including ones whose descendants may be readable in another workspace. */
-export function pageGrantsOf(db: Db, userId: string) {
+export function pageGrantsOf(db: DbLike, userId: string) {
   const rows = db
     .selectDistinct({ id: effectivePagePermissions.pageId, workspaceId: pages.workspaceId, localOnly: effectivePagePermissions.localOnly })
     .from(effectivePagePermissions)

@@ -15,10 +15,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app.js";
 import { timeOrderedId } from "../src/audit.js";
 import { readContent } from "../src/collab.js";
-import * as databases from "../src/databases.js";
 import { openDb } from "../src/db/index.js";
 import { fileStore } from "../src/files.js";
 import { HttpError } from "../src/http.js";
+import * as itemKeys from "../src/item-keys.js";
 import * as markdown from "../src/markdown-in.js";
 import { createCommandStore } from "../src/mobile/commands/store.js";
 import { catalogGuest, catalogMember, catalogSpace } from "./fixtures/mobile-catalog.js";
@@ -481,7 +481,7 @@ it("rolls back a partially written blank row before retrying with empty presets"
   const command = capture();
   // Current capture inputs do not supply NewRow.after, the remaining row-finalization validation path.
   // Inject a 400 during finalization so the test observes the first INSERT and exercises its rollback.
-  const finish = vi.spyOn(databases, "assignUniqueIds").mockImplementationOnce(() => {
+  const finish = vi.spyOn(itemKeys, "settleKeys").mockImplementationOnce(() => {
     expect(stored(command.payload.id)).toMatchObject({ kind: "row", parent_id: id, props: JSON.stringify({ [label]: "discarded" }) });
     throw new HttpError(400, "validation", "Rejected after insert");
   });

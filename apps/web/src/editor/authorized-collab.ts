@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { HocuspocusProvider } from "@hocuspocus/provider";
-import { IndexeddbPersistence, storeState } from "y-indexeddb";
+import { storeState, type IndexeddbPersistence } from "y-indexeddb";
 import type * as Y from "yjs";
 import { mayUseDraft, verifyDraftAccess } from "../lib/draft-access";
 import { apiWithSource } from "../lib/api";
@@ -13,11 +13,12 @@ import {
   subscribeAuthorizationFence,
 } from "../lib/offline-authorization";
 import { canUseOfflineOwner, offlinePageDatabase } from "../lib/offline";
+import { DocumentJournal } from "./document-journal";
 
 export function openDocumentJournal(accountId: string, pageId: string, doc: Y.Doc, editable: boolean) {
   if (!editable || !hasAuthorizationSession() || !canUseOfflineOwner(accountId) || !mayUseDraft(pageId)) return null;
   const ahead = doc.store.clients.size > 0;
-  const journal = new IndexeddbPersistence(offlinePageDatabase(accountId, pageId), doc);
+  const journal = new DocumentJournal(offlinePageDatabase(accountId, pageId), doc);
   // Opened with text already in the document, it adds all of it to what this device has: kept once, not once a visit.
   if (ahead) void journal.whenSynced.then(() => storeState(journal)).catch(() => {});
   return journal;

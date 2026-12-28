@@ -144,3 +144,11 @@ Newest last. Keep this list up to date with each significant change.
   data stays.
 - 2026-12-27: regular expressions in formulas are matched by Nibloft's own code, with a bounded amount of work and the same
   results on the server, on the web and on the iPad.
+- 2026-12-27: the number of an ID column is never given out twice, also after its row is deleted for good; each column keeps
+  its own counter, and numbers are given in the same transaction as the row.
+- 2026-12-27: a public link publishes nothing of a database its author has no role on any more, until somebody with a role
+  there saves its settings; its filters and the texts of buttons no longer give out rows their person can't read.
+- 2026-12-27: somebody a single page is shared with sees the people of that page in the directory, on the web and on their
+  devices, no longer everybody in its space.
+- 2026-12-28: somebody a few pages are shared with hears live only of changes to the part they can read, no longer of every
+  change in the space, and an invitation with a lower role counts at once in open pages.

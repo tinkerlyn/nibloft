@@ -3,11 +3,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { ServerResponse } from "node:http";
 import type { Db } from "./db/index.js";
 import { requireUser, unauthorized } from "./http.js";
-import { getChain, getPageRole, isTrashed, pageRolesFromChains, roleFromChain, type ChainEntry } from "./permissions.js";
+import { getChain, getPageChains, getPageRole, isTrashed, pageRolesFromChains, roleFromChain, type ChainEntry } from "./permissions.js";
 import { requestCredential, resolveCredential } from "./request-credentials.js";
 import { guestsAllowed, isGuest } from "./guests.js";
 import { guestPolicyJournalScope, installGuestPolicyJournal } from "./guest-policy-sql.js";
-import { guestBarrier } from "./sharing-policy.js";
 import { withTokenScope, withoutTokenScope, type TokenScope } from "./api-tokens.js";
 
 /** Open event streams one person may hold, across tabs, devices and tokens. */
@@ -15,7 +14,8 @@ const MAX_STREAMS = 32;
 
 /**
  * What the open tabs are told, so that they refetch it:
- * - "pages": the page tree of a space changed (a page added, renamed, moved, trashed…);
+ * - "pages": the page tree of a space changed (a page added, renamed, moved, trashed…). Its members hear of every change,
+ *   people with only some pages shared with them of those in the part they can read, where the page is or was;
  * - "access": the spaces or the pages shared with you changed;
  * - "page": a page was locked or unlocked, so that open tabs show it read-only (or editable) at once;
  * - "database": the rows, cells, columns or views of a database changed (what is typed in a row's page doesn't count);
@@ -56,7 +56,11 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
   const changedUsers = new Set<string>();
   const renamedSpaces = new Set<string>();
   const changedPages = new Set<string>();
-  const createdFiles = new Set<string>();
+  const createdPages = new Set<string>();
+  // Pages whose readers are told that the tree changed: those changed, and those they were moved or deleted from.
+  const changedPlaces = new Set<string>();
+  // Pages that took what is below them along: to the trash and back, or to another space.
+  const carriedAlong = new Set<string>();
   const createdRows = new Set<string>();
   const changedFiles = new Set<string>();
   const changedSurfaces = new Set<string>();
@@ -87,6 +91,57 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     return { chain, users, roleOf: withoutTokenScope(() => pageRolesFromChains(db, users, new Map([[pageId, chain]]))) };
   };
 
+  /**
+   * Tells of a change of the page tree. Members of a space read all of it. Of the others, only those who can read a page
+   * that changed, or the one it was in, are told: that something changed elsewhere in the space is none of their business.
+   */
+  const tellOfPages = (spaces: Set<string>, created: Set<string>, places: Set<string>, carried: Set<string>) => {
+    const told = new Set<string>();
+    const tell = (userId: string, workspaceId: string) => {
+      const key = `${userId} ${workspaceId}`;
+      if (told.has(key)) return;
+      told.add(key);
+      send(userId, { type: "pages", workspaceId });
+    };
+    // The triggers fire before commit: a new page is told of only if it is still there.
+    const found = sqlite
+      .prepare(
+        `SELECT p.id, p.workspace_id AS workspaceId, p.parent_id AS parentId,
+           EXISTS (SELECT 1 FROM page_permissions WHERE page_id = p.id) OR EXISTS (SELECT 1 FROM page_group_permissions WHERE page_id = p.id) AS shared
+         FROM json_each(?) changed JOIN pages p ON p.id = changed.value`,
+      )
+      .all(JSON.stringify([...created, ...places])) as { id: string; workspaceId: string; parentId: string | null; shared: number }[];
+    for (const page of found) if (created.has(page.id)) spaces.add(page.workspaceId);
+    const members = sqlite.prepare("SELECT DISTINCT user_id AS userId FROM effective_workspace_members WHERE workspace_id = ?");
+    for (const id of spaces) for (const { userId } of members.all(id) as { userId: string }[]) if (clients.has(userId)) tell(userId, id);
+
+    const shares = sqlite
+      .prepare("SELECT DISTINCT user_id AS userId, page_id AS pageId FROM effective_page_permissions WHERE user_id IN (SELECT value FROM json_each(?))")
+      .all(JSON.stringify([...clients.keys()])) as { userId: string; pageId: string }[];
+    if (!shares.length) return;
+    // Without a share of its own, a page is read by whoever reads the one above it: a batch (an import, a copy) is checked
+    // once per parent, not once per page.
+    const checked = new Map<string, string>();
+    for (const { id, workspaceId, parentId, shared } of found) {
+      if (shared) checked.set(id, id);
+      else if (parentId && !checked.has(`${workspaceId}/${parentId}`)) checked.set(`${workspaceId}/${parentId}`, id);
+    }
+    const ids = [...checked.values()];
+    // A shared page goes to the trash with a page above it that its reader may not know.
+    if (carried.size)
+      for (const [id, chain] of getPageChains(
+        db,
+        shares.map(({ pageId }) => pageId),
+      ))
+        if (chain.some((entry) => carried.has(entry.id))) ids.push(id);
+    if (!ids.length) return;
+    // In the trash or not: whoever could read a page has to hear that it went there.
+    const chains = new Map([...getPageChains(db, ids)].map(([id, chain]) => [id, chain.map((entry) => ({ ...entry, deletedAt: null }))]));
+    const users = new Set(shares.map(({ userId }) => userId));
+    const roleOf = withoutTokenScope(() => pageRolesFromChains(db, users, chains));
+    for (const [id, chain] of chains) for (const userId of users) if (roleOf(userId, id)) tell(userId, chain[0]!.workspaceId);
+  };
+
   const flush = () => {
     admitted = new Map();
     try {
@@ -99,7 +154,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
   const deliver = () => {
     if (timer) clearTimeout(timer);
     timer = null;
-    const spaces = [...changedSpaces];
+    const tree = [new Set(changedSpaces), new Set(createdPages), new Set(changedPlaces), new Set(carriedAlong)] as const;
     const renamed = [...renamedSpaces];
     const lockedPages = [...changedPages];
     const files = [...changedFiles];
@@ -107,8 +162,9 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     const surfaces = [...changedSurfaces];
     changedSurfaces.clear();
     createdRows.clear();
-    const filePages = [...createdFiles];
-    createdFiles.clear();
+    createdPages.clear();
+    changedPlaces.clear();
+    carriedAlong.clear();
     changedSpaces.clear();
     renamedSpaces.clear();
     changedPages.clear();
@@ -118,40 +174,11 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     const commented = [...changedComments];
     changedComments.clear();
     if (!clients.size) return changedUsers.clear();
-    const audience = sqlite.prepare(
-      `SELECT user_id AS userId FROM effective_workspace_members WHERE workspace_id = ?
-       UNION SELECT pp.user_id FROM effective_page_permissions pp JOIN pages p ON p.id = pp.page_id WHERE p.workspace_id = ?`,
-    );
     const members = sqlite.prepare("SELECT DISTINCT user_id AS userId FROM effective_workspace_members WHERE workspace_id = ?");
     for (const id of renamed) for (const { userId } of members.all(id) as { userId: string }[]) changedUsers.add(userId);
     const users = [...changedUsers];
     changedUsers.clear();
-    if (spaces.length) {
-      const barrier = guestBarrier(db, clients.keys());
-      for (const workspaceId of spaces) {
-        for (const { userId } of audience.all(workspaceId, workspaceId) as { userId: string }[]) {
-          if (clients.has(userId) && !barrier.refused(userId, workspaceId)) send(userId, { type: "pages", workspaceId });
-        }
-      }
-    }
-    // The trigger fires before commit. Send a hint only if the new page survived the transaction.
-    // A new page has no share of its own yet: whoever can read one of the pages added under a parent can read them all,
-    // so a batch (an import, a copy) is checked once per parent and open tab, not once per page.
-    const placeOf = sqlite.prepare("SELECT workspace_id AS workspaceId, parent_id AS parentId FROM pages WHERE id = ?");
-    const fileParents = new Map<string, { workspaceId: string; pageId: string }>();
-    for (const pageId of filePages) {
-      const row = placeOf.get(pageId) as { workspaceId: string; parentId: string | null } | undefined;
-      const key = row && `${row.workspaceId}/${row.parentId ?? ""}`;
-      if (row && key && !fileParents.has(key)) fileParents.set(key, { workspaceId: row.workspaceId, pageId });
-    }
-    for (const userId of clients.keys()) {
-      const told = new Set<string>();
-      for (const { workspaceId, pageId } of fileParents.values()) {
-        if (told.has(workspaceId) || !withoutTokenScope(() => getPageRole(db, userId, pageId))) continue;
-        told.add(workspaceId);
-        send(userId, { type: "pages", workspaceId });
-      }
-    }
+    if (tree.some((ids) => ids.size)) tellOfPages(...tree);
     for (const userId of users) send(userId, { type: "access" });
     for (const pageId of lockedPages) {
       const found = reach(pageId);
@@ -245,11 +272,13 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     }
     const queues: Record<string, Set<string>> = {
       space: changedSpaces,
-      "new-page": changedSpaces,
+      "new-page": createdPages,
+      place: changedPlaces,
+      carried: carriedAlong,
       renamed: renamedSpaces,
       page: changedPages,
       row: createdRows,
-      "file-page": createdFiles,
+      "file-page": createdPages,
       file: changedFiles,
       surface: changedSurfaces,
       comments: changedComments,
@@ -311,16 +340,20 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       BEGIN SELECT nibloft_changed('user', NEW.entity_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_page_insert AFTER INSERT ON main.pages WHEN NEW.kind NOT IN ('row', 'block')
       BEGIN SELECT nibloft_changed(
-        CASE WHEN NEW.page_type IS NOT NULL AND NEW.page_type <> 'document' THEN 'file-page' ELSE 'new-page' END,
-        CASE WHEN NEW.page_type IS NOT NULL AND NEW.page_type <> 'document' THEN NEW.id ELSE NEW.workspace_id END); END;
+        CASE WHEN NEW.page_type IS NOT NULL AND NEW.page_type <> 'document' THEN 'file-page' ELSE 'new-page' END, NEW.id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_typed_row_insert AFTER INSERT ON main.pages
       WHEN NEW.kind = 'row' AND NEW.page_type IS NOT NULL AND NEW.page_type <> 'document'
       BEGIN SELECT nibloft_changed('row', NEW.id); END;
+    -- A new order moves every page after the one dragged: it is a change of the page they are in, not of each of them.
     CREATE TEMP TRIGGER IF NOT EXISTS live_page_update AFTER UPDATE OF ${tree} ON main.pages
       WHEN NEW.kind NOT IN ('row', 'block') OR OLD.kind NOT IN ('row', 'block')
-      BEGIN SELECT nibloft_changed('space', OLD.workspace_id), nibloft_changed('space', NEW.workspace_id); END;
+      BEGIN SELECT nibloft_changed('space', OLD.workspace_id), nibloft_changed('space', NEW.workspace_id),
+        nibloft_changed('place', CASE WHEN OLD.title IS NOT NEW.title OR OLD.icon IS NOT NEW.icon OR OLD.parent_id IS NOT NEW.parent_id
+          OR OLD.deleted_at IS NOT NEW.deleted_at OR OLD.workspace_id IS NOT NEW.workspace_id OR OLD.kind IS NOT NEW.kind THEN NEW.id ELSE NEW.parent_id END),
+        nibloft_changed('place', CASE WHEN OLD.parent_id IS NOT NEW.parent_id THEN OLD.parent_id END),
+        nibloft_changed('carried', CASE WHEN OLD.deleted_at IS NOT NEW.deleted_at OR OLD.workspace_id IS NOT NEW.workspace_id THEN NEW.id END); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_page_delete AFTER DELETE ON main.pages WHEN OLD.kind NOT IN ('row', 'block')
-      BEGIN SELECT nibloft_changed('space', OLD.workspace_id); END;
+      BEGIN SELECT nibloft_changed('space', OLD.workspace_id), nibloft_changed('place', OLD.parent_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_page_lock AFTER UPDATE OF locked ON main.pages WHEN OLD.locked IS NOT NEW.locked
       BEGIN SELECT nibloft_changed('page', NEW.id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_surface_update AFTER UPDATE OF seq ON main.surface_heads WHEN OLD.seq <> NEW.seq
@@ -438,7 +471,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     connect, send, stop, flush, answeredTo, routeRowCreationSeparately, routePageCreationSeparately,
     accessChanged: (userId: string) => changed("user", userId),
     rowCreated: (id: string) => changed("row", id),
-    pageCreated: (workspaceId: string) => changed("space", workspaceId),
+    pageCreated: (id: string) => changed("new-page", id),
   };
 }
 
