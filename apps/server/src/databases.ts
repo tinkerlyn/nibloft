@@ -304,7 +304,8 @@ export function collectPeople(
  * them: a public link may publish only part of a database.
  */
 export type CanRead = ((pageId: string) => boolean) & { row?: (databaseId: string, rowId: string) => boolean };
-export type ProjectRow = (row: DatabaseRow, properties: DatabaseProperty[]) => void;
+/** `databaseId`: of a related row; the asker knows that of the others. */
+export type ProjectRow = (row: DatabaseRow, properties: DatabaseProperty[], databaseId?: string) => void;
 
 export const loadDatabase = (...input: Parameters<typeof loadDecided>): DatabaseData => loadDecided(...input).data;
 
@@ -497,7 +498,7 @@ export function enrichRows(
         return { properties, rows: ids?.size ? listRowPages(db, databaseId, ids.size <= 500 ? { ids: [...ids] } : {}).flatMap((r) => (ids.has(r.id) ? toRow(r, properties) : [])) : [] };
       })();
       const targetRows = canRead.row ? loadedRows.filter((row) => canRead.row!(databaseId, row.id)) : loadedRows;
-      if (project) for (const row of targetRows) project(row, props);
+      if (project) for (const row of targetRows) project(row, props, databaseId);
       // Formulas of either database may read these rows' relations.
       if (properties.some((p) => p.type === "formula") || props.some((p) => p.type === "formula")) keepReadableRelations(db, props, targetRows, canRead);
       const columns = relatedFormulas(derived, databaseId, props, parseCached);

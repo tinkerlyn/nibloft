@@ -651,7 +651,8 @@ it("keeps a fourth account served while three accounts each hold their entire ba
 }, 30_000);
 
 it("protects persisted selections for ten minutes after a restart", async () => {
-  INDEX_LIMITS.accountFrames = 2;
+  // The copy of one row: its schema, the presentation document and the row.
+  INDEX_LIMITS.accountFrames = 3;
   const { owner } = await largeDatabase(2, 2, 1);
   const device = await reusableSession(owner);
   const old = { databaseId: "B", rowId: "b0" };
@@ -700,7 +701,7 @@ it("charges the new frame count when an existing index grows or shrinks", async 
   const rowOnly = { ...params, rowId: "b0" };
   const baseline = await snapshot(read, params);
   const count = baseline.frames.size;
-  INDEX_LIMITS.accountFrames = count + 2;
+  INDEX_LIMITS.accountFrames = count + 3;
   const headCount = () => app.db.$client.prepare("SELECT frame_count FROM mobile_database_index_heads").pluck().get();
 
   const added = await owner.post("/api/databases/B/rows", {});
@@ -722,8 +723,8 @@ it("charges the new frame count when an existing index grows or shrinks", async 
 });
 
 it.each([
-  { cap: "account", accountFrames: 4, processFrames: 16 },
-  { cap: "process", accountFrames: 16, processFrames: 6 },
+  { cap: "account", accountFrames: 6, processFrames: 24 },
+  { cap: "process", accountFrames: 24, processFrames: 9 },
 ])("protects recently polled selections and evicts only the coldest at the $cap cap", async ({ accountFrames, processFrames }) => {
   const limits = { ...INDEX_LIMITS };
   Object.assign(INDEX_LIMITS, { accountFrames, processFrames });

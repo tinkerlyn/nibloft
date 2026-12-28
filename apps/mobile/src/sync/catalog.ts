@@ -3,6 +3,7 @@ import { confirmsPersonalOrigin, documentEditsHeld, fenceCatalogDocuments, fence
 import { acceptCatalogInk, invalidateInk, purgeInk, purgeSourceInk } from "../ink/sync/cache";
 import { removeSavedSearchAuthority } from "../library/savedSearchCommands";
 import { clearLibraryLinks, fenceLibraryScope, removeLibraryPage } from "../library/links";
+import { presentationCommandSql } from "../database/presentation/command";
 import { propertyCommandSql } from "../database/schema/definition";
 import { viewCommandSql } from "../database/view-config/command";
 import { clearDatabaseProjections, purgeDatabasePage, revokeDatabaseGrants } from "../database/model/purge";
@@ -521,7 +522,7 @@ function* clearVisibleReceipts(tx: WriteTransaction): Task<void> {
   const other = `(json_extract(command, '$.type') IN ('row.create', 'row.setCells') OR (json_extract(command, '$.type') = 'page.deletePermanently' AND EXISTS (
       SELECT 1 FROM sync_frames, json_each(frame, '$.trash.pages') AS entry
       WHERE sync_frames.key = 'sidebar' AND json_extract(entry.value, '$.id') = json_extract(command, '$.payload.id')
-    )) OR ${viewCommandSql} OR ${propertyCommandSql}
+    )) OR ${viewCommandSql} OR ${propertyCommandSql} OR ${presentationCommandSql}
     OR json_extract(command, '$.type') GLOB 'savedSearch.*'
     OR json_extract(effect, '$.personal.pageId') IS NOT NULL)`;
   // Keep the single gallery acknowledgment until explicitly dismissed. It has no optimistic page.

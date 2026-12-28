@@ -18,6 +18,7 @@ const report = { ...page("report"), kind: "row" as const, parentId: database.id 
 const scope = { ...selection, rowId: report.id };
 const pin = { kind: "page", id: report.id } as const;
 const schema = { type: "schema", databaseId: database.id, role: "full", properties: [amount] } as const;
+const standard = { type: "presentation", databaseId: database.id, version: 0, document: null } as const;
 const localRow = row(report.id, null, { amount: 4 });
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -34,7 +35,7 @@ async function setup({ hidden = false, pageType = null }: { hidden?: boolean; pa
   await catalog(f.replica, [space(), database, target, { ...report, id: "sibling" }, page("cached")]);
   const selected: RowFrame = { ...localRow, row: { ...localRow.row, pageType: pageType ?? "document" } };
   const entry = { ...schema, properties: [...schema.properties] };
-  const projection = fakeProjection([entry, selected]);
+  const projection = fakeProjection([entry, standard, selected]);
   projection.generation(generation);
   const transport = { session: vi.fn(async () => "session"), page: vi.fn(projection.transport.page) };
   const db = new DatabaseReplica(f.replica, transport);
@@ -62,7 +63,7 @@ async function setup({ hidden = false, pageType = null }: { hidden?: boolean; pa
 
 it("reuses readable parent coverage and makes no row or sibling request for an explicit row pin", async () => {
   const f = await setup();
-  f.projection.snapshot(database.id, [f.entry, f.selected, row("sibling", report.id, { amount: 10 })]);
+  f.projection.snapshot(database.id, [f.entry, standard, f.selected, row("sibling", report.id, { amount: 10 })]);
   await f.db.follow(selection);
   expect(await f.db.refresh(selection)).toBe("current");
   f.transport.page.mockClear();
@@ -75,13 +76,13 @@ it("reuses readable parent coverage and makes no row or sibling request for an e
 
 it("refreshes an individual pin after reusing an unpinned parent's properties", async () => {
   const f = await setup();
-  f.projection.snapshot(database.id, [f.entry, f.selected, row("sibling", report.id, { amount: 10 })]);
+  f.projection.snapshot(database.id, [f.entry, standard, f.selected, row("sibling", report.id, { amount: 10 })]);
   await f.db.follow(selection);
   expect(await f.db.refresh(selection)).toBe("current");
   f.transport.page.mockClear();
   await f.pinAndWait();
   expect(f.transport.page).not.toHaveBeenCalled();
-  f.projection.snapshot(database.id, [f.entry, row(report.id, null, { amount: 42 })]);
+  f.projection.snapshot(database.id, [f.entry, standard, row(report.id, null, { amount: 42 })]);
   f.projection.next([], 2);
   f.network("offline");
   f.tick(refreshAfter);
@@ -116,10 +117,10 @@ it("suspends a refused row original across a cold reopen without touching an ind
   f.wire.manifest = async ({ pageId }) => [original(pageId === report.id ? "embedded" : "unrelated")];
   f.wire.chunk = async () => ({ bytes, restart: false });
   const sibling = { ...selection, rowId: "sibling" };
-  f.projection.snapshot(database.id, [f.entry, row("sibling", null, { amount: 10 })]);
+  f.projection.snapshot(database.id, [f.entry, standard, row("sibling", null, { amount: 10 })]);
   await f.db.follow(sibling);
   expect(await f.db.refresh(sibling)).toBe("current");
-  f.projection.snapshot(database.id, [f.entry, f.selected]);
+  f.projection.snapshot(database.id, [f.entry, standard, f.selected]);
   await f.queue.pin({ kind: "page", id: "cached" }, true);
   await f.pinAndWait();
   expect(await f.queue.readAsset(report.id, "embedded")).toBeTruthy();
@@ -184,13 +185,13 @@ it("fences an in-flight manifest at row grant reset and accepts a fresh manifest
 
 it("acquires an explicit pin after the inherited source grant is released", async () => {
   const f = await setup();
-  f.projection.snapshot(database.id, [f.entry, f.selected, row("sibling", report.id, {})]);
+  f.projection.snapshot(database.id, [f.entry, standard, f.selected, row("sibling", report.id, {})]);
   await f.queue.pin({ kind: "space", id: "w" }, true);
   await f.queue.settled();
   expect(f.transport.page.mock.calls.every(([target]) => target.rowId === undefined)).toBe(true);
   await f.pinAndWait();
   await f.queue.pin({ kind: "space", id: "w" }, false);
-  f.projection.snapshot(database.id, [f.entry, f.selected]);
+  f.projection.snapshot(database.id, [f.entry, standard, f.selected]);
   f.transport.page.mockClear();
   await f.db.unfollow(selection);
   await f.queue.settled();
@@ -258,7 +259,7 @@ it("keeps typed properties while a missing notebook body adapter prevents readin
 it("keeps a Files cell incomplete when the authorized manifest omits its object", async () => {
   const f = await setup();
   f.entry.properties.push(property("file", "file"));
-  f.projection.snapshot(database.id, [f.entry, row(report.id, null, { amount: 4, file: [{ id: "outside", name: "Outside.txt" }] })]);
+  f.projection.snapshot(database.id, [f.entry, standard, row(report.id, null, { amount: 4, file: [{ id: "outside", name: "Outside.txt" }] })]);
   await f.pinAndWait();
   expect(f.calls.chunks).toEqual([]);
   expect(f.calls.manifests.every((id) => id === report.id)).toBe(true);
@@ -288,6 +289,7 @@ it.each(["unpin", "retry", "delete"] as const)("fences a paged continuation and 
     expect(f.transport.page.mock.calls.map(([target, , , cursor]) => [target, !!cursor])).toEqual([
       [scope, false],
       [scope, false],
+      [scope, true],
       [scope, true],
     ]);
     expect(f.status()).toEqual({ status: "ready" });
@@ -319,7 +321,7 @@ it("keeps a newer foreground result when the background response arrives late", 
   const f = await setup();
   f.transport.page.mockImplementationOnce(async (...args) => {
     const staged = await f.projection.transport.page(...args);
-    f.projection.snapshot(database.id, [f.entry, row(report.id, null, { amount: 99 })]);
+    f.projection.snapshot(database.id, [f.entry, standard, row(report.id, null, { amount: 99 })]);
     f.projection.next([], 2);
     await f.db.followForViewing(scope);
     expect(await f.db.refresh(scope)).toBe("current");
@@ -353,14 +355,16 @@ it("updates only the row scope and preserves the document and independently auth
   expect(f.status()).toEqual({ status: "incomplete", reason: "dependency_unavailable" });
 });
 
-it.each(["foreign row", "wrong schema", "wrong type"] as const)("rejects a scoped response with a %s", async (failure) => {
+it.each(["foreign row", "wrong schema", "wrong type", "missing presentation"] as const)("rejects a scoped response with a %s", async (failure) => {
   const f = await setup();
   const frames =
     failure === "foreign row"
-      ? [f.entry, f.selected, row("sibling", null, {})]
+      ? [f.entry, standard, f.selected, row("sibling", null, {})]
       : failure === "wrong schema"
-        ? [{ ...f.entry, databaseId: "foreign" }, f.selected]
-        : [f.entry, { ...f.selected, row: { ...f.selected.row, pageType: "notebook" as const } }];
+        ? [{ ...f.entry, databaseId: "foreign" }, standard, f.selected]
+        : failure === "missing presentation"
+          ? [f.entry, f.selected]
+          : [f.entry, standard, { ...f.selected, row: { ...f.selected.row, pageType: "notebook" as const } }];
   f.projection.snapshot(database.id, frames);
   await f.pinAndWait();
   expect(await f.selections()).toEqual([]);
@@ -372,7 +376,7 @@ it("rechecks the selected row manifest when a refreshed Files cell adds an attac
   const f = await setup();
   const bytes = Uint8Array.of(1, 2, 3);
   f.entry.properties.push(property("file", "file"));
-  f.projection.snapshot(database.id, [f.entry, f.selected]);
+  f.projection.snapshot(database.id, [f.entry, standard, f.selected]);
   let granted = false;
   f.wire.manifest = vi.fn(async () => (granted ? [{ id: "evidence", size: bytes.length, hash: hash(bytes), reason: null }] : []));
   f.wire.chunk = vi.fn(async () => ({ bytes, restart: false }));

@@ -28,6 +28,7 @@ import type {
 } from "@nibloft/shared";
 import { atLeast } from "@nibloft/shared";
 import type { SetPropertyMeaning } from "@nibloft/shared/property-meanings";
+import type { PresentationState } from "@nibloft/shared/presentation";
 import { api, apiIfChanged, apiWithSource, createRow, jsonRowType } from "../lib/api";
 import { isQueuedAccessRefusal, observeQueuedPageAccess, sendOrQueue, useOfflineQueue, withQueuedChanges } from "../lib/offline";
 import { hasPageAccessLoss } from "../lib/offline-authorization";
@@ -35,6 +36,7 @@ import { toastError } from "../components/Toasts";
 import { useChangePolling } from "../lib/live-stream";
 import { noteRead, readMark, readSince } from "../lib/reads";
 import { busyRetry, pollingAfter } from "../lib/busy-read";
+import { keepPresentation } from "./presentation";
 
 export const dbKey = (id: string) => ["database", id] as const;
 /** A linked view's copy: the same database with that block's views (refreshed along with the database's key). */
@@ -97,10 +99,11 @@ export const databaseQuery = (id: string, owner?: ViewOwner | null) =>
     queryKey: linkedKey(id, owner) as readonly string[],
     queryFn: async ({ client, queryKey }) => {
       const current = client.getQueryData<DatabaseData>(queryKey);
-      const res = await apiIfChanged<{ database: DatabaseData }>(`/databases/${id}${linkedQuery(owner)}`, current && versions.get(current));
+      const res = await apiIfChanged<{ database: DatabaseData; presentation?: PresentationState }>(`/databases/${id}${linkedQuery(owner)}`, current && versions.get(current));
       // Unchanged: the same object, so nothing renders again (or the one changed here in the meantime).
       const kept = client.getQueryData<DatabaseData>(queryKey);
       if (!res.data) return kept ?? current!;
+      if (res.data.presentation) keepPresentation(client, id, res.data.presentation);
       // Without network, a saved cell doesn't go back to what it was; rows no longer accessible are left out as ever.
       if (res.fromOffline && kept && savedSince.has(kept) && !kept.rows.some((row) => hasPageAccessLoss(row.id))) return kept;
       if (res.etag) versions.set(res.data.database, res.etag);

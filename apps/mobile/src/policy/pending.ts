@@ -137,6 +137,8 @@ function requirements({ command, effect }: Edit, pages: ReadonlyMap<string, Page
         page(command.payload.id, "editor", command.payload.databaseId),
         ...Object.values(effect.twinProperties ?? {}).map(({ databaseId }) => page(databaseId, "viewer")),
       ];
+    case "presentation.update":
+      return [page(command.payload.databaseId)];
     case "view.create":
     case "view.update":
     case "view.delete":

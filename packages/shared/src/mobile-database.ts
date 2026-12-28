@@ -4,6 +4,7 @@ import type { EvaluationInput, EvaluationRelatedDatabase, EvaluationRow } from "
 import type { Locale } from "./i18n/index.js";
 import type { PageRole } from "./pages.js";
 import { mobileCatalogClockSchema } from "./mobile-catalog.js";
+import type { PresentationState } from "./presentation.js";
 
 export const MOBILE_DATABASE_MAX_LIMIT = 500;
 export const mobileDatabaseCursorSchema = z.strictObject({
@@ -93,6 +94,8 @@ export type MobileDatabaseFrame =
       linked?: { pageId: string; blockId: string; canEditViews: boolean; inherited: boolean };
     }
   | { type: "view"; view: DatabaseViewInfo }
+  /** Always sent, `document` null for the standard page. `version` null: a part of it, for somebody who can't read the whole database. */
+  | ({ type: "presentation"; databaseId: string } & PresentationState)
   | {
       type: "row";
       after: string | null;
@@ -155,7 +158,8 @@ export function mobileDatabaseRowOrder<Row extends { after: string | null }>(row
 export function mobileDatabaseFrameKey(frame: MobileDatabaseFrame): string {
   switch (frame.type) {
     case "schema":
-      return "schema";
+    case "presentation":
+      return frame.type;
     case "view":
       return JSON.stringify([frame.type, frame.view.id]);
     case "row":

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { and, eq, sql } from "drizzle-orm";
@@ -34,6 +34,7 @@ import {
   refreshMobileStorageReservation,
   storageUsage,
 } from "../src/storage-quota.js";
+import { addMobileMigrations } from "./old-migrations.js";
 
 const studio = { kind: "team", id: "studio" } as const;
 const refused = expect.objectContaining({ code: "storage_limit", statusCode: 413 });
@@ -698,7 +699,7 @@ it("upgrades from 0085 with everyone's current files and no allocations", () => 
   mkdirSync(join(migrations, "meta"), { recursive: true });
   writeFileSync(join(migrations, "0085_team_plugin_allowlist.sql"), earlier.join("\n--> statement-breakpoint\n"));
   writeFileSync(join(migrations, "meta/_journal.json"), JSON.stringify({ ...journal, entries: [journal.entries[last]] }));
-  symlinkSync(join(bundled, "mobile"), join(migrations, "mobile"));
+  addMobileMigrations(migrations, journal.entries.slice(0, last + 1));
 
   db.$client.close();
   vi.stubEnv("MIGRATIONS_DIR", migrations);

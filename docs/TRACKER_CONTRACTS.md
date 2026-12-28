@@ -24,7 +24,7 @@ with it. A package that has to deviate changes this page in the same pull reques
 | Format | Types and schemas | Stored in |
 | --- | --- | --- |
 | Meanings of columns | `@nibloft/shared/property-meanings` | the column's settings, `database_properties.config` |
-| Presentation document | `@nibloft/shared/presentation` | table `database_presentations` (C3.1) |
+| Presentation document | `@nibloft/shared/presentation` | table `database_presentations` |
 | Row keys | `@nibloft/shared/row-keys` | tables `id_counters` and `item_keys` (C1.1) |
 | Change record and events | `@nibloft/shared/row-events` | tables `row_changes` (C9.1) and `events` (C22) |
 | Filter tree | `@nibloft/shared/filter-tree` | the view's settings, `database_views.config` |
@@ -178,7 +178,9 @@ section  { id, kind, title, folded, when?, … }
 - An id that no longer exists is skipped when reading and stays stored: deleting a column doesn't rewrite the
   document.
 - **A layout is not protection.** A property hidden by a condition still reaches people who may read the row. Public
-  pages are different: there the server evaluates the conditions and sends only what is visible.
+  pages are different: there the server evaluates the conditions and sends only what is visible. A hidden value still
+  decides which rows a public view shows and in which order, though the value itself is never sent: C3.2 decides whether
+  it stays so.
 
 **Decisions**
 
@@ -206,13 +208,22 @@ do. The copy starts at version 1. File exports don't contain it.
 **Partial readers** get a narrowed document with `version: null`, so that a hidden change can't be noticed and nothing
 can be saved over it: conditions with readable ids only; without sections, layouts and columns that then depend on
 nothing readable, and without sections of an unknown kind, whose ids nobody can check. The answer is
-`GET /api/databases/:id/presentation?row=…`, open to readers of the database or of that row.
+`GET /api/databases/:id/presentation?row=…`, open to readers of the database or of that row. One function decides what
+somebody gets, for the route, the device and live events: `presentationFor` in `apps/server/src/presentations.ts`.
+
+**In the browser.** `GET /api/databases/:id` carries the document beside the database, as `presentation`. Otherwise the
+first row opened from a table would wait for another request (31 ms more on a connection with a delay of 50 ms). A row
+opened by its address asks for it at the same time as for its cells, which costs nothing. The event
+`{ type: "presentation", pageId, databaseId }` tells of a change; a partial reader gets it, with the id of a row they can
+read, only when their part changed.
 
 **iPad.** A frame `{ type: "presentation", databaseId, version, document }` in every copy of a database, with `null`
-when there is none. Changed offline by the command `presentation.update` with the payload `{ document }`. What it is based
-on stands in `base.presentation`, as in every other command, not in the payload: a revision that stands for the version,
-or `{ commandId }` of the earlier command. So a second change made offline names the first one and needs no guess at the
-version it will have. On a conflict it appears in "Not sent".
+when there is none. Changed offline by the command `presentation.update` with the payload `{ databaseId, document }`.
+The server checks the document with its schema when it carries the command out: the command's own schema is in the web
+app's start files, and a wrong document is refused alone, not with everything sent along with it. What the change is
+based on stands in `base.presentation`, as in every other command, not in the payload: a revision that stands for the
+version, or `{ commandId }` of the earlier command. So a second change made offline names the first one and needs no
+guess at the version it will have. On a conflict it appears in "Not sent".
 
 **Filled in by** C3.1 (table, route, frame, command), C3.2 (`properties`, conditions), C4.2 (header), C4.3 (tabs,
 sections), C5 (several layouts, `view`), C7 (pages outside databases: a space as a second kind of owner).
@@ -515,8 +526,8 @@ The server names the version it speaks and the lowest one it accepts; the app ha
 
 - **A release that changes frames or commands raises the version by one, once, and sets all four numbers to it**:
   `contractVersion` and `minContractVersion` in `apps/server/src/mobile/discovery.ts` and in
-  `apps/mobile/src/connection/discovery.ts`. *Decision:* the plan names the server's two only. The app accepts version
-  1 today, so a newer app would go on with an older server.
+  `apps/mobile/src/connection/discovery.ts`. *Decision:* the plan names the server's two only. The app has to
+  refuse an older server too, or it would wait for frames that never come.
 - Nothing is adapted for an older app: it says that it must be updated. The server is deployed first, then the app is
   given out.
 - After such an update the app loads its copy again completely, without a new sign-in.
@@ -675,6 +686,7 @@ same time.
 
 - **Migrations are merged one after another.** Drizzle skips a migration without any message if it is merged later but
   has an earlier `when`. So the later package generates its migration again after the earlier one is merged. The device
-  journal has its own names and checksums; both are checked. The app's own database on the iPad has migrations too, and
-  the same holds for them.
+  journal has its own names and checksums; both are checked. A device migration that needs a table of a new main migration
+  gets a line in `apps/server/test/old-migrations.ts`, else the tests that upgrade from older servers fail. The app's own
+  database on the iPad has migrations too, and the same holds for them.
 - **One evaluator revision and one step of the device contract per release.**

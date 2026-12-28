@@ -1578,6 +1578,8 @@ export const it: Catalogue = {
   "error.unknownOption": "Opzione sconosciuta per «{name}».",
   "error.unknownPerson": "Persona sconosciuta per «{name}».",
   "error.personUnavailable": "Una persona scelta per «{name}» non può più essere scelta qui. Scegli un'altra persona.",
+  "error.presentationChanged": "Qualcuno ha modificato la disposizione di queste pagine nel frattempo. Carica la sua versione prima di salvare la tua.",
+  "error.presentationReference": "La disposizione indica qualcosa che non esiste in questo database. Ricaricala e scegli di nuovo.",
   "error.unknownProperty": "Colonna sconosciuta.",
   "error.unknownRow": "Riga sconosciuta per «{name}».",
   "error.unknownSetting": "Impostazione sconosciuta: {key}.",

@@ -12,6 +12,7 @@ import { readerKeys } from "./reader";
 import { dispatchPluginLive } from "../plugins/registry";
 import { flush } from "./offline";
 import { dbKey } from "../database/hooks";
+import { presentationKey } from "../database/presentation";
 import { commentsKey } from "../comments/queries";
 import { refreshClientPolicy } from "./client-policy";
 
@@ -28,6 +29,7 @@ type LiveEvent =
   | { type: "access" }
   | { type: "page"; pageId: string }
   | { type: "database"; pageId: string; edits?: string[] }
+  | { type: "presentation"; pageId: string; databaseId: string }
   | { type: "comments"; pageId: string }
   | { type: "annotations"; attachmentId: string }
   | { type: "plugin"; pluginId: string; data: unknown };
@@ -122,6 +124,7 @@ export function refreshGrantAccess(qc: QueryClient) {
     qc.resetQueries({ queryKey: teamWorkspacesKey }),
     qc.invalidateQueries({ queryKey: ["page"] }),
     qc.invalidateQueries({ queryKey: ["file-info"] }),
+    qc.invalidateQueries({ queryKey: ["presentation"] }),
     // The people and groups one sees are those one shares something with.
     qc.invalidateQueries({ queryKey: keys.users }),
     qc.invalidateQueries({ queryKey: keys.groups }),
@@ -205,6 +208,7 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
       // The events of these may have been missed, and named them to others. All is read now.
       forgetEdits();
       void reread(qc, ["database"]);
+      void reread(qc, ["presentation"]);
       void reread(qc, ["comments"]);
     };
     const onError = () => {
@@ -233,7 +237,8 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
       // Not the page: only what it lists.
       else if (event.type === "database") {
         if (!isOwnEdit(event.edits)) rereadDatabase(qc, event.pageId);
-      } else if (event.type === "comments") void reread(qc, commentsKey(event.pageId));
+      } else if (event.type === "presentation") void reread(qc, presentationKey(event.databaseId));
+      else if (event.type === "comments") void reread(qc, commentsKey(event.pageId));
       // Annotations of a file changed: a reader showing it asks for what changed since its cursor (reader/annotations.ts).
       else if (event.type === "annotations")
         void Promise.all([

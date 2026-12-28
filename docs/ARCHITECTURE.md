@@ -189,6 +189,10 @@ only `setPropertyMeaning` (`property-meanings.ts`) changes; read them with `data
 still fits. `syncTwin` (`databases.ts`) keeps both sides of a two-way relation right, and moves a row where the other
 side takes one entry. Write relation cells through `row-creation.ts`, never directly.
 
+How the pages of a database's rows are arranged is one document per database (`database_presentations`), read and saved
+as a whole through `presentations.ts`, which also decides what of it somebody gets who can only read some of the rows. No
+screen uses it yet.
+
 Keys per project, page layouts, events and rights on single rows are being added in many steps. The formats those steps
 share, and the order in which they change, are in [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md) (work in progress).
 

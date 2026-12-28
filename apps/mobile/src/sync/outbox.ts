@@ -3,6 +3,7 @@ import { galleryDestination, galleryEnvelope } from "../gallery/creation";
 import { canRetryCoverPreparation, coverRetryDelay, readCoverDraft, readPreparedCover, type CoverPreparation } from "../page-actions/covers";
 import { canEditPageTitle } from "../reuse/sidebar";
 import { isSavedSearchCommand } from "../library/savedSearchCommands";
+import { isPresentationCommand, presentationCommandSql } from "../database/presentation/command";
 import { propertyCommandSql } from "../database/schema/definition";
 import { mobileTimerLogReuseFieldsSchema } from "../reuse/timer";
 import { confirmTimerLogPrerequisite, hasTimerLogRun, releaseTimerRun } from "../plugins/timer/tracking/journal";
@@ -81,7 +82,7 @@ const pending = (entry: Entry) => entry.state === "queued" || entry.state === "s
 const change = { table: "sync_outbox" };
 
 function outboxChange(command: JournalCommand) {
-  if (isViewCommand(command)) return { ...change, key: JSON.stringify(["database-view", viewScopeKey(command.payload)]) };
+  if (isViewCommand(command) || isPresentationCommand(command)) return { ...change, key: JSON.stringify(["database-view", viewScopeKey(command.payload)]) };
   if (command.type === "row.create" || command.type === "row.setCells") {
     const { databaseId, id, values } = command.payload;
     return { ...change, key: JSON.stringify(["database-row", databaseId, id, command.type === "row.create" ? null : Object.keys(values)]) };
@@ -109,7 +110,7 @@ export function decodeOutbox(rows: EntryRow[]): Entry[] {
 
 /** The commands storage keeps as unsent work. A conflicted edit of any other kind counts as settled. */
 export const unsentCommand =
-  `state IN ('queued', 'sent') OR (state = 'not_sent' AND (reason IS NOT 'conflicted' OR ${propertyCommandSql}
+  `state IN ('queued', 'sent') OR (state = 'not_sent' AND (reason IS NOT 'conflicted' OR ${propertyCommandSql} OR ${presentationCommandSql}
     OR json_extract(command, '$.type') IN ('comment.edit', 'view.create', 'view.update', 'view.delete', 'page.setCover', 'page.setIcon')
     OR json_extract(command, '$.type') GLOB 'savedSearch.*'))`;
 export const notSentFilter = "(state = 'not_sent' OR (state = 'sent' AND reason = 'clock_skew')) AND json_extract(effect, '$.timer.log.promptSession') IS NULL";
@@ -277,7 +278,7 @@ export function* enqueueIn(
           ? mobilePageCommandSchema.parse(candidate)
           : candidate.type === "gallery.create"
             ? mobileGalleryCommandSchema.parse(candidate)
-            : isViewCommand(candidate) || candidate.type === "property.create" || candidate.type === "property.update"
+            : isViewCommand(candidate) || isPresentationCommand(candidate) || candidate.type === "property.create" || candidate.type === "property.update"
               ? parseDatabaseEdit(candidate, context?.generation)
               : mobileCommandSchema.parse(candidate);
   if (
@@ -335,13 +336,13 @@ export function* enqueueIn(
     const [space] = yield* tx.all<{ frame: string }>("SELECT frame FROM sync_frames WHERE key = ?", ["space:" + command.payload.workspaceId]);
     if (existing || !space || !galleryDestination(JSON.parse(space.frame))) throw new ConnectionError("cancelled");
   }
-  const placement = isViewCommand(command) ? viewScopeKey(command.payload) : null;
+  const placement = isViewCommand(command) || isPresentationCommand(command) ? viewScopeKey(command.payload) : null;
   for (const id of dependencyIds) {
-    // A view edit may wait behind a still-outstanding edit from the previous sign-in
+    // An edit of a view or of the presentation may wait behind a still-outstanding edit from the previous sign-in
     // in the same placement. The planner must rebind that prerequisite before sending.
     const [dependency] = yield* tx.all(
       `SELECT id FROM sync_outbox WHERE id = ? AND state <> 'not_sent' AND generation = ?
-         AND (session = ? OR (state IN ('queued', 'sent') AND ${viewCommandSql} AND ${viewScopeSql} = ?))
+         AND (session = ? OR (state IN ('queued', 'sent') AND (${viewCommandSql} OR ${presentationCommandSql}) AND ${viewScopeSql} = ?))
          UNION ALL SELECT id FROM sync_command_proofs WHERE id = ? AND generation = ? AND session = ?`,
       [id, incarnation, session, placement, id, incarnation, session],
     );
@@ -590,6 +591,10 @@ async function canReplay(
         return !!target && target.kind === "database" && (!command.payload.twoWay || (!target.locked && pageWritable(target)));
       }
       return true;
+    }
+    case "presentation.update": {
+      const database = page(command.payload.databaseId);
+      return database?.kind === "database" && !database.locked && pageWritable(database);
     }
     case "view.create":
     case "view.update":
@@ -1065,6 +1070,7 @@ export async function planBatch(
     // The device server looks up a receipt before checking current page access.
     const sidebar = isSidebarCommand(command);
     const view = isViewCommand(command);
+    const presentation = isPresentationCommand(command);
     const pageAction = isPageActionCommand(command);
     const property = command.type === "property.create" || command.type === "property.update";
     const rowEdit = command.type === "row.setCells";
@@ -1098,7 +1104,7 @@ export async function planBatch(
       continue;
     }
     const uncertain =
-      (((sidebar || view || property || pageAction || replayRow) && !lineageChanged) || (savedSearch && entry.generation === context.generation)) &&
+      (((sidebar || view || presentation || property || pageAction || replayRow) && !lineageChanged) || (savedSearch && entry.generation === context.generation)) &&
       (entry.state === "sent" || retryExact) &&
       !entry.receipt
         ? entry.wire_command
@@ -1179,7 +1185,7 @@ export async function planBatch(
         const prerequisite = byId.get(dependency);
         return (
           !proofs.has(dependency) &&
-          (!prerequisite || prerequisite.state === "not_sent" || rejected.has(dependency) || ((view || property) && prerequisite.state === "applied"))
+          (!prerequisite || prerequisite.state === "not_sent" || rejected.has(dependency) || ((view || presentation || property) && prerequisite.state === "applied"))
         );
       })
     ) {
@@ -1283,7 +1289,7 @@ export async function planBatch(
           (command.type === "comment.reply" && entry.generation === context.generation) ||
           (knownUnapplied &&
             dependencies.length > 0 &&
-            (command.type === "page.rename" || command.type === "page.move" || command.type === "row.setCells" || view))));
+            (command.type === "page.rename" || command.type === "page.move" || command.type === "row.setCells" || view || presentation))));
     // A server command batch is scoped to one route. Checking first leaves a command of the other route,
     // and the row its access check would read, to the batch that can send it.
     if (batch.length && isPersonalCommand(batch[0]!.command) !== isPersonalCommand(command)) break;
@@ -1570,7 +1576,7 @@ export async function planBatch(
       }
       rebased = { ...entry, command: { ...command, payload: { ...command.payload, values }, base, dependsOn: [...rowDependencies] } };
     }
-    if (view && !uncertain && Object.keys(editedValues(command, entry.base_values)).some((field) => !Object.hasOwn(rebased.command.base, field))) {
+    if ((view || presentation) && !uncertain && Object.keys(editedValues(command, entry.base_values)).some((field) => !Object.hasOwn(rebased.command.base, field))) {
       rejected.set(id, "edit_base_requires_review");
       continue;
     }

@@ -16,6 +16,7 @@ import { settleKeys } from "./item-keys.js";
 import { assertUnlocked } from "./locks.js";
 import { CAN_CREATE_ROOT_PAGES, pageReader, requirePageRole, requireWorkspaceRole } from "./permissions.js";
 import { getPageMeta, listDescendants, type PageMeta } from "./pages.js";
+import { copyPresentation, databasesShownIn } from "./presentations.js";
 import { beginStorageWrites, consumeStorage, pageStorageWorkspace } from "./storage-quota.js";
 
 export interface CopyTarget {
@@ -239,6 +240,9 @@ export async function copyTree(
         const { page: liveSource } = requirePageRole(tx, target.userId, p.id, "viewer");
         if (liveSource.parentId !== p.parentId || liveSource.workspaceId !== p.workspaceId || liveSource.template !== p.template) throw notFound();
       }
+      if (target.requireReadableReferences) {
+        for (const id of databases) for (const shown of databasesShownIn(tx, id)) if (!ids.has(shown)) references.add(shown);
+      }
       if (references.size) {
         const readable = pageReader(tx, target.userId, references);
         for (const id of references) if (!readable(id)) throw notFound();
@@ -318,6 +322,7 @@ export async function copyTree(
           })
           .run();
       }
+      for (const id of databases) copyPresentation(tx, target.userId, id, ids.get(id)!, remap);
       for (const f of ordinaryFiles) {
         const id = ids.get(f.id)!;
         if (!copied.has(f.id)) continue;

@@ -6,8 +6,8 @@ authorization-server metadata keeps its standard `/.well-known/` location.
 
 ```json
 {
-  "contractVersion": 2,
-  "minContractVersion": 2,
+  "contractVersion": 3,
+  "minContractVersion": 3,
   "issuer": "https://app.nibloft.com",
   "oauthMetadataUrl": "https://app.nibloft.com/.well-known/oauth-authorization-server",
   "oauthClient": { "clientId": "nibloft-ipad", "redirectUris": ["https://nibloft.com/ipad/callback"] },
@@ -37,13 +37,15 @@ authorization-server metadata keeps its standard `/.well-known/` location.
 | `instanceId` | Stable, opaque 32-character lowercase hexadecimal database identity. |
 | `version` | Running server version, identical to `/api/health`. |
 | `sourceCodeUrl` | Public link to the server's source code, identical to `/api/health`. |
-| `branding` | The sign-in page's display `name` and origin-relative `logoUrl`, or `null` for the default logo. When set, `accentColor` is a lowercase six-digit sRGB hex colour (including `#`), and `signInMessage` is a single line of public plain text up to 240 UTF-16 code units after trimming. Both are optional in contract 2. |
+| `branding` | The sign-in page's display `name` and origin-relative `logoUrl`, or `null` for the default logo. When set, `accentColor` is a lowercase six-digit sRGB hex colour (including `#`), and `signInMessage` is a single line of public plain text up to 240 UTF-16 code units after trimming. Both are optional. |
 | `operations` | The [per-area operation flags](README.md#areas-and-migration-allocations). Only a known flag set to `true` enables an operation. |
 | `pageTypes.supported` | Body type identifiers implemented by this instance. This says which formats the server understands. Mobile access to a format also requires its operation flags. |
 | `pageTypes.creatable` | The subset enabled for creation at this instance. Destination permissions, locks, lifecycle and storage or sync restrictions still apply. The authenticated `GET /api/capabilities` carries the same instance-wide lists. |
 
-Contract 2 introduces the current catalog wire shape. Servers using it advertise a minimum of 2. Clients
-that understand only contract 1 report an app upgrade during discovery. The authenticated route prefix is
+Contract 2 introduced the current catalog wire shape. Contract 3 adds columns limited to one entry
+(`single`, `meaning` and the command `property.setMeaning`), the `presentation` frame in every copy of a database, and
+the command `presentation.update`. Servers using it advertise a minimum of 3, and clients that understand
+only an earlier contract report an app upgrade during discovery. The authenticated route prefix is
 always `/api/mobile/v1`, independent of the negotiated contract.
 
 `operations.personal.timerSync` enables Timer replication, preference writes, and pause and resume.
@@ -51,7 +53,7 @@ Check it independently of `operations.personal.timer`, which also appears on ser
 original Timer state, start, stop, and log routes.
 
 `operations.personal.timerLogDestination: true` enables workspace-bound [Timer logs](../../apps/server/src/mobile/personal/README.md#timer)
-on iPad and future native phone clients. It is optional within contract 2. Capture `input.destination` when
+on iPad and future native phone clients. It is optional. Capture `input.destination` when
 authorizing the draft and preserve the original account, database and workspace on every retry. When the flag
 is absent or false, keep existing bound drafts locked. An older server may accept the field without enforcing it.
 The flag describes protocol support. Each log still requires live authorization for its original destination.
@@ -61,13 +63,13 @@ app's own form. Without it, which is the case on older servers, where an operato
 required for members, the app goes straight to the browser.
 
 Quick capture uses `operations.commands.inboxCapture`. Show the offline capture queue only when this flag
-is true. The flag is optional within contract 2.
+is true. The flag is optional.
 
 `operations.assets.fileCellUpload: true` enables [private Files cell preparation and publication](../../apps/server/src/mobile/assets/README.md#files-cells).
-It is optional within contract 2 and is checked separately from `resumableUpload`. An absent or false flag
+It is optional and is checked separately from `resumableUpload`. An absent or false flag
 leaves existing Files cells readable with the manifest and download operations. Clients should disable adding
 through the mobile API in that case and direct people to the web app. Never substitute a plain row attachment
-upload for private preparation. Older contract 2 decoders ignore the new flag and optional branding fields.
+upload for private preparation.
 
 `operations.assets.coverReplay` means the cover preparation routes take an `operationId` and return the saved result
 for an exact replay, as described in [assets](../../apps/server/src/mobile/assets/README.md#cover-images). Send the ID

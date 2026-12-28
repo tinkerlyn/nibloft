@@ -9,6 +9,7 @@ import { createSession, SESSION_COOKIE } from "../src/auth/sessions.js";
 import { loadConfig } from "../src/config.js";
 import { openDb } from "../src/db/index.js";
 import { Client } from "./helpers.js";
+import { addMobileMigrations } from "./old-migrations.js";
 
 const migrations = fileURLToPath(new URL("../migrations", import.meta.url));
 const drop = "0094_drop_feedback";
@@ -19,7 +20,7 @@ function migrationFolder(dir: string, entries: typeof journal.entries) {
   fs.mkdirSync(path.join(dir, "meta"), { recursive: true });
   for (const { tag } of entries) fs.copyFileSync(path.join(migrations, tag + ".sql"), path.join(dir, tag + ".sql"));
   fs.writeFileSync(path.join(dir, "meta/_journal.json"), JSON.stringify({ ...journal, entries }));
-  fs.symlinkSync(path.join(migrations, "mobile"), path.join(dir, "mobile"), "dir");
+  addMobileMigrations(dir, entries);
   return dir;
 }
 

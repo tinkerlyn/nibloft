@@ -19,6 +19,7 @@ import { captureScopedBackup } from "../src/scoped-backup.js";
 import { storageUsage } from "../src/storage-quota.js";
 import { Client, inviteUser, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
+import { addMobileMigrations } from "./old-migrations.js";
 
 // These tests start several servers each, on databases of their own.
 vi.setConfig({ testTimeout: 30_000 });
@@ -265,7 +266,8 @@ describe("a database of an older server", () => {
     journal.entries = journal.entries.slice(0, cutoff + 1);
     await fs.mkdir(path.join(previous, "meta"), { recursive: true });
     await fs.writeFile(path.join(previous, "meta/_journal.json"), JSON.stringify(journal));
-    for (const name of ["mobile", ...journal.entries.map(({ tag }) => `${tag}.sql`)]) await fs.symlink(path.join(migrations, name), path.join(previous, name));
+    addMobileMigrations(previous, journal.entries);
+    for (const name of journal.entries.map(({ tag }) => `${tag}.sql`)) await fs.symlink(path.join(migrations, name), path.join(previous, name));
     vi.stubEnv("MIGRATIONS_DIR", previous);
     old = openDb(server.file).$client;
     vi.unstubAllEnvs();
