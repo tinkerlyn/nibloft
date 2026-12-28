@@ -102,8 +102,9 @@ An ID column that counts by project has `numberPer`: the relation, the column th
 without a project.
 
 A filter on a relation takes the title of the linked row, or a part of it, as in the app. Given a row's id, the tools say
-so instead of finding nothing. A filter set in the app on exactly these rows is shown by `get_database` with its `rows`;
-the tools can't set one yet.
+so instead of finding nothing. For exactly one row or several, whatever they are called, a filter has `rows` instead of a
+`value`: `{ "column": "Sprint", "operator": "contains", "rows": [{ "id": "…" }] }`. `get_database` shows it in the same form,
+with the title and key of each row you can read. A filter with a part the tools don't know is refused.
 
 - **Column types:** text, number, currency, percent, date, select, multi_select, status (with its three groups), checkbox,
   url, email, phone, person, file, relation (to a database you can read; with the other side as a column there, to one

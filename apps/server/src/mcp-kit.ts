@@ -1,6 +1,14 @@
 import { z } from "zod";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
-import type { DatabaseProperty, DatabaseRow, PageDetail, RelatedRow } from "@nibloft/shared";
+import {
+  FILTER_MAX_ROWS,
+  type DatabaseProperty,
+  type DatabaseRow,
+  type FilterOperator,
+  type PageDetail,
+  type RelatedRow,
+  type ViewFilter,
+} from "@nibloft/shared";
 
 /** What the files of MCP tools share (mcp.ts and mcp-*.ts). */
 
@@ -39,7 +47,8 @@ export const cellValues = z
   .describe(
     'Cell values by column name: text, number, true/false, a date as {"start": "2026-11-15"} or {"start": "2026-11-15T09:00"}, an option name for a select or a status, a list of names for a multi-select, user ids for a person (see list_people), row ids for a relation; null empties a cell.',
   );
-export const filterSchema = z.object({
+/** Strict: a part of a condition that isn't understood would let every row through. */
+export const filterSchema = z.strictObject({
   column: z.string().describe("Column name, or $pageType with is / is_not and a page type such as document or file."),
   operator: z
     .string()
@@ -52,12 +61,20 @@ export const filterSchema = z.object({
     .describe(
       "Text, number, option name, a date (2026-11-15, today, tomorrow, one_week_ago…), between: 2026-11-01/2026-11-30; within (relative to today): this:week, this:month, past:7:day, next:2:week…; relation: a part of the linked row's title, not its id; person: a user id or me.",
     ),
+  rows: z
+    .array(z.object({ id: z.string().min(1).max(64) }))
+    .min(1)
+    .max(FILTER_MAX_ROWS)
+    .optional()
+    .describe(
+      'Relation, instead of a value: exactly these rows of the linked database, by their ids, as get_database shows such a filter ([{"id": "…"}]). contains: linked to at least one of them; not_contains: to none.',
+    ),
 });
 
 const PAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const looksLikeId = (value: unknown): value is string => typeof value === "string" && PAGE_ID.test(value);
 
-/** A relation filter compares the titles of the linked rows, so a row's id would match nothing: said instead. */
+/** A relation filter compares its value with the titles of the linked rows, so a row's id would match nothing: said instead. */
 export async function assertNotRowId(call: Call, where: string, value: unknown, related: Record<string, RelatedRow> = {}) {
   for (const id of [value].flat()) {
     if (!looksLikeId(id) || Object.values(related).some((row) => row.title.includes(id))) continue;
@@ -68,8 +85,17 @@ export async function assertNotRowId(call: Call, where: string, value: unknown, 
         () => undefined,
       ));
     const instead = title ? `the row's title, "${title}", or a part of it` : "a part of the linked row's title";
-    throw new ApiError(`${where}: "${id}" is an id, and a relation filter compares titles. Give ${instead}.`);
+    throw new ApiError(`${where}: "${id}" is an id, and a relation filter's value is compared with titles. Give ${instead}, or the id in "rows".`);
   }
+}
+
+/** A filter on exactly these rows, which only a relation can have. */
+export function exactFilter(where: string, prop: DatabaseProperty | undefined, { operator, value, rows }: z.infer<typeof filterSchema>): ViewFilter {
+  if (prop?.type !== "relation") throw new ApiError(`${where}: only a relation column can be filtered on "rows".`);
+  if (operator !== "contains" && operator !== "not_contains")
+    throw new ApiError(`${where}: "rows" goes with contains or not_contains, not with "${operator}".`);
+  if (value !== undefined && value !== null) throw new ApiError(`${where}: give "rows" or a "value", not both.`);
+  return { propertyId: prop.id, operator: operator as FilterOperator, rowIds: [...new Set(rows!.map((row) => row.id))] };
 }
 
 export const databasePath = (databaseId: string) => `/databases/${encodeURIComponent(databaseId)}`;

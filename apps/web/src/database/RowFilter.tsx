@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { keepPreviousData, queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, FileText, Target } from "lucide-react";
-import { FILTER_MAX_ROWS, t, THIS_PAGE, type DatabaseData, type DatabaseProperty, type FoundRow, type ViewFilter } from "@nibloft/shared";
+import { FILTER_MAX_ROWS, filterText, t, THIS_PAGE, type DatabaseData, type DatabaseProperty, type FoundRow, type ViewFilter } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { RowGlyph } from "../lib/icons";
 import { pageTitle } from "../lib/tree";
@@ -67,7 +67,7 @@ export function RowsPicker({
     const { value: _, rowIds: __, ...rest } = filter;
     onChange({ ...rest, ...(next.length ? { rowIds: next } : { value: null }) });
   };
-  const option = (id: string, row?: FoundRow) => (
+  const option = (id: string, row = found.data?.rows.find((r) => r.id === id), key = row?.key ?? Object.values(data.related[id]?.keys ?? {})[0]) => (
     <button
       key={id}
       type="button"
@@ -82,7 +82,10 @@ export function RowsPicker({
       ) : (
         <RowGlyph row={row ?? data.related[id]} fallback={<FileText size={14} className="shrink-0 text-neutral-400" />} />
       )}
-      <span className="min-w-0 flex-1 truncate">{row ? pageTitle(row.title) : rowName(id, data)}</span>
+      <span className="min-w-0 flex-1 truncate">
+        {key && <span className="mr-1.5 text-neutral-500 tabular-nums">{key}</span>}
+        {row ? pageTitle(row.title) : rowName(id, data)}
+      </span>
       {ids.includes(id) && <Check size={14} className="shrink-0" />}
     </button>
   );
@@ -113,7 +116,9 @@ export function RowsPicker({
 export function MakeExact({ prop, filter, onChange }: { prop: DatabaseProperty; filter: ViewFilter; onChange: (f: ViewFilter) => void }) {
   const text = String(filter.value ?? "").trim();
   const found = useQuery({ ...foundRows(prop.config.databaseId ?? "", text), enabled: !!text });
-  const row = text && found.data?.rows.length === 1 && !found.data.more ? found.data.rows[0] : undefined;
+  // The filter's text means titles: a row found by its key alone is none of them.
+  const fits = found.data?.rows.filter((row) => filterText(row.title).includes(filterText(text)));
+  const row = text && fits?.length === 1 && !found.data!.more ? fits[0] : undefined;
   if (!row) return null;
   return (
     <button

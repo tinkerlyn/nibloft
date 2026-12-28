@@ -279,6 +279,8 @@ capitals (`projectKeySchema`). A row's key is a project key, `-` and the number 
 | A relation cell | `RelatedRow.keys`. Shown is the key of the first ID column of the other database |
 | A rollup of an ID column with `numberBy` | The list holds the finished texts instead of numbers, which `rowKeyText` leaves as they are. Without `numberBy` it holds the numbers, as today |
 | The frame `relatedRow` | `raw.keys` only; the app fills in `label.keys` from it, as nothing is sent twice |
+| A row that only a filter names (C8.1) | `RelatedRow.keys` and `raw.keys`, as for the rows in cells |
+| The list of rows to choose from (`rows/search`) | `FoundRow.key`: the finished text of the first ID column, also of one that counts all rows together. It finds rows as well; present keys only |
 
 Related rows are in an answer only if the reader may read them, and their keys come with them.
 

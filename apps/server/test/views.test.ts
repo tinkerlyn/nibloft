@@ -353,6 +353,25 @@ describe("filters on exact rows", () => {
     expect(newRowValues(c, {}, { prop: relation, key: "" }).links).toEqual({});
   });
 
+  it("aren't joined by a second row for a filter on a title that fits already", () => {
+    const related = { autumn: { title: "Autumn" }, autumnBreak: { title: "Autumn break" }, spring: { title: "Spring" } };
+    const one: DatabaseProperty = { ...relation, config: { ...relation.config, single: true } };
+    const text = { propertyId: "sprint", operator: "contains" as const, value: "autumn" };
+    const links = (config: ViewConfig, key?: string, prop = relation) =>
+      newRowValues({ ...c, properties: [prop], related }, config, key ? { prop, key } : undefined).links.sprint;
+    for (const prop of [relation, one]) {
+      // A card in the column "Autumn break" of a board filtered on "contains Autumn".
+      expect(links({ filters: [text] }, "autumnBreak", prop)).toEqual(["autumnBreak"]);
+      expect(links({ filters: [text, f("contains", "autumnBreak")] }, undefined, prop)).toEqual(["autumnBreak"]);
+      expect(links({ filters: [text] }, undefined, prop)).toEqual(["autumn"]);
+      // The title isn't known: the column was asked for, the text would be a guess.
+      expect(links({ filters: [text] }, "unknown", prop)).toEqual(["unknown"]);
+    }
+    // It doesn't fit: both, where a row can have both.
+    expect(links({ filters: [text] }, "spring")).toEqual(["spring", "autumn"]);
+    expect(links({ filters: [text] }, "spring", one)).toEqual(["spring"]);
+  });
+
   it("find the row to link by its id before any title", () => {
     const rows = [
       { id: "b", title: "a" },

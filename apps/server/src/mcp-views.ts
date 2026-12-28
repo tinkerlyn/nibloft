@@ -23,7 +23,21 @@ import {
   type ViewFilter,
   type ViewType,
 } from "@nibloft/shared";
-import { ApiError, about, assertNotRowId, databasePath, filterSchema, id, json, named, nameIsFree, write, type Call, type ToolKit } from "./mcp-kit.js";
+import {
+  ApiError,
+  about,
+  assertNotRowId,
+  databasePath,
+  exactFilter,
+  filterSchema,
+  id,
+  json,
+  named,
+  nameIsFree,
+  write,
+  type Call,
+  type ToolKit,
+} from "./mcp-kit.js";
 import { column } from "./mcp-columns.js";
 
 /** The views of a database, for MCP: its own ones, not those of linked views in pages. */
@@ -63,10 +77,12 @@ export const databaseOf = async (call: Call, databaseId: string) => (await call<
 const view = (database: DatabaseData, key: string) => named(database.views, key, "view", (v) => v.name);
 
 /** A filter named by column and option names, as the view stores it. */
-async function filterOf(call: Call, database: DatabaseData, { column: key, operator, value }: z.infer<typeof filterSchema>): Promise<ViewFilter> {
+async function filterOf(call: Call, database: DatabaseData, given: z.infer<typeof filterSchema>): Promise<ViewFilter> {
+  const { column: key, operator, value } = given;
   const prop = key === PAGE_TYPE_FILTER_ID ? undefined : column(database.properties, key);
   const propertyId = prop?.id ?? PAGE_TYPE_FILTER_ID;
   const where = prop ? `The filter on "${prop.name}"` : "The filter on the page type";
+  if (given.rows) return exactFilter(where, prop, given);
   const kind = prop ? filterKind(prop, database) : "page_type";
   const op = operator as FilterOperator;
   // What the views themselves accept, tried with a value of the right shape.
@@ -175,8 +191,13 @@ export function describeView(database: DatabaseData, { id, name, type, config }:
           column: nameOf(f.propertyId),
           operator: f.operator,
           ...(f.value !== null && f.value !== undefined && { value: prop(f.propertyId)?.config.options?.find((o) => o.id === f.value)?.name ?? f.value }),
-          // Exactly these rows of the related database: without a title when the token may not read the row.
-          ...(f.rowIds && { rows: f.rowIds.map((rowId) => ({ id: rowId, title: database.related[rowId]?.title })) }),
+          // Exactly these rows of the related database: the id alone when the token may not read the row.
+          ...(f.rowIds && {
+            rows: f.rowIds.map((rowId) => {
+              const row = database.related[rowId];
+              return { id: rowId, key: Object.values(row?.keys ?? {})[0], title: row?.title };
+            }),
+          }),
         }))
       : undefined;
   const calculations = Object.entries(config.calculations ?? {});

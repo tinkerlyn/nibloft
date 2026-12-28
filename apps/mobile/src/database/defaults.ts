@@ -25,8 +25,10 @@ export function rowDefaults(
   const prop = type === "board" ? viewGroupProperty(type, properties, config) : properties.find(({ id }) => id === config.groupBy);
   const at = new Date(info.evaluatedAt);
   const now = info.timeZone ? dateFromString(dayIn(at, info.timeZone)) : at;
+  // The groups of a relation are its rows, named by their titles.
+  const related = prop?.type === "relation" ? Object.fromEntries(info.groups.map(({ key, label }) => [key, { title: label }])) : undefined;
   const prefill = newRowValues(
-    { properties, rows: [], me: accountId, page: info.schema.linked?.pageId, weekStartsOn, timeZone: info.timeZone },
+    { properties, rows: [], me: accountId, page: info.schema.linked?.pageId, related, weekStartsOn, timeZone: info.timeZone },
     config,
     prop && group !== undefined ? { prop, key: group } : undefined,
     now,

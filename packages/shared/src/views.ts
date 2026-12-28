@@ -832,13 +832,14 @@ function requiredFilters(ctx: Pick<ViewContext, "properties" | "rows">, config: 
 }
 
 export function newRowValues(
-  ctx: Pick<ViewContext, "properties" | "rows" | "me" | "page" | "weekStartsOn" | "timeZone">,
+  ctx: Pick<ViewContext, "properties" | "rows" | "me" | "page" | "weekStartsOn" | "timeZone"> & { related?: Record<string, { title: string }> },
   config: { filters?: ViewFilter[]; filterMode?: "and" | "or"; simpleFilters?: ViewFilter[] },
   group?: { prop: DatabaseProperty; key: string },
   now = new Date(),
 ): NewRowValues {
   const values: Record<string, CellValue> = {};
   const links: Record<string, string[]> = {};
+  const texts: { prop: DatabaseProperty; text: string }[] = [];
   let pageType: string | undefined;
   for (const f of requiredFilters(ctx, config)) {
     if (f.propertyId === PAGE_TYPE_FILTER_ID) {
@@ -855,8 +856,9 @@ export function newRowValues(
       if (id && !(holdsOne(prop) && values[prop.id])) values[prop.id] = pushUnique(values[prop.id] as string[] | undefined, id);
     } else if (prop.type === "relation" && op === "contains") {
       // One of several rows: don't guess which.
-      const named = f.rowIds ? namedRows(f, ctx.page) : [String(f.value).trim()];
-      if (named?.length === 1) links[prop.id] = pushUnique(links[prop.id], named[0]!);
+      const named = f.rowIds && namedRows(f, ctx.page);
+      if (!f.rowIds) texts.push({ prop, text: String(f.value).trim() });
+      else if (named?.length === 1) links[prop.id] = pushUnique(links[prop.id], named[0]!);
     } else if (prop.type === "checkbox" && (op === "checked" || op === "unchecked")) values[prop.id] = op === "checked";
     else if (NUMBER_TYPES.includes(prop.type) && (op === "eq" || op === "gte" || op === "lte")) values[prop.id] = Number(f.value);
     else if (["text", "url", "email", "phone", "plugin"].includes(prop.type) && ["is", "contains", "starts_with", "ends_with"].includes(op))
@@ -874,6 +876,14 @@ export function newRowValues(
     }
   }
   if (group?.key && group.prop.type === "relation") links[group.prop.id] = pushUnique(links[group.prop.id], group.key);
+  // "Contains Autumn" in the column "Autumn break": that row fits the text already, which may be the whole title of another.
+  const exact = new Map(Object.entries(links));
+  for (const { prop, text } of texts) {
+    const title = (id: string) => ctx.related?.[id]?.title;
+    const fits = (id: string) => title(id) === undefined || filterText(title(id)!).includes(filterText(text));
+    const rows = exact.get(prop.id);
+    if (!rows || !(holdsOne(prop) || rows.some(fits))) links[prop.id] = pushUnique(links[prop.id], text);
+  }
   if (group && canMoveBetweenGroups(group.prop.type)) values[group.prop.id] = moveToGroup(group.prop, values[group.prop.id] ?? null, "", group.key);
   return pageType ? { values, links, pageType } : { values, links };
 }

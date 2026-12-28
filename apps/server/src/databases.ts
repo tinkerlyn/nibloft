@@ -66,7 +66,7 @@ import type { PageMeta } from "./pages.js";
 import { currentLocale, t } from "@nibloft/shared";
 import { narrowDatabase } from "@nibloft/shared/narrow-database";
 import { holdsOne } from "@nibloft/shared/property-meanings";
-import { rowKeyText } from "@nibloft/shared/row-keys";
+import { rowKeyText, type RowKeys } from "@nibloft/shared/row-keys";
 import { storedPresentation } from "./stored-presentation.js";
 
 export { DATABASE_EVALUATOR_REVISION } from "@nibloft/shared";
@@ -381,23 +381,79 @@ export function namedInFilters(
       .from(pages)
       .where(liveRowsNamed(databaseId, readable))
       .all();
-    for (const { id, title, icon, pageType } of rows) named[id] = { title, icon, pageType: pageType ?? "document", databaseId };
+    const keysOf = rowKeysFor(
+      db,
+      databaseId,
+      canRead,
+      rows.map(({ id }) => id),
+    );
+    for (const { id, title, icon, pageType } of rows) {
+      const { keys } = keysOf(id);
+      named[id] = { title, icon, pageType: pageType ?? "document", databaseId, ...(keys && { keys }) };
+    }
   }
   return named;
+}
+
+/**
+ * The present keys of rows for this reader, who may read them, and `key`: the text of the first ID column they get
+ * (WEB-12, TASK-12). `ids`: only these rows; all of them is for somebody who reads the whole database.
+ */
+function rowKeysFor(db: DbLike, databaseId: string, canRead: CanRead, ids?: string[]): (rowId: string) => { keys?: RowKeys; key?: string } {
+  const all = listProperties(db, databaseId);
+  const idColumns = all.filter((p) => p.type === "unique_id");
+  if (!idColumns.length || (ids && !ids.length)) return () => ({});
+  let columns = idColumns;
+  let rows: Pick<DatabaseRow, "id" | "values" | "keys">[];
+  if (canRead.grants(databaseId) === true && !canRead.visitor) {
+    // Only the numbers: the cells of a large database take much longer to read.
+    const numbers = sql.join(
+      idColumns.map(({ id }) => sql`json_extract(${pages.props}, ${`$."${id}"`})`),
+      sql`, `,
+    );
+    rows = db
+      .select({ id: pages.id, numbers: sql<string>`json_array(${numbers})` })
+      .from(pages)
+      .where(ids ? liveRowsNamed(databaseId, ids) : liveRowOf(databaseId))
+      .all()
+      .map((row) => {
+        const cells = JSON.parse(row.numbers) as CellValue[];
+        return { id: row.id, values: Object.fromEntries(idColumns.map(({ id }, i) => [id, cells[i] ?? null])) };
+      });
+    addKeys(db, idColumns, rows, canRead);
+  } else {
+    const read = listRowPages(db, databaseId, { ids }).map((row) => toRow(row, all));
+    addKeys(db, all, read, canRead);
+    keepReadableRelations(db, all, read, canRead);
+    if (canRead.grants(databaseId) !== true) columns = narrowRelated(db, databaseId, all, read, canRead).filter((p) => p.type === "unique_id");
+    rows = read;
+  }
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const first = columns[0];
+  return (rowId) => {
+    const row = byId.get(rowId);
+    if (!row || !first) return {};
+    const keys = onlyKeys(row.keys, (id) => columns.some((p) => p.id === id));
+    const number = row.values[first.id];
+    const key = number == null ? "" : rowKeyText(first.config, number, keys?.[first.id]);
+    return { ...(keys && { keys }), ...(key && { key }) };
+  };
 }
 
 /** Rows a picker of related rows offers at once. */
 const FOUND_ROWS = 20;
 
 /**
- * The rows of a database whose title contains a text, as text filters compare it: the one with that very title first, then
- * those that begin with it, then in the order of the database. Null: this person can read none of it.
+ * The rows of a database whose title or present key (WEB-12) contains a text, as text filters compare it: the one with that
+ * very title or key first, then those that begin with it, then in the order of the database. Null: this person can read none of it.
  */
 export function findRows(db: DbLike, userId: string, databaseId: string, text: string): { rows: FoundRow[]; more: boolean } | null {
   const access = databaseAccess(db, userId, databaseId);
   if (!access) return null;
   const wanted = filterText(text);
-  const where = access.kind === "whole" ? liveRowOf(databaseId) : liveRowsNamed(databaseId, access.rows.keys());
+  const canRead = canReadAs(db, userId);
+  const readable = access.kind === "whole" ? undefined : [...access.rows.keys()];
+  const where = readable ? liveRowsNamed(databaseId, readable) : liveRowOf(databaseId);
   const rows = db
     .select({ id: pages.id, title: pages.title, icon: pages.icon, pageType: pages.pageType })
     .from(pages)
@@ -406,13 +462,18 @@ export function findRows(db: DbLike, userId: string, databaseId: string, text: s
     // Without a text the first ones do.
     .limit(wanted ? -1 : FOUND_ROWS + 1)
     .all();
+  const keysOf = rowKeysFor(db, databaseId, canRead, wanted ? readable : rows.map(({ id }) => id));
   const ranks: (typeof rows)[] = [[], [], []];
-  for (const row of rows) {
-    const title = filterText(row.title);
-    if (title.includes(wanted)) ranks[!wanted || title === wanted ? 0 : title.startsWith(wanted) ? 1 : 2]!.push(row);
-  }
+  const rank = (text: string) => (text === wanted ? 0 : text.startsWith(wanted) ? 1 : text.includes(wanted) ? 2 : 3);
+  for (const row of rows) ranks[wanted ? Math.min(rank(filterText(row.title)), rank(filterText(keysOf(row.id).key ?? ""))) : 0]?.push(row);
   const found = ranks.flat();
-  return { rows: found.slice(0, FOUND_ROWS).map((row) => ({ ...row, pageType: row.pageType ?? "document" })), more: found.length > FOUND_ROWS };
+  return {
+    rows: found.slice(0, FOUND_ROWS).map((row) => {
+      const { key } = keysOf(row.id);
+      return { ...row, pageType: row.pageType ?? "document", ...(key && { key }) };
+    }),
+    more: found.length > FOUND_ROWS,
+  };
 }
 
 /** Formulas that read the clock give another result as time passes. */

@@ -356,8 +356,8 @@ export interface DatabaseViewInfo {
   rowIds?: string[];
 }
 
-/** A row as a picker of related rows offers it (`GET /api/databases/:id/rows/search`). */
-export type FoundRow = Pick<DatabaseRow, "id" | "title" | "icon" | "pageType">;
+/** A row as a picker of related rows offers it (`GET /api/databases/:id/rows/search`). `key`: what its first ID column shows. */
+export type FoundRow = Pick<DatabaseRow, "id" | "title" | "icon" | "pageType"> & { key?: string };
 
 export interface DatabaseRow {
   id: string;

@@ -353,9 +353,14 @@ export function projectDatabase(
   if (!slice) {
     const named = Object.entries(namedInFilters(db, properties, views, canRead, result.related));
     if (relatedCount + named.length > MAX_ROWS) tooLarge();
-    for (const [id, label] of named) {
+    for (const [id, { keys, ...label }] of named) {
       relatedDetails.set(id, { shape: "[]" });
-      collected.push({ type: "relatedRow", databaseId: label.databaseId, label, raw: { id, title: label.title, values: {}, cellAccess: {} } });
+      collected.push({
+        type: "relatedRow",
+        databaseId: label.databaseId,
+        label,
+        raw: { id, title: label.title, values: {}, ...(keys && { keys }), cellAccess: {} },
+      });
     }
   }
 
