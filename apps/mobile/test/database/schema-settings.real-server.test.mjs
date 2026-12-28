@@ -350,6 +350,39 @@ it("leaves no settings of the old type behind when they and the type change offl
   expect(await w.cell(row, id)).toBe("2.5");
 }, 60_000);
 
+it("keeps the numbers per project when it changes the columns they need offline, and the keys once the project's column is gone", async () => {
+  const w = await world();
+  const project = await w.column("relation", "Project", { databaseId: w.projects });
+  const number = await w.column("unique_id", "Number", { prefix: "TASK" });
+  const key = ok(await w.browser.post(`/api/databases/${w.projects}/properties`, { type: "text", name: "Key" })).property;
+  const web = ok(await w.browser.post(`/api/databases/${w.projects}/rows`, { title: "Website", values: { [key.id]: "WEB" } })).row.id;
+  const numberBy = { relationPropertyId: project.id, keyPropertyId: key.id };
+  ok(await w.browser.put(`${w.db}/properties/${number.id}/meaning`, { numberBy }));
+  const row = await w.row("Header", { [project.id]: [web] });
+  const keys = async (id) => ok(await w.browser.get(`${w.db}/rows/${id}`)).row.keys;
+  expect(await keys(row)).toEqual({ [number.id]: "WEB-1" });
+  const { model } = await w.open();
+  w.offline();
+  await w.change(number.id, { name: "ID" });
+  await w.change(project.id, { name: "Belongs to" });
+  expect((await w.read(number.id)).config.numberBy).toEqual(numberBy);
+  await w.online();
+  expect(await w.notSent()).toEqual([]);
+  const saved = async (id) => (await w.properties()).find((property) => property.id === id);
+  expect(await saved(number.id)).toMatchObject({ name: "ID", config: { numberBy } });
+  expect(await saved(project.id)).toMatchObject({ name: "Belongs to", config: { single: true } });
+  const second = await w.row("Footer", { [project.id]: [web] });
+  expect(await keys(second)).toEqual({ [number.id]: "WEB-2" });
+  await model.refresh(w.selection);
+  w.offline();
+  await w.remove(project.id);
+  await w.online();
+  expect(await w.notSent()).toEqual([]);
+  expect(await saved(project.id)).toBeUndefined();
+  expect([await keys(row), await keys(second)]).toEqual([{ [number.id]: "WEB-1" }, { [number.id]: "WEB-2" }]);
+  expect(await keys(await w.row("Later"))).toBeUndefined();
+}, 60_000);
+
 it("adds rows offline in views that use a column whose new type waits to be sent", async () => {
   const w = await world();
   const options = ["Now", "Later"].map((name) => ({ id: name.toLowerCase(), name, color: "gray" }));

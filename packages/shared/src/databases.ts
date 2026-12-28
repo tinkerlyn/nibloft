@@ -7,6 +7,7 @@ import { VIEW_TYPES, viewFilterSchema, viewSortSchema, type ViewFilter, type Vie
 import { t } from "./i18n/index.js";
 import { buttonConfigSchema } from "./buttons.js";
 import { propertyMeaningSettingsSchema } from "./property-meanings.js";
+import type { RowKeys } from "./row-keys.js";
 
 export const PROPERTY_TYPES = [
   "title",
@@ -84,12 +85,6 @@ export function normalizeOptions(type: PropertyType, options: SelectOption[]): S
   return STATUS_GROUPS.flatMap((g) => options.filter((o) => statusGroupOf(o) === g).map((o) => ({ ...o, group: g })));
 }
 
-/** Text of a unique id: its number, after the column's prefix (TASK-12). */
-export function uniqueIdText(prop: Pick<DatabaseProperty, "config">, value: CellValue): string {
-  if (typeof value !== "number") return "";
-  return prop.config.prefix ? `${prop.config.prefix}-${value}` : String(value);
-}
-
 /** Address a phone number calls (tel:), or null when it has no digit. */
 export function phoneHref(value: string): string | null {
   const n = value.replace(/[^\d+]/g, "");
@@ -138,6 +133,8 @@ export const propertyConfigSchema = z
     single: propertyMeaningSettingsSchema.shape.single,
     /** What the column is for Nibloft, whatever its name. Read it with `rolesOf` only. */
     meaning: propertyMeaningSettingsSchema.shape.meaning,
+    /** unique_id: each project counts for itself. Set in the same way. */
+    numberBy: propertyMeaningSettingsSchema.shape.numberBy,
     /** rollup: relation of this database to follow */
     relationPropertyId: z.string().min(1).optional(),
     /** rollup: property of the related database to compute */
@@ -365,6 +362,8 @@ export interface DatabaseRow {
   icon: string | null;
   /** Values by property id, computed properties included. */
   values: Record<string, CellValue>;
+  /** Its keys (WEB-12), by ID column. Written by the server alone; see row-keys.ts. */
+  keys?: RowKeys;
   /** The row page's cover, or (for galleries) the first image of its content. */
   cover: string | null;
   coverPosition: number;
@@ -413,6 +412,8 @@ export interface RelatedRow {
   title: string;
   icon: string | null;
   databaseId: string;
+  /** Shown before the title: the first of them. */
+  keys?: RowKeys;
 }
 
 /** A database the user can link to. */

@@ -5,7 +5,7 @@ import { listProperties, listsOfOwnedRows, syncTwin } from "./databases.js";
 import type { Db, DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
 import { notFound } from "./http.js";
-import { settleKeys } from "./item-keys.js";
+import { isOwnToRow, settleKeys } from "./item-keys.js";
 import { nextPosition } from "./pages.js";
 import { inaccessibleRelations, placeRow, requireDatabase, requireRow } from "./row-creation.js";
 import { copyTree, type CopyTarget } from "./templates.js";
@@ -38,7 +38,7 @@ export function duplicateRow(
       const properties = listProperties(tx, databaseId);
       const props = (tx.select({ props: pages.props }).from(pages).where(eq(pages.id, id)).get()?.props ?? {}) as Record<string, CellValue>;
       // The copy gets its own number. Rows that belong to one row at a time (sub-items, a project's items) stay with the original.
-      const omitted = [...properties.filter((p) => p.type === "unique_id"), ...listsOfOwnedRows(tx, properties)].filter((p) => p.id in props);
+      const omitted = [...properties.filter(isOwnToRow), ...listsOfOwnedRows(tx, properties)].filter((p) => p.id in props);
       omitted.push(...inaccessibleRelations(tx, userId, properties, props));
       if (omitted.length) {
         for (const p of omitted) delete props[p.id];

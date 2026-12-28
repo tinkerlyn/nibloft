@@ -169,6 +169,15 @@ test("a formula that names a column left out is sent without its expression", ()
   assert.deepEqual(sent({ properties, rows: [{}] }), properties);
 });
 
+test("the prefix a column had before it counted by project isn't sent, that of a plain one is", () => {
+  const numberBy = { relationPropertyId: "project", keyPropertyId: "key" };
+  const properties = columns(project, ["id", "unique_id", { prefix: "TASK", numberBy }], ["plain", "unique_id", { prefix: "NO" }]);
+  assert.deepEqual(
+    sent({ properties }).map(({ config }) => config.prefix),
+    [undefined, undefined, "NO"],
+  );
+});
+
 test("the prefix of the numbers of rows without a project isn't sent", () => {
   const properties = columns(project, ["id", "unique_id", { numberBy: { relationPropertyId: "project", keyPropertyId: "key", prefix: "HID" } }]);
   assert.deepEqual(sent({ properties })[1]?.config, { numberBy: { relationPropertyId: "project", keyPropertyId: "key" } });

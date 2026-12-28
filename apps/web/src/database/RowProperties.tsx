@@ -108,6 +108,7 @@ export function RowProperties({
             <Cell
               prop={p}
               value={row.values[p.id] ?? null}
+              shownKey={row.keys?.[p.id]}
               rowId={row.id}
               databaseId={databaseId}
               people={people}

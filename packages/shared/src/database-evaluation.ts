@@ -1,5 +1,5 @@
 import { computeCalc, formulaCalcInput, type CalcFunction } from "./calculations.js";
-import { uniqueIdText, type CellValue, type DatabaseProperty, type RollupValue } from "./databases.js";
+import type { CellValue, DatabaseProperty, RollupValue } from "./databases.js";
 import {
   FormulaError,
   FormulaLimitError,
@@ -18,6 +18,7 @@ import {
 } from "./formula.js";
 import type { TakenWork } from "./formula-work.js";
 import { tIn, type Locale } from "./i18n/index.js";
+import { rowKeyText, type RowKeys } from "./row-keys.js";
 
 /** Bump when a change can alter previously computed values or their meaning. */
 export const DATABASE_EVALUATOR_REVISION = 6;
@@ -30,6 +31,8 @@ export interface EvaluationRow {
   /** Missing keys and null are empty unless the adapter sets their cell access explicitly. */
   values: Readonly<Record<string, CellValue>>;
   cellAccess?: Readonly<Record<string, "redacted" | "unavailable">>;
+  /** What formulas and rollups read of an ID column, where it has a key. */
+  keys?: Readonly<RowKeys>;
 }
 
 export interface EvaluationRelatedRow {
@@ -149,8 +152,10 @@ class UnavailableCell extends Error {}
 function valueOf(row: EvaluationRow, propertyId: string): CellValue {
   const access = row.cellAccess?.[propertyId];
   if (access === "unavailable") throw new UnavailableCell();
-  return access === "redacted" ? null : (row.values[propertyId] ?? null);
+  return access === "redacted" ? null : cellOf(row, propertyId);
 }
+
+const cellOf = (row: EvaluationRow, propertyId: string): CellValue => row.keys?.[propertyId] ?? row.values[propertyId] ?? null;
 
 interface CoercionContext extends Runtime {
   rollupTargets: Record<string, DatabaseProperty | null>;
@@ -199,7 +204,8 @@ function cellToFormulaValue(prop: DatabaseProperty, value: CellValue, ctx: Coerc
     case "last_edited_by":
       return (value as string[]).map(ctx.personName);
     case "unique_id":
-      return prop.config.prefix ? uniqueIdText(prop, value) : (value as number);
+      // Text wherever people see one, also of a row that has no key yet.
+      return typeof value === "string" || prop.config.prefix || prop.config.numberBy ? rowKeyText(prop.config, value) : (value as number);
     case "file":
       return (value as { name: string }[]).map((f) => f.name);
     case "relation":
@@ -317,7 +323,7 @@ function fillFormulas(
             if (p.type === "title" && !row.cellAccess?.[p.id]) return row.title || null;
             if (result.limited?.[p.id]) throw columnInError(p, true, ctx);
             if (p.type === "rollup" && relationPages) return cellToFormulaValue(p, useResult(result, p.id, mark), ctx);
-            const raw = row.cellAccess ? valueOf(row, p.id) : (row.values[p.id] ?? null);
+            const raw = row.cellAccess ? valueOf(row, p.id) : cellOf(row, p.id);
             if (p.type === "relation" && relationPages && raw !== null) return relationPages(p, raw as string[], read, mark);
             return cellToFormulaValue(p, raw, ctx);
           },
@@ -740,7 +746,7 @@ function computeDatabase(input: DatabaseEvaluationInput, tracking?: Tracking, se
               }
             }
             for (const entry of lastTargets) {
-              if (entry.raw.kind === "available") values.push(entry.raw.value.values[target.id] ?? null);
+              if (entry.raw.kind === "available") values.push(cellOf(entry.raw.value, target.id));
             }
           } else {
             const mark = (problem: EvaluationIncomplete) => {

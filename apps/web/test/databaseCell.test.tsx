@@ -74,6 +74,24 @@ it("keeps ordinary text on one line with the full value on hover", () => {
   expect(text).not.toContain("<a ");
 });
 
+it("shows the key of a row, and before the title of a linked one", () => {
+  const cell = (props: Partial<CellProps> & Pick<CellProps, "prop" | "value">) =>
+    renderToStaticMarkup(
+      <MemoryRouter>
+        <Cell rowId="row" people={{}} editable onChange={vi.fn()} {...props} />
+      </MemoryRouter>,
+    );
+  const config = { prefix: "OLD", numberBy: { relationPropertyId: "project", keyPropertyId: "key" } };
+  const id: DatabaseProperty = { id: "id", name: "ID", type: "unique_id", config, position: 0 };
+  expect(cell({ prop: id, value: 12, shownKey: "WEB-12" })).toContain(">WEB-12</span>");
+  expect(cell({ prop: id, value: 12 })).toContain(">12</span>");
+  expect(cell({ prop: { ...id, config: { prefix: "OLD" } }, value: 12 })).toContain(">OLD-12</span>");
+  const prop: DatabaseProperty = { id: "items", name: "Items", type: "relation", config: { databaseId: "d" }, position: 0 };
+  const related = { a: { title: "Login", icon: null, databaseId: "d", keys: { id: "WEB-12" } }, b: { title: "Logout", icon: null, databaseId: "d" } };
+  const text = cell({ prop, value: ["a", "b"], related }).replace(/<[^>]+>/g, "");
+  expect(text).toBe(" WEB-12 Login Logout");
+});
+
 it("lets an unbroken row title wrap", () => {
   const title = renderCell("title", token);
   expect(title).toContain("wrap-anywhere");

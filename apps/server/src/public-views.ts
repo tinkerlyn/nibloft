@@ -51,6 +51,7 @@ import {
   type ProjectRow,
 } from "./databases.js";
 import { inTurn, turnNow } from "./formula-turns.js";
+import { onlyKeys } from "./item-keys.js";
 import { getPageMeta, listDescendants, type PageMeta } from "./pages.js";
 import { getChain, getPageRole, isTrashed, pageRolesForReaders, roleFromChain, type ChainEntry } from "./permissions.js";
 import { storedPresentation } from "./stored-presentation.js";
@@ -305,10 +306,12 @@ function rowsOf(views: EvaluatedView[]): Published {
 
 /**
  * A column's settings without what they would tell of the others: a formula names the columns it reads, a meaning what the
- * column is used for. With `named` (the values of its cells), without the options that no published row has.
+ * column is used for, an ID column where its keys come from. Without its key a row then shows the
+ * number alone: the prefix the column had before would make up a key. With `named` (the values of its cells), without the options that no published row has.
  */
 function publicProperty(p: DatabaseProperty, named?: ReadonlySet<unknown>): DatabaseProperty {
-  const { button: _button, expression: _expression, meaning: _meaning, ...config } = p.config;
+  const { button: _button, expression: _expression, meaning: _meaning, numberBy, ...config } = p.config;
+  if (numberBy) delete config.prefix;
   if (named && config.options) config.options = config.options.filter((o) => named.has(o.id));
   return { ...p, config };
 }
@@ -532,6 +535,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
     row: (databaseId: string, rowId: string) => whole(databaseId) || rowsIn(databaseId).has(rowId),
     // What a visitor gets of the columns is cut down here (`publicProperty`), whatever part of the rows is published.
     grants: (databaseId: string) => inScope(databaseId),
+    visitor: true as const,
   });
 
   /** Related rows named by the cells that are sent, and no others. */
@@ -539,7 +543,10 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
     const kept: DatabaseData["related"] = {};
     const visit = (value: unknown): void => {
       if (typeof value === "string") {
-        if (Object.hasOwn(related, value)) kept[value] = related[value]!;
+        if (!Object.hasOwn(related, value)) return;
+        const { keys, ...row } = related[value]!;
+        const shown = keys && onlyKeys(keys, (id) => columnsOf(row.databaseId!, value)?.has(id) ?? true);
+        kept[value] = { ...row, ...(shown && { keys: shown }) };
       } else if (value && typeof value === "object") for (const v of Object.values(value)) visit(v);
     };
     for (const row of rows) visit(row.values);
@@ -572,6 +579,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
     return {
       properties: columnsIn(properties, cells),
       values: cells[0]!.values,
+      keys: onlyKeys(row.keys, (id) => shown.has(id)),
       related: relatedIn(cells, related),
       rollupTargets: targetsIn(properties, rollupTargets, cells),
     };
@@ -601,12 +609,16 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
     for (const row of rows) {
       row.createdBy = null;
       if (!allowed) {
-        row.values = only(row.values, (id) => !hidden.get(row.id)!.has(id));
+        const shown = (id: string) => !hidden.get(row.id)!.has(id);
+        row.values = only(row.values, shown);
+        row.keys = onlyKeys(row.keys, shown);
         continue;
       }
       // When a row was made and changed are columns too: told only by those.
       row.createdAt = row.updatedAt = "";
-      row.values = only(row.values, (id) => inViews.get(row.id)!.has(id) && allowed.get(row.id)!.has(id) && !hidden.get(row.id)!.has(id));
+      const shown = (id: string) => inViews.get(row.id)!.has(id) && allowed.get(row.id)!.has(id) && !hidden.get(row.id)!.has(id);
+      row.values = only(row.values, shown);
+      row.keys = onlyKeys(row.keys, shown);
     }
     const columns = columnsIn(properties, rows);
     // A board has a column for each option, those without a row too.

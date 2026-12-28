@@ -244,6 +244,9 @@ permission to write are omitted from the new row.
 Rows read back have `values` keyed by column **id**, with option ids: `GET /api/databases/:id` (or the query's
 `properties`) gives the names.
 
+An ID column holds a number. Where it counts by project ("Number per"), a row has its key as well, in `keys` by column
+id: `"keys": { "<column id>": "WEB-12" }`. Rows in `related` have theirs too. Keys are read only.
+
 ### Query
 
 Send this body to `POST /api/databases/:id/query`.
@@ -268,6 +271,7 @@ Operators, by column type:
 | --- | --- | --- |
 | text, url, email, phone, title | `contains`, `not_contains`, `is`, `is_not`, `starts_with`, `ends_with` | text |
 | number, currency, percent, unique_id | `eq`, `neq`, `gt`, `lt`, `gte`, `lte` | number |
+| unique_id | `is`, `is_not`, `starts_with`, `contains`, `not_contains`, `ends_with` | text as shown: `WEB-12` |
 | date, created/edited time | `is`, `before`, `after`, `on_or_before`, `on_or_after` | `"2026-11-15"`, or `today`, `tomorrow`, `yesterday`, `one_week_ago`, `one_week_from_now`, `one_month_ago`, `one_month_from_now` |
 | date | `within` | `past_week`, `past_month`, `past_year`, `next_week`, `next_month`, `next_year` |
 | checkbox | `checked`, `unchecked` | none |

@@ -6,6 +6,7 @@ import { canReadAs, collectPeople, enrichRows, keepReadableRelations, listProper
 import type { DbLike } from "./db/index.js";
 import { pages, users } from "./db/schema.js";
 import { notFound } from "./http.js";
+import { onlyKeys } from "./item-keys.js";
 import { getPageRole, pageReader } from "./permissions.js";
 import { storedPresentation } from "./stored-presentation.js";
 import { knownUserIds } from "./users.js";
@@ -85,6 +86,7 @@ export function readRow(db: DbLike, userId: string, databaseId: string, rowId: s
   const properties = part ? namedTargets(all, part.properties, rollupTargets) : all;
   // Worked out with all columns, whatever is sent of them.
   row.values = forColumns(properties, row.values);
+  row.keys = keysFor(properties, row.keys);
   const targets = forColumns(properties, rollupTargets);
   return { properties, row, people: collectPeople(db, properties, [row], targets), related, rollupTargets: targets };
 }
@@ -105,6 +107,12 @@ export function namedTargets(all: DatabaseProperty[], sent: DatabaseProperty[], 
 function knownTo(db: DbLike, userId: string) {
   const user = db.select({ id: users.id, role: users.role }).from(users).where(eq(users.id, userId)).get();
   return user ? knownUserIds(db, user) : new Set<string>();
+}
+
+/** The keys of a row, for these columns only. */
+export function keysFor(properties: readonly DatabaseProperty[], keys: DatabaseRow["keys"]) {
+  const sent = new Set(properties.map(({ id }) => id));
+  return onlyKeys(keys, (id) => sent.has(id));
 }
 
 /** What is kept by column (cells, targets of rollups), for these columns only. */

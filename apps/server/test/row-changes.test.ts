@@ -532,6 +532,35 @@ describe("a column limited to one entry", () => {
   });
 });
 
+describe("the keys of an ID column", () => {
+  it("are given in the person's operation, as the server's own work in the rows nobody wrote", async () => {
+    ok(await boris.put(url(`/properties/${project.id}/meaning`), { single: true }));
+    const key = (await column("Key", "text", {}, projects)).id;
+    const [web, late] = [await add("Web", { [key]: "WEB" }, projects), await add("Late", {}, projects)];
+    const [first, second] = [await add("A", { [project.id]: [web] }), await add("B", { [project.id]: [late] })];
+    const ref = (await column("ID", "unique_id")).id;
+    const switched = await recorded(async () =>
+      ok(await boris.put(url(`/properties/${ref}/meaning`), { numberBy: { relationPropertyId: project.id, keyPropertyId: key }, next: { [web]: 7 } })),
+    );
+    // The record holds the number: B had 2 and keeps it, as its project has no key.
+    expect(switched).toMatchObject([{ rowId: first, source: "column", actorId: borisId, cells: { [ref]: from(1, 7) } }]);
+
+    // The person's own row: what came with their change is part of it.
+    let row = "";
+    expect(await recorded(async () => (row = await add("C", { [project.id]: [web] })))).toHaveLength(2);
+    const moved = await recorded(() => edit(row, { [project.id]: [late] }));
+    expect(new Set(moved.map((line) => line.operationId)).size).toBe(1);
+    expect(moved.find((line) => line.rowId === row)).toMatchObject({ source: "web", cells: { [project.id]: from([web], [late]) } });
+
+    // The project gets its key: its rows change along.
+    const given = await recorded(() => edit(late, { [key]: "late" }, projects));
+    expect(new Set(given.map((line) => line.operationId)).size).toBe(1);
+    expect(given.find((line) => line.rowId === late)).toMatchObject({ source: "web", cells: { [key]: from(null, "LATE") } });
+    expect(given.find((line) => line.rowId === second)).toMatchObject({ source: "column", actorId: borisId, cells: { [ref]: from(2, 1) } });
+    expect(given.find((line) => line.rowId === row)).toMatchObject({ source: "column", actorId: borisId, cells: { [ref]: from(8, 2) } });
+  });
+});
+
 describe("an item whose access follows its project", () => {
   beforeEach(() => usePartialDatabases());
   afterEach(() => usePartialDatabases(false));

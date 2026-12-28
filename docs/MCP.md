@@ -98,6 +98,9 @@ Nibloft itself uses some columns: `get_database` shows their `meaning` or `oneEn
 column, or deleting a column with a meaning, is refused at first, with what would end, as the app asks. The same call
 with `"confirm": true` goes ahead.
 
+An ID column that counts by project has `numberPer`: the relation, the column the keys come from and the prefix of rows
+without a project.
+
 A filter on a relation takes the title of the linked row, or a part of it, as in the app. Given a row's id, the tools say
 so instead of finding nothing.
 

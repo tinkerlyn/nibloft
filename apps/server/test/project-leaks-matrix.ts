@@ -541,6 +541,7 @@ export const closed: Record<string, string[]> = {
     "POST /api/databases/:id/properties",
     "PATCH, DELETE /api/databases/:id/properties/:propId",
     "PUT /api/databases/:id/properties/:propId/meaning",
+    "GET /api/databases/:id/properties/:propId/numbering",
     "PUT /api/databases/:id/structure",
     "POST /api/databases/:id/templates",
   ),

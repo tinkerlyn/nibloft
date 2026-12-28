@@ -1,5 +1,6 @@
 import { dateTimeFormat, numberFormat, t, tIn, type Locale } from "./i18n/index.js";
-import { uniqueIdText, type CellValue, type DatabaseProperty, type DateValue, type FileValue, type PropertyType } from "./databases.js";
+import type { CellValue, DatabaseProperty, DateValue, FileValue, PropertyType } from "./databases.js";
+import { rowKeyText } from "./row-keys.js";
 import type { CalcResult } from "./calculations.js";
 
 export function formatNumber(value: number, prop: DatabaseProperty, locale?: string): string {
@@ -35,8 +36,8 @@ export function formatDate(v: DateValue, locale?: string): string {
 
 export type DatabaseFormat = { numberLocale?: string; dateLocale?: string; locale?: Locale };
 
-/** Plain-text rendering of a cell (used for copy, titles, read-only displays). */
-export function formatValue(prop: DatabaseProperty, value: CellValue, people: Record<string, string>, format: DatabaseFormat = {}): string {
+/** Plain-text rendering of a cell (used for copy, titles, read-only displays). `key`: the row's key in an ID column. */
+export function formatValue(prop: DatabaseProperty, value: CellValue, people: Record<string, string>, format: DatabaseFormat = {}, key?: string): string {
   if (value === null || value === undefined || value === "") return "";
   switch (prop.type) {
     case "number":
@@ -61,7 +62,7 @@ export function formatValue(prop: DatabaseProperty, value: CellValue, people: Re
     case "last_edited_by":
       return (value as string[]).map((id) => people[id] ?? "?").join(", ");
     case "unique_id":
-      return uniqueIdText(prop, value);
+      return rowKeyText(prop.config, value, key);
     case "checkbox":
       return value ? "✓" : "";
     case "file":

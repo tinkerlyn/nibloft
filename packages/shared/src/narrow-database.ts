@@ -149,6 +149,8 @@ export function narrowDatabase({ properties, document, rows, choosing }: Databas
         const { prefix: _prefix, ...numberBy } = config.numberBy;
         if (leftOut.has(numberBy.relationPropertyId)) delete config.numberBy;
         else config.numberBy = numberBy;
+        // The prefix from before: a row without its key would show a made-up one.
+        delete config.prefix;
       }
       // The result is sent, not how it is worked out.
       if (hiddenNames.size && config.expression && namesHidden(config.expression)) delete config.expression;

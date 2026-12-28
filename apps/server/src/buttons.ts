@@ -1,5 +1,6 @@
 import { eq, inArray, or } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import { rowKeyText } from "@nibloft/shared/row-keys";
 import {
   buttonConfigSchema,
   cellFromText,
@@ -7,8 +8,7 @@ import {
   fillTemplate,
   FormulaError,
   PEOPLE_TYPES,
-  uniqueIdText,
-  type CellValue,
+  type DatabaseRow,
   t,
   type ButtonConfig,
   type ButtonStep,
@@ -22,6 +22,7 @@ import { NEW_DAYS, type TakenWork } from "@nibloft/shared/server/database-evalua
 import type { DbLike } from "./db/index.js";
 import { pages, users } from "./db/schema.js";
 import { readContent, type Collab, type ProseMirrorNode } from "./collab.js";
+import { addKeys } from "./item-keys.js";
 import { canReadAs, evaluateExpressions, listProperties, getRowPage, toRow } from "./databases.js";
 import type { Spend } from "./formula-turns.js";
 import { withPluginFormulaScope } from "./plugin-policy.js";
@@ -141,7 +142,7 @@ function answerText(field: FormField, value: unknown): string {
 }
 
 /** A cell's value as text, for {{row.<column>}}: option and people names, dates as written. */
-export function cellText(prop: DatabaseProperty, value: unknown, names: Map<string, string>): string {
+export function cellText(prop: DatabaseProperty, value: unknown, names: Map<string, string>, key?: string): string {
   if (value === null || value === undefined) return "";
   const option = (id: string) => prop.config.options?.find((o) => o.id === id)?.name ?? "";
   switch (prop.type) {
@@ -155,7 +156,7 @@ export function cellText(prop: DatabaseProperty, value: unknown, names: Map<stri
     case "last_edited_by":
       return (value as string[]).map((id) => names.get(id) ?? id).join(", ");
     case "unique_id":
-      return uniqueIdText(prop, value as CellValue);
+      return rowKeyText(prop.config, value, key);
     case "date": {
       const d = value as { start: string; end?: string | null };
       return d.start;
@@ -275,7 +276,8 @@ export function* buttonExecution(
     const properties = listProperties(db, ctx.row.databaseId);
     const rowPage = getRowPage(db, ctx.row.databaseId, ctx.row.id);
     if (rowPage) {
-      const row = toRow(rowPage, properties);
+      const row: DatabaseRow = toRow(rowPage, properties);
+      addKeys(db, properties, [row], canReadAs(db, user.id));
       // Of related rows, only those the runner can read: a text or a web request would carry the ids of the others out.
       const relations = properties.filter((p) => p.type === "relation" && row.values[p.id]);
       const canRead = pageReader(db, user.id, relations.flatMap((p) => row.values[p.id] as string[]));
@@ -291,7 +293,7 @@ export function* buttonExecution(
               .map((u) => [u.id, u.name])
           : [],
       );
-      rowValues = Object.fromEntries(properties.map((p) => [p.name, cellText(p, row.values[p.id], names)]));
+      rowValues = Object.fromEntries(properties.map((p) => [p.name, cellText(p, row.values[p.id], names, row.keys?.[p.id])]));
       Object.assign(vars, { "row.id": row.id, "row.title": row.title, "row.url": `${base}/page/${row.id}` });
       for (const [name, value] of Object.entries(rowValues)) vars[`row.${name}`] = value;
     }

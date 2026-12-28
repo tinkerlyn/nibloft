@@ -208,7 +208,9 @@ A route that returns formulas reads them through `app.reads` (`database-reads.ts
 The numbers of ID columns are given out in one place, `settleKeys` (`item-keys.ts`), inside the transaction of every
 write that can create a row. Each column has a counter that only goes up (`id_counters`), and every number it gave stays
 in `item_keys`, also after its row is deleted for good, so that no number is used twice. Code that creates rows in a new
-way must call it in the same transaction. A key tells that a row exists: check access to its page before showing one.
+way must call it in the same transaction. A column can count by project (WEB-1, APP-1; `numbering.ts`): the cell then
+holds the number, and `addKeys` puts the key beside it. A key tells that a row exists: check access to its page before
+showing one.
 
 What a column means, whatever its name ("this is the assignee"), and "One entry only" are settings of the column that
 only `setPropertyMeaning` (`property-meanings.ts`) changes; read them with `databaseRoles`, which checks that the column

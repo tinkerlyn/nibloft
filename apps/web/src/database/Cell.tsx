@@ -34,7 +34,8 @@ import { OptionChip, OptionPicker } from "./OptionPicker";
 import { Popover } from "./Popover";
 import { ButtonAction } from "../buttons/ButtonAction";
 import { pluginCell } from "../plugins/PluginCell";
-import { linkHref, phoneHref, t, uniqueIdText } from "@nibloft/shared";
+import { linkHref, phoneHref, t } from "@nibloft/shared";
+import { rowKeyText, type RowKeys } from "@nibloft/shared/row-keys";
 import { RowGlyph } from "../lib/icons";
 import { isPdfFile, readerPath } from "../lib/reader";
 import { fileCellUploadTarget } from "./file-cell-upload";
@@ -42,6 +43,8 @@ import { fileCellUploadTarget } from "./file-cell-upload";
 export interface CellProps {
   prop: DatabaseProperty;
   value: CellValue;
+  /** The row's key in this column (WEB-12), for an ID column. */
+  shownKey?: string;
   rowId: string;
   /** The row's database, for button columns. */
   databaseId?: string;
@@ -75,13 +78,14 @@ export function ReadOnlyCell({
 }: Pick<CellProps, "prop" | "fileUrl" | "rowHref"> & {
   /** The database the row is in, or as much of it as a public page has. */
   data: { id?: string; people: CellProps["people"]; related?: CellProps["related"]; rollupTargets: Record<string, DatabaseProperty | null> };
-  row: { id: string; values: Record<string, CellValue> };
+  row: { id: string; values: Record<string, CellValue>; keys?: RowKeys };
 }) {
   return (
     <Cell
       {...rest}
       prop={prop}
       value={row.values[prop.id] ?? null}
+      shownKey={row.keys?.[prop.id]}
       rowId={row.id}
       databaseId={data.id}
       people={data.people}
@@ -210,7 +214,7 @@ function Display(props: CellProps) {
     case "currency":
       return <div className={`tabular-nums ${variant === "panel" ? "" : "text-right"}`}>{formatNumber(value as number, prop)}</div>;
     case "unique_id":
-      return <span className="tabular-nums text-neutral-500">{uniqueIdText(prop, value)}</span>;
+      return <span className="tabular-nums text-neutral-500">{rowKeyText(prop.config, value, props.shownKey)}</span>;
     case "date":
       return <span>{formatDate(value as DateValue)}</span>;
     case "created_time":
@@ -277,7 +281,10 @@ function Display(props: CellProps) {
               className="flex max-w-full items-center gap-1 truncate rounded bg-neutral-100 px-1.5 py-0.5 text-xs underline-offset-2 hover:underline dark:bg-neutral-800"
             >
               <RowGlyph row={related[id]} fallback={<FileText size={11} className="shrink-0" />} />{" "}
-              <span className="truncate">{pageTitle(related[id]?.title ?? "")}</span>
+              <span className="truncate">
+                {related[id]?.keys && <span className="tabular-nums text-neutral-500">{Object.values(related[id].keys)[0]} </span>}
+                {pageTitle(related[id]?.title ?? "")}
+              </span>
             </Link>
           ))}
         </div>

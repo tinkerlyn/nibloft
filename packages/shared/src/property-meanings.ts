@@ -82,6 +82,9 @@ export const propertyMeaningSettingsSchema = z.strictObject({
 });
 export type PropertyMeaningSettings = z.infer<typeof propertyMeaningSettingsSchema>;
 
+/** Room is left above it for the numbers that follow. */
+export const NEXT_NUMBER_MAX = 999_999_999_999;
+
 /**
  * The one way to change them, except `role`: a kind of link has its columns, see link-kinds.ts. Absent: unchanged; null,
  * false or an empty list: taken away.
@@ -93,6 +96,8 @@ export const setPropertyMeaningInput = z
     meaning: meanings.optional(),
     /** Turning `single` on: rows with several entries keep their first one. Absent: refused with a list of those rows. */
     keep: z.literal("first").optional(),
+    /** ID column with `numberBy`: the next number of a project, by its id ("" for rows without one). It can be raised only. */
+    next: z.record(z.string().max(64), z.number().int().min(1).max(NEXT_NUMBER_MAX)).optional(),
   })
   .refine(({ keep: _keep, ...input }) => Object.values(input).some((value) => value !== undefined));
 export type SetPropertyMeaning = z.infer<typeof setPropertyMeaningInput>;
@@ -116,8 +121,35 @@ export const severalEntriesSchema = z.strictObject({
 });
 export type SeveralEntries = z.infer<typeof severalEntriesSchema>;
 
-/** The settings changed in that way only. A package that adds one (`numberBy`) adds it here. */
-const MEANING_SETTINGS = ["single", "meaning"] as const satisfies readonly (keyof PropertyMeaningSettings)[];
+/** The most projects named in one answer. */
+export const UNFIT_KEYS_MAX = 200;
+/** Why the key of a project can't be used: not in the form of a key, that of another project, or none where its rows show one. */
+export type KeyProblem = "format" | "taken" | "missing";
+/** Sent with the 409 `project_keys_unfit`. */
+export interface UnfitKeys {
+  total: number;
+  rows: { id: string; title: string; key: string; problem: KeyProblem; trashed?: true }[];
+}
+
+/** What "number per project" gives, before it is switched on or as it is. */
+export interface NumberingPreview {
+  /** The relation or the key column is gone or no longer fits: the keys there are stay, and new rows get none. */
+  paused?: "relation" | "key";
+  /** Rows that name several projects. */
+  several: number;
+  /** Projects in all; `projects` has the first ones. */
+  total: number;
+  /** `given`: how many of its rows would get a new key. `next`: the number it goes on with, absent without a key. */
+  projects: { id: string; title: string; key: string; items: number; given: number; next?: number; problem?: KeyProblem }[];
+  without: { items: number; given: number; next?: number };
+  /** Not switched on yet: the title of a project whose key is the prefix the column has now. The texts from before (TASK-4) then mean its rows. */
+  replacing?: string;
+  /** Projects in the trash whose keys can't be used. */
+  trashed?: UnfitKeys["rows"];
+}
+
+/** The settings changed in that way only. A package that adds one adds it here. */
+const MEANING_SETTINGS = ["single", "meaning", "numberBy"] as const satisfies readonly (keyof PropertyMeaningSettings)[];
 
 /** A column's settings from an ordinary change: what the column means stays as stored. A new column or type means nothing yet. */
 export function withStoredMeaning(config: PropertyConfig, stored?: PropertyConfig): PropertyConfig {

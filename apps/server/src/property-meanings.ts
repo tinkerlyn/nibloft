@@ -15,6 +15,8 @@ import { listProperties, liveRowOf } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { databaseProperties, pages } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
+import { settleKeys } from "./item-keys.js";
+import { setNumbering } from "./numbering.js";
 import { getPageMeta } from "./pages.js";
 import { getChain, isTrashed } from "./permissions.js";
 import { canWriteRelation, requireDatabase, writeRowEdit } from "./row-creation.js";
@@ -22,7 +24,7 @@ import { tidying } from "./row-changes.js";
 
 /** What a column means (docs/TRACKER_CONTRACTS.md, "Meanings of columns"): the one way to change it, and to read it on the server. */
 
-const spaceOf =
+export const spaceOf =
   (db: DbLike): SpaceOf =>
   (databaseId) => {
     const chain = getChain(db, databaseId);
@@ -43,8 +45,7 @@ export function setPropertyMeaning(db: DbLike, userId: string, databaseId: strin
   const prop = properties.find((p) => p.id === propertyId);
   if (!prop) throw notFound();
   const unfit = () => new HttpError(400, "meaning_unfit", t("error.meaningUnfit", { name: prop.name }));
-  // Numbers per project come with C1.2; the key column is marked by the server alone.
-  if (input.numberBy !== undefined) throw unfit();
+  // The key column is marked with the ID column that uses it. Kinds of links have their own route (link-kinds.ts).
   const had = prop.config.meaning ?? [];
   const meaning = input.meaning ?? had;
   if (meaning.includes("number.key") !== had.includes("number.key")) throw unfit();
@@ -68,11 +69,22 @@ export function setPropertyMeaning(db: DbLike, userId: string, databaseId: strin
     }
   }
 
-  const write = (tx: DbLike) => {
-    if (next.config.single && !prop.config.single) keepOneEntry(tx, userId, databaseId, properties, next, input.keep === "first");
-    for (const { id, config } of [next, ...cleared]) tx.update(databaseProperties).set({ config }).where(eq(databaseProperties.id, id)).run();
+  const store = (tx: DbLike, { id, config }: DatabaseProperty) => tx.update(databaseProperties).set({ config }).where(eq(databaseProperties.id, id)).run();
+  const holdOne = (tx: DbLike, column: DatabaseProperty) => {
+    keepOneEntry(tx, userId, databaseId, properties, column, input.keep === "first");
+    store(tx, column);
     // A project that was in the trash when its item moved still lists it, and would when it comes back.
-    if (next.config.single && !prop.config.single) settleOwnedLists(tx, databaseId, prop.id);
+    settleOwnedLists(tx, databaseId, column.id);
+  };
+  const write = (tx: DbLike) => {
+    if (next.config.single && !prop.config.single) holdOne(tx, next);
+    for (const column of [next, ...cleared]) store(tx, column);
+    if (input.numberBy !== undefined || input.next) {
+      setNumbering(tx, userId, databaseId, next, input, (relation) => holdOne(tx, { ...relation, config: { ...relation.config, single: true } }));
+    } else if (next.config.single && !prop.config.single && properties.some((p) => p.config.numberBy?.relationPropertyId === prop.id)) {
+      // The numbers per project paused without it.
+      settleKeys(tx, databaseId);
+    }
   };
   tidying("column", () => db.transaction(write));
   return { property: listProperties(db, databaseId).find((p) => p.id === prop.id)! };

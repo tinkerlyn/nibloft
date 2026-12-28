@@ -325,6 +325,38 @@ describe("building a tracker through MCP alone", () => {
     await client.close();
   });
 
+  it("says that an ID column counts by project, and gives the keys in rows and templates", async () => {
+    const client = await connect(await token(boris, [personal]));
+    const projects = await done(client, "create_database", { spaceId: personal, title: "Projects", columns: [{ name: "Key", type: "text" }] });
+    const items = await done(client, "create_database", {
+      spaceId: personal,
+      title: "Items",
+      titleColumn: "Task",
+      columns: [
+        { name: "Project", type: "relation", targetDatabaseId: projects.id },
+        { name: "ID", type: "unique_id", prefix: "TASK" },
+      ],
+    });
+    const column = async (name: string) => (await done(client, "get_database", { databaseId: items.id })).columns.find((c: { name: string }) => c.name === name);
+    expect(await column("ID")).toMatchObject({ prefix: "TASK" });
+    const key = prop(await load(projects.id), "Key").id;
+    const website = ok(await boris.post(`/api/databases/${projects.id}/rows`, { title: "Website", values: { [key]: "WEB" } })).row.id;
+    const database = await load(items.id);
+    const numberBy = { relationPropertyId: prop(database, "Project").id, keyPropertyId: key, prefix: "GEN" };
+    ok(await boris.put(`/api/databases/${items.id}/properties/${prop(database, "ID").id}/meaning`, { numberBy }));
+    const { prefix, numberPer } = await column("ID");
+    expect([prefix, numberPer]).toEqual([undefined, { relation: "Project", keyFrom: "Key", prefixWithout: "GEN" }]);
+
+    await done(client, "create_row_template", { databaseId: items.id, title: "Of the website", values: { Project: [website] } });
+    await done(client, "add_database_row", { databaseId: items.id, values: { Task: "First", Project: [website] } });
+    expect((await done(client, "query_database", { databaseId: items.id })).rows).toMatchObject([{ values: { ID: "WEB-1" } }]);
+    // A template is no row: it has no key.
+    const [template] = (await done(client, "get_database", { databaseId: items.id })).templates;
+    expect(template.values).toMatchObject({ Project: [{ id: website, title: "Website" }] });
+    expect(template.values).not.toHaveProperty("ID");
+    await client.close();
+  });
+
   it("builds the small tracker of docs/MCP.md, call by call", async () => {
     const client = await connect(await token(boris, [personal]));
     const projects = await done(client, "create_database", { spaceId: personal, title: "Projects", titleColumn: "Project", columns: [{ name: "Key", type: "text" }] });

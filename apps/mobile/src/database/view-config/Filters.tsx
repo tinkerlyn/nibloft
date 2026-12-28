@@ -6,6 +6,7 @@ import {
   dayIn,
   localDay,
   FILTER_OPERATORS_BY_KIND,
+  NUMBER_OPERATORS,
   formatDateRange,
   formatRelativePeriod,
   PAGE_TYPE_FILTER_ID,
@@ -209,7 +210,7 @@ function FilterValue({
     }
     return <DateField label={label} value={value} today={today} open={open} change={(text) => change(text || null)} />;
   }
-  if (kind === "number")
+  if (kind === "number" || (kind === "key" && NUMBER_OPERATORS.includes(rule.operator)))
     return (
       <InputDraft
         label={label}

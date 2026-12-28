@@ -1,4 +1,4 @@
-import { useContext, useRef, useState } from "react";
+import { lazy, Suspense, useContext, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRightLeft, EyeOff, Plus, Trash2, X } from "lucide-react";
 import {
@@ -37,6 +37,8 @@ import { newOption, statusGroupLabel } from "./OptionPicker";
 import { capturePluginAccess, formulaPluginId, pluginAvailableInWorkspace, useAppPluginsVersion } from "../plugins/registry";
 import { DatabasePluginWorkspace } from "../plugins/resourceScope";
 
+const NumberPer = lazy(() => import("./NumberPer"));
+
 /** Settings of a column: name, type, type options, hide, delete. */
 export function PropertyMenu({
   prop,
@@ -64,6 +66,10 @@ export function PropertyMenu({
   const [buttonEditor, setButtonEditor] = useState(false);
   // The two columns of a kind of link go together.
   const otherSide = prop.config.role && properties.find((p) => p.id !== prop.id && p.id === prop.config.twinPropertyId);
+  const [numberPer, setNumberPer] = useState(false);
+  const numbered = prop.config.numberBy;
+  // Said before the relation goes that an ID column counts by.
+  const pauses = properties.some((p) => p.config.numberBy?.relationPropertyId === prop.id) ? t("numberPer.ends", { name: prop.name }) : "";
   const commitName = () => name.trim() && name.trim() !== prop.name && onRename(name.trim());
   const isNumeric = prop.type === "number" || prop.type === "currency" || prop.type === "percent" || prop.type === "formula";
   const isCurrency = prop.type === "currency" || (prop.type === "formula" && prop.config.formulaFormat === "currency");
@@ -161,6 +167,21 @@ export function PropertyMenu({
         </label>
       )}
       {prop.type === "unique_id" && (
+        <button
+          type="button"
+          className={`${field} flex items-baseline justify-between gap-2 text-left hover:bg-neutral-50 dark:hover:bg-neutral-800`}
+          onClick={() => setNumberPer(true)}
+        >
+          <span>{t("numberPer.title")}</span>
+          <span className="truncate text-neutral-500">{numbered ? (properties.find((p) => p.id === numbered.relationPropertyId)?.name ?? "⚠") : t("numberPer.all")}</span>
+        </button>
+      )}
+      {numberPer && (
+        <Suspense fallback={null}>
+          <NumberPer prop={prop} properties={properties} databaseId={databaseId} onSetMeaning={onSetMeaning} onClose={() => setNumberPer(false)} />
+        </Suspense>
+      )}
+      {prop.type === "unique_id" && !numbered && (
         <label className="block">
           <span className="mb-0.5 block text-xs text-neutral-500">{t("property.prefix")}</span>
           <input
@@ -178,7 +199,7 @@ export function PropertyMenu({
         </label>
       )}
       {prop.type === "relation" && <RelationInfo prop={prop} />}
-      {canHoldOne(prop) && <OneEntryOnly prop={prop} onSetMeaning={onSetMeaning} />}
+      {canHoldOne(prop) && <OneEntryOnly prop={prop} pauses={pauses} onSetMeaning={onSetMeaning} />}
       {prop.type === "rollup" && <RollupSettings prop={prop} properties={properties} onChange={onChangeConfig} field={field} />}
       {prop.type === "date" && (
         <label className="flex items-center gap-2 px-1">
@@ -196,7 +217,7 @@ export function PropertyMenu({
         )}
         {prop.type !== "title" && (
           <button
-            onClick={() => confirm(withUse(prop, t("property.confirmDelete", { name: prop.name }), otherSide ? t("linkKinds.deletedWith", { name: otherSide.name }) : "")) && onDelete()}
+            onClick={() => confirm(withUse(prop, t("property.confirmDelete", { name: prop.name }), otherSide ? t("linkKinds.deletedWith", { name: otherSide.name }) : pauses)) && onDelete()}
             className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
           >
             <Trash2 size={14} /> {t("property.delete")}
@@ -214,7 +235,7 @@ function withUse(prop: DatabaseProperty, question: string, ends = "") {
 }
 
 /** "One entry only", for people and relations. Turning it on names the rows that have more, and asks what to do with them. */
-function OneEntryOnly({ prop, onSetMeaning }: { prop: DatabaseProperty; onSetMeaning: (change: SetPropertyMeaning) => Promise<unknown> }) {
+function OneEntryOnly({ prop, pauses, onSetMeaning }: { prop: DatabaseProperty; pauses: string; onSetMeaning: (change: SetPropertyMeaning) => Promise<unknown> }) {
   const [several, setSeveral] = useState<SeveralEntries | null>(null);
   const [busy, setBusy] = useState(false);
   const change = async (input: SetPropertyMeaning) => {
@@ -232,7 +253,7 @@ function OneEntryOnly({ prop, onSetMeaning }: { prop: DatabaseProperty; onSetMea
   return (
     <div className="space-y-1">
       <label className="flex items-center gap-2 px-1">
-        <input type="checkbox" checked={!!prop.config.single} disabled={busy} onChange={(e) => void change({ single: e.target.checked })} />
+        <input type="checkbox" checked={!!prop.config.single} disabled={busy} onChange={(e) => (e.target.checked || !pauses || confirm(pauses)) && void change({ single: e.target.checked })} />
         {t("property.oneEntry")}
       </label>
       {prop.config.single && <p className="px-1 text-xs text-neutral-500">{t("property.oneEntryHelp")}</p>}

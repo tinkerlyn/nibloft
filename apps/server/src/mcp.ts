@@ -3,14 +3,13 @@ import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
+import { rowKeyText } from "@nibloft/shared/row-keys";
 import {
   anchorQuote,
   jsonPageTypeSchema,
   t,
   SEARCH_KINDS,
-  uniqueIdText,
   type AnnotationsResponse,
-  type CellValue,
   type PageDetail,
   type PageSummary,
   type DatabaseRow,
@@ -59,7 +58,7 @@ function apiCaller(app: FastifyInstance, req: FastifyRequest): Call {
 }
 
 /** Cell values keyed by column name, with option, people and row names instead of ids. */
-function readable(properties: DatabaseProperty[], values: Record<string, CellValue>, people: Record<string, string>, related: Record<string, RelatedRow>) {
+function readable(properties: DatabaseProperty[], { values, keys }: Pick<DatabaseRow, "values" | "keys">, people: Record<string, string>, related: Record<string, RelatedRow>) {
   const out: Record<string, unknown> = {};
   for (const p of properties) {
     const v = values[p.id];
@@ -74,7 +73,7 @@ function readable(properties: DatabaseProperty[], values: Record<string, CellVal
         out[p.name] = (v as string[]).map(option);
         break;
       case "unique_id":
-        out[p.name] = uniqueIdText(p, v);
+        out[p.name] = rowKeyText(p.config, v, keys?.[p.id]);
         break;
       case "person":
       case "created_by":
@@ -82,7 +81,10 @@ function readable(properties: DatabaseProperty[], values: Record<string, CellVal
         out[p.name] = (Array.isArray(v) ? (v as string[]) : [v as string]).map((id) => people[id] ?? id);
         break;
       case "relation":
-        out[p.name] = (v as string[]).map((id) => ({ id, title: related[id]?.title ?? null }));
+        out[p.name] = (v as string[]).map((id) => {
+          const [key] = Object.values(related[id]?.keys ?? {});
+          return { id, title: related[id]?.title ?? null, ...(key && { key }) };
+        });
         break;
       case "file":
         out[p.name] = (v as { name: string }[]).map((f) => f.name);
@@ -119,7 +121,7 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
         throw err;
       }
     }) as never);
-  const kit: ToolKit = { call, tool, cells: (properties, row, people, related) => readable(properties, row.values, people, related) };
+  const kit: ToolKit = { call, tool, cells: (properties, row, people, related) => readable(properties, row, people, related) };
 
   tool(
     "search",
@@ -206,7 +208,7 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
           `/databases/${encodeURIComponent(page.parentId)}/rows/${pid}`,
         );
         head.databaseId = page.parentId;
-        head.values = readable(properties, row.values, people, related);
+        head.values = readable(properties, row, people, related);
       }
       if (page.pageType !== null && page.pageType !== "document") {
         return json({ ...head, url: `${baseUrl}/page/${pid}`, explanation: t("mcp.typedPage", { type: page.pageType }) });
@@ -265,7 +267,7 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
           id: r.id,
           title: r.title,
           pageType: r.pageType,
-          values: readable(res.properties, r.values, res.people, res.related),
+          values: readable(res.properties, r, res.people, res.related),
           updatedAt: r.updatedAt,
         })),
       });
