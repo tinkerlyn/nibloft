@@ -24,6 +24,7 @@ import {
   type SelectOption,
   type StorageLimitReason,
 } from "@nibloft/shared";
+import { holdsOne, withStoredMeaning } from "@nibloft/shared/property-meanings";
 import type { Db, DbLike } from "../db/index.js";
 import { attachments, customIcons, databaseProperties, databaseViews, notionLinks, notionPropertyLinks, pages, users } from "../db/schema.js";
 import { imageExtension } from "../images.js";
@@ -37,6 +38,7 @@ import { spaceMoveRefusal } from "../page-editing.js";
 import { getPageMeta, nextPosition } from "../pages.js";
 import { reservedPageId } from "../page-ids.js";
 import { assertDocumentBody, assertMayHaveChildren } from "../page-types.js";
+import { settleOwnedLists } from "../property-meanings.js";
 import { CAN_CREATE_ROOT_PAGES, getPageRole, requirePageRole, requireWorkspaceRole } from "../permissions.js";
 import { getInstanceSettings } from "../settings.js";
 import { checkStorageTransfer, writeStoredAttachment } from "../storage-quota.js";
@@ -499,7 +501,7 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
       // except for the types earlier versions didn't have: status (imported as selects), phone and ID (as texts).
       const upgrade = (type === "status" && current.type === "select") || ((type === "phone" || type === "unique_id") && current.type === "text");
       const nextType = upgrade ? type : current.type;
-      const merged: PropertyConfig = { ...current.config, ...(upgrade ? config : {}) };
+      const merged = withStoredMeaning({ ...current.config, ...(upgrade ? config : {}) }, upgrade ? undefined : current.config);
       if (config.options) {
         const incoming = new Map(config.options.map((x) => [x.id, x]));
         const kept = (current.config.options ?? []).map((x) => (upgrade ? { ...x, group: incoming.get(x.id)?.group } : x));
@@ -700,6 +702,10 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
             },
             note: (what, info) => note(what, at(id, { item: name, info })),
           });
+          if (Array.isArray(v) && v.length > 1 && holdsOne(prop)) {
+            note("oneEntry", at(id, { item: name }));
+            v.length = 1;
+          }
           if (v !== null && v !== undefined && !(Array.isArray(v) && !v.length)) values[prop.id] = v;
         }
         const dbId = target.get(item.databaseId)!.id;
@@ -717,11 +723,12 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
       });
     job.done++;
   }
+  // "One entry only": Notion sends both sides of a link, so a row can still be in the lists of others.
   // ID columns: rows left without a number (those of an import that stopped, or added here before the column) get the next ones.
   for (const { database } of databases) {
     const key = normId(database.id);
     const dbId = target.get(key)!.id;
-    await unlessOutOfReach(key, () => writeTo(dbId, (tx) => settleKeys(tx, dbId)));
+    await unlessOutOfReach(key, () => writeTo(dbId, (tx) => (settleKeys(tx, dbId), settleOwnedLists(tx, dbId))));
   }
 
   // --- 5. Page contents --------------------------------------------------------------------------

@@ -468,7 +468,7 @@ it("checks restore generation on every route before using a stage, receipt or fi
 it("advertises both asset operations and rate limits a device session with Retry-After", async () => {
   const f = await setup();
   expect(ok(await f.anon.get("/api/mobile/discovery"))).toMatchObject({
-    contractVersion: 2,
+    contractVersion: 3,
     operations: { assets: { manifest: true, resumableUpload: true } },
   });
   for (let i = 0; i < 30; i++) ok(await f.manifest(f.pageId));

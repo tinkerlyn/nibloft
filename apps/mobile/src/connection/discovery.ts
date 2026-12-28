@@ -18,7 +18,7 @@ import { HOSTED_ISSUER, MOBILE_CLIENT_ID, type ServerProfile } from "./types";
 import { containsUrl, normalizeServerUrl, parseWebUrl, pinnedUrl } from "./urls";
 
 const discoveryPath = "/api/mobile/discovery";
-const supported = { minContractVersion: 1, contractVersion: 2 };
+const supported = { minContractVersion: 3, contractVersion: 3 };
 const controlLimits = { timeoutMs: defaultTimeoutMs, maxResponseBytes: controlResponseLimit };
 
 function isHtml(response: WireResponse) {

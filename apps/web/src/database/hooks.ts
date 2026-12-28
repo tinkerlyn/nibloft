@@ -27,6 +27,7 @@ import type {
   ViewOwner,
 } from "@nibloft/shared";
 import { atLeast } from "@nibloft/shared";
+import type { SetPropertyMeaning } from "@nibloft/shared/property-meanings";
 import { api, apiIfChanged, apiWithSource, createRow, jsonRowType } from "../lib/api";
 import { isQueuedAccessRefusal, observeQueuedPageAccess, sendOrQueue, useOfflineQueue, withQueuedChanges } from "../lib/offline";
 import { hasPageAccessLoss } from "../lib/offline-authorization";
@@ -373,6 +374,15 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
     onError: toastError,
   });
 
+  /** What a column means and "one entry only". The caller shows what is refused: rows with several entries need an answer. */
+  const setMeaning = useMutation({
+    mutationFn: ({ propId, ...body }: { propId: string } & SetPropertyMeaning) =>
+      api<{ property: DatabaseProperty }>(`/databases/${id}/properties/${propId}/meaning`, { method: "PUT", body }),
+    onSuccess: ({ property }) => patch((d) => ({ ...d, properties: d.properties.map((p) => (p.id === property.id ? property : p)) })),
+    // Cells were cut down to one entry, and the other side of their links with them.
+    onSettled: (_res, _err, { keep }) => (keep ? qc.invalidateQueries({ queryKey: ["database"] }) : refresh()),
+  });
+
   const deleteProperty = useMutation({
     mutationFn: (propId: string) => api(`/databases/${id}/properties/${propId}`, { method: "DELETE" }),
     onMutate: (propId) => patch((d) => ({ ...d, properties: d.properties.filter((p) => p.id !== propId) })),
@@ -409,7 +419,7 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
     onError: toastError,
   });
 
-  return { setStructure, updateCell, addRow, insertRow, duplicateRow, moveRow, setRowIcon, deleteRows, addProperty, updateProperty, deleteProperty, updateView, createView, deleteView, refresh };
+  return { setStructure, updateCell, addRow, insertRow, duplicateRow, moveRow, setRowIcon, deleteRows, addProperty, updateProperty, setMeaning, deleteProperty, updateView, createView, deleteView, refresh };
 }
 
 const VIEW_KEY = "nibloft-view-";

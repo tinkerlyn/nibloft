@@ -7,7 +7,6 @@ import {
   reaches,
   roleProperty,
   shiftDate,
-  subItemProps,
   t,
   type CellValue,
   type DatabaseProperty,
@@ -17,12 +16,12 @@ import {
 import { databaseProperties, pages } from "./db/schema.js";
 import type { DbLike } from "./db/index.js";
 import { HttpError } from "./http.js";
-import { getRowPage, listProperties, listRowPages } from "./databases.js";
+import { listProperties, listRowPages } from "./databases.js";
 
 /**
  * Sub-items ("parent" / "children") and dependencies ("blocks" / "blockedBy") are relations of a database to itself
- * with a role. Here: turning them on and off, refusing loops, keeping one parent per row, and moving the rows a row
- * blocks when its dates move.
+ * with a role. Here: turning them on and off, refusing loops, and moving the rows a row blocks when its dates move. A
+ * sub-item leaves its previous parent through `syncTwin`, as the parent column takes one row.
  */
 
 type Props = Record<string, CellValue>;
@@ -119,33 +118,6 @@ export function checkRoleLinks(db: DbLike, databaseId: string, properties: Datab
               : reaches(next, target, rowId);
       if (loop)
         throw new HttpError(400, "link_loop", t(p.config.role === "parent" || p.config.role === "children" ? "error.subItemLoop" : "error.dependencyLoop"));
-    }
-  }
-}
-
-/**
- * After a row's sub-items were written (and their twin cells updated): each new sub-item leaves its previous parent,
- * so that a row always has one parent at most.
- */
-export function keepOneParent(db: DbLike, databaseId: string, properties: DatabaseProperty[], rowId: string, before: string[], after: string[]) {
-  const sub = subItemProps(properties);
-  if (!sub) return;
-  for (const child of after.filter((id) => !before.includes(id))) {
-    const row = getRowPage(db, databaseId, child);
-    if (!row) continue;
-    const props = { ...(row.props ?? {}) } as Props;
-    const others = idsOf(props, sub.parent.id).filter((id) => id !== rowId);
-    if (!others.length) continue;
-    props[sub.parent.id] = [rowId];
-    db.update(pages).set({ props }).where(eq(pages.id, child)).run();
-    for (const id of others) {
-      const old = getRowPage(db, databaseId, id);
-      if (!old) continue;
-      const p = { ...(old.props ?? {}) } as Props;
-      const kept = idsOf(p, sub.children.id).filter((id) => id !== child);
-      if (kept.length) p[sub.children.id] = kept;
-      else delete p[sub.children.id];
-      db.update(pages).set({ props: p, updatedAt: new Date() }).where(eq(pages.id, old.id)).run();
     }
   }
 }

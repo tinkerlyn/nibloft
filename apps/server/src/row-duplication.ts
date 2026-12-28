@@ -1,7 +1,7 @@
 import type { CellValue } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
 import type { Collab } from "./collab.js";
-import { listProperties, syncTwin } from "./databases.js";
+import { listProperties, listsOfOwnedRows, syncTwin } from "./databases.js";
 import type { Db, DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
 import { notFound } from "./http.js";
@@ -37,8 +37,8 @@ export function duplicateRow(
     onCreate(tx, id) {
       const properties = listProperties(tx, databaseId);
       const props = (tx.select({ props: pages.props }).from(pages).where(eq(pages.id, id)).get()?.props ?? {}) as Record<string, CellValue>;
-      // The copy gets its own number. Sub-items stay with the original parent.
-      const omitted = properties.filter((p) => (p.type === "unique_id" || p.config.role === "children") && p.id in props);
+      // The copy gets its own number. Rows that belong to one row at a time (sub-items, a project's items) stay with the original.
+      const omitted = [...properties.filter((p) => p.type === "unique_id"), ...listsOfOwnedRows(tx, properties)].filter((p) => p.id in props);
       omitted.push(...inaccessibleRelations(tx, userId, properties, props));
       if (omitted.length) {
         for (const p of omitted) delete props[p.id];

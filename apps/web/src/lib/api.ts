@@ -50,6 +50,8 @@ export class ApiError extends Error {
     public retryAt?: number,
     /** Which limit a `storage_limit` refusal reached, when the server says. */
     public reason?: StorageLimitReason,
+    /** The server's whole answer: some refusals name what stands in the way (`several_entries`). */
+    public data?: object,
   ) {
     super(message);
   }
@@ -85,7 +87,7 @@ export function beginApiOperation(path: string, method: string) {
     const reason = privateOperation && code === "storage_limit" ? storageLimitReason(data?.reason) : undefined;
     const localized = privateOperation ? policyMessage(code, reason) : undefined;
     const retryAt = status === 429 ? retryDeadline(retryAfter, data?.retryAfterSeconds) : undefined;
-    const error = new ApiError(status, code, localized ?? data?.message ?? t("common.errorStatus", { status }), retryAt, reason);
+    const error = new ApiError(status, code, localized ?? data?.message ?? t("common.errorStatus", { status }), retryAt, reason, data ?? undefined);
     if (retryAt && retryAt > Date.now() && generation === cooldownGeneration && sessionStamp() === stamp) cooldowns.set(key, error);
     if (privateOperation) observe(code, status);
     return error;

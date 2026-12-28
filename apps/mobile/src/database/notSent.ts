@@ -1,7 +1,7 @@
 import type { NotSent, SyncEngine } from "../sync";
 import type { Translate } from "../sidebar/model";
 import { cellFormat, formatCell, type CellLabels } from "./cells/core/value";
-import { valueSchema, type DatabaseProperty, type DateOrder, type Locale } from "../reuse/database";
+import { holdsOne, valueSchema, type DatabaseProperty, type DateOrder, type Locale } from "../reuse/database";
 import type { DatabaseModel } from "./model";
 
 export type DatabaseFailure = NotSent & {
@@ -37,15 +37,18 @@ export function relatedRowDiscardMessage(failure: NotSent, t: Translate) {
 }
 
 /**
- * The server refused a person cell: someone in it can no longer be chosen (disabled, removed, or the account deleted).
- * Its refusal names the cell; the edit's property tells it is a person cell.
+ * Why the server refused a cell. Its refusal names the cell; the edit's property tells the reason: the column takes one
+ * entry since, or someone in a person cell can no longer be chosen (disabled, removed, or the account deleted).
  */
-function refusedPerson({ reason, outcome, command, ...rest }: NotSent | DatabaseFailure) {
+function refusedCell({ reason, outcome, command, ...rest }: NotSent | DatabaseFailure, t: Translate) {
   const cell = outcome?.outcome === "refused" && "cell" in outcome ? outcome.cell : undefined;
-  if (reason !== "validation" || !cell) return false;
-  if (command.type !== "row.create" && command.type !== "row.setCells") return false;
+  if (reason !== "validation" || !cell) return;
+  if (command.type !== "row.create" && command.type !== "row.setCells") return;
   const property = "properties" in rest ? rest.properties?.["p:" + cell.propertyId] : undefined;
-  return property ? property.type === "person" : false;
+  if (!property) return;
+  const value = command.payload.values?.[property.id];
+  if (holdsOne(property) && Array.isArray(value) && value.length > 1) return t("error.oneEntry", { name: property.name });
+  return property.type === "person" ? t("mobileDatabase.personUnavailable") : undefined;
 }
 
 export function describeDatabaseFailure(failure: NotSent | DatabaseFailure, fallbackTitle: string | undefined, t: Translate, presentation?: FailureFormat) {
@@ -87,9 +90,9 @@ export function describeDatabaseFailure(failure: NotSent | DatabaseFailure, fall
     current: compare("current"),
     label:
       command.type === "row.create" ? [t("table.newRow"), typeLabel].filter(Boolean).join(" · ") : [...new Set(properties)].join(", ") || t("row.properties"),
-    message: refusedPerson(failure)
-      ? t("mobileDatabase.personUnavailable")
-      : reason === "locked"
+    message:
+      refusedCell(failure, t) ??
+      (reason === "locked"
         ? t("error.pageLocked")
         : reason === "conflict" || reason === "conflicted"
           ? t("mobileSidebar.syncConflicted")
@@ -99,7 +102,7 @@ export function describeDatabaseFailure(failure: NotSent | DatabaseFailure, fall
               ? t("mobileSidebar.reviewEditBase")
               : reason === "exact_cell_bases_unavailable"
                 ? t("mobileDatabase.retryAfterUpdate")
-                : t(command.type === "row.create" ? "mobileDatabase.createFailed" : "mobileSidebar.editFailed"),
+                : t(command.type === "row.create" ? "mobileDatabase.createFailed" : "mobileSidebar.editFailed")),
   };
 }
 
