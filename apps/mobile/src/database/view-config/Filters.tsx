@@ -17,7 +17,9 @@ import {
   RELATIVE_DIRECTIONS,
   RELATIVE_UNITS,
   VALUELESS_OPERATORS,
+  operatorKey,
   orderedOptions,
+  THIS_PAGE,
   withFilterOperator,
   type DatabaseProperty,
   type FilterKind,
@@ -28,7 +30,7 @@ import {
 } from "../../reuse/database";
 import type { ViewEditorOptions } from "../model/types";
 import { optionName } from "../schema/options";
-import { Action, ChoiceField, Field, Heading, InputDraft, styles, type OpenPicker } from "./controls";
+import { Action, ChoiceField, Field, Heading, InputDraft, Note, styles, type OpenPicker } from "./controls";
 
 const day = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 
@@ -54,6 +56,8 @@ export function Filters({ properties, options, creatable, config, today, open, u
     fields.push({ id: PAGE_TYPE_FILTER_ID, label: t("filter.pageType") });
   }
   const kindFor = (id: string): FilterKind => (id === PAGE_TYPE_FILTER_ID ? "page_type" : (options.filterKinds[id] ?? "text"));
+  const rowName = (id: string) =>
+    id === THIS_PAGE ? t("filter.thisPage") : options.related[id] ? options.related[id].title || t("common.untitled") : t("filter.hiddenRow");
   const ruleFor = (propertyId: string): ViewFilter => ({ propertyId, operator: FILTER_OPERATORS_BY_KIND[kindFor(propertyId)][0]!, value: null });
   return (
     <>
@@ -97,11 +101,13 @@ export function Filters({ properties, options, creatable, config, today, open, u
                   <ChoiceField
                     label={t("filter.condition")}
                     value={rule.operator}
-                    options={FILTER_OPERATORS_BY_KIND[kind].map((id) => ({ id, label: t(`filter.op.${id}`) }))}
+                    options={FILTER_OPERATORS_BY_KIND[kind].map((id) => ({ id, label: t(operatorKey(id, rule.rowIds)) }))}
                     open={open}
                     change={(id) => setRule(withFilterOperator(rule, kind, id as FilterOperator))}
                   />
-                  {!VALUELESS_OPERATORS.includes(rule.operator) && (
+                  {/* A filter on exact rows is made on the web: here it can be read, inverted and removed. */}
+                  {rule.rowIds && <Note>{rule.rowIds.map(rowName).join(", ")}</Note>}
+                  {!rule.rowIds && !VALUELESS_OPERATORS.includes(rule.operator) && (
                     <FilterValue
                       key={rule.propertyId + ":" + rule.operator}
                       kind={kind}

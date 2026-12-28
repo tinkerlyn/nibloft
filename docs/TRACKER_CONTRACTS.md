@@ -279,6 +279,8 @@ capitals (`projectKeySchema`). A row's key is a project key, `-` and the number 
 | A relation cell | `RelatedRow.keys`. Shown is the key of the first ID column of the other database |
 | A rollup of an ID column with `numberBy` | The list holds the finished texts instead of numbers, which `rowKeyText` leaves as they are. Without `numberBy` it holds the numbers, as today |
 | The frame `relatedRow` | `raw.keys` only; the app fills in `label.keys` from it, as nothing is sent twice |
+| A row that only a filter names (C8.1) | `RelatedRow.keys` and `raw.keys`, as for the rows in cells |
+| The list of rows to choose from (`rows/search`) | `FoundRow.key`: the finished text of the first ID column, also of one that counts all rows together. It finds rows as well; present keys only |
 
 Related rows are in an answer only if the reader may read them, and their keys come with them.
 
@@ -548,7 +550,14 @@ One level of groups, 50 conditions in a group, 100 in all, with 1,000 ids in all
 - A condition without effect (no value yet, column gone) is **skipped**, as today: neither true nor false. A group with
   nothing left is skipped too. A tree with nothing left lets every row through.
 - *Public pages fail closed*: an unknown operator, a deleted target or a condition that doesn't fit anywhere in the
-  tree means no rows. Today an "or" list goes on with its remaining conditions; from C14.1 on it doesn't.
+  tree means no rows. For conditions with `rowIds` this holds already (C8.1): each row they name must be a live one of the
+  relation's database that the link's author can read. Beside other conditions, an "or" list goes on with the remaining
+  ones today; from C14.1 on it doesn't.
+- **The database's own views have no page.** They can't store `@page` (400 `view_needs_page`), and a copy of a placed view
+  made there gets the page's id instead. Evaluated without a page all the same, such a condition lets no row through,
+  with either operator.
+- *Titles.* The answer with the views carries the titles of the rows they name in `related`, those the reader can read. A
+  missing one is hidden, in the trash or gone: nobody is told which.
 - One function in `shared` evaluates it: web, API, charts, exports, public pages, device lists, iPad.
 - A new row in a filtered view gets the values that every row of the view must have: from the conditions of an "and"
   root, and from groups with a single active condition.
@@ -588,11 +597,12 @@ stays. File exports contain the rows, not the filter.
 condition on a relation: such a condition compares titles, and nobody can tell whether it names a hidden project.
 People with a role on the whole database see "an item you can't see" for a target they can't read.
 
-**iPad.** Part of the view frame, evaluated on the device. The rows named in `rowIds` are part of the copy. The text
+**iPad.** Part of the view frame, evaluated on the device. The rows named in `rowIds` are part of the copy, as related
+rows without values if no cell names them. The text
 that says what a device's list was computed from (`mobileViewMembershipBasis`) is made from the **parsed** tree, whose
 keys have one order.
 
-**Filled in by** C8.1 (`rowIds`, `@page`), C2.3 (`$blocked`), C11 (`categories`), C14.1 (the tree, `any_of`, the
+**Filled in by** C8.1 (`rowIds`, `@page`: done, in the lists of today), C2.3 (`$blocked`), C11 (`categories`), C14.1 (the tree, `any_of`, the
 migration), C14.3 and C14.5 (the editors).
 
 ## Device frames and commands

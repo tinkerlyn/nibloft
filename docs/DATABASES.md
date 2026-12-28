@@ -1,4 +1,4 @@
-# Databases: one entry only, and links between rows
+# Databases: exact filters, one entry only, and links between rows
 
 Four kinds of links organise the rows of a database among themselves: sub-items, dependencies, duplicates and related
 rows. They are in the **⋯** menu of the database's toolbar, under "Organise rows", for people who can edit the database.
@@ -66,6 +66,25 @@ Nibloft until you remove it here as well, and a link that breaks a rule of the k
 report.
 
 The name of the column stays yours, and it can be changed at any time, like that of the columns Nibloft adds.
+
+## Filtering a relation on exactly these rows
+
+"Sprint **is** Sprint 12" means that very sprint: not "Sprint 1", not another one with the same name, and still the same
+one after it was renamed. Pick one row or several ("is any of"); "is not" leaves out their rows. If the
+rows have an ID, such as WEB-12, the list shows it and finds them by it. The older "contains"
+compares titles, and is still there; **Exactly "Sprint 12"** below its text turns it into an exact one, when a single row
+fits. For rows that have all of several, add one rule for each to the advanced filter.
+
+- In a database shown on a page, **This page** can be picked where the column links to pages of that kind. Every project
+  can then have the same view of its own tasks. Copied into the database's own views, it names that page.
+- A new row in a view filtered on one row is linked to it, if you may change that link.
+- A row that you can't read, that is in the trash or gone is called "An item you can't see". No row counts as linked to it:
+  "is" shows nothing, "is any of" the rows of the others it names, and "is not" and "is none of" leave out nothing on its
+  account. Restored from the trash, the row counts again.
+- On a public page, a filter that names a row which is deleted, or which the person who made the link can't read, shows no
+  rows at all, also beside other filters joined by "or".
+- On the iPad, exact filters show the same rows, also offline. They are made on the web for now; the iPad can turn "is"
+  into "is not" and remove them.
 
 ## One entry only
 

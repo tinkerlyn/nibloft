@@ -13,6 +13,9 @@ import {
   groupRows,
   hasOptions,
   isActiveFilter,
+  namedRows,
+  needsPage,
+  viewFilters,
   localDay,
   orderedColumns,
   PAGE_TYPE_FILTER_ID,
@@ -44,6 +47,7 @@ import {
   listProperties,
   listRowPages,
   listViews,
+  namedInFilters,
   orderingColumns,
   toRow,
   wholeOrNothing,
@@ -189,8 +193,16 @@ function namesIn(expression: string): { own: Set<string>; related: Set<string> }
  * any more, and "is not" an option that was deleted, a person in a column that became text, or a row of a database that
  * can't be read any more (`unreadable`), is true of every row. Here that would publish the rows the filter was there to
  * leave out: it lets no row through. (What a limit kept from being computed lets none through either: `undecided`.)
+ * A filter on exact rows works while each of them is there and can be read (`named`), "this page" included.
  */
-function rowsShown(db: Db, ctx: ViewContext, config: ViewConfig, now: Date, unreadable: (prop: DatabaseProperty) => boolean): DatabaseRow[] {
+function rowsShown(
+  db: Db,
+  ctx: ViewContext,
+  config: ViewConfig,
+  now: Date,
+  unreadable: (prop: DatabaseProperty) => boolean,
+  named: ViewContext["related"],
+): DatabaseRow[] {
   const isPerson = (value: ViewFilter["value"]) =>
     value === "me" ||
     !!db
@@ -202,12 +214,16 @@ function rowsShown(db: Db, ctx: ViewContext, config: ViewConfig, now: Date, unre
     if (f.propertyId === PAGE_TYPE_FILTER_ID) return true;
     const prop = ctx.properties.find((p) => p.id === f.propertyId);
     if (!prop || unreadable(prop) || !FILTER_OPERATORS_BY_KIND[filterKind(prop, ctx)].includes(f.operator)) return false;
+    if (f.rowIds) {
+      const inTarget = (id: string) => Object.hasOwn(named, id) && named[id]!.databaseId === prop.config.databaseId;
+      return isActiveFilter(f, ctx) && !!namedRows(f, ctx.page)?.every(inTarget);
+    }
     if (["text", "url", "email", "phone"].includes(prop.type) && f.operator === "not_contains" && isPerson(f.value)) return false;
     return !hasOptions(prop.type) || !f.value || !!prop.config.options?.some((o) => o.id === f.value);
   };
-  if (config.simpleFilters?.some((f) => !works(f))) return [];
+  if (config.simpleFilters?.some((f) => !works(f)) || config.filters?.some((f) => f.rowIds && !works(f))) return [];
   const filters = config.filters?.filter(works) ?? [];
-  // With "or", the other filters still say what the view shows.
+  // With "or", the other filters still say what the view shows (not beside one on exact rows that are gone).
   if (filters.length < (config.filters?.length ?? 0) && !(config.filterMode === "or" && filters.some((f) => isActiveFilter(f, ctx)))) return [];
   return applyView(ctx, { ...config, filters }, now);
 }
@@ -266,9 +282,10 @@ function evaluateViews(db: Db, link: PublicLink, databaseId: string, reachable: 
     .where(eq(databaseViews.databaseId, databaseId))
     .all();
   const owners = new Map(all.map((o) => [`${o.ownerPageId}:${o.ownerBlockId}`, o]));
-  const saved = [...owners.values()].flatMap(({ ownerPageId, ownerBlockId }) =>
-    listViews(db, databaseId, ownerPageId && ownerBlockId ? { pageId: ownerPageId, blockId: ownerBlockId } : null),
+  const placed = [...owners.values()].flatMap(({ ownerPageId, ownerBlockId }) =>
+    listViews(db, databaseId, ownerPageId && ownerBlockId ? { pageId: ownerPageId, blockId: ownerBlockId } : null).map((view) => ({ view, page: ownerPageId })),
   );
+  const saved = placed.map(({ view }) => view);
   // Only what the views are filtered and sorted by: what else the database computes has no say in which rows they show.
   const columns = columnsToCompute(properties, saved.flatMap((view) => orderingColumns(view.config)));
   const { related, rollupTargets, undecided } = enrichRows(db, properties, rows, canRead, { pass: "published", columns });
@@ -276,11 +293,11 @@ function evaluateViews(db: Db, link: PublicLink, databaseId: string, reachable: 
   const ctx: ViewContext = { properties, rows, people, related, rollupTargets, me: author, undecided };
   const views = new Map<string, EvaluatedView>();
   const unreadable = readsHidden(db, properties, canRead);
-  for (const view of saved) {
-    const { filters, simpleFilters } = view.config;
+  for (const { view, page } of placed) {
     // "Me" is nobody once the author's account is gone: a view that asks for them shows nothing.
-    const lost = !author && [...(filters ?? []), ...(simpleFilters ?? [])].some((f) => f.value === "me");
-    const shown = lost ? [] : rowsShown(db, ctx, view.config, now, unreadable);
+    const lost = !author && viewFilters(view.config).some((f) => f.value === "me");
+    const named = { ...related, ...namedInFilters(db, properties, [view], canRead, related, page && needsPage(view.config) ? page : undefined) };
+    const shown = lost ? [] : rowsShown(db, { ...ctx, page }, view.config, now, unreadable, named);
     views.set(view.id, { view, rowIds: shown.map((r) => r.id), columns: shownColumns(view, properties) });
   }
   cache.delete(key);

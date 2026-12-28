@@ -15,8 +15,10 @@ import {
   type DatabaseRow,
   type DatabaseProperty,
   type FileInfo,
+  type FilterOperator,
   type ReaderSettings,
   type RelatedRow,
+  type ViewFilter,
   type WorkspaceSummary,
 } from "@nibloft/shared";
 import { findTokenUser, type TokenScope } from "./api-tokens.js";
@@ -24,7 +26,23 @@ import { HttpError } from "./http.js";
 import { requestLocale, withLocale } from "./i18n.js";
 import { databaseReadTools, databaseWriteTools } from "./mcp-databases.js";
 import { columnsOf } from "./mcp-columns.js";
-import { ApiError, assertNotRowId, cellValues, filterSchema, id, json, looksLikeId, markdown, read, sameName, text, write, type Call, type ToolKit } from "./mcp-kit.js";
+import {
+  ApiError,
+  assertNotRowId,
+  cellValues,
+  exactFilter,
+  filterSchema,
+  id,
+  json,
+  looksLikeId,
+  markdown,
+  read,
+  sameName,
+  text,
+  write,
+  type Call,
+  type ToolKit,
+} from "./mcp-kit.js";
 import { toolCall } from "./rate-limit.js";
 import { VIA_MCP_HEADER, VIA_MCP_VALUE } from "./usage-limits.js";
 
@@ -244,16 +262,20 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
       annotations: read,
     },
     async ({ databaseId, filters, filterMode, sorts, viewId, limit, cursor }) => {
-      const byId = filters?.filter((f) => looksLikeId(f.value));
-      if (byId?.length) {
-        const properties = await columnsOf(call, databaseId);
-        for (const { column: key, value } of byId) {
-          const prop = properties.find((p) => p.id === key || sameName(p.name, key));
-          if (prop?.type === "relation") await assertNotRowId(call, `The filter on "${prop.name}"`, value);
+      const properties = filters?.some((f) => f.rows || looksLikeId(f.value)) ? await columnsOf(call, databaseId) : [];
+      const asked: ViewFilter[] = [];
+      for (const filter of filters ?? []) {
+        const { column: key, operator, value } = filter;
+        const prop = properties.find((p) => p.id === key || sameName(p.name, key));
+        const where = `The filter on "${prop?.name ?? key}"`;
+        if (filter.rows) asked.push(exactFilter(where, prop, filter));
+        else {
+          if (prop?.type === "relation" && looksLikeId(value)) await assertNotRowId(call, where, value);
+          asked.push({ propertyId: key, operator: operator as FilterOperator, value: (value ?? null) as ViewFilter["value"] });
         }
       }
       const res = await call<QueryAnswer>("POST", `/databases/${encodeURIComponent(databaseId)}/query`, {
-        ...(filters ? { filters: filters.map((f) => ({ propertyId: f.column, operator: f.operator, value: f.value ?? null })) } : {}),
+        ...(filters ? { filters: asked } : {}),
         ...(filterMode ? { filterMode } : {}),
         ...(sorts ? { sorts: sorts.map((s) => ({ propertyId: s.column, direction: s.direction })) } : {}),
         ...(viewId ? { viewId } : {}),

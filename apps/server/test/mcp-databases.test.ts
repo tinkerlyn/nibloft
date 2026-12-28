@@ -589,6 +589,91 @@ describe("building a tracker through MCP alone", () => {
     await client.close();
   });
 
+  it("shows the rows of a filter set in the app on exactly these rows", async () => {
+    const client = await connect(await token(boris, [personal]));
+    const projects = await done(client, "create_database", { spaceId: personal, title: "Projects", titleColumn: "Name" });
+    const items = await done(client, "create_database", {
+      spaceId: personal,
+      title: "Items",
+      columns: [{ name: "Project", type: "relation", targetDatabaseId: projects.id }],
+    });
+    const rowId = (await done(client, "add_database_row", { databaseId: projects.id, values: { Name: "Website" } })).id;
+    const { database } = (await boris.get(`/api/databases/${items.id}`)).json();
+    const propertyId = database.properties.find((p: { name: string }) => p.name === "Project").id;
+    const saved = await boris.patch(`/api/databases/${items.id}/views/${database.views[0].id}`, {
+      config: { filters: [{ propertyId, operator: "contains", rowIds: [rowId] }] },
+    });
+    expect(saved.statusCode).toBe(200);
+
+    const { views } = await done(client, "get_database", { databaseId: items.id });
+    expect(views[0].filters).toEqual([{ column: "Project", operator: "contains", rows: [{ id: rowId, title: "Website" }] }]);
+    // A change of something else keeps it.
+    const changed = await done(client, "update_view", { databaseId: items.id, view: views[0].name, name: "Of the website" });
+    expect(changed.filters).toEqual(views[0].filters);
+    await client.close();
+  });
+
+  it("takes a filter on exactly these rows as get_database shows it, and refuses what it can't understand", async () => {
+    const client = await connect(await token(boris, [personal]));
+    const projects = await done(client, "create_database", { spaceId: personal, title: "Projects", titleColumn: "Name" });
+    const items = await done(client, "create_database", {
+      spaceId: personal,
+      title: "Items",
+      titleColumn: "Name",
+      columns: [
+        { name: "Project", type: "relation", targetDatabaseId: projects.id },
+        { name: "Note", type: "text" },
+      ],
+    });
+    const databaseId = items.id;
+    // Two with the same name, and one that contains it.
+    const ids: string[] = [];
+    for (const Name of ["Web", "Web", "Website"]) ids.push((await done(client, "add_database_row", { databaseId: projects.id, values: { Name } })).id);
+    for (const [i, id] of ids.entries()) await done(client, "add_database_row", { databaseId, values: { Name: `Item ${i}`, Project: [id] } });
+    await done(client, "add_database_row", { databaseId, values: { Name: "None" } });
+    const found = async (args: object) => (await done(client, "query_database", { databaseId, ...args })).rows.map((row: { title: string }) => row.title);
+    const filtersOf = async (name: string) => (await done(client, "get_database", { databaseId })).views.find((v: { name: string }) => v.name === name).filters;
+
+    const rows = [{ id: ids[0]! }];
+    await done(client, "create_view", { databaseId, name: "Exact", filters: [{ column: "Project", operator: "contains", rows }] });
+    await done(client, "create_view", { databaseId, name: "Others", filters: [{ column: "Note", operator: "is_empty" }] });
+    await done(client, "update_view", { databaseId, view: "Others", filters: [{ column: "project", operator: "not_contains", rows }] });
+    for (const [name, operator, expected] of [
+      ["Exact", "contains", ["Item 0"]],
+      ["Others", "not_contains", ["Item 1", "Item 2", "None"]],
+    ] as const) {
+      const filters = await filtersOf(name);
+      expect(filters).toEqual([{ column: "Project", operator, rows: [{ id: ids[0], title: "Web" }] }]);
+      expect(await found({ filters })).toEqual(expected);
+      const { views } = await load(databaseId);
+      const view = views.find((v) => v.name === name)!;
+      expect(view.config.filters).toEqual([{ propertyId: expect.any(String), operator, rowIds: [ids[0]] }]);
+      expect(await found({ viewId: view.id })).toEqual(expected);
+      // Written back as it was read.
+      expect((await done(client, "update_view", { databaseId, view: name, filters })).filters).toEqual(filters);
+    }
+
+    const before = (await load(databaseId)).views;
+    for (const filter of [
+      { column: "Note", operator: "contains", rows },
+      { column: "Nothing", operator: "contains", rows },
+      { column: "Project", operator: "is_empty", rows },
+      { column: "Project", operator: "contains", rows, value: "Web" },
+      { column: "Project", operator: "contains", rows: [] },
+      { column: "Project", operator: "contains", rows: [{ title: "Web" }] },
+      { column: "Project", operator: "contains", rows: ids[0] },
+      { column: "Project", operator: "contains", rowIds: [ids[0]] },
+    ])
+      for (const [tool, args] of [
+        ["query_database", {}],
+        ["create_view", { name: "Not understood" }],
+        ["update_view", { view: "Exact" }],
+      ] as const)
+        await refused(client, tool, { databaseId, ...args, filters: [filter] });
+    expect((await load(databaseId)).views).toEqual(before);
+    await client.close();
+  });
+
   it("says that a relation filter takes a title when it is given a row's id", async () => {
     const client = await connect(await token(boris, [personal]));
     const projects = await done(client, "create_database", { spaceId: personal, title: "Projects", titleColumn: "Name" });
@@ -611,7 +696,7 @@ describe("building a tracker through MCP alone", () => {
         ["query_database", {}],
       ] as const) {
         const text = await refused(client, tool, { databaseId: items.id, ...args, ...filter(rowId!) });
-        expect(text).toContain("compares titles");
+        expect(text).toContain("compared with titles");
         expect(text).toContain(`"${title}"`);
       }
     }

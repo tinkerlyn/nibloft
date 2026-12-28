@@ -732,6 +732,88 @@ describe("somebody without access", () => {
   });
 });
 
+describe("rows to choose from, and those a filter names", () => {
+  const find = async (q = "", who = boris, id = items) =>
+    ok(await who.get(url(`/rows/search?${new URLSearchParams({ q })}`, id))).rows.map((r: { title: string; key?: string }) => [r.key, r.title]);
+
+  it("have the present key: WEB-1 where projects count, TASK-1 where they don't", async () => {
+    const first = await add({ [project]: [web] }, items, "Draft");
+    await add({ [project]: [web] }, items, "About WEB-1");
+    await add({}, items, "No project");
+    expect(await find("task-1")).toEqual([["TASK-1", "Draft"]]);
+    expect(await find()).toEqual([
+      ["TASK-1", "Draft"],
+      ["TASK-2", "About WEB-1"],
+      ["TASK-3", "No project"],
+    ]);
+    // The projects have no ID column.
+    expect(await find("web", boris, projects)).toEqual([[undefined, "Website"]]);
+
+    await switchOn();
+    // The very key comes before a title that has it.
+    expect(await find("web-1")).toEqual([
+      ["WEB-1", "Draft"],
+      ["WEB-2", "About WEB-1"],
+    ]);
+    expect(await find("WEB-2")).toEqual([["WEB-2", "About WEB-1"]]);
+    ok(await edit(first.id, { [project]: [mobile] }));
+    expect(await find("app-1")).toEqual([["APP-1", "Draft"]]);
+    // A former key isn't one of the row's here.
+    expect(await find("web-1")).toEqual([["WEB-2", "About WEB-1"]]);
+  });
+
+  it("have it in the app, on the iPad and for an agent, though no cell links to them", async () => {
+    await switchOn();
+    const item = await add({ [project]: [web] }, items, "Draft");
+    const notes = await newDatabase("Notes");
+    const link = (await column("relation", { databaseId: items }, notes)).id;
+    const view = (await load(notes)).views[0]!;
+    ok(await boris.patch(url(`/views/${view.id}`, notes), { config: { filters: [{ propertyId: link, operator: "contains", rowIds: [item.id] }] } }));
+    expect((await load(notes)).related[item.id]).toMatchObject({ title: "Draft", keys: { [ref]: "WEB-1" } });
+
+    const userId = await boris.id();
+    const access = selectionAccess(app.db, userId, { databaseId: notes });
+    const { frames } = computingOutside(() => projectDatabase(app.db, userId, { databaseId: notes }, access, Date.now()));
+    const frame = frames.find((f) => f.type === "relatedRow")!;
+    expect(frame).toMatchObject({ raw: { id: item.id, keys: { [ref]: "WEB-1" } }, label: { title: "Draft" } });
+    expect((frame as { label: object }).label).not.toHaveProperty("keys");
+
+    const token = ok(await boris.post("/api/tokens", { name: "Agent", workspaceIds: [space], readOnly: true, expiresInDays: null })).token;
+    const base = await app.listen({ port: 0, host: "127.0.0.1" });
+    const agent = new McpClient({ name: "test", version: "1.0.0" });
+    await agent.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
+    const said = (await agent.callTool({ name: "get_database", arguments: { databaseId: notes } })).content as { text: string }[];
+    expect(JSON.parse(said[0]!.text).views[0].filters[0].rows).toEqual([{ id: item.id, key: "WEB-1", title: "Draft" }]);
+    await agent.close();
+  });
+
+  it("have no key for a reader of single rows who can't read the project it names", async () => {
+    await switchOn();
+    const [stays, left] = [await add({ [project]: [web] }, items, "Stays"), await add({ [project]: [web] }, items, "Left")];
+    ok(await edit(left.id, { [project]: [] }));
+    const emma = await inviteUser(app, boris, { name: "Emma", email: "emma@example.com", password: "password-emma" });
+    for (const id of [stays.id, left.id]) ok(await boris.put(`/api/pages/${id}/shares`, { userId: await emma.id(), role: "viewer" }));
+    usePartialDatabases(false);
+    expect((await emma.get(url("/rows/search?q="))).statusCode).toBe(404);
+    usePartialDatabases();
+    // The number alone is all that the row itself shows them.
+    expect(await find("", emma)).toEqual([
+      ["WEB-1", "Stays"],
+      ["2", "Left"],
+    ]);
+    expect(await find("web", emma)).toEqual([["WEB-1", "Stays"]]);
+    expect(await find("web")).toHaveLength(2);
+    // A column that isn't sent to them neither shows nor finds anything.
+    const document = { format: 1, layouts: [], properties: { [ref]: { propertyId: project, isAnyOf: [mobile] } } };
+    ok(await boris.put(url("/presentation"), { baseVersion: 0, document }));
+    expect(await find("web", emma)).toEqual([]);
+    expect(await find("", emma)).toEqual([
+      [undefined, "Stays"],
+      [undefined, "Left"],
+    ]);
+  });
+});
+
 /** Numbers that look random, the same for a seed. */
 const randomOf = (seed: number) => () => {
   seed = (seed + 0x6d2b79f5) | 0;

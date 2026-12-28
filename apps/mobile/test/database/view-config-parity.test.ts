@@ -110,6 +110,34 @@ it("sorts an ID column by project, then by number, as the browser does", () => {
   expect(device(config).rows()).toEqual(sorted.map(({ id }) => id));
 });
 
+it("matches the browser's filters on exact rows and on this page", () => {
+  const sprint = property("sprint", "relation", "Sprint", { databaseId: "sprints" });
+  const cells = [["a"], ["b"], ["a", "b"], ["c"], null];
+  const rows = cells.map((cell, i) => row("row-" + i, null, { sprint: cell }).row);
+  const linked: ViewContext = {
+    ...ctx,
+    properties: [sprint],
+    rows,
+    related: { a: { title: "Sprint 1", icon: null, databaseId: "sprints" }, b: { title: "Sprint 12", icon: null, databaseId: "sprints" } },
+    page: "b",
+  };
+  const facts = new Map<string, Fact>(rows.map((row) => [row.id, { row, partial: new Set<string>() }]));
+  const shown = (page: string | undefined, filter: Partial<ViewFilter>) => {
+    const config: ViewConfig = { filters: [{ propertyId: "sprint", operator: "contains", ...filter }] };
+    const view = new ViewLayout({ id: "view", type: "table", name: "Table", position: 0, config });
+    const all = rows.map(({ id }) => id);
+    view.update({ ...linked, page }, all, facts, new Set(all), now, true);
+    const ids = view.window(view.materialize({ ...linked, page }, facts, new Set()), 0, 10).map(({ id }) => id);
+    expect(ids).toEqual(applyView({ ...linked, page }, config, new Date(now)).map(({ id }) => id));
+    return ids.map((id) => Number(id.slice(4)));
+  };
+  expect(shown("b", { rowIds: ["a"] })).toEqual([0, 2]);
+  expect(shown("b", { value: "Sprint 1" })).toEqual([0, 1, 2]);
+  expect(shown("b", { rowIds: ["@page", "c"] })).toEqual([1, 2, 3]);
+  expect(shown("b", { operator: "not_contains", rowIds: ["@page"] })).toEqual([0, 3, 4]);
+  expect(shown(undefined, { operator: "not_contains", rowIds: ["@page"] })).toEqual([]);
+});
+
 it.each(["and", "or"] as const)("combines simple filters, %s rules, and ordered sorts as the browser does", (filterMode) => {
   const config: ViewConfig = {
     simpleFilters: [{ propertyId: columns.select.id, operator: "is", value: "red" }],

@@ -12,6 +12,8 @@ import {
   type DatabaseProperty,
   type PropertyConfig,
   type PropertyType,
+  needsPage,
+  withoutPage,
   type ViewConfig,
   type ViewFilter,
   type ViewOwner,
@@ -25,7 +27,7 @@ import { and, eq, max } from "drizzle-orm";
 import type { z } from "zod";
 import type { DbLike } from "./db/index.js";
 import { databaseProperties, databaseViews, pages } from "./db/schema.js";
-import { checkFormula, convertColumn, findView, listProperties, listRowPages, toRow, viewScope, wholeOrNothing } from "./databases.js";
+import { checkFormula, convertColumn, findView, listProperties, listRowPages, needsPageError, toRow, viewScope, wholeOrNothing } from "./databases.js";
 import { HttpError, notFound } from "./http.js";
 import { addKeys, clearNumbers, settleKeys } from "./item-keys.js";
 import { releaseKeyColumn } from "./numbering.js";
@@ -300,6 +302,8 @@ export function updateDatabaseView(db: DbLike, userId: string, databaseId: strin
     .get();
   requireViewEditor(db, userId, databaseId, ownerOf(view));
   if (!view) throw notFound();
+  // Only on a page is there "this page".
+  if (input.config && !view.ownerPageId && needsPage(input.config)) throw needsPageError();
   db.update(databaseViews)
     .set({
       ...(input.name ? { name: input.name } : {}),
@@ -321,7 +325,8 @@ export function createDatabaseView(db: DbLike, userId: string, databaseId: strin
     // those who can read the page showing it.
     const source = findView(db, userId, databaseId, input.duplicateOf);
     if (!source) throw notFound();
-    config = source.config as Record<string, unknown>;
+    const { view, page } = source;
+    config = (owner || !page ? view.config : withoutPage(view.config, page)) as Record<string, unknown>;
   }
   const last = db
     .select({ p: max(databaseViews.position) })

@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { PageRole } from "./pages.js";
 import { CALC_FUNCTIONS, type CalcFunction, type CalcResult } from "./calculations.js";
 import type { FormulaResult } from "./formula.js";
-import { VIEW_TYPES, viewFilterSchema, viewSortSchema, type ViewFilter, type ViewSort, type ViewType } from "./views.js";
+import { VIEW_FILTER_MAX_ROWS, VIEW_TYPES, viewFilters, viewFilterSchema, viewSortSchema, type ViewFilter, type ViewSort, type ViewType } from "./views.js";
 import { t } from "./i18n/index.js";
 import { buttonConfigSchema } from "./buttons.js";
 import { propertyMeaningSettingsSchema } from "./property-meanings.js";
@@ -343,7 +343,8 @@ export const viewConfigSchema = z
     showPreview: z.boolean().optional(),
     cardSize: z.enum(["small", "medium", "large"]).optional(),
   })
-  .passthrough();
+  .passthrough()
+  .refine((config) => viewFilters(config).reduce((count, f) => count + (f.rowIds?.length ?? 0), 0) <= VIEW_FILTER_MAX_ROWS, { path: ["filters"] });
 
 export interface DatabaseViewInfo {
   id: string;
@@ -354,6 +355,9 @@ export interface DatabaseViewInfo {
   /** On a public page: the rows of the view, in order, already filtered and sorted by the server. */
   rowIds?: string[];
 }
+
+/** A row as a picker of related rows offers it (`GET /api/databases/:id/rows/search`). `key`: what its first ID column shows. */
+export type FoundRow = Pick<DatabaseRow, "id" | "title" | "icon" | "pageType"> & { key?: string };
 
 export interface DatabaseRow {
   id: string;
@@ -449,8 +453,9 @@ export const rowInput = z.object({
   title: z.string().max(500).optional(),
   values: z.record(z.string(), z.unknown()).default({}),
   /**
-   * New rows: relation columns to link to the rows of the related database whose title matches these texts (a view's
-   * filters on them, see `matchTitle`). A text without a single match, or a column `values` already sets, is left alone.
+   * New rows: relation columns to link to the rows of the related database with these ids, or whose title matches these
+   * texts (a view's filters on them, see `linkedRow`). One without a single match, or a column `values` already sets, is
+   * left alone.
    */
   links: z.record(z.string(), z.array(z.string().max(500)).max(20)).optional(),
   /** New rows: the template to start from. Absent: the database's default template; null: a blank row. */

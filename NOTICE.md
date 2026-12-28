@@ -174,3 +174,5 @@ Newest last. Keep this list up to date with each significant change.
 - 2026-12-28: an ID column can count by project, with keys such as WEB-12 and APP-3 that come from a column of the
   projects, on the web, in exports, on public pages and through the API; a row that changes its project keeps its former
   key reserved.
+- 2026-12-28: a relation can be filtered on exactly these rows, by their ids, and in a view on a page on "this page", on the
+  web, through the API and in the iPad app, which shows them.
