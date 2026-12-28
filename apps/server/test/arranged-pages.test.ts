@@ -201,19 +201,20 @@ describe("whether a view shows only rows that meet a condition", () => {
 });
 
 describe("what the page of a row is told", () => {
-  it("says who may arrange the pages, to nobody else", async () => {
+  it("lets only people arrange the pages who may change the columns, whatever they may do with a row", async () => {
     const { db } = await tracker();
     const row = await addRow(db, "Crash");
-    const seen = async (who: Client) => ok(await who.get(`/api/databases/${db.id}/rows/${row}`));
-    expect((await seen(boris)).canArrange).toBe(true);
+    const url = `/api/databases/${db.id}/presentation`;
+    const may = async (who: Client) => (await who.put(url, { baseVersion: ok(await boris.get(url)).version, document: doc({}) })).statusCode === 200;
+    expect(await may(boris)).toBe(true);
     await share(row, alice, "full");
-    expect(await seen(alice)).not.toHaveProperty("canArrange");
+    expect(await may(alice)).toBe(false);
     await share(db.id, alice, "viewer");
-    expect(await seen(alice)).not.toHaveProperty("canArrange");
+    expect(await may(alice)).toBe(false);
     await share(db.id, alice, "editor");
-    expect((await seen(alice)).canArrange).toBe(true);
+    expect(await may(alice)).toBe(true);
     ok(await boris.patch(`/api/pages/${db.id}`, { locked: true }));
-    for (const who of [boris, alice]) expect(await seen(who)).not.toHaveProperty("canArrange");
+    for (const who of [boris, alice]) expect(await may(who)).toBe(false);
   });
 
   it("names the rows of conditions to those who can read them", async () => {

@@ -260,8 +260,7 @@ first row opened from a table would wait for another request (31 ms more on a co
 opened by its address asks for it at the same time as for its cells, which costs nothing. The event
 `{ type: "presentation", pageId, databaseId }` tells of a change; a partial reader gets it, with the id of a row they can
 read, only when their part changed. Whole readers have one document for each database (`presentationKey`); a part
-(`version: null`) is kept by row and never shown on another (`apps/web/src/database/presentation.ts`). `canArrange` in the
-answer for a row says who may change it.
+(`version: null`) is kept by row and never shown on another (`apps/web/src/database/presentation.ts`).
 
 **iPad.** A frame `{ type: "presentation", databaseId, version, document }` in every copy of a database, with `null`
 when there is none. Changed offline by the command `presentation.update` with the payload `{ databaseId, document }`.

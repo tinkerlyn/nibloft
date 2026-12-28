@@ -8,7 +8,6 @@ import type { DbLike } from "./db/index.js";
 import { databasePresentations, databaseViews, pages } from "./db/schema.js";
 import { HttpError } from "./http.js";
 import { narrowedToRow } from "./narrowing.js";
-import { getPageMeta } from "./pages.js";
 import { getPageRole, pageReader } from "./permissions.js";
 import { assertChoosablePeople } from "./person-cells.js";
 import { requireDatabase, requireRow } from "./row-creation.js";
@@ -37,11 +36,6 @@ export function presentationFor(
 }
 
 export const readsWhole = (db: DbLike, userId: string, databaseId: string) => atLeast(getPageRole(db, userId, databaseId), "viewer");
-
-/** Whether somebody may change how the pages of the rows are arranged: as `savePresentation` asks it. */
-export function mayArrange(db: DbLike, userId: string, databaseId: string): boolean {
-  return atLeast(getPageRole(db, userId, databaseId), "editor") && !getPageMeta(db, databaseId)?.locked;
-}
 
 /** For readers of the database, or of the row named. Everything else is answered like a database that doesn't exist. */
 export function readPresentation(db: DbLike, userId: string, databaseId: string, rowId?: string): PresentationState {

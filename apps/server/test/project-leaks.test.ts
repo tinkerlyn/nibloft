@@ -308,16 +308,17 @@ describe.each([
       expect((await searched(tracker, "S").get(url)).statusCode).toBe(404);
     });
 
-    it("arranges the page from what they get alone, and offers nobody with a part to arrange it", async () => {
+    it("arranges the page from what they get alone, and lets nobody with a part arrange it", async () => {
       const { column, page } = tracker;
       for (const [account, id] of [
         ["S", page.alone],
         ["E", page.inA],
         ["G", page.inA],
       ] as const) {
-        const { row, properties, ...rest } = await rowFor(account, id);
-        expect(rest).not.toHaveProperty("canArrange");
+        const { row, properties } = await rowFor(account, id);
         const { document } = ok(await searched(tracker, account).get(`/api/databases/${page.items}/presentation?row=${id}`));
+        const saved = await searched(tracker, account).put(`/api/databases/${page.items}/presentation`, { baseVersion: 0, document });
+        expect(saved.statusCode).toBe(404);
         const { sections, hidden } = arrangePage({ document, properties, values: row.values });
         // The line "n hidden properties" counts no column they don't know of.
         for (const { propertyId } of hidden) expect(properties.map((property) => property.id)).toContain(propertyId);

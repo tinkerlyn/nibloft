@@ -86,7 +86,7 @@ import {
 import { creationReceipt, declaredPageType, findCreation, readCreationKey, recordCreation } from "../page-creation.js";
 import { readRow } from "../narrowing.js";
 import { publishedViewIds } from "../public-views.js";
-import { mayArrange, presentationFor, readPresentation, savePresentation } from "../presentations.js";
+import { presentationFor, readPresentation, savePresentation } from "../presentations.js";
 import { setStructure } from "../link-kinds.js";
 import { previewNumbering } from "../numbering.js";
 import { setPropertyMeaning } from "../property-meanings.js";
@@ -390,12 +390,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       req,
       // Reading a row only needs access to the row (it may have been shared on its own).
       (userId) => requireRow(db, userId, req.params.id, req.params.rowId, "viewer"),
-      ({ role }, userId) => ({
-        ...readRow(db, userId, req.params.id, req.params.rowId, role),
-        role,
-        // Said only to those who may: how the pages are arranged is changed like the columns.
-        ...(mayArrange(db, userId, req.params.id) && { canArrange: true }),
-      }),
+      ({ role }, userId) => ({ ...readRow(db, userId, req.params.id, req.params.rowId, role), role }),
       { without: TABLE_WITHOUT },
     ),
   );

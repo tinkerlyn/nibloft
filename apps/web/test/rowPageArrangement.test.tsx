@@ -1,12 +1,14 @@
-import type { DatabaseProperty } from "@nibloft/shared";
-import type { PresentationDocument, ShowWhen } from "@nibloft/shared/presentation";
+import type { DatabaseProperty, PageDetail } from "@nibloft/shared";
+import type { PresentationDocument, PresentationState, ShowWhen } from "@nibloft/shared/presentation";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ColumnValues } from "../src/buttons/ButtonEditor";
+import { useArrangePage } from "../src/database/ArrangeItem";
 import { rowKey, type RowData } from "../src/database/hooks";
 import { keepPresentation, presentationQuery } from "../src/database/presentation";
 import { RowProperties } from "../src/database/RowProperties";
+import { keys } from "../src/lib/queries";
 
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
@@ -139,4 +141,26 @@ it("asks in the form of a new row for what its page would show", () => {
     </QueryClientProvider>,
   );
   expect(asks(change)).toBe(true);
+});
+
+it("offers “Customise page” to people who may change the columns of the database, not only the row", () => {
+  const Menu = ({ kind }: { kind: "row" | "page" }) => useArrangePage({ id: "r", kind, parentId: "db", role: "owner" } as unknown as PageDetail, () => {}).item;
+  const menu = (database: object | null, whole = true, kind: "row" | "page" = "row") => {
+    qc = new QueryClient();
+    if (whole) keepPresentation(qc, "db", { version: 0, document: null });
+    else qc.setQueryData(presentationQuery("db", "r").queryKey, { version: null, document: null } as PresentationState);
+    if (database) qc.setQueryData(keys.page("db"), database as PageDetail);
+    return renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <Menu kind={kind} />
+      </QueryClientProvider>,
+    );
+  };
+  expect(menu({ role: "editor", locked: false })).toContain("Customise page");
+  expect(menu({ role: "editor", locked: true })).toBe("");
+  expect(menu({ role: "commenter", locked: false })).toBe("");
+  // Whoever has a part of the database is offered nothing, and isn't asked about.
+  expect(menu({ role: "editor", locked: false }, false)).toBe("");
+  expect(menu(null, false)).toBe("");
+  expect(menu({ role: "editor", locked: false }, true, "page")).toBe("");
 });

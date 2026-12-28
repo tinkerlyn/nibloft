@@ -54,8 +54,6 @@ interface RowResponse {
 /** One row opened as a page, with what its cells need of its database. */
 export interface RowData extends Pick<DatabaseData, "properties" | "role" | "people" | "related" | "rollupTargets"> {
   row: DatabaseRow;
-  /** Only there for people who may change how the pages of the rows are arranged. */
-  canArrange?: boolean;
 }
 export const rowKey = (rowId: string) => ["database-row", rowId] as const;
 
@@ -85,7 +83,7 @@ export function rowFromDatabase(qc: QueryClient, databaseId: string, rowId: stri
     const row = data?.rows.find((r) => r.id === rowId);
     if (!data || !row) continue;
     const { properties, role, people, related, rollupTargets } = data;
-    return { row, properties, role, people, related, rollupTargets, ...(atLeast(role, "editor") && !data.locked && { canArrange: true }) };
+    return { row, properties, role, people, related, rollupTargets };
   }
 }
 

@@ -1,9 +1,10 @@
 import { lazy, Suspense, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LayoutList } from "lucide-react";
-import { t, type PageDetail } from "@nibloft/shared";
+import { atLeast, t, type PageDetail } from "@nibloft/shared";
 import { PageMenuItem } from "../components/PageMenu";
-import { rowFromDatabase, rowQuery } from "./hooks";
+import { pageQuery } from "../lib/queries";
+import { presentationKey } from "./presentation";
 
 const ArrangePage = lazy(() => import("./ArrangePage"));
 
@@ -16,7 +17,6 @@ export function useArrangePage(page: PageDetail, closeMenu: () => void) {
     item: databaseId && (
       <ArrangeItem
         databaseId={databaseId}
-        rowId={page.id}
         onOpen={() => {
           closeMenu();
           setArranging(databaseId);
@@ -31,10 +31,13 @@ export function useArrangePage(page: PageDetail, closeMenu: () => void) {
   };
 }
 
-function ArrangeItem({ databaseId, rowId, onOpen }: { databaseId: string; rowId: string; onOpen: () => void }) {
+function ArrangeItem({ databaseId, onOpen }: { databaseId: string; onOpen: () => void }) {
   const qc = useQueryClient();
-  const row = useQuery({ ...rowQuery(databaseId, rowId), placeholderData: () => rowFromDatabase(qc, databaseId, rowId) }).data;
-  if (!row?.canArrange) return null;
+  // Known with the row's page to everybody who reads the whole database. Nobody else is asked about: they can't have the rest.
+  const whole = !!qc.getQueryData(presentationKey(databaseId));
+  // As its columns: for editors of the database (not only of the row), while it isn't locked.
+  const database = useQuery({ ...pageQuery(databaseId), enabled: whole }).data;
+  if (!whole || !database || database.locked || !atLeast(database.role, "editor")) return null;
   return (
     <PageMenuItem icon={<LayoutList size={15} />} onClick={onOpen}>
       {t("arrange.title")}
