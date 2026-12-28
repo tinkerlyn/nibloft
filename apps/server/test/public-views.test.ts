@@ -816,6 +816,7 @@ describe("what a link answered before", () => {
       .update(publicLinks)
       .set({ createdBy: await alice.id() })
       .run();
+    await boris.put(`/api/pages/${db.id}/shares`, { userId: await alice.id(), role: "viewer" });
     expect(await titles(token, db.id)).toEqual([]);
     await boris.put(`/api/pages/${clients.id}/shares`, { userId: await alice.id(), role: "viewer" });
     expect(await titles(token, db.id)).toEqual(["Theirs"]);
@@ -896,5 +897,258 @@ describe("people who edit a published view", () => {
       .set({ expiresAt: new Date(Date.now() - 1000) })
       .run();
     expect((await get()).json().database).not.toHaveProperty("publicViews");
+  });
+});
+
+describe("a link whose author lost their role", () => {
+  let alice: Client;
+  let aliceId: string;
+  const share = async (page: string, role: string | null) => {
+    const res = role ? await boris.put(`/api/pages/${page}/shares`, { userId: aliceId, role }) : await boris.delete(`/api/pages/${page}/shares/${aliceId}`);
+    expect(res.statusCode, res.body).toBe(200);
+  };
+  const publishAs = async (client: Client, page: string, body: object = {}): Promise<PublicLinkInfo> => {
+    const res = await client.put(`/api/pages/${page}/public-link`, body);
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json().link;
+  };
+
+  /** Items with a client; the view leaves out those of the client "Internal". */
+  async function items(parentId: string | null = null) {
+    const clients = await createDb("Clients");
+    const internal = await addRow(clients, "Internal");
+    const db = await createDb("Items", parentId);
+    const rel = await addProp(db.id, "Client", "relation", { databaseId: clients.id });
+    const secret = await addRow(db, "Secret plan", { [rel.id]: [internal.id] });
+    const open = await addRow(db, "Open plan");
+    const view = db.views[0]!.id;
+    setView(view, { filters: [{ propertyId: rel.id, operator: "not_contains", value: "internal" }] });
+    return { clients, db, rel, secret, open, view };
+  }
+
+  beforeEach(async () => {
+    alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "motdepasse-alice" });
+    aliceId = await alice.id();
+  });
+
+  it("shows nothing of the database, and all of it again under the same address once somebody with a role saves the settings", async () => {
+    for (const settings of [{}, { wholeDatabases: true }]) {
+      const { clients, db, secret, open, view } = await items();
+      await share(clients.id, "viewer");
+      await share(db.id, "full");
+      const { token } = await publishAs(alice, db.id, settings);
+      const before = settings.wholeDatabases ? ["Secret plan", "Open plan"] : ["Open plan"];
+      const page = (row: Row) => status(`/api/public/${token}/pages/${row.id}`);
+      expect(await titles(token, db.id)).toEqual(before);
+      expect(await page(open)).toBe(200);
+      const viewers = async () => (await boris.get(`/api/databases/${db.id}`)).json().database.publicViews ?? [];
+
+      await share(clients.id, null);
+      await share(db.id, null);
+      const { database, body } = await read(token, db.id);
+      expect(database).toMatchObject({ rows: [], views: [], related: {} });
+      expect(body).not.toMatch(/plan|Client/);
+      expect([await page(secret), await page(open)]).toEqual([404, 404]);
+      expect(await viewers()).toEqual([]);
+
+      // Reading the settings changes nothing.
+      expect((await boris.get(`/api/pages/${db.id}/public-link`)).json().link.token).toBe(token);
+      expect(await titles(token, db.id)).toEqual([]);
+      expect((await publish(db.id)).token).toBe(token);
+      expect(await titles(token, db.id)).toEqual(before);
+      expect(await page(open)).toBe(200);
+      expect(await page(secret)).toBe(settings.wholeDatabases ? 200 : 404);
+      expect(await viewers()).toEqual([view]);
+    }
+  });
+
+  it("shows it again too when the author gets a role back, and keeps its author as long as they have one", async () => {
+    const { clients, db } = await items();
+    await share(clients.id, "viewer");
+    await share(db.id, "full");
+    const { token } = await publishAs(alice, db.id);
+    const author = () => app.db.select({ by: publicLinks.createdBy }).from(publicLinks).get()!.by;
+    await share(db.id, null);
+    expect(await titles(token, db.id)).toEqual([]);
+    await share(db.id, "viewer");
+    expect(await titles(token, db.id)).toEqual(["Open plan"]);
+    await publish(db.id, { includeSubpages: false });
+    expect(author()).toBe(aliceId);
+  });
+
+  it("shows the rest of a page, but none of the databases on it", async () => {
+    const page = await boris.createPage(ws, "Site");
+    const { clients, db, open } = await items(page);
+    const own = await createDb("News", page);
+    await addRow(own, "Hello");
+    await share(clients.id, "viewer");
+    await share(page, "full");
+    const { token } = await publishAs(alice, page);
+    expect(await titles(token, db.id)).toEqual(["Open plan"]);
+    await share(page, null);
+    // A role on one database is a role on that one only.
+    await share(own.id, "viewer");
+    expect(await status(`/api/public/${token}/pages/${page}`)).toBe(200);
+    expect(await titles(token, db.id)).toEqual([]);
+    expect(await status(`/api/public/${token}/pages/${open.id}`)).toBe(404);
+    expect(await titles(token, own.id)).toEqual(["Hello"]);
+    await publish(page);
+    expect(await titles(token, db.id)).toEqual(["Open plan"]);
+  });
+
+  it("lets no row through a filter on a relation that the author can't read any more", async () => {
+    const { clients, db, rel } = await items();
+    const count = await addProp(db.id, "Clients", "rollup", {
+      relationPropertyId: rel.id,
+      targetPropertyId: clients.properties[0]!.id,
+      rollupFunction: "count_all",
+    });
+    const none = await addProp(db.id, "None", "formula", { expression: 'empty(prop("Client"))' });
+    await share(clients.id, "viewer");
+    await share(db.id, "full");
+    const { token } = await publishAs(alice, db.id);
+    for (const filter of [
+      { propertyId: rel.id, operator: "not_contains" as const, value: "internal" },
+      { propertyId: rel.id, operator: "is_empty" as const },
+      { propertyId: count.id, operator: "lt" as const, value: 1 },
+      { propertyId: none.id, operator: "checked" as const },
+    ]) {
+      setView(db.views[0]!.id, { filters: [filter] });
+      expect(await titles(token, db.id), JSON.stringify(filter)).toEqual(["Open plan"]);
+      await share(clients.id, null);
+      expect.soft(await titles(token, db.id), JSON.stringify(filter)).toEqual([]);
+      await share(clients.id, "viewer");
+    }
+  });
+
+  describe("one database further", () => {
+    /** Clients with a region, and columns that tell whether they have one. The views leave out items whose client has. */
+    async function regions() {
+      const { clients, db, rel, open, secret } = await items();
+      const areas = await createDb("Regions");
+      const north = await addRow(areas, "North");
+      const region = await addProp(clients.id, "Region", "relation", { databaseId: areas.id });
+      const internal = (await boris.get(`/api/databases/${clients.id}`)).json().database.rows[0].id;
+      expect((await boris.patch(`/api/databases/${clients.id}/rows/${internal}`, { values: { [region.id]: [north.id] } })).statusCode).toBe(200);
+      const kind = await addProp(clients.id, "Kind", "formula", { expression: 'if(empty(prop("Region")), "open", "hidden")' });
+      const nested = await addProp(clients.id, "Nested", "formula", { expression: 'prop("Kind") + "!"' });
+      for (const page of [areas.id, clients.id]) await share(page, "viewer");
+      await share(db.id, "full");
+      return { areas, clients, db, rel, open, secret, kind, nested };
+    }
+
+    it.each([
+      [
+        "a rollup of a formula",
+        (r: { rel: Row; kind: Row }) => ["rollup", { relationPropertyId: r.rel.id, targetPropertyId: r.kind.id, rollupFunction: "show_original" }],
+      ],
+      [
+        "a rollup of a formula that reads another",
+        (r: { rel: Row; nested: Row }) => ["rollup", { relationPropertyId: r.rel.id, targetPropertyId: r.nested.id, rollupFunction: "show_original" }],
+      ],
+      ["a formula over related rows", () => ["formula", { expression: 'prop("Client").map(current.prop("Kind"))' }]],
+      [
+        "a formula over the relation of related rows",
+        () => ["formula", { expression: 'prop("Client").map(if(empty(current.prop("Region")), "open", "hidden"))' }],
+      ],
+    ] as [string, (r: { rel: Row; kind: Row; nested: Row }) => [string, object]][])(
+      "lets no row through a filter on %s that reads a hidden relation",
+      async (_name, column) => {
+        const r = await regions();
+        const [type, config] = column(r);
+        const prop = await addProp(r.db.id, "Told", type, config);
+        setView(r.db.views[0]!.id, { filters: [{ propertyId: prop.id, operator: "not_contains", value: "hidden" }] });
+        const { token } = await publishAs(alice, r.db.id);
+        expect(await titles(token, r.db.id)).toEqual(["Open plan"]);
+        await share(r.areas.id, null);
+        const { body } = await read(token, r.db.id);
+        expect(body).not.toContain("Secret plan");
+        expect(await titles(token, r.db.id)).toEqual([]);
+        expect(await status(`/api/public/${token}/pages/${r.secret.id}`)).toBe(404);
+        await share(r.areas.id, "viewer");
+        expect(await titles(token, r.db.id)).toEqual(["Open plan"]);
+      },
+    );
+
+    it("lets rows through a filter on related columns that read nothing hidden", async () => {
+      const r = await regions();
+      const names = await addProp(r.db.id, "Names", "formula", { expression: 'prop("Client").map(current.prop("Name"))' });
+      const title = r.clients.properties[0]!;
+      await boris.patch(`/api/databases/${r.clients.id}/properties/${title.id}`, { name: "Name" });
+      setView(r.db.views[0]!.id, { filters: [{ propertyId: names.id, operator: "not_contains", value: "internal" }] });
+      const { token } = await publishAs(alice, r.db.id);
+      expect(await titles(token, r.db.id)).toEqual(["Open plan"]);
+      await share(r.areas.id, null);
+      expect(await titles(token, r.db.id)).toEqual(["Open plan"]);
+    });
+  });
+
+  it("lets no row through a filter on a formula when only one of two columns of the same name is the hidden relation", async () => {
+    const { clients, db, secret } = await items();
+    const internal = (await boris.get(`/api/databases/${clients.id}`)).json().database.rows[0].id;
+    // The formula reads the last column of the name.
+    await addProp(db.id, "Account", "text");
+    const account = await addProp(db.id, "Account", "relation", { databaseId: clients.id });
+    expect((await boris.patch(`/api/databases/${db.id}/rows/${secret.id}`, { values: { [account.id]: [internal] } })).statusCode).toBe(200);
+    const none = await addProp(db.id, "None", "formula", { expression: 'empty(prop("Account"))' });
+    await share(clients.id, "viewer");
+    await share(db.id, "full");
+    setView(db.views[0]!.id, { filters: [{ propertyId: none.id, operator: "checked" }] });
+    const { token } = await publishAs(alice, db.id);
+    expect(await titles(token, db.id)).toEqual(["Open plan"]);
+    await share(clients.id, null);
+    expect(await titles(token, db.id)).toEqual([]);
+  });
+
+  describe("because their account is gone", () => {
+    const author = (page: string) => app.db.select({ by: publicLinks.createdBy }).from(publicLinks).where(eq(publicLinks.pageId, page)).get()!.by;
+
+    it("belongs to whoever saves its settings with a role on the database, at the same address", async () => {
+      const { clients, db } = await items();
+      await share(clients.id, "viewer");
+      await share(db.id, "full");
+      const { token } = await publishAs(alice, db.id);
+      expect(await titles(token, db.id)).toEqual(["Open plan"]);
+      app.db.delete(users).where(eq(users.id, aliceId)).run();
+      expect(author(db.id)).toBeNull();
+      expect(await titles(token, db.id)).toEqual([]);
+      // Somebody who may not change the link changes nothing.
+      const carol = await inviteUser(app, boris, { name: "Carol", email: "carol@example.com", password: "motdepasse-carol" });
+      await boris.put(`/api/pages/${db.id}/shares`, { userId: await carol.id(), role: "editor" });
+      expect((await carol.put(`/api/pages/${db.id}/public-link`, {})).statusCode).toBe(404);
+      expect(author(db.id)).toBeNull();
+      expect((await publish(db.id)).token).toBe(token);
+      expect(author(db.id)).toBe(await boris.id());
+      expect(await titles(token, db.id)).toEqual(["Open plan"]);
+    });
+
+    it("stays without an author when the person saving has no role on a database it reaches", async () => {
+      const page = await boris.createPage(ws, "Site");
+      const { db } = await items(page);
+      await share(page, "full");
+      const { token } = await publish(page);
+      // As old data can have it: the database is of another space, whose team doesn't let shares of other spaces count.
+      const other = (await boris.post("/api/workspaces", { name: "Other" })).json().workspace.id;
+      const sqlite = app.db.$client;
+      sqlite.prepare("UPDATE pages SET workspace_id = ? WHERE id = ? OR parent_id = ?").run(other, db.id, db.id);
+      sqlite
+        .prepare("INSERT INTO workspace_ownership (workspace_id, account_id, team_grants_only) VALUES (?, ?, 1) ON CONFLICT DO UPDATE SET team_grants_only = 1")
+        .run(other, await boris.id());
+      app.db.update(publicLinks).set({ createdBy: null }).run();
+      expect((await alice.get(`/api/databases/${db.id}`)).statusCode).toBe(404);
+      expect((await publishAs(alice, page)).token).toBe(token);
+      expect(author(page)).toBeNull();
+      // The owner of the space has a role there, once the space no longer lets in only its team.
+      sqlite.prepare("UPDATE workspace_ownership SET team_grants_only = 0 WHERE workspace_id = ?").run(other);
+      expect((await publish(page)).token).toBe(token);
+      expect(author(page)).toBe(await boris.id());
+
+      // Nor does a link to a page without databases change hands.
+      const plain = await boris.createPage(ws, "Plain");
+      await publish(plain);
+      app.db.update(publicLinks).set({ createdBy: null }).where(eq(publicLinks.pageId, plain)).run();
+      await publish(plain);
+      expect(author(plain)).toBeNull();
+    });
   });
 });

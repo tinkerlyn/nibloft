@@ -9,12 +9,15 @@ import {
   cellHasValue,
   FILTER_OPERATORS_BY_KIND,
   filterKind,
+  FormulaError,
   groupRows,
   hasOptions,
   isActiveFilter,
   localDay,
   orderedColumns,
   PAGE_TYPE_FILTER_ID,
+  parseFormula,
+  walkFormula,
   type CellValue,
   type DatabaseData,
   type DatabaseProperty,
@@ -43,7 +46,7 @@ import {
   type ProjectRow,
 } from "./databases.js";
 import { getPageMeta, listDescendants, type PageMeta } from "./pages.js";
-import { getChain, isTrashed, roleFromChain, type ChainEntry } from "./permissions.js";
+import { getChain, getPageRole, isTrashed, pageRolesForReaders, roleFromChain, type ChainEntry } from "./permissions.js";
 import { featureAllowed, featureSetting } from "./sharing-policy.js";
 import { inlineSyncedBlocks, shows } from "./synced-blocks.js";
 
@@ -55,6 +58,9 @@ import { inlineSyncedBlocks, shows } from "./synced-blocks.js";
  * A link publishes views, not databases (unless `wholeDatabases` says otherwise). A row is published when a
  * published view shows it; a column of that row when one of the views showing the row shows the column. Views are
  * read as the person who made the link sees them ("me" is them), on the server, and visitors get the result.
+ * Of a database that person has no role on any more, nothing is published (`authorLost`): what its filters were there to
+ * leave out could no longer be told. Somebody who has one and saves the link's settings takes it over (`takesOver`), also
+ * when the author's account is gone.
  */
 
 export type PublicLink = typeof publicLinks.$inferSelect;
@@ -109,12 +115,73 @@ export function shownColumns(view: DatabaseViewInfo, properties: DatabasePropert
   return shown;
 }
 
+/** Whether whoever made the link has no role on the database any more. Without an author, a link shows what it reaches itself. */
+const authorLost = (db: DbLike, link: Pick<PublicLink, "createdBy">, databaseId: string): boolean =>
+  !!link.createdBy && !atLeast(getPageRole(db, link.createdBy, databaseId), "viewer");
+
+/**
+ * Whether a column is worked out from a relation to a database that can't be read: its cells are then empty for every
+ * row, and a filter on them no longer tells those it was there to leave out. Follows what the evaluation reads
+ * (`database-evaluation.ts`): the columns of the row, and those of the rows it is related to. Columns can share a name,
+ * so a formula counts as reading every column of that name.
+ */
+function readsHidden(db: DbLike, properties: DatabaseProperty[], canRead: CanRead): (prop: DatabaseProperty) => boolean {
+  const known = new Map<string, DatabaseProperty[]>();
+  const columnsOf = (databaseId: string) => {
+    let columns = known.get(databaseId);
+    if (!columns) known.set(databaseId, (columns = listProperties(db, databaseId)));
+    return columns;
+  };
+  return (filtered) => {
+    const seen = new Set<DatabaseProperty>();
+    const visit = (prop: DatabaseProperty, columns: DatabaseProperty[]): boolean => {
+      if (seen.has(prop)) return false;
+      seen.add(prop);
+      const { databaseId, relationPropertyId, targetPropertyId, expression } = prop.config;
+      const related = columns !== properties;
+      /** Whether a column of the rows that `relation` names is worked out from what can't be read. */
+      const throughRelation = (relation: DatabaseProperty, reads: (target: DatabaseProperty) => boolean) => {
+        const target = relation.type === "relation" && relation.config.databaseId;
+        return !!target && columnsOf(target).some((p) => reads(p) && visit(p, columnsOf(target)));
+      };
+      if (prop.type === "relation") return !!databaseId && !canRead(databaseId);
+      // Of a related row, neither its rollups nor the rows it names in turn are worked out, and a rollup of a relation is empty.
+      if (prop.type === "rollup" && !related)
+        return columns.some(
+          (p) =>
+            p.id === relationPropertyId && (visit(p, columns) || throughRelation(p, (target) => target.id === targetPropertyId && target.type !== "relation")),
+        );
+      if (prop.type !== "formula" || !expression?.trim()) return false;
+      const names = namesIn(expression);
+      if (!names) return true;
+      const own = columns.filter((p) => names.own.has(p.name));
+      return own.some((p) => visit(p, columns)) || (!related && own.some((p) => throughRelation(p, (target) => names.related.has(target.name))));
+    };
+    return visit(filtered, properties);
+  };
+}
+
+/** Columns a formula reads, of its own row and of related ones. Null for one that can't be read: it only gives errors. */
+function namesIn(expression: string): { own: Set<string>; related: Set<string> } | null {
+  const names = { own: new Set<string>(), related: new Set<string>() };
+  try {
+    walkFormula(parseFormula(expression), (node) => {
+      if (node.type === "prop") names[node.of ? "related" : "own"].add(node.name);
+    });
+  } catch (err) {
+    if (err instanceof FormulaError) return null;
+    throw err;
+  }
+  return names;
+}
+
 /**
  * Rows of a view, in its order. The app ignores a filter whose column is gone, or has a type its condition doesn't fit
- * any more, and "is not" an option that was deleted, or a person in a column that became text, is true of every row. Here
- * that would publish the rows the filter was there to leave out: it lets no row through.
+ * any more, and "is not" an option that was deleted, a person in a column that became text, or a row of a database that
+ * can't be read any more (`unreadable`), is true of every row. Here that would publish the rows the filter was there to
+ * leave out: it lets no row through.
  */
-function rowsShown(db: Db, ctx: ViewContext, config: ViewConfig): DatabaseRow[] {
+function rowsShown(db: Db, ctx: ViewContext, config: ViewConfig, unreadable: (prop: DatabaseProperty) => boolean): DatabaseRow[] {
   const isPerson = (value: ViewFilter["value"]) =>
     value === "me" ||
     !!db
@@ -125,7 +192,7 @@ function rowsShown(db: Db, ctx: ViewContext, config: ViewConfig): DatabaseRow[] 
   const works = (f: ViewFilter) => {
     if (f.propertyId === PAGE_TYPE_FILTER_ID) return true;
     const prop = ctx.properties.find((p) => p.id === f.propertyId);
-    if (!prop || !FILTER_OPERATORS_BY_KIND[filterKind(prop, ctx)].includes(f.operator)) return false;
+    if (!prop || unreadable(prop) || !FILTER_OPERATORS_BY_KIND[filterKind(prop, ctx)].includes(f.operator)) return false;
     if (["text", "url", "email", "phone"].includes(prop.type) && f.operator === "not_contains" && isPerson(f.value)) return false;
     return !hasOptions(prop.type) || !f.value || !!prop.config.options?.some((o) => o.id === f.value);
   };
@@ -156,6 +223,8 @@ const CACHE_SIZE = 50;
 const caches = new WeakMap<Db, Map<string, Evaluated>>();
 
 function evaluateViews(db: Db, link: PublicLink, databaseId: string, reachable: CanRead): Map<string, EvaluatedView> {
+  // Asked at each visit, before what was worked out for an earlier one.
+  if (authorLost(db, link, databaseId)) return new Map();
   const author = link.createdBy;
   // Without an author any more, only what the link itself reaches.
   const canRead: CanRead = author ? canReadAs(db, author) : reachable;
@@ -182,13 +251,14 @@ function evaluateViews(db: Db, link: PublicLink, databaseId: string, reachable: 
     .all();
   const owners = new Map(all.map((o) => [`${o.ownerPageId}:${o.ownerBlockId}`, o]));
   const views = new Map<string, EvaluatedView>();
+  const unreadable = readsHidden(db, properties, canRead);
   for (const { ownerPageId, ownerBlockId } of owners.values()) {
     const owner = ownerPageId && ownerBlockId ? { pageId: ownerPageId, blockId: ownerBlockId } : null;
     for (const view of listViews(db, databaseId, owner)) {
       const { filters, simpleFilters } = view.config;
       // "Me" is nobody once the author's account is gone: a view that asks for them shows nothing.
       const lost = !author && [...(filters ?? []), ...(simpleFilters ?? [])].some((f) => f.value === "me");
-      const shown = lost ? [] : rowsShown(db, { properties, rows, people, related, rollupTargets, me: author }, view.config);
+      const shown = lost ? [] : rowsShown(db, { properties, rows, people, related, rollupTargets, me: author }, view.config, unreadable);
       views.set(view.id, { view, rowIds: shown.map((r) => r.id), columns: shownColumns(view, properties) });
     }
   }
@@ -268,6 +338,14 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
   /** The page is under the link's page (whether or not the rows on the way are published). */
   const reachable = (id: string) => pathOf(id) !== null;
 
+  const wholes = new Map<string, boolean>();
+  /** Whether every row and column of the database is published, whatever its views show. */
+  const whole = (databaseId: string): boolean => {
+    let all = wholes.get(databaseId);
+    if (all === undefined) wholes.set(databaseId, (all = link.wholeDatabases && !authorLost(db, link, databaseId)));
+    return all;
+  };
+
   const evaluated = new Map<string, Map<string, EvaluatedView>>();
   const viewsOf = (databaseId: string) => {
     let views = evaluated.get(databaseId);
@@ -331,7 +409,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
   const inScope = (pageId: string): boolean => {
     const path = pathOf(pageId);
     if (!path) return false;
-    return link.wholeDatabases || path.every((c) => c.kind !== "row" || !c.parentId || rowsIn(c.parentId).has(c.id));
+    return path.every((c) => c.kind !== "row" || !c.parentId || whole(c.parentId) || rowsIn(c.parentId).has(c.id));
   };
 
   /**
@@ -385,14 +463,14 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
 
   /** Columns published of a row, or null for all of them (whole databases, and a row shared by its own link that shows them). */
   const columnsOf = (databaseId: string, rowId: string): ReadonlySet<string> | null => {
-    if (link.wholeDatabases) return null;
+    if (whole(databaseId)) return null;
     if (rowId === link.pageId) return getPageMeta(db, rowId)?.propertiesView === "hidden" ? new Set() : null;
     return rowsIn(databaseId).get(rowId) ?? new Set();
   };
 
   // Relations, rollups and formulas count published rows only.
   const canRead: CanRead = Object.assign((id: string) => inScope(id), {
-    row: (databaseId: string, rowId: string) => link.wholeDatabases || rowsIn(databaseId).has(rowId),
+    row: (databaseId: string, rowId: string) => whole(databaseId) || rowsIn(databaseId).has(rowId),
   });
 
   /** Related rows named by the cells that are sent, and no others. */
@@ -445,13 +523,14 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
     const placed = owner ? listViews(db, meta.id, owner) : [];
     const views = placed.length ? pick(meta.id, placed) : ownViews(meta.id);
     const inViews = rowsOf(views);
-    const sent = link.wholeDatabases ? new Set(all.map((p) => p.id)) : new Set(all.filter((p) => p.type === "title").map((p) => p.id));
+    const everything = whole(meta.id);
+    const sent = everything ? new Set(all.map((p) => p.id)) : new Set(all.filter((p) => p.type === "title").map((p) => p.id));
     // A view placed on a row's page may show columns that no published view does.
     const publishedColumns = new Set(publishingViews(meta.id).flatMap((view) => [...view.columns]));
-    if (!link.wholeDatabases) for (const view of views) for (const id of view.columns) if (publishedColumns.has(id)) sent.add(id);
+    if (!everything) for (const view of views) for (const id of view.columns) if (publishedColumns.has(id)) sent.add(id);
     const properties = all.filter((p) => sent.has(p.id));
 
-    const allowed = link.wholeDatabases ? null : rowsIn(meta.id);
+    const allowed = everything ? null : rowsIn(meta.id);
     const rows = listRowPages(db, meta.id)
       .filter((r) => !allowed || (inViews.has(r.id) && allowed.has(r.id)))
       .map((r) => toRow(r, all));
@@ -497,7 +576,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
   };
 
   /** Columns the database's own published views show. */
-  const showsColumn = (databaseId: string, id: string) => link.wholeDatabases || ownViews(databaseId).some((v) => v.columns.has(id));
+  const showsColumn = (databaseId: string, id: string) => whole(databaseId) || ownViews(databaseId).some((v) => v.columns.has(id));
 
   return { inScope, allows, contentOf: (content: ProseMirrorNode) => contentOf(content), columnsOf, showsColumn, rowCells, database };
 }
@@ -531,15 +610,31 @@ function publicConfig(view: DatabaseViewInfo, all: DatabaseProperty[], ctx: View
   };
 }
 
-/** The databases a link reaches, with their own views and which are published: what the share window offers. */
-export function linkDatabases(db: Db, link: PublicLink): PublicLinkDatabase[] {
+function reachedDatabases(db: DbLike, link: Reach) {
   const root = db.select({ id: pages.id, kind: pages.kind, title: pages.title, icon: pages.icon }).from(pages).where(eq(pages.id, link.pageId)).get();
   const below = listDescendants(db, link.pageId).filter((p) => p.kind === "database" && pathBelow(db, link, p.id));
-  return [...(root?.kind === "database" ? [root] : []), ...below].map((d) => {
+  return [...(root?.kind === "database" ? [root] : []), ...below];
+}
+
+/** The databases a link reaches, with their own views and which are published: what the share window offers. */
+export function linkDatabases(db: Db, link: PublicLink): PublicLinkDatabase[] {
+  return reachedDatabases(db, link).map((d) => {
     const views = listViews(db, d.id);
     const published = new Set(chosenViews(link, d.id, views).map((v) => v.id));
     return { id: d.id, title: d.title, icon: d.icon, views: views.map((v) => ({ id: v.id, name: v.name, type: v.type, published: published.has(v.id) })) };
   });
+}
+
+/**
+ * Whether saving the settings makes `userId` the link's author: on a database it reaches they have a role, and its author
+ * has none any more, or is gone with their account. Otherwise the link goes on as its author sees it.
+ */
+export function takesOver(db: DbLike, link: Reach & Pick<PublicLink, "createdBy">, userId: string): boolean {
+  const author = link.createdBy;
+  if (author === userId) return false;
+  const ids = reachedDatabases(db, link).map((d) => d.id);
+  const role = pageRolesForReaders(db, author ? [author, userId] : [userId], ids);
+  return ids.some((id) => !(author && atLeast(role(author, id), "viewer")) && atLeast(role(userId, id), "viewer"));
 }
 
 /** Whether every view named is one of the database's own, and the link reaches the database. */
@@ -554,7 +649,7 @@ export function validViewChoice(db: DbLike, link: Reach, choice: Record<string, 
 
 /**
  * The views of a database (its own, or a block's) that some open public link shows, for the people editing them. A link
- * that the policy of its page's space has turned off shows nothing.
+ * that the policy of its page's space has turned off shows nothing, nor does one whose author lost the database.
  */
 export function publishedViewIds(db: Db, databaseId: string, owner?: ViewOwner | null): string[] {
   const chain = getChain(db, databaseId);
@@ -569,7 +664,7 @@ export function publishedViewIds(db: Db, databaseId: string, owner?: ViewOwner |
       ),
     )
     .all()
-    .filter((l) => (!l.expiresAt || l.expiresAt.getTime() > Date.now()) && pathBelow(db, l, databaseId))
+    .filter((l) => (!l.expiresAt || l.expiresAt.getTime() > Date.now()) && pathBelow(db, l, databaseId) && !authorLost(db, l, databaseId))
     .filter((l) => featureAllowed(db, chain.find((c) => c.id === l.pageId)!.workspaceId, "publicLinks"));
   if (!links.length) return [];
   const views = listViews(db, databaseId, owner);

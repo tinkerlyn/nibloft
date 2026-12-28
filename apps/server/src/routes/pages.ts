@@ -26,7 +26,7 @@ import { guestsAllowedIn, guestsOff, isGuest } from "../guests.js";
 import { publicLinksOff, requireFeature } from "../sharing-policy.js";
 import { INVITATION_TTL_MS } from "./admin.js";
 import { protectionInfo, protectionUpdate } from "../public-access.js";
-import { linkDatabases, validViewChoice } from "../public-views.js";
+import { linkDatabases, takesOver, validViewChoice } from "../public-views.js";
 import { groups, invitations, pageGroupPermissions, pagePermissions, pages, publicLinks, users } from "../db/schema.js";
 import { findGrantGroup, groupFitsWorkspace, memberCounts, requireGrantGroup } from "../groups.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
@@ -736,13 +736,15 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
             .slice(0, 1)
             .map((v) => v.id),
         };
+      const reach = { pageId: page.id, includeSubpages: input.includeSubpages ?? before?.includeSubpages ?? true };
       const changes = {
         ...protection,
         ...(input.includeSubpages !== undefined && { includeSubpages: input.includeSubpages }),
         ...(input.wholeDatabases !== undefined && { wholeDatabases: input.wholeDatabases }),
         ...(views && { views }),
+        // Its author lost a database it publishes, or is gone: from here on it shows what the person saving it sees, at the same address.
+        ...(before && takesOver(db, { ...reach, createdBy: before.createdBy }, user.id) && { createdBy: user.id }),
       };
-      const reach = { pageId: page.id, includeSubpages: input.includeSubpages ?? before?.includeSubpages ?? true };
       if (input.views && !validViewChoice(db, reach, input.views)) throw notFound();
       const link = db
         .insert(publicLinks)

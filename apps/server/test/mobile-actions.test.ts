@@ -522,6 +522,25 @@ it("uses the same row writes, triggers, webhook payloads and automation controls
   }
 });
 
+it("puts nothing of a related row the person can't read into a queued web request or a cell", async () => {
+  const clients = ok(await admin.post("/api/databases", { workspaceId, title: "Clients" })).database.id;
+  const [seen, hidden] = await Promise.all(
+    ["Seen client", "Hidden client"].map(async (name) => ok(await admin.post(`/api/databases/${clients}/rows`, { title: name })).row.id as string),
+  );
+  const relation = ok(await admin.post(`/api/databases/${database}/properties`, { name: "Client", type: "relation", config: { databaseId: clients } })).property.id;
+  ok(await admin.patch(`/api/databases/${database}/rows/${rowId}`, { values: { [relation]: [seen, hidden] } }));
+  ok(await admin.put(`/api/pages/${seen}/shares`, { userId: memberId, role: "viewer" }));
+  const steps = [
+    { type: "add_row", databaseId: destination, values: { [title]: "For {{row.Client}}" } },
+    { type: "webhook", url: hook },
+  ];
+  ok(await admin.patch(`/api/databases/${database}/properties/${propertyId}`, { config: { button: { label: "Press", steps } } }));
+  expect(await send([await command("button.press")])).toMatchObject([{ outcome: "applied", action: { created: [{ title: `For ${seen}` }] } }]);
+  await vi.waitFor(() => expect(received).toHaveLength(1));
+  expect(received[0]!.body).toMatchObject({ row: { id: rowId, values: { Client: seen } } });
+  expect(JSON.stringify([received, readRows()])).not.toContain(hidden);
+});
+
 it("queues page links and body notifications only after the new page commits", async () => {
   const stored = vi.spyOn(app.collab.storeHooks, "onStored");
   const live = vi.spyOn(app.liveEvents, "pageCreated");
