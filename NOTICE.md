@@ -171,3 +171,6 @@ Newest last. Keep this list up to date with each significant change.
   relation that is there can become one of these kinds with its links.
 - 2026-12-28: when the iPad app can no longer update its copy of a database, the database and its rows say so, with the
   reason and the date of what is shown.
+- 2026-12-28: an ID column can count by project, with keys such as WEB-12 and APP-3 that come from a column of the
+  projects, on the web, in exports, on public pages and through the API; a row that changes its project keeps its former
+  key reserved.

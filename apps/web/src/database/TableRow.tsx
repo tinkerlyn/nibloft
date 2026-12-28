@@ -101,6 +101,7 @@ export const TableRow = memo(function TableRow(props: RowProps) {
     <TableCell
       prop={prop}
       value={prop.type === "title" ? row.title : (row.values[prop.id] ?? null)}
+      shownKey={row.keys?.[prop.id]}
       rowId={row.id}
       databaseId={props.databaseId}
       people={props.people}

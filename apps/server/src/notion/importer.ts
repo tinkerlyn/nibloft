@@ -12,7 +12,6 @@ import {
   STATUS_GROUPS,
   normalizeOptions,
   t,
-  uniqueIdText,
   type StatusGroup,
   type NotionImportDetail,
   type NotionImportJob,
@@ -33,8 +32,9 @@ import { fileStore } from "../files.js";
 import { writeContent, type Collab, type ProseMirrorNode } from "../collab.js";
 import { checkFormula, listProperties, syncTwin } from "../databases.js";
 import { HttpError, notFound } from "../http.js";
+import { rowKeyText } from "@nibloft/shared/row-keys";
 import { fitLinks } from "../link-kinds.js";
-import { dropTakenNumbers, reserveNumbers, settleKeys } from "../item-keys.js";
+import { dropTakenNumbers, dropUnfitKeys, reserveNumbers, settleKeys } from "../item-keys.js";
 import { spaceMoveRefusal } from "../page-editing.js";
 import { getPageMeta, nextPosition } from "../pages.js";
 import { reservedPageId } from "../page-ids.js";
@@ -716,7 +716,7 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
           if (v !== null && v !== undefined && !(Array.isArray(v) && !v.length)) values[prop.id] = v;
         }
         const dbId = target.get(item.databaseId)!.id;
-        const taken = writeTo(row.id, (tx) => {
+        const { taken, unfit } = writeTo(row.id, (tx) => {
           const kept = { ...values };
           const taken = dropTakenNumbers(tx, dbId, row.id, kept);
           // Kinds of links have two complete sides, and Notion may know only one of them, or none.
@@ -725,16 +725,17 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
           const imported = new Set([...cols.values()].map((p) => p.id));
           for (const { id } of kinds) if (!imported.has(id) && before[id]) kept[id] = before[id];
           for (const { prop, target } of fitLinks(tx, dbId, row.id, kinds, before, kept)) refusedLinks.push({ id, dbId, prop, to: target });
+          const unfit = dropUnfitKeys(tx, dbId, row.id, kept);
           tx.update(pages).set({ props: kept }).where(eq(pages.id, row.id)).run();
           for (const prop of kinds) {
             if (imported.has(prop.id)) syncTwin(tx, prop, row.id, (before[prop.id] as string[]) ?? [], (kept[prop.id] as string[]) ?? []);
           }
           settleKeys(tx, dbId, [row.id]);
-          return taken;
+          return { taken, unfit };
         });
-        for (const propId of taken) {
+        for (const propId of [...taken, ...unfit]) {
           const prop = [...cols.values()].find((p) => p.id === propId)!;
-          note("numberTaken", at(id, { item: prop.name, info: uniqueIdText(prop, values[propId]!) }));
+          note(taken.includes(propId) ? "numberTaken" : "projectKey", at(id, { item: prop.name, info: rowKeyText(prop.config, values[propId]) }));
         }
       });
     job.done++;

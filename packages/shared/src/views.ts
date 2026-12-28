@@ -6,6 +6,7 @@ import { dateTimeFormat, intlLocale, t, tIn, type Locale } from "./i18n/index.js
 import { daysIntoWeek } from "./dates.js";
 import { FILTER_OPERATORS, type FilterOperator } from "./filter-operators.js";
 import { holdsOne } from "./property-meanings.js";
+import { rowKeyText } from "./row-keys.js";
 
 // Kept here, not imported from databases.ts, which imports this module.
 const hasOptions = (type: PropertyType) => type === "select" || type === "multi_select" || type === "status";
@@ -97,7 +98,7 @@ export const viewFilterSchema = z.object({
 export const viewSortSchema = z.object({ propertyId: z.string().min(1).max(64), direction: z.enum(["asc", "desc"]) });
 
 /** How a column behaves in filters and sorts. */
-export type FilterKind = "text" | "number" | "date" | "checkbox" | "select" | "multi_select" | "people" | "list" | "page_type";
+export type FilterKind = "text" | "number" | "date" | "checkbox" | "select" | "multi_select" | "people" | "list" | "key" | "page_type";
 
 export const FILTER_OPERATORS_BY_KIND: Record<FilterKind, FilterOperator[]> = {
   page_type: ["is", "is_not"],
@@ -109,7 +110,14 @@ export const FILTER_OPERATORS_BY_KIND: Record<FilterKind, FilterOperator[]> = {
   multi_select: ["contains", "not_contains", "is_empty", "is_not_empty"],
   people: ["contains", "not_contains", "is_empty", "is_not_empty"],
   list: ["contains", "not_contains", "is_empty", "is_not_empty"],
+  // An ID column: numbers compare the number, texts what is shown (WEB-12).
+  key: ["eq", "neq", "gt", "lt", "gte", "lte", "is", "is_not", "starts_with", "contains", "not_contains", "ends_with", "is_empty", "is_not_empty"],
 };
+export const NUMBER_OPERATORS: readonly FilterOperator[] = ["eq", "neq", "gt", "lt", "gte", "lte"];
+
+/** What a new filter on a column starts with. */
+export const firstOperator = (kind: FilterKind, prop?: { type: string; config?: { numberBy?: unknown } }): FilterOperator =>
+  kind === "key" && prop?.config?.numberBy ? "is" : FILTER_OPERATORS_BY_KIND[kind][0]!;
 
 /** Operators that need no value. */
 export const VALUELESS_OPERATORS: readonly FilterOperator[] = ["checked", "unchecked", "is_empty", "is_not_empty"];
@@ -144,7 +152,9 @@ const isDay = (value: unknown) => typeof value === "string" && /^\d{4}-\d{2}-\d{
 /** A filter with another condition, keeping what still makes sense of its value. */
 export function withFilterOperator(f: ViewFilter, kind: FilterKind, operator: FilterOperator): ViewFilter {
   if (VALUELESS_OPERATORS.includes(operator)) return { ...f, operator, value: null };
-  if (kind !== "date") return { ...f, operator, value: VALUELESS_OPERATORS.includes(f.operator) ? null : f.value };
+  // An ID column is compared by its number or by the whole key: what was typed for one says nothing to the other.
+  const other = kind === "key" && NUMBER_OPERATORS.includes(operator) !== NUMBER_OPERATORS.includes(f.operator);
+  if (kind !== "date") return { ...f, operator, value: other || VALUELESS_OPERATORS.includes(f.operator) ? null : f.value };
   if (operator === "within") return { ...f, operator, value: parseRelativePeriod(f.value) ? f.value : "this:week" };
   if (operator === "between") {
     if (f.operator === "between") return { ...f, operator };
@@ -164,7 +174,7 @@ export function filterKind(prop: DatabaseProperty, ctx: Pick<ViewContext, "rows"
   if (DATE_TYPES.includes(t)) return "date";
   if (t === "checkbox" || t === "select" || t === "multi_select") return t;
   if (t === "status") return "select";
-  if (t === "unique_id") return "number";
+  if (t === "unique_id") return "key";
   if (t === "person" || t === "created_by" || t === "last_edited_by") return "people";
   if (t === "relation" || t === "file") return "list";
   if (t === "rollup" || t === "formula") {
@@ -255,8 +265,8 @@ export function relativePeriodBounds(value: unknown, now = new Date(), weekStart
   return sign < 0 ? [other, today] : [today, other];
 }
 
-/** Plain text of a cell, for text filters, text sorts and groups. */
-export function cellText(prop: DatabaseProperty, value: CellValue, ctx: Omit<ViewContext, "rows" | "me">): string {
+/** Plain text of a cell, for text filters, text sorts and groups. `key`: the row's key in an ID column. */
+export function cellText(prop: DatabaseProperty, value: CellValue, ctx: Omit<ViewContext, "rows" | "me">, key?: string): string {
   if (value === null || value === undefined) return "";
   switch (prop.type) {
     case "select":
@@ -268,7 +278,7 @@ export function cellText(prop: DatabaseProperty, value: CellValue, ctx: Omit<Vie
         .filter(Boolean)
         .join(", ");
     case "unique_id":
-      return typeof value === "number" ? (prop.config.prefix ? `${prop.config.prefix}-${value}` : String(value)) : "";
+      return rowKeyText(prop.config, value, key);
     case "person":
     case "created_by":
     case "last_edited_by":
@@ -341,7 +351,7 @@ function comparable(prop: DatabaseProperty, kind: FilterKind, row: DatabaseRow, 
       return texts.length ? texts : null;
     }
     default: {
-      const s = cellText(prop, v, ctx);
+      const s = cellText(prop, v, ctx, row.keys?.[prop.id]);
       return s === "" ? null : s;
     }
   }
@@ -379,7 +389,10 @@ export function matchesFilter(row: DatabaseRow, f: ViewFilter, ctx: ViewContext,
   if (f.operator === "unchecked") return v !== true;
   const target = f.value!;
 
-  switch (kind) {
+  // The numbers of an ID column stay comparable whatever stands before them.
+  const compared = kind === "key" && NUMBER_OPERATORS.includes(f.operator) ? "number" : kind;
+  switch (compared) {
+    case "key":
     case "text": {
       const s = (cell.text ??= norm(typeof v === "string" ? v : ""));
       const t = norm(String(target));
@@ -401,6 +414,7 @@ export function matchesFilter(row: DatabaseRow, f: ViewFilter, ctx: ViewContext,
     }
     case "number": {
       const n = Number(target);
+      const v = kind === "key" ? rawValue(prop, row) : cell.value;
       if (typeof v !== "number") return f.operator === "neq";
       switch (f.operator) {
         case "eq":
@@ -476,6 +490,8 @@ const collator = {
 const SORTED_CHARACTERS = 1_000;
 
 function sortKey(prop: DatabaseProperty, kind: FilterKind, row: DatabaseRow, ctx: ViewContext): string | number | null {
+  // By prefix, then number: texts are compared with the numbers in them as numbers. Without a key, by number.
+  if (kind === "key") return row.keys?.[prop.id] ?? (rawValue(prop, row) as number | null);
   const v = comparable(prop, kind, row, ctx);
   if (v === null) return null;
   switch (kind) {
@@ -635,7 +651,7 @@ function groupKeysOf(prop: DatabaseProperty, row: DatabaseRow, ctx: ViewContext)
     case "percent":
       return [{ key: String(v), label: String(v) }];
     default: {
-      const s = cellText(prop, v, ctx);
+      const s = cellText(prop, v, ctx, row.keys?.[prop.id]);
       return s ? [{ key: s, label: s }] : [];
     }
   }

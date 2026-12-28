@@ -5,6 +5,7 @@ import type { CellValue, CoverCredit, DatabaseProperty, PageSummary, PropertiesV
 import { api } from "../lib/api";
 import { busyRetry } from "../lib/busy-read";
 import { buildTree, pageTitle, type TreeNode } from "../lib/tree";
+import type { RowKeys } from "@nibloft/shared/row-keys";
 import type { JSONContent } from "@tiptap/core";
 import { PublicContent } from "../editor/PublicContent";
 import { ReadState } from "../database/ReadState";
@@ -211,6 +212,7 @@ function PublicSurface({ code, ...props }: PublicSurfaceProps & { code: PublicSu
 interface PublicRow {
   properties: DatabaseProperty[];
   values: Record<string, CellValue>;
+  keys?: RowKeys;
   related: Record<string, RelatedRow>;
   rollupTargets: Record<string, DatabaseProperty | null>;
 }
@@ -228,7 +230,7 @@ function PublicRowProperties({ row, token, rowId, view }: { row: PublicRow; toke
             <ReadOnlyCell
               data={{ ...row, people: {} }}
               prop={p}
-              row={{ id: rowId, values: row.values }}
+              row={{ id: rowId, values: row.values, keys: row.keys }}
               rowHref={(id) => `/p/${token}/${id}`}
               fileUrl={(id) => `/api/public/${token}/attachments/${id}`}
             />

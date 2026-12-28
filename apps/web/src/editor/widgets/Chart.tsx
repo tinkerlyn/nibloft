@@ -63,7 +63,7 @@ function keysOf(
       return [{ key, label: monthLabel(key), order: Number(key.replace("-", "")) }];
     }
     default: {
-      const text = formatValue(prop, v, people);
+      const text = formatValue(prop, v, people, {}, row.keys?.[prop.id]);
       return [{ key: text, label: text }];
     }
   }

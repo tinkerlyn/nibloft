@@ -33,7 +33,8 @@ import { computedCells, stampOf } from "../../formula-turns.js";
 import type { DbLike } from "../../db/index.js";
 import { pages } from "../../db/schema.js";
 import { notFound } from "../../http.js";
-import { forColumns, namedTargets, narrowedToRow } from "../../narrowing.js";
+import { onlyKeys } from "../../item-keys.js";
+import { forColumns, keysFor, namedTargets, narrowedToRow } from "../../narrowing.js";
 import { requirePageRole } from "../../permissions.js";
 import { readsWhole } from "../../presentations.js";
 import { requireDatabase, requireRow } from "../../row-creation.js";
@@ -127,7 +128,7 @@ function relatedInputs(target: Target, visible: (id: string, databaseId: string 
       else values[id] = value;
     }
     for (const id of needed) visit(id);
-    return { raw: { id: row.id, title: row.title, values, cellAccess }, visited };
+    return { raw: { id: row.id, title: row.title, values, ...(row.keys && { keys: row.keys }), cellAccess }, visited };
   };
 }
 
@@ -321,10 +322,15 @@ export function projectDatabase(
     const columns = relatedColumns(id);
     const disposable = relatedInputs(target, (rowId, databaseId) => result.related[rowId]?.databaseId === databaseId && !!databaseId);
     for (const [rowId, row] of target.rows) {
-      const label = result.related[rowId];
-      if (!label || label.databaseId !== id) continue;
+      const found = result.related[rowId];
+      if (!found || found.databaseId !== id) continue;
+      // `raw` has them.
+      const { keys: _keys, ...label } = found;
       const { raw, visited } = disposable(row, target.required.get(rowId) ?? new Set());
       for (const id of visited) if (!columns.has(id)) delete raw.values[id];
+      const keys = onlyKeys(raw.keys, (id) => columns.has(id));
+      if (keys) raw.keys = keys;
+      else delete raw.keys;
       relatedDetails.set(rowId, { shape: JSON.stringify([...visited].sort()) });
       collected.push({ type: "relatedRow", databaseId: id, label, raw });
       rawRows.push({ ...row, values: { ...raw.values } });
@@ -350,7 +356,9 @@ export function projectDatabase(
   const rawRows = rows.map((row) => {
     const values = forColumns(published, row.values);
     for (const p of derived) delete values[p.id];
-    return { ...row, values };
+    const { keys: all, ...rest } = row;
+    const keys = keysFor(published, all);
+    return { ...rest, values, ...(keys && { keys }) };
   });
   // As the device will compute them, from what is sent to it.
   const inputs = mobileDatabaseInputs(collected);

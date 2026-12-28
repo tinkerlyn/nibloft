@@ -7,6 +7,7 @@ import {
   computeCalc,
   FILTER_OPERATORS_BY_KIND,
   groupRows,
+  NUMBER_OPERATORS,
   PAGE_TYPE_FILTER_ID,
   VALUELESS_OPERATORS,
   type CellValue,
@@ -32,19 +33,22 @@ const columns = {
   people: property("people", "person"),
   list: property("file", "file"),
   checkbox: property("checkbox", "checkbox"),
+  key: property("key", "unique_id", "ID", { numberBy: { relationPropertyId: "project", keyPropertyId: "short" } }),
 };
+const keys = ["WEB-10", "WEB-2", "APP-2", undefined, "APP-10"];
 const properties = Object.values(columns);
 const fixtures: { pageType: string; cells: CellValue[] }[] = [
-  { pageType: "document", cells: ["Élan", 3, { start: "2026-03-29" }, "red", ["blue", "red"], ["ada"], [{ id: "file-1", name: "Scan.pdf" }], true] },
-  { pageType: "notebook", cells: ["Alpine", 4, { start: "2026-03-31" }, "blue", ["blue"], ["ada", "ben"], [{ id: "file-2", name: "Other.pdf" }], false] },
-  { pageType: "notebook", cells: ["Élan", 2, { start: "2026-03-24" }, "red", ["red"], ["ben"], [], true] },
-  { pageType: "whiteboard", cells: [null, null, null, null, [], [], null, null] },
-  { pageType: "document", cells: ["Other", 3, { start: "2026-03-28" }, "red", ["red"], ["ben"], [], false] },
+  { pageType: "document", cells: ["Élan", 3, { start: "2026-03-29" }, "red", ["blue", "red"], ["ada"], [{ id: "file-1", name: "Scan.pdf" }], true, 10] },
+  { pageType: "notebook", cells: ["Alpine", 4, { start: "2026-03-31" }, "blue", ["blue"], ["ada", "ben"], [{ id: "file-2", name: "Other.pdf" }], false, 2] },
+  { pageType: "notebook", cells: ["Élan", 2, { start: "2026-03-24" }, "red", ["red"], ["ben"], [], true, 2] },
+  { pageType: "whiteboard", cells: [null, null, null, null, [], [], null, null, 7] },
+  { pageType: "document", cells: ["Other", 3, { start: "2026-03-28" }, "red", ["red"], ["ben"], [], false, 10] },
 ];
 const ctx: ViewContext = {
   rows: fixtures.map(({ pageType, cells }, index) => ({
     ...row("row-" + index, null, Object.fromEntries(properties.map(({ id }, i) => [id, cells[i]!]))).row,
     pageType,
+    ...(keys[index] && { keys: { key: keys[index] } }),
   })),
   properties,
   people: { ada: "Ada", ben: "Ben" },
@@ -74,6 +78,7 @@ const inputs: Record<FilterKind, ViewFilter["value"]> = {
   list: "scan",
   checkbox: null,
   page_type: "notebook",
+  key: "web-2",
 };
 const filters = Object.entries(FILTER_OPERATORS_BY_KIND).flatMap(([name, operators]) => {
   const kind = name as FilterKind;
@@ -88,12 +93,21 @@ const filters = Object.entries(FILTER_OPERATORS_BY_KIND).flatMap(([name, operato
         ? "2026-03-29/2026-03-30"
         : operator === "within"
           ? "this:week"
-          : inputs[kind],
+          : NUMBER_OPERATORS.includes(operator)
+            ? 3
+            : inputs[kind],
   }));
 });
 it.each(filters)("matches the browser's $kind $operator filter", ({ propertyId, operator, value }) => {
   const config: ViewConfig = { filters: [{ propertyId, operator, value }] };
   expect(device(config).rows()).toEqual(applyView(ctx, config, new Date(now)).map(({ id }) => id));
+});
+
+it("sorts an ID column by project, then by number, as the browser does", () => {
+  const config: ViewConfig = { sorts: [{ propertyId: "key", direction: "asc" }] };
+  const sorted = applyView(ctx, config, new Date(now));
+  expect(sorted.map(({ keys, values }) => keys?.key ?? values.key)).toEqual([7, "APP-2", "APP-10", "WEB-2", "WEB-10"]);
+  expect(device(config).rows()).toEqual(sorted.map(({ id }) => id));
 });
 
 it.each(["and", "or"] as const)("combines simple filters, %s rules, and ordered sorts as the browser does", (filterMode) => {
@@ -112,7 +126,7 @@ it.each(["and", "or"] as const)("combines simple filters, %s rules, and ordered 
   expect(device(config).rows()).toEqual(applyView(ctx, config, new Date(now)).map(({ id }) => id));
 });
 
-it.each(properties.filter(({ type }) => type !== "file"))("matches browser groups and grouped totals for $type", (prop) => {
+it.each(properties.filter(({ type }) => type !== "file" && type !== "unique_id"))("matches browser groups and grouped totals for $type", (prop) => {
   const config: ViewConfig = { groupBy: prop.id, groupOrder: ["blue", "red"], calculations: { number: "sum" } };
   const expected = groupRows(prop, ctx.rows, ctx, config.groupOrder).filter(({ rows }) => rows.length > 0);
   const result = device(config);

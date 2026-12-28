@@ -387,8 +387,8 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
     mutationFn: ({ propId, ...body }: { propId: string } & SetPropertyMeaning) =>
       api<{ property: DatabaseProperty }>(`/databases/${id}/properties/${propId}/meaning`, { method: "PUT", body }),
     onSuccess: ({ property }) => patch((d) => ({ ...d, properties: d.properties.map((p) => (p.id === property.id ? property : p)) })),
-    // Cells were cut down to one entry, and the other side of their links with them.
-    onSettled: (_res, _err, { keep }) => (keep ? qc.invalidateQueries({ queryKey: ["database"] }) : refresh()),
+    // Cells were cut down to one entry, and the other side of their links with them; numbers per project mark the column of the keys.
+    onSettled: (_res, _err, { keep, numberBy }) => (keep || numberBy !== undefined ? qc.invalidateQueries({ queryKey: ["database"] }) : refresh()),
   });
 
   const deleteProperty = useMutation({

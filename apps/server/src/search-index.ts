@@ -1,10 +1,12 @@
 import { inArray } from "drizzle-orm";
-import { PEOPLE_TYPES, type DatabaseProperty, type PropertyType } from "@nibloft/shared";
+import type { RowKeys } from "@nibloft/shared/row-keys";
+import { PEOPLE_TYPES, type CellValue, type DatabaseProperty, type PropertyType } from "@nibloft/shared";
 import { backgroundIndexer, type IndexerLog } from "./background-indexer.js";
 import type { Db } from "./db/index.js";
 import { users } from "./db/schema.js";
-import { listProperties } from "./databases.js";
+import { listProperties, wholeOrNothing } from "./databases.js";
 import { cellText } from "./buttons.js";
+import { addKeys } from "./item-keys.js";
 
 /**
  * Cells that go into the search index. Computed values (formulas, rollups, times, authors) are left out: they change
@@ -30,13 +32,13 @@ const SEARCHED_TYPES: readonly PropertyType[] = [
 export const CELL_SEPARATOR = " · ";
 
 /** A row's cells as plain text: "Customer: Dupont · Status: Paid". */
-export function rowCellsText(properties: DatabaseProperty[], props: Record<string, unknown> | null, names: Map<string, string>): string {
+export function rowCellsText(properties: DatabaseProperty[], props: Record<string, unknown> | null, names: Map<string, string>, keys?: RowKeys): string {
   const parts: string[] = [];
   for (const p of properties) {
     if (!SEARCHED_TYPES.includes(p.type)) continue;
     let text: string;
     try {
-      text = cellText(p, props?.[p.id] ?? null, names).replace(/\s+/g, " ").trim();
+      text = cellText(p, props?.[p.id] ?? null, names, keys?.[p.id]).replace(/\s+/g, " ").trim();
     } catch {
       continue; // A value that doesn't have the shape of its column (changed type): left out.
     }
@@ -98,12 +100,20 @@ export function refreshCellsText(db: Db, max = 500, workspaceIds?: string[]): nu
       : [],
   );
 
+  // Everybody who may read a row finds it by the text: only the keys that go with their rows.
+  const keys = new Map<string, RowKeys | undefined>();
+  for (const [databaseId, properties] of propertiesOf) {
+    const rows = parsed.filter((r) => r.databaseId === databaseId).map((r) => ({ id: r.id, values: (r.props ?? {}) as Record<string, CellValue>, keys: undefined as RowKeys | undefined }));
+    addKeys(db, properties, rows, wholeOrNothing(() => false));
+    for (const row of rows) keys.set(row.id, row.keys);
+  }
+
   const write = client.prepare(`UPDATE pages SET cells_text = ? WHERE id = ? AND cells_text IS NOT ?`);
   const done = client.prepare(`DELETE FROM search_stale WHERE page_id = ?`);
   client.transaction(() => {
     for (const r of parsed) {
       if (r.kind === "row" && r.databaseId) {
-        const text = rowCellsText(propertiesOf.get(r.databaseId) ?? [], r.props, names);
+        const text = rowCellsText(propertiesOf.get(r.databaseId) ?? [], r.props, names, keys.get(r.id));
         write.run(text || null, r.id, text || null);
       } else if (r.kind) {
         write.run(null, r.id, null); // No longer a row.

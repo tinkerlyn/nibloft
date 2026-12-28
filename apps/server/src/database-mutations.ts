@@ -25,9 +25,10 @@ import { and, eq, max } from "drizzle-orm";
 import type { z } from "zod";
 import type { DbLike } from "./db/index.js";
 import { databaseProperties, databaseViews, pages } from "./db/schema.js";
-import { checkFormula, convertColumn, findView, listProperties, listRowPages, toRow, viewScope } from "./databases.js";
+import { checkFormula, convertColumn, findView, listProperties, listRowPages, toRow, viewScope, wholeOrNothing } from "./databases.js";
 import { HttpError, notFound } from "./http.js";
-import { clearNumbers, settleKeys } from "./item-keys.js";
+import { addKeys, clearNumbers, settleKeys } from "./item-keys.js";
+import { releaseKeyColumn } from "./numbering.js";
 import { tidying } from "./row-changes.js";
 import { assertUnlocked } from "./locks.js";
 import { requirePageRole } from "./permissions.js";
@@ -212,7 +213,10 @@ export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: s
     if (input.type && input.type !== prop.type) {
       // Re-type every value, then store the new type and its (possibly generated) options.
       const rows = listRowPages(tx, databaseId);
-      const current = rows.map((r) => toRow(r, properties).values[prop.id]);
+      const former = rows.map((r) => toRow(r, properties));
+      // Whoever changes columns sees every row: the texts are the keys, whichever project they come from.
+      if (prop.config.numberBy) addKeys(tx, [prop], former, wholeOrNothing(() => true));
+      const current = former.map(({ keys, values }) => keys?.[prop.id] ?? values[prop.id]!);
       const target = input.type as PropertyType;
       const { values, config } = convertColumn(current, prop, target, {
         ...defaultPropertyConfig(target),
@@ -247,6 +251,7 @@ export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: s
       }
     }
     if (Object.keys(set).length) writePropertyDefinition(tx, prop.id, set);
+    if (set.type && prop.config.numberBy) releaseKeyColumn(tx, prop.config.numberBy);
     if (input.type === "unique_id") settleKeys(tx, databaseId);
   });
   return {
@@ -270,6 +275,7 @@ export function deleteDatabaseProperty(db: DbLike, userId: string, databaseId: s
       tx.update(pages).set({ props: rest }).where(eq(pages.id, r.id)).run();
     }
     tx.delete(databaseProperties).where(eq(databaseProperties.id, prop.id)).run();
+    if (prop.config.numberBy) releaseKeyColumn(tx, prop.config.numberBy);
     if (pair) tx.delete(databaseProperties).where(eq(databaseProperties.id, pair.id)).run();
     // The other side of a two-way relation stays, as a one-way relation.
     else if (prop.type === "relation" && prop.config.twinPropertyId) {

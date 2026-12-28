@@ -13,10 +13,10 @@ vi.mock("../src/database/hooks", () => ({ useDatabase: () => ({ data: undefined 
 afterEach(() => vi.unstubAllGlobals());
 
 /** The menu as people see it, and its elements: these tests run without a browser. */
-function menu(type: DatabaseProperty["type"], config: PropertyConfig = {}) {
+function menu(type: DatabaseProperty["type"], config: PropertyConfig = {}, others: DatabaseProperty[] = []) {
   const prop: DatabaseProperty = { id: "p", name: "Assignee", type, config, position: 1 };
   const calls = { onChangeType: vi.fn(), onDelete: vi.fn() };
-  const props = { prop, properties: [prop], rows: [], onRename: vi.fn(), onChangeConfig: vi.fn(), onSetMeaning: vi.fn(async () => {}), ...calls };
+  const props = { prop, properties: [prop, ...others], rows: [], onRename: vi.fn(), onChangeConfig: vi.fn(), onSetMeaning: vi.fn(async () => {}), ...calls };
   let tree: ReactNode;
   function Menu() {
     return (tree = PropertyMenu(props as unknown as Parameters<typeof PropertyMenu>[0]));
@@ -57,4 +57,20 @@ it("says what ends, and which feature uses the column, before its type changes o
   expect(asked({})).toEqual([1, 1]);
   expect(asked({ single: true })).toEqual([2, 1]);
   expect(asked({ single: true, meaning: ["task.assignee"] })).toEqual([3, 2]);
+});
+
+it("offers numbers per project for an ID column, and says that they pause before its relation goes", () => {
+  const numberBy = { relationPropertyId: "p", keyPropertyId: "key" };
+  expect(menu("unique_id").html).toMatch(/Number per|Numéroter par/);
+  expect(menu("unique_id", { prefix: "TASK" }).html).toContain('value="TASK"');
+  // The prefix of the whole column says nothing while projects give theirs.
+  expect(menu("unique_id", { prefix: "TASK", numberBy }).html).not.toContain('value="TASK"');
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal("confirm", confirm);
+  const id: DatabaseProperty = { id: "id", name: "ID", type: "unique_id", config: { numberBy }, position: 2 };
+  const { elements, onDelete } = menu("relation", { databaseId: "d", single: true }, [id]);
+  const remove = elements.filter(({ type, props }) => type === "button" && String(props.className).includes("text-red")).at(-1)!;
+  (remove.props.onClick as () => void)();
+  expect(String((confirm.mock.calls as unknown[][])[0]![0]).split("\n\n")).toHaveLength(2);
+  expect(onDelete).not.toHaveBeenCalled();
 });

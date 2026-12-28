@@ -21,7 +21,7 @@ import {
 } from "@nibloft/shared";
 import { presentationInput } from "@nibloft/shared/presentation";
 import { setStructureInput } from "@nibloft/shared/link-kinds";
-import { setPropertyMeaningInput } from "@nibloft/shared/property-meanings";
+import { numberBySchema, setPropertyMeaningInput } from "@nibloft/shared/property-meanings";
 import { and, eq, inArray, isNull, max } from "drizzle-orm";
 import { databaseProperties, pages } from "../db/schema.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
@@ -78,6 +78,7 @@ import { readRow } from "../narrowing.js";
 import { publishedViewIds } from "../public-views.js";
 import { presentationFor, readPresentation, savePresentation } from "../presentations.js";
 import { setStructure } from "../link-kinds.js";
+import { previewNumbering } from "../numbering.js";
 import { setPropertyMeaning } from "../property-meanings.js";
 import { checkRoleLinks } from "../subitems.js";
 import { mobileRowTemplateReceipt } from "../mobile/parity/content-admin/templates.js";
@@ -270,6 +271,13 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     const input = parseBody(setPropertyMeaningInput, req.body);
     return recordChanges(db, requestChange(req), () => setPropertyMeaning(db, user.id, req.params.id, req.params.propId, input));
+  });
+
+  // "Number per project" of an ID column: what it gives, or would give with other settings.
+  app.get<{ Params: { id: string; propId: string } }>("/:id/properties/:propId/numbering", async (req) => {
+    const user = requireUser(req);
+    const { asked } = parseBody(z.object({ asked: numberBySchema.optional() }), { asked: Object.keys(req.query as object).length ? req.query : undefined });
+    return previewNumbering(db, user.id, req.params.id, req.params.propId, asked);
   });
 
   app.delete<{ Params: { id: string; propId: string } }>("/:id/properties/:propId", async (req) => {

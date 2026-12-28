@@ -506,7 +506,7 @@ export const databaseHandlers: DatabaseHandlers = {
     // Cutting cells down to one entry needs the cells the person saw. Without it, rows with several refuse the command.
     state.compare(revisions.bases(command, dependency), change.keep ? ["property", "cells"] : ["property"]);
     if (!state.property) throw notFound();
-    if (change.single) checkRowWork(tx, databaseId, true);
+    if (change.single || change.numberBy !== undefined) checkRowWork(tx, databaseId, true);
     setPropertyMeaning(tx, actor.userId, databaseId, id, change);
     recordDatabaseReceipt(ctx, command.id, databaseId, false);
     return propertyState(ctx, command.payload).snapshot();

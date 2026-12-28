@@ -3,6 +3,7 @@ import { createWriteStream, promises as fs } from "node:fs";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import path from "node:path";
+import { rowKeyText } from "@nibloft/shared/row-keys";
 import { inArray, sql } from "drizzle-orm";
 import yazl from "yazl";
 import {
@@ -14,7 +15,6 @@ import {
   FILE_INTERCHANGE_VERSION,
   t,
   cellText,
-  uniqueIdText,
   type CellValue,
   type DatabaseData,
   type DatabaseProperty,
@@ -56,7 +56,7 @@ import { zipSources } from "./zip-sources.js";
 // --- Cell values ------------------------------------------------------------------------------
 
 /** A cell as text, the way a spreadsheet shows it (CSV, front matter). */
-export function exportText(prop: DatabaseProperty, value: CellValue, data: Parameters<typeof cellText>[2]): string {
+export function exportText(prop: DatabaseProperty, value: CellValue, data: Parameters<typeof cellText>[2], key?: string): string {
   if (value === null || value === undefined) return prop.type === "checkbox" ? t("common.no") : "";
   switch (prop.type) {
     case "checkbox":
@@ -72,12 +72,12 @@ export function exportText(prop: DatabaseProperty, value: CellValue, data: Param
       return cellText(prop, value, data);
     }
     default:
-      return cellText(prop, value, data);
+      return cellText(prop, value, data, key);
   }
 }
 
 /** A cell as plain JSON: numbers stay numbers, options and people become names, relations become titles. */
-export function exportJson(prop: DatabaseProperty, value: CellValue, data: DatabaseData): unknown {
+export function exportJson(prop: DatabaseProperty, value: CellValue, data: DatabaseData, key?: string): unknown {
   if (value === null || value === undefined) {
     if (prop.type === "checkbox") return false;
     return ["multi_select", "person", "created_by", "last_edited_by", "relation", "file"].includes(prop.type) ? [] : null;
@@ -90,7 +90,7 @@ export function exportJson(prop: DatabaseProperty, value: CellValue, data: Datab
     case "multi_select":
       return names(value as string[], (id) => prop.config.options?.find((o) => o.id === id)?.name);
     case "unique_id":
-      return prop.config.prefix ? uniqueIdText(prop, value) : value;
+      return key || (prop.config.prefix && !prop.config.numberBy) ? rowKeyText(prop.config, value, key) : value;
     case "person":
     case "created_by":
     case "last_edited_by":
@@ -145,7 +145,7 @@ export function databaseCsv(data: DatabaseData, viewId?: string, separator = ","
   // Spreadsheets set to French read "12,5" as a number, not "12.5".
   const excel = (t: string) => (separator === ";" && /^-?\d+\.\d+$/.test(t) ? t.replace(".", ",") : t);
   const lines = [columns.map((p) => csvField(p.name, separator)).join(separator)];
-  for (const row of rows) lines.push(columns.map((p) => csvField(excel(exportText(p, cellOf(p, row), data)), separator)).join(separator));
+  for (const row of rows) lines.push(columns.map((p) => csvField(excel(exportText(p, cellOf(p, row), data, row.keys?.[p.id])), separator)).join(separator));
   return `﻿${lines.join("\r\n")}\r\n`;
 }
 
@@ -159,7 +159,7 @@ export function databaseJson(data: DatabaseData, viewId?: string, rows = exportR
       pageType: row.pageType,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
-      values: Object.fromEntries(columns.map((p) => [p.name, exportJson(p, cellOf(p, row), data)])),
+      values: Object.fromEntries(columns.map((p) => [p.name, exportJson(p, cellOf(p, row), data, row.keys?.[p.id])])),
     })),
   };
 }
@@ -405,7 +405,7 @@ export async function exportPagesZip(
       for (const prop of data.properties) {
         if (prop.type === "title") continue;
         const value = cellOf(prop, row);
-        const text = exportText(prop, value, data);
+        const text = exportText(prop, value, data, row.keys?.[prop.id]);
         if ((typed || portable) && (Object.hasOwn(meta, prop.name) || prop.name === "rowProperties" || prop.name === "pageType")) overlapping[prop.name] = text;
         else meta[prop.name] = text;
         if (p.pageType !== "file" || value == null || COMPUTED_TYPES.includes(prop.type)) continue;

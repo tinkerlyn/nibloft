@@ -105,8 +105,11 @@ export async function makeLeakTracker(app: FastifyInstance) {
   expect(Object.values(column).filter(Boolean)).toHaveLength(Object.keys(COLUMNS).length);
   await make(`/api/databases/${items}/properties/${column.project}/meaning`, { single: true }, "PUT");
 
-  page.a = await row(projects, "Project A");
-  page.b = await row(projects, `${SECRET} project B`);
+  const key = await add(projects, "Key", "text");
+  const numberBy = { relationPropertyId: column.project, keyPropertyId: key, prefix: `${SECRET}P` };
+  await make(`/api/databases/${items}/properties/${column.id}/meaning`, { numberBy }, "PUT");
+  page.a = await row(projects, "Project A", { [key]: "A" });
+  page.b = await row(projects, `${SECRET} project B`, { [key]: `${SECRET}B` });
   page.unshared = await row(projects, `${SECRET} project without shares`);
   page.empty = await row(projects, "Empty project");
   page.sprint = await row(page.sprints, `${SECRET} sprint`);
@@ -158,7 +161,6 @@ export async function makeLeakTracker(app: FastifyInstance) {
   const when: Record<string, ShowWhen> = { "of-a": { ...inB, isAnyOf: [page.a, page.b] }, "of-b": inB, used: inB };
   settings(column.area, { options: areas.map((one) => ({ ...one, ...(when[one.id] && { when: when[one.id] }) })) });
   settings(column.labels, { options: [labels[0], { ...labels[1], when: { propertyId: column.area, isAnyOf: ["of-b"] } }] });
-  settings(column.id, { numberBy: { relationPropertyId: column.project, keyPropertyId: title, prefix: `${SECRET}P` } });
   const section = (id: string, extra: object = {}): PresentationSection => ({ id, kind: "text", title: "", folded: false, ...extra }) as PresentationSection;
   const document: PresentationDocument = {
     format: 1,

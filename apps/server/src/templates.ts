@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { eq, inArray, or, sql } from "drizzle-orm";
 import * as Y from "yjs";
-import { calendarSources } from "@nibloft/shared";
+import { calendarSources, type DatabaseProperty } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { madeInItsScope } from "./db/row-scopes.js";
 import { attachments, databaseProperties, databaseViews, pages } from "./db/schema.js";
@@ -13,7 +13,8 @@ import { copySurface } from "./surface-store.js";
 import { newUnreservedPageId } from "./page-ids.js";
 import { insertFilePageBody } from "./file-pages.js";
 import { notFound } from "./http.js";
-import { settleKeys } from "./item-keys.js";
+import { copyKeys, settleKeys } from "./item-keys.js";
+import { releaseKeyColumn } from "./numbering.js";
 import { assertUnlocked } from "./locks.js";
 import { CAN_CREATE_ROOT_PAGES, pageReader, requirePageRole, requireWorkspaceRole } from "./permissions.js";
 import { getPageMeta, listDescendants, type PageMeta } from "./pages.js";
@@ -305,7 +306,10 @@ export async function copyTree(
           })
           .run();
       }
-      // The copied rows keep their numbers; new ones go on after the highest.
+      // The copied rows keep their numbers and keys; new ones go on after the highest.
+      for (const { id, config } of props) if ((config as DatabaseProperty["config"]).numberBy) copyKeys(tx, id, ids);
+      for (const { id, config } of props)
+        if ((config as DatabaseProperty["config"]).meaning?.includes("number.key")) releaseKeyColumn(tx, { keyPropertyId: ids.get(id)! });
       for (const id of databases) settleKeys(tx, ids.get(id)!);
       for (const v of views) {
         // A linked view's views go with its page: copied with it, left behind when it isn't copied.

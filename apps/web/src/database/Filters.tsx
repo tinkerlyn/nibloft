@@ -4,6 +4,8 @@ import {
   t,
   type MessageKey,
   FILTER_OPERATORS_BY_KIND,
+  firstOperator,
+  NUMBER_OPERATORS,
   PAGE_TYPE_FILTER_ID,
   PAGE_TYPES,
   RELATIVE_DATES,
@@ -86,7 +88,7 @@ function useFilterFields(data: DatabaseData, config: ViewConfig): FilterField[] 
 
 /** A new filter on a column, with its first condition. */
 export function newFilter(prop: FilterField, data: Pick<DatabaseData, "rows">): ViewFilter {
-  return { propertyId: prop.id, operator: FILTER_OPERATORS_BY_KIND[fieldKind(prop, data)][0]!, value: null };
+  return { propertyId: prop.id, operator: firstOperator(fieldKind(prop, data), prop), value: null };
 }
 
 /** Short text of a filter for its chip ("" while it has no value). */
@@ -721,7 +723,14 @@ function FilterValue({
     if (filter.operator === "between") return <DateRangeValue value={filter.value} onChange={onChange} compact={compact} />;
     return <SingleDateValue value={filter.value} onChange={onChange} compact={compact} />;
   }
-  return <DebouncedInput key={filter.propertyId} value={String(value)} numeric={kind === "number"} onChange={onChange} />;
+  return (
+    <DebouncedInput
+      key={`${filter.propertyId} ${NUMBER_OPERATORS.includes(filter.operator)}`}
+      value={String(value)}
+      numeric={kind === "number" || (kind === "key" && NUMBER_OPERATORS.includes(filter.operator))}
+      onChange={onChange}
+    />
+  );
 }
 
 /** "Is", "is before"…: a day, or a day that moves with today (tomorrow, a week ago…). */

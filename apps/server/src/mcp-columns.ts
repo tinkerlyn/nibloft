@@ -239,7 +239,16 @@ export async function describeColumns(call: Call, properties: DatabaseProperty[]
       decimals: c.decimals,
       showAs: c.showAs,
       includeTime: c.includeTime,
-      prefix: c.prefix,
+      ...(c.numberBy
+        ? {
+            // Its rows show keys such as WEB-12: the prefix it had before says nothing.
+            numberPer: {
+              relation: nameIn(properties, c.numberBy.relationPropertyId) ?? null,
+              keyFrom: nameIn(linked.get(properties.find((r) => r.id === c.numberBy!.relationPropertyId)?.config.databaseId ?? "")?.properties, c.numberBy.keyPropertyId) ?? null,
+              prefixWithout: c.numberBy.prefix,
+            },
+          }
+        : { prefix: c.prefix }),
       oneEntryOnly: c.single,
       meaning: c.meaning,
       role: c.role,

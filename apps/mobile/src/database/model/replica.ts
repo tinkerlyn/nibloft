@@ -334,6 +334,7 @@ function changedRowFields(old: string, next: string): string[] {
   const changed = [...fields].filter(
     (id) =>
       JSON.stringify(prior.row.values[id]) !== JSON.stringify(frame.row.values[id]) ||
+      prior.row.keys?.[id] !== frame.row.keys?.[id] ||
       JSON.stringify(prior.computed[id]) !== JSON.stringify(frame.computed[id]),
   );
   if (prior.row.title !== frame.row.title) changed.push("$title");

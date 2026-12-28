@@ -3,7 +3,7 @@
 **Work in progress: filled in as the packages land.** Nibloft is getting what a tracker for projects needs: keys such as
 `WEB-12`, page layouts, links between items, an activity list, projects shared on their own. That is built in many
 packages, several of which change the same format. This page fixes those formats before anything is built on them.
-**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C28.1, C28.2.
+**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C28.1, C28.2.
 
 Codes such as C20 are the names of packages in the plan for this work, which isn't part of the repository. A
 **Decision** is a point the plan left open, or where the code or a limit speaks against the plan; the reason stands
@@ -125,7 +125,15 @@ the rule table of link kinds:
   `single`, so the two can't contradict each other.
 - *The command is called `property.setMeaning`*; the plan gives it no name.
 - *`number.key` is set by the server only*, on the key column, in the same transaction as `numberBy`. It needs the
-  right to change the structure of both databases. Somebody who sends it alone is refused.
+  right to change the structure of both databases. Somebody who sends it alone is refused. It goes when the last ID
+  column that uses it is switched off, deleted or gets another type.
+- *Switching `numberBy` on* makes the relation `single` in the same transaction (with `keep: "first"` where rows have
+  several projects), writes the keys of the projects in capitals and gives every row its key. Keys of projects that can't
+  be used are refused first: 409 `project_keys_unfit` with the list (`UnfitKeys`). `next` holds the next number by project
+  id (`""`: rows without a project); lower than the present one is refused with `next_number_low`. It can be sent alone.
+- *What it would give* is read before: `GET /api/databases/:id/properties/:propertyId/numbering` with the three settings
+  as query, or without a query for the settings as they are (`NumberingPreview`). It counts and changes nothing. It is for
+  editors of the items who may read the whole database of the projects.
 - *The two lists of status categories change together.* `normalizeOptions` in `databases.ts` and `orderedOptions` in
   `views.ts` leave out options whose category isn't in their list. If C11 widened one of them only, options would
   vanish. The Notion import keeps its own list of three.
@@ -148,8 +156,8 @@ revision, in the column editor (C20.2). A refusal of "one entry only" carries th
 (`severalEntries`), as the route's answer does. Switching on `numberBy` needs a connection, because its preview comes from the server.
 
 **State.** In use since C20: `single`, `meaning`, the route, the command, `rolesOf` (on the server `databaseRoles`), and
-the device contract's version 3 for them; since C2.1: `role`, by the structure route. The route for meanings refuses
-`numberBy` and `number.key` until their package.
+the device contract's version 3 for them; since C2.1: `role`, by the structure route; since C1.2: `numberBy` with its
+preview, and `next` in the same body. The route for meanings refuses `role` and `number.key`.
 
 **Filled in by** C20 (`single`, `meaning`, the route, `rolesOf`), C1.2 (`numberBy`), C2.1 (link kinds), C21 (`when`),
 C24.1 (task databases), C11 (categories), E2 (`tracker.…`).
@@ -277,15 +285,32 @@ Related rows are in an answer only if the reader may read them, and their keys c
 **Rules**
 
 - **One function gives the text people see**: `rowKeyText(config, value, key)`. Cells, exports, buttons, MCP, search,
-  filters and formulas all call it. It is in a file of its own, because `views.ts` can't import `databases.ts`; C1.2
-  replaces `uniqueIdText` and the copy in `views.ts` with it.
+  filters and formulas all call it. It is in a file of its own, because `views.ts` can't import `databases.ts`.
 - **Where there is a key, it is shown**, whatever the settings say. They decide only what is shown without one.
-- **Public pages** get `keys` for the ID columns they show, and no `numberBy`.
+- **Public pages** get `keys` for the ID columns they show, and no `numberBy`. A key left behind by a former project is
+  not among them: a visitor's `CanRead` is marked (`visitor`), because its `grants` says `true` for what the link reaches.
+- Whoever doesn't get the whole settings of a column with `numberBy` (public pages, partial readers) doesn't get the prefix
+  it had before either: a row without its key would show a made-up one.
 - Only the server writes `keys`. A client that sends it is refused.
 - Numbers are given out by `settleKeys` alone, inside the transaction of the write (C1.1). Counters only go up, and a
   key stays reserved when its row is deleted for good.
-- Text conditions compare the key, number conditions the number. Sorting: prefix, then number.
-- If the relation or the key column loses its meaning, keys stay and new rows get none.
+- **On the server one function reads them**: `addKeys` (`item-keys.ts`), called by `enrichRows`. It has the one place that
+  asks who reads. It comes before the relations are cut down to what they may read (`keepReadableRelations`), and an answer
+  has the keys of the columns it sends only (`onlyKeys`).
+- Text conditions compare the key, number conditions the number (`FilterKind` `"key"`). Sorting: prefix, then number. So a
+  filter saved on the number of an ID column gives the rows it gave.
+- If the relation or the key column loses its meaning, keys stay and new rows get none. Choosing a column again gives every
+  row a key; the former ones stay reserved for it.
+- **Another key column is refused** (`project_key_used`) while rows have the keys of the one there is: it would give every
+  row a new key. Changing the keys of projects is C1.5.
+- **A row keeps its last key** when its project is cleared or deleted for good. In another project it gets a new one, and
+  back in a former project its old one.
+- **The key of a project** is one of a kind among all projects, those in the trash included, and can't be changed or
+  cleared while rows of the project show it (until C1.5). It is checked in `settleKeys`, so in every way of writing. A
+  project that gets its first key gives it to the rows it has. A copy of a project, and a row made from a template, starts
+  without a key.
+- A row whose key changes while its number stays is written again with its cells in another order: open screens, devices
+  and the search index only notice a change of `pages.props`.
 
 **Decisions**
 
@@ -295,10 +320,13 @@ Related rows are in an answer only if the reader may read them, and their keys c
   switching on, the server gives every row with a project its key, so this is the case of rows without a project.
 - *Letters from A to Z only.* A key is typed into addresses and messages. The older `prefix` of a plain column still
   accepts other letters, so an old key can look different from `rowKeySchema`: it is found, never sent in `keys`.
-- *`item_keys` holds "12", not "TASK-12", for plain columns* (C1.1; the plan expected the whole text). When `numberBy` is switched on, C1.2 therefore writes the old texts with their prefix as old keys,
-  except where a project has that prefix.
-- *Switching off* gives a row the number `item_keys` has for it from before, else the next one. To be confirmed by
-  C1.2.
+- *`item_keys` holds "12", not "TASK-12", for plain columns* (C1.1; the plan expected the whole text). When `numberBy`
+  is switched on, the old texts are therefore written with their prefix as old keys, in capitals ("Task" and `TASK` are
+  the same key), except where a project has that prefix.
+- *Switching off* gives a row the number `item_keys` has for it from before, else the next one. Where rows without a
+  project counted on with the prefix of the column, they keep these numbers, and no other row gets them. Keys stay reserved,
+  and switching on again gives them back.
+- *The number of a counter that isn't stored* starts after the highest number `item_keys` has with that prefix.
 
 **Version.** None: a key changes with its row.
 

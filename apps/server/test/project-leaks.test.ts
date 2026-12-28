@@ -495,11 +495,46 @@ describe.each([
   describe(line("Old keys of an item that came from B"), () => {
     it("are in no answer about it", async () => {
       const { page, column } = tracker;
-      const add = app.db.$client.prepare("INSERT INTO item_keys (property_id, key, number, page_id, current) VALUES (?, ?, 7, ?, 0) ON CONFLICT DO NOTHING");
-      add.run(column.id, `${SECRET}P-7`, page.moved);
+      const old = app.db.$client.prepare("SELECT key FROM item_keys WHERE property_id = ? AND page_id = ? AND current = 0").pluck();
+      expect(old.all(column.id, page.moved)).toEqual([expect.stringMatching(`^${SECRET}B-\\d+$`)]);
       for (const account of ["G", "E", "V", "H"] as const) {
         for (const url of [`/api/databases/${page.items}/rows/${page.moved}`, `/api/pages/${page.moved}`])
-          expect((await tracker.client[account].get(url)).body, account).not.toContain(`${SECRET}P`);
+          expect((await tracker.client[account].get(url)).body, account).not.toContain(`${SECRET}B-`);
+        const { row } = ok(await tracker.rowOf(account, page.moved));
+        expect(row.keys, account).toEqual({ [column.id]: expect.stringMatching(/^A-\d+$/) });
+      }
+    });
+
+    it("stay with an item that has no project any more only for those who read the project they name", async () => {
+      const { page, column, client } = tracker;
+      const move = async (id: string, project: string[]) =>
+        ok(await client.O.patch(`/api/databases/${page.items}/rows/${id}`, { values: { [column.project]: project } }));
+      const shared = [
+        ["S", page.inB],
+        ["E", page.inB],
+        ["E", page.alone],
+      ] as const;
+      for (const [account, id] of shared) tracker.share(account, id, "viewer");
+      await move(page.alone, []);
+      await move(page.inB, []);
+      try {
+        const keyOf = async (account: Account, id: string) => {
+          const { row } = ok(await tracker.rowOf(account, id));
+          const { frames } = await collect(deviceDatabase(app, await tracker.device(account)), { databaseId: page.items, rowId: id });
+          const sent = frames.get(JSON.stringify(["row", id]));
+          expect(sent?.type === "row" && sent.row.keys, "device").toEqual(row.keys);
+          return row.keys?.[column.id];
+        };
+        expect(await keyOf("T", page.inB)).toMatch(`${SECRET}B-`);
+        for (const account of ["S", "E"] as const) expect(await keyOf(account, page.inB), account).toBeUndefined();
+        expect(await keyOf("S", page.alone)).toBeUndefined();
+        if (on) expect(await keyOf("E", page.alone)).toMatch(/^A-\d+$/);
+        else expect(await keyOf("E", page.alone)).toBeUndefined();
+      } finally {
+        await move(page.alone, [page.a]);
+        await move(page.inB, [page.b]);
+        tracker.unshare("S", page.inB);
+        for (const id of [page.inB, page.alone]) tracker.unshare("E", id);
       }
     });
   });
@@ -621,7 +656,12 @@ describe.each([
 
   describe("everything else is closed", () => {
     /** Every route that asks `requireDatabase`, with what somebody with the whole database could send. */
-    const routes = (databaseId: string, row = tracker.page.inA, column = tracker.column.estimate): Record<string, [url: string, body?: unknown]> => {
+    const routes = (
+      databaseId: string,
+      row = tracker.page.inA,
+      column = tracker.column.estimate,
+      counted = tracker.column.id,
+    ): Record<string, [url: string, body?: unknown]> => {
       const at = `/api/databases/${databaseId}`;
       return {
         "GET /api/databases/:id": [at],
@@ -630,6 +670,7 @@ describe.each([
         "POST /api/databases/:id/properties": [`${at}/properties`, { name: "New", type: "text" }],
         "PATCH /api/databases/:id/properties/:propId": [`${at}/properties/${column}`, { name: "Renamed" }],
         "PUT /api/databases/:id/properties/:propId/meaning": [`${at}/properties/${column}/meaning`, { meaning: [] }],
+        "GET /api/databases/:id/properties/:propId/numbering": [`${at}/properties/${counted}/numbering`],
         "DELETE /api/databases/:id/properties/:propId": [`${at}/properties/${column}`],
         "PUT /api/databases/:id/structure": [`${at}/structure`, { subItems: true }],
         "POST /api/databases/:id/rows": [`${at}/rows`, { title: "New" }],
@@ -670,7 +711,16 @@ describe.each([
       const made = ok(await client.O.post("/api/databases", { workspaceId, title: `${SECRET} copy` })).database as DatabaseData;
       const property = ok(await client.O.post(`/api/databases/${made.id}/properties`, { name: "Number", type: "number" })).property.id;
       const row = ok(await client.O.post(`/api/databases/${made.id}/rows`, { title: "Row" })).row.id;
-      for (const [route, [url, body]] of Object.entries(routes(made.id, row, property))) {
+      const project = ok(
+        await client.O.post(`/api/databases/${made.id}/properties`, { name: "Project", type: "relation", config: { databaseId: page.projects } }),
+      ).property.id;
+      const counted = ok(await client.O.post(`/api/databases/${made.id}/properties`, { name: "ID", type: "unique_id" })).property.id;
+      const { numberBy } = ok(await client.O.get(`/api/databases/${page.items}/properties`)).properties.find(
+        ({ id }: DatabaseProperty) => id === tracker.column.id,
+      ).config;
+      const meaning = { numberBy: { relationPropertyId: project, keyPropertyId: numberBy.keyPropertyId } };
+      ok(await client.O.put(`/api/databases/${made.id}/properties/${counted}/meaning`, meaning));
+      for (const [route, [url, body]] of Object.entries(routes(made.id, row, property, counted))) {
         const answer = await client.O.request(route.split(" ")[0]!, url.replace("/views/any", `/views/${made.views[0]!.id}`), body);
         // The last view of a database can't be deleted; anything but "not found" will do.
         expect(answer.statusCode, `${route}: ${answer.body}`).not.toBe(404);

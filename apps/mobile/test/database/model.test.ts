@@ -465,6 +465,29 @@ it("disables sorting on a unique ID until the server assigns it to the new row",
   view.close();
 });
 
+it("keeps the keys of rows in its copy, and filters by them", async () => {
+  const uid = property("uid", "unique_id", "Number", { numberBy: { relationPropertyId: "project", keyPropertyId: "short" } });
+  const keyed = (id: string, after: string | null, key: string) => {
+    const frame = row(id, after, { uid: 3 });
+    return { ...frame, row: { ...frame.row, keys: { uid: key } } };
+  };
+  const fake = fakeProjection([
+    { type: "schema", databaseId: "source", role: "full", properties: [uid] },
+    {
+      type: "view",
+      view: { id: "number", type: "table", name: "Number", position: 0, config: { filters: [{ propertyId: uid.id, operator: "is", value: "WEB-3" }] } },
+    },
+    keyed("web", null, "WEB-3"),
+    keyed("app", "web", "APP-3"),
+  ]);
+  const { model } = await open(fake.transport);
+  await follow(model);
+  const view = model.openView(selection);
+  const shown = (await view.read(0, 5))!.rows;
+  expect(shown.map(({ row }) => [row.id, row.keys])).toEqual([["web", { uid: "WEB-3" }]]);
+  view.close();
+});
+
 it("reports the row position, reads a filtered row directly and exposes both evaluation clocks", async () => {
   const fake = fakeProjection(dataset(3, 5));
   const { model } = await open(fake.transport);

@@ -22,7 +22,6 @@ import {
   isSingleOption,
   normalizeOptions,
   PEOPLE_TYPES,
-  uniqueIdText,
   type RelatedRow,
   type RollupValue,
   type CellValue,
@@ -54,7 +53,7 @@ import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages, users } from "./db/schema.js";
 import { columnName, computedCells, computingOutside, stampOf, turnNow, type Pass, type Spend } from "./formula-turns.js";
 import { HttpError } from "./http.js";
-import { settleKeys } from "./item-keys.js";
+import { addKeys, onlyKeys, settleKeys } from "./item-keys.js";
 import { databaseAccess, getChain, isTrashed, requirePageRole, type DatabaseAccess } from "./permissions.js";
 import { pluginFormulaPolicy, requirePluginRequestPage, withPluginFormulaScope } from "./plugin-policy.js";
 import { effectivePolicy, workspaceScope } from "./policy.js";
@@ -63,6 +62,7 @@ import type { PageMeta } from "./pages.js";
 import { currentLocale, t } from "@nibloft/shared";
 import { narrowDatabase } from "@nibloft/shared/narrow-database";
 import { holdsOne } from "@nibloft/shared/property-meanings";
+import { rowKeyText } from "@nibloft/shared/row-keys";
 import { storedPresentation } from "./stored-presentation.js";
 
 export { DATABASE_EVALUATOR_REVISION } from "@nibloft/shared";
@@ -314,6 +314,8 @@ export type CanRead = ((databaseId: string) => boolean) & {
    * what gives them that part. Whoever has a part gets the columns narrowed to it (`narrowRelated`).
    */
   grants: (databaseId: string) => boolean | string;
+  /** Somebody with a public link, whatever `grants` says: a key left behind by a former project isn't for them (`addKeys`). */
+  visitor?: true;
 };
 /** For a reader who may read all rows of a database or none of them. */
 export const wholeOrNothing = (reads: (databaseId: string) => boolean): CanRead =>
@@ -449,7 +451,7 @@ interface EnrichOptions {
 }
 
 /** Stands for the values of a row, to tell whether what was computed from them still holds. */
-const ownStamp = (row: EvaluationRow) => stampOf([row.title, row.values]);
+const ownStamp = (row: EvaluationRow) => stampOf([row.title, row.values, row.keys]);
 
 export type RecomputeDatabaseClock = (
   at: number,
@@ -470,6 +472,7 @@ export function enrichRows(
   { project, now, relatedEvaluation, pass = "answer", columns: only }: EnrichOptions = {},
 ) {
   if (project) for (const row of rows) project(row, properties);
+  addKeys(db, properties, rows, canRead);
   const related: Record<string, RelatedRow> = {};
   const rollupTargets: Record<string, DatabaseProperty | null> = {};
   const nothingComputed = { related, rollupTargets, undecided: () => false, columnsFor: undefined, relatedColumns: undefined };
@@ -513,6 +516,7 @@ export function enrichRows(
         return { properties, rows: ids.length ? listRowPages(db, databaseId, { ids }).map((r) => toRow(r, properties)) : [] };
       })();
       if (project) for (const row of targetRows) project(row, props, databaseId);
+      addKeys(db, props, targetRows, canRead);
       const whole = canRead.grants(databaseId) === true;
       // Formulas of either database may read these rows' relations.
       if (!whole || properties.some((p) => p.type === "formula") || props.some((p) => p.type === "formula")) keepReadableRelations(db, props, targetRows, canRead);
@@ -551,19 +555,28 @@ export function enrichRows(
     if (prop.type !== "relation") continue;
     const databaseId = prop.config.databaseId;
     const found = databaseId ? target(databaseId) : null;
+    const sent = new Set(found?.kind === "available" ? found.value.columns.map((column) => column.id) : []);
     for (const row of rows) {
       const ids = (row.values[prop.id] as string[] | null) ?? [];
       // Access to the database covers its live rows, including those reached by a public link.
       const live = found?.kind === "available" ? ids.filter((id) => {
         const target = found.value.rows.get(id)?.row;
         if (!target) return false;
-        if (!Object.hasOwn(related, id)) related[id] = { title: target.title, icon: target.icon, pageType: target.pageType, databaseId: databaseId! };
+        if (!Object.hasOwn(related, id)) {
+          const keys = onlyKeys(target.keys, (column) => sent.has(column));
+          related[id] = { title: target.title, icon: target.icon, pageType: target.pageType, databaseId: databaseId!, ...(keys && { keys }) };
+        }
         return true;
       }) : [];
       row.values[prop.id] = live.length ? live : null;
     }
   }
-  if (!derived.some((p) => p.type === "formula" || p.type === "rollup")) return nothingComputed;
+  /** The columns of a related database as the reader gets them. */
+  const relatedColumns = (databaseId: string) => {
+    const found = targetCache.get(databaseId);
+    return found?.kind === "available" ? found.value.columns : [];
+  };
+  if (!derived.some((p) => p.type === "formula" || p.type === "rollup")) return { ...nothingComputed, relatedColumns };
 
   const relatedDatabase = (id: string): EvaluationInput<EvaluationRelatedDatabase> => {
     const found = target(id);
@@ -664,11 +677,6 @@ export function enrichRows(
       found.kind === "available" ? [...relatedFormulas(reading, id, found.value.input.properties, parseCached)].map((column) => columnName(linkedTable(id), column)) : [],
     );
     return [...[...own].map((column) => columnName(table, column)), ...linked];
-  };
-  /** The columns of a related database as the reader gets them. */
-  const relatedColumns = (databaseId: string) => {
-    const found = targetCache.get(databaseId);
-    return found?.kind === "available" ? found.value.columns : [];
   };
   // Computed with all columns; of a database read in part, only what these rows need of them is told.
   for (const [id, column] of Object.entries(targets)) {
@@ -926,7 +934,7 @@ export function valueToText(value: CellValue, prop: DatabaseProperty): string {
     case "checkbox":
       return value ? t("common.yes") : "";
     case "unique_id":
-      return uniqueIdText(prop, value);
+      return rowKeyText(prop.config, value);
     case "last_edited_by":
       return "";
     case "file":

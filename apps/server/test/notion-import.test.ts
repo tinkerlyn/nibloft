@@ -651,6 +651,27 @@ describe("Notion import", () => {
     expect((await boris.post(`/api/databases/${tasks.id}/rows`, {})).json().row.values).toMatchObject({ [ref]: 10, [own]: 4 });
   });
 
+  it("leaves a project its key, which rows here count with", async () => {
+    await runImport();
+    const projects = (await tree()).find((p) => p.title === "Projects")!.id;
+    const column = async (id: string, body: object) => (await boris.post(`/api/databases/${id}/properties`, body)).json().property.id as string;
+    const key = await column(projects, { name: "Key", type: "text" });
+    const house = (await getDb(projects)).rows.find((r) => r.title === "House")!.id;
+    expect((await boris.patch(`/api/databases/${projects}/rows/${house}`, { values: { [key]: "HOUSE" } })).statusCode).toBe(200);
+    const items = (await boris.post("/api/databases", { workspaceId: ws, title: "Items" })).json().database.id as string;
+    const project = await column(items, { name: "Project", type: "relation", config: { databaseId: projects } });
+    const ref = await column(items, { name: "Ref", type: "unique_id" });
+    const numberBy = { relationPropertyId: project, keyPropertyId: key };
+    expect((await boris.put(`/api/databases/${items}/properties/${ref}/meaning`, { numberBy })).statusCode).toBe(200);
+    const add = async () => (await boris.post(`/api/databases/${items}/rows`, { values: { [project]: [house] } })).json().row.keys[ref];
+    // Without rows that show it, and with one.
+    for (const text of ["HOUSE-1", "HOUSE-2"]) {
+      await runImport({ refresh: true });
+      expect((await getDb(projects)).rows.find((r) => r.id === house)!.values[key]).toBe("HOUSE");
+      expect(await add()).toBe(text);
+    }
+  });
+
   it("imports unchanged pages again when asked, reusing their icons", async () => {
     await runImport();
     const home = (await tree()).find((p) => p.title === "Home")!;

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, lazy, Suspense, useState, type ReactNode } from "react";
 import { captureContentAccess, contentLinkEvents } from "../lib/content-access";
 import {
   ArrowUpDown,
@@ -53,6 +53,7 @@ import { AddFilterMenu, FilterBar, newFilter, type FilterFocus } from "./Filters
 import type { useDatabaseActions } from "./hooks";
 import { api } from "../lib/api";
 import { toast, toastError } from "../components/Toasts";
+import { useIsMobile } from "../lib/mobile";
 
 type Actions = ReturnType<typeof useDatabaseActions>;
 
@@ -75,6 +76,8 @@ export function ViewIcon({ type, size = 14 }: { type: ViewType; size?: number })
 const control =
   "rounded border border-neutral-200 bg-transparent px-1.5 py-1 outline-none focus:border-neutral-400 dark:border-neutral-700 dark:bg-neutral-900";
 const menuItem = "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-neutral-100 dark:hover:bg-neutral-800";
+
+const NumberPer = lazy(() => import("./NumberPer"));
 
 /** View tabs, and the buttons that set the filters, sorts, groups and visible properties of the current view. */
 export function ViewBar({
@@ -104,6 +107,9 @@ export function ViewBar({
   const close = () => setMenu(null);
   const exportEvents = contentLinkEvents(captureContentAccess(data.id), close);
   const [automations, setAutomations] = useState(false);
+  const mobile = useIsMobile();
+  const [numbering, setNumbering] = useState<string | null>(null);
+  const numbered = data.properties.find((p) => p.id === numbering && p.type === "unique_id");
   const config = view.config;
   const save = (patch: Partial<ViewConfig>) => actions?.updateView.mutate({ viewId: view.id, config: { ...config, ...patch } });
   // The chip whose popover is open, for the view it belongs to.
@@ -407,18 +413,39 @@ export function ViewBar({
             {orderedColumns(data.properties, config.columns)
               .filter((c) => c.prop.type !== "title")
               .map((c, _, all) => (
-                <button
-                  key={c.prop.id}
-                  className={menuItem}
-                  onClick={() => save({ columns: all.map((x) => (x.prop.id === c.prop.id ? { ...x.col, hidden: !x.col.hidden } : x.col)) })}
-                >
-                  <PropertyIcon type={c.prop.type} /> <span className="truncate">{c.prop.name}</span>
-                  <span className="ml-auto text-neutral-400" aria-label={c.col.hidden ? t("view.hidden") : t("view.shown")}>
-                    {c.col.hidden ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </span>
-                </button>
+                <Fragment key={c.prop.id}>
+                  <button
+                    className={menuItem}
+                    onClick={() => save({ columns: all.map((x) => (x.prop.id === c.prop.id ? { ...x.col, hidden: !x.col.hidden } : x.col)) })}
+                  >
+                    <PropertyIcon type={c.prop.type} /> <span className="truncate">{c.prop.name}</span>
+                    <span className="ml-auto text-neutral-400" aria-label={c.col.hidden ? t("view.hidden") : t("view.shown")}>
+                      {c.col.hidden ? <EyeOff size={14} /> : <Eye size={14} />}
+                    </span>
+                  </button>
+                  {/* On a phone the rows are cards: there is no header with the menu of the column. */}
+                  {mobile && c.prop.type === "unique_id" && (
+                    <button className={`${menuItem} pl-8 text-neutral-500`} onClick={() => setNumbering(c.prop.id)}>
+                      {t("numberPer.title")}
+                      <span className="ml-auto truncate">
+                        {data.properties.find((p) => p.id === c.prop.config.numberBy?.relationPropertyId)?.name ?? (c.prop.config.numberBy ? "⚠" : t("numberPer.all"))}
+                      </span>
+                    </button>
+                  )}
+                </Fragment>
               ))}
           </div>
+          {numbered && actions && (
+            <Suspense fallback={null}>
+              <NumberPer
+                prop={numbered}
+                properties={data.properties}
+                databaseId={data.id}
+                onSetMeaning={(change) => actions.setMeaning.mutateAsync({ propId: numbered.id, ...change })}
+                onClose={() => setNumbering(null)}
+              />
+            </Suspense>
+          )}
         </Popover>
       )}
     </div>
