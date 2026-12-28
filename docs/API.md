@@ -91,7 +91,7 @@ leave controls, focus cues and text contrast to the user's theme. Keep the actua
 | --- | --- |
 | `GET /api/auth/me` | The token's user. |
 | `GET /api/capabilities` | Body types the server supports and allows creating, plus the surface schema version and sync incarnation. |
-| `GET /api/users` | The people you work with (`id`, `name`, `email`), for person columns and mentions: those who share a space or a page with you. Administrators get everyone. |
+| `GET /api/users` | The people you work with (`id`, `name`, `email`), for person columns and mentions: those who share a space or a group with you, and the people of the pages shared with you (not the others of their spaces). Administrators get everyone. |
 | `GET /api/workspaces` | The token's spaces, with your role in each (`viewer` with a read-only token). |
 | `GET /api/workspaces/:id/pages` | Every page and database of a space (`id`, `parentId`, `kind`, `pageType`, `title`, `icon`, `position`…). Database rows are not listed: query their database. |
 | `GET /api/pages/:id` | A page's frame, including structural `kind`, `pageType`, your role and the breadcrumb you can see. With a session, it also counts as opening the page, for "Recently visited"; not with a token, nor with the header `X-Nibloft-App-Read: 1`. To a session, the header `Nibloft-Account` says [whose answer it is](CLIENT-POLICY.md#whose-answer-it-is). |
@@ -100,7 +100,7 @@ leave controls, focus cues and text contrast to the user's theme. Keep the actua
 | `GET /api/pages/:id/surface` | Notebook or Whiteboard manifest with scopes, edit actions, and a weak ETag. |
 | `GET /api/pages/:id/surface/scopes/:scopeId/items` | Full or delta read of one sheet or board, with paging and a cursor on the last page. |
 | `POST /api/pages/:id/surface/ops` | Writes Notebook or Whiteboard items and sheets in revision-checked atomic operations. Matching retries use receipts. |
-| `GET /api/events` | Live hints. Personal and OAuth tokens receive surface and page-lock hints for pages they can read in their scope. |
+| `GET /api/events` | Live hints. That the page tree of a space changed is told to its members, and of the others only to those who can read a page that changed or the page it was in. Personal and OAuth tokens receive surface and page-lock hints for pages they can read in their scope. |
 | `POST /api/file-pages` | Creates a File page or database row from a PDF. Multipart fields precede the `file` part. Requires `Idempotency-Key`. Returns `201 { page, body }` or `200` for a matching replay. See [the File creation contract](PAGE_TYPES.md#create-a-file-page-or-row). |
 | `POST /api/pages` | Creates a page: `{ "workspaceId", "parentId": null, "title", "icon"?, "pageType"?, "markdown"?, "templateId"? }` (or `content`, see below). Use `templateId` to copy a readable Document template and its children together. A subpage gets a link at the end of its unlocked parent unless `"linkInParent": false`. Creates an enabled Notebook or Whiteboard with `pageType`; use the PDF upload for a File. Typed parents refuse children. |
 | `PATCH /api/pages/:id` | Changes `title`, `icon`, `cover` (`https://…` image) and its `coverCredit`, `fullWidth`, `propertiesView` (rows: `all`, `filled` or `hidden`), `locked`. While a page is locked, changes to its content, title, icon or cover (and, for a database, to its columns, views and templates) answer `423 Locked`. Setting `pageType` or `page_type` returns `409 page_type_immutable`. Typed pages cannot be made templates. |

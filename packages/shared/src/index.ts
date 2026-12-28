@@ -15,6 +15,7 @@ export {
   FUNCTIONS,
   evaluateFormula,
   formulaReferences,
+  walkFormula,
   makeDate,
   parseFormula,
   registerFormulaFunction,

@@ -270,6 +270,16 @@ export function parkPageEdit(owner: string, path: string, body: Record<string, u
   write(owner, { ...journal, heldPages, changes: [...journal.changes, { id: randomId(), path, method: "PATCH", body, pluginId }] });
 }
 
+/** Keeps an edit in this browser at once, as the page is closing, and sends it if the app goes on or is opened again. */
+export function keepPageEdit(owner: string, path: string, body: Record<string, unknown>) {
+  if (!canUseOutbox(owner) || isHeld(readJournal(owner), path) || !draftAvailable(path)) {
+    parkPageEdit(owner, path, body);
+    return;
+  }
+  enqueue(owner, { path, method: "PATCH", body });
+  void flush();
+}
+
 async function checkQueuedPlugin(workspaceId: string | undefined, pluginId: string) {
   if (pluginPolicy()?.denied) throw new ApiError(403, "plugins_off", t("policy.pluginsOff"));
   const decision = workspaceId ? await refreshWorkspacePluginDecision(workspaceId, pluginId) : "unknown";

@@ -39,9 +39,9 @@ import { api } from "../lib/api";
 import { useRegisterActions } from "../lib/actions";
 import { useCapabilities } from "../lib/capabilities";
 import { PageGlyph } from "../lib/icons";
-import { useEditedText } from "../lib/editedText";
+import { saveSoon, useEditedText } from "../lib/editedText";
 import { pageRoleLabel } from "../lib/labels";
-import { canUseOfflineOwner, parkPageEdit, sendOrQueue } from "../lib/offline";
+import { canUseOfflineOwner, keepPageEdit, parkPageEdit, sendOrQueue } from "../lib/offline";
 import { subscribeAuthorizationFence } from "../lib/offline-authorization";
 import { getSessionUser } from "../lib/session";
 import { sessionStamp } from "../lib/session-change";
@@ -106,10 +106,10 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   const titleInput = useRef<HTMLInputElement>(null);
   const focusButton = useRef<HTMLButtonElement>(null);
   const focusMoved = useRef(false);
-  const saveTimer = useRef<number | undefined>(undefined);
+  const cancelTitleSave = useRef(() => {});
   const pendingTitle = useRef<{ owner: string; stamp: string; value: string } | undefined>(undefined);
   useLayoutEffect(() => subscribeAuthorizationFence(() => {
-    window.clearTimeout(saveTimer.current);
+    cancelTitleSave.current();
     const pending = pendingTitle.current;
     pendingTitle.current = undefined;
     if (!pending) return;
@@ -196,18 +196,22 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
     const owner = getSessionUser()?.id;
     if (!owner) return;
     pendingTitle.current = { owner, stamp: sessionStamp(), value };
-    window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(flushTitle, 400);
+    cancelTitleSave.current();
+    cancelTitleSave.current = saveSoon(400, flushTitle);
   }
 
   /** Leaving the field saves at once what the pause after typing would have saved. */
-  function flushTitle() {
+  function flushTitle(leaving = false) {
     const pending = pendingTitle.current;
     if (!pending) return;
-    window.clearTimeout(saveTimer.current);
+    cancelTitleSave.current();
     pendingTitle.current = undefined;
     if (pending.stamp !== sessionStamp() || !canUseOfflineOwner(pending.owner)) {
       parkPageEdit(pending.owner, `/pages/${page.id}`, { title: pending.value });
+    } else if (leaving) {
+      // A request would be dropped with the page.
+      keepPageEdit(pending.owner, `/pages/${page.id}`, { title: pending.value });
+      titleSettled(pending.value, true);
     } else saveTitle(pending.value);
   }
 
@@ -292,7 +296,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
               placeholder={t("common.untitled")}
               title={pageTitle(title)}
               onChange={(e) => changeTitle(e.target.value)}
-              onBlur={flushTitle}
+              onBlur={() => flushTitle()}
               onKeyDown={(e) => {
                 if (e.key === "Enter") e.currentTarget.blur();
               }}

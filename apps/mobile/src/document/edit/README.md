@@ -3126,10 +3126,12 @@ Actions is off for this repository). A change to the editor session, the journal
   roots, and folders of a run still going are kept (`leftovers.mixed.mjs`).
 - **Not about the editor.** `sign-in.mixed.mjs` checks the web app's sign-in with its real service worker, which every
   other scenario blocks. It is here because this harness has the repository's only real browser. Run it after changing
-  `apps/web/public/sw.js` or how the web app reads its session. `unknown-names.mixed.mjs` and
-  `unknown-ways.mixed.mjs` are about the web editor alone: blocks it doesn't know, also under names that mean something
-  to it, and on every way a page gets on screen. `MIXED_ROUNDS=5` repeats the second, whose faults were of timing. Run
-  both after changing `apps/web/src/editor/unknownBlocks.ts` or `pluginSchema.ts`.
+  `apps/web/public/sw.js` or how the web app reads its session. `closing.mixed.mjs` checks that the web editor keeps the
+  last keys typed before its page is closed. Run it after changing `apps/web/src/editor/document-journal.ts`.
+  `unknown-names.mixed.mjs` and `unknown-ways.mixed.mjs` are about the web editor alone: blocks it doesn't know, also
+  under names that mean something to it, on every way a page gets on screen, and as somebody types. `MIXED_ROUNDS=5`
+  repeats the ways of the second, whose faults were of timing. Run both after changing
+  `apps/web/src/editor/unknownBlocks.ts` or `pluginSchema.ts`.
 - **Record.** A run ends with one line (`record.mts`): the commit, whether the tree had changes, the counts, and the
   expected failures by name, so that a pass can be tied to a commit.
 - **Strict updates are the default.** Every device of the harness sends strict updates, as the app does against a server

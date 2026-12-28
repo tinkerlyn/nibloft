@@ -37,6 +37,7 @@ import { BlockHandle } from "./BlockHandle";
 import { TableMenu } from "./TableMenu";
 import { BlockShortcuts } from "./blockActions";
 import { BlockSelection, BlockSelectionKeys, blockRange } from "./blockSelection";
+import { RemoteCursor } from "./remoteCursor";
 import { SelectionSync } from "./selectionSync";
 import { BlockFlash, EditTracking, findBlockById, findTaskByRank, findText, flashBlock } from "./blockAttrs";
 import { revealPosition } from "./tabsBlock";
@@ -258,6 +259,7 @@ function CollabEditor({
         navigate: (path) => navigateRef.current(path),
       }),
       ...shared,
+      RemoteCursor,
       CollaborationCaret.configure({ provider, user: { name: userName ?? "?", color: colorFor(userId ?? "") } }),
       createSuggestionExtension("slashCommands", "/", slashItems(ctx), t("editor.noCommand"), undefined, subscribeToAppPlugins),
       createSuggestionExtension("pageMentions", "@", mentionItems(ctx), t("editor.noPage"), mentionRowItems(ctx)),

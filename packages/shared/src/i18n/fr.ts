@@ -2361,6 +2361,7 @@ export const fr: Messages = {
   "notion.note.externalFile": "Fichiers liés depuis un autre site, absents des colonnes Fichiers",
   "notion.note.fileMissing": "Fichiers qui n'ont pas pu être téléchargés",
   "notion.note.icon": "Icônes en image qui n'ont pas pu être copiées",
+  "notion.note.numberTaken": "Numéros d'identifiant déjà donnés à une autre ligne : ces lignes ont reçu le numéro suivant",
   "notion.note.pageNotShared": "Liens vers des pages que l'intégration ne voit pas",
   "notion.note.person": "Personnes sans compte Nibloft avec le même e-mail",
   "notion.note.propertyType": "Colonnes d'un type que Nibloft n'a pas (boutons…)",

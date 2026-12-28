@@ -373,6 +373,36 @@ it("invalidates frozen metadata and removes the last editor's name when director
   expect(JSON.stringify(delta)).not.toContain("FormerEditor");
 });
 
+it("follows the people of the shared pages of an ordinary account in the names of last editors", async ({ onTestFinished }) => {
+  const workspace = await catalogSpace(admin, "Shared one by one");
+  const writer = await catalogMember(app, admin, "SharedWriter");
+  const reader = await catalogMember(app, admin, "SinglePageReader");
+  const third = await catalogMember(app, admin, "Third");
+  const writerId = await writer.id();
+  json(await admin.put(`/api/workspaces/${workspace}/members`, { userId: writerId, role: "owner" }));
+  const [page, other] = [await admin.createPage(workspace, "First"), await admin.createPage(workspace, "Second")];
+  stored(page, body({ type: "text", text: "Stored edit" }), writerId, new Date());
+  libraryMetadataPublisher(app.db)(Date.now() + 61_000);
+  await share(page, reader);
+  await share(other, reader);
+  const auth = await signIn(reader);
+  const editor = (changes: { type: string; entry?: unknown }[]) =>
+    changes.flatMap(({ entry }) => (entry && (entry as Page).id === page ? [(entry as Page).library?.updatedByName ?? null] : []));
+  const before = await catalog(auth);
+  // A member of the space is nobody the reader knows.
+  expect(before.entries.find((e): e is Page => e.type === "page" && e.id === page)?.library?.updatedByName).toBeNull();
+  // The writer shares the other page with somebody: now they are one of its people.
+  json(await writer.put(`/api/pages/${other}/shares`, { userId: await third.id(), role: "viewer" }));
+  expect(editor((await catalogDelta(auth, before)).changes)).toEqual(["SharedWriter"]);
+  const known = await catalog(auth);
+  // In the trash, that page names nobody any more. (An account's catalog is compared once every two seconds.)
+  json(await admin.delete(`/api/pages/${other}`));
+  const later = Date.now() + 3000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+  onTestFinished(() => clock.mockRestore());
+  expect(editor((await catalogDelta(auth, known)).changes)).toEqual([null]);
+});
+
 it("replays saved-search commands and mirrors browser writes without disclosing stale filters or private searches", async () => {
   const workspace = await catalogSpace(admin, "Private space");
   const { database } = json(await admin.post("/api/databases", { workspaceId: workspace, title: "PRIVATE_DATABASE_SENTINEL" }));

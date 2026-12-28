@@ -2363,6 +2363,7 @@ export const de: Catalogue = {
   "notion.note.externalFile": "Von einer anderen Website verlinkte Dateien, aus Dateispalten ausgelassen",
   "notion.note.fileMissing": "Dateien, die nicht heruntergeladen werden konnten",
   "notion.note.icon": "Bildsymbole, die nicht kopiert werden konnten",
+  "notion.note.numberTaken": "ID-Nummern, die schon eine andere Zeile hatte: Diese Zeilen haben die nächste Nummer bekommen",
   "notion.note.pageNotShared": "Links auf Seiten, die die Integration nicht sieht",
   "notion.note.person": "Personen ohne Nibloft-Konto mit derselben E-Mail-Adresse",
   "notion.note.propertyType": "Spalten eines Typs, den Nibloft nicht hat (Buttons…)",

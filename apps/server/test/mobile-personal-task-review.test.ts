@@ -496,6 +496,8 @@ it("revalidates cached directory candidates on membership, name and disabled cha
   const recruitId = await recruit.id();
   const pageId = await seed(body(item([text("Ship it")])));
   await share(pageId, await writer.id());
+  // A member of the space sees its people; somebody with only this page would not.
+  app.db.$client.prepare("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'viewer')").run(space, await writer.id());
   const device = await signIn(writer);
   const initial = await readDirectory(device, pageId);
   const before = directory(initial);
@@ -527,6 +529,8 @@ it("matches the guest picker and invalidates the member directory after guest co
   const pageId = await seed(body(item([text("Ship it")])));
   await share(pageId, writerId);
   app.db.$client.prepare("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'editor')").run(space, memberId);
+  // A member of the space sees its people; somebody with only this page would not.
+  app.db.$client.prepare("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'viewer')").run(space, writerId);
   const groupId = ok(await admin.post("/api/admin/groups", { name: "Team" })).group.id as string;
   const device = await signIn(writer);
   const response = await readDirectory(device, pageId);

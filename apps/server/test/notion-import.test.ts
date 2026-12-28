@@ -501,6 +501,32 @@ describe("Notion import", () => {
     expect(tasks.rows.map((r) => r.values[ref.id]).sort()).toEqual([7, 8]);
   });
 
+  it("never gives a number twice, whichever side it comes from", async () => {
+    await runImport();
+    const find = async () => getDb((await tree()).find((p) => p.title === "Tasks")!.id);
+    let tasks = await find();
+    const ref = prop(tasks, "Ref").id;
+    const numberOf = (data: DatabaseData, title: string, column = ref) => data.rows.find((r) => r.title === title)?.values[column];
+    expect([numberOf(tasks, "Buy paint"), numberOf(tasks, "Call plumber")]).toEqual([7, 8]);
+    // A column of numbers added here, and a row deleted for good: Notion sends that row again, with its number.
+    const own = (await boris.post(`/api/databases/${tasks.id}/properties`, { name: "No.", type: "unique_id" })).json().property.id;
+    const plumber = numberOf(await find(), "Call plumber", own);
+    const paint = tasks.rows.find((r) => r.title === "Buy paint")!.id;
+    await boris.delete(`/api/pages/${paint}`);
+    expect((await boris.delete(`/api/pages/${paint}/permanent`)).statusCode).toBe(200);
+
+    for (let i = 0; i < 2; i++) {
+      const { job } = await runImport({ refresh: true });
+      expect(job.report.notes.numberTaken).toBe(1);
+      expect(job.report.details.numberTaken).toMatchObject([{ item: "Ref", info: "TASK-7" }]);
+      tasks = await find();
+      // Read again, both rows keep the numbers they have here.
+      expect([numberOf(tasks, "Buy paint"), numberOf(tasks, "Call plumber")]).toEqual([9, 8]);
+      expect([numberOf(tasks, "Buy paint", own), numberOf(tasks, "Call plumber", own)]).toEqual([3, plumber]);
+    }
+    expect((await boris.post(`/api/databases/${tasks.id}/rows`, {})).json().row.values).toMatchObject({ [ref]: 10, [own]: 4 });
+  });
+
   it("imports unchanged pages again when asked, reusing their icons", async () => {
     await runImport();
     const home = (await tree()).find((p) => p.title === "Home")!;

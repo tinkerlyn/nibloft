@@ -6,6 +6,7 @@ import type { DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
 import { findRowTemplate } from "./databases.js";
 import { notFound } from "./http.js";
+import { withoutNumbers } from "./item-keys.js";
 import { assertJsonPageType } from "./page-creation.js";
 import { initJsonBody } from "./page-types.js";
 import { nextPosition } from "./pages.js";
@@ -42,7 +43,7 @@ export function templateRowValues(
   defaults: Record<string, CellValue> | null,
   values: Record<string, CellValue>,
 ) {
-  const props = { ...defaults };
+  const props = withoutNumbers(properties, defaults ?? {});
   for (const [key, value] of Object.entries(values)) {
     if (value === null) delete props[key];
     else props[key] = value;

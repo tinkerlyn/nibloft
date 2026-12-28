@@ -1,0 +1,669 @@
+# The shared formats of the tracker work
+
+**Work in progress: filled in as the packages land.** Nibloft is getting what a tracker for projects needs: keys such as
+`WEB-12`, page layouts, links between items, an activity list, projects shared on their own. That is built in many
+packages, several of which change the same format. This page fixes those formats before anything is built on them.
+**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1.
+
+Codes such as C20 are the names of packages in the plan for this work, which isn't part of the repository. A
+**Decision** is a point the plan left open, or where the code or a limit speaks against the plan; the reason stands
+with it. A package that has to deviate changes this page in the same pull request.
+
+- [Rules for all of them](#rules-for-all-of-them)
+- [Meanings of columns](#meanings-of-columns)
+- [The presentation document](#the-presentation-document)
+- [Row keys](#row-keys)
+- [The change record and events](#the-change-record-and-events)
+- [The filter tree](#the-filter-tree)
+- [Device frames and commands](#device-frames-and-commands)
+- [Access to rows](#access-to-rows)
+- [Order of changes](#order-of-changes)
+
+## Rules for all of them
+
+| Format | Types and schemas | Stored in |
+| --- | --- | --- |
+| Meanings of columns | `@nibloft/shared/property-meanings` | the column's settings, `database_properties.config` |
+| Presentation document | `@nibloft/shared/presentation` | table `database_presentations` (C3.1) |
+| Row keys | `@nibloft/shared/row-keys` | tables `id_counters` and `item_keys` (C1.1) |
+| Change record and events | `@nibloft/shared/row-events` | tables `row_changes` (C9.1) and `events` (C22) |
+| Filter tree | `@nibloft/shared/filter-tree` | the view's settings, `database_views.config` |
+
+- **An unknown field is refused, not dropped.** A field that is silently dropped is lost at the next save. The one
+  exception, sections of an unknown kind, is kept whole.
+- **What isn't set is absent.** The stored forms have no default values and are not transformed, so reading and writing
+  a value gives the same value.
+- **A schema checks the form only.** Whether an id exists, fits and may be read by this person is checked by the
+  server, at each use and not only when it is saved.
+- **Not in the package's main entry.** Schemas are built when a file is loaded, so exporting them from `index.ts`
+  would add them to what the web app loads at the start. Import them from the entries above; on the iPad through
+  `apps/mobile/src/reuse/`. A package that needs one at the start says in its pull request what it costs.
+- **None of these files loads `views.ts` or `databases.ts`**, because those two will import them (exact filters, meanings,
+  keys). The other way round the package would fail to load; `test/import-order.test.ts` watches it. What `views.ts` and
+  `filter-tree.ts` both need while loading is in `filter-operators.ts`, which imports nothing. For a constant such as
+  `THIS_PAGE` import that file: it doesn't bring the schemas with it.
+- **Backups.** A backup of the instance is the whole database file, so it contains everything here. Space backups and
+  ZIP exports carry content only: the package that adds a format names it in [SCOPED-BACKUPS.md](SCOPED-BACKUPS.md) as
+  missing there.
+
+## Meanings of columns
+
+**For.** Nibloft knows that a column *is* the assignee or the project, whatever its name.
+
+**Shape.** Fields in the column's settings (`propertyConfigSchema` in `databases.ts`), beside `role` and
+`twinPropertyId`, which exist already:
+
+```
+numberBy?  { relationPropertyId, keyPropertyId, prefix? }   ID column: each project counts for itself
+single?    true                                             relation, person: one entry only
+role?      parent | children | blocks | blockedBy | duplicates | duplicatedBy | related
+meaning?   [ "task.status", "tracker.sprint", … ]           1 to 8, from COLUMN_MEANINGS
+
+on an option of a select, multi-select or status column:
+group?     backlog | todo | in_progress | done | cancelled  status only; today the middle three (C11)
+when?      { propertyId, isAnyOf }                          "offered for" (C21), the form of the presentation document
+```
+
+`COLUMN_MEANINGS` names every meaning with the column types it fits and whether it needs `single`. `LINK_ROLES` is
+the rule table of link kinds:
+
+| Kind | Columns | Loops | Limit |
+| --- | --- | --- | --- |
+| Sub-items: `parent` / `children` | two | refused | one parent |
+| Dependencies: `blockedBy` / `blocks` | two | refused | none |
+| Duplicates: `duplicates` / `duplicatedBy` | two | refused | one original |
+| Related: `related` | one, its own other side | allowed; a link to itself is refused | none |
+
+**Rules**
+
+- On a column that exists, `numberBy`, `single`, `role` and `meaning` are changed in one way:
+  `PUT /api/databases/:id/properties/:propertyId/meaning` and a device command with the same body
+  (`setPropertyMeaningInput`: absent = unchanged; `null`, `false` or `[]` = taken away). Existing rows are checked first.
+  In an ordinary change of a column the server puts the stored values back, and in a new column it leaves them out, as
+  it does today with `role` and `twinPropertyId`.
+- **Making link columns is another way, and stays.** `PUT /api/databases/:id/structure` switches on sub-items and
+  dependencies, makes both columns and sets their roles. C2.1 extends it for the new kinds and for adopting a column.
+  The route for meanings makes no columns.
+- They are read in one way: `rolesOf(database)` (C20) checks type, database, space and the ids inside at each use. A
+  meaning that no longer fits counts as missing, and its feature pauses with a message.
+- A meaning exists at most once per database, except where E2 says otherwise. Changing a column's type ends it.
+- **One entry only means one, from both sides.** `syncTwin` adds to the other side today. From C20 on it replaces the
+  entry of a `single` column and takes the row out of the former project's list, in the same transaction.
+- **Which column gives access is not a meaning.** It has a table of its own (C28.1), because settings travel with
+  copies and imports, and a right must not.
+
+**Decisions**
+
+- *Two projects on one item.* The plan says both that such a write is refused from both sides and that adding from the
+  project's side moves the item. So: two entries written to the item's own cell are refused; adding the item to a
+  second project's list moves it.
+- *`single` is `true` or absent.* `parent` and `duplicates` have their limit from the rule table and don't store
+  `single`, so the two can't contradict each other.
+- *The command is called `property.setMeaning`*; the plan gives it no name.
+- *`number.key` is set by the server only*, on the key column, in the same transaction as `numberBy`. It needs the
+  right to change the structure of both databases. Somebody who sends it alone is refused.
+- *The two lists of status categories change together.* `normalizeOptions` in `databases.ts` and `orderedOptions` in
+  `views.ts` leave out options whose category isn't in their list. If C11 widened one of them only, options would
+  vanish. The Notion import keeps its own list of three.
+
+**Version.** That of the column: no number of its own. On devices, the column's revision covers name, type and
+settings together.
+
+**Copies and files.** Copying a database (`copyTree`) replaces every copied id inside the settings; an id outside the
+copy stays. So a tracker copied without its Projects database keeps pointing to the original one: `rolesOf` accepts
+that in the same space only. A CSV or Markdown export and import carry no meanings. A backup of the instance carries
+everything.
+
+**Partial readers** (see [Access to rows](#access-to-rows)) get the settings of the columns they are sent, with
+readable ids only in `when`. An option whose `when` has no readable id left counts as not offered: it is sent only if a
+readable row uses it. The prefixes and "next number" of an ID column only for readable projects. Public pages get none of
+`numberBy`, `meaning` and `when`, but the keys: see [Row keys](#row-keys).
+
+**iPad.** Part of the schema frame. Changed offline by the command `property.setMeaning` (C20), based on the column's
+revision. Switching on `numberBy` needs a connection, because its preview comes from the server.
+
+**Filled in by** C20 (`single`, `meaning`, the route, `rolesOf`), C1.2 (`numberBy`), C2.1 (link kinds), C21 (`when`),
+C24.1 (task databases), C11 (categories), E2 (`tracker.…`).
+
+## The presentation document
+
+**For.** How the pages of a database's rows look: layouts, sections, and conditions under which a property is shown.
+
+**Shape** (`presentationDocumentSchema`)
+
+```
+{ format: 1,
+  layouts:    [ { id, name, when?, header?, tabs: [ { id, name, main: [ section… ], side: [ section… ] } ] } ],
+  properties: { propertyId: when } }
+
+when     { propertyId, isAnyOf: [ option, row or person ids; "true" or "false" for a checkbox ] }
+header   { icon: above | beside | none, cover: true | false, pinned: [ propertyId… ] }
+section  { id, kind, title, folded, when?, … }
+  properties                                         items: [ { propertyId, show: always | filled | never } ]
+  text, links, comments, files, backlinks, activity  nothing more
+  view                                               databaseId, viewId
+  plugin                                             pluginId, name, fallback
+```
+
+| Limit | |
+| --- | --- |
+| The document as JSON | 192 KB (`PRESENTATION_MAX_BYTES`) |
+| Layouts, and tabs in each | 20 |
+| Sections in each column of a tab | 50 |
+| Pinned properties | 15 |
+| Values in a condition | 500 |
+
+**Rules**
+
+- *Saved and refused as a whole.* `PUT /api/databases/:id/presentation` takes `{ baseVersion, document }` from people
+  who may change the database's structure. If somebody saved in between, the answer is 409.
+- *One condition, one property, a list of values.* It holds when the cell contains one of them; an empty cell never
+  meets it. A property that has a condition can't control anything, so there are no chains.
+- *The layout of a row* is the first one whose condition holds, else the one without a condition, else the standard
+  page. A document may have one layout without a condition at most.
+- In a layout, a property stands in one section at most, and the text in one. Properties in no section appear in the
+  last section, "More". A layout without a `text` section shows the text at its usual place.
+- A section of a kind this version doesn't know is kept and skipped.
+- An id that no longer exists is skipped when reading and stays stored: deleting a column doesn't rewrite the
+  document.
+- **A layout is not protection.** A property hidden by a condition still reaches people who may read the row. Public
+  pages are different: there the server evaluates the conditions and sends only what is visible.
+
+**Decisions**
+
+- *192 KB, not 256.* A device sends its commands in batches of 256 KB at most (`MOBILE_COMMAND_BATCH_MAX_BYTES`), and
+  the server refuses a larger one. A document of 256 KB could never be saved from an iPad. 20 layouts that each list
+  128 columns, the most a device takes, need about 184 KB.
+- *Sections have an id.* Which sections a person has folded, and dragging one, need a name for it that survives a
+  change of order.
+- *A condition whose controlling column is gone:* in the app it counts as met, so that nothing disappears without a
+  way back; on public pages it counts as not met.
+- *"Back to standard" stores `null` and raises the version.* If the line were deleted, version numbers would begin
+  again, and a device with an old version could overwrite a newer document.
+- *A space has several layouts without a condition* (C7), because there a page chooses its layout by id. The rule "one at
+  most" holds for databases; C7 loosens the schema for a space.
+- *Left open:* who owns the view that a `view` section shows. Somebody with a part of the database gets no views of
+  the database itself, so C5 decides whether it is stored with the project's page.
+
+**Version.** A whole number per database that goes up by one with each save, 0 before the first. `format` changes only
+with a migration that rewrites all documents. New optional fields and kinds don't change it.
+
+**Copies and files.** `copyTree` copies the document with the ids of columns, views, pages and rows replaced; option
+ids stay the same in copies. A condition on a project outside the copy keeps the original project, as relation cells
+do. The copy starts at version 1. File exports don't contain it.
+
+**Partial readers** get a narrowed document with `version: null`, so that a hidden change can't be noticed and nothing
+can be saved over it: conditions with readable ids only; without sections, layouts and columns that then depend on
+nothing readable, and without sections of an unknown kind, whose ids nobody can check. The answer is
+`GET /api/databases/:id/presentation?row=…`, open to readers of the database or of that row.
+
+**iPad.** A frame `{ type: "presentation", databaseId, version, document }` in every copy of a database, with `null`
+when there is none. Changed offline by the command `presentation.update` with the payload `{ document }`. What it is based
+on stands in `base.presentation`, as in every other command, not in the payload: a revision that stands for the version,
+or `{ commandId }` of the earlier command. So a second change made offline names the first one and needs no guess at the
+version it will have. On a conflict it appears in "Not sent".
+
+**Filled in by** C3.1 (table, route, frame, command), C3.2 (`properties`, conditions), C4.2 (header), C4.3 (tabs,
+sections), C5 (several layouts, `view`), C7 (pages outside databases: a space as a second kind of owner).
+
+## Row keys
+
+**For.** `WEB-12`: each project counts for itself, no key is used twice, and an old key still finds its row.
+
+**Shape.** The ID cell keeps its number, which is what is sorted and compared. The key travels beside the cells:
+
+```
+{ values: { <ID column>: 12 }, keys: { <ID column>: "WEB-12" } }
+```
+
+A project key has 1 to 10 letters from A to Z and digits, a letter first; it is typed in any case and stored in
+capitals (`projectKeySchema`). A row's key is a project key, `-` and the number (`rowKeySchema`).
+
+**Keys of other rows** (C1.2). `keys` has the same form wherever a row is described:
+
+| Place | Where the key stands |
+| --- | --- |
+| The row itself | `DatabaseRow.keys` |
+| A formula, and formulas over related rows | `EvaluationRow.keys`; the evaluator gives formulas the text of `rowKeyText` |
+| A relation cell | `RelatedRow.keys`. Shown is the key of the first ID column of the other database |
+| A rollup of an ID column with `numberBy` | The list holds the finished texts instead of numbers, which `rowKeyText` leaves as they are. Without `numberBy` it holds the numbers, as today |
+| The frame `relatedRow` | `raw.keys` only; the app fills in `label.keys` from it, as nothing is sent twice |
+
+Related rows are in an answer only if the reader may read them, and their keys come with them.
+
+**Rules**
+
+- **One function gives the text people see**: `rowKeyText(config, value, key)`. Cells, exports, buttons, MCP, search,
+  filters and formulas all call it. It is in a file of its own, because `views.ts` can't import `databases.ts`; C1.2
+  replaces `uniqueIdText` and the copy in `views.ts` with it.
+- **Where there is a key, it is shown**, whatever the settings say. They decide only what is shown without one.
+- **Public pages** get `keys` for the ID columns they show, and no `numberBy`.
+- Only the server writes `keys`. A client that sends it is refused.
+- Numbers are given out by `settleKeys` alone, inside the transaction of the write (C1.1). Counters only go up, and a
+  key stays reserved when its row is deleted for good.
+- Text conditions compare the key, number conditions the number. Sorting: prefix, then number.
+- If the relation or the key column loses its meaning, keys stay and new rows get none.
+
+**Decisions**
+
+- *`keys` holds only columns with `numberBy`*, and is absent when there is none. The text of any other ID column
+  follows from its prefix and number, and sending it with each row would cost room in the device copy.
+- *A row without a key shows its bare number*, never a key put together from what the reader happens to know. After
+  switching on, the server gives every row with a project its key, so this is the case of rows without a project.
+- *Letters from A to Z only.* A key is typed into addresses and messages. The older `prefix` of a plain column still
+  accepts other letters, so an old key can look different from `rowKeySchema`: it is found, never sent in `keys`.
+- *`item_keys` holds "12", not "TASK-12", for plain columns* (C1.1; the plan expected the whole text). When `numberBy` is switched on, C1.2 therefore writes the old texts with their prefix as old keys,
+  except where a project has that prefix.
+- *Switching off* gives a row the number `item_keys` has for it from before, else the next one. To be confirmed by
+  C1.2.
+
+**Version.** None: a key changes with its row.
+
+**Copies and files.** A copied row gets a new key. A copied database keeps its numbers and gets counters of its own;
+old keys aren't copied. Exports contain the whole key. An import can bring keys (C1.6): they are reserved before any
+number is given out, and a conflict is reported, never overwritten.
+
+**Partial readers** get the current key of the rows they may read. An old key only if `item_keys` names its project
+and they may read that project; an empty project counts as hidden. Prefixes and "next number" only for readable
+projects. The key of a hidden row gets the same answer as one that never existed, and a refusal names the key and
+nothing else.
+
+**iPad.** `keys` is a field of the row frame. The app never makes a key: a row made offline shows an empty ID until it
+is synced.
+
+**Filled in by** C1.1 (tables, `settleKeys`), C1.2 (`numberBy`, `keys`, all places that show an ID), C1.3 (find by key),
+C1.5 (change a project's key), C1.6 (imports, wished keys), C1.7 (iPad).
+
+## The change record and events
+
+**For.** A change is described once, with the same fields, whatever caused it, and written down in up to two places, in
+the transaction of the change:
+
+- **The change record** (`row_changes`, C9.1): always. Kept long, holds little. People see it as "activity".
+- **An event** (`events`, C22): only if a handler wants this change: notices, automations, plugins, GitHub. Holds what
+  the handlers need, and is deleted soon after.
+
+The table, the kinds of values and the rule for writing events follow the measurement of package 0.4.
+
+**Shape** (`recordedChangeSchema`, `rowEventSchema`)
+
+| Field | In `row_changes` | |
+| --- | --- | --- |
+| `operationId` | `operation`, 16 bytes | The same for everything one operation wrote, written like a UUID. From an iPad: the command's id |
+| `at` | `at` | Milliseconds since 1970 |
+| `kind` | `kind`, number | `row.created`, `row.changed`, `row.moved`, `row.trashed`, `row.restored` |
+| `source` | `source`, number | `web`, `ipad`, `api`, `agent`, `automation`, `button`, `form`, `recurrence`, `import`, `plugin`, `github`, `other_side`, `date_shift`, `column`, `copy`, `repair`, `unknown` |
+| `depth` | `depth` | 0 for a person's action. It ends loops |
+| `causeId` | `cause` | The line of the record that a handler reacted to, or null |
+| `actorId` | `actor_id` | The person responsible, or null when nobody is known |
+| `executor` | `executor`, `type:id` | What carried it out for them, or null |
+| `databaseId`, `rowId` | `database_id`, `row_id` | |
+| `cells` | `cells`, JSON | By column id, `[before, after, labels?]`; null for a new row |
+
+A line of the record has its number as `id` as well. An event has its own `id`, the line's number as `changeId`, and
+`snapshot`: cells of the row after the change, or null.
+
+```sql
+CREATE TABLE row_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,
+  operation BLOB NOT NULL,
+  kind INTEGER NOT NULL, source INTEGER NOT NULL, depth INTEGER NOT NULL, cause INTEGER,
+  actor_id TEXT, executor TEXT,
+  database_id TEXT NOT NULL,
+  row_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+  cells TEXT
+);
+CREATE INDEX row_changes_row ON row_changes(row_id, id);
+CREATE INDEX row_changes_database ON row_changes(database_id, id);
+```
+
+**What a cell holds**
+
+| Value | Record | Event |
+| --- | --- | --- |
+| Text, number, date, one option, checkbox | before and after | the same |
+| A text over 1,000 characters | `{ "length": 20000 }` | in full |
+| A list: relation, several options, people, files | `[removed ids, added ids]` | the same |
+| A column that got another type | whole values before and after, also when one is a list | the same |
+
+`labels` is `{ column, names?, databaseId? }`: the column's name, the names of options and files by id, and once per
+relation the other database. **Never the title of a row or the name of a person.**
+
+**Rules for the record**
+
+- **One line per changed row and operation.** Several writes to a cell become one entry, with the first "before" and
+  the last "after". Lines are never changed.
+- **Recording wraps the whole operation**: `recordChanges(tx, context, () => …)`. Whoever starts it gives the context
+  (`changeContextSchema`: operation, source, depth, cause, actor, executor), and everything written until its end is
+  noted. Small functions among the writers know neither the person nor the source, and nobody guesses them from
+  `updated_by`. The lines are written at the end, **inside the same savepoint**, so a part that is rolled back leaves
+  none.
+- A new row, an imported one too, has a line without cells. What it held at first follows from its present cells and
+  the later lines.
+- *An earlier state* is the present one with the "before" of every later line put back, newest first. No starting point
+  is stored, only since when a database is recorded. It can't give back long texts, the order inside a list, and what
+  is older than the oldest line.
+- *The net*: a trigger notes what no operation announced, with the source `unknown` and no actor. It is SQL that compares
+  nothing. So in its lines **lists are whole**, before and after, and **cells that stayed the same are there too**. As
+  `operation` it writes `randomblob(16)`: each line is an operation of its own. Texts over 1,000 characters it shortens
+  like everybody else. One function reads the record and evens this out. What the net catches makes no event.
+- *Characters* are counted as SQLite's `length()` does (`textLength`), so an emoji is one and not two as in
+  JavaScript. Otherwise a text the net keeps could be refused when it is read.
+- A change of order alone inside a list writes no line: nothing was added or removed. The recorder leaves the cell out,
+  and the line if no cell is left.
+- A row deleted for good takes its lines with it. Otherwise they stay as long as the row, or as the history limit of
+  the space allows.
+- `kind` and `source` are stored as the position in their lists in `row-events.ts`. New ones are added at the end.
+
+**Rules for events** (C22)
+
+- *An event only if somebody wants it.* At the end of the operation each handler is asked once per changed row, in the
+  transaction: a short look at the change and its own tables, nothing outside, no code of third-party plugins.
+- `snapshot` holds the columns that handlers named, only for the row changed directly and never for the other side of
+  a link.
+- `event_deliveries` has one line per event and interested handler: waiting, taken until, attempts, next try, done,
+  given up, and `decision`: what the handler decided when the change was written, for example the automations that
+  apply, with their versions (C16.1). A worker takes a line for a limited time. If the server stops, the line is taken
+  again.
+- So a handler runs **at least once**. One that changes Nibloft stores its effect key in the same transaction and
+  does nothing the second time. The key is the event's `id`, the handler's name and, where one event starts several
+  things, the name of each: every automation has a key of its own. A handler that calls something outside must bear a
+  repetition.
+- Ten attempts, then the line is given up and listed for administrators. A failing handler delays no other.
+- Events of one row arrive in their order; different rows don't wait for each other.
+- What a handler writes is an operation of its own, with the depth of its event plus one and `causeId` = `changeId`.
+- Finished events are deleted after 14 days, given-up ones after 90. The history limit doesn't touch them.
+- **The two tables hold other events too**, with content of their own and not this shape: comments (C10.1), also those on
+  plain pages, and work from outside (GitHub, P6.2). So the tables don't require a database, a row or a line of the
+  record.
+
+**Decisions**
+
+- *`kind` says what happened, `source` how it came about.* The plan has "import", "copy" and "other side" in both lists.
+  An import makes `row.created` with the source `import`.
+- *What the server tidies up has a source of its own* (`other_side`, `date_shift`, `column`) in the operation of the
+  person, with the same actor, depth and cause. If a row is changed directly and tidied up in one operation, it has one
+  line, with the direct source.
+- *More sources than the plan names.* With `form` and `recurrence` nobody with an account acts at that moment, `column`
+  is the plan's "changed column", and `unknown` is the net.
+- *No kind for "deleted for good"*: the line would vanish with the row.
+- *Two lists mean removed and added; a list beside anything else is whole.* So one form is enough, and nobody has to
+  know the column's type at that time.
+- *Operations have a UUID of their own.* The id that the web sends with an edit (`x-nibloft-edit`) can be another text
+  and doesn't fit into 16 bytes.
+- *Neither a space nor a project is stored.* The space would be wrong after a database moves. The project at an earlier
+  time follows from the lines of its column, for rights from `row_scope_past` (C28.1).
+
+**Version.** None. A new optional label needs nothing. Any other change of the stored form comes with a migration of
+the record, which is kept for years; waiting events are converted or read in both forms.
+
+**Copies and files.** Never copied or exported: a copy starts with `row.created`, source `copy`. A backup of the
+instance contains both tables. What happens to waiting events after it is restored is left to C22: inside Nibloft the
+effect keys are restored with them, but an e-mail or a web request would go out a second time. Proposal: a restore gives
+up all waiting deliveries that go outside and lists them for administrators.
+
+**Partial readers.** Nobody gets a line or an event as it is. An activity list is made for its reader: the role on the
+row; nothing before `historyStart`; each related row checked by itself. What they can't read is left out, an entry with
+nothing left isn't sent, and the line of a move doesn't name the former project. A target that no longer exists is
+shown to whole readers only. For events, rights are checked at delivery, on the row as it is then. An earlier state is
+calculated on the server only and never sent.
+
+**iPad.** Gets neither. Its commands are recorded like changes on the web, with the source `ipad`. It loads the
+activity list online.
+
+**Filled in by** C9.1 (table, `recordChanges`, everyday ways of writing, the net), C22 (events, delivery), C9.2 (the
+list), C9.3 (time in status), C10.1 (watching), C9.4 (all other ways of writing), E3.1 (space features), C16.1
+(automations).
+
+## The filter tree
+
+**For.** One filter per saved view instead of today's three lists.
+
+**Shape** (`filterTreeSchema`), in the view's settings as `filter`
+
+```
+{ mode: and | or, items: [ condition | { mode: and | or, items: [ condition… ] } … ] }
+
+condition  { propertyId, operator, and at most one of
+             value       text or number, as today
+             values      ids, only with the operator any_of
+             rowIds      exact rows of a relation, or "@page"; only with contains and not_contains
+             categories  status categories; only with is and is_not }
+```
+
+One level of groups, 50 conditions in a group, 100 in all, with 1,000 ids in all `values` and `rowIds` together.
+`propertyId` can be a reserved field: `$pageType` (exists) or `$blocked` (C2.3, with `checked` and `unchecked`).
+
+**Rules**
+
+- **Several ids mean "one of them".** `contains` with `rowIds` and `any_of` hold when the cell has at least one of them,
+  also in columns with several values; `not_contains` holds when it has none.
+- With `rowIds` only the ids count. No title is stored, and a row is never looked up by its title.
+- *"This page"* is `@page` in `rowIds`. The server puts in the page of the placement whose access it has just checked,
+  never one named in the request. A query without a page answers "this view needs a page".
+- A condition without effect (no value yet, column gone) is **skipped**, as today: neither true nor false. A group with
+  nothing left is skipped too. A tree with nothing left lets every row through.
+- *Public pages fail closed*: an unknown operator, a deleted target or a condition that doesn't fit anywhere in the
+  tree means no rows. Today an "or" list goes on with its remaining conditions; from C14.1 on it doesn't.
+- One function in `shared` evaluates it: web, API, charts, exports, public pages, device lists, iPad.
+- A new row in a filtered view gets the values that every row of the view must have: from the conditions of an "and"
+  root, and from groups with a single active condition.
+
+**From the three lists to the tree** (C14.1). Until then the lists stay, and C8.1 (`rowIds`), C2.3 (`$blocked`) and C11
+(`categories`) add their fields to `viewFilterSchema`. That schema drops fields it doesn't know, so a field must be
+declared there first. The migration then only wraps:
+
+```
+{ mode: "and", items: [ …simpleFilters, { mode: filterMode ?? "and", items: filters } ] }
+```
+
+The group is left out if there are no advanced filters, and `filter` if there are none at all. Conditions keep their
+order and content, those without effect included. It rewrites the stored JSON of **every** view, also of linked views
+and of views in the trash, and removes the three lists. `filterConditionSchema` accepts every condition that today's
+schema accepts.
+
+**Decisions**
+
+- *Empty lists are refused.* If the last entry of `rowIds` could be taken out and stored, "none of these" would read as
+  "no condition" and show everything.
+- *`any_of` is new and `is` stays as it is*, with one value. So the migration changes no condition.
+- *100 conditions*, because two full lists of today have 50 each and must fit. *1,000 ids*, because the text that
+  identifies a device's list, and a batch of commands, may have 256 KB.
+- *`categories` is a kind of value, not an operator per category*, so "not closed" is one condition:
+  `is_not` with `done` and `cancelled`.
+- *Whoever narrows a row's cells evaluates afterwards.* A filter moved into SQL has to join the readable ids, or "is
+  empty" gives another result.
+
+**Version.** None: it is a field of the view's settings. Every key there has its own revision on devices
+(`config:filter`).
+
+**Copies and files.** `copyTree` replaces the ids inside; a condition on a row outside the copy keeps it, and `@page`
+stays. File exports contain the rows, not the filter.
+
+**Partial readers** get views only on pages they can read, and of those none that names a hidden row or has a text
+condition on a relation: such a condition compares titles, and nobody can tell whether it names a hidden project.
+People with a role on the whole database see "an item you can't see" for a target they can't read.
+
+**iPad.** Part of the view frame, evaluated on the device. The rows named in `rowIds` are part of the copy. The text
+that says what a device's list was computed from (`mobileViewMembershipBasis`) is made from the **parsed** tree, whose
+keys have one order.
+
+**Filled in by** C8.1 (`rowIds`, `@page`), C2.3 (`$blocked`), C11 (`categories`), C14.1 (the tree, `any_of`, the
+migration), C14.3 and C14.5 (the editors).
+
+## Device frames and commands
+
+**For.** What the iPad's copy of a database contains (frames) and how it sends changes (commands). Both exist:
+[`mobile-database.ts`](../packages/shared/src/mobile-database.ts),
+[`mobile-commands.ts`](../packages/shared/src/mobile-commands.ts),
+[`mobile-personal.ts`](../packages/shared/src/mobile-personal.ts).
+
+**The version.** Server and app are released together from one commit and support each other's present version only.
+The server names the version it speaks and the lowest one it accepts; the app has the same two numbers.
+
+- **A release that changes frames or commands raises the version by one, once, and sets all four numbers to it**:
+  `contractVersion` and `minContractVersion` in `apps/server/src/mobile/discovery.ts` and in
+  `apps/mobile/src/connection/discovery.ts`. *Decision:* the plan names the server's two only. The app accepts version
+  1 today, so a newer app would go on with an older server.
+- Nothing is adapted for an older app: it says that it must be updated. The server is deployed first, then the app is
+  given out.
+- After such an update the app loads its copy again completely, without a new sign-in.
+
+**Adding a field to a frame**
+
+1. Type in `shared`, server projection and the app's reading and storing, in **one** pull request. The app stops at a
+   frame it doesn't know, and the real-server tests would fail on `main`. The screen can come later.
+2. It says what a partial reader gets, and has a line in `project-leaks`.
+3. A change of its source writes an entry into the device journal, for full copies and for small changes.
+4. It counts against the size of the copy (`apps/server/src/mobile/database/limits.ts`: 8 MB, 500 KB per frame). A
+   field for each row says how many bytes it adds.
+
+**Nothing is sent twice** (C18.7). Half of a copy is links, each of them sent in the row, as a computed value and as a
+related row. From C18.7 on a row's frame leaves out the computed value of a relation that equals the row's own, and
+empty cells. For a missing computed value the app takes the row's own, and a missing cell is empty. The two are
+compared after hidden ids were taken out of both, and nothing in the frame shows that they differed. A new field
+follows the same rule: what the app can work out from the frame isn't sent.
+
+**Adding a frame.** As above, and: its key in `mobileDatabaseFrameKey`, its kind in the app's list
+(`apps/mobile/src/database/model/selection.ts`), and it is always sent, with `null` for "none", so that "missing" never
+has to be interpreted.
+
+**Adding a command**
+
+1. A strict object in `mobile-commands.ts`: `id`, `dependsOn`, `base`, `type`, `payload`. The payload is the body of
+   the route with the same effect, without a version, which belongs into `base`. Both call the same function.
+2. `base` names the state the person saw, by field: `p:<column>` for a cell, `config:<key>` for a view's setting. A new
+   thing that can be changed gets a revision, which for a document stands for its version. A command that builds on one
+   still waiting names it there: `{ commandId }`.
+3. Repeating it changes nothing: the receipt is stored in the transaction of the change.
+4. A command fits into a batch of 256 KB. So a format that a command carries has a lower limit.
+5. An answer or a conflict names nothing the person can't read.
+
+**Revisions are proofs.** The server signs what it sent and compares it when a command arrives. If the way a value is
+stored, hashed or signed changes, all commands waiting on devices end in a conflict. They aren't lost, but
+people have to enter them again from "Not sent". So this is avoided, and a package that can't avoid it says so.
+
+**Changes that wait on a device survive the update.** The queue stores commands in the form of the app that made them,
+and sends them after the update, to the new server. So:
+
+- *A new optional field or a new command* needs nothing.
+- *A field that is renamed, removed, narrowed or newly required* needs a migration of the app's own database, in the
+  same pull request, that rewrites waiting commands with their bases. Otherwise the server refuses them, and the
+  person finds them in "Not sent". C14.1 is the first case: a waiting `view.update` with `filters`, `filterMode` or
+  `simpleFilters` becomes one with `filter`.
+- *What can't be rewritten* goes to "Not sent" with its reason. Nothing is dropped silently.
+- The test starts with a queue filled by the previous release.
+
+**Copies, exports, restore.** After an instance is restored from a backup, devices load again completely.
+
+**Partial readers.** Frames are narrowed by the function that narrows the web's answers. A frame says "partial", never
+what is missing.
+
+**Filled in by** every package with a part for the iPad, in the order below.
+
+## Access to rows
+
+**For.** People who may read some rows of a database and have no role on the database: today with a row shared on its
+own, later (C28) with all items of a shared project. This page calls them *partial readers*, and *whole readers* those
+with a role on the database.
+
+**The rule: everything a person receives is computed only from rows they may read.** Every title, id, number, sum,
+count, order and version. Nothing says that something was left out. A hidden id and an invented id get the same answer.
+
+**The single functions.** Names and shapes are fixed here; until their package they don't exist.
+
+| Function | Answers | From |
+| --- | --- | --- |
+| `databaseAccess(db, userId, databaseId)` | What somebody may do with a database and its rows; null = "not found" | C28.2 |
+| `CanRead` with `row` | May this row be read? `row`, optional today, becomes mandatory, so that no caller can leave it out | C28.2 |
+| `narrowDatabase(data, readable)` | An answer without what a partial reader must not get | C28.2, C28.3 |
+| `getPageRole`, `roleFromChain`, `pageRolesFromChains` | The role on a page, through shares and projects | exist; C28.1 widens the last two |
+| `historyStart(db, userId, pageId)` | From when on somebody may see an item's past, in milliseconds; 0 = everything | C28.2 |
+| `setAccessColumn` | The only one that writes which column gives access | C28.9 |
+
+```ts
+interface DatabaseAccess {
+  page: PageMeta;
+  role: PageRole | null; // on the whole database
+  projects: ReadonlyMap<string, PageRole>; // live projects shared with this person directly
+  opens: boolean; // role !== null, or at least one project
+  rows: ReadonlyMap<string, PageRole>; // role null: all readable rows; else rows with more than `role`
+  roleOf(rowId: string): PageRole | null;
+  createIn: ReadonlySet<string>; // projects in which they may make a row
+  grants: string; // fingerprint of the shares, not of the rows
+}
+```
+
+**Rules**
+
+- Never conclude from a role on the database that a row may be read, or the reverse. `requireDatabase` keeps meaning
+  "the whole database": structure, automations and import stay behind it.
+- One readable row allows its title and values in relations of other rows. Only `opens` allows the frame of the
+  database: title, columns, list of rows, live events, device copy.
+- The role of a single row comes from `getPageRole` of the row.
+- Rows are filtered **before** counting, limits, pages and sorting, in SQL where a limit is in SQL.
+- *Links*: the choice of a new target is checked, the server's tidying up isn't. The other side is always written, also
+  in hidden rows, and the answer doesn't mention it.
+- *The past* of an item reached only through a project begins when it entered a project they may read: versions,
+  activity, comments, time in status, notices.
+- No new SQL reads `page_permissions` or `effective_page_permissions` directly.
+- The access column is in the table `access_columns`. An answer carries `accessPropertyId` for whole readers only.
+- `partialDatabases`, a constant, stays off until C28.11. It guards two lines: one in `databaseAccess`, one in
+  `setAccessColumn`. What only *removes* something from an answer doesn't wait for it.
+
+**What is left out**
+
+| Part | A partial reader gets |
+| --- | --- |
+| Columns | All, except those limited to other projects, unless a readable row has a value there |
+| Options | Those a readable row uses, and those they may choose. If a condition of a view names another one, that option is sent **without name and colour**; an editor shows it as "hidden option" and keeps it (C20.2) |
+| ID column | Current keys of readable rows. Prefixes and "next number" of readable projects only |
+| Views of the database | None, not even their names. Views on a page they can read: see [the filter tree](#the-filter-tree) |
+| Order and folding of groups | Groups that readable rows have |
+| Relations, rollups, formulas | From readable rows |
+| Button columns | Label, question and form, not the steps |
+| Row templates | Those of a readable project, without hidden ids |
+| Which views are public, `accessPropertyId` | Nothing |
+
+The answer says what the reader is, not what is missing: `role: "viewer"`, `partial: true`, `createIn` (the projects in
+which they may make a row), and `role` on each row where it is higher.
+
+This is done for **every** database whose columns are in an answer, so also for the targets of rollups.
+
+**The standing leak test.** The suite `project-leaks` (C28.2) has three general tests: it searches every answer for
+hidden texts and ids; it changes only hidden rows and expects equal answers, ETag and order included; and it lists all
+routes, so that a new one fails until it is entered. **Each package adds its routes, live events and frames in the same
+pull request**, and a review checks that first.
+
+**Copies, exports, restore.** An export holds what the person who makes it may read. A copy or an import never has an
+access column until somebody switches it on. A backup of the instance contains the setting.
+
+**iPad.** The copy holds readable rows only. When a share ends, the copy is removed at the next connection and what the
+person typed stays in "Not sent". A device that is offline keeps its last copy until then.
+
+**Filled in by** C28.0 (repairs to sharing as it is today), C28.1 to C28.11.
+
+## Order of changes
+
+Different files don't mean different contracts. Changes to one of these ten are merged in the order given, never at the
+same time.
+
+| Contract | Files | Order |
+| --- | --- | --- |
+| Rights, and which rows somebody may read | `permissions.ts`, `databases.ts` (server) | C28.0, C28.1, C28.2, C28.3, C28.4, C28.5, C28.6, C28.9, C28.11 |
+| Links stored in texts | `collab.ts`, `markdown-in.ts` (server), `editor/nodes.ts` (web) | C1.9, C1.4, C23.1, C28.6, C12.4 |
+| Column settings | `databases.ts` (shared) | C20, C1.2, C2.1, C21, C24.1, C11, E2 |
+| Row writes | `row-creation.ts`, `databases.ts` (server) | C1.1, C20, C9.1, C1.2, C2.1, C1.6, C9.4, C28.4, C19.1, C13.1 |
+| View evaluation | `views.ts` (shared) | C1.2, C8.1, C2.3, C21, C8.2, C11, C14.1, C18.1 |
+| Device frames and commands | `mobile-database.ts`, `mobile-commands.ts`, `mobile-personal.ts` (shared), `mobile/database/store.ts` (server) | C20, C28.2, C3.1, C1.2, C2.1, C8.1, C18.7, C8.6, C18.9, C23.1, C10.1, C23.2, C23.3, C10.4, E1, C28.7, C28.8, C26, C19.1, C19.5, C13.3, C24.3, C14.1, C18.4, C18.10, C15.2, C16.3, C7, C14.6 |
+| Presentation document | `presentation.ts` (shared) | C3.1, C3.2, C4.2, C4.3, C5, C7 |
+| Events | `row-events.ts` (shared), the tables of C9.1 and C22 | C9.1, C22, C10.1, E3.1, C16.1 |
+| Item page and property editor of the iPad | `database/DatabaseRowPage.tsx`, `database/schema/` (iPad) | C20.2, C6.1, C1.7, C2.4, C21.2, C6.3, C6.2, C11.2, C24.4, C4.6, C5.2, C6.4, C12.5, P11.3, C28.10, P2.2 |
+| Text editor of the iPad | `document/edit/` (iPad), `apps/mobile/modules/document-input/`, `packages/document-model/` | C6.2, C1.8, C25.2, C29.1, C29.2, C5.3, C29.10, C29.8, C29.3, C29.4, C29.11, C29.9, C29.5, C29.6, C29.7, C29.12, C29.13, C29.14 |
+
+- **Migrations are merged one after another.** Drizzle skips a migration without any message if it is merged later but
+  has an earlier `when`. So the later package generates its migration again after the earlier one is merged. The device
+  journal has its own names and checksums; both are checked. The app's own database on the iPad has migrations too, and
+  the same holds for them.
+- **One evaluator revision and one step of the device contract per release.**
