@@ -85,9 +85,10 @@ function isPlain(value: unknown): boolean {
   const check = (value: unknown, depth: number): boolean => {
     size += typeof value === "string" ? value.length + 1 : 1;
     if (size > LARGEST || depth > DEEPEST) return false;
-    if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+    if (value === null || value === undefined || typeof value === "string" || typeof value === "boolean") return true;
     if (typeof value === "number") return Number.isFinite(value);
-    if (Array.isArray(value)) return value.every((item) => check(item, depth + 1));
+    // A copy would have null in its place there. Elsewhere it is the same as nothing.
+    if (Array.isArray(value)) return value.every((item) => item !== undefined && check(item, depth + 1));
     if (typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) return false;
     return Object.entries(value).every(([key, item]) => ((size += key.length), check(item, depth + 1)));
   };
@@ -373,8 +374,8 @@ export interface KeepUnknown {
  * Keeps the binding from deleting what the editor doesn't know. With `onInvalidContent` set, the binding leaves content
  * that doesn't fit in the page and takes no typing. That is right for an unknown block, for the moment until the editor
  * is made again with its stand-in (`meet`), and for what can't have one (`onStuck`): unknown formatting, or a block whose
- * name or attributes can't be used. Anything else that doesn't
- * fit is ordinary (a list left empty by two people, a page emptied by undo): the binding then tidies up as it always does.
+ * name or attributes can't be used. Anything else that doesn't fit is ordinary (a list left empty by two people, a page
+ * emptied by undo): the binding then tidies up as it always does.
  * Must come before the sync plugin, which draws the page as soon as its view is made.
  */
 export function keepUnknown({ page, onStuck = () => {}, onLost = () => {}, taken = new Set() }: KeepUnknown): Plugin {

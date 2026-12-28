@@ -330,6 +330,25 @@ describe("what another client writes", () => {
     }
   });
 
+  it("a block named like a part of the editor is refused, whether it is there already or comes in", async () => {
+    // Tiptap's own, the page's, the shared document's.
+    for (const name of ["commands", "delete", "slashCommands", "sharedDocument"]) {
+      const id = await newPage(`Part ${name}`);
+      const { context, page, errors } = await person();
+      try {
+        await start(page, id);
+        await add(id, name);
+        await page.locator("[role=status]", { hasText: NOTICE }).waitFor();
+        await page.reload();
+        await page.locator("[role=status]", { hasText: NOTICE }).waitFor();
+        expect(await page.locator("[data-unknown-shown]").count(), name).toBe(0);
+        expect(errors).toEqual([]);
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
   it.each(["unknownBlock", "unknownInline"])("a block that calls itself %s doesn't blank a published page or an older version", async (name) => {
     const id = await newPage(`Named ${name}`, name);
     const link = JSON.stringify((await owner.put(`/api/pages/${id}/public-link`, {})).json());
@@ -396,4 +415,265 @@ it("an unknown block that was cut can't be pasted on another page, which says so
   } finally {
     await context.close();
   }
+});
+
+/** Where somebody types as the block arrives: in the line that says "the word goes on", with more lines than fit around it. */
+const lines = (from, to) => Array.from({ length: to - from }, (_, i) => element("paragraph", `line ${from + i}`));
+function storeLong(id) {
+  const doc = new Y.Doc();
+  doc.getXmlFragment("default").insert(0, [...lines(0, 30), element("paragraph", "the word goes on"), ...lines(30, 60)]);
+  saveDocumentContent(app.db, id, encodeContent(doc));
+  doc.destroy();
+}
+async function longPage(title) {
+  const id = await owner.createPage(workspaceId, title);
+  storeLong(id);
+  return id;
+}
+/** Puts the block above everything, or below everything. */
+const arrive = (id, name, where) => change(id, (body) => body.insert(where === "above" ? 0 : body.length, [element(name)]));
+const line = (at) => at.locator("p", { hasText: /^the .* goes on$/ });
+/** Waits until the server has the line with these words. */
+const lineIs = (id, words) => {
+  const now = () => /<paragraph[^>]*>(the [^<]*)<\/paragraph>/.exec(read(id))?.[1];
+  return waitUntil(() => now() === `the ${words} goes on`, { what: `"the ${words} goes on" on the server` }).catch((error) => {
+    throw new Error(`${error.message} It has "${now()}"`);
+  });
+};
+/** Whether the keys go to this editor, which a new one gets a moment after it shows. */
+const focused = (editor) => waitUntil(() => editor.evaluate((el) => el === document.activeElement), { what: "the focus in the editor", timeout: 10_000 });
+const inView = (at) =>
+  line(at).evaluate((el) => {
+    const { top, bottom } = el.getBoundingClientRect();
+    return top >= 0 && bottom <= innerHeight;
+  });
+async function putCursor(page, at, what) {
+  await line(at).dblclick({ position: { x: 45, y: 8 } });
+  expect(await page.evaluate(() => getSelection().toString().trim())).toBe("word");
+  if (what === "cursor") await page.keyboard.press("ArrowRight");
+}
+
+/** Each opens a page with the line, and says where its editor is and which page holds the line. */
+const PLACES = {
+  "a page": async (page, title) => {
+    const id = await longPage(title);
+    await page.goto(`/page/${id}`);
+    return { place: `${MAIN} ${EDITOR}`, id, outer: id };
+  },
+  "a synced block": async (page, title) => {
+    const outer = await owner.createPage(workspaceId, title);
+    const made = await owner.post(`/api/pages/${outer}/synced-blocks`, { content: [{ type: "paragraph", content: [{ type: "text", text: "x" }] }] });
+    const id = made.json().id;
+    storeLong(id);
+    await owner.put(`/api/pages/${outer}/content`, {
+      content: { type: "doc", content: [{ type: "syncedBlock", attrs: { sourceId: id } }, { type: "paragraph" }] },
+    });
+    await page.goto(`/page/${outer}`);
+    return { place: `[data-synced-inner] ${EDITOR}`, id, outer };
+  },
+};
+
+describe("typing goes on while a block arrives that the editor doesn't know", () => {
+  const arrivals = Object.keys(PLACES).flatMap((where) =>
+    ["cursor", "selection"].flatMap((what) => ["above", "below"].flatMap((side) => [1, 6].map((slow) => ({ where, what, side, slow })))),
+  );
+  it.concurrent.each(arrivals)("in $where, with a $what, $side it, slowed down $slow times", { timeout: 120_000 }, async ({ where, what, side, slow }) => {
+    const { context, page, errors } = await person({ slow });
+    try {
+      const { place, id } = await PLACES[where](page, `Typing ${where} ${what} ${side} ${slow}`);
+      const editor = page.locator(place);
+      await line(editor).waitFor();
+      await putCursor(page, editor, what);
+      if (what === "cursor") await page.keyboard.type("s");
+      await arrive(id, "future", side);
+      await editor.locator('[data-unknown-shown="future"]').waitFor();
+      await focused(editor);
+      await page.keyboard.type("one");
+      // Another kind, and one more at once: the editor is made again twice in a row.
+      await arrive(id, "later", side);
+      await arrive(id, "latest", side);
+      await editor.locator('[data-unknown-shown="latest"]').waitFor();
+      await focused(editor);
+      await page.keyboard.type(" two");
+      await lineIs(id, what === "cursor" ? "wordsone two" : "one two");
+      expect(await inView(editor)).toBe(true);
+      expect(await editor.locator("[data-unknown-shown]").count()).toBe(3);
+      // What was typed before the editor was made again can still be undone.
+      await waitUntil(async () => (await page.keyboard.press("ControlOrMeta+z"), await line(editor).innerText()) === "the word goes on", {
+        what: "all of it to be undone",
+      });
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it.each(Object.keys(PLACES))("and nothing jumps when it can't be kept, in %s", async (where) => {
+    const { context, page, errors } = await person();
+    try {
+      const { place, id } = await PLACES[where](page, `Refused ${where}`);
+      const editor = page.locator(place);
+      await line(editor).waitFor();
+      await putCursor(page, editor, "cursor");
+      await page.keyboard.type("s");
+      await lineIs(id, "words");
+      const selected = () => editor.evaluate((el) => [el.editor.state.selection.$head.parent.textContent, el.editor.state.selection.$head.parentOffset]);
+      const at = await selected();
+      for (const [side, name] of [
+        ["above", "inline"],
+        ["below", "bold"],
+      ]) {
+        await arrive(id, name, side);
+        await page.locator("[role=status]", { hasText: NOTICE }).waitFor();
+        await page.waitForTimeout(300);
+        expect(await inView(editor)).toBe(true);
+        expect(await selected()).toEqual(at);
+      }
+      await page.keyboard.type("nope");
+      await page.waitForTimeout(300);
+      await lineIs(id, "words");
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it.each(["future", "inline"])("in a synced block, when the page around it gets the block, named %s", async (name) => {
+    const { context, page, errors } = await person();
+    try {
+      const { place, id, outer } = await PLACES["a synced block"](page, `Around ${name}`);
+      const editor = page.locator(place);
+      const shown = name === "future" ? page.locator('[data-unknown-shown="future"]') : page.locator("[role=status]", { hasText: NOTICE });
+      await line(editor).waitFor();
+      await putCursor(page, editor, "cursor");
+      await page.keyboard.type("s");
+      await arrive(outer, name, "above");
+      await arrive(outer, name, "below");
+      await page.keyboard.type("one", { delay: 100 });
+      await page.waitForTimeout(300);
+      await page.keyboard.type(" two");
+      await lineIs(id, "wordsone two");
+      expect(await inView(editor)).toBe(true);
+      // Once somebody goes elsewhere, the page shows what came.
+      await page.locator("body").click({ position: { x: 5, y: 5 } });
+      await editor.evaluate((el) => el.blur());
+      await shown.first().waitFor();
+      await line(editor).waitFor();
+      await lineIs(id, "wordsone two");
+      expect(read(outer).split(`<${name} data="{}"></${name}>`).length).toBe(3);
+      if (name === "future") {
+        await page.locator(MAIN).locator(`${EDITOR} > p`).last().click();
+        await page.keyboard.type("typed around");
+        await waitUntil(() => read(outer).includes("typed around"), { what: "the page around it to take typing" });
+      }
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("also behind another window, and with a block selected", async () => {
+    const { context, page, errors } = await person();
+    try {
+      const { place, id } = await PLACES["a page"](page, "Behind");
+      const editor = page.locator(place);
+      await line(editor).waitFor();
+      await putCursor(page, editor, "cursor");
+      // What the editor is told when somebody goes to another window: the document keeps its focus.
+      await editor.evaluate((el) => el.dispatchEvent(new FocusEvent("blur")));
+      await arrive(id, "future", "above");
+      await editor.locator('[data-unknown-shown="future"]').waitFor();
+      await focused(editor);
+      await page.keyboard.type("s");
+      await lineIs(id, "words");
+
+      await change(id, (body) => body.insert(3, [new Y.XmlElement("horizontalRule")]));
+      await editor.locator("hr").click();
+      expect(await editor.evaluate((el) => el.editor.state.selection.node?.type.name)).toBe("horizontalRule");
+      await arrive(id, "later", "above");
+      await editor.locator('[data-unknown-shown="later"]').waitFor();
+      await focused(editor);
+      await page.keyboard.press("Backspace");
+      await waitUntil(() => !read(id).includes("horizontalRule"), { what: "the divider to be deleted" });
+      await lineIs(id, "words");
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("and the focus stays where it is, when the block comes to another place", async () => {
+    const { context, page, errors } = await person();
+    try {
+      const [here, beside, kept] = [await longPage("Here"), await longPage("Beside"), await longPage("Kept")];
+      const main = page.locator(`${MAIN} ${EDITOR}`);
+      const side = page.locator(`${SIDE} ${EDITOR}`);
+      await page.goto(`/page/${kept}`);
+      await line(main).waitFor();
+      await putCursor(page, main, "cursor");
+      await inSidebar(page, here).click();
+      await shows(page, here);
+      await inSidebar(page, beside).click({ modifiers: ["Alt"] });
+      await line(side).waitFor();
+      await line(main).waitFor();
+      // Both have had the cursor.
+      await putCursor(page, side, "cursor");
+      await putCursor(page, main, "cursor");
+      await page.keyboard.type("s");
+      await arrive(kept, "future", "above");
+      await arrive(beside, "future", "above");
+      await side.locator('[data-unknown-shown="future"]').waitFor();
+      await page.waitForTimeout(300);
+      await page.keyboard.type("one");
+      await lineIs(here, "wordsone");
+      await lineIs(beside, "word");
+      // The other way round.
+      await putCursor(page, side, "cursor");
+      await arrive(here, "future", "above");
+      await main.locator('[data-unknown-shown="future"]').waitFor();
+      await page.waitForTimeout(300);
+      await page.keyboard.type("s");
+      await lineIs(beside, "words");
+      // A field of the page itself.
+      const title = page.locator(MAIN).getByRole("textbox", { name: /title/i }).first();
+      await title.click();
+      await page.keyboard.press("End");
+      await arrive(here, "later", "below");
+      await main.locator('[data-unknown-shown="later"]').waitFor({ state: "attached" });
+      await page.waitForTimeout(300);
+      expect(await title.evaluate((el) => el === document.activeElement || el.contains(document.activeElement))).toBe(true);
+      await lineIs(here, "wordsone");
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("in both panes that show the same page", async () => {
+    const { context, page, errors } = await person();
+    try {
+      const { id } = await PLACES["a page"](page, "Twice");
+      const [main, side] = [page.locator(`${MAIN} ${EDITOR}`), page.locator(`${SIDE} ${EDITOR}`)];
+      await line(main).waitFor();
+      await page.keyboard.press("ControlOrMeta+Shift+Backslash");
+      await line(side).waitFor();
+      let words = "word";
+      for (const [editor, name] of [
+        [main, "future"],
+        [side, "later"],
+        [main, "latest"],
+      ]) {
+        await line(editor).dblclick({ position: { x: 45, y: 8 } });
+        await page.keyboard.press("ArrowRight");
+        await arrive(id, name, "above");
+        await editor.locator(`[data-unknown-shown="${name}"]`).waitFor();
+        await focused(editor);
+        await page.keyboard.type("s");
+        await lineIs(id, (words += "s"));
+      }
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
 });

@@ -389,6 +389,7 @@ describe("what a block says of itself", () => {
     ["a large number", () => 2n],
     ["something deep", () => deep(5000)],
     ["something large", () => "x".repeat(5_000_001)],
+    ["nothing, in a list", () => [1, undefined]],
   ];
   const withAttribute = (name: string, value: unknown) => {
     const doc = page(p("First"), [name, { data: "{}" }], p("Last"));
@@ -417,14 +418,21 @@ describe("what a block says of itself", () => {
   it.each(shared)("stops editing for a block that is known, too: %s", (_, value) => leavesAlone(withAttribute("pageLink", value()), withStandIns([])));
 
   it("is kept when it is plain, however it is nested", () => {
-    const doc = withAttribute("future", { list: [1, null, true, { x: "y" }], deep: deep(40) });
+    const doc = withAttribute("future", { list: [1, null, true, { x: "y", none: undefined }], deep: deep(40) });
+    (doc.getXmlFragment("default").get(1) as Y.XmlElement).setAttribute("nothing", undefined as unknown as string);
     const before = stored(doc);
+    expect(Object.keys((before[1] as [string, object])[1])).toContain("nothing");
     edit(doc);
     const view = edit(doc, withStandIns(metIn(doc)));
     expect(paused(view)).toBe(false);
     view.dispatch(view.state.tr.insertText("typed ", 1));
-    expect(stored(doc)[1]).toEqual(before[1]);
+    expect(stored(doc)[1]).toStrictEqual(before[1]);
     expect(JSON.stringify(stored(doc)[0])).toContain("typed First");
+    // Moved to the end: made anew from what the editor has.
+    const [at, block] = [view.state.doc.child(0).nodeSize, view.state.doc.child(1)];
+    const tr = view.state.tr.delete(at, at + block.nodeSize);
+    view.dispatch(tr.insert(tr.doc.content.size, block));
+    expect(stored(doc)[2]).toStrictEqual(before[1]);
   });
 });
 

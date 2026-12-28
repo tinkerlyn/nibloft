@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useEditor, type UseEditorOptions } from "@tiptap/react";
-import { Extension, flattenExtensions, getSchema, type AnyExtension, type Editor } from "@tiptap/core";
+import { Extension, extensions as builtIn, flattenExtensions, getSchema, type AnyExtension, type Editor } from "@tiptap/core";
 import Collaboration from "@tiptap/extension-collaboration";
 import { pluginNodeName, t, type ClientPluginInfo } from "@nibloft/shared";
-import { TextSelection } from "@tiptap/pm/state";
-import { getRelativeSelection, relativePositionToAbsolutePosition, ySyncPluginKey, yUndoPluginKey } from "@tiptap/y-tiptap";
+import { AllSelection, NodeSelection, TextSelection } from "@tiptap/pm/state";
+import { getRelativeSelection, relativePositionToAbsolutePosition, ySyncPluginKey, yUndoPluginKey, type RelativeSelection } from "@tiptap/y-tiptap";
 import type { Doc, RelativePosition, UndoManager } from "yjs";
 import { baseExtensions } from "./extensions";
 import { toast } from "../components/Toasts";
@@ -27,6 +27,9 @@ export function standIns(met: readonly UnknownBlock[], plugins: ClientPluginInfo
   }
 }
 
+/** Those that every editor has. */
+const tiptaps = Object.values(builtIn).filter((item) => item instanceof Extension);
+
 /** Whether an editor of a component shows a page it can't edit. Told by editor: one that goes must not take back what the next one says. */
 function stuckEditors() {
   const stuck = new Set<object>();
@@ -43,6 +46,32 @@ function stuckEditors() {
       for (const listener of listeners) listener();
     },
   };
+}
+
+/**
+ * `value`, but not while somebody types in an editor inside this one, that of a synced block: it would go with this one,
+ * and the keys after that nowhere. This one takes no typing until then, and the page keeps what it holds (keepUnknown).
+ */
+function useOnceLeft<T extends object>(value: T, current: RefObject<Editor | null>): T {
+  const [taken, take] = useState(value);
+  useEffect(() => {
+    if (taken === value) return;
+    const look = () => {
+      const editor = current.current;
+      const own = editor && !editor.isDestroyed ? editor.view.dom : null;
+      const typedIn = document.activeElement?.closest(".ProseMirror");
+      if (!typedIn || typedIn === own || !own?.contains(typedIn)) take(value);
+    };
+    look();
+    // Once the focus is where it goes. An element that is taken away while it has it doesn't tell: hence the pointer.
+    const later = () => void setTimeout(look);
+    const events = ["focusout", "pointerdown"] as const;
+    for (const event of events) document.addEventListener(event, later, true);
+    return () => {
+      for (const event of events) document.removeEventListener(event, later, true);
+    };
+  }, [taken, value, current]);
+  return taken;
 }
 
 /** What the editor on screen was made of. */
@@ -84,22 +113,22 @@ export function useSharedEditor({
   const blocks = useMemo(() => JSON.stringify(plugins.map(({ id, name, blocks }) => [id, name, blocks])), [plugins]);
   useMemo(() => {
     void blocks;
-    // With the shared document's own: a name counts as taken whichever extension has it.
+    // With the shared document's own, and Tiptap's: a name counts as taken whichever extension has it.
     const extensions = latest.current([], sharedDocument({ page, doc, version: "", kept: { undo: null, cursor: null }, tell: () => {} }));
-    lookThrough(page, doc, { schema: getSchema(extensions), taken: new Set(flattenExtensions(extensions).map(({ name }) => name)) });
+    lookThrough(page, doc, { schema: getSchema(extensions), taken: new Set(flattenExtensions([...extensions, ...tiptaps]).map(({ name }) => name)) });
   }, [page, doc, blocks]);
-  const met = useUnknownBlocks(page);
+  const met = useOnceLeft(useUnknownBlocks(page), current);
   const { unknown, failed } = useMemo(() => standIns(met, plugins), [met, plugins]);
   const [stuckHere] = useState(stuckEditors);
   const stuck = useSyncExternalStore(stuckHere.subscribe, stuckHere.get);
   const [again, makeAgain] = useState(0);
   const version = `${again} ${JSON.stringify(unknown)} ${blocks}`;
-  const { kept, callbacks } = useKeptEditing(current);
+  const [kept] = useState<KeptEditing>(() => ({ undo: null, cursor: null }));
   const extensions = useMemo(
     () => make(unknown, sharedDocument({ page, doc, version, kept, tell: stuckHere.tell })),
     [make, unknown, page, doc, version, kept, stuckHere],
   );
-  const editor = useEditor({ ...options, ...callbacks, extensions }, [doc, version, ...deps]);
+  const editor = useEditor({ ...options, extensions }, [doc, version, ...deps]);
   current.current = editor;
   useEffect(() => {
     if (editor && !editor.isDestroyed && madeOf(editor) !== version) makeAgain((times) => times + 1);
@@ -128,7 +157,17 @@ function sharedDocument({
     Extension.create({
       name: "sharedDocument",
       priority: 1100,
-      addStorage: () => ({ version }),
+      addStorage: () => ({ version, shown: false }),
+      onCreate() {
+        // Of the editors made for one page, some never get on screen: React draws a component twice while developing.
+        if (!this.editor.view.dom.isConnected) return;
+        putBack(this.editor, kept);
+        this.storage.shown = true;
+      },
+      onDestroy() {
+        // One that wasn't there long enough to get the cursor leaves it for the next.
+        if (this.storage.shown) keepEditing(this.editor, kept);
+      },
       addProseMirrorPlugins() {
         const { editor } = this;
         const taken = new Set(editor.extensionManager.extensions.map(({ name }) => name));
@@ -151,44 +190,42 @@ function sharedDocument({
   ];
 }
 
+/** What goes on when an editor is made again on the same document: the cursor, and what can be undone. */
 interface KeptEditing {
   undo: UndoManager | null;
-  cursor: { doc: unknown; anchor: RelativePosition; head: RelativePosition; focused: boolean } | null;
+  cursor: (RelativeSelection & { doc: Doc; focused: boolean }) | null;
 }
 
-/**
- * What goes on when an editor is made again on the same document: the cursor is put back where it was, by `callbacks` for
- * `useEditor`, and changes made before can still be undone.
- */
-function useKeptEditing(current: { current: Editor | null }) {
-  const [kept] = useState<KeptEditing>(() => ({ undo: null, cursor: null }));
-  const callbacks = useMemo(
-    () => ({
-      onDestroy() {
-        const editor = current.current;
-        const sync = editor && !editor.isDestroyed ? ySyncPluginKey.getState(editor.state) : undefined;
-        if (!editor || !sync) return;
-        kept.undo = yUndoPluginKey.getState(editor.state)?.undoManager ?? null;
-        // Made again twice at once (a placeholder, then the plugin): the cursor from before both is still to be put back.
-        if (kept.cursor?.doc === sync.doc) return;
-        const { anchor, head, focused } = cursorBeforePause(sync.binding) ?? { ...getRelativeSelection(sync.binding, editor.state), focused: editor.isFocused };
-        kept.cursor = { doc: sync.doc, anchor, head, focused };
-      },
-      onCreate({ editor }: { editor: Editor }) {
-        const { cursor } = kept;
-        kept.cursor = null;
-        const sync = ySyncPluginKey.getState(editor.state);
-        if (!cursor || !sync || cursor.doc !== sync.doc) return;
-        const place = (at: RelativePosition) => relativePositionToAbsolutePosition(sync.doc, sync.type, at, sync.binding.mapping);
-        const [anchor, head] = [place(cursor.anchor), place(cursor.head)];
-        if (anchor !== null && head !== null) {
-          const { doc, tr } = editor.state;
-          editor.view.dispatch(tr.setSelection(TextSelection.between(doc.resolve(anchor), doc.resolve(head))));
-        }
-        if (cursor.focused && document.activeElement === document.body) editor.commands.focus(null, { scrollIntoView: false });
-      },
-    }),
-    [current, kept],
-  );
-  return { kept, callbacks };
+/** From the editor on screen, as it goes. */
+function keepEditing({ state, view }: Editor, kept: KeptEditing) {
+  const sync = ySyncPluginKey.getState(state);
+  if (!sync) return;
+  kept.undo = yUndoPluginKey.getState(state)?.undoManager ?? null;
+  // The focus as the document has it, also while the window is behind another one.
+  kept.cursor = { doc: sync.doc, ...(cursorBeforePause(sync.binding) ?? { ...getRelativeSelection(sync.binding, state), focused: view.hasFocus() }) };
+}
+
+/** To the next one, now on screen. */
+function putBack({ state, view }: Editor, kept: KeptEditing) {
+  const { cursor } = kept;
+  kept.cursor = null;
+  const sync = ySyncPluginKey.getState(state);
+  if (!cursor || !sync || cursor.doc !== sync.doc) return;
+  const place = (at: RelativePosition) => relativePositionToAbsolutePosition(sync.doc, sync.type, at, sync.binding.mapping);
+  const [anchor, head] = [place(cursor.anchor), place(cursor.head)];
+  if (anchor !== null && head !== null) {
+    const { doc, tr } = state;
+    const node = cursor.type === "node" && doc.nodeAt(anchor);
+    view.dispatch(
+      tr.setSelection(
+        cursor.type === "all"
+          ? new AllSelection(doc)
+          : node && NodeSelection.isSelectable(node)
+            ? NodeSelection.create(doc, anchor)
+            : TextSelection.between(doc.resolve(anchor), doc.resolve(head)),
+      ),
+    );
+  }
+  // At once: the editor's own command waits for a frame. Not from where somebody went meanwhile.
+  if (cursor.focused && document.activeElement === document.body) view.focus();
 }

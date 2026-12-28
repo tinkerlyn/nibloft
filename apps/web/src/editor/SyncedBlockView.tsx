@@ -70,6 +70,8 @@ export function SyncedBlockView({ node, extension, editor, updateAttributes, get
         id={sourceId}
         ancestors={options.ancestors}
         outerEditable={editable}
+        // A page around it that takes no typing for what it holds (keepUnknown) is no reason: this is a page of its own.
+        mayEdit={editor.options.editable && !!options.pageId}
         onCopy={() => {
           const pos = getPos();
           if (pos !== undefined) copySyncedBlock(editor, pos);
@@ -84,12 +86,14 @@ function SyncedContent({
   id,
   ancestors,
   outerEditable,
+  mayEdit,
   onCopy,
   onUnsync,
 }: {
   id: string;
   ancestors: string[];
   outerEditable: boolean;
+  mayEdit: boolean;
   onCopy: () => void;
   onUnsync: () => void;
 }) {
@@ -118,7 +122,7 @@ function SyncedContent({
     );
   if (!info.data || !plugins.data) return <div className="px-1 py-2 text-sm text-neutral-400">{t("synced.loading")}</div>;
   const block = info.data;
-  const canEdit = outerEditable && atLeast(block.role, "editor") && !block.locked;
+  const canEdit = mayEdit && atLeast(block.role, "editor") && !block.locked;
   const count = Math.max(1, block.pages.length);
   const tool =
     "flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200";
