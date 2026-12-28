@@ -1,7 +1,19 @@
 import { useEffect, useState } from "react";
 import { keepPreviousData, queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, FileText, Target } from "lucide-react";
-import { FILTER_MAX_ROWS, filterText, t, THIS_PAGE, type DatabaseData, type DatabaseProperty, type FoundRow, type ViewFilter } from "@nibloft/shared";
+import {
+  FILTER_MAX_ROWS,
+  madeExact,
+  offersThisPage,
+  onlyTitled,
+  t,
+  THIS_PAGE,
+  withRowToggled,
+  type DatabaseData,
+  type DatabaseProperty,
+  type FoundRow,
+  type ViewFilter,
+} from "@nibloft/shared";
 import { api } from "../lib/api";
 import { RowGlyph } from "../lib/icons";
 import { pageTitle } from "../lib/tree";
@@ -51,10 +63,9 @@ export function RowsPicker({
   const [listed] = useState(ids);
   const page = data.linked?.pageId;
   // Offered where the view lies on a page that this column can name.
-  const thisPage = (!!page && data.related[page]?.databaseId === prop.config.databaseId) || listed.includes(THIS_PAGE);
+  const thisPage = offersThisPage(page ? data.related[page] : undefined, prop.config.databaseId) || listed.includes(THIS_PAGE);
 
   const toggle = (id: string, row?: FoundRow) => {
-    const next = ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
     if (row && prop.config.databaseId) {
       // Its title until the server's next answer brings it.
       const { title, icon, pageType } = row;
@@ -64,8 +75,7 @@ export function RowsPicker({
         (d) => d && { ...d, related: { ...d.related, [id]: { title, icon, pageType, databaseId } } },
       );
     }
-    const { value: _, rowIds: __, ...rest } = filter;
-    onChange({ ...rest, ...(next.length ? { rowIds: next } : { value: null }) });
+    onChange(withRowToggled(filter, id));
   };
   const option = (id: string, row = found.data?.rows.find((r) => r.id === id), key = row?.key ?? Object.values(data.related[id]?.keys ?? {})[0]) => (
     <button
@@ -116,15 +126,13 @@ export function RowsPicker({
 export function MakeExact({ prop, filter, onChange }: { prop: DatabaseProperty; filter: ViewFilter; onChange: (f: ViewFilter) => void }) {
   const text = String(filter.value ?? "").trim();
   const found = useQuery({ ...foundRows(prop.config.databaseId ?? "", text), enabled: !!text });
-  // The filter's text means titles: a row found by its key alone is none of them.
-  const fits = found.data?.rows.filter((row) => filterText(row.title).includes(filterText(text)));
-  const row = text && fits?.length === 1 && !found.data!.more ? fits[0] : undefined;
+  const row = found.data && !found.data.more ? onlyTitled(found.data.rows, text) : undefined;
   if (!row) return null;
   return (
     <button
       type="button"
       className={`${choice} text-blue-600 dark:text-blue-400`}
-      onClick={() => onChange({ propertyId: filter.propertyId, operator: filter.operator, rowIds: [row.id] })}
+      onClick={() => onChange(madeExact(filter, row.id))}
     >
       <Target size={14} className="shrink-0" />
       <span className="min-w-0 truncate">{t("filter.makeExact", { title: pageTitle(row.title) })}</span>

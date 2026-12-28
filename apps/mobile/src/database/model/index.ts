@@ -30,6 +30,7 @@ import { applyReciprocal, reciprocalEdits } from "./reciprocal";
 import { DatabaseReplica, frameBodies, frameKey, manualRowIds, readableProjection, rowLinks, selectionFromKey, type RefreshGuard, type ProjectionState } from "./replica";
 import { copyStateTable, readCopyRow, type CopyState } from "./copyState";
 import { ViewMemberships } from "./membership";
+import { readFilterRows, RowSearch } from "./filterRows";
 import { PeopleDirectories } from "./people";
 import { readRelationChoices, type RelationQuery } from "./relationChoices";
 import { selectionKey } from "./selection";
@@ -114,6 +115,8 @@ export class DatabaseModel {
   readonly people: PeopleDirectories;
   /** Rows and order of the saved views this iPad cannot evaluate itself, from the server (archive issue 246). */
   readonly memberships: ViewMemberships;
+  /** The server's rows of related databases that aren't all on this iPad, for the filter menu. */
+  readonly rowSearch: RowSearch;
   private readonly views = new Set<DatabaseView>();
   private readonly running = new Map<string, {
     controller: AbortController;
@@ -131,7 +134,15 @@ export class DatabaseModel {
     this.data = new DatabaseReplica(replica, dependencies.transport, () => this.supportsPropertyCommands(), () => (dependencies.now ?? Date.now)());
     this.canRead = () => dependencies.canRead?.() ?? true;
     this.people = new PeopleDirectories(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
+    this.rowSearch = new RowSearch(dependencies.transport, this.canRead);
     this.memberships = new ViewMemberships(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
+  }
+
+  /** The rows this iPad has to choose from for a filter on a relation. */
+  async readFilterRows(selection: DatabaseSelection, propertyId: string) {
+    if (!this.canRead() || this.replica.restoredFromBackup) return;
+    const rows = await this.replica.readSnapshot((tx) => readFilterRows(tx, selection, propertyId, this.dependencies.accountId));
+    if (this.canRead()) return rows;
   }
 
   downloadAdapter() {

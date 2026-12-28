@@ -8,6 +8,7 @@ import { pendingAccessChange } from "../../policy/pending";
 import { readCatalogState } from "../../sync/catalog";
 import { recoveryLocked, targetId } from "../../sync/outbox";
 import { evaluateRows, readEvaluationContext, relationRef, type Evaluated, type EvaluationContext } from "./evaluate";
+import { readFilterNames } from "./filterRows";
 import { changedFact, hasDateFilter, layoutInputs, ViewLayout, viewColumns, type Fact } from "./layout";
 import { membershipBasis } from "./membership";
 import { membershipTable, readMemberships, type KeptMembership } from "./membershipStore";
@@ -382,9 +383,14 @@ export class DatabaseView {
       return fact ? [{ ...fact.row, values: { ...fact.row.values, ...fact.derived } }] : [];
     });
     const kind = { rows };
+    const { related } = active.context;
+    const { key, account } = this;
+    const names = await this.replica.readSnapshot((tx) => readFilterNames(tx, key, properties, related, account));
+    if (!names || this.closed || !this.canRead()) return;
     return {
       people: active.context.people,
-      related: active.context.related,
+      related: { ...related, ...names.named },
+      hiddenRows: names.hidden,
       pageTypes: [...new Set(rows.map(({ pageType }) => pageType ?? "document"))],
       filterKinds: Object.fromEntries(properties.map((prop) => [prop.id, filterKind(prop, kind)])),
       calculationTypes: Object.fromEntries(properties.map((prop) => {

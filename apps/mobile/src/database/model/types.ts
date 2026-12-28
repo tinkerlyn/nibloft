@@ -1,5 +1,5 @@
 import type { MobileCommandTarget } from "../../reuse/contracts";
-import type { FilterKind, MobileDatabaseMembership, MobileDatabasePeople, PropertyType } from "../../reuse/database";
+import type { FilterKind, MobileDatabaseMembership, MobileDatabasePeople, MobileDatabaseRows, PropertyType } from "../../reuse/database";
 import type { ViewTarget } from "../view-config/command";
 import type {
   CalcResult,
@@ -41,6 +41,9 @@ export type DatabaseTransport = {
     etag: string | undefined,
     signal?: AbortSignal,
   ): Promise<MobileDatabaseMembership | { notModified: true }>;
+  /** The server advertises `operations.database.rowSearch`: rows of a related database by their title or key. */
+  supportsRowSearch?(): boolean;
+  rows?(databaseId: string, text: string, session: string, signal?: AbortSignal): Promise<MobileDatabaseRows>;
   presentationRevision?(databaseId: string, session: string, signal?: AbortSignal, beforeSend?: BeforeSend): Promise<MobileCommandTarget & { incarnation: string }>;
   viewRevisions?(view: ViewTarget, session: string, signal: AbortSignal, beforeSend?: BeforeSend): Promise<MobileCommandTarget & { incarnation: string }>;
   page(
@@ -140,8 +143,10 @@ export type RelatedRowDraft = { id: string; title: string };
 
 export type ViewEditorOptions = {
   people: Record<string, string>;
-  /** The rows that relations and filters name. One that isn't there can't be seen, or is gone. */
+  /** The rows that relations and filters name, as far as this iPad knows them. */
   related: Record<string, RelatedRow>;
+  /** Named by a filter as the server sent it, without a title: rows this account can't see, or that are gone. */
+  hiddenRows: readonly string[];
   pageTypes: string[];
   filterKinds: Record<string, FilterKind>;
   calculationTypes: Record<string, PropertyType>;

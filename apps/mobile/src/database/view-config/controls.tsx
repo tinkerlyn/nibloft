@@ -227,15 +227,27 @@ export function ChoiceField({
   options,
   open,
   change,
+  missing,
 }: {
   label: string;
   value: string;
   options: readonly Choice[];
   open: OpenPicker;
   change: (value: string) => void;
+  /** Shown for a value that is none of the options. */
+  missing?: string;
 }) {
+  const { t } = useAccountPresentation();
+  const selected = options.find((option) => option.id === value)?.label ?? ((value && missing) || value || t("common.choose"));
+  return (
+    <ValueButton label={label} value={selected} press={() => open(label, value, options, change)} />
+  );
+}
+
+/** A setting with its present value, which opens something to change it. */
+export function ValueButton({ label, value, press }: { label: string; value?: string; press: () => void }) {
   const { scheme, t } = useAccountPresentation();
-  const selected = options.find((option) => option.id === value)?.label ?? (value || t("common.choose"));
+  const shown = value || t("common.choose");
   return (
     <View style={styles.field}>
       <Text accessible={false} style={{ color: colors.labelSecondary[scheme] }}>
@@ -244,11 +256,11 @@ export function ChoiceField({
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={label}
-        accessibilityValue={{ text: selected }}
-        onPress={() => open(label, value, options, change)}
+        accessibilityValue={{ text: shown }}
+        onPress={press}
         style={[styles.control, { backgroundColor: colors.fillSecondary[scheme] }]}
       >
-        <Text style={{ color: colors.tint[scheme] }}>{selected}</Text>
+        <Text style={{ color: colors.tint[scheme] }}>{shown}</Text>
       </Pressable>
     </View>
   );

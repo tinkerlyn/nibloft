@@ -4,11 +4,13 @@ import {
   mobileDatabaseCursorSchema,
   mobileDatabaseMembershipQuery,
   mobileDatabasePeopleQuery,
+  mobileDatabaseRowsQuery,
   t,
   viewOwnerSchema,
 } from "@nibloft/shared";
 import { z } from "zod";
-import { HttpError, isNotModified, parseBody } from "../../http.js";
+import { findRows } from "../../databases.js";
+import { HttpError, isNotModified, notFound, parseBody } from "../../http.js";
 import { recheckMobileAccess } from "../access.js";
 import { catalogPublicationError } from "../changes/publication.js";
 import type { MobileArea } from "../index.js";
@@ -45,7 +47,7 @@ const query = z
   .refine(({ rowId, pageId, blockId, generation, position }) => !!pageId === !!blockId && !(rowId && pageId) && !!generation === !!position);
 
 export const mobileArea: MobileArea = {
-  describe: () => ({ operations: { database: { projection: true, deltas: true, people: true, membership: true } } }),
+  describe: () => ({ operations: { database: { projection: true, deltas: true, people: true, membership: true, rowSearch: true } } }),
   routes: async (app) => {
     const store = createDatabaseStore(app.db, app.config.appSecret);
     const cleanup = setInterval(() => {
@@ -82,6 +84,44 @@ export const mobileArea: MobileArea = {
         });
         reply.header("cache-control", "private, no-cache").header("vary", "authorization");
         return isNotModified(reply, `"${directory.revision}"`) ? reply.send() : directory;
+      },
+    );
+
+    // Rows to choose from for a filter, some at a time: the browser's GET /api/databases/:id/rows/search, judged the same way.
+    // Typing asks often: it has a limit of its own, so that it never holds up the copies.
+    const typing = app.rateLimit({
+      max: 120,
+      timeWindow: "1 minute",
+      keyGenerator: (req) => "rows:" + req.mobilePrincipal!.sessionId,
+      errorResponseBuilder: () => new HttpError(429, "too_many_requests", t("error.tooManyRequests")),
+    });
+    app.get(
+      "/v1/database/rows",
+      {
+        exposeHeadRoute: false,
+        config: {
+          mobileScopes: [
+            {
+              credentials: "device",
+              methods: ["GET"],
+              kind: "account",
+              target: "self",
+              minimum: "viewer",
+              guests: { method: "GET", route: "/api/databases/:id/rows/search" },
+            },
+          ],
+        },
+      },
+      async (req, reply) => {
+        const { databaseId, q } = parseBody(mobileDatabaseRowsQuery, req.query);
+        await typing.call(app, req, reply);
+        const found = app.db.transaction((tx) => {
+          recheckMobileAccess(tx, req);
+          return findRows(tx, req.mobilePrincipal!.user.id, databaseId, q);
+        });
+        if (!found) throw notFound();
+        reply.header("cache-control", "private, no-store").header("vary", "authorization");
+        return found;
       },
     );
 

@@ -5,6 +5,7 @@ import {
   mobileCommandResultsSchema,
   mobileCommandRevisionSchema,
   mobileDatabaseCommandSchema,
+  tIn,
   type DatabaseData,
   type MobileCommandTarget,
   type MobileDatabaseCommand,
@@ -177,6 +178,25 @@ it("matches browser view create, settings replacement and delete for a linked pl
   await applied(command("view.delete", p, bases(updated, "view")));
   expect(app.db.select().from(databaseViews).where(eq(databaseViews.id, p.id)).get()).toBeUndefined();
   await equalProjections(ids, pair, host);
+});
+
+it("counts the rows that all filters of a view name, also when an edit brings only some of them", async () => {
+  const db = await database();
+  const other = await database();
+  const relation = await property(db, { name: "Sprint", type: "relation", config: { databaseId: other } });
+  const p = { id: await view(db, { name: "Rows" }), databaseId: db };
+  const naming = (name: string, conditions: number) =>
+    Array.from({ length: conditions }, (_, n) => ({ propertyId: relation, operator: "contains", rowIds: Array.from({ length: 100 }, (_, i) => `${name}-${n}-${i}`) }));
+  const change = async (config: object) =>
+    command("view.update", { ...p, config }, bases(await viewRevision(p.id, db), ...Object.keys(config).map((key) => `config:${key}`)));
+  await applied(await change({ filters: naming("a", 6) }));
+  const [refused] = await outcomes([await change({ simpleFilters: naming("b", 5) })]);
+  const message = tIn("fr", "filter.viewRowsLimit", { max: 1000 });
+  expect(refused).toMatchObject({ outcome: "refused", reason: "validation", message });
+  // As the browser is told, which sends all settings at once.
+  const browser = await owner.patch(web(db, `/views/${p.id}`), { config: { filters: naming("a", 6), simpleFilters: naming("b", 5) } });
+  expect([browser.statusCode, browser.json().message]).toEqual([400, expect.stringContaining(message)]);
+  await applied(await change({ simpleFilters: naming("b", 4) }));
 });
 
 it("matches browser property create, conversion, formula rename, reorder and delete in storage and projection", async () => {

@@ -5,6 +5,7 @@ import type { Locale } from "./i18n/index.js";
 import type { PageRole } from "./pages.js";
 import { mobileCatalogClockSchema } from "./mobile-catalog.js";
 import type { PresentationState } from "./presentation.js";
+import { FOUND_ROWS } from "./relation-filter.js";
 
 export const MOBILE_DATABASE_MAX_LIMIT = 500;
 export const mobileDatabaseCursorSchema = z.strictObject({
@@ -33,6 +34,21 @@ export const mobileDatabasePeopleSchema = z.object({
   users: z.array(z.object({ id: personDirectoryId, name: z.string().max(1000) })),
 });
 export type MobileDatabasePeople = z.infer<typeof mobileDatabasePeopleSchema>;
+
+/**
+ * Rows of a database by their title or key, to choose from for a filter on exactly these rows: what
+ * `GET /api/databases/:id/rows/search` finds for the same account. For a related database that isn't all on the device.
+ */
+export const mobileDatabaseRowsQuery = z.strictObject({ databaseId: z.string().min(1).max(100), q: z.string().max(500).default("") });
+export const mobileDatabaseRowsSchema = z.object({
+  rows: z
+    .array(
+      z.object({ id: z.string().min(1).max(100), title: z.string(), icon: z.string().nullable(), pageType: z.string(), key: z.string().max(200).optional() }),
+    )
+    .max(FOUND_ROWS),
+  more: z.boolean(),
+});
+export type MobileDatabaseRows = z.infer<typeof mobileDatabaseRowsSchema>;
 
 /**
  * Saved-view membership (archive issue 246): which rows a saved view of a database or linked placement shows the

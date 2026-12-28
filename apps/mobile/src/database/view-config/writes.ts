@@ -1,5 +1,6 @@
 import { discardNotSent } from "../../sync/outbox";
-import type { DatabaseViewInfo } from "../../reuse/database";
+import { viewFilters, type DatabaseViewInfo, type RelatedRow } from "../../reuse/database";
+import type { ReadTransaction, Task } from "../../storage";
 import type { SyncEngine } from "../../sync/engine";
 import { equalValue, type FieldValues } from "../../sync/editValues";
 import type { CommandDraft } from "../../sync/types";
@@ -10,7 +11,8 @@ import { canConfigureViews, projectViews, storedViews, viewEntries, viewLocks } 
 
 export type ViewAction =
   | { kind: "create"; id: string; name: string; type: DatabaseViewInfo["type"]; duplicateOf?: string }
-  | { kind: "update"; id: string; patch: ViewPatch; placementId?: string; expected?: FieldValues }
+  /** `named`: the rows chosen here for its filters, whose titles the copy may lack until the edit was sent. */
+  | { kind: "update"; id: string; patch: ViewPatch; placementId?: string; expected?: FieldValues; named?: Record<string, RelatedRow> }
   | { kind: "delete"; id: string }
   | { kind: "move"; id: string; direction: -1 | 1 };
 
@@ -69,7 +71,7 @@ export function writeView(
       );
     }
 
-    function* change(command: Extract<ViewCommand, { type: "view.update" | "view.delete" }>, current: DatabaseViewInfo) {
+    function* change(command: Extract<ViewCommand, { type: "view.update" | "view.delete" }>, current: DatabaseViewInfo, named?: Record<string, RelatedRow>) {
       const fields = Object.keys(viewIntent(command));
       const base: CommandDraft["base"] = {};
       const original: FieldValues = {};
@@ -93,7 +95,7 @@ export function writeView(
       if (supersedes && fields.some((field) => !base[field])) throw new Error("Refresh the placement before reapplying this edit.");
       if (!canWrite()) throw new Error("View commands are unavailable.");
       const { id: _id, ...draft } = command;
-      return yield* queue({ ...draft, base, dependsOn: [...dependsOn] }, { view: { original } }, context, supersedes);
+      return yield* queue({ ...draft, base, dependsOn: [...dependsOn] }, { view: { original, named } }, context, supersedes);
     }
 
     if (action.kind === "create") {
@@ -153,15 +155,28 @@ export function writeView(
       if (supersedes && !(yield* discardNotSent(tx, supersedes))) throw new Error("The edit is no longer available for review.");
       return view.id;
     }
+    // Also those of the edits still waiting: if the server refuses them all, this one may be applied again alone.
+    const waiting = entries.map(({ effect }) => effect.view?.named);
+    const named = yield* titlesOf(tx, { ...action, named: Object.assign({}, ...waiting, action.named) }, supersedes);
     if (inherited) {
       if (!action.placementId) throw new Error("Supply an ID for the linked view.");
       const id = action.placementId;
       const created = yield* create({ kind: "create", id, name: view.name, type: view.type, duplicateOf: view.id }, view);
       const base = Object.fromEntries(Object.keys(intent).map((field) => [field, { commandId: created }]));
-      yield* queue({ ...update, payload: { ...update.payload, id }, base, dependsOn: [created] }, {}, context);
+      yield* queue({ ...update, payload: { ...update.payload, id }, base, dependsOn: [created] }, { view: { named } }, context);
       return id;
     }
-    yield* change(update, view);
+    yield* change(update, view, named);
     return view.id;
   });
+}
+
+/** The titles to keep with an edit: only of the rows its filters name, also when it is written again after a review. */
+function* titlesOf(tx: ReadTransaction, { patch, named }: Extract<ViewAction, { kind: "update" }>, supersedes?: string): Task<Record<string, RelatedRow> | undefined> {
+  const ids = new Set(viewFilters(patch.config ?? {}).flatMap(({ rowIds }) => rowIds ?? []));
+  if (!ids.size) return;
+  const [earlier] = supersedes ? yield* tx.all<{ named: string | null }>("SELECT effect->'$.view.named' AS named FROM sync_outbox WHERE id = ?", [supersedes]) : [];
+  const known = { ...(earlier?.named ? (JSON.parse(earlier.named) as Record<string, RelatedRow>) : {}), ...named };
+  const kept = Object.entries(known).filter(([id]) => ids.has(id));
+  return kept.length ? Object.fromEntries(kept) : undefined;
 }

@@ -10,16 +10,21 @@ import {
   NUMBER_OPERATORS,
   PAGE_TYPE_FILTER_ID,
   PAGE_TYPES,
+  RELATION_OPERATORS,
+  relationOperator,
+  relationOperatorKey,
   RELATIVE_DATES,
   RELATIVE_DIRECTIONS,
   RELATIVE_UNITS,
   VALUELESS_OPERATORS,
   filterKind,
   withFilterOperator,
+  withRelationOperator,
   formatDateRange,
   formatRelativePeriod,
   intlLocale,
   isActiveFilter,
+  isExactFilter,
   operatorKey,
   THIS_PAGE,
   localDay,
@@ -32,6 +37,7 @@ import {
   type DatabaseProperty,
   type FilterKind,
   type FilterOperator,
+  type RelationOperator,
   type RelativePeriod,
   type ViewConfig,
   type ViewFilter,
@@ -66,14 +72,6 @@ export function rowName(id: string, data: Pick<DatabaseData, "related">): string
   return row ? pageTitle(row.title) : t("filter.hiddenRow");
 }
 
-/**
- * A relation is filtered on exact rows ("is") or, as in older views, on a text in their titles ("contains"). Both are
- * stored as "contains"; a text, also an empty one, says which.
- */
-const isExact = (f: ViewFilter, prop: FilterField | undefined) =>
-  prop?.type === "relation" && (f.operator === "contains" || f.operator === "not_contains") && typeof f.value !== "string";
-const RELATION_OPERATORS: FilterOperator[] = ["is", "is_not", "contains", "not_contains", "is_empty", "is_not_empty"];
-
 /** The conditions to choose from, the chosen one, and the filter with another one. */
 function conditions(f: ViewFilter, prop: FilterField | undefined, kind: FilterKind) {
   if (prop?.type !== "relation")
@@ -82,20 +80,10 @@ function conditions(f: ViewFilter, prop: FilterField | undefined, kind: FilterKi
       options: FILTER_OPERATORS_BY_KIND[kind].map((op) => ({ op, label: t(operatorKey(op, undefined, kind)) })),
       change: (op: FilterOperator) => withFilterOperator(f, kind, op),
     };
-  const exact = isExact(f, prop);
-  const rowIds = f.rowIds ?? [];
   return {
-    value: !exact ? f.operator : f.operator === "contains" ? ("is" as const) : ("is_not" as const),
-    options: RELATION_OPERATORS.map((op) => ({
-      op,
-      label: op === "is" ? t(operatorKey("contains", rowIds)) : op === "is_not" ? t(operatorKey("not_contains", rowIds)) : operatorLabel(op),
-    })),
-    change: (op: FilterOperator): ViewFilter => {
-      const stored = op === "is" ? "contains" : op === "is_not" ? "not_contains" : op;
-      if (stored !== op) return { propertyId: f.propertyId, operator: stored, ...(f.rowIds ? { rowIds: f.rowIds } : { value: null }) };
-      if (op === "contains" || op === "not_contains") return { propertyId: f.propertyId, operator: op, value: typeof f.value === "string" ? f.value : "" };
-      return { propertyId: f.propertyId, operator: op, value: null };
-    },
+    value: relationOperator(f),
+    options: RELATION_OPERATORS.map((op) => ({ op, label: t(relationOperatorKey(op, f.rowIds)) })),
+    change: (op: FilterOperator) => withRelationOperator(f, op as RelationOperator),
   };
 }
 const relativeDateLabel = (key: string) => t(`filter.relative.${key}` as MessageKey);
@@ -660,7 +648,7 @@ function FieldValue({
   const setValue = (value: ViewFilter["value"]) => onChange({ ...filter, value });
   if (prop.type === "blocked") return null;
   if (prop.type === "page_type") return <PageTypeValue data={data} value={filter.value} onChange={setValue} />;
-  if (isExact(filter, prop)) return <RowsValue data={data} prop={prop} filter={filter} onChange={onChange} compact={compact} />;
+  if (prop.type === "relation" && isExactFilter(filter)) return <RowsValue data={data} prop={prop} filter={filter} onChange={onChange} compact={compact} />;
   const value = <FilterValue prop={prop} kind={kind} filter={filter} onChange={setValue} compact={compact} />;
   if (prop.type !== "relation") return value;
   return (

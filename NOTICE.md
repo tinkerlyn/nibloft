@@ -181,3 +181,5 @@ Newest last. Keep this list up to date with each significant change.
   row has or ever had is refused. Personal and team backups contain the ID columns.
 - 2026-12-28: an item is found by its key, also by one it had before: in search, the command palette, the pickers, at the
   address /item/WEB-12, through the API and by AI assistants.
+- 2026-12-28: the iPad app sets filters on exact rows and on blocked rows, finds the rows by title or key, also offline, and
+  sends filters of a view on a database row's page.

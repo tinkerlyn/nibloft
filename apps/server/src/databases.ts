@@ -24,7 +24,10 @@ import {
   PEOPLE_TYPES,
   THIS_PAGE,
   filterText,
+  FOUND_ROWS,
   viewFilters,
+  searchableRow,
+  searchRows,
   type FoundRow,
   type RelatedRow,
   type RollupValue,
@@ -58,6 +61,7 @@ import { attachments, databaseProperties, databaseViews, pages, users } from "./
 import { columnName, computedCells, computingOutside, stampOf, turnNow, type Pass, type Spend } from "./formula-turns.js";
 import { HttpError } from "./http.js";
 import { addKeys, onlyKeys, settleKeys } from "./item-keys.js";
+import { findByKey } from "./key-lookup.js";
 import { databaseAccess, getChain, getPageRole, isTrashed, requirePageRole, type DatabaseAccess } from "./permissions.js";
 import { pluginFormulaPolicy, requirePluginRequestPage, withPluginFormulaScope } from "./plugin-policy.js";
 import { effectivePolicy, workspaceScope } from "./policy.js";
@@ -353,7 +357,7 @@ export function loadDecided(db: Db, page: PageMeta, role: PageRole, canRead: Can
 /**
  * The rows that filters of views name by their ids, with their titles, and the page the views lie on if a relation can
  * name it: those of them this reader can read, without those in `known`. A filter that names another one doesn't say
- * whether it is hidden, in the trash or gone.
+ * whether it is hidden, in the trash or gone. `numbered` hears of the number of each, and of its column as this reader gets it.
  */
 export function namedInFilters(
   db: DbLike,
@@ -362,6 +366,7 @@ export function namedInFilters(
   canRead: CanRead,
   known: Record<string, RelatedRow>,
   page?: string,
+  numbered?: (rowId: string, column: DatabaseProperty, number: CellValue) => void,
 ): Record<string, RelatedRow> {
   const wanted = new Map<string, Set<string>>();
   const relations = new Map(properties.flatMap((p) => (p.type === "relation" && p.config.databaseId ? [[p.id, p.config.databaseId] as const] : [])));
@@ -390,7 +395,8 @@ export function namedInFilters(
       rows.map(({ id }) => id),
     );
     for (const { id, title, icon, pageType } of rows) {
-      const { keys } = keysOf(id);
+      const { keys, column, number } = keysOf(id);
+      if (column && number != null) numbered?.(id, column, number);
       named[id] = { title, icon, pageType: pageType ?? "document", databaseId, ...(keys && { keys }) };
     }
   }
@@ -401,7 +407,12 @@ export function namedInFilters(
  * The present keys of rows for this reader, who may read them, and `key`: the text of the first ID column they get
  * (WEB-12, TASK-12). `ids`: only these rows; all of them is for somebody who reads the whole database.
  */
-function rowKeysFor(db: DbLike, databaseId: string, canRead: CanRead, ids?: string[]): (rowId: string) => { keys?: RowKeys; key?: string } {
+function rowKeysFor(
+  db: DbLike,
+  databaseId: string,
+  canRead: CanRead,
+  ids?: string[],
+): (rowId: string) => { keys?: RowKeys; key?: string; column?: DatabaseProperty; number?: CellValue } {
   const all = listProperties(db, databaseId);
   const idColumns = all.filter((p) => p.type === "unique_id");
   if (!idColumns.length || (ids && !ids.length)) return () => ({});
@@ -438,25 +449,16 @@ function rowKeysFor(db: DbLike, databaseId: string, canRead: CanRead, ids?: stri
     const keys = onlyKeys(row.keys, (id) => columns.some((p) => p.id === id));
     const number = row.values[first.id];
     const key = number == null ? "" : rowKeyText(first.config, number, keys?.[first.id]);
-    return { ...(keys && { keys }), ...(key && { key }) };
+    return { ...(keys && { keys }), ...(key && { key }), column: first, number };
   };
 }
-
-/** Rows a picker of related rows offers at once. */
-const FOUND_ROWS = 20;
 
 /**
  * The rows of a database whose title or present key (WEB-12) contains a text, as text filters compare it: the one with that
  * very title or key first, then those that begin with it, then in the order of the database. Null: this person can read none of it.
- * `named`: the rows that the text is a key of, also a former one, as far as this person may know it (key-lookup.ts).
+ * A row that the text is a key of comes first too, also a former key, as far as this person may know it (`findByKey`).
  */
-export function findRows(
-  db: DbLike,
-  userId: string,
-  databaseId: string,
-  text: string,
-  named: ReadonlySet<string> = new Set(),
-): { rows: FoundRow[]; more: boolean } | null {
+export function findRows(db: DbLike, userId: string, databaseId: string, text: string): { rows: FoundRow[]; more: boolean } | null {
   const access = databaseAccess(db, userId, databaseId);
   if (!access) return null;
   const wanted = filterText(text);
@@ -472,20 +474,16 @@ export function findRows(
     .limit(wanted ? -1 : FOUND_ROWS + 1)
     .all();
   const keysOf = rowKeysFor(db, databaseId, canRead, wanted ? readable : rows.map(({ id }) => id));
-  const ranks: (typeof rows)[] = [[], [], []];
-  const rank = (text: string) => (text === wanted ? 0 : text.startsWith(wanted) ? 1 : text.includes(wanted) ? 2 : 3);
-  for (const row of rows) {
-    const at = !wanted || named.has(row.id) ? 0 : Math.min(rank(filterText(row.title)), rank(filterText(keysOf(row.id).key ?? "")));
-    ranks[at]?.push(row);
-  }
-  const found = ranks.flat();
-  return {
-    rows: found.slice(0, FOUND_ROWS).map((row) => {
+  const named = new Set(findByKey(db, userId, text, { databaseId }).map(({ id }) => id));
+  const { rows: found, more } = searchRows(
+    rows.map((row) => {
       const { key } = keysOf(row.id);
-      return { ...row, pageType: row.pageType ?? "document", ...(key && { key }) };
+      const searchable = searchableRow({ ...row, pageType: row.pageType ?? "document", ...(key && { key }) });
+      return named.has(row.id) ? { ...searchable, keyText: wanted } : searchable;
     }),
-    more: found.length > FOUND_ROWS,
-  };
+    wanted,
+  );
+  return { rows: found.map(({ titleText: _title, keyText: _key, ...row }) => row), more };
 }
 
 /** Formulas that read the clock give another result as time passes. */

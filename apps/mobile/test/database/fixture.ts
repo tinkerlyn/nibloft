@@ -200,7 +200,7 @@ function answer(seq: number, generation: string, position: string, changes: Mobi
 export async function device(
   transport: DatabaseTransport,
   driver: SqlDriver = nodeSql,
-  options: { catalog?: MobileCatalogEntry[]; propertyCommands?: boolean; cellDraft?: () => CellDraftSlot; canRead?: () => boolean } = {},
+  options: { catalog?: MobileCatalogEntry[]; propertyCommands?: boolean; viewCommands?: boolean; cellDraft?: () => CellDraftSlot; canRead?: () => boolean } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "nibloft-database-"));
   const manager = new ReplicaManager(driver, nodeFiles(root));
@@ -209,6 +209,7 @@ export async function device(
   await replaceCatalog(replica, session, { incarnation: generation, seq: "0", proof: "0".repeat(43), frameCount: catalog.length }, catalog, at);
   const syncTransport: SyncTransport = {
     supportsPropertyCommands: () => options.propertyCommands === true,
+    supportsViewCommands: () => options.viewCommands === true,
     session: async () => session,
     snapshot: async () => {
       throw new Error("No simulated catalog transport");
@@ -233,7 +234,7 @@ export async function device(
   const model = new DatabaseModel(replica, {
     accountId: testIdentity.accountId,
     sync,
-    transport,
+    transport: options.viewCommands ? { supportsViews: () => true, ...transport } : transport,
     now: () => now,
     cellDraft: options.cellDraft,
     canRead: options.canRead,

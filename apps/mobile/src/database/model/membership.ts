@@ -6,6 +6,7 @@ import {
   mobileDatabaseMembershipTag,
   mobileViewMembershipBasis,
   parseFormula,
+  viewFilters,
   type DatabaseProperty,
   type DatabaseViewInfo,
   type MobileDatabaseMembership,
@@ -13,6 +14,7 @@ import {
 import type { Replica } from "../../storage";
 import type { ReadTransaction, Task, WriteTransaction } from "../../storage/transaction";
 import { forgetMemberships, MEMBERSHIP_RECHECK, membershipTable, pruneMemberships, readMemberships } from "./membershipStore";
+import { knownFilter } from "../view-config/command";
 import { storedViews } from "../view-config/projection";
 import { orderingColumns } from "./layout";
 import { frameBodies, readableProjection } from "./replica";
@@ -66,7 +68,7 @@ export type MembershipNeed = { watermark: string; fence: number; views: { id: st
 /**
  * The saved views of a selection this iPad cannot order itself: those whose filters, sorts or grouping read a computed
  * column the projection marks partial (the server's flag on any row), or any computed column when the evaluator
- * revision differs or a dependency is stale. A database whose views order by plain columns costs no frame scan.
+ * revision differs or a dependency is stale. So are those with a condition this app doesn't know. A database whose views order by plain columns costs no frame scan.
  */
 export function* membershipNeeds(tx: ReadTransaction, key: string): Task<MembershipNeed | undefined> {
   const projection = yield* readableProjection(tx, key);
@@ -95,7 +97,9 @@ export function* membershipNeeds(tx: ReadTransaction, key: string): Task<Members
   return {
     watermark: JSON.stringify(projection.environment.watermark),
     fence: projection.fence,
-    views: views.filter((view) => [...columns.get(view.id)!].some((id) => partial.has(id))).map((view) => ({ id: view.id, basis: membershipBasis(view) })),
+    views: views
+      .filter((view) => [...columns.get(view.id)!].some((id) => partial.has(id)) || viewFilters(view.config).some((filter) => !knownFilter(filter)))
+      .map((view) => ({ id: view.id, basis: membershipBasis(view) })),
   };
 }
 

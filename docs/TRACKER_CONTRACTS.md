@@ -362,10 +362,14 @@ Among the keys that only begin with what was typed, the lookup stops after 20 ro
 so a longer key behind them is found only when typed in full.
 On the web, `/item/:key` opens the one match, or offers the choice.
 
-**iPad.** `keys` is a field of the row frame. The app never makes a key: a row made offline shows an empty ID until it
+**iPad.** `keys` is a field of the row frame. A related row (`relatedRow`) comes with the number of its first ID column in
+`raw.values`, and that column in `relatedSchema`, as far as the reader gets the column (C8.5): the app finds and shows such
+a row by its key without a connection. The app never makes a key: a row made offline shows an empty ID until it
 is synced. For C1.7: the app looks keys up in its own copy, which holds readable rows and their present keys only, so
-search offline, the pickers and `/item/WEB-12` in the app need no request. Old keys aren't in the copy; finding one
-needs the route above, which device credentials don't reach yet. While access to a part is off, a device may not notice
+search offline, the pickers and `/item/WEB-12` in the app need no request. Old keys aren't in the copy. The filter menu's
+picker finds a row by one while there is a connection: `GET /api/mobile/v1/database/rows` and the web's `rows/search` give
+the same answer (`findRows`, which asks `findByKey`), with the row's present key. Elsewhere in the app an old key needs the
+route above, which device credentials don't reach yet. While access to a part is off, a device may not notice
 through a left-behind key that a share of its project ended.
 
 **Filled in by** C1.1 (tables, `settleKeys`), C1.2 (`numberBy`, `keys`, all places that show an ID), C1.3 (find by key,
@@ -629,9 +633,13 @@ People with a role on the whole database see "an item you can't see" for a targe
 **iPad.** Part of the view frame, evaluated on the device. The rows named in `rowIds` are part of the copy, as related
 rows without values if no cell names them. The text
 that says what a device's list was computed from (`mobileViewMembershipBasis`) is made from the **parsed** tree, whose
-keys have one order.
+keys have one order. The iPad's menu makes the same conditions through `view.update` (C8.5), with the functions the web's
+menu uses (`packages/shared/src/relation-filter.ts`). The rows to choose come from the copy and, with a connection, from
+`GET /api/mobile/v1/database/rows`, which answers like the web's search. A condition the app doesn't know is kept where it
+is when the others are changed, and the view shows the server's list. The titles of rows chosen on the device travel with
+the command in its queue (`effect.view.named`), never to the server.
 
-**Filled in by** C8.1 (`rowIds`, `@page`: done, in the lists of today), C2.3 (`$blocked`: done, in the lists of
+**Filled in by** C8.1 (`rowIds`, `@page`: done, in the lists of today), C8.5 (the iPad's menu: done), C2.3 (`$blocked`: done, in the lists of
 today), C11 (`categories`), C14.1 (the tree, `any_of`, the migration), C14.3 and C14.5 (the editors).
 
 ## Device frames and commands

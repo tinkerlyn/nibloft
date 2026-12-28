@@ -30,6 +30,7 @@ export {
   type FormulaResult,
 } from "./formula.js";
 export * from "./views.js";
+export * from "./relation-filter.js";
 export * from "./database-format.js";
 export * from "./subitems.js";
 export * from "./timeline.js";
