@@ -36,6 +36,9 @@ export function rowKeyText(config: { prefix?: string; numberBy?: unknown }, valu
   return config.prefix && !config.numberBy ? `${config.prefix}-${value}` : String(value);
 }
 
+/** A key to be read out: "WEB 12", where the hyphen would be spoken as "minus". Any other text as it is. */
+export const spokenKey = (text: string): string => text.replace(/^([\p{L}\p{N}_ ]+)-(\d+)$/u, "$1 $2");
+
 /**
  * Keys a new row is to have (WEB-7), by the id or the name of the ID column, for people with `full` on the whole database.
  * In a column that counts all its rows together, the number is enough. Not part of `createRowInput`: a device never sends one.

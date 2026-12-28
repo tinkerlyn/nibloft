@@ -9,6 +9,7 @@ import { acknowledgeDocumentUpdate, appendDocumentUpdate, type Replica } from ".
 import { storageTransaction } from "../../../src/storage/transaction";
 import { searchLinkTitlesMigration } from "../../../src/search/migration";
 import { databaseCopyMigration } from "../../../src/database/model/copyState";
+import { rowKeysMigration } from "../../../src/database/model/rowKeys";
 import { replicaMigrations } from "../../../src/storage/migrations";
 import { page } from "../../downloads/fixtures";
 import { cleanup } from "./access-fixture";
@@ -35,7 +36,7 @@ const newest = replicaMigrations.slice(0, replicaMigrations.indexOf(documentReco
 
 describe("migration 608, the records of editor rows", () => {
   it("comes after every migration of the build before it, and only the search's 403 and the database's 506 after it", () => {
-    expect(replicaMigrations.slice(newest.length)).toEqual([documentRecordMigration, searchLinkTitlesMigration, databaseCopyMigration]);
+    expect(replicaMigrations.slice(newest.length)).toEqual([documentRecordMigration, searchLinkTitlesMigration, databaseCopyMigration, rowKeysMigration]);
   });
 
   it("keeps every row of a replica of build 11, a sent draft, an unsent one and recovery text, and each has no record", async () => {

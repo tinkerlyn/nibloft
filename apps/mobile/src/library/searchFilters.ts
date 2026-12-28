@@ -1,3 +1,4 @@
+import type { DatabaseRow } from "../reuse/database";
 import { editedSinceTime, type SearchFilters } from "../reuse/search";
 
 export function savedSearchConditions(filters: SearchFilters, now = Date.now()) {
@@ -35,4 +36,14 @@ export function savedSearchConditions(filters: SearchFilters, now = Date.now()) 
     }
   }
   return { sql: conditions.join(" AND ") || "1", args };
+}
+
+/** The same filters for a row found by its key, which its database's copy describes: most rows aren't in the catalog. */
+export function keyMatchFits(filters: SearchFilters, { databaseId, row, workspaceId }: { databaseId: string; row: DatabaseRow; workspaceId?: string }, now = Date.now()) {
+  if (filters.kind && filters.kind !== "row") return false;
+  if (filters.workspaceId && filters.workspaceId !== workspaceId) return false;
+  if (filters.databaseId && filters.databaseId !== databaseId) return false;
+  if (filters.authorId && filters.authorId !== row.createdBy) return false;
+  const since = filters.editedSince ? editedSinceTime(filters.editedSince, now) : null;
+  return since === null || Date.parse(row.updatedAt) >= since;
 }

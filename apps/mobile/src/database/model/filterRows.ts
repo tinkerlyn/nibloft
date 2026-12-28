@@ -79,7 +79,7 @@ function* wholeRows(tx: ReadTransaction, state: ProjectionState, databaseId: str
 }
 
 /** The rows with changes made here, as they are shown. */
-function* changedRows(
+export function* changedRows(
   tx: ReadTransaction,
   state: ProjectionState,
   properties: readonly DatabaseProperty[],

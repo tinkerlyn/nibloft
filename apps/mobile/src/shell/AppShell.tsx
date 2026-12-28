@@ -2343,9 +2343,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           // Dismissal must keep the original gallery access scope even if another member is now active.
           run={(id) => (id === "gallery" ? templates.open() : runCommand(id))}
           close={() => setSearch(false)}
-          open={({ id, locator }) => {
+          open={({ id, databaseId, locator }) => {
             setSearch(false);
-            go({ type: "page", id, locator });
+            go({ type: "page", id, databaseId, locator });
           }}
         />
       )}

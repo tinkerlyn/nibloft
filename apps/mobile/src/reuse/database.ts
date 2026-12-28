@@ -209,4 +209,4 @@ export {
   type SetPropertyMeaning,
   type SeveralEntries,
 } from "@nibloft/shared/property-meanings";
-export { rowKeyText, type RowKeys } from "@nibloft/shared/row-keys";
+export { parseItemKey, projectKeySchema, rowKeyText, spokenKey, type KeyMatch, type RowKeys } from "@nibloft/shared/row-keys";

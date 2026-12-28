@@ -1,6 +1,7 @@
 import type { DeviceSavedSearch } from "../library/savedSearches";
 import { hasSearchFilters, type SearchFilters } from "../reuse/search";
 import { SavedSearchMenu, useSavedSearchList } from "../library/SavedSearchMenu";
+import { spokenKey } from "../reuse/database";
 import { matchActions, type PaletteAction } from "../reuse/palette";
 import { type ComponentRef, useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Image, Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
@@ -255,7 +256,7 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
                   <Pressable
                     key={hit.id}
                     accessibilityRole="button"
-                    accessibilityLabel={[title, path, hit.excerpt].filter(Boolean).join(", ")}
+                    accessibilityLabel={[hit.key && spokenKey(hit.key), title, path, hit.excerpt].filter(Boolean).join(", ")}
                     accessibilityState={{ selected: selected === row }}
                     onLayout={({ nativeEvent }) => offsets.current.set(row, nativeEvent.layout.y)}
                     style={[styles.row, selected === row && { backgroundColor: colors.fillSelected[scheme] }]}
@@ -280,6 +281,7 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
                     )}
                     <View style={styles.details}>
                       <Text style={[styles.title, foreground]}>
+                        {!!hit.key && <Text style={[styles.key, secondary]}>{hit.key + "  "}</Text>}
                         <Highlight text={title} ranges={hit.titleMatches} />
                       </Text>
                       {!!path && <Text style={[styles.detail, secondary]}>{path}</Text>}
@@ -342,6 +344,7 @@ const styles = StyleSheet.create({
   glyph: { marginTop: 2 },
   emoji: { textAlign: "center" },
   title: { fontSize: typography.sidebarRow.size },
+  key: { fontVariant: ["tabular-nums"] },
   detail: { fontSize: typography.stateMessage.size },
   match: { fontWeight: "700" },
 });

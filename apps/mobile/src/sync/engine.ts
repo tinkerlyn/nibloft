@@ -344,6 +344,8 @@ export class SyncEngine {
           ({ table, key }) =>
             table === "sync_recovery" ||
             (table === "sync_frames" && key === undefined) ||
+            // Every copy of a database was dropped, and with them the rows found by their keys.
+            (table === "database_frames" && key === undefined) ||
             (table === "replica_search_entries" && key === "linked-title") ||
             (table === "download_pages" && key === "unavailable"),
         )
@@ -360,7 +362,7 @@ export class SyncEngine {
       if (
         changes.some(
           ({ table, key }) =>
-            (table === "replica_search_entries" && key !== "retired") || ["sync_frames", "sync_catalog", "download_pages", "download_visits"].includes(table),
+            (table === "replica_search_entries" && key !== "retired") || ["sync_frames", "sync_catalog", "download_pages", "download_visits", "database_frames"].includes(table),
         )
       )
         listener();
