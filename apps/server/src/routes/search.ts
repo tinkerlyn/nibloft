@@ -25,7 +25,7 @@ import {
   type PageRole,
 } from "@nibloft/shared";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import { getPageChains, memberWorkspaceIds, pageReader, pageRolesFromChains, pagesOutsideSpaces, readablePageTitles } from "../permissions.js";
+import { getPageChains, memberWorkspaceIds, pageReader, pageRolesFromChains, pagesOutsideSpaces, readablePageTitles, sharedSpaces } from "../permissions.js";
 import { currentTokenScope, scopeAllows } from "../api-tokens.js";
 import { pages, savedSearches } from "../db/schema.js";
 import { MAX_SAVED_SEARCHES, toSavedSearch } from "../saved-searches.js";
@@ -161,10 +161,7 @@ function reach(db: Db, userId: string) {
     params,
     /** The spaces holding pages in reach (a superset). */
     spaceIds(): string[] {
-      const shared = db.$client
-        .prepare(`SELECT DISTINCT p.workspace_id AS id FROM effective_page_permissions s JOIN pages p ON p.id = s.page_id WHERE s.user_id = ?`)
-        .all(userId) as { id: string }[];
-      return [...new Set([...spaces, ...shared.map((r) => r.id).filter((id) => scopeAllows(id))])];
+      return [...new Set([...spaces, ...sharedSpaces(db, userId).filter((id) => scopeAllows(id))])];
     },
   };
 }

@@ -40,6 +40,13 @@ export interface FoundKey {
  */
 const LONGER_LOOKED_AT = 60;
 
+/**
+ * Among the same longer keys, at most so many rows whose ID column the person isn't sent. Each costs a read of the row and
+ * of the layout, and somebody with a part of a large database can have thousands. Only their own rows count, so this says
+ * nothing about what others have; a key typed in full is found however many there are.
+ */
+const REFUSED_AT_MOST = 20;
+
 interface Candidate {
   propertyId: string;
   key: string;
@@ -146,8 +153,10 @@ export function findByKey(db: DbLike, userId: string, text: string, { longer = 0
     const values = JSON.parse(candidate.props ?? "{}") as DatabaseRow["values"];
     return config.numberBy ? goesWithRow(config.numberBy, values, key) : key.key === String(key.number) && values[id] === key.number;
   };
-  const exact = [...inWhole(false), ...mine.filter(isExact)];
-  const further = longer > 0 ? [...inWhole(true), ...mine.filter((candidate) => !isExact(candidate))] : [];
+  // A row that moved to another database leaves its keys here.
+  const inPlace = ({ propertyId, parentId, kind }: Candidate) => kind === "row" && parentId === byId.get(propertyId)!.databaseId;
+  const exact = [...inWhole(false), ...mine.filter(isExact)].filter(inPlace);
+  const further = longer > 0 ? [...inWhole(true), ...mine.filter((candidate) => !isExact(candidate))].filter(inPlace) : [];
   // Former keys that aren't this person's to know go first, before anything else is looked up for them. At least one role
   // is asked for, whether there is one to judge or not; all are judged at once, so that it is asked once.
   const doubtful = new Set(
@@ -168,8 +177,9 @@ export function findByKey(db: DbLike, userId: string, text: string, { longer = 0
   if (longer > 0) {
     const inOrder = known(further).sort((a, b) => a.number - b.number || b.current - a.current);
     let added = 0;
+    let refused = 0;
     // Somebody with many rows of their own can have thousands of them here: roles are asked for a batch at a time.
-    for (let from = 0; from < inOrder.length && added < longer; from += LONGER_LOOKED_AT) {
+    for (let from = 0; from < inOrder.length && added < longer && refused < REFUSED_AT_MOST; from += LONGER_LOOKED_AT) {
       const batch = inOrder.slice(from, from + LONGER_LOOKED_AT);
       const roleOn = pageRolesForReaders(
         db,
@@ -177,14 +187,15 @@ export function findByKey(db: DbLike, userId: string, text: string, { longer = 0
         batch.map(({ pageId }) => pageId),
       );
       for (const candidate of batch) {
-        if (added >= longer) break;
+        if (added >= longer || refused >= REFUSED_AT_MOST) break;
         if (found.has(candidate.pageId)) continue;
         const role = roleOn(userId, candidate.pageId);
-        const item = role && match(candidate, role);
+        if (!role) continue;
+        const item = match(candidate, role);
         if (item) {
           found.set(item.id, item);
           added++;
-        }
+        } else refused++;
       }
     }
   }
@@ -202,7 +213,6 @@ function matcher(
 ) {
   return (candidate: Candidate, role: PageRole): FoundKey | null => {
     const column = columns.get(candidate.propertyId)!;
-    if (candidate.parentId !== column.databaseId || candidate.kind !== "row") return null;
     const all = whole.has(column.id);
     // A column that isn't sent to somebody with a part of the database says nothing to them.
     if (

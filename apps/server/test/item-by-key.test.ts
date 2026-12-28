@@ -398,6 +398,35 @@ describe("among many others", () => {
     expect(former.log.length).toBe(unknown.log.length);
   }, 60_000);
 
+  it("stops looking for longer keys after 20 rows whose ID column somebody isn't sent", async () => {
+    await switchOn();
+    const other = (await column("relation", { databaseId: projects }, items, "Other")).id;
+    // The layout has the ID column for rows of a project she can't read, and for a row she may change that is in it.
+    const document = { format: 1, layouts: [], properties: { [ref]: { propertyId: other, isAnyOf: [mobile] } } };
+    ok(await boris.put(url("/presentation"), { baseVersion: 0, document }));
+    const userId = await emma.id();
+    /** A row of hers with this key. Its ID column is sent to her only when she may change it. */
+    const mine = async (number: number, sent = false) => {
+      const values = { [project]: [web], [other]: sent ? [mobile] : [] };
+      const { id } = ok(await boris.post(url("/rows"), { values, keys: { [ref]: `WEB-${number}` } })).row as DatabaseRow;
+      ok(await boris.put(`/api/pages/${id}/shares`, { userId, role: sent ? "editor" : "viewer" }));
+      return id;
+    };
+    for (let number = 100; number < 119; number++) await mine(number);
+    const behind = await mine(190, true);
+    expect(await keyed("WEB-1", emma)).toEqual([`${behind}:WEB-190`]);
+
+    await mine(119);
+    expect(await keyed("WEB-1", emma)).toEqual([]);
+    expect(await keyed("WEB-190", emma)).toEqual([`${behind}:WEB-190`]);
+
+    // However many more of them there are, no more is done.
+    const lookup = () => statements(() => findByKey(app.db, userId, "WEB-1", { longer: 10 }));
+    const before = lookup();
+    for (let number = 120; number < 150; number++) await mine(number);
+    expect(lookup().log.length).toBe(before.log.length);
+  }, 60_000);
+
   it("finds a row by the key it was created with", async () => {
     await switchOn();
     const row = ok(await boris.post(url("/rows"), { values: { [project]: [web] }, keys: { [ref]: "WEB-7" } })).row as DatabaseRow;

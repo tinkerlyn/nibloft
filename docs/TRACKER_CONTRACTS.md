@@ -358,6 +358,8 @@ item the person can't read, of one in the trash and of one deleted for good. An 
 old key, or one left behind by a former project, needs the whole database or a role on the project `item_keys` names.
 Keys are only looked for in the databases the person reads as a whole and in the rows shared with them, so what others
 have neither takes a place among the matches nor costs time that would show.
+Among the keys that only begin with what was typed, the lookup stops after 20 rows whose ID column the person isn't sent,
+so a longer key behind them is found only when typed in full.
 On the web, `/item/:key` opens the one match, or offers the choice.
 
 **iPad.** `keys` is a field of the row frame. The app never makes a key: a row made offline shows an empty ID until it
