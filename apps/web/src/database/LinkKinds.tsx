@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { CopyCheck, GitFork, Link2, Waypoints } from "lucide-react";
 import { MAX_LINKED_ROWS, roleProperty, t, type DatabaseData, type DatabaseProperty } from "@nibloft/shared";
 import { canAdoptLink, columnsOfKind, LINK_KINDS, type LinkConflicts, type LinkKind } from "@nibloft/shared/link-kinds";
-import type { LinkRole } from "@nibloft/shared/property-meanings";
+import { LINK_ROLES, type LinkRole } from "@nibloft/shared/property-meanings";
 import { ApiError } from "../lib/api";
 import { pageTitle } from "../lib/tree";
 import { toastError } from "../components/Toasts";
@@ -111,7 +111,10 @@ function AdoptColumn({
   const [role, setRole] = useState<LinkRole>(roles[0]!);
   const [conflicts, setConflicts] = useState<LinkConflicts | null>(null);
   const column = fitting.find((p) => p.id === chosen) ?? fitting[0]!;
-  const left = kind === "related" ? data.properties.find((p) => p.id !== column.id && p.id === column.config.twinPropertyId) : undefined;
+  const twin = data.properties.find((p) => p.id !== column.id && p.id === column.config.twinPropertyId);
+  const left = kind === "related" ? twin : undefined;
+  // The kind says how many entries a cell takes, so "One entry only" ends where it takes several.
+  const freed = [{ p: column, role }, ...(twin && !left ? [{ p: twin, role: LINK_ROLES[role].twin }] : [])].filter(({ p, role }) => p.config.single && !LINK_ROLES[role].single);
   const field = "w-full rounded border border-neutral-200 bg-transparent px-2 py-1 outline-none focus:border-neutral-400 dark:border-neutral-700 dark:bg-neutral-900";
   const adopt = async () => {
     setConflicts(null);
@@ -162,6 +165,11 @@ function AdoptColumn({
         </label>
       )}
       <p className="text-neutral-500">{left ? t("linkKinds.adoptLeaves", { name: left.name }) : t("linkKinds.adoptHelp")}</p>
+      {freed.map(({ p }) => (
+        <p key={p.id} className="text-neutral-500">
+          {t("linkKinds.adoptFrees", { name: p.name })}
+        </p>
+      ))}
       {conflicts && (
         <div role="alert" className="space-y-1 rounded border border-neutral-200 p-2 dark:border-neutral-700">
           <p>{t("error.linksConflict", { name: column.name })}</p>

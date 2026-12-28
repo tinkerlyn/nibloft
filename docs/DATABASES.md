@@ -59,6 +59,12 @@ off, makes that column the kind, with its links:
 - If links break a rule of the kind (a row linked to itself, a loop, two parents), Nibloft lists the rows, with those in
   the trash and the row templates, and changes nothing until you have corrected them.
 
+- "One entry only" ends on a column whose kind takes several links. The form says so before you confirm.
+
+If the column came from Notion, importing again keeps these links. A related link that you remove in Notion stays in
+Nibloft until you remove it here as well, and a link that breaks a rule of the kind is left out and named in the import's
+report.
+
 The name of the column stays yours, and it can be changed at any time, like that of the columns Nibloft adds.
 
 ## One entry only

@@ -294,6 +294,22 @@ describe("a column that is there becomes a kind", () => {
     expect([stored(made, column.id), stored(live, children)]).toEqual([[live], [child, made]]);
   });
 
+  it("a row template that links to a row doesn't show in that row's cell, and leaves nothing behind", async () => {
+    const of = await switched("dependencies", "related");
+    const [a, b] = [await add("A"), await add("B")];
+    const template = ok(await boris.post(url("/templates"), {})).template.id;
+    for (const role of ["blockedBy", "related"] as const) ok(await write(template, of(role), [a]));
+    expect([stored(template, of("blockedBy")), stored(template, of("related"))]).toEqual([[a], [a]]);
+    expect([stored(a, of("blocks")), stored(a, of("related"))]).toEqual([[], []]);
+    ok(await write(b, of("related"), [a]));
+    ok(await write(template, of("related"), []));
+    expect(stored(a, of("related"))).toEqual([b]);
+    // A cell that holds a template from before is tidied up with the template's link.
+    store(a, { [of("related")]: [b], [of("blocks")]: [template, b] });
+    ok(await write(template, of("blockedBy"), []));
+    expect(stored(a, of("blocks"))).toEqual([b]);
+  });
+
   it("refuses an other side with more than 500 rows", async () => {
     const column = await relation("Blocked by");
     const hub = await add("Hub");

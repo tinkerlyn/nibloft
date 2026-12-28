@@ -91,10 +91,12 @@ the rule table of link kinds:
 - **Adopting completes and never decides.** The column must be a relation of the database to itself, without a role or a
   meaning, its other side too. Links missing on one side are written, also in the trash. If a rule is broken, 409
   `links_conflict` names the rows (`LinkConflicts`) and nothing changes. Only an entry in the trash gives way, to a live
-  one where one is allowed. A row template links to rows, and no row links back to it. `single` leaves an adopted column:
-  the kind says how many entries it takes.
+  one where one is allowed. A row template links to rows, and no row links back to it, whichever way the link is written
+  (`syncTwin`). `single` leaves an adopted column: the kind says how many entries it takes.
 - **`related` is its own other side**: `twinPropertyId` is the column's own id, so `syncTwin` keeps both rows with no
   case of its own. Code that reads "the other column" must expect the same one.
+- **An import that is repeated goes through `fitLinks`** (Notion): a missing related link is no removal, because elsewhere
+  it may stand on one row only; a new link that breaks a rule is left out and noted, and the row's other links stay.
 - **Every write asks one function**, `checkRoleLinks`, which follows the rule table. It looks for a circle in the links
   as they will be once both sides are written.
 - They are read in one way: `rolesOf(database)` (C20) checks type, database, space and the ids inside at each use. A

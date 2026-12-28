@@ -77,6 +77,21 @@ it.each([
   expect([await w.cell(a, here), await w.cell(b, there)]).toEqual([null, [c]]);
 }, 60_000);
 
+it("links a row that a row template links to", async () => {
+  const w = await world();
+  const [a, b] = w.rows;
+  const template = ok(await w.browser.post(w.url + "/templates", {})).template.id;
+  const pairs = [["related", "related"], ["blockedBy", "blocks"]];
+  for (const [one] of pairs) ok(await w.browser.patch(`${w.url}/rows/${template}`, { values: { [w.role(one)]: [a] } }));
+  expect(await w.engine.sync()).toEqual({ phase: "idle" });
+  await w.model.refresh(w.selection);
+  w.offline();
+  for (const [, other] of pairs) await w.choose(a, w.role(other), [b]);
+  // Nothing is left in "Changes not sent".
+  await w.online();
+  for (const [one, other] of pairs) expect([await w.cell(a, w.role(other)), await w.cell(b, w.role(one))]).toEqual([[b], [a]]);
+}, 60_000);
+
 it("renames the columns of a kind and deletes them, with their other side, and changes nothing else about them", async () => {
   const w = await world();
   const read = async (id) => (await w.model.readColumns(w.selection)).properties.find((property) => property.id === id);

@@ -15,7 +15,7 @@ export function databaseReadTools(kit: ToolKit) {
     {
       title: "Get a database",
       description:
-        "A database's columns with their settings and options, its views with their filters, sorts and groups, its row templates with their preset values, and how many rows it has.",
+        "A database's columns with their settings and options, its views with their filters, sorts and groups, its row templates with their preset values, and how many rows it has. A relation names its otherSide, the column that shows the same links from the other rows; a Related column is its own.",
       inputSchema: { databaseId: id("database") },
       annotations: read,
     },

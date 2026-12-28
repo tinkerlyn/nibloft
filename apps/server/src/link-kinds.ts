@@ -18,6 +18,7 @@ import type { DbLike } from "./db/index.js";
 import { databaseProperties, pages } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
 import { tidying } from "./row-changes.js";
+import { checkRoleLinks } from "./subitems.js";
 
 /**
  * The kinds of links between the rows of a database (docs/TRACKER_CONTRACTS.md, "Meanings of columns"): switching them on
@@ -90,6 +91,45 @@ function adoptColumn(tx: DbLike, databaseId: string, propertyId: string, role: L
   const [taken] = columnsOfKind(properties, kindOfRole(role));
   if (taken) throw new HttpError(409, "link_kind_taken", t("error.linkKindTaken", { name: taken.name }));
   completeLinks(tx, databaseId, properties, prop, role);
+}
+
+/**
+ * Makes the cells an import wants for a row fit the kinds of links. A related link that is there stays: elsewhere it may
+ * stand on one of the two rows only, so its absence says nothing. Other links that are new and that a kind doesn't allow
+ * are taken out of `wanted`, one by one, and returned.
+ */
+export function fitLinks(db: DbLike, databaseId: string, rowId: string, columns: DatabaseProperty[], before: Record<string, CellValue>, wanted: Record<string, CellValue>) {
+  const refused: { prop: DatabaseProperty; target: string }[] = [];
+  const links = (cells: Record<string, CellValue>, { id }: DatabaseProperty) => (cells[id] as string[] | null | undefined) ?? [];
+  const put = ({ id }: DatabaseProperty, targets: string[]) => {
+    if (targets.length) wanted[id] = targets;
+    else delete wanted[id];
+  };
+  for (const kind of Object.keys(LINK_KINDS) as LinkKind[]) {
+    const own = columnsOfKind(columns, kind);
+    const fits = () => {
+      try {
+        checkRoleLinks(db, databaseId, own, rowId, Object.fromEntries(own.map((p) => [p.id, wanted[p.id] ?? null])));
+        return true;
+      } catch (error) {
+        if (error instanceof HttpError) return false;
+        throw error;
+      }
+    };
+    if (kind === "related") for (const p of own) put(p, [...new Set([...links(before, p), ...links(wanted, p)])]);
+    if (fits()) continue;
+    const there = (p: DatabaseProperty, target: string) => target !== rowId && links(before, p).includes(target);
+    const added = own.flatMap((prop) => links(wanted, prop).flatMap((target) => (there(prop, target) ? [] : [{ prop, target }])));
+    for (const p of own) put(p, links(wanted, p).filter((target) => there(p, target)));
+    for (const link of added) {
+      const kept = links(wanted, link.prop);
+      put(link.prop, [...kept, link.target]);
+      if (fits()) continue;
+      put(link.prop, kept);
+      refused.push(link);
+    }
+  }
+  return refused;
 }
 
 type Links = Map<string, Set<string>>;
