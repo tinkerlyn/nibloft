@@ -264,20 +264,30 @@ export interface ViewColumn {
   propertyId: string;
   width?: number;
   hidden?: boolean;
+  /**
+   * The column has a condition ("show when Project is Web"), and the server says whether the view shows it. Only the server
+   * sets this. It drops it when a person shows, hides or resizes the column: it is theirs from then on. Clients
+   * may send it back or leave it out; false says that the entry is somebody's choice.
+   */
+  auto?: boolean;
+  /** Beside `auto`: the column has this place in the view, and keeps it. Without, it stands where one stands that isn't listed. */
+  placed?: boolean;
 }
 
 /** Orders the properties by the view settings; properties missing from the view come last. */
 export function orderedColumns(properties: readonly DatabaseProperty[], columns: readonly ViewColumn[] = []) {
   const byId = new Map(properties.map((p) => [p.id, p]));
   const out: { prop: DatabaseProperty; col: ViewColumn }[] = [];
+  const unplaced = new Map<string, ViewColumn>();
   for (const c of columns) {
     const p = byId.get(c.propertyId);
-    if (p) {
+    if (p && c.auto && c.hidden && !c.placed) unplaced.set(p.id, c);
+    else if (p) {
       out.push({ prop: p, col: c });
       byId.delete(p.id);
     }
   }
-  for (const p of byId.values()) out.push({ prop: p, col: { propertyId: p.id } });
+  for (const p of byId.values()) out.push({ prop: p, col: unplaced.get(p.id) ?? { propertyId: p.id } });
   // The title column always comes first.
   return out.sort((a, b) => Number(b.prop.type === "title") - Number(a.prop.type === "title"));
 }
@@ -321,7 +331,15 @@ export interface ViewConfig {
 export const viewConfigSchema = z
   .object({
     columns: z
-      .array(z.object({ propertyId: z.string().min(1), width: z.number().int().min(60).max(1200).optional(), hidden: z.boolean().optional() }))
+      .array(
+        z.object({
+          propertyId: z.string().min(1),
+          width: z.number().int().min(60).max(1200).optional(),
+          hidden: z.boolean().optional(),
+          auto: z.boolean().optional(),
+          placed: z.boolean().optional(),
+        }),
+      )
       .max(500)
       .optional(),
     calculations: z.record(z.string(), z.enum(CALC_FUNCTIONS)).optional(),

@@ -188,6 +188,35 @@ describe("a public page", () => {
     }
   });
 
+  it("doesn't mark a row where the arrangement of the pages hides the link or the blocker's status, and still filters", async () => {
+    const { property: open } = ok(await owner.post(`/api/databases/${db.id}/properties`, { name: "Told", type: "checkbox" }));
+    for (const id of [row.waits, row.half]) await patch(id, { [open.id]: true });
+    await save({});
+    const arrange = async (properties: object) => {
+      const url = `/api/databases/${db.id}/presentation`;
+      const { version } = ok(await owner.get(url));
+      ok(await owner.put(url, { baseVersion: version, document: { format: 1, layouts: [], properties } }));
+    };
+    const told = { propertyId: open.id, isAnyOf: ["true"] };
+    const marks = { [row.waits]: [row.open], [row.half]: [row.open] };
+    for (const wholeDatabases of [true, false]) {
+      const token = await publish({ wholeDatabases });
+      await arrange({});
+      expect((await visit(token)).database.blockers).toEqual(marks);
+      // Shown where the row waits, not on the row it waits for.
+      await arrange({ [status.id]: told });
+      expect((await visit(token)).body).not.toContain("blockers");
+      // The link is there on the rows that wait, also under a link to views, whose tables hide the column.
+      await arrange({ [blockedBy]: told });
+      expect((await visit(token)).database.blockers).toEqual(marks);
+      await arrange({ [blockedBy]: { ...told, isAnyOf: ["false"] } });
+      expect((await visit(token)).body).not.toContain("blockers");
+    }
+    await arrange({ [status.id]: told, [blockedBy]: { ...told, isAnyOf: ["false"] } });
+    await save({ filters: [isBlocked] });
+    expect(titles((await visit(await publish())).database)).toEqual(["Waits", "Half"]);
+  });
+
   it("shows no row when the filter can't work any more", async () => {
     await save({ filters: [isNotBlocked] });
     const token = await publish();

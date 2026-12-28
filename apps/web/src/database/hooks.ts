@@ -37,7 +37,7 @@ import { toastError } from "../components/Toasts";
 import { useChangePolling } from "../lib/live-stream";
 import { noteRead, readMark, readSince } from "../lib/reads";
 import { busyRetry, pollingAfter } from "../lib/busy-read";
-import { keepPresentation } from "./presentation";
+import { isPart, keepPresentation, presentationKey } from "./presentation";
 
 export const dbKey = (id: string) => ["database", id] as const;
 /** A linked view's copy: the same database with that block's views (refreshed along with the database's key). */
@@ -61,6 +61,8 @@ export const rowQuery = (databaseId: string, rowId: string) =>
   queryOptions({
     ...busyRetry,
     queryKey: rowKey(rowId),
+    // For lib/live.ts, which is told of changes by database.
+    meta: { databaseId },
     queryFn: async () => {
       const hold = observeQueuedPageAccess(rowId);
       try {
@@ -255,6 +257,12 @@ export const cellMutation = (qc: QueryClient, id: string) =>
         if (kept) savedSince.add(kept);
       }
       qc.setQueryData<RowData>(rowKey(row.id), (d) => d && { ...merge(d), row: updated(rowKey(row.id), d.row, d.properties) });
+
+      // Which columns and options somebody with a part of the database gets, and how they are arranged, depends on the row's cells.
+      if (isPart(qc, id, row.id)) {
+        void qc.invalidateQueries({ queryKey: rowKey(row.id) });
+        void qc.invalidateQueries({ queryKey: presentationKey(id) });
+      }
 
       const known = qc.getQueryData<RowData>(rowKey(row.id)) ?? rowFromDatabase(qc, id, row.id);
       const prop = known?.properties.find((p) => p.id === edit.propId);

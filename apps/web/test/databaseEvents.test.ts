@@ -3,8 +3,8 @@ import type { CellValue, DatabaseData, DatabaseRow } from "@nibloft/shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { commentsKey, commentsQuery, useThreadUpdate } from "../src/comments/queries";
 import { api } from "../src/lib/api";
-import { keepPresentation, presentationQuery } from "../src/database/presentation";
-import { cellMutation, databaseQuery, dbKey, pendingCells, useDatabaseActions } from "../src/database/hooks";
+import { isPart, keepPresentation, presentationKey, presentationQuery, wholePresentation } from "../src/database/presentation";
+import { cellMutation, databaseQuery, dbKey, pendingCells, rowKey, rowQuery, useDatabaseActions } from "../src/database/hooks";
 import { useLiveEvents } from "../src/lib/live";
 import { nameEdit, useChangePolling } from "../src/lib/live-stream";
 import { sendOrQueue } from "../src/lib/offline";
@@ -192,9 +192,11 @@ it("takes a stream that fell silent for lost: often again, and a new stream", as
   expect(Stream.last).toBe(older);
 });
 
+const partOf = (row: string) => presentationQuery("db", row).queryKey;
+
 it("has the arrangement of the rows' pages with the database, and never takes an older one for a newer", async () => {
   const at = (version: number) => ({ version, document: null });
-  const kept = () => qc.getQueryData(presentationQuery("db", "row").queryKey);
+  const kept = () => qc.getQueryData(presentationKey("db"));
   keepPresentation(qc, "db", at(2));
   expect(kept()).toEqual(at(2));
   keepPresentation(qc, "db", at(1));
@@ -205,37 +207,104 @@ it("has the arrangement of the rows' pages with the database, and never takes an
   expect(kept()).toEqual(at(3));
 });
 
+it("keeps a part of the arrangement by row, and the whole once for all rows", async () => {
+  const document = { format: 1, layouts: [], properties: {} };
+  const asked: string[] = [];
+  let version: number | null = null;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => (asked.push(url), Response.json({ version, document }))),
+  );
+  await qc.fetchQuery(presentationQuery("db", "a"));
+  await qc.fetchQuery(presentationQuery("db", "b"));
+  expect(asked).toEqual(["/api/databases/db/presentation?row=a", "/api/databases/db/presentation?row=b"]);
+  expect(qc.getQueryData(partOf("a"))).toEqual({ version: null, document });
+  expect(qc.getQueryData(presentationKey("db"))).toBeUndefined();
+  expect([isPart(qc, "db"), isPart(qc, "db", "a"), isPart(qc, "db", "c"), isPart(qc, "other")]).toEqual([true, true, false, false]);
+
+  // The same question, answered to somebody who reads the whole database.
+  version = 4;
+  await qc.fetchQuery(presentationQuery("db", "c"));
+  expect(qc.getQueryData(partOf("c"))).toBeNull();
+  expect(qc.getQueryData(presentationKey("db"))).toEqual({ version: 4, document });
+  expect(isPart(qc, "db")).toBe(false);
+
+  // Not any more: nothing of the whole stays.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ error: "not_found", message: "Not found" }, { status: 404 })),
+  );
+  expect(await qc.fetchQuery({ ...wholePresentation("db"), staleTime: 0 })).toBeNull();
+});
+
+it("takes the arrangement kept with the database when a row is opened without a connection", async () => {
+  const presentation = { version: 2, document: null };
+  const answers: Record<string, () => Response> = { "/api/databases/far": () => Response.json({ database: {}, presentation }) };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (!answers[url]) throw new TypeError("Failed to fetch");
+      return answers[url]();
+    }),
+  );
+  expect(await qc.fetchQuery(presentationQuery("far", "a"))).toBeNull();
+  expect(qc.getQueryData(presentationKey("far"))).toEqual(presentation);
+  await expect(qc.fetchQuery(presentationQuery("unknown", "a"))).rejects.toThrow();
+});
+
 it("reads how a database arranges the pages of its rows again within two seconds of a save, and never by itself", async () => {
   Stream.last.hello();
   let version = 0;
-  const read = vi.fn(async () => ({ version, document: null }));
-  const other = vi.fn(async () => ({ version: 0, document: null }));
+  const answer = (part: boolean) => vi.fn(async () => ({ version: part ? null : version, document: { saved: version } }));
+  const reads = { whole: answer(false), part: answer(true), row: vi.fn(async () => ({ row: version })), other: answer(true) };
   const open = [
-    new QueryObserver(qc, { ...presentationQuery("db", "row"), queryFn: read } as never),
-    new QueryObserver(qc, { ...presentationQuery("other", "row"), queryFn: other } as never),
-  ].map((observer) => observer.subscribe(() => {}));
+    { ...wholePresentation("db"), enabled: true, queryFn: reads.whole },
+    { ...presentationQuery("db", "row"), queryFn: reads.part },
+    { ...rowQuery("db", "row"), queryFn: reads.row },
+    { ...presentationQuery("other", "row"), queryFn: reads.other },
+  ].map((options) => new QueryObserver(qc, options as never).subscribe(() => {}));
   await pass(1500);
-  read.mockClear();
-  other.mockClear();
+  Object.values(reads).forEach((read) => read.mockClear());
   await pass(20_000);
-  expect(read).not.toHaveBeenCalled();
+  Object.values(reads).forEach((read) => expect(read).not.toHaveBeenCalled());
 
   // Somebody who can only read one row is told with that row's id.
   for (const pageId of ["db", "row"]) {
     version++;
     Stream.last.tell("presentation", pageId, { databaseId: "db" });
     await pass(2000);
-    expect(qc.getQueryData(presentationQuery("db", "row").queryKey)).toEqual({ version, document: null });
+    expect(qc.getQueryData(presentationKey("db"))).toEqual({ version, document: { saved: version } });
+    expect(qc.getQueryData(partOf("row"))).toEqual({ version: null, document: { saved: version } });
   }
-  expect(read).toHaveBeenCalledTimes(2);
-  expect(other).not.toHaveBeenCalled();
+  expect(reads.whole).toHaveBeenCalledTimes(2);
+  // Who has the whole database gets its rows' columns with it.
+  expect(reads.row).not.toHaveBeenCalled();
+  qc.removeQueries({ queryKey: presentationKey("db"), exact: true });
+  version++;
+  Stream.last.tell("presentation", "row", { databaseId: "db" });
+  await pass(2000);
+  expect(qc.getQueryData(rowKey("row"))).toEqual({ row: version });
+  expect(reads.other).not.toHaveBeenCalled();
 
   // The stream was lost: what was saved meanwhile is read once it is back.
   version++;
   Stream.last.hello();
   await pass(2000);
-  expect(qc.getQueryData(presentationQuery("db", "row").queryKey)).toEqual({ version, document: null });
+  expect(qc.getQueryData(partOf("row"))).toEqual({ version: null, document: { saved: version } });
   open.forEach((leave) => leave());
+});
+
+it("shows a value that somebody else changed on the open page of a row, whose fields can depend on it", async () => {
+  Stream.last.hello();
+  let state = "Web";
+  const read = vi.fn(async () => ({ state }));
+  const leave = new QueryObserver(qc, { ...rowQuery("db", "row"), queryFn: read } as never).subscribe(() => {});
+  await pass(1500);
+  state = "App";
+  Stream.last.tell("database", "db");
+  await pass(2000);
+  expect(qc.getQueryData(rowKey("row"))).toEqual({ state: "App" });
+  leave();
 });
 
 it("reads the databases that read it through a relation too", async () => {

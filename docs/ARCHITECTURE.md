@@ -218,8 +218,8 @@ still fits. `syncTwin` (`databases.ts`) keeps both sides of a two-way relation r
 side takes one entry. Write relation cells through `row-creation.ts`, never directly.
 
 How the pages of a database's rows are arranged is one document per database (`database_presentations`), read and saved
-as a whole through `presentations.ts`, which also decides what of it somebody gets who can only read some of the rows. No
-screen uses it yet.
+as a whole through `presentations.ts`, which also decides what of it somebody gets who can only read some of the rows. What
+it means for a row is worked out by `arrangePage` in the shared package, for the web, public pages and later the iPad.
 
 Every change of a row is written down in `row_changes`: who, when, by which way, and each cell before and after (of long
 texts only the length). Whoever starts a write wraps it in `recordChanges` (`row-changes.ts`) and says who does it and

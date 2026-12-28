@@ -1,0 +1,359 @@
+import type { DatabaseData, DatabaseProperty } from "@nibloft/shared";
+import { arrangedSections } from "@nibloft/shared/arrange-page";
+import { presentationDocumentSchema, type PresentationDocument, type PresentationState } from "@nibloft/shared/presentation";
+import type { ReactNode } from "react";
+import { beforeEach, expect, it, vi } from "vitest";
+import ArrangePage from "../src/database/ArrangePage";
+import { ApiError } from "../src/lib/api";
+import { draw, forget, having } from "./hookedTree";
+import { button, find, findAll, must, text, type Item } from "./machineKeysTree";
+
+const server = vi.hoisted(() => ({
+  state: null as unknown,
+  data: null as unknown,
+  saved: [] as unknown[],
+  save: (() => {}) as (body: any) => unknown,
+  preview: (() => undefined) as (changed: any) => unknown,
+}));
+vi.mock("react", async (original) => ({ ...(await original<typeof import("react")>()), ...(await import("./hookedTree")).reactHooks }));
+vi.mock("../src/components/ui", () => ({
+  Modal: ({ children, locked, closeRef, onClose }: { children: ReactNode; locked: boolean; closeRef: { current: () => void }; onClose: () => void }) => {
+    closeRef.current = () => !locked && onClose();
+    return <main data-locked={locked}>{children}</main>;
+  },
+  Button: "button",
+  Select: "select",
+  ErrorText: ({ error }: { error: unknown }) => (error ? <p>{(error as Error).message}</p> : null),
+}));
+vi.mock("../src/lib/api", () => ({
+  ApiError: class extends Error {
+    constructor(
+      public status: number,
+      public code: string,
+      message: string,
+    ) {
+      super(message);
+    }
+  },
+  api: async (path: string, { method, body }: { method: string; body: unknown }) => (server.saved.push([method, path, body]), server.save(body)),
+}));
+vi.mock("../src/lib/queries", () => ({ useUserDirectory: () => ({ data: [{ id: "ann", name: "Ann" }] }) }));
+vi.mock("../src/database/Filters", () => ({
+  rowName: (id: string, data: DatabaseData) => data.related[id]?.title ?? "An item you can’t see",
+}));
+vi.mock("../src/database/icons", () => ({ PropertyIcon: () => null }));
+vi.mock("../src/database/hooks", () => ({ dbKey: (id: string) => ["database", id], useDatabase: () => ({ data: server.data }) }));
+vi.mock("../src/database/presentation", () => ({
+  presentationKey: (id: string) => ["presentation", id],
+  wholePresentation: () => ({ queryKey: ["presentation"] }),
+  keepPresentation: (_qc: unknown, _id: string, state: unknown) => void (server.state = state),
+}));
+vi.mock("../src/database/PropertySections", () => ({ sectionName: ({ title }: { title: string }) => title || "Properties" }));
+vi.mock("../src/database/ReadState", () => ({ ReadState: () => null }));
+vi.mock("../src/database/RowFilter", () => ({
+  RowsPicker: ({ filter, fixed, onChange }: { filter: { rowIds: string[] }; fixed: (id: string) => boolean; onChange: (filter: object) => void }) => (
+    <menu
+      data-rows={filter.rowIds.join()}
+      data-fixed={filter.rowIds.filter(fixed).join()}
+      onClick={(add: any) => onChange({ rowIds: [...filter.rowIds, add] })}
+    />
+  ),
+}));
+vi.mock("@tanstack/react-query", () => ({
+  useQuery: ({ queryKey, enabled }: { queryKey: [string, string, unknown]; enabled?: boolean }) => ({
+    data: queryKey[0] !== "arrange-preview" ? server.state : enabled ? server.preview(queryKey[2]) : undefined,
+  }),
+  useQueryClient: () => ({ getQueryData: () => server.data, invalidateQueries: () => {}, refetchQueries: async () => {} }),
+}));
+
+const options = ["Bug", "Task"].map((name) => ({ id: name.toLowerCase(), name, color: "gray" }));
+const properties = [
+  { id: "title", name: "Name", type: "title", config: {} },
+  { id: "project", name: "Project", type: "relation", config: { databaseId: "projects" } },
+  { id: "type", name: "Type", type: "select", config: { options } },
+  { id: "browser", name: "Browser", type: "text", config: {} },
+  { id: "done", name: "Done", type: "checkbox", config: {} },
+  { id: "who", name: "Who", type: "person", config: {} },
+] as unknown as DatabaseProperty[];
+const kept = (state: Partial<PresentationState>) => (server.state = { version: 0, document: null, ...state });
+const closed = vi.fn();
+let items: Item[];
+const redraw = () => (items = draw(<ArrangePage databaseId="db" onClose={closed} />));
+const act = async (el: { props: Record<string, any> }, handler: string, event: unknown = {}) => {
+  await el.props[handler](event);
+  await new Promise((resolve) => setTimeout(resolve));
+  redraw();
+};
+const focused = (name: string) => must(items, having("data-focus", name), name);
+const press = (name: string, key: "ArrowUp" | "ArrowDown") => act(focused(`grip-${name}`), "onKeyDown", { key, preventDefault() {} });
+const choose = (el: { props: Record<string, any> }, value: string) => act(el, "onChange", { target: { value } });
+const click = (label: string) =>
+  act(
+    must(items, (el) => el === button(items, label), label),
+    "onClick",
+  );
+const openLine = (id: string) =>
+  act(
+    must(items, (el) => el.tag === "button" && el.props["aria-controls"] === `details-${id}`, id),
+    "onClick",
+  );
+/** Sections with their columns, as the dialog lists them. */
+const outline = () =>
+  findAll(items, having("data-section")).map((section) => [
+    find([section], having("aria-label", "Name of the section"))?.props.placeholder ?? "More",
+    ...findAll([section], having("data-property")).map((line) => line.props["data-property"] as string),
+  ]);
+const applyButton = () => must(items, (el) => el.tag === "button" && text(el).startsWith("Apply to"), "apply");
+const conditionColumn = () => must(items, (el) => el.tag === "select" && text(el).includes("No condition"), "condition");
+const lastSaved = () => (server.saved.at(-1) as [string, string, { baseVersion: number; document: PresentationDocument | null }])[2];
+
+beforeEach(() => {
+  forget();
+  closed.mockClear();
+  server.saved = [];
+  server.preview = () => undefined;
+  let version = 0;
+  server.save = ({ document }) => ({ version: ++version, document });
+  server.data = {
+    id: "db",
+    title: "Issues",
+    properties,
+    rows: Array.from({ length: 240 }, (_, id) => ({ id: String(id) })),
+    people: {},
+    related: { web: { title: "Web", databaseId: "projects" } },
+  };
+  kept({});
+  redraw();
+});
+
+it("starts with the page as it is, and says how many items a change is for", async () => {
+  expect(outline()).toEqual([["Properties", "project", "type", "browser", "done", "who"], ["More"]]);
+  expect(text(applyButton())).toBe("Apply to all 240 items");
+  expect(applyButton().props.disabled).toBe(true);
+  expect(text(items)).not.toContain("Back to standard");
+});
+
+it("orders properties and sections by keyboard, over their borders, and says where they are", async () => {
+  await press("browser", "ArrowUp");
+  expect(outline()[0]).toEqual(["Properties", "project", "browser", "type", "done", "who"]);
+  expect(text(must(items, having("aria-live", "polite"), "live"))).toBe("Browser: Properties, 2 of 5");
+  await click("Add section");
+  const added = arrangedSectionIds().at(-1)!;
+  await choose(focused(`title-${added}`), "Details");
+  await press("who", "ArrowDown");
+  expect(outline()).toEqual([["Properties", "project", "browser", "type", "done"], ["Details", "who"], ["More"]]);
+  await press("who", "ArrowDown");
+  expect(outline().at(-1)).toEqual(["More", "who"]);
+  await press("who", "ArrowUp");
+  await press(added, "ArrowUp");
+  expect(outline()).toEqual([["Details", "who"], ["Properties", "project", "browser", "type", "done"], ["More"]]);
+  await act(applyButton(), "onClick");
+  expect(server.saved[0]).toMatchObject(["PUT", "/databases/db/presentation", { baseVersion: 0 }]);
+  expect(presentationDocumentSchema.safeParse(lastSaved().document).success).toBe(true);
+  expect(closed).toHaveBeenCalledTimes(1);
+});
+const arrangedSectionIds = () =>
+  findAll(items, having("data-section"))
+    .map((el) => el.props["data-section"] as string)
+    .filter((id) => id !== "more");
+
+it("moves without a mouse or keys, and by dragging", async () => {
+  await click("Add section");
+  const added = arrangedSectionIds().at(-1)!;
+  await openLine("done");
+  await choose(focused("section-done"), added);
+  await act(focused("up-done"), "onClick");
+  expect(outline()).toEqual([["Properties", "project", "type", "browser", "who", "done"], ["Properties"], ["More"]]);
+  expect(focused("down-done")).toBeDefined();
+
+  const drag = async (moved: string, over: { props: Record<string, any> }, y: number) => {
+    const event = {
+      dataTransfer: { setData() {} },
+      preventDefault() {},
+      stopPropagation() {},
+      clientY: y,
+      currentTarget: { getBoundingClientRect: () => ({ top: 0, height: 20 }) },
+    };
+    await act(focused(`grip-${moved}`), "onDragStart", event);
+    const id = over.props["data-property"] ?? over.props["data-section"];
+    const target = () => must(items, (el) => el.props["data-property"] === id || el.props["data-section"] === id, id);
+    await act(target(), "onDragOver", event);
+    await act(target(), "onDrop", event);
+  };
+  await drag("who", must(items, having("data-property", "project"), "project"), 2);
+  expect(outline()[0]).toEqual(["Properties", "who", "project", "type", "browser", "done"]);
+  await drag("who", must(items, having("data-property", "type"), "type"), 18);
+  expect(outline()[0]).toEqual(["Properties", "project", "type", "who", "browser", "done"]);
+  await drag(added, must(items, having("data-section"), "section"), 2);
+  expect(arrangedSectionIds()[0]).toBe(added);
+});
+
+it("gives a section or property one condition, and saves only once it has a value", async () => {
+  await openLine("browser");
+  expect(text(items)).toContain("Different by type?");
+  await choose(conditionColumn(), "type");
+  expect(applyButton().props.disabled).toBe(true);
+  expect(text(items)).toContain("Choose at least one value.");
+  const box = (name: string) => must(must(items, (el) => el.tag === "label" && text(el) === name, name).children, having("type", "checkbox"), name);
+  await act(box("Bug"), "onChange");
+  expect(text(items)).toContain("when Type is Bug");
+  expect(applyButton().props.disabled).toBe(false);
+
+  // What a condition asks about can't have one: said, not refused by the server.
+  await openLine("type");
+  expect(text(items)).toContain("Other conditions ask about “Type”");
+  expect(find(items, having("data-condition"))).toBeUndefined();
+
+  const section = arrangedSectionIds()[0]!;
+  await act(
+    must(items, (el) => el.tag === "button" && el.props["aria-controls"] === `details-${section}`, "section"),
+    "onClick",
+  );
+  const offered = findAll([conditionColumn()], (el) => el.tag === "option").map(text);
+  expect(offered).toEqual(["No condition", "Project", "Type", "Done", "Who"]);
+  await choose(conditionColumn(), "project");
+  await act(must(items, having("data-rows"), "rows"), "onClick", "web");
+  await act(applyButton(), "onClick");
+  const document = lastSaved().document!;
+  expect(document.properties).toEqual({ browser: { propertyId: "type", isAnyOf: ["bug"] } });
+  expect(arrangedSections(document)[0]!.when).toEqual({ propertyId: "project", isAnyOf: ["web"] });
+  expect(presentationDocumentSchema.safeParse(document).success).toBe(true);
+});
+
+const stored = (title: string, more: object = {}): PresentationDocument =>
+  ({
+    format: 1,
+    layouts: [
+      {
+        id: "l",
+        name: "",
+        tabs: [
+          {
+            id: "t",
+            name: "",
+            main: [{ id: "s", kind: "properties", title, folded: false, items: [{ propertyId: "type", show: "always" }], ...more }],
+            side: [],
+          },
+        ],
+      },
+    ],
+    properties: {},
+  }) as unknown as PresentationDocument;
+
+it("says before saving in how many views a property goes away, and in how many it stays", async () => {
+  const asked: unknown[] = [];
+  server.preview = (changed) => {
+    asked.push(changed);
+    return { columns: [{ propertyId: "browser", hidden: 3, kept: 1 }] };
+  };
+  const effects = () => text(must(items, having("data-view-effects"), "effects"));
+  await openLine("browser");
+  await choose(conditionColumn(), "type");
+  // No value yet: nothing to tell.
+  expect(effects()).toBe("");
+  const value = (label: string) =>
+    must(
+      findAll(items, (el) => el.tag === "label" && text(el).includes(label)),
+      (el) => el.tag === "input",
+      label,
+    );
+  await act(value("Bug"), "onChange");
+  expect(asked.at(-1)).toEqual([["browser", { propertyId: "type", isAnyOf: ["bug"] }]]);
+  expect(effects()).toBe("Browser: hidden in 3 views · stays visible in 1 view filtered to Bug");
+  server.preview = () => ({ columns: [{ propertyId: "browser", hidden: 1, kept: 0 }] });
+  await act(value("Task"), "onChange");
+  expect(effects()).toBe("Browser: hidden in 1 view");
+  server.preview = () => ({ columns: [{ propertyId: "browser", hidden: 0, kept: 0 }] });
+  redraw();
+  expect(effects()).toBe("");
+});
+
+it("names a row that can't be read as such, and keeps it", async () => {
+  forget();
+  kept({ version: 3, document: stored("Web", { when: { propertyId: "project", isAnyOf: ["secret", "web"] } }) });
+  redraw();
+  expect(text(items)).toContain("when Project is An item you can’t see or Web");
+  await act(
+    must(items, (el) => el.tag === "button" && el.props["aria-controls"] === "details-s", "section"),
+    "onClick",
+  );
+  expect(must(items, having("data-rows"), "rows").props["data-fixed"]).toBe("secret");
+  await choose(focused("title-s"), "Web things");
+  await act(applyButton(), "onClick");
+  expect(arrangedSections(lastSaved().document!)[0]!.when!.isAnyOf).toEqual(["secret", "web"]);
+});
+
+it("lets a person choose when somebody else saved first, and shows theirs until then", async () => {
+  forget();
+  kept({ version: 3, document: stored("Mine") });
+  redraw();
+  // Nothing changed here: simply the newer one.
+  kept({ version: 4, document: stored("Theirs") });
+  redraw();
+  expect(outline()[0]![0]).toBe("Theirs");
+  expect(find(items, having("data-arrange-changed"))).toBeUndefined();
+
+  await choose(focused("title-s"), "Changed");
+  expect(items[0]).toMatchObject({ props: { "data-locked": true } });
+  server.save = () => {
+    kept({ version: 5, document: stored("Newer") });
+    throw new ApiError(409, "presentation_changed", "changed");
+  };
+  await act(applyButton(), "onClick");
+  expect(lastSaved().baseVersion).toBe(4);
+  expect(find(items, having("data-arrange-changed"))).toBeDefined();
+  expect(outline()[0]![0]).toBe("Changed");
+  expect(applyButton().props.disabled).toBe(true);
+  expect(closed).not.toHaveBeenCalled();
+
+  server.save = ({ document }) => ({ version: 6, document });
+  await click("Keep mine and replace it");
+  await act(applyButton(), "onClick");
+  expect(lastSaved()).toMatchObject({ baseVersion: 5 });
+  expect(arrangedSections(lastSaved().document!)[0]!.title).toBe("Changed");
+  expect(closed).toHaveBeenCalledTimes(1);
+
+  // The other way: theirs is loaded, and nothing is left to save.
+  forget();
+  kept({ version: 6, document: stored("Mine") });
+  redraw();
+  await choose(focused("title-s"), "Changed");
+  kept({ version: 7, document: stored("Theirs") });
+  redraw();
+  await click("Load theirs");
+  expect(outline()[0]![0]).toBe("Theirs");
+  expect(applyButton().props.disabled).toBe(true);
+});
+
+it("goes back to the standard page after a second question, and deletes a section without its properties", async () => {
+  forget();
+  kept({ version: 2, document: stored("Web") });
+  redraw();
+  await act(
+    must(items, (el) => el.tag === "button" && el.props["aria-controls"] === "details-s", "section"),
+    "onClick",
+  );
+  await click("Delete section");
+  expect(outline()).toEqual([["More", "project", "type", "browser", "done", "who"]]);
+  await click("Back to standard");
+  expect(server.saved).toEqual([]);
+  expect(text(items)).toContain("Values are kept.");
+  await click("Back to standard");
+  expect(lastSaved()).toEqual({ baseVersion: 2, document: null });
+});
+
+it("says that an arrangement is too large before it is sent", async () => {
+  forget();
+  kept({
+    version: 1,
+    document: stored("Web", { when: { propertyId: "project", isAnyOf: Array.from({ length: 499 }, (_, at) => `row-${at}`.padEnd(64, "x")) } }),
+  });
+  (server.state as PresentationState).document!.properties = Object.fromEntries(
+    Array.from({ length: 6 }, (_, at) => [`gone-${at}`, { propertyId: "project", isAnyOf: Array.from({ length: 480 }, (_, n) => `row-${n}`.padEnd(64, "x")) }]),
+  );
+  redraw();
+  expect(text(items)).not.toContain("too large");
+  await choose(focused("title-s"), "x");
+  expect(text(items)).toContain("too large to save");
+  expect(applyButton().props.disabled).toBe(true);
+});

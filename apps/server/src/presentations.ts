@@ -1,7 +1,8 @@
 import { atLeast, t, type PageRole } from "@nibloft/shared";
 import { conditionsOf, sectionsOf } from "@nibloft/shared/narrow-database";
-import { canControl, type PresentationDocument, type PresentationState } from "@nibloft/shared/presentation";
+import { canControl, type PresentationDocument, type PresentationPreview, type PresentationState } from "@nibloft/shared/presentation";
 import { and, eq, inArray } from "drizzle-orm";
+import { conditionEffects, settleViews } from "./conditional-columns.js";
 import { listProperties, liveRowOf } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { databasePresentations, databaseViews, pages } from "./db/schema.js";
@@ -136,7 +137,16 @@ export function savePresentation(
     .values({ databaseId, ...next })
     .onConflictDoUpdate({ target: databasePresentations.databaseId, set: next })
     .run();
+  settleViews(db, userId, databaseId, stored.document, next.document);
   return { version: next.version, document: next.document };
+}
+
+/** What saving the document would do to the database's views. For those who may save it; changes nothing. */
+export function previewPresentation(db: DbLike, userId: string, databaseId: string, document: PresentationDocument): PresentationPreview {
+  requireDatabase(db, userId, databaseId, "editor", { structure: true });
+  const stored = storedPresentation(db, databaseId).document;
+  checkReferences(db, userId, databaseId, document, stored);
+  return { columns: conditionEffects(db, userId, databaseId, stored, document) };
 }
 
 /** The databases whose views stand on the pages of this one's rows. */

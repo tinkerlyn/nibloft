@@ -48,11 +48,16 @@ export function RowsPicker({
   prop,
   filter,
   onChange,
+  max = FILTER_MAX_ROWS,
+  fixed,
 }: {
   data: DatabaseData;
   prop: DatabaseProperty;
-  filter: ViewFilter;
+  filter: Pick<ViewFilter, "propertyId" | "operator" | "value" | "rowIds">;
   onChange: (f: ViewFilter) => void;
+  max?: number;
+  /** Chosen rows that can't be taken off here. */
+  fixed?: (id: string) => boolean;
 }) {
   const qc = useQueryClient();
   const [query, setQuery] = useState("");
@@ -83,7 +88,7 @@ export function RowsPicker({
       type="button"
       role="option"
       aria-selected={ids.includes(id)}
-      disabled={!ids.includes(id) && ids.length >= FILTER_MAX_ROWS}
+      disabled={ids.includes(id) ? fixed?.(id) : ids.length >= max}
       className={choice}
       onClick={() => toggle(id, row)}
     >

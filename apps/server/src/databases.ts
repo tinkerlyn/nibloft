@@ -68,7 +68,8 @@ import { effectivePolicy, workspaceScope } from "./policy.js";
 import { tidying } from "./row-changes.js";
 import type { PageMeta } from "./pages.js";
 import { currentLocale, t } from "@nibloft/shared";
-import { narrowDatabase } from "@nibloft/shared/narrow-database";
+import { conditionsOf, narrowDatabase } from "@nibloft/shared/narrow-database";
+import type { ShowWhen } from "@nibloft/shared/presentation";
 import { holdsOne } from "@nibloft/shared/property-meanings";
 import { rowKeyText, type RowKeys } from "@nibloft/shared/row-keys";
 import { storedPresentation } from "./stored-presentation.js";
@@ -346,7 +347,8 @@ export function loadDecided(db: Db, page: PageMeta, role: PageRole, canRead: Can
   const views = linked ? ensureLinkedViews(db, page.id, linked) : listViews(db, page.id);
   if (views.some((v) => v.type === "gallery")) addImagePreviews(db, rows);
   const { related, rollupTargets, undecided } = enrichRows(db, properties, rows, canRead, { project });
-  Object.assign(related, namedInFilters(db, properties, views, canRead, related, linked?.pageId));
+  const conditions = conditionsOf(storedPresentation(db, page.id).document);
+  Object.assign(related, namedInFilters(db, properties, views, canRead, related, linked?.pageId, conditions));
   const people = collectPeople(db, properties, rows, rollupTargets);
   const templates = listRowTemplates(db, page.id);
   const defaultTemplateId = templates.some((t) => t.id === page.defaultTemplateId) ? page.defaultTemplateId : null;
@@ -357,7 +359,8 @@ export function loadDecided(db: Db, page: PageMeta, role: PageRole, canRead: Can
 /**
  * The rows that filters of views name by their ids, with their titles, and the page the views lie on if a relation can
  * name it: those of them this reader can read, without those in `known`. A filter that names another one doesn't say
- * whether it is hidden, in the trash or gone. `numbered` hears of the number of each, and of its column as this reader gets it.
+ * whether it is hidden, in the trash or gone. `conditions`: of the arrangement of the rows' pages, for its editor.
+ * `numbered` hears of the number of each, and of its column as this reader gets it.
  */
 export function namedInFilters(
   db: DbLike,
@@ -366,6 +369,7 @@ export function namedInFilters(
   canRead: CanRead,
   known: Record<string, RelatedRow>,
   page?: string,
+  conditions: readonly ShowWhen[] = [],
   numbered?: (rowId: string, column: DatabaseProperty, number: CellValue) => void,
 ): Record<string, RelatedRow> {
   const wanted = new Map<string, Set<string>>();
@@ -377,6 +381,10 @@ export function namedInFilters(
   for (const f of views.flatMap((view) => viewFilters(view.config))) {
     const databaseId = relations.get(f.propertyId);
     if (databaseId) for (const id of f.rowIds ?? []) want(databaseId, id);
+  }
+  for (const { propertyId, isAnyOf } of conditions) {
+    const databaseId = relations.get(propertyId);
+    if (databaseId) for (const id of isAnyOf) want(databaseId, id);
   }
   if (page) for (const databaseId of relations.values()) want(databaseId, page);
   const named: Record<string, RelatedRow> = {};

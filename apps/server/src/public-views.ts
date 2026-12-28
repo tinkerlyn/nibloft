@@ -36,7 +36,7 @@ import {
   type ViewFilter,
   type ViewOwner,
 } from "@nibloft/shared";
-import { hiddenProperties } from "@nibloft/shared/presentation";
+import { arrangePage, type ArrangedSection } from "@nibloft/shared/page-arrangement";
 import type { ProseMirrorNode } from "./collab.js";
 import type { Db, DbLike } from "./db/index.js";
 import { databaseViews, pages, publicLinks, users } from "./db/schema.js";
@@ -119,10 +119,15 @@ function chosenViews<T extends { id: string }>(link: PublicLink, databaseId: str
   return chosen ? views.filter((v) => chosen.includes(v.id)) : views;
 }
 
-/** Columns a view shows: those not hidden, and those it needs to group its rows or place them in time. */
+/**
+ * Columns a view shows: those not hidden, and those it needs to group its rows or place them in time. One that only its
+ * condition hides (`auto`) is published where the condition holds: on the page of such a row. The view itself still hides it.
+ */
 export function shownColumns(view: DatabaseViewInfo, properties: DatabaseProperty[]): Set<string> {
   const { config, type } = view;
-  const shown = new Set(orderedColumns(properties, config.columns).flatMap(({ prop, col }) => (col.hidden && prop.type !== "title" ? [] : [prop.id])));
+  const shown = new Set(
+    orderedColumns(properties, config.columns).flatMap(({ prop, col }) => (col.hidden && !col.auto && prop.type !== "title" ? [] : [prop.id])),
+  );
   const grouped = (id: string | null | undefined) => properties.find((p) => p.id === id && canGroupBy(p.type))?.id;
   const placed = type === "calendar" || type === "timeline" ? calendarDateProp(properties, config.dateProperty)?.id : undefined;
   const groups =
@@ -516,11 +521,30 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
     return document;
   };
   /**
-   * Columns that the presentation document hides on a row (its conditions). Unlike in the app they are not sent, nor read by
-   * the formulas and rollups that are. `values`: the cells as they are stored, before what visitors can't see is taken out.
+   * Columns that the presentation document hides on a row: by a condition, of the column, its section or the layout, or always
+   * ("never"). Unlike in the app they are not sent, on the row's page and in tables alike, nor read by the formulas and
+   * rollups that are. Which rows a view shows and in what order is still worked out with them (`evaluateViews`): its
+   * author chose that, and it was so before the page was arranged. Nothing that is sent names their values.
+   * `values`: the cells as they are stored, before what visitors can't see is taken out.
    */
-  const hiddenOf = (databaseId: string, properties: DatabaseProperty[], values: DatabaseRow["values"]): ReadonlySet<string> =>
-    hiddenProperties(documentOf(databaseId), properties, values, false);
+  const hiddenOf = (databaseId: string, properties: DatabaseProperty[], values: DatabaseRow["values"]): ReadonlySet<string> => {
+    const document = documentOf(databaseId);
+    const { hidden } = document ? arrangePage({ document, properties, values, gone: false }) : { hidden: [] };
+    return new Set(hidden.flatMap(({ propertyId, reason }) => (reason === "empty" ? [] : [propertyId])));
+  };
+  /**
+   * Whether a hidden column holds when a row was made or last changed: the row then says neither. A row nobody has changed
+   * was last edited when it was made, so one of the two would tell the other.
+   */
+  const hidesTimes = (properties: DatabaseProperty[], hidden: ReadonlySet<string>) =>
+    properties.some((p) => (p.type === "created_time" || p.type === "last_edited_time") && hidden.has(p.id));
+  /** Whether visitors learn when a row was made and changed. Of a link to views, only the columns say so. */
+  const showsTimes = (databaseId: string, page: Parameters<typeof toRow>[0]): boolean => {
+    if (!link.wholeDatabases) return false;
+    if (!documentOf(databaseId)) return true;
+    const all = listProperties(db, databaseId);
+    return !hidesTimes(all, hiddenOf(databaseId, all, toRow(page, all).values));
+  };
   const concealIn =
     (sourceId: string): ProjectRow =>
     (row, properties, databaseId = sourceId) => {
@@ -596,13 +620,20 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
     const all = listProperties(db, databaseId);
     const columns = columnsOf(databaseId, page.id);
     const row = toRow(page, all);
+    const stored = { ...row.values };
     const { related, rollupTargets } = enrichRows(db, all, [row], canRead, { project: concealIn(databaseId) });
     const properties = all.filter(
       (p) => (!columns || columns.has(p.id)) && (page.propertiesView !== "filled" || p.type === "title" || cellHasValue(p, row.values[p.id])),
     );
     const shown = new Set(properties.map((p) => p.id));
     const cells = [{ values: only(row.values, (id) => shown.has(id)) }];
+    const document = documentOf(databaseId);
+    // A value visitors don't get (a link to a row that isn't published) counts as none. What is hidden isn't told.
+    const hasValue = (p: { id: string; type: DatabaseProperty["type"] }) => cellHasValue(p, row.values[p.id]);
+    const sections: ArrangedSection[] | null =
+      document && arrangePage({ document, properties: all, elsewhere: (id) => !shown.has(id), values: stored, gone: false, hasValue }).sections;
     return {
+      ...(sections && { sections }),
       properties: columnsIn(properties, cells),
       values: cells[0]!.values,
       keys: onlyKeys(row.keys, (id) => shown.has(id)),
@@ -653,6 +684,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
         const shown = (id: string) => !hidden.get(row.id)!.has(id);
         row.values = only(row.values, shown);
         row.keys = onlyKeys(row.keys, shown);
+        if (hidesTimes(all, hidden.get(row.id)!)) row.createdAt = row.updatedAt = "";
         continue;
       }
       // When a row was made and changed are columns too: told only by those.
@@ -661,13 +693,19 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
       row.values = only(row.values, shown);
       row.keys = onlyKeys(row.keys, shown);
     }
+    // From the cells that are sent: also what the arrangement of a row hides says nothing here.
     const blockers = blockersIn(all, rows);
-    const columns = columnsIn(properties, rows);
-    // A board has a column for each option, those without a row too.
+    // Hidden on every row, a column would only tell that it is there.
+    const nowhere = (id: string) => rows.length > 0 && rows.every((row) => hidden.get(row.id)!.has(id));
+    const columns = columnsIn(
+      properties.filter((p) => !nowhere(p.id)),
+      rows,
+    );
+    // A board has a column for each option, those without a row too: not where some row has one that isn't shown.
     for (const { view } of views) {
       const group = view.type === "board" ? boardGroupProp({ properties: all }, view) : undefined;
       const column = columns.find((p) => p.id === group?.id);
-      if (column) column.config = publicProperty(group!).config;
+      if (column && !rows.some((row) => hidden.get(row.id)!.has(column.id))) column.config = publicProperty(group!).config;
     }
     const ctx: ViewContext = { properties: columns, rows, people: {}, related, rollupTargets };
     const byId = new Map(rows.map((r) => [r.id, r]));
@@ -685,7 +723,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
       rows,
       people: {},
       related: relatedIn(rows, related),
-      rollupTargets: targetsIn(properties, rollupTargets, rows),
+      rollupTargets: targetsIn(columns, rollupTargets, rows),
       templates: [],
       defaultTemplateId: null,
       ...(blockers && { blockers }),
@@ -699,7 +737,18 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
   const know = (databaseId: string, views: Map<string, EvaluatedView>) => {
     if (!authorLost(db, link, databaseId)) evaluated.set(databaseId, views);
   };
-  return { know, viewsOf, inScope, allows, contentOf: (content: ProseMirrorNode) => contentOf(content), columnsOf, showsColumn, rowCells, database };
+  return {
+    know,
+    viewsOf,
+    inScope,
+    allows,
+    contentOf: (content: ProseMirrorNode) => contentOf(content),
+    columnsOf,
+    showsColumn,
+    showsTimes,
+    rowCells,
+    database,
+  };
 }
 
 /**
@@ -724,7 +773,7 @@ function publicConfig(view: DatabaseViewInfo, all: DatabaseProperty[], ctx: View
   }
   return {
     ...config,
-    ...(columns && { columns: columns.filter((c) => sent.has(c.propertyId)) }),
+    ...(columns && { columns: columns.flatMap(({ auto: _auto, placed: _placed, ...c }) => (sent.has(c.propertyId) ? [c] : [])) }),
     ...(calculations && {
       calculations: Object.fromEntries(Object.entries(calculations).filter(([id]) => sent.has(id) && !columns?.some((c) => c.propertyId === id && c.hidden))),
     }),

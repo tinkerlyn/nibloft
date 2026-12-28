@@ -48,7 +48,8 @@ What a column is for ("One entry only" and its use by a feature) is not in the a
 the columns and values without it.
 
 How the pages of a database's rows are arranged is not in the archive either, nor in a ZIP export: after an import they
-are standard pages. A backup of the instance has it.
+are standard pages. The archive holds the rows as tables, without views, relations between them and formulas, so the
+conditions would ask about columns that an import doesn't have. A backup of the instance has it.
 
 Which relation gives access to the rows of a database (`access_columns`, not in use yet) is a right, so it is not in the
 archive either: an imported database, like a copied one, gives access through none.

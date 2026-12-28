@@ -205,8 +205,38 @@ section  { id, kind, title, folded, when?, … }
   document.
 - **A layout is not protection.** A property hidden by a condition still reaches people who may read the row. Public
   pages are different: there the server evaluates the conditions and sends only what is visible. A hidden value still
-  decides which rows a public view shows and in which order, though the value itself is never sent: C3.2 decides whether
-  it stays so.
+  decides which rows a public view shows and in which order, because the author of the view chose that. That holds for
+  `$blocked` too, which reads the status of *other* rows: a view filtered on it shows which rows are blocked though the
+  status and the links are hidden. Nothing that would print a hidden value is sent: no cell, file, group heading or
+  result of a formula, and the mark "blocked" only where the link, the blocker and its status are all sent. Where a column
+  that says when a row was made or last changed is hidden, the row, its page and its drawing carry neither time.
+
+**What it means for a row** is one function, `arrangePage` in `@nibloft/shared/page-arrangement`: the document, the
+columns and the cells of the row give the sections to show and the hidden columns with the reason. The web, the server
+(public pages) and the iPad use it, and nothing else evaluates a condition (`conditionHolds`, `hiddenProperties`, in
+`@nibloft/shared/show-when`). It is given the cells that the reader gets, so that a row they can't read counts for
+nothing. Columns that have another place on the page are left out with `elsewhere`; conditions still ask about them. The
+steps of an editor (move, add a section, limit) are in `@nibloft/shared/arrange-page`. They leave alone what the editor
+doesn't show.
+
+**Tables.** When a column gets a condition and had none, `settleViews` (`apps/server/src/conditional-columns.ts`) hides it
+in every view of the database, linked ones too and whether or not the view lists it, except where a filter that every row
+passes leaves only rows that meet it: a relation "is" with rows of the condition only, a select or status "is", a
+multi-select or person "contains", a checkbox. An older filter on a title counts when every row that it fits is in the
+condition. It is judged when the arrangement is saved, not when a filter changes later. New views start with these
+columns hidden.
+
+- `auto` on a view's column says that the server decides whether it shows. Later saves change only such columns, and those
+  that a view doesn't list. When the condition is removed they come back; with `placed`, to their place and width.
+- *A person's change ends that.* The server compares what a client writes with what is stored (`columnsByHand`): a column
+  that was shown, hidden or resized loses the mark, and no later save touches it. So clients need to know nothing of the
+  marks, may leave them out, and can't set them. `auto: false` in a written entry says that it is somebody's choice though
+  it looks the same: a list of columns from an assistant does that.
+- *A column that was hidden by hand* before it got its condition stays so.
+- *When the controlling column is deleted* or gets a type that can't control, the views show the column again at once, as
+  the pages do.
+- `POST /api/databases/:id/presentation/preview` says before saving in how many views a column goes away and in how many
+  it stays. Views on pages that the person can't read are changed too, but not counted.
 
 **Decisions**
 
@@ -243,8 +273,8 @@ value in it, and an option that a condition names for a row that uses it. Never 
 first row opened from a table would wait for another request (31 ms more on a connection with a delay of 50 ms). A row
 opened by its address asks for it at the same time as for its cells, which costs nothing. The event
 `{ type: "presentation", pageId, databaseId }` tells of a change; a partial reader gets it, with the id of a row they can
-read, only when their part changed. `presentationQuery` keeps one document for each database, which is right for whole
-readers only. Nothing shows it yet: the first package that does keeps a part (`version: null`) by row.
+read, only when their part changed. Whole readers have one document for each database (`presentationKey`); a part
+(`version: null`) is kept by row and never shown on another (`apps/web/src/database/presentation.ts`).
 
 **iPad.** A frame `{ type: "presentation", databaseId, version, document }` in every copy of a database, with `null`
 when there is none. Changed offline by the command `presentation.update` with the payload `{ databaseId, document }`.

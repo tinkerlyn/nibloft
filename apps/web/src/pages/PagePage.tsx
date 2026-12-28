@@ -82,6 +82,7 @@ import { waitOf } from "../components/WaitingLines";
 import { hasSplitRoom, openInSidePane, usePane, usePaneNarrow } from "../lib/panes";
 import { saveSoon, useEditedText } from "../lib/editedText";
 import { usePageInference } from "../text-inference/usePageInference";
+import { useArrangePage } from "../database/ArrangeItem";
 
 /** A page, by the id in the address (or the one given, for the home page). */
 export function PagePage({ id: given }: { id?: string }) {
@@ -159,6 +160,7 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const inference = usePageInference(page, menu, () => setMenu(null));
+  const arrange = useArrangePage(page, () => setMenu(null));
   const [empty, setEmpty] = useState(false);
   const [blank, setBlank] = useState(false);
   const reportEmpty = useCallback((empty: boolean, blank: boolean) => {
@@ -489,6 +491,7 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
               </div>
             </div>
           )}
+          {arrange.item}
           {documentBody && canWrite && page.kind === "page" && !page.home && (
             <label className="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800">
               {t("template.pageToggle")}
@@ -561,6 +564,7 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
       {moving && <PageMove page={page} onClose={() => setMoving(false)} />}
       {printing && <PrintDialog allowed={canReleaseContent} onClose={() => setPrinting(false)} />}
       {inference.dialog}
+      {arrange.dialog}
     </div>
   );
 }

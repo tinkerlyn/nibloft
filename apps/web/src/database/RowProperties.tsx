@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   atLeast,
@@ -9,6 +10,7 @@ import {
   type PropertiesView,
   type SelectOption,
 } from "@nibloft/shared";
+import { arrangePage } from "@nibloft/shared/page-arrangement";
 import { api } from "../lib/api";
 import { isLost } from "../lib/busy-read";
 import { isQueuedPageHeld, useOfflineQueue, withQueuedRow } from "../lib/offline";
@@ -17,10 +19,13 @@ import { Cell } from "./Cell";
 import { cellMutation, dbKey, rowFromDatabase, rowKey, rowQuery, useCellEdits, type RowData } from "./hooks";
 import { PropertyIcon } from "./icons";
 import { newOption } from "./OptionPicker";
+import { usePresentation } from "./presentation";
+import { HiddenProperties, PropertySections } from "./PropertySections";
 import { t } from "@nibloft/shared";
 import { ReadState } from "./ReadState";
 import { RowStructure } from "./subItems";
 import { DatabasePluginWorkspace, usePluginResourceWorkspace } from "../plugins/resourceScope";
+import { useEditedProperty } from "./useEditedProperty";
 
 /**
  * Name of a property in the list of an opened row. A long name goes on a second line, and past that the whole name
@@ -39,7 +44,8 @@ export function PropertyLabel({ prop }: { prop: DatabaseProperty }) {
 
 /**
  * Property list shown above the content of a database row opened as a page. `view` (chosen per row in its page menu)
- * shows them all, only those with a value, or none.
+ * shows them all, only those with a value, or none, of what the arrangement of the database's rows leaves
+ * (`arrangePage`). Without an arrangement they stand in one list, in the database's order.
  */
 export function RowProperties({
   databaseId,
@@ -58,7 +64,8 @@ export function RowProperties({
   const { pending } = useOfflineQueue();
   const withEdits = useCellEdits(databaseId);
   // Values on their way to the server, or changed offline, show until the server has them.
-  const laid = withEdits || pending ? (d: RowData) => ({ ...d, row: withQueuedRow(databaseId, withEdits ? withEdits(d.row, d.properties) : d.row) }) : undefined;
+  const laid =
+    withEdits || pending ? (d: RowData) => ({ ...d, row: withQueuedRow(databaseId, withEdits ? withEdits(d.row, d.properties) : d.row) }) : undefined;
   const q = useQuery({
     ...rowQuery(databaseId, rowId),
     // Opened from a view of its database: what that view has shows until the answer.
@@ -68,62 +75,104 @@ export function RowProperties({
 
   const update = useMutation(cellMutation(qc, databaseId));
 
+  const { edited, busy, watch } = useEditedProperty();
+  const presentation = usePresentation(databaseId, rowId);
+  // Sections that change places while somebody types would take the field away: the new arrangement waits for the end of it.
+  const [arrangement, setArrangement] = useState(presentation);
+  if (arrangement !== presentation && !(busy && arrangement !== undefined)) setArrangement(presentation);
+  // For this visit of the page: another row starts without them.
+  const [opened, setOpened] = useState<string | null>(null);
+
   if (view === "hidden" || isQueuedPageHeld(rowId)) return null;
   // While it loads nothing is shown: many rows have no properties to show.
   // What a view had of it stays when the server couldn't answer.
   const kept = q.error && !isLost(q.error) ? rowFromDatabase(qc, databaseId, rowId) : undefined;
   const data = q.data ?? (kept && laid ? laid(kept) : kept);
   if (!data) return q.failureReason ? <ReadState read={q} lost={null} lines={2} className="mt-4" /> : null;
+  // Asked for along with the row: fields that are hidden aren't shown first.
+  if (arrangement === undefined) return null;
   const { properties, row, role, people, related, rollupTargets } = data;
-  const shown = properties.filter((p) => p.type !== "title" && (view === "all" || cellHasValue(p, row.values[p.id])));
+  const wanted = (p: DatabaseProperty) => p.type !== "title" && (view === "all" || cellHasValue(p, row.values[p.id]));
+  const byId = new Map(properties.map((p) => [p.id, p]));
+  const arranged =
+    arrangement && arrangePage({ document: arrangement, properties, values: row.values, keep: edited && !edited.hidden ? edited.propertyId : null });
+  // One that is being filled in among the hidden ones stays there until that is done, though it may show above by now.
+  const heldBelow = edited?.hidden && !arranged?.hidden.some(({ propertyId }) => propertyId === edited.propertyId) ? edited.propertyId : null;
+  const sections = arranged?.sections.flatMap((section) => {
+    const propertyIds = section.propertyIds.filter((id) => id !== heldBelow && (id === edited?.propertyId || wanted(byId.get(id)!)));
+    return propertyIds.length ? [{ ...section, propertyIds }] : [];
+  });
+  const below = new Set(arranged && [...arranged.hidden.map(({ propertyId }) => propertyId), ...(heldBelow ? [heldBelow] : [])]);
+  // In the database's order: an element that changes its place loses the focus.
+  const hidden = properties.filter(({ id }) => below.has(id));
+  const listed = properties.filter(wanted);
   // A row locked on its own keeps its cells too.
   const editable = atLeast(role, "editor") && !locked;
 
-  const createOption = (prop: DatabaseProperty) => async (name: string): Promise<SelectOption> => {
-    const options = prop.config.options ?? [];
-    const o = newOption(name, options);
-    const since = readMark();
-    const { property } = await api<{ property: DatabaseProperty }>(`/databases/${databaseId}/properties/${prop.id}`, {
-      method: "PATCH",
-      body: { config: { ...prop.config, options: [...options, o] } },
-    });
-    // Views of the database kept from before name the new option too.
-    qc.setQueriesData<DatabaseData>(
-      { queryKey: dbKey(databaseId) },
-      (d) => d && { ...d, properties: d.properties.map((p) => (p.id === property.id ? property : p)) },
-    );
-    void qc.invalidateQueries({ queryKey: dbKey(databaseId), predicate: (q) => readSince(q.queryKey, since) });
-    await qc.invalidateQueries({ queryKey: key });
-    return o;
-  };
+  const createOption =
+    (prop: DatabaseProperty) =>
+    async (name: string): Promise<SelectOption> => {
+      const options = prop.config.options ?? [];
+      const o = newOption(name, options);
+      const since = readMark();
+      const { property } = await api<{ property: DatabaseProperty }>(`/databases/${databaseId}/properties/${prop.id}`, {
+        method: "PATCH",
+        body: { config: { ...prop.config, options: [...options, o] } },
+      });
+      // Views of the database kept from before name the new option too.
+      qc.setQueriesData<DatabaseData>(
+        { queryKey: dbKey(databaseId) },
+        (d) => d && { ...d, properties: d.properties.map((p) => (p.id === property.id ? property : p)) },
+      );
+      void qc.invalidateQueries({ queryKey: dbKey(databaseId), predicate: (q) => readSince(q.queryKey, since) });
+      await qc.invalidateQueries({ queryKey: key });
+      return o;
+    };
 
+  const line = (p: DatabaseProperty, isHidden = false) => (
+    <div key={p.id} className="flex items-start gap-2" {...watch(p.id, isHidden)}>
+      <PropertyLabel prop={p} />
+      <div className="min-w-0 flex-1">
+        <Cell
+          prop={p}
+          value={row.values[p.id] ?? null}
+          shownKey={row.keys?.[p.id]}
+          rowId={row.id}
+          databaseId={databaseId}
+          people={people}
+          related={related}
+          rollupTarget={rollupTargets[p.id]}
+          editable={editable}
+          variant="panel"
+          onChange={(value, pluginId) => update.mutate({ rowId, propId: p.id, value, pluginId })}
+          onCreateOption={createOption(p)}
+        />
+      </div>
+    </div>
+  );
   // With every property empty and "only those with a value", no line is left under the title.
   return (
     <DatabasePluginWorkspace.Provider value={workspaceId ?? null}>
-    <div className={shown.length ? "mt-4 space-y-0.5 border-b border-neutral-200 pb-4 text-sm dark:border-neutral-800" : ""} aria-label={t("row.properties")}>
-      {shown.map((p) => (
-        <div key={p.id} className="flex items-start gap-2">
-          <PropertyLabel prop={p} />
-          <div className="min-w-0 flex-1">
-            <Cell
-              prop={p}
-              value={row.values[p.id] ?? null}
-              shownKey={row.keys?.[p.id]}
-              rowId={row.id}
-              databaseId={databaseId}
-              people={people}
-              related={related}
-              rollupTarget={rollupTargets[p.id]}
-              editable={editable}
-              variant="panel"
-              onChange={(value, pluginId) => update.mutate({ rowId, propId: p.id, value, pluginId })}
-              onCreateOption={createOption(p)}
-            />
-          </div>
-        </div>
-      ))}
-      {(subItemProps(properties) || dependencyProps(properties)) && <RowStructure databaseId={databaseId} rowId={rowId} />}
-    </div>
+      <div
+        className={
+          (sections ? sections.length + hidden.length : listed.length)
+            ? "mt-4 space-y-0.5 border-b border-neutral-200 pb-4 text-sm dark:border-neutral-800"
+            : ""
+        }
+        aria-label={t("row.properties")}
+      >
+        {sections ? (
+          <PropertySections databaseId={databaseId} sections={sections}>
+            {(id) => line(byId.get(id)!)}
+          </PropertySections>
+        ) : (
+          listed.map((p) => line(p))
+        )}
+        <HiddenProperties count={hidden.length} open={opened === rowId} onToggle={() => setOpened(opened === rowId ? null : rowId)}>
+          {hidden.map((p) => line(p, true))}
+        </HiddenProperties>
+        {(subItemProps(properties) || dependencyProps(properties)) && <RowStructure databaseId={databaseId} rowId={rowId} />}
+      </div>
     </DatabasePluginWorkspace.Provider>
   );
 }

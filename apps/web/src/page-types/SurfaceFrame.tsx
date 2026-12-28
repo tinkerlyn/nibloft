@@ -1,4 +1,5 @@
 import { usePageInference } from "../text-inference/usePageInference";
+import { useArrangePage } from "../database/ArrangeItem";
 import { surfacePalette } from "@nibloft/shared";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
@@ -94,6 +95,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   const [moving, setMoving] = useState(false);
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   const inference = usePageInference(page, menu, () => setMenu(null), true);
+  const arrange = useArrangePage(page, () => setMenu(null));
   const parent = usePage(page.parentId ?? "", !!menu && canCopyType && !canOrganiseSpace).data;
   const canDuplicate = canCopyType && (canOrganiseSpace || (!!page.parentId && atLeast(parent?.role, "editor")));
   const [error, setError] = useState<unknown>(null);
@@ -429,6 +431,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
       <div className="min-h-0 min-w-0 flex-1">{children}</div>
 
       {inference.dialog}
+      {arrange.dialog}
       {menu && (
         <Popover anchor={menu} onClose={() => setMenu(null)} width={278}>
           <div role="menu" aria-label={t("page.options")} data-page-menu>
@@ -456,6 +459,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
                 {t("common.rename")}
               </PageMenuItem>
             )}
+            {arrange.item}
             {canManage && canOrganiseSpace && page.kind !== "row" && (
               <PageMenuItem icon={<CornerUpRight size={15} />} onClick={() => run(() => setMoving(true))}>
                 {t("page.moveTo")}

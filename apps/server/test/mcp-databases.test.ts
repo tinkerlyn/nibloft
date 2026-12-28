@@ -357,6 +357,46 @@ describe("building a tracker through MCP alone", () => {
     await client.close();
   });
 
+  it("leaves the columns with a condition to their condition, except those of a list it was given", async () => {
+    const client = await connect(await token(boris, [personal]));
+    const items = await done(client, "create_database", {
+      spaceId: personal,
+      title: "Items",
+      titleColumn: "Task",
+      columns: [
+        { name: "Kind", type: "select", options: ["Bug", "Idea"] },
+        { name: "Browser", type: "text" },
+        { name: "Notes", type: "text" },
+      ],
+    });
+    const url = `/api/databases/${items.id}`;
+    const { database } = (await boris.get(url)).json() as { database: DatabaseData };
+    const [kind, browser] = ["Kind", "Browser"].map((name) => database.properties.find((p) => p.name === name)!);
+    const save = async (limited: boolean) => {
+      const { version } = (await boris.get(`${url}/presentation`)).json();
+      const properties = limited ? { [browser!.id]: { propertyId: kind!.id, isAnyOf: [kind!.config.options![0]!.id] } } : {};
+      expect((await boris.put(`${url}/presentation`, { baseVersion: version, document: { format: 1, layouts: [], properties } })).statusCode).toBe(200);
+    };
+    const hidden = async () => {
+      const { views } = ((await boris.get(url)).json() as { database: DatabaseData }).database;
+      return Object.fromEntries(views.map(({ name, config }) => [name, !!config.columns?.find((c) => c.propertyId === browser!.id)?.hidden]));
+    };
+    await save(true);
+    const [table] = database.views;
+    const sorts = [{ column: "Notes" }];
+    await done(client, "create_view", { databaseId: items.id, name: "Made", sorts });
+    await done(client, "update_view", { databaseId: items.id, view: table!.id, sorts });
+    for (const name of ["Listed", "Left out"]) await done(client, "create_view", { databaseId: items.id, name });
+    await done(client, "update_view", { databaseId: items.id, view: "Listed", columns: ["Browser", "Notes"] });
+    await done(client, "update_view", { databaseId: items.id, view: "Left out", columns: ["Notes"] });
+    expect(await hidden()).toEqual({ [table!.name]: true, Made: true, Listed: false, "Left out": true });
+    await save(true);
+    expect(await hidden()).toEqual({ [table!.name]: true, Made: true, Listed: false, "Left out": true });
+    await save(false);
+    expect(await hidden()).toEqual({ [table!.name]: false, Made: false, Listed: false, "Left out": true });
+    await client.close();
+  });
+
   it("builds the small tracker of docs/MCP.md, call by call", async () => {
     const client = await connect(await token(boris, [personal]));
     const projects = await done(client, "create_database", { spaceId: personal, title: "Projects", titleColumn: "Project", columns: [{ name: "Key", type: "text" }] });

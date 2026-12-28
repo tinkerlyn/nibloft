@@ -327,7 +327,7 @@ describe("what is loaded", () => {
 
   it("a row in none of the lists, with its properties unless its database has them", async () => {
     await warm("/page/row");
-    expect(paths()).toEqual(["/databases/db/rows/row", "/pages/row", "/pages/row/backlinks", "/pages/row/comments"]);
+    expect(paths()).toEqual(["/databases/db/presentation?row=row", "/databases/db/rows/row", "/pages/row", "/pages/row/backlinks", "/pages/row/comments"]);
     qc.removeQueries({ queryKey: keys.page("row") });
     qc.removeQueries({ queryKey: ["database-row"] });
     qc.setQueryData(["database", "db"], { id: "db", role: "owner", rows: [{ ...unlisted.row }], properties: [] } as unknown as DatabaseData);

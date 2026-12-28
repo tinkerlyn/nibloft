@@ -13,6 +13,7 @@ import {
 } from "@nibloft/shared/link-kinds";
 import { LINK_ROLES, type LinkRole } from "@nibloft/shared/property-meanings";
 import { and, eq, max } from "drizzle-orm";
+import { settleControlled } from "./conditional-columns.js";
 import { listProperties, listRowPages } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { databaseProperties, pages } from "./db/schema.js";
@@ -36,7 +37,8 @@ const NAMES = {
 } as const satisfies Record<LinkRole, string>;
 
 /** Carries out `PUT /api/databases/:id/structure`, in the caller's transaction. */
-export function setStructure(tx: DbLike, databaseId: string, { adopt, ...kinds }: SetStructure) {
+export function setStructure(tx: DbLike, userId: string, databaseId: string, { adopt, ...kinds }: SetStructure) {
+  const before = listProperties(tx, databaseId);
   tidying("column", () => {
     for (const kind of Object.keys(LINK_KINDS) as LinkKind[]) {
       const enabled = kinds[kind];
@@ -44,6 +46,9 @@ export function setStructure(tx: DbLike, databaseId: string, { adopt, ...kinds }
     }
     if (adopt) adoptColumn(tx, databaseId, adopt.propertyId, adopt.role);
   });
+  const left = new Set(listProperties(tx, databaseId).map(({ id }) => id));
+  const gone = before.flatMap(({ id }) => (left.has(id) ? [] : [id]));
+  if (gone.length) settleControlled(tx, userId, databaseId, gone);
 }
 
 /** Adds the columns of a kind (nothing when they are there), or removes them with their values. */

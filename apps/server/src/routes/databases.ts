@@ -23,7 +23,7 @@ import {
   type DatabaseData,
   type DatabaseProperty,
 } from "@nibloft/shared";
-import { presentationInput } from "@nibloft/shared/presentation";
+import { presentationInput, presentationPreviewInput } from "@nibloft/shared/presentation";
 import { setStructureInput } from "@nibloft/shared/link-kinds";
 import { numberBySchema, setPropertyMeaningInput } from "@nibloft/shared/property-meanings";
 import { wishedKeysInput, type KeyImportPreview, type RefusedKey } from "@nibloft/shared/row-keys";
@@ -86,7 +86,7 @@ import {
 import { creationReceipt, declaredPageType, findCreation, readCreationKey, recordCreation } from "../page-creation.js";
 import { readRow } from "../narrowing.js";
 import { publishedViewIds } from "../public-views.js";
-import { presentationFor, readPresentation, savePresentation } from "../presentations.js";
+import { presentationFor, previewPresentation, readPresentation, savePresentation } from "../presentations.js";
 import { setStructure } from "../link-kinds.js";
 import { previewNumbering } from "../numbering.js";
 import { setPropertyMeaning } from "../property-meanings.js";
@@ -317,7 +317,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     const input = parseBody(setStructureInput, req.body);
     requireDatabase(db, user.id, req.params.id, "editor", { structure: true });
-    recordChanges(db, requestChange(req), () => setStructure(db, req.params.id, input));
+    recordChanges(db, requestChange(req), () => setStructure(db, user.id, req.params.id, input));
     return { properties: listProperties(db, req.params.id) };
   });
 
@@ -384,6 +384,11 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const input = parseBody(presentationInput, req.body);
     return db.transaction((tx) => savePresentation(tx, user.id, req.params.id, input), { behavior: "immediate" });
   });
+
+  // What saving it would do to the views: changes nothing.
+  app.post<{ Params: { id: string } }>("/:id/presentation/preview", async (req) =>
+    previewPresentation(db, requireUser(req).id, req.params.id, parseBody(presentationPreviewInput, req.body).document),
+  );
 
   app.get<{ Params: { id: string; rowId: string } }>("/:id/rows/:rowId", async (req) =>
     app.reads.member(

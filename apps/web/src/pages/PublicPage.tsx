@@ -11,6 +11,8 @@ import { PublicContent } from "../editor/PublicContent";
 import { ReadState } from "../database/ReadState";
 import { ReadOnlyCell } from "../database/Cell";
 import { PropertyLabel } from "../database/RowProperties";
+import { PropertySections } from "../database/PropertySections";
+import type { ArrangedSection } from "@nibloft/shared/page-arrangement";
 import { PublicDatabase } from "../database/DatabaseBlockView";
 import { cellHasValue, hasDocumentBody, t } from "@nibloft/shared";
 import { MobileBar, SidebarLayout } from "../components/SidebarLayout";
@@ -211,6 +213,8 @@ function PublicSurface({ code, ...props }: PublicSurfaceProps & { code: PublicSu
 
 interface PublicRow {
   properties: DatabaseProperty[];
+  /** How the row's page is arranged, of what is sent. Absent: one list. */
+  sections?: ArrangedSection[];
   values: Record<string, CellValue>;
   keys?: RowKeys;
   related: Record<string, RelatedRow>;
@@ -221,22 +225,34 @@ function PublicRowProperties({ row, token, rowId, view }: { row: PublicRow; toke
   // The row's own choice in its page menu: all its properties, only those with a value, or none.
   const shown = row.properties.filter((p) => p.type !== "title" && view !== "hidden" && (view === "all" || cellHasValue(p, row.values[p.id])));
   if (!shown.length) return null;
+  const line = (p: DatabaseProperty) => (
+    <div key={p.id} className="flex items-start gap-2">
+      <PropertyLabel prop={p} />
+      <div className="min-w-0 flex-1">
+        <ReadOnlyCell
+          data={{ ...row, people: {} }}
+          prop={p}
+          row={{ id: rowId, values: row.values, keys: row.keys }}
+          rowHref={(id) => `/p/${token}/${id}`}
+          fileUrl={(id) => `/api/public/${token}/attachments/${id}`}
+        />
+      </div>
+    </div>
+  );
+  const byId = new Map(shown.map((p) => [p.id, p]));
+  const sections = row.sections?.flatMap((section) => {
+    const propertyIds = section.propertyIds.filter((id) => byId.has(id));
+    return propertyIds.length ? [{ ...section, propertyIds }] : [];
+  });
   return (
     <div className="mt-4 space-y-0.5 border-b border-neutral-200 pb-4 text-sm dark:border-neutral-800">
-      {shown.map((p) => (
-        <div key={p.id} className="flex items-start gap-2">
-          <PropertyLabel prop={p} />
-          <div className="min-w-0 flex-1">
-            <ReadOnlyCell
-              data={{ ...row, people: {} }}
-              prop={p}
-              row={{ id: rowId, values: row.values, keys: row.keys }}
-              rowHref={(id) => `/p/${token}/${id}`}
-              fileUrl={(id) => `/api/public/${token}/attachments/${id}`}
-            />
-          </div>
-        </div>
-      ))}
+      {sections ? (
+        <PropertySections databaseId="public" sections={sections}>
+          {(id) => line(byId.get(id)!)}
+        </PropertySections>
+      ) : (
+        shown.map(line)
+      )}
     </div>
   );
 }

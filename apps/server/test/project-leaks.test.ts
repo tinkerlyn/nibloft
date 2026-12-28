@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { openBlockers, type DatabaseData, type DatabaseProperty, type DatabaseRow, type MobileDatabaseFrame, type PageRole } from "@nibloft/shared";
+import { arrangePage } from "@nibloft/shared/page-arrangement";
 import fastify, { type FastifyInstance, type LightMyRequestResponse } from "fastify";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getPageRole } from "../src/permissions.js";
@@ -305,6 +306,25 @@ describe.each([
       expect(ok(await searched(tracker, "S").get(`${url}?row=${page.alone}`)).document.properties).toEqual({});
       expect((await searched(tracker, "S").get(`${url}?row=${page.inA}`)).statusCode).toBe(404);
       expect((await searched(tracker, "S").get(url)).statusCode).toBe(404);
+    });
+
+    it("arranges the page from what they get alone, and lets nobody with a part arrange it", async () => {
+      const { column, page } = tracker;
+      for (const [account, id] of [
+        ["S", page.alone],
+        ["E", page.inA],
+        ["G", page.inA],
+      ] as const) {
+        const { row, properties } = await rowFor(account, id);
+        const { document } = ok(await searched(tracker, account).get(`/api/databases/${page.items}/presentation?row=${id}`));
+        const saved = await searched(tracker, account).put(`/api/databases/${page.items}/presentation`, { baseVersion: 0, document });
+        expect(saved.statusCode).toBe(404);
+        const { sections, hidden } = arrangePage({ document, properties, values: row.values });
+        // The line "n hidden properties" counts no column they don't know of.
+        for (const { propertyId } of hidden) expect(properties.map((property) => property.id)).toContain(propertyId);
+        expect(sections[0]!.propertyIds).toEqual([column.area]);
+        expect(JSON.stringify([sections, hidden])).not.toContain(column.ofB);
+      }
     });
 
     it("refuses what isn't offered like something that doesn't exist", async () => {
@@ -920,6 +940,7 @@ describe.each([
         "PUT /api/databases/:id/default-template": [`${at}/default-template`, { templateId: null }],
         "GET /api/databases/:id/presentation": [`${at}/presentation`],
         "PUT /api/databases/:id/presentation": [`${at}/presentation`, { baseVersion: 0, document: null }],
+        "POST /api/databases/:id/presentation/preview": [`${at}/presentation/preview`, { document: { format: 1, layouts: [], properties: {} } }],
         "POST /api/databases/:id/views": [`${at}/views`, { name: "New", type: "table" }],
         "PATCH /api/databases/:id/views/:viewId": [`${at}/views/any`, { name: "Renamed" }],
         "DELETE /api/databases/:id/views/:viewId": [`${at}/views/any`],
