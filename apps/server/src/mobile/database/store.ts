@@ -67,6 +67,8 @@ interface Checkpoint extends Environment {
   frameCount: number;
   /** Of the related databases, what `CanRead.grants` said: a share of some rows that ends is noticed too. */
   permissions: [string, boolean | string][];
+  /** The former projects whose keys the device has because it may read them: a key goes when the project is no longer readable. */
+  projects?: string[];
   revisions: Revisions;
   journal?: string;
   /** Short digests of the column proofs the device has once it applied this. */
@@ -371,7 +373,9 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
       projection = projectDatabase(tx, principal.user.id, selection, scope, now, baseline?.digestAt ?? now);
       compared = compare(projection, new Map(baseline ? savedFrames!.map((entry) => [entry.key, entry]) : []), !baseline);
     }
-    const { permissions, locale, timeZone, evaluatedAt } = projection!;
+    const { permissions, projects, locale, timeZone, evaluatedAt } = projection!;
+    // A slice asks about its own rows only.
+    if (sparse) for (const id of baseline?.projects ?? []) projects.add(id);
     const { changed, operations, removed, operationBytes, indexBytes, rowParents, visibleDependencies, frameCount, delta, full, parentBytes } = compared;
     const digestAt = baseline?.digestAt ?? now;
     const recorded = [...permissions];
@@ -389,6 +393,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
       count: operations.length,
       frameCount,
       permissions: recorded,
+      ...(projects.size && { projects: [...projects] }),
       revisions,
       journal: journalAt,
     };
@@ -495,6 +500,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
       function validate(saved: Checkpoint, cached?: Batch, applied?: string) {
         if (scope.role !== saved.scope.role || scope.canEditViews !== saved.scope.canEditViews) throw reset("grants_changed", generation);
         for (const [id, grants] of saved.permissions) if (canRead.grants(id) !== grants) throw reset("grants_changed", generation);
+        if (saved.projects?.some((id) => !canRead.page(id))) throw reset("grants_changed", generation);
         const live = revisionStamp(tx, principal.user.id, selection, scope, saved.permissions, position);
         const old = cached?.pending ? cached.originalRevisions : saved.revisions;
         if (live.source !== old.source || JSON.stringify(live.dependencies) !== JSON.stringify(old.dependencies)) {
@@ -555,11 +561,11 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
             observeMobileWatermark(db, catalog);
             if (!built.checkpoint.count) {
               // Wire frames stayed equal. Advance the head, including any metadata-only changes, without publishing a new cursor.
-              const { locale, timeZone, revisions, journal } = built.checkpoint;
+              const { locale, timeZone, revisions, journal, projects } = built.checkpoint;
               const pending = built.pending!;
               index.advance(key, applied, pending.delta, pending.changed);
               // The cursor stays, and with it the record of what the device has: this reply can get lost.
-              const advanced = { ...checkpoint, locale, timeZone, revisions, journal };
+              const advanced = { ...checkpoint, locale, timeZone, revisions, journal, projects };
               const proofs = currentProofs(advanced);
               checkpoints.update(applied, principal.sessionId, JSON.stringify(advanced));
               if (batch) batch.checkpoint = advanced;
