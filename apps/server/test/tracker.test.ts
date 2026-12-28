@@ -1,7 +1,8 @@
 import type { CellValue, DatabaseRow } from "@nibloft/shared";
 import { expect, it } from "vitest";
+import { setAccessColumn } from "../src/access-columns.js";
 import { MAX_BYTES, MAX_RELATION_VALUES } from "../src/mobile/database/limits.js";
-import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { Client, inviteUser, makeApp, setupAdmin, usePartialDatabases } from "./helpers.js";
 import { deviceDatabase, responsePage } from "./mobile-database-fixture.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 import { makeTracker, type TrackerDatabase } from "./tracker.js";
@@ -66,6 +67,26 @@ it("makes the same content from the same seed, with texts of the length asked fo
     for (const row of first.rows) expect((row.at(-1) as string).length).toBeGreaterThan(290);
     expect((await make(7)).rows).toEqual(first.rows);
     expect((await make(8)).rows).not.toEqual(first.rows);
+  } finally {
+    await app.close();
+  }
+});
+
+it("shares single projects with accounts outside the space, ready for access that follows the project", { timeout: 60_000 }, async () => {
+  const app = await makeApp();
+  try {
+    const admin = await setupAdmin(app);
+    const outside = await inviteUser(app, admin, { name: "Outside", email: "outside@example.test", password: "outside-password" });
+    const { items, projects } = await makeTracker(admin, { items: 40, projects: 4, shared: [{ client: outside, projects: 2, role: "commenter" }] });
+    const status = async (id: string) => (await outside.get(`/api/pages/${id}`)).statusCode;
+    expect(await Promise.all(projects.rows.map(status))).toEqual([200, 200, 404, 404]);
+    expect(await Promise.all(items.rows.map(status))).toEqual(items.rows.map(() => 404));
+    usePartialDatabases();
+    const owner = await admin.id();
+    app.db.transaction((tx) => setAccessColumn(tx, owner, items.id, items.columns.Project!));
+    const inShared = (await rowsOf(admin, items)).map(({ values }) => projects.rows.indexOf((values[items.columns.Project!] as string[])[0]!) < 2);
+    expect(new Set(inShared).size).toBe(2);
+    expect(await Promise.all(items.rows.map(status))).toEqual(inShared.map((shared) => (shared ? 200 : 404)));
   } finally {
     await app.close();
   }

@@ -114,14 +114,23 @@ it("gives somebody with one row their part, and nothing at all when a hidden par
   expect((await read("projection", { databaseId: made.db })).statusCode).toBe(404);
   const first = await collect(read, selector);
   expect(frameOf(first.frames)).toEqual({ type: "presentation", databaseId: made.db, version: null, document: null });
-  ok(await browser(0, shownFor(made.secret)));
-  const hidden = responsePage(await read("changes", selector, first.page.cursor));
-  expect(hidden.changes).toEqual([]);
-  ok(await browser(1, shownFor(made.open, made.secret)));
-  const seen = responsePage(await read("changes", selector, hidden.cursor));
+  const forSecret = { ...named("Of the secret project").layouts[0]!, when: { propertyId: made.project, isAnyOf: [made.secret] } };
+  ok(await browser(0, { ...shownFor(made.open), layouts: [forSecret] }));
+  const seen = responsePage(await read("changes", selector, first.page.cursor));
   expect(seen.changes).toEqual([
     { op: "upsert", key: "presentation", frame: { type: "presentation", databaseId: made.db, version: null, document: shownFor(made.open) } },
   ]);
+  ok(await browser(1, shownFor(made.open, made.secret)));
+  const hidden = responsePage(await read("changes", selector, seen.cursor));
+  expect(hidden.changes).toEqual([]);
+  // A column that is only for a project they can't read leaves their copy, with its empty cell.
+  ok(await browser(2, shownFor(made.secret)));
+  const left = responsePage(await read("changes", selector, hidden.cursor));
+  expect(left.changes.map(({ key }) => key).sort()).toEqual([JSON.stringify(["row", made.item]), "presentation", "schema"]);
+  for (const id of [made.note, made.secret]) expect(JSON.stringify(left.changes)).not.toContain(id);
+  ok(await browser(3, { ...shownFor(made.secret), layouts: [forSecret] }));
+  expect(responsePage(await read("changes", selector, left.cursor)).changes).toEqual([]);
+  ok(await browser(4, shownFor(made.open, made.secret)));
   // A project they get to read later is in their part from then on.
   ok(await owner.put(`/api/pages/${made.secret}/shares`, { userId: await member.id(), role: "viewer" }));
   const after = await collect(read, selector);

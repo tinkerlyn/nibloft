@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { attachments, databaseProperties, pages, publicLinks, users } from "../src/db/schema.js";
-import { evaluateExpressions, loadDatabase } from "../src/databases.js";
+import { evaluateExpressions, loadDatabase, wholeOrNothing } from "../src/databases.js";
 import { uploadsDir } from "../src/files.js";
 import { getPageMeta } from "../src/pages.js";
 import { deviceSessions } from "../src/mobile/sessions/schema.js";
@@ -489,9 +489,9 @@ it("a formula computed outside a read of the queue is an error in tests", async 
   const table = await Table.make();
   await table.column("Sum", "formula", { expression: "1 + 1" });
   table.rows("row", 1);
-  const load = () => loadDatabase(app.db, getPageMeta(app.db, table.id)!, "full", () => true);
+  const load = () => loadDatabase(app.db, getPageMeta(app.db, table.id)!, "full", wholeOrNothing(() => true));
   expect(load).toThrow("app.reads");
-  expect(evaluateExpressions(app.db, ['prop("Sum") + 1'], { databaseId: table.id, id: "row-0" }, () => true)).toEqual(new Map([['prop("Sum") + 1', { kind: "number", value: 3 }]]));
+  expect(evaluateExpressions(app.db, ['prop("Sum") + 1'], { databaseId: table.id, id: "row-0" }, wholeOrNothing(() => true))).toEqual(new Map([['prop("Sum") + 1', { kind: "number", value: 3 }]]));
   expect(load).toThrow("app.reads");
 });
 

@@ -46,13 +46,14 @@ import {
   listViews,
   orderingColumns,
   toRow,
+  wholeOrNothing,
   type CanRead,
   type ProjectRow,
 } from "./databases.js";
 import { inTurn, turnNow } from "./formula-turns.js";
 import { getPageMeta, listDescendants, type PageMeta } from "./pages.js";
 import { getChain, getPageRole, isTrashed, pageRolesForReaders, roleFromChain, type ChainEntry } from "./permissions.js";
-import { storedPresentation } from "./presentations.js";
+import { storedPresentation } from "./stored-presentation.js";
 import { featureAllowed, featureSetting } from "./sharing-policy.js";
 import { inlineSyncedBlocks, shows } from "./synced-blocks.js";
 
@@ -150,7 +151,8 @@ function readsHidden(db: DbLike, properties: DatabaseProperty[], canRead: CanRea
         const target = relation.type === "relation" && relation.config.databaseId;
         return !!target && columnsOf(target).some((p) => reads(p) && visit(p, columnsOf(target)));
       };
-      if (prop.type === "relation") return !!databaseId && !canRead(databaseId);
+      // Of a database read in part, some of what a filter asks about is missing too.
+      if (prop.type === "relation") return !!databaseId && canRead.grants(databaseId) !== true;
       // Of a related row, neither its rollups nor the rows it names in turn are worked out, and a rollup of a relation is empty.
       if (prop.type === "rollup" && !related)
         return columns.some(
@@ -367,7 +369,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
   const evaluated = new Map<string, Map<string, EvaluatedView>>();
   const viewsOf = (databaseId: string) => {
     let views = evaluated.get(databaseId);
-    if (!views) evaluated.set(databaseId, (views = evaluateViews(db, link, databaseId, reachable)));
+    if (!views) evaluated.set(databaseId, (views = evaluateViews(db, link, databaseId, wholeOrNothing(reachable))));
     return views;
   };
   const pick = (databaseId: string, views: { id: string }[]) => {
@@ -528,6 +530,8 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
   // Relations, rollups and formulas count published rows only.
   const canRead: CanRead = Object.assign((id: string) => inScope(id), {
     row: (databaseId: string, rowId: string) => whole(databaseId) || rowsIn(databaseId).has(rowId),
+    // What a visitor gets of the columns is cut down here (`publicProperty`), whatever part of the rows is published.
+    grants: (databaseId: string) => inScope(databaseId),
   });
 
   /** Related rows named by the cells that are sent, and no others. */

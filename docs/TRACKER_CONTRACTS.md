@@ -3,7 +3,7 @@
 **Work in progress: filled in as the packages land.** Nibloft is getting what a tracker for projects needs: keys such as
 `WEB-12`, page layouts, links between items, an activity list, projects shared on their own. That is built in many
 packages, several of which change the same format. This page fixes those formats before anything is built on them.
-**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C28.1.
+**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C28.1, C28.2.
 
 Codes such as C20 are the names of packages in the plan for this work, which isn't part of the repository. A
 **Decision** is a point the plan left open, or where the code or a limit speaks against the plan; the reason stands
@@ -210,13 +210,16 @@ do. The copy starts at version 1. File exports don't contain it.
 can be saved over it: conditions with readable ids only; without sections, layouts and columns that then depend on
 nothing readable, and without sections of an unknown kind, whose ids nobody can check. The answer is
 `GET /api/databases/:id/presentation?row=…`, open to readers of the database or of that row. One function decides what
-somebody gets, for the route, the device and live events: `presentationFor` in `apps/server/src/presentations.ts`.
+somebody gets, for the route, the device and live events: `presentationFor` in `apps/server/src/presentations.ts`. *What
+a partial reader gets depends on the row* (C28.2): a column limited to another project is there for a row that has a
+value in it, and an option that a condition names for a row that uses it. Never keep the document of one row for another.
 
 **In the browser.** `GET /api/databases/:id` carries the document beside the database, as `presentation`. Otherwise the
 first row opened from a table would wait for another request (31 ms more on a connection with a delay of 50 ms). A row
 opened by its address asks for it at the same time as for its cells, which costs nothing. The event
 `{ type: "presentation", pageId, databaseId }` tells of a change; a partial reader gets it, with the id of a row they can
-read, only when their part changed.
+read, only when their part changed. `presentationQuery` keeps one document for each database, which is right for whole
+readers only. Nothing shows it yet: the first package that does keeps a part (`version: null`) by row.
 
 **iPad.** A frame `{ type: "presentation", databaseId, version, document }` in every copy of a database, with `null`
 when there is none. Changed offline by the command `presentation.update` with the payload `{ databaseId, document }`.
@@ -630,13 +633,14 @@ with a role on the database.
 **The rule: everything a person receives is computed only from rows they may read.** Every title, id, number, sum,
 count, order and version. Nothing says that something was left out. A hidden id and an invented id get the same answer.
 
-**The single functions.** Names and shapes are fixed here; until their package they don't exist.
+**The single functions.** Names and shapes are fixed here; until their package they don't exist. Those of C28.1 and C28.2
+do.
 
 | Function | Answers | From |
 | --- | --- | --- |
 | `databaseAccess(db, userId, databaseId)` | What somebody may do with a database and its rows; null = "not found" | C28.2 |
-| `CanRead` with `row` | May this row be read? `row`, optional today, becomes mandatory, so that no caller can leave it out | C28.2 |
-| `narrowDatabase(data, readable)` | An answer without what a partial reader must not get | C28.2, C28.3 |
+| `canReadAs(db, userId)`: `CanRead` | May this database, `row` or part of it be read? It remembers its answers: make one for each answer | C28.2 |
+| `narrowDatabase(part, reader)` (shared) | Columns and presentation document without what a partial reader must not get. On the server through `narrowing.ts` | C28.2, C28.3 |
 | `getPageRole`, `roleFromChain`, `pageRolesFromChains` | The role on a page, through shares and projects | C28.1 |
 | `historyStart(db, userId, pageId)` | From when on somebody may see an item's past, in milliseconds; 0 = everything | C28.2 |
 | `setAccessColumn(tx, userId, databaseId, propertyId, { earlierHistory })` | The only one that writes which column gives access. Refuses while `partialDatabases` is off | C28.1; its route in C28.9 |
@@ -656,6 +660,11 @@ interface DatabaseAccess {
 
 **Rules**
 
+- What `databaseAccess` works out for a part costs queries, so it is worked out when it is asked for. For somebody who may
+  edit the whole database, `projects`, `rows` and `createIn` are empty: ask `role` first.
+- `CanRead.grants(databaseId)` is false for nothing, true for the whole, and for a part a text that changes with the
+  shares behind it, never with the rows. Whatever is kept for later compares it: a device's copy, the tag of an answer, an
+  export at its end. `true` and nothing else means "send the columns as they are".
 - Never conclude from a role on the database that a row may be read, or the reverse. `requireDatabase` keeps meaning
   "the whole database": structure, automations and import stay behind it.
 - One readable row allows its title and values in relations of other rows. Only `opens` allows the frame of the
@@ -688,8 +697,8 @@ interface DatabaseAccess {
 
 | Part | A partial reader gets |
 | --- | --- |
-| Columns | All, except those limited to other projects, unless a readable row has a value there |
-| Options | Those a readable row uses, and those they may choose. If a condition of a view names another one, that option is sent **without name and colour**; an editor shows it as "hidden option" and keeps it: the iPad sends it back as `{ id, group? }`, and the server leaves name and colour as stored (C20.2) |
+| Columns | All, except those limited to other projects. Such a column is sent if a readable row has a value there, or if it is meant for a row they may edit (its condition holds there): it is theirs to fill in, and comes without that condition. What a formula or a rollup gives is no value. Places are counted anew. A formula that names a column left out comes without its expression, a rollup of one without `targetPropertyId` |
+| Options | Those a readable row uses, and those they may choose: offered (`when`) in a row they may edit. `when` names what they can read; an option offered only for something hidden comes without `when`. If a condition of a view names another one, that option is sent **without name and colour**; an editor shows it as "hidden option" and keeps it: the iPad sends it back as `{ id, group? }`, and the server leaves name and colour as stored (C20.2) |
 | ID column | Current keys of readable rows. Prefixes and "next number" of readable projects only |
 | Views of the database | None, not even their names. Views on a page they can read: see [the filter tree](#the-filter-tree) |
 | Order and folding of groups | Groups that readable rows have |
@@ -701,13 +710,19 @@ interface DatabaseAccess {
 The answer says what the reader is, not what is missing: `role: "viewer"`, `partial: true`, `createIn` (the projects in
 which they may make a row), and `role` on each row where it is higher.
 
-This is done for **every** database whose columns are in an answer, so also for the targets of rollups.
+This is done for **every** database whose columns are in an answer, so also for the targets of rollups. Values are worked out
+with all columns first, and cells are cut down to the columns sent afterwards.
 
-**The standing leak test.** The suite `project-leaks` has the plan as a table (C28.1, `test/project-leaks-matrix.ts`) and
-three general tests (C28.2; the list of routes runs already): it searches every answer for
-hidden texts and ids; it changes only hidden rows and expects equal answers, ETag and order included; and it lists all
-routes, so that a new one fails until it is entered. **Each package adds its routes, live events and frames in the same
-pull request**, and a review checks that first.
+A change is judged by the columns the person gets (`columnsToWrite`): an option that isn't offered, or a column left out,
+is refused like one that doesn't exist.
+
+**The standing leak test.** The suite `project-leaks` has the plan as a table (`test/project-leaks-matrix.ts`), a tracker
+to ask about (`test/project-leaks-data.ts`: everything hidden has the word HIDDEN in it, and its id on a list) and three
+general tests: it searches every answer for hidden texts and ids (`searched`, `withoutTrace`); it changes only hidden rows
+and expects equal answers, ETag and order included; and it lists all routes, so that a new one fails until it is entered.
+All of it runs with `partialDatabases` off and on. **Each package adds its routes, live events and frames in the same pull
+request**, and a review checks that first. To take over a line of the table: remove its `pending` and write
+`describe(line("…"))` with the same name; without one of the two the suite fails.
 
 **Copies, exports, restore.** An export holds what the person who makes it may read. A copy or an import never has an
 access column until somebody switches it on. A backup of the instance contains the setting.

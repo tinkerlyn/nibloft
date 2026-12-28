@@ -24,7 +24,7 @@ import { propertyRevisions } from "../commands/database.js";
 import { createRevisions } from "../commands/revisions.js";
 import { databaseFrameIndex, type DeltaHead, type FrameDelta, type IndexedFrame } from "./frame-index.js";
 import { MAX_BYTES, MAX_DATABASES, PAGE_BYTES, tooLarge } from "./limits.js";
-import { projectDatabase, selectionAccess, selectionPresentation, type DatabaseSelection } from "./projection.js";
+import { projectDatabase, selectionAccess, selectionLayout, type DatabaseSelection } from "./projection.js";
 import { databaseDeltaJournal, databaseRevisions } from "./revisions.js";
 
 const ACTIVE_TTL = 60_000;
@@ -49,8 +49,8 @@ type Revisions = {
   dependencies: Record<string, string>;
   people: string;
   plugins: string;
-  /** Of a row's copy: which ids its presentation document names depends on more pages than the dependencies. */
-  presentation?: string;
+  /** Of a row's copy: which rows its columns and its presentation document name depends on more pages than the dependencies. */
+  layout?: string;
 };
 
 interface Checkpoint extends Environment {
@@ -62,7 +62,8 @@ interface Checkpoint extends Environment {
   watermark: MobileDatabasePage["watermark"];
   count: number;
   frameCount: number;
-  permissions: [string, boolean][];
+  /** Of the related databases, what `CanRead.grants` said: a share of some rows that ends is noticed too. */
+  permissions: [string, boolean | string][];
   revisions: Revisions;
   journal?: string;
   /** Short digests of the column proofs the device has once it applied this. */
@@ -203,13 +204,20 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
     return id;
   }
 
-  function revisionStamp(tx: DbLike, userId: string, selection: DatabaseSelection, permissions: Checkpoint["permissions"], position: ReturnType<typeof versions.position>): Revisions {
+  function revisionStamp(
+    tx: DbLike,
+    userId: string,
+    selection: DatabaseSelection,
+    { role }: Pick<Scope, "role">,
+    permissions: Checkpoint["permissions"],
+    position: ReturnType<typeof versions.position>,
+  ): Revisions {
     return {
       source: versions.version(selection.databaseId),
       dependencies: Object.fromEntries(permissions.flatMap(([id, allowed]) => (allowed ? [[id, versions.version(id)]] : []))),
       people: position.people,
       plugins: position.plugins,
-      ...(selection.rowId && { presentation: createHash("sha256").update(JSON.stringify(selectionPresentation(tx, userId, selection))).digest("base64url") }),
+      ...(selection.rowId && { layout: createHash("sha256").update(JSON.stringify(selectionLayout(tx, userId, selection, role))).digest("base64url") }),
     };
   }
 
@@ -364,7 +372,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
     const { changed, operations, removed, operationBytes, indexBytes, rowParents, visibleDependencies, frameCount, delta, full, parentBytes } = compared;
     const digestAt = baseline?.digestAt ?? now;
     const recorded = [...permissions];
-    const revisions = revisionStamp(tx, principal.user.id, selection, recorded, position);
+    const revisions = revisionStamp(tx, principal.user.id, selection, scope, recorded, position);
     const checkpoint: Checkpoint = {
       locale,
       timeZone,
@@ -471,17 +479,28 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
         throw error;
       }
       const canRead = canReadAs(tx, principal.user.id);
+      // Of a database read in part, the moved row itself may be hidden: a new copy tells.
       function checkMoves(moved: { parentId: string | null }[]) {
-        if (moved.length > MAX_DATABASES || moved.some(({ parentId }) => !parentId || !canRead(parentId))) throw reset("grants_changed", generation);
+        if (moved.length > MAX_DATABASES || moved.some(({ parentId }) => !parentId || canRead.grants(parentId) !== true)) throw reset("grants_changed", generation);
+      }
+      // The rows of a batch that is still being sent, where a row can be hidden while its database stays readable in part.
+      function checkRows(permissions: Checkpoint["permissions"], rowParents: string) {
+        const partly = new Set(permissions.flatMap(([id, grants]) => (typeof grants === "string" ? [id] : [])));
+        if (!partly.size) return;
+        const rows = JSON.parse(rowParents) as [string, string][];
+        if (rows.some(([rowId, parentId]) => partly.has(parentId) && !canRead.row(parentId, rowId))) throw reset("grants_changed", generation);
       }
 
       function validate(saved: Checkpoint, cached?: Batch, applied?: string) {
         if (scope.role !== saved.scope.role || scope.canEditViews !== saved.scope.canEditViews) throw reset("grants_changed", generation);
-        for (const [id, allowed] of saved.permissions) if (canRead(id) !== allowed) throw reset("grants_changed", generation);
-        const live = revisionStamp(tx, principal.user.id, selection, saved.permissions, position);
+        for (const [id, grants] of saved.permissions) if (canRead.grants(id) !== grants) throw reset("grants_changed", generation);
+        const live = revisionStamp(tx, principal.user.id, selection, scope, saved.permissions, position);
         const old = cached?.pending ? cached.originalRevisions : saved.revisions;
         if (live.source !== old.source || JSON.stringify(live.dependencies) !== JSON.stringify(old.dependencies)) {
-          if (cached?.pending) checkMoves(movedRows.all(cached.pending.rowParents));
+          if (cached?.pending) {
+            checkMoves(movedRows.all(cached.pending.rowParents));
+            checkRows(saved.permissions, cached.pending.rowParents);
+          }
           if (applied && index.head(key) === applied) {
             const events =
               !options.fullProjection &&

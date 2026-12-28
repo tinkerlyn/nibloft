@@ -34,7 +34,8 @@ export interface Line {
   place: string;
   /** "yes": visible. "no": absent, without a trace. 404: the answer for something that doesn't exist. For G, E and V. */
   expected: Partial<Record<keyof typeof columns, string | 404>>;
-  pending: Package;
+  /** Absent: `project-leaks.test.ts` has the tests of this line, under the same name. */
+  pending?: Package;
   routes?: string[];
 }
 
@@ -45,7 +46,6 @@ export const matrix: Line[] = [
   {
     place: "Page of the item, and its subpages",
     expected: { ...page, points: "yes", writes: "text in 1, else 404" },
-    pending: "C28.2",
     routes: [
       "GET /api/pages/:id",
       "PATCH /api/pages/:id",
@@ -87,7 +87,6 @@ export const matrix: Line[] = [
   {
     place: "The same for S, and for a row shared alone elsewhere",
     expected: { a: 404, b: 404, none: 404, points: 404, moved: 404, ended: 404, writes: 404 },
-    pending: "C28.2",
   },
   {
     place: "A single row for S: conditions, prefixes, layout, options",
@@ -100,7 +99,6 @@ export const matrix: Line[] = [
       ended: "as today, if the row's share remains",
       writes: "only options offered",
     },
-    pending: "C28.2",
     routes: ["GET /api/databases/:id/rows/:rowId", "GET /api/databases/:id/properties", "GET /api/databases/:id/presentation"],
   },
   { place: "Empty shared project", expected: { a: "opens, no rows", ended: 404, counts: "0", writes: "first item" }, pending: "C28.3" },
@@ -135,12 +133,10 @@ export const matrix: Line[] = [
   {
     place: "Columns of related databases",
     expected: { a: "options of readable rows", b: "no", none: "no", points: "no", moved: "no", ended: "no" },
-    pending: "C28.2",
   },
   {
     place: "Rollup, formula, progress, whether an item is blocked",
     expected: { a: "readable only", points: "without the hidden one", moved: "new value", counts: "readable only" },
-    pending: "C28.2",
   },
   {
     place: "Charts, calendar, timeline, calendar feed",
@@ -174,7 +170,7 @@ export const matrix: Line[] = [
     routes: ["GET /api/search", "GET /api/search/saved", "POST /api/search/saved", "PATCH /api/search/saved/:id", "DELETE /api/search/saved/:id"],
   },
   { place: "A page by the key of an item", expected: { ...page, writes: "a wished key: refused" }, pending: "C28.5" },
-  { place: "Old keys of an item that came from B", expected: { a: "not listed, 404" }, pending: "C28.2" },
+  { place: "Old keys of an item that came from B", expected: { a: "not listed, 404" } },
   {
     place: "Backlinks, mentions, linked pages",
     expected: { ...hidden, points: "no", moved: "no", ended: "no", counts: "readable only", writes: "a link to 2: unknown row" },
@@ -439,7 +435,6 @@ export const matrix: Line[] = [
   {
     place: "The iPad: related rows after one of two shares ended",
     expected: { a: "yes", points: "no", ended: "reset, row gone", counts: "changed databases: readable only" },
-    pending: "C28.8",
   },
   {
     place: "The iPad's commands, conflicts and what it could not send",

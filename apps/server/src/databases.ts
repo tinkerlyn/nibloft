@@ -3,7 +3,6 @@ import { getPageMeta } from "./pages.js";
 import { createHash, randomUUID } from "node:crypto";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
-  atLeast,
   VIEW_TYPES,
   type ViewType,
   COMPUTED_TYPES,
@@ -54,15 +53,17 @@ import {
 import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages, users } from "./db/schema.js";
 import { columnName, computedCells, computingOutside, stampOf, turnNow, type Pass, type Spend } from "./formula-turns.js";
-import { HttpError, notFound } from "./http.js";
+import { HttpError } from "./http.js";
 import { settleKeys } from "./item-keys.js";
-import { getChain, getPageRole, isTrashed, requirePageRole } from "./permissions.js";
+import { databaseAccess, getChain, isTrashed, requirePageRole, type DatabaseAccess } from "./permissions.js";
 import { pluginFormulaPolicy, requirePluginRequestPage, withPluginFormulaScope } from "./plugin-policy.js";
 import { effectivePolicy, workspaceScope } from "./policy.js";
 import { tidying } from "./row-changes.js";
 import type { PageMeta } from "./pages.js";
 import { currentLocale, t } from "@nibloft/shared";
+import { narrowDatabase } from "@nibloft/shared/narrow-database";
 import { holdsOne } from "@nibloft/shared/property-meanings";
+import { storedPresentation } from "./stored-presentation.js";
 
 export { DATABASE_EVALUATOR_REVISION } from "@nibloft/shared";
 
@@ -203,6 +204,19 @@ const rowPageColumns = {
 export const liveRowOf = (databaseId: string, includeTemplates = false) =>
   and(eq(pages.parentId, databaseId), eq(pages.kind, "row"), includeTemplates ? undefined : eq(pages.template, false), isNull(pages.deletedAt));
 
+/**
+ * The live rows among these ids. Found by their ids: beside a list of ids, SQLite would rather go through all rows of
+ * the database, so the `+` keeps it from its index.
+ */
+export const liveRowsNamed = (databaseId: string, ids: Iterable<string>, includeTemplates = false) =>
+  and(
+    sql`+${pages.parentId} = ${databaseId}`,
+    eq(pages.kind, "row"),
+    includeTemplates ? undefined : eq(pages.template, false),
+    isNull(pages.deletedAt),
+    sql`${pages.id} IN (SELECT value FROM json_each(${JSON.stringify([...ids])}))`,
+  );
+
 /** One row of a database (not a template, not in the trash), without reading the others. */
 export function getRowPage(db: DbLike, databaseId: string, rowId: string): RowPage | undefined {
   return db.select(rowPageColumns).from(pages).where(and(eq(pages.id, rowId), liveRowOf(databaseId))).get();
@@ -211,12 +225,12 @@ export function getRowPage(db: DbLike, databaseId: string, rowId: string): RowPa
 export function listRowPages(
   db: DbLike,
   databaseId: string,
-  { limit = -1, ids, includeTemplates }: { limit?: number; ids?: string[]; includeTemplates?: boolean } = {},
+  { limit = -1, ids, includeTemplates }: { limit?: number; ids?: Iterable<string>; includeTemplates?: boolean } = {},
 ): RowPage[] {
   return db
     .select(rowPageColumns)
     .from(pages)
-    .where(and(liveRowOf(databaseId, includeTemplates), ids && inArray(pages.id, ids)))
+    .where(ids ? liveRowsNamed(databaseId, ids, includeTemplates) : liveRowOf(databaseId, includeTemplates))
     .limit(limit)
     .all()
     .sort((a, b) => a.position - b.position || a.createdAt.getTime() - b.createdAt.getTime());
@@ -263,17 +277,6 @@ export function toRow(r: RowPage, properties: DatabaseProperty[]): DatabaseRow {
   };
 }
 
-/** A row as the client shows it, with the related records and people in its cells. */
-export function rowResponse(db: DbLike, userId: string, databaseId: string, rowId: string) {
-  const properties = listProperties(db, databaseId);
-  // Read on its own. listRowPages leaves out row templates.
-  const stored = db.select().from(pages).where(eq(pages.id, rowId)).get();
-  if (!stored) throw notFound();
-  const row = toRow(stored, properties);
-  const { related, rollupTargets } = enrichRows(db, properties, [row], canReadAs(db, userId));
-  return { row, related, people: collectPeople(db, properties, [row], rollupTargets) };
-}
-
 /** Names of the users referenced in person and "created by" cells. */
 export function collectPeople(
   db: DbLike,
@@ -301,10 +304,20 @@ export function collectPeople(
 }
 
 /**
- * Whether the reader may see the rows of a database (used for relations and rollups). `row` narrows it to some of
- * them: a public link may publish only part of a database.
+ * Whether the reader may see rows of a database (used for relations and rollups). Which of them says `row`: somebody may
+ * have a part of a database, and a public link may publish one.
  */
-export type CanRead = ((pageId: string) => boolean) & { row?: (databaseId: string, rowId: string) => boolean };
+export type CanRead = ((databaseId: string) => boolean) & {
+  row: (databaseId: string, rowId: string) => boolean;
+  /**
+   * What the answer rests on: false when they may read none of it, true when all, and for a part a text that changes with
+   * what gives them that part. Whoever has a part gets the columns narrowed to it (`narrowRelated`).
+   */
+  grants: (databaseId: string) => boolean | string;
+};
+/** For a reader who may read all rows of a database or none of them. */
+export const wholeOrNothing = (reads: (databaseId: string) => boolean): CanRead =>
+  Object.assign((databaseId: string) => reads(databaseId), { row: (databaseId: string) => reads(databaseId), grants: reads });
 /** `databaseId`: of a related row; the asker knows that of the others. */
 export type ProjectRow = (row: DatabaseRow, properties: DatabaseProperty[], databaseId?: string) => void;
 
@@ -362,13 +375,13 @@ export function databaseVersion(db: DbLike, page: Pick<PageMeta, "id">, role: Pa
       if (p.type === "formula" && READS_CLOCK.test(p.config.expression ?? "")) clock = true;
       // Relations read the rows (and formulas) of another database, one level deep.
       if (p.type === "relation" && p.config.databaseId && depth === 0) {
-        const readable = canRead(p.config.databaseId);
+        const readable = canRead.grants(p.config.databaseId);
         parts.push(p.config.databaseId, readable);
         if (readable) visit(p.config.databaseId, depth + 1);
       }
       // Formulas read the relations of related rows too, cut down to the rows the reader can read: which, and whether they can.
       if (p.type === "relation" && p.config.databaseId && depth === 1 && formulas) {
-        const readable = canRead(p.config.databaseId);
+        const readable = canRead.grants(p.config.databaseId);
         parts.push(
           p.config.databaseId,
           readable,
@@ -459,14 +472,15 @@ export function enrichRows(
   if (project) for (const row of rows) project(row, properties);
   const related: Record<string, RelatedRow> = {};
   const rollupTargets: Record<string, DatabaseProperty | null> = {};
-  if (!properties.some((p) => p.type === "relation" || p.type === "rollup" || p.type === "formula")) return { related, rollupTargets, undecided: () => false };
+  const nothingComputed = { related, rollupTargets, undecided: () => false, columnsFor: undefined, relatedColumns: undefined };
+  if (!properties.some((p) => p.type === "relation" || p.type === "rollup" || p.type === "formula")) return nothingComputed;
 
   // Names this database among those one read may compute, with the databases it links to.
   const table = properties[0]!.id;
   const linkedTable = (databaseId: string) => `${table} linked ${databaseId}`;
   const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
   type TargetRow = { row: DatabaseRow; evaluation?: EvaluationInput<EvaluationRelatedRow> };
-  type Target = { rows: Map<string, TargetRow>; input: EvaluationRelatedDatabase };
+  type Target = { rows: Map<string, TargetRow>; input: EvaluationRelatedDatabase; columns: DatabaseProperty[] };
   const targetCache = new Map<string, EvaluationInput<Target>>();
   // The pages named by relation cells: no other row of their databases is read or computed.
   const referenced = new Map<string, Set<string>>();
@@ -492,16 +506,17 @@ export function enrichRows(
     if (!isDatabase) result = { kind: "empty" };
     else if (!canRead(databaseId)) result = { kind: "redacted" };
     else {
-      // A few pages of a large database are read alone: a button does this for each of its steps.
-      const { properties: props, rows: loadedRows } = relatedEvaluation ? relatedEvaluation.load(databaseId, [...(referenced.get(databaseId) ?? [])]) : (() => {
+      // Only the rows that are named and may be read: a reader of a part of a large database gets no other near.
+      const ids = [...(referenced.get(databaseId) ?? [])].filter((id) => canRead.row(databaseId, id));
+      const { properties: props, rows: targetRows } = relatedEvaluation ? relatedEvaluation.load(databaseId, ids) : (() => {
         const properties = listProperties(db, databaseId);
-        const ids = referenced.get(databaseId);
-        return { properties, rows: ids?.size ? listRowPages(db, databaseId, ids.size <= 500 ? { ids: [...ids] } : {}).flatMap((r) => (ids.has(r.id) ? toRow(r, properties) : [])) : [] };
+        return { properties, rows: ids.length ? listRowPages(db, databaseId, { ids }).map((r) => toRow(r, properties)) : [] };
       })();
-      const targetRows = canRead.row ? loadedRows.filter((row) => canRead.row!(databaseId, row.id)) : loadedRows;
       if (project) for (const row of targetRows) project(row, props, databaseId);
+      const whole = canRead.grants(databaseId) === true;
       // Formulas of either database may read these rows' relations.
-      if (properties.some((p) => p.type === "formula") || props.some((p) => p.type === "formula")) keepReadableRelations(db, props, targetRows, canRead);
+      if (!whole || properties.some((p) => p.type === "formula") || props.some((p) => p.type === "formula")) keepReadableRelations(db, props, targetRows, canRead);
+      const published = whole ? props : narrowRelated(db, databaseId, props, targetRows, canRead);
       const columns = relatedFormulas(derived, databaseId, props, parseCached);
       if (columns.size) {
         const environment = evaluationEnvironment(db, timeZone, now, relatedEvaluation?.personName);
@@ -513,6 +528,7 @@ export function enrichRows(
         kind: "available",
         value: {
           rows: byId,
+          columns: published,
           input: {
             properties: props,
             row: (id) => {
@@ -547,7 +563,7 @@ export function enrichRows(
       row.values[prop.id] = live.length ? live : null;
     }
   }
-  if (!derived.some((p) => p.type === "formula" || p.type === "rollup")) return { related, rollupTargets, undecided: () => false };
+  if (!derived.some((p) => p.type === "formula" || p.type === "rollup")) return nothingComputed;
 
   const relatedDatabase = (id: string): EvaluationInput<EvaluationRelatedDatabase> => {
     const found = target(id);
@@ -649,7 +665,32 @@ export function enrichRows(
     );
     return [...[...own].map((column) => columnName(table, column)), ...linked];
   };
-  return { related, rollupTargets: targets, undecided, columnsFor };
+  /** The columns of a related database as the reader gets them. */
+  const relatedColumns = (databaseId: string) => {
+    const found = targetCache.get(databaseId);
+    return found?.kind === "available" ? found.value.columns : [];
+  };
+  // Computed with all columns; of a database read in part, only what these rows need of them is told.
+  for (const [id, column] of Object.entries(targets)) {
+    const { relationPropertyId } = properties.find((p) => p.id === id)!.config;
+    const databaseId = properties.find((p) => p.id === relationPropertyId)?.config.databaseId;
+    rollupTargets[id] = (column && databaseId && relatedColumns(databaseId).find((p) => p.id === column.id)) || null;
+  }
+  return { related, rollupTargets, undecided, columnsFor, relatedColumns };
+}
+
+/** The columns of a related database for somebody who may read these rows of it and not all. No cell of theirs is changed there, so an option they don't use isn't sent. */
+function narrowRelated(db: DbLike, databaseId: string, properties: DatabaseProperty[], rows: DatabaseRow[], canRead: CanRead) {
+  const { document } = storedPresentation(db, databaseId);
+  return narrowDatabase(
+    { properties, document, rows: rows.map((row) => row.values), choosing: [] },
+    {
+      row: (id, relatedId) => !!relatedId && canRead(relatedId) && canRead.row(relatedId, id),
+      // Their names are not looked up here: a condition on people counts as one on people they don't know.
+      person: () => false,
+      database: (id) => canRead.grants(id) === true,
+    },
+  ).properties;
 }
 
 /** The columns a view is filtered and sorted by. */
@@ -671,7 +712,7 @@ export const columnsToCompute = (properties: DatabaseProperty[], ids: string[]) 
  * relation cells are: the formulas computed on them count no other row. One query per relation column, on the rows
  * it names.
  */
-function keepReadableRelations(db: DbLike, properties: DatabaseProperty[], rows: DatabaseRow[], canRead: CanRead) {
+export function keepReadableRelations(db: DbLike, properties: DatabaseProperty[], rows: Pick<DatabaseRow, "values">[], canRead: CanRead) {
   const readable = new Map<string, boolean>();
   const isReadable = (databaseId: string) => {
     let allowed = readable.get(databaseId);
@@ -693,15 +734,15 @@ function keepReadableRelations(db: DbLike, properties: DatabaseProperty[], rows:
     for (const row of rows) for (const id of (row.values[prop.id] as string[] | null) ?? []) named.add(id);
     if (!named.size) continue;
     const databaseId = prop.config.databaseId;
+    const ids = databaseId && isReadable(databaseId) ? [...named].filter((id) => canRead.row(databaseId, id)) : [];
     const live = new Set(
-      databaseId && isReadable(databaseId)
+      ids.length
         ? db
             .select({ id: pages.id })
             .from(pages)
-            .where(and(sql`${pages.id} IN (SELECT value FROM json_each(${JSON.stringify([...named])}))`, liveRowOf(databaseId)))
+            .where(liveRowsNamed(databaseId!, ids))
             .all()
             .map((r) => r.id)
-            .filter((id) => !canRead.row || canRead.row(databaseId, id))
         : [],
     );
     for (const row of rows) {
@@ -1036,11 +1077,28 @@ function writeTwin(db: DbLike, prop: DatabaseProperty, rowId: string, before: st
   settleKeys(db, databaseId, written);
 }
 
-/** Relations and rollups only read databases the user can see. */
-export const canReadAs =
-  (db: DbLike, userId: string): CanRead =>
-  (databaseId) =>
-    atLeast(getPageRole(db, userId, databaseId), "viewer");
+/**
+ * Relations and rollups only read databases, or rows of them, that the user can see. It asks once for each database and
+ * remembers: make a new one for each answer, and none that outlives a pause or a change.
+ */
+export function canReadAs(db: DbLike, userId: string): CanRead {
+  const asked = new Map<string, DatabaseAccess | null>();
+  const access = (databaseId: string) => {
+    let found = asked.get(databaseId);
+    if (found === undefined) asked.set(databaseId, (found = databaseAccess(db, userId, databaseId)));
+    return found;
+  };
+  return Object.assign((databaseId: string) => access(databaseId) !== null, {
+    row: (databaseId: string, rowId: string) => {
+      const found = access(databaseId);
+      return !!found && (found.role !== null || found.rows.has(rowId));
+    },
+    grants: (databaseId: string) => {
+      const found = access(databaseId);
+      return !!found && (found.role !== null || found.grants);
+    },
+  });
+}
 
 /**
  * Computes expressions as formula columns of a row would (its columns, relations and rollups included), or with no

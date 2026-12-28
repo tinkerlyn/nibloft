@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import {
@@ -14,7 +15,7 @@ import {
 import type { Db, DbLike } from "./db/index.js";
 import { effectivePagePermissions, effectiveWorkspaceMembers, groupMembers, groups, pages } from "./db/schema.js";
 import { notFound } from "./http.js";
-import { getPageMeta } from "./pages.js";
+import { getPageMeta, type PageMeta } from "./pages.js";
 import { currentTokenScope, scopeAllows } from "./api-tokens.js";
 import { guestBarrier } from "./sharing-policy.js";
 import { pluginRequestAllowsWorkspace } from "./plugin-policy.js";
@@ -352,6 +353,157 @@ export function pageReader(db: DbLike, userId: string, ids: Iterable<string>): (
   const role = pageRolesForReaders(db, [userId], ids);
   return (id) => atLeast(role(userId, id), "viewer");
 }
+
+/** What somebody may do with a database and its rows (`databaseAccess`). */
+export interface DatabaseAccess {
+  page: PageMeta;
+  /** On the whole database, and so on each of its rows. Null for somebody who has only some of them. */
+  role: PageRole | null;
+  /** Without `editor` on the whole database: the live rows its access column can point to that are shared with them, and what each gives on the rows pointing there. */
+  projects: ReadonlyMap<string, PageRole>;
+  /** Whether they get the database itself: its title, columns and list of rows. One row shared on its own doesn't give that. */
+  opens: boolean;
+  /** Without a role on the database, all the rows they can read; else those on which they have more. Row templates are among them. */
+  rows: ReadonlyMap<string, PageRole>;
+  /** On a live row of this database, for lists. That of a single row comes from `getPageRole`. */
+  roleOf(rowId: string): PageRole | null;
+  /** Without `editor` on the whole database: the projects in which they may make a row. */
+  createIn: ReadonlySet<string>;
+  /** Changes with the shares behind `projects` and `rows`, and not when a row comes or goes. */
+  grants: string;
+}
+
+/** Rows of a database shared on their own, also those in the trash. */
+const sharedRowsQuery = `
+  SELECT DISTINCT p.id, g.role FROM effective_page_permissions g CROSS JOIN pages p
+  WHERE g.user_id = (SELECT ?) AND p.id = g.page_id AND p.parent_id = (SELECT ?) AND p.kind = 'row'`;
+
+/** The projects somebody has a share of, for the database whose access column points to them (as in `effective_page_access`). */
+const sharedProjectsQuery = `
+  SELECT DISTINCT p.id, g.role FROM effective_page_permissions g CROSS JOIN pages p CROSS JOIN access_columns a CROSS JOIN pages d
+  WHERE g.user_id = (SELECT ?) AND p.id = g.page_id AND a.database_id = (SELECT ?) AND p.parent_id = a.scope_database_id
+    AND p.kind = 'row' AND p.template = 0 AND d.id = a.database_id AND d.workspace_id = p.workspace_id`;
+
+/** The rows that point to one of these projects. From the projects to the rows: a database has many more rows. */
+const rowsOfProjectsQuery = `
+  SELECT s.row_id FROM json_each(?) j CROSS JOIN row_scopes s WHERE s.scope_row_id = j.value AND s.database_id = (SELECT ?)`;
+
+const lesserRole = (a: PageRole, b: PageRole) => (atLeast(a, b) ? b : a);
+const once = <T>(make: () => T) => {
+  let made: { value: T } | undefined;
+  return () => (made ??= { value: make() }).value;
+};
+
+/**
+ * What somebody may do with a database: the one question for every place that shows its rows, or facts about them. Null
+ * means "not found": no role on it, no project and no row. Ask it once for each request and database, and never keep it
+ * for later: it answers for this moment.
+ *
+ * `requireDatabase` asks for the whole database and stays closed to somebody with a part of it.
+ */
+export function databaseAccess(db: DbLike, userId: string, databaseId: string): DatabaseAccess | null {
+  const chain = getChain(db, databaseId);
+  const role = roleFromChain(db, userId, chain, databaseId);
+  if (!role && !partialDatabases.on) return null;
+  // Asked only when it is needed: somebody who may edit everything has nothing more on a part of it.
+  const part = once(() => (atLeast(role, "editor") ? nothingMore : partOf(db, userId, databaseId, role)));
+  // Before looking whether there is such a database, so that the time of the answer doesn't tell a missing one from a hidden one.
+  if (!role && !part().projects.size && !part().rows.size) return null;
+  if (chain[0]?.kind !== "database" || isTrashed(chain)) return null;
+  return {
+    page: getPageMeta(db, databaseId)!,
+    role,
+    get projects() {
+      return part().projects;
+    },
+    get opens() {
+      return role !== null || part().projects.size > 0;
+    },
+    get rows() {
+      return part().rows;
+    },
+    roleOf: (rowId) => (atLeast(role, "editor") ? role : maxRole(role, part().rows.get(rowId) ?? null)),
+    get createIn() {
+      return new Set([...part().projects].flatMap(([id, given]) => (atLeast(given, "editor") ? [id] : [])));
+    },
+    get grants() {
+      const { projects, shares } = part();
+      return createHash("sha1")
+        .update(JSON.stringify([role, [...projects].sort(), shares]))
+        .digest("base64url");
+    },
+  };
+}
+
+interface Part {
+  projects: ReadonlyMap<string, PageRole>;
+  rows: ReadonlyMap<string, PageRole>;
+  /** The rows shared on their own. */
+  shares: [id: string, role: PageRole][];
+}
+const nothingMore: Part = { projects: new Map(), rows: new Map(), shares: [] };
+
+/** The projects and rows of a database that somebody has beyond a role on the whole of it. All go through the one check of a page's role. */
+function partOf(db: DbLike, userId: string, databaseId: string, role: PageRole | null): Part {
+  type Share = { id: string; role: PageRole };
+  const direct = kept<[string, string], Share>(db, sharedRowsQuery).all(userId, databaseId);
+  const given = new Map<string, PageRole>();
+  for (const share of kept<[string, string], Share>(db, sharedProjectsQuery).all(userId, databaseId))
+    given.set(share.id, maxRole(given.get(share.id) ?? null, share.role)!);
+  const pointing = kept<[string, string], string>(db, rowsOfProjectsQuery).pluck();
+  const inProjects = given.size ? (pointing.all(JSON.stringify([...given.keys()]), databaseId) as string[]) : [];
+  const ids = new Set([...direct.map(({ id }) => id), ...inProjects]);
+  const roleOn = pageRolesForReaders(db, [userId], [...given.keys(), ...ids]);
+  const projects = new Map<string, PageRole>();
+  for (const [id, share] of given) {
+    const now = roleOn(userId, id);
+    // The items of a project get at most `editor`, and no more than the project itself gives.
+    if (now) projects.set(id, lesserRole(lesserRole(share, "editor"), now));
+  }
+  const rows = new Map<string, PageRole>();
+  for (const id of ids) {
+    const now = roleOn(userId, id);
+    if (now && !atLeast(role, now)) rows.set(id, now);
+  }
+  return { projects, rows, shares: direct.map(({ id, role }): Part["shares"][number] => [id, role]).sort() };
+}
+
+/**
+ * From when on somebody may see the past of a page (its versions, comments, activity), in milliseconds: 0 is everything,
+ * null is nothing at all. Only a row they reach through its project has one that begins later: when it entered the first of
+ * the projects that they may read and that it has been in without a gap since. For a subpage, that of the row above it.
+ *
+ * What it doesn't say is whether they may read the page: ask that first. The times are those of the server's clock when the
+ * row moved, so a clock that was set back then can count a change made shortly before as one made after.
+ */
+export function historyStart(db: DbLike, userId: string, pageId: string): number | null {
+  const chain = getChain(db, pageId);
+  const workspaceId = chain[0]?.workspaceId;
+  if (workspaceId === undefined) return null;
+  if (getWorkspaceRole(db, userId, workspaceId)) return 0;
+  const ids = JSON.stringify(chain.map(({ id }) => id));
+  const above = new Map(chain.map((page) => [page.id, page]));
+  // The shares that count for the page: as in roleFromChain.
+  const localSharesOnly = chain.some((page) => page.workspaceId !== workspaceId) && requiresLocalPageShares(db, userId, workspaceId);
+  const shares = kept<[string, string], { pageId: string; localOnly: number }>(db, sharesAboveQuery).all(userId, ids);
+  if (shares.some(({ pageId, localOnly }) => above.get(pageId)!.workspaceId === workspaceId || (!localOnly && !localSharesOnly))) return 0;
+  return kept<[string, string], number | null>(db, historyQuery).pluck().get(userId, ids) as number | null;
+}
+
+const sharesAboveQuery = `
+  SELECT page_id AS pageId, local_only AS localOnly FROM effective_page_permissions
+  WHERE user_id = (SELECT ?) AND page_id IN (SELECT value FROM json_each(?))`;
+
+/** From the project a row is in, back through those it came from, as long as each is shared with the person. */
+const historyQuery = `
+  WITH RECURSIVE
+    mine(id) AS MATERIALIZED (SELECT page_id FROM effective_page_permissions WHERE user_id = (SELECT ?)),
+    run(row_id, since) AS (
+      SELECT row_id, since FROM row_scopes WHERE row_id IN (SELECT value FROM json_each(?)) AND scope_row_id IN (SELECT id FROM mine)
+      UNION ALL
+      SELECT p.row_id, p.since FROM run JOIN row_scope_past p ON p.row_id = run.row_id AND p.until = run.since
+      WHERE p.scope_row_id IN (SELECT id FROM mine))
+  SELECT min(since) FROM run`;
 
 /** Live titles for a reader, with unreadable and missing targets omitted. */
 export function readablePageTitles(db: DbLike, userId: string, ids: Iterable<string>): Map<string, string> {

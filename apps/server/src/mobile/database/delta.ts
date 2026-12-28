@@ -187,6 +187,8 @@ export function databaseDeltaProjection(sqlite: Db["$client"], journal: ReturnTy
   };
 }
 
-export function canSlice(selection: DatabaseSelection, saved: { locale: string; timeZone: string }) {
+/** Not with a part of a related database: which of its columns' settings are sent then depends on all rows that are named. */
+export function canSlice(selection: DatabaseSelection, saved: { locale: string; timeZone: string; permissions: Iterable<[string, boolean | string]> }) {
+  if ([...saved.permissions].some(([, grants]) => typeof grants === "string")) return false;
   return !selection.rowId && saved.locale === currentLocale() && saved.timeZone === new Intl.DateTimeFormat().resolvedOptions().timeZone;
 }

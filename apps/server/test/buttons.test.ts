@@ -681,7 +681,7 @@ describe("the formulas of a button's steps", () => {
       }
       const prepare = vi.spyOn(app.db.$client, "prepare");
       const res = await press(id, twenty((i) => `${everyday[i % 4]} + ${i}`));
-      const loads = prepare.mock.calls.filter(([sql]) => /"props".* from "pages" where \("pages"\."parent_id" = \?/.test(sql));
+      const loads = prepare.mock.calls.filter(([sql]) => /"props".* from "pages" where \(\+?"pages"\."parent_id" = \?/.test(sql));
       prepare.mockRestore();
       expect(res.statusCode, res.body).toBe(200);
       // Each step reads them for its formulas, and again for the row it answers with. The check of all steps is the first one's.

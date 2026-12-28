@@ -1,4 +1,4 @@
-import type { DatabaseProperty, PropertyConfig, PropertyType } from "@nibloft/shared";
+import type { DatabaseProperty, PageRole, PropertyConfig, PropertyType } from "@nibloft/shared";
 import type { Client } from "./helpers.js";
 
 /**
@@ -25,6 +25,12 @@ export interface TrackerOptions {
   seed?: number;
   /** Who items are assigned to, besides the person making the tracker. They become editors of the space. */
   people?: Client[];
+  /**
+   * Accounts outside the space who get single projects: the first `projects` of them, each shared by itself. The items'
+   * column "Project" then takes one entry only, as the column has to that lets access to the items follow their project.
+   * No route sets that yet (C28.9): give it to `setAccessColumn`.
+   */
+  shared?: { client: Client; projects: number; role?: PageRole }[];
 }
 
 export interface TrackerDatabase {
@@ -74,7 +80,7 @@ function random(seed: number) {
 }
 
 export async function makeTracker(client: Client, given: TrackerOptions = {}): Promise<Tracker> {
-  const { items = 500, projects = 10, sprints = 12, linked = 0.6, summaryLength = 0, textLength = 0, comments = 0, seed = 1, people = [] } = given;
+  const { items = 500, projects = 10, sprints = 12, linked = 0.6, summaryLength = 0, textLength = 0, comments = 0, seed = 1, people = [], shared = [] } = given;
   if (linked < 0 || linked > 0.9) throw new RangeError("linked is a share from 0 to 0.9: the first items have nothing before them to link to");
   if (projects < 1 || sprints < 1) throw new RangeError("Every item has a project and a sprint");
   const next = random(seed);
@@ -212,5 +218,10 @@ export async function makeTracker(client: Client, given: TrackerOptions = {}): P
   if (textLength) for (const id of tracker.items.rows) await call("PUT", `/api/pages/${id}/content`, { markdown: `## What happens\n\n${text(textLength)}` });
   for (let i = 0; i < Math.round(items * comments); i++)
     await call("POST", `/api/pages/${tracker.items.rows[i % items]}/comments`, { body: text(40 + below(160)) });
+  if (shared.length) await call("PUT", `/api/databases/${itemList}/properties/${tracker.items.columns.Project}/meaning`, { single: true });
+  for (const { client: person, projects: count, role = "editor" } of shared) {
+    const userId = await person.id();
+    for (const id of tracker.projects.rows.slice(0, count)) await call("PUT", `/api/pages/${id}/shares`, { userId, role });
+  }
   return tracker;
 }

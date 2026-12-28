@@ -73,6 +73,7 @@ import {
   valuesByIds,
 } from "../row-creation.js";
 import { creationReceipt, declaredPageType, findCreation, readCreationKey, recordCreation } from "../page-creation.js";
+import { readRow } from "../narrowing.js";
 import { publishedViewIds } from "../public-views.js";
 import { presentationFor, readPresentation, savePresentation } from "../presentations.js";
 import { setPropertyMeaning } from "../property-meanings.js";
@@ -176,7 +177,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         const publicViews = atLeast(role, "editor") || linked?.canEditViews ? publishedViewIds(db, page.id, linked) : [];
         if (publicViews.length) version = `${version.slice(0, -1)}:${createHash("sha1").update(publicViews.join()).digest("base64url").slice(0, 10)}"`;
         // Sent along, so that the first row opened from a table doesn't wait for another request.
-        const presentation = presentationFor(db, userId, page.id, true);
+        const presentation = presentationFor(db, userId, page.id, null);
         if (presentation.version) version = `${version.slice(0, -1)}:${presentation.version}"`;
         if (req.headers["if-none-match"] === version) return { version };
         const database = { ...loadDatabase(db, page, role, canRead, linked), ...(publicViews.length && { publicViews }) };
@@ -345,20 +346,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       req,
       // Reading a row only needs access to the row (it may have been shared on its own).
       (userId) => requireRow(db, userId, req.params.id, req.params.rowId, "viewer"),
-      ({ role }, userId) => {
-        const properties = listProperties(db, req.params.id);
-        const row = db.select().from(pages).where(eq(pages.id, req.params.rowId)).get()!;
-        const data = toRow(row, properties);
-        const { related, rollupTargets } = enrichRows(db, properties, [data], canReadAs(db, userId));
-        return {
-          properties,
-          row: data,
-          role,
-          people: collectPeople(db, properties, [data], rollupTargets),
-          related,
-          rollupTargets,
-        };
-      },
+      ({ role }, userId) => ({ ...readRow(db, userId, req.params.id, req.params.rowId, role), role }),
       { without: TABLE_WITHOUT },
     ),
   );

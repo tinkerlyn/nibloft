@@ -1,21 +1,16 @@
-import {
-  canControl,
-  isKnownSection,
-  type PresentationDocument,
-  type PresentationSection,
-  type PresentationState,
-  type ShowWhen,
-} from "@nibloft/shared/presentation";
-import { atLeast, t, type DatabaseProperty } from "@nibloft/shared";
+import { atLeast, t, type PageRole } from "@nibloft/shared";
+import { conditionsOf, sectionsOf } from "@nibloft/shared/narrow-database";
+import { canControl, type PresentationDocument, type PresentationState } from "@nibloft/shared/presentation";
 import { and, eq, inArray } from "drizzle-orm";
 import { listProperties, liveRowOf } from "./databases.js";
 import type { DbLike } from "./db/index.js";
-import { databasePresentations, databaseViews, pages, users } from "./db/schema.js";
+import { databasePresentations, databaseViews, pages } from "./db/schema.js";
 import { HttpError } from "./http.js";
+import { narrowedToRow } from "./narrowing.js";
 import { getPageRole, pageReader } from "./permissions.js";
 import { assertChoosablePeople } from "./person-cells.js";
 import { requireDatabase, requireRow } from "./row-creation.js";
-import { knownUserIds } from "./users.js";
+import { storedPresentation } from "./stored-presentation.js";
 
 /**
  * How the pages of a database's rows are arranged (docs/TRACKER_CONTRACTS.md, "The presentation document"). The browser's
@@ -23,118 +18,29 @@ import { knownUserIds } from "./users.js";
  * somebody gets, and one checks what is saved.
  */
 
-const NONE = { version: 0, document: null };
-
-/** The document as it is stored. Only for the server's own use: a reader gets `presentationFor`. */
-export function storedPresentation(db: DbLike, databaseId: string): { version: number; document: PresentationDocument | null } {
-  return (
-    db
-      .select({ version: databasePresentations.version, document: databasePresentations.document })
-      .from(databasePresentations)
-      .where(eq(databasePresentations.databaseId, databaseId))
-      .get() ?? NONE
-  );
-}
-
 /**
- * What of a database's document a person gets, who may read the database (`whole`) or only some of its rows. Whether they
- * may read any of it is the caller's to check. `stored`: another state than the present one.
+ * What of a database's document a person gets: all of it, or with `row` what somebody gets who may read that row and has no
+ * role on the database. Whether they may is the caller's to check. `stored`: another state than the present one.
  */
 export function presentationFor(
   db: DbLike,
   userId: string,
   databaseId: string,
-  whole: boolean,
+  row: { id: string; role: PageRole } | null,
   stored = storedPresentation(db, databaseId),
 ): PresentationState {
-  if (whole) return stored;
-  return { version: null, document: stored.document && narrowed(db, userId, listProperties(db, databaseId), stored.document) };
+  if (!row) return stored;
+  const { document } = stored;
+  return { version: null, document: document && narrowedToRow(db, userId, databaseId, row.id, row.role, { document }).document };
 }
 
 export const readsWhole = (db: DbLike, userId: string, databaseId: string) => atLeast(getPageRole(db, userId, databaseId), "viewer");
 
 /** For readers of the database, or of the row named. Everything else is answered like a database that doesn't exist. */
 export function readPresentation(db: DbLike, userId: string, databaseId: string, rowId?: string): PresentationState {
-  const whole = readsWhole(db, userId, databaseId);
-  if (whole || !rowId) requireDatabase(db, userId, databaseId, "viewer");
-  else requireRow(db, userId, databaseId, rowId, "viewer");
-  return presentationFor(db, userId, databaseId, whole);
-}
-
-const sectionsOf = (document: PresentationDocument) =>
-  document.layouts.flatMap((layout) => layout.tabs.flatMap((tab) => [...tab.main, ...tab.side])).filter(isKnownSection);
-const conditionsOf = (document: PresentationDocument) =>
-  [...Object.values(document.properties), ...document.layouts.map((layout) => layout.when), ...sectionsOf(document).map((section) => section.when)].filter(
-    (when) => when !== undefined,
-  );
-
-/**
- * The document without what somebody who can't read the whole database must not learn: rows they can't read, people they
- * don't know, databases they can't open, and the layouts, sections and columns that then depend on nothing they can read.
- * Nothing says that something was left out, so a document of which nothing remains is none.
- */
-function narrowed(db: DbLike, userId: string, properties: DatabaseProperty[], document: PresentationDocument): PresentationDocument | null {
-  const types = new Map(properties.map((property) => [property.id, property.type]));
-  const conditions = conditionsOf(document);
-  const valuesFor = (type: string) => conditions.filter((when) => types.get(when.propertyId) === type).flatMap((when) => when.isAnyOf);
-  const databases = sectionsOf(document).flatMap((section) => (section.kind === "view" ? [section.databaseId] : []));
-  const readable = pageReader(db, userId, new Set([...valuesFor("relation"), ...databases]));
-  const people = valuesFor("person").length ? knownTo(db, userId) : null;
-
-  /** The condition as they get it, undefined when its column can't control anything (it then counts as met), null when they can't read any of it. */
-  const visible = (when: ShowWhen): ShowWhen | undefined | null => {
-    const type = types.get(when.propertyId);
-    if (type === undefined || !canControl(type)) return undefined;
-    const isAnyOf = when.isAnyOf.filter((id) => (type === "relation" ? readable(id) : type === "person" ? !people || people.has(id) : true));
-    return isAnyOf.length ? { ...when, isAnyOf } : null;
-  };
-  /** The same thing with its narrowed condition, or nothing. */
-  const conditioned = <T extends { when?: ShowWhen }>({ when, ...rest }: T): T[] => {
-    const seen = when && visible(when);
-    return seen === null ? [] : [{ ...rest, ...(seen && { when: seen }) } as T];
-  };
-
-  const conditional = Object.entries(document.properties).map(([id, when]) => [id, visible(when)] as const);
-  const leftOut = new Set(conditional.flatMap(([id, when]) => (when === null ? [id] : [])));
-  const shown = (id: string) => types.has(id) && !leftOut.has(id);
-  const narrowSection = (section: PresentationSection): PresentationSection[] => {
-    if (!isKnownSection(section)) return [];
-    if (section.kind === "view" && !readable(section.databaseId)) return [];
-    if (section.kind === "properties") {
-      const items = section.items.filter((item) => shown(item.propertyId));
-      if (section.items.length && !items.length) return [];
-      return conditioned({ ...section, items });
-    }
-    return conditioned(section);
-  };
-
-  const layouts: PresentationDocument["layouts"] = [];
-  let always = false;
-  for (const layout of document.layouts) {
-    // A layout whose column is gone is used for every row: the ones after it never are.
-    if (always) break;
-    const tabs = layout.tabs.flatMap((tab) => {
-      const main = tab.main.flatMap(narrowSection);
-      const side = tab.side.flatMap(narrowSection);
-      return tab.main.length + tab.side.length && !(main.length + side.length) ? [] : [{ ...tab, main, side }];
-    });
-    if (!tabs.length) continue;
-    const [kept] = conditioned({ ...layout, tabs, ...(layout.header && { header: { ...layout.header, pinned: layout.header.pinned.filter(shown) } }) });
-    if (!kept) continue;
-    if (layout.when && !kept.when) {
-      always = true;
-      const other = layouts.findIndex((earlier) => !earlier.when);
-      if (other >= 0) layouts.splice(other, 1);
-    }
-    layouts.push(kept);
-  }
-  const kept = Object.fromEntries(conditional.flatMap(([id, when]) => (when && types.has(id) ? [[id, when]] : [])));
-  return layouts.length || Object.keys(kept).length ? { ...document, layouts, properties: kept } : null;
-}
-
-function knownTo(db: DbLike, userId: string) {
-  const user = db.select({ id: users.id, role: users.role }).from(users).where(eq(users.id, userId)).get();
-  return user ? knownUserIds(db, user) : new Set<string>();
+  const part = rowId && !readsWhole(db, userId, databaseId) ? requireRow(db, userId, databaseId, rowId, "viewer") : null;
+  if (!part) requireDatabase(db, userId, databaseId, "viewer");
+  return presentationFor(db, userId, databaseId, part && { id: part.page.id, role: part.role });
 }
 
 type Reference = ["column" | "conditional" | "controls", string] | ["value", string, string] | ["view", string, string];
@@ -235,8 +141,7 @@ export function savePresentation(
 
 /** The databases whose views stand on the pages of this one's rows. */
 export function databasesShownIn(db: DbLike, databaseId: string): string[] {
-  const { document } = storedPresentation(db, databaseId);
-  return document ? sectionsOf(document).flatMap((section) => (section.kind === "view" ? [section.databaseId] : [])) : [];
+  return sectionsOf(storedPresentation(db, databaseId).document).flatMap((section) => (section.kind === "view" ? [section.databaseId] : []));
 }
 
 /** The document of a copied database, its ids replaced by `remap`. The copy starts its own versions, and "standard" isn't copied. */

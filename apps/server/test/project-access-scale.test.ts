@@ -4,8 +4,10 @@ import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { setAccessColumn } from "../src/access-columns.js";
 import { createSession, SESSION_COOKIE } from "../src/auth/sessions.js";
+import { canReadAs, collectPeople, enrichRows, listProperties, listRowPages, toRow } from "../src/databases.js";
 import { pagePermissions } from "../src/db/schema.js";
-import { getPageRole, pageRolesForReaders, requirePageRole } from "../src/permissions.js";
+import { narrowedTo } from "../src/narrowing.js";
+import { databaseAccess, getPageRole, pageRolesForReaders, requirePageRole } from "../src/permissions.js";
 import { insertUser } from "../src/users.js";
 import { Client, makeApp, setupAdmin, usePartialDatabases } from "./helpers.js";
 import { makeTracker, type Tracker } from "./tracker.js";
@@ -15,6 +17,8 @@ const ITEMS = 20_000;
 let app: FastifyInstance;
 let tracker: Tracker;
 let reader: string;
+/** Somebody with one project, of about 400 items. */
+let few: string;
 /** Pages of each kind of answer. */
 let cases: Record<"readable" | "hidden" | "missing" | "trashed", string>;
 
@@ -43,6 +47,10 @@ beforeAll(async () => {
     .insert(pagePermissions)
     .values(shared.map((pageId) => ({ pageId, userId: reader, role: "commenter" as const })))
     .run();
+  const itemsOf = (id: string) => pointers.filter(({ project }) => project === id).length;
+  const [nearest] = shared.map((id) => ({ id, distance: Math.abs(itemsOf(id) - 400) })).sort((a, b) => a.distance - b.distance);
+  few = app.db.transaction((tx) => insertUser(tx, { name: "Few", email: "few@example.test", role: "member", locale: "en", passwordHash: "x" })).id;
+  app.db.insert(pagePermissions).values({ pageId: nearest!.id, userId: few, role: "editor" }).run();
   const [readable, trashed] = pointers.filter(({ project }) => project !== hidden).map(({ row_id }) => row_id);
   sql.prepare("UPDATE pages SET deleted_at = 1 WHERE id = ?").run(trashed);
   cases = { readable: readable!, hidden: pointers.find(({ project }) => project === hidden)!.row_id, missing: randomUUID(), trashed: trashed! };
@@ -107,6 +115,50 @@ async function statementsOf(work: () => unknown) {
     for (const spy of spies) spy.mockRestore();
   }
 }
+
+/** What a list of the rows somebody may read is made of (C28.3 gives it a route): the rows, what they link to, and the columns. */
+function partOf(userId: string, databaseId = tracker.items.id) {
+  const canRead = canReadAs(app.db, userId);
+  const access = databaseAccess(app.db, userId, databaseId)!;
+  const all = listProperties(app.db, databaseId);
+  const rows = listRowPages(app.db, databaseId, { ids: access.rows.keys() }).map((row) => toRow(row, all));
+  const part = rows.map(({ id, values }) => ({ values: { ...values }, role: access.roleOf(id)! }));
+  const { properties } = narrowedTo(app.db, userId, databaseId, part, { canRead, properties: all });
+  const { related, rollupTargets } = enrichRows(app.db, all, rows, canRead);
+  return { properties, rows, related, people: collectPeople(app.db, properties, rows, rollupTargets) };
+}
+
+it("gives 400 readable items of 20,000 in under 100 ms, all of them and no other", () => {
+  const { rows, related } = partOf(few);
+  expect(rows.length).toBeGreaterThan(300);
+  const project = tracker.items.columns.Project!;
+  expect(new Set(rows.map(({ values }) => JSON.stringify(values[project]))).size).toBe(1);
+  const allowed = new Set([...rows.map(({ id }) => id), ...(rows[0]!.values[project] as string[])]);
+  expect(Object.keys(related).filter((id) => !allowed.has(id))).toEqual([]);
+  let fastest = Infinity;
+  for (let run = 0; run < 60 && fastest >= 100; run++) {
+    const start = performance.now();
+    JSON.stringify(partOf(few));
+    fastest = Math.min(fastest, performance.now() - start);
+  }
+  expect(fastest).toBeLessThan(100);
+}, 60_000);
+
+it("asks as much for many rows as for few, and goes through no table for them", async () => {
+  const count = async (work: () => unknown) => [...(await statementsOf(work))];
+  // One project of the reader's, and all but one.
+  const [one, most] = [await count(() => partOf(few)), await count(() => partOf(reader))];
+  expect(most.length).toBe(one.length);
+  for (const [sql, values] of one) {
+    const plan = app.db.$client.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...values) as { detail: string }[];
+    // `pages` by the rows named, never all rows of the tracker.
+    const wide = /^SCAN (pages|p|s|pp|pg|gm|row_scopes|page_permissions|page_group_permissions)\b|USING (COVERING )?INDEX \w*parent/;
+    expect(
+      plan.map(({ detail }) => detail).filter((step) => wide.test(step)),
+      sql,
+    ).toEqual([]);
+  }
+});
 
 it("looks up the shares of a page or a person, and never goes through those of everybody", async () => {
   const browser = new Client(app);

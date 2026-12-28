@@ -12,10 +12,11 @@ import {
   type DatabaseRow,
   type EvaluationRow,
   type MobileDatabaseFrame,
+  type PageRole,
   type ViewOwner,
 } from "@nibloft/shared";
-import { and, inArray, sql } from "drizzle-orm";
-import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
+import type { PresentationState } from "@nibloft/shared/presentation";
+import { sql } from "drizzle-orm";
 import {
   canReadAs,
   collectPeople,
@@ -24,6 +25,7 @@ import {
   listRowPages,
   listViews,
   liveRowOf,
+  liveRowsNamed,
   toRow,
   type RecomputeDatabaseClock,
 } from "../../databases.js";
@@ -31,9 +33,11 @@ import { computedCells, stampOf } from "../../formula-turns.js";
 import type { DbLike } from "../../db/index.js";
 import { pages } from "../../db/schema.js";
 import { notFound } from "../../http.js";
-import { presentationFor, readsWhole } from "../../presentations.js";
+import { forColumns, narrowedToRow } from "../../narrowing.js";
 import { requirePageRole } from "../../permissions.js";
+import { readsWhole } from "../../presentations.js";
 import { requireDatabase, requireRow } from "../../row-creation.js";
+import { storedPresentation } from "../../stored-presentation.js";
 import { clockProperties } from "./formula-clock.js";
 import { MAX_BYTES, MAX_DATABASES, MAX_PROPERTIES, MAX_RELATION_VALUES, MAX_ROWS, MAX_VIEWS, tooLarge } from "./limits.js";
 
@@ -55,9 +59,21 @@ export function selectionAccess(db: DbLike, userId: string, selection: DatabaseS
   };
 }
 
-/** What a copy holds of the presentation document. A copy of one row may be that of somebody who can't read the database. */
-export const selectionPresentation = (db: DbLike, userId: string, { databaseId, rowId }: DatabaseSelection) =>
-  presentationFor(db, userId, databaseId, !rowId || readsWhole(db, userId, databaseId));
+/**
+ * What a copy holds of the columns and the presentation document. A copy of one row may be that of somebody who can't read
+ * the database, and gets the part of them that row needs.
+ */
+export function selectionLayout(
+  db: DbLike,
+  userId: string,
+  { databaseId, rowId }: DatabaseSelection,
+  role: PageRole,
+  properties = listProperties(db, databaseId),
+): { properties: DatabaseProperty[]; presentation: PresentationState } {
+  if (!rowId || readsWhole(db, userId, databaseId)) return { properties, presentation: storedPresentation(db, databaseId) };
+  const narrowed = narrowedToRow(db, userId, databaseId, rowId, role, { properties });
+  return { properties: narrowed.properties, presentation: { version: null, document: narrowed.document } };
+}
 
 interface Target {
   properties: DatabaseProperty[];
@@ -92,7 +108,7 @@ function relatedInputs(target: Target, visible: (id: string, databaseId: string 
     return dependencies;
   }
 
-  return (row: DatabaseRow, needed: Set<string>): { raw: EvaluationRow; visited: Set<string> } => {
+  return (row: DatabaseRow, needed: Set<string>): { raw: EvaluationRow & { values: Record<string, CellValue> }; visited: Set<string> } => {
     const values: Record<string, CellValue> = {};
     const cellAccess: Record<string, "unavailable"> = {};
     const visited = new Set<string>();
@@ -160,10 +176,6 @@ export function projectDatabase(
   const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
   let inputBytes = 0;
   function readRows(id: string, limit: number, ids?: string[], includeTemplates = false) {
-    // IN can make SQLite scan an entire parent even for just a few IDs.
-    // Drive the sparse read from the IDs so both queries seek by page ID.
-    const seek = slice && ids && sql`(SELECT value AS chosen_id FROM json_each(${JSON.stringify(ids)})) CROSS JOIN ${pages}`;
-    const where = and(liveRowOf(id, includeTemplates), seek ? sql`${pages.id} = chosen_id` : ids && inArray(pages.id, ids));
     const sampled = db
       .select({
         bytes:
@@ -171,8 +183,8 @@ export function projectDatabase(
             "bytes",
           ),
       })
-      .from(seek || pages)
-      .where(where)
+      .from(pages)
+      .where(ids ? liveRowsNamed(id, ids, includeTemplates) : liveRowOf(id, includeTemplates))
       .limit(limit)
       .as("sampled");
     const { count, bytes } = db
@@ -181,28 +193,7 @@ export function projectDatabase(
       .get()!;
     inputBytes += bytes;
     if (count === limit || inputBytes > MAX_BYTES) tooLarge();
-    if (!seek) return listRowPages(db, id, { limit, ids, includeTemplates });
-    const field = <Column extends AnySQLiteColumn>(column: Column) => sql`${column}`.mapWith(column);
-    return db
-      .select({
-        id: field(pages.id),
-        pageType: field(pages.pageType),
-        title: field(pages.title),
-        icon: field(pages.icon),
-        props: field(pages.props),
-        cover: field(pages.cover),
-        coverPosition: field(pages.coverPosition),
-        createdAt: field(pages.createdAt),
-        updatedAt: field(pages.updatedAt),
-        createdBy: field(pages.createdBy),
-        updatedBy: field(pages.updatedBy),
-        position: field(pages.position),
-      })
-      .from(seek)
-      .where(where)
-      .limit(limit)
-      .all()
-      .sort((a, b) => a.position - b.position || +a.createdAt - +b.createdAt);
+    return listRowPages(db, id, { limit, ids, includeTemplates });
   }
   const properties = listProperties(db, databaseId, MAX_PROPERTIES + 1);
   if (properties.length > MAX_PROPERTIES) tooLarge();
@@ -234,7 +225,7 @@ export function projectDatabase(
   }
 
   const canRead = canReadAs(db, userId);
-  const permissions = new Map(dependencies.map((id) => [id, canRead(id)]));
+  const permissions = new Map(dependencies.map((id) => [id, canRead.grants(id)]));
   const names = new Map(Object.entries(peopleFor(properties, rows)));
   const targets = new Map<string, Target>();
   let recomputeClock: RecomputeDatabaseClock | undefined;
@@ -250,10 +241,13 @@ export function projectDatabase(
     properties,
     rows,
     // Related databases' relations are read too: recorded, so that a change of access to them is noticed.
-    (id) => {
-      if (!permissions.has(id)) permissions.set(id, canRead(id));
-      return permissions.get(id)!;
-    },
+    Object.assign(
+      (id: string) => {
+        if (!permissions.has(id)) permissions.set(id, canRead.grants(id));
+        return canRead(id);
+      },
+      { row: canRead.row, grants: canRead.grants },
+    ),
     {
       now: () => evaluatedAt,
       relatedEvaluation: {
@@ -282,6 +276,12 @@ export function projectDatabase(
       },
     },
   );
+  // Computed with all columns, whatever is sent of them. A slice only sends rows: a change of the layout has the whole copy compared.
+  const layout = slice ? null : selectionLayout(db, userId, selection, access.role, properties);
+  const published = layout?.properties ?? properties;
+  const sentColumns = new Set(published.map((p) => p.id));
+  /** Of a related database: its columns as they are sent, by their ids. */
+  const relatedColumns = (id: string) => new Map((result.relatedColumns ? result.relatedColumns(id) : targets.get(id)!.properties).map((p) => [p.id, p]));
   const relatedClocks = new Map([...targets].map(([id, target]) => [id, clockProperties(target.properties)]));
   const relatedClockNames = new Map<string, Set<string>>();
   const clockRollups = new Set<string>();
@@ -289,7 +289,7 @@ export function projectDatabase(
     relatedClockNames.set(id, new Set(target.properties.filter((p) => relatedClocks.get(id)!.has(p.id)).map((p) => p.name)));
   }
   for (const [id, property] of Object.entries(result.rollupTargets)) {
-    if (!property) continue;
+    if (!property || !sentColumns.has(id)) continue;
     const rollup = properties.find((p) => p.id === id)!;
     const relation = relations.find((p) => p.id === rollup.config.relationPropertyId)!;
     const target = targets.get(relation.config.databaseId!)!;
@@ -307,47 +307,48 @@ export function projectDatabase(
   collected.push({
     type: "schema",
     databaseId,
-    properties,
+    properties: published,
     role: access.role,
     ...(access.database ? { database: access.database } : {}),
     ...(owner ? { linked: { ...owner, canEditViews: !!access.canEditViews, inherited } } : {}),
   });
   for (const view of views) collected.push({ type: "view", view });
-  // A slice only sends rows: a change of the document has the whole copy compared.
-  if (!slice) collected.push({ type: "presentation", databaseId, ...selectionPresentation(db, userId, selection) });
+  if (layout) collected.push({ type: "presentation", databaseId, ...layout.presentation });
 
-  const publishedPeople = new Map(Object.entries(collectPeople(db, properties, rows, result.rollupTargets)));
+  const publishedPeople = new Map(Object.entries(collectPeople(db, published, rows, result.rollupTargets)));
   for (const [id, target] of targets) {
     const rawRows: DatabaseRow[] = [];
+    const columns = relatedColumns(id);
     const disposable = relatedInputs(target, (rowId, databaseId) => result.related[rowId]?.databaseId === databaseId && !!databaseId);
     for (const [rowId, row] of target.rows) {
       const label = result.related[rowId];
       if (!label || label.databaseId !== id) continue;
       const { raw, visited } = disposable(row, target.required.get(rowId) ?? new Set());
+      for (const id of visited) if (!columns.has(id)) delete raw.values[id];
       relatedDetails.set(rowId, { shape: JSON.stringify([...visited].sort()) });
       collected.push({ type: "relatedRow", databaseId: id, label, raw });
       rawRows.push({ ...row, values: { ...raw.values } });
     }
-    const selected = target.properties.filter((p) => target.schema.has(p.id)).map((p) => (p.type === "relation" ? { ...p, config: {} } : p));
+    const selected = [...columns.values()].filter((p) => target.schema.has(p.id)).map((p) => (p.type === "relation" ? { ...p, config: {} } : p));
     nestedRelation ||= selected.some((p) => p.type === "relation");
     if (rawRows.length || selected.length) relatedSchemas[id] = selected.map((p) => p.id);
     // Keep the entire previously published schema in the local evaluator. A
     // slice's readers can use only a subset of its columns.
     const fields = slice && Object.hasOwn(slice.relatedSchemas, id) ? new Set(slice.relatedSchemas[id]) : undefined;
     if (fields || rawRows.length || selected.length) {
-      const schema = fields ? target.properties.filter((p) => fields.has(p.id)) : selected;
+      const schema = fields ? [...columns.values()].filter((p) => fields.has(p.id)) : selected;
       collected.push({ type: "relatedSchema", databaseId: id, properties: schema });
     }
     for (const [id, name] of Object.entries(collectPeople(db, selected, rawRows))) publishedPeople.set(id, name);
   }
   for (const [id, name] of publishedPeople) collected.push({ type: "person", id, name });
 
-  const derived = properties.filter((p) => p.type === "formula" || p.type === "rollup");
-  const clock = clockProperties(properties, clockRollups, relatedClockNames);
+  const derived = published.filter((p) => p.type === "formula" || p.type === "rollup");
+  const clock = new Set([...clockProperties(properties, clockRollups, relatedClockNames)].filter((id) => sentColumns.has(id)));
   const anchored = clock.size ? recomputeClock?.(digestAt, clock, relatedClocks) : undefined;
   const digestValues = new Map<string, Extract<MobileDatabaseFrame, { type: "row" }>["computed"]>();
   const rawRows = rows.map((row) => {
-    const values = { ...row.values };
+    const values = forColumns(published, row.values);
     for (const p of derived) delete values[p.id];
     return { ...row, values };
   });
@@ -362,7 +363,7 @@ export function projectDatabase(
     }),
   );
   const surroundings = () =>
-    stampOf([locale, timeZone, evaluatedAt, properties, Object.entries(relatedSchemas), collected.filter((frame) => frame.type === "person" || frame.type === "relatedSchema")]);
+    stampOf([locale, timeZone, evaluatedAt, published, Object.entries(relatedSchemas), collected.filter((frame) => frame.type === "person" || frame.type === "relatedSchema")]);
   const { cells } = computedCells("device", databaseId, surroundings, (row) =>
     stampOf([row, relations.map((p) => ((row.values[p.id] as string[] | null) ?? []).map((id) => sent.get(id) ?? ""))]),
   );
@@ -371,7 +372,7 @@ export function projectDatabase(
     cells,
     relatedCells: (id) => computedCells("device", `linked ${id}`, surroundings, stampOf).cells,
     databaseId,
-    properties,
+    properties: published,
     rows: rawRows,
     now: () => evaluatedAt,
     locale,
@@ -382,7 +383,7 @@ export function projectDatabase(
     const cached = rows[order]!.values;
     const evaluated = local.rows.get(row.id);
     const computed: Extract<MobileDatabaseFrame, { type: "row" }>["computed"] = {};
-    for (const p of properties) if (p.type === "relation") computed[p.id] = { value: cached[p.id] ?? null };
+    for (const p of published) if (p.type === "relation") computed[p.id] = { value: cached[p.id] ?? null };
     for (const p of derived) {
       const value = cached[p.id] ?? null;
       const problem = evaluated?.incomplete?.[p.id]?.kind;
