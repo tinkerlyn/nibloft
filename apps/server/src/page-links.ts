@@ -54,11 +54,13 @@ export function cleanPageLinks(db: DbLike, pageId: string): boolean {
       if (content) keepLines(tx, pageId, content);
       cleanContent(tx, pageId, content, page.state);
     }
-    for (const { id, content } of tx
-      .select({ id: pageSnapshots.id, content: pageSnapshots.content })
+    // One version at a time: all those of a long text together can take more memory than a small server has.
+    for (const { id } of tx
+      .select({ id: pageSnapshots.id })
       .from(pageSnapshots)
       .where(and(eq(pageSnapshots.pageId, pageId), holdsLinks(pageSnapshots.content)))
       .all()) {
+      const { content } = tx.select({ content: pageSnapshots.content }).from(pageSnapshots).where(eq(pageSnapshots.id, id)).get()!;
       const cleaned = withPageTitles(content as ProseMirrorNode);
       if (cleaned !== content) tx.update(pageSnapshots).set({ content: cleaned }).where(eq(pageSnapshots.id, id)).run();
     }
@@ -94,7 +96,8 @@ function cleanContent(tx: DbLike, pageId: string, content: ProseMirrorNode | nul
   }
   if (!Object.keys(set).length) return;
   const write = (db: DbLike) => void db.update(pages).set(set).where(eq(pages.id, pageId)).run();
-  if (json) writeWithButtonVersions(tx, pageId, json, write);
+  // The versions of the buttons are written with the JSON only: without it, those there are stay as they are.
+  if (set.contentJson) writeWithButtonVersions(tx, pageId, json!, write);
   else write(tx);
 }
 
@@ -125,7 +128,7 @@ function keepLines(tx: DbLike, pageId: string, content: ProseMirrorNode) {
   }
 }
 
-/** How long the server works on the list before it lets requests go first. */
+/** How long the server works on the list before it lets requests go first. A page is done in one go, a very large one takes longer. */
 const PORTION_MS = 25;
 
 /**

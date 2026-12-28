@@ -13,7 +13,7 @@ import { cleanPageLinks, createLinkCleaner } from "../src/page-links.js";
 import { refreshPageTasks } from "../src/tasks.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
-import { body, line, placesOf, storeText, text, titled } from "./stored-links.js";
+import { body, editingState, line, placesOf, storeText, text, titled } from "./stored-links.js";
 
 let app: FastifyInstance;
 let boris: Client;
@@ -253,6 +253,50 @@ describe("links stored with titles by an older version", () => {
       .pluck()
       .all();
     expect(left).toEqual([broken]);
+  });
+
+  it("are cleaned in a page whose JSON holds none of the titles, and that has a button", async () => {
+    const button = { type: "buttonBlock", attrs: { id: "button-1", config: { label: "Go", actions: [] } } };
+    await writeContent(app.collab, app.db, page, links([button]));
+    const db = app.db.$client;
+    const json = () => db.prepare("SELECT content_json FROM pages WHERE id = ?").pluck().get(page);
+    const versions = () => [db.prepare("SELECT * FROM mobile_action_block_hashes").all(), db.prepare("SELECT * FROM mobile_action_versions").all()];
+    const [before, of] = [json(), versions()];
+    expect(of[0]).toHaveLength(1);
+    db.prepare("UPDATE pages SET content_state = ? WHERE id = ?").run(editingState(links()), page);
+    enqueue(page);
+    expect(cleanPageLinks(app.db, page)).toBe(true);
+    expect(json()).toEqual(before);
+    expect(versions()).toEqual(of);
+    expect(placesOf(db, STALE)).toEqual([]);
+    expect(bytes(await join(alice))).not.toContain("Acme");
+  });
+
+  it("don't take the to-dos of all pages away when one page can't be read", async () => {
+    const broken = await boris.createPage(team, "Broken");
+    const task = body({ type: "taskList", content: [{ type: "taskItem", attrs: { checked: false }, content: [line(text("Order chairs"))] }] });
+    await writeContent(app.collab, app.db, page, task);
+    app.db.$client.prepare("UPDATE pages SET content_state = CAST('pageLink' AS BLOB) WHERE id = ?").run(broken);
+    enqueue(broken);
+    app.db.$client.prepare("INSERT OR IGNORE INTO page_tasks_stale (page_id) VALUES (?), (?)").run(broken, page);
+    expect(ok(await alice.get("/api/tasks"))).toContain("Order chairs");
+    expect(waiting()).toEqual([broken]);
+  });
+
+  it("are no change of a row: the record of changes gets no line", async () => {
+    const { database } = JSON.parse(ok(await boris.post("/api/databases", { workspaceId: team, title: "Items" }))) as { database: { id: string } };
+    const { row } = JSON.parse(ok(await boris.post(`/api/databases/${database.id}/rows`, { title: "Chairs" }))) as { row: { id: string } };
+    const recorded = () => app.db.$client.prepare("SELECT * FROM row_changes ORDER BY id").all();
+    const before = recorded();
+    expect(before).toHaveLength(1);
+    storeText(app.db.$client, row.id, links());
+    app.db.$client
+      .prepare("INSERT INTO page_snapshots (id, page_id, title, content, created_at) VALUES ('version', ?, 'Chairs', ?, 5)")
+      .run(row.id, JSON.stringify(links()));
+    enqueue(row.id);
+    expect(cleanPageLinks(app.db, row.id)).toBe(true);
+    expect(placesOf(app.db.$client, STALE)).toEqual([]);
+    expect(recorded()).toEqual(before);
   });
 
   it("keep a to-do's day, a reminder's line and a mention's excerpt", async () => {

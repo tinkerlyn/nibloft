@@ -760,7 +760,8 @@ it("takes the titles out of links stored by v0.4.0, and shows them to those who 
   });
   // A server that was stopped after its first page: the next one does the rest.
   const first = openDb(file);
-  expect(first.$client.prepare("SELECT count(*) FROM page_link_work").pluck().get()).toBeGreaterThanOrEqual(holders.length);
+  // The migration's own line, which its generator doesn't write: without it nothing would be cleaned in the background.
+  expect(first.$client.prepare("SELECT page_id FROM page_link_work").pluck().all()).toEqual(expect.arrayContaining(before.links));
   expect(cleanPageLinks(first, holders[0]!)).toBe(true);
   first.$client.close();
   const app = await buildApp({ db: openDb(file), config, mailSender: async () => undefined });
@@ -770,6 +771,7 @@ it("takes the titles out of links stored by v0.4.0, and shows them to those who 
     await expect.poll(() => $client.prepare("SELECT count(*) FROM page_link_work").pluck().get(), { timeout: 20_000 }).toBe(0);
     expect(placesOf($client, "Titel-von-damals")).toEqual([]);
     expect(about($client)).toEqual(before);
+    expect($client.prepare("SELECT count(*) FROM row_changes").pluck().get()).toBe(0);
     const stored = $client.prepare("SELECT content_json FROM pages WHERE id = ?").pluck();
     for (const id of before.links) expect(stored.get(id), id as string).not.toMatch(/"pageId":"[^"]*","title"|"title":"[^"]*","pageId":"/);
     const bare = JSON.parse(

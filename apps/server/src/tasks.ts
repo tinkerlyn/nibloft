@@ -192,7 +192,11 @@ export function refreshPageTasks(db: Db, max = 500): number {
       }
     }
     if (r.template !== null) {
-      cleanPageLinks(db, r.id);
+      try {
+        cleanPageLinks(db, r.id);
+      } catch {
+        // It stays in the list of page-links.ts, which logs it. The to-dos of the other pages are read all the same.
+      }
       rebuildPageTasks(db, r.id, content);
       if (content && r.state) {
         const doc = new Y.Doc();

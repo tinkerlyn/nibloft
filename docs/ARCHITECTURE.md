@@ -120,7 +120,10 @@ titles its reader may see, once for the whole text: `documentPageTitles` in `per
 `GET /api/pages/:id/links` for the web's editor, the device's own catalog on the iPad. Only the search index has the
 titles as text, and a search reads what it found again with the titles of the person searching. Links stored with a
 title by version 0.4 and before are cleaned by `page-links.ts` in the background after the upgrade, and at once when
-their page is opened or changed.
+their page is opened or changed. A page is cleaned in one go, with its older versions: about a second for 3.6 MB with 30
+versions, in which the server answers nobody else. A browser tab still running such a version writes titles into the live
+session, where others who have the page open receive them; they are taken out when the page is stored, up to 10 seconds
+later while somebody keeps typing.
 
 Server-side writes to an existing Document (including the API's Markdown and MCP content tools) use
 `writeContent` or `appendContent` in `collab.ts`, so that people with the page open see the change arrive like anyone
