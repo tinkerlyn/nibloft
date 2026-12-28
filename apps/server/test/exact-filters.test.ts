@@ -169,11 +169,15 @@ describe("a filter on exact rows", () => {
   });
 
   it("gives a new row that sprint, and guesses none of several", async () => {
-    const make = async (links: object, client = owner) => ok(await client.post(`/api/databases/${tasks.id}/rows`, { title: "New", values: {}, links })).row.values[sprint.id];
+    const make = async (links: object, client = owner) =>
+      ok(await client.post(`/api/databases/${tasks.id}/rows`, { title: "New", values: {}, links })).row.values[sprint.id];
     expect(await make({ [sprint.id]: [s.twin] })).toEqual([s.twin]);
     // One without rights on the sprints gets the row without it.
     const ada = await inviteUser(app, owner, { name: "Ada", email: "ada@example.test", password: "exact-passphrase" });
-    app.db.insert(pagePermissions).values({ pageId: tasks.id, userId: await ada.id(), role: "editor" }).run();
+    app.db
+      .insert(pagePermissions)
+      .values({ pageId: tasks.id, userId: await ada.id(), role: "editor" })
+      .run();
     expect(await make({ [sprint.id]: [s.twin] }, ada)).toBeNull();
     expect(await make({ [sprint.id]: [randomUUID()] })).toBeNull();
   });
@@ -182,7 +186,8 @@ describe("a filter on exact rows", () => {
     const page = await owner.createPage(ws, "Project");
     const inside = ok(await owner.post("/api/databases", { workspaceId: ws, parentId: page, title: "Sprints" })).database as DatabaseData;
     const items = ok(await owner.post("/api/databases", { workspaceId: ws, parentId: page, title: "Items" })).database as DatabaseData;
-    const link = ok(await owner.post(`/api/databases/${items.id}/properties`, { name: "Sprint", type: "relation", config: { databaseId: inside.id } })).property.id;
+    const link = ok(await owner.post(`/api/databases/${items.id}/properties`, { name: "Sprint", type: "relation", config: { databaseId: inside.id } })).property
+      .id;
     const target = await add(inside.id, "Sprint 1");
     await add(items.id, "Item", { [link]: [target] });
     const filters = [
@@ -230,7 +235,9 @@ describe("this page", () => {
     ok(await save({ filters: [exactly("@page", s.one)] }, view));
     const copy = ok(await owner.post(`/api/databases/${tasks.id}/views`, { name: "Copy", duplicateOf: view })).view;
     expect(copy.config.filters).toEqual([exactly(s.one)]);
-    const elsewhere = ok(await owner.post(`/api/databases/${tasks.id}/views`, { name: "Copy", duplicateOf: view, owner: { pageId: s.twelve, blockId: "x" } })).view;
+    const elsewhere = ok(
+      await owner.post(`/api/databases/${tasks.id}/views`, { name: "Copy", duplicateOf: view, owner: { pageId: s.twelve, blockId: "x" } }),
+    ).view;
     expect(elsewhere.config.filters).toEqual([exactly("@page", s.one)]);
     // Stored all the same: nothing is shown, whichever way round.
     for (const filter of [exactly("@page"), none("@page")]) {
@@ -245,7 +252,10 @@ describe("somebody who can't read the sprints", () => {
   let ada: Client;
   beforeEach(async () => {
     ada = await inviteUser(app, owner, { name: "Ada", email: "ada@example.test", password: "exact-passphrase" });
-    app.db.insert(pagePermissions).values({ pageId: tasks.id, userId: await ada.id(), role: "editor" }).run();
+    app.db
+      .insert(pagePermissions)
+      .values({ pageId: tasks.id, userId: await ada.id(), role: "editor" })
+      .run();
   });
 
   it("gets no name and can't tell a hidden sprint from an invented one", async () => {
@@ -267,7 +277,11 @@ describe("somebody who can't read the sprints", () => {
   it("isn't sent a view at all with a part of the database, and finds only the rows of that part", async () => {
     ok(await save({ filters: [exactly(s.twelve)] }));
     const eva = await inviteUser(app, owner, { name: "Eva", email: "eva@example.test", password: "exact-passphrase" });
-    for (const pageId of [task.inOne, s.one]) app.db.insert(pagePermissions).values({ pageId, userId: await eva.id(), role: "editor" }).run();
+    for (const pageId of [task.inOne, s.one])
+      app.db
+        .insert(pagePermissions)
+        .values({ pageId, userId: await eva.id(), role: "editor" })
+        .run();
     const paths = [`/api/databases/${tasks.id}`, `/api/databases/${tasks.id}/export`];
     for (const on of [false, true]) {
       usePartialDatabases(on);
@@ -281,7 +295,8 @@ describe("somebody who can't read the sprints", () => {
 });
 
 it("finds rows by their title, the closest first, twenty at a time", async () => {
-  const search = async (q?: string) => ok(await owner.get(`/api/databases/${sprints.id}/rows/search${q === undefined ? "" : `?${new URLSearchParams({ q })}`}`));
+  const search = async (q?: string) =>
+    ok(await owner.get(`/api/databases/${sprints.id}/rows/search${q === undefined ? "" : `?${new URLSearchParams({ q })}`}`));
   await add(sprints.id, "Before Sprint 12");
   await add(sprints.id, "Évolution");
   ok(await owner.delete(`/api/pages/${await add(sprints.id, "Sprint 12 in the trash")}`));
@@ -352,9 +367,16 @@ describe("a public page", () => {
 
   it("shows none when the author of the link can't read the sprint, and says nothing of it", async () => {
     const ada = await inviteUser(app, owner, { name: "Ada", email: "ada@example.test", password: "exact-passphrase" });
-    app.db.insert(pagePermissions).values({ pageId: tasks.id, userId: await ada.id(), role: "full" }).run();
+    app.db
+      .insert(pagePermissions)
+      .values({ pageId: tasks.id, userId: await ada.id(), role: "full" })
+      .run();
     const token = await publish(tasks.id, ada);
-    for (const config of [{ filters: [exactly(s.twelve)] }, { filters: [none(s.twelve)] }, { filterMode: "or" as const, filters: [none(s.twelve), exactly(s.one)] }]) {
+    for (const config of [
+      { filters: [exactly(s.twelve)] },
+      { filters: [none(s.twelve)] },
+      { filterMode: "or" as const, filters: [none(s.twelve), exactly(s.one)] },
+    ]) {
       ok(await save(config));
       const { rows, body } = await published(token);
       expect(rows).toEqual([]);
@@ -366,12 +388,18 @@ describe("a public page", () => {
     // A sprint's page with the tasks below it, and a view of them in its text.
     const page = s.twelve;
     const below = ok(await owner.post("/api/databases", { workspaceId: ws, parentId: page, title: "Tasks below" })).database as DatabaseData;
-    const link = ok(await owner.post(`/api/databases/${below.id}/properties`, { name: "Sprint", type: "relation", config: { databaseId: sprints.id } })).property.id;
+    const link = ok(await owner.post(`/api/databases/${below.id}/properties`, { name: "Sprint", type: "relation", config: { databaseId: sprints.id } }))
+      .property.id;
     await add(below.id, "Here", { [link]: [s.twelve] });
     await add(below.id, "There", { [link]: [s.one] });
     const place = `?page=${page}&block=block`;
     const { id: view } = (await read(owner, below.id, place)).views[0]!;
-    const setContent = (...content: object[]) => app.db.update(pages).set({ contentJson: { type: "doc", content } }).where(eq(pages.id, page)).run();
+    const setContent = (...content: object[]) =>
+      app.db
+        .update(pages)
+        .set({ contentJson: { type: "doc", content } })
+        .where(eq(pages.id, page))
+        .run();
     setContent({ type: "databaseBlock", attrs: { pageId: below.id, linked: true, linkId: "block" } });
     const filter = (operator: string, ...rowIds: string[]) => ({ config: { filters: [{ propertyId: link, operator, rowIds }] } });
     const saved = async (at: string, body: object) => ok(await owner.patch(`/api/databases/${below.id}/views/${at}`, body));
@@ -431,7 +459,10 @@ describe("the iPad", () => {
 
     ok(await save({ filters: [exactly(unused)] }));
     const ada = await inviteUser(app, owner, { name: "Ada", email: "ada@example.test", password: "exact-passphrase" });
-    app.db.insert(pagePermissions).values({ pageId: tasks.id, userId: await ada.id(), role: "viewer" }).run();
+    app.db
+      .insert(pagePermissions)
+      .values({ pageId: tasks.id, userId: await ada.id(), role: "viewer" })
+      .run();
     const theirs = await collect(deviceDatabase(app, bearer((await signInDevice(new Client(app), ada)).access_token)), { databaseId: tasks.id });
     expect(related(theirs.frames).size).toBe(0);
     expect(JSON.stringify([...theirs.frames.values()])).not.toContain("Renamed");

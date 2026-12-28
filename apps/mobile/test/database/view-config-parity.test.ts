@@ -114,7 +114,13 @@ it("matches the browser's filters on exact rows and on this page", () => {
   const sprint = property("sprint", "relation", "Sprint", { databaseId: "sprints" });
   const cells = [["a"], ["b"], ["a", "b"], ["c"], null];
   const rows = cells.map((cell, i) => row("row-" + i, null, { sprint: cell }).row);
-  const linked: ViewContext = { ...ctx, properties: [sprint], rows, related: { a: { title: "Sprint 1", icon: null }, b: { title: "Sprint 12", icon: null } }, page: "b" };
+  const linked: ViewContext = {
+    ...ctx,
+    properties: [sprint],
+    rows,
+    related: { a: { title: "Sprint 1", icon: null, databaseId: "sprints" }, b: { title: "Sprint 12", icon: null, databaseId: "sprints" } },
+    page: "b",
+  };
   const facts = new Map<string, Fact>(rows.map((row) => [row.id, { row, partial: new Set<string>() }]));
   const shown = (page: string | undefined, filter: Partial<ViewFilter>) => {
     const config: ViewConfig = { filters: [{ propertyId: "sprint", operator: "contains", ...filter }] };

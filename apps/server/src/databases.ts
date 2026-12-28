@@ -376,7 +376,11 @@ export function namedInFilters(
   for (const [databaseId, ids] of wanted) {
     const readable = [...ids].filter((id) => canRead.row(databaseId, id));
     if (!readable.length) continue;
-    const rows = db.select({ id: pages.id, title: pages.title, icon: pages.icon, pageType: pages.pageType }).from(pages).where(liveRowsNamed(databaseId, readable)).all();
+    const rows = db
+      .select({ id: pages.id, title: pages.title, icon: pages.icon, pageType: pages.pageType })
+      .from(pages)
+      .where(liveRowsNamed(databaseId, readable))
+      .all();
     for (const { id, title, icon, pageType } of rows) named[id] = { title, icon, pageType: pageType ?? "document", databaseId };
   }
   return named;

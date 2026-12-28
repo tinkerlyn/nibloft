@@ -27,6 +27,7 @@ import {
   shiftDate,
   type DatabaseProperty,
   type DatabaseRow,
+  type ViewConfig,
   type ViewContext,
   type ViewFilter,
 } from "@nibloft/shared";

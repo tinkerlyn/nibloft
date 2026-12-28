@@ -15,7 +15,10 @@ const data = {
 /** The text of the one chip. */
 const chip = (filter: Partial<ViewFilter>) => {
   const config: ViewConfig = { simpleFilters: [{ propertyId: "sprint", operator: "contains", ...filter }] };
-  return renderToStaticMarkup(<FilterBar data={data} config={config} editable={false} onChange={vi.fn()} focus={null} setFocus={vi.fn()} />).replace(/<[^>]*>/g, "");
+  return renderToStaticMarkup(<FilterBar data={data} config={config} editable={false} onChange={vi.fn()} focus={null} setFocus={vi.fn()} />).replace(
+    /<[^>]*>/g,
+    "",
+  );
 };
 
 it("names the rows of a filter by their titles now, and one that can't be read without a word about it", () => {

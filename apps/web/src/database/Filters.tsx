@@ -661,7 +661,16 @@ function FieldValue({
 }
 
 /** The rows a relation is filtered on. In a row of the advanced filter: their names, with the list in a menu. */
-function RowsValue({ compact, ...picker }: { data: DatabaseData; prop: DatabaseProperty; filter: ViewFilter; onChange: (filter: ViewFilter) => void; compact?: boolean }) {
+function RowsValue({
+  compact,
+  ...picker
+}: {
+  data: DatabaseData;
+  prop: DatabaseProperty;
+  filter: ViewFilter;
+  onChange: (filter: ViewFilter) => void;
+  compact?: boolean;
+}) {
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const list = (
     <Suspense fallback={<div className="h-8" />}>

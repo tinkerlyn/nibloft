@@ -112,7 +112,9 @@ export const viewFilterSchema = z
       .refine((ids) => new Set(ids).size === ids.length)
       .optional(),
   })
-  .refine((f) => !f.rowIds || ((f.operator === "contains" || f.operator === "not_contains") && (f.value === undefined || f.value === null)), { path: ["rowIds"] });
+  .refine((f) => !f.rowIds || ((f.operator === "contains" || f.operator === "not_contains") && (f.value === undefined || f.value === null)), {
+    path: ["rowIds"],
+  });
 export const viewSortSchema = z.object({ propertyId: z.string().min(1).max(64), direction: z.enum(["asc", "desc"]) });
 
 /** How a column behaves in filters and sorts. */
@@ -417,10 +419,14 @@ export function namedRows(f: Pick<ViewFilter, "rowIds">, page: string | null | u
 }
 
 /** Every filter of a view: the simple ones, then the advanced ones. */
-export const viewFilters = (config: Pick<ViewOrderConfig, "filters" | "simpleFilters">): ViewFilter[] => [...(config.simpleFilters ?? []), ...(config.filters ?? [])];
+export const viewFilters = (config: Pick<ViewOrderConfig, "filters" | "simpleFilters">): ViewFilter[] => [
+  ...(config.simpleFilters ?? []),
+  ...(config.filters ?? []),
+];
 
 /** Whether a view can only be shown on a page: one of its filters asks for "this page". */
-export const needsPage = (config: Pick<ViewOrderConfig, "filters" | "simpleFilters">): boolean => viewFilters(config).some((f) => f.rowIds?.includes(THIS_PAGE));
+export const needsPage = (config: Pick<ViewOrderConfig, "filters" | "simpleFilters">): boolean =>
+  viewFilters(config).some((f) => f.rowIds?.includes(THIS_PAGE));
 
 /** A filter on exactly these rows. Asked for "this page" without one, it lets no row through, also with "not_contains". */
 function exactFilter(f: ViewFilter, page: string | null | undefined): (row: DatabaseRow) => boolean {
@@ -895,7 +901,8 @@ export function matchTitle(text: string, rows: { id: string; title: string }[]):
 }
 
 /** The row that an entry of `NewRowValues.links` names, among those of the related database: by its id, or else by its title. */
-export const linkedRow = (link: string, rows: { id: string; title: string }[]): string | null => rows.find(({ id }) => id === link)?.id ?? matchTitle(link, rows);
+export const linkedRow = (link: string, rows: { id: string; title: string }[]): string | null =>
+  rows.find(({ id }) => id === link)?.id ?? matchTitle(link, rows);
 
 /** Property whose values are a board's columns: the chosen one, or else the first that suits. */
 export function boardGroupProp(data: { properties: DatabaseProperty[] }, view: { config: { groupBy?: string | null } }): DatabaseProperty | undefined {

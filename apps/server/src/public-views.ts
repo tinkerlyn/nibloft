@@ -195,7 +195,14 @@ function namesIn(expression: string): { own: Set<string>; related: Set<string> }
  * leave out: it lets no row through. (What a limit kept from being computed lets none through either: `undecided`.)
  * A filter on exact rows works while each of them is there and can be read (`named`), "this page" included.
  */
-function rowsShown(db: Db, ctx: ViewContext, config: ViewConfig, now: Date, unreadable: (prop: DatabaseProperty) => boolean, named: ViewContext["related"]): DatabaseRow[] {
+function rowsShown(
+  db: Db,
+  ctx: ViewContext,
+  config: ViewConfig,
+  now: Date,
+  unreadable: (prop: DatabaseProperty) => boolean,
+  named: ViewContext["related"],
+): DatabaseRow[] {
   const isPerson = (value: ViewFilter["value"]) =>
     value === "me" ||
     !!db

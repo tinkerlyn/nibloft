@@ -238,7 +238,11 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         const { related, rollupTargets, undecided } = enrichRows(db, properties, all, canRead);
         if (ordersByFormulas(properties, rollupTargets, config)) requireFormulas();
         const people = collectPeople(db, properties, all, rollupTargets);
-        const rows = applyView({ properties, rows: all, people, related, rollupTargets, me: userId, page: found?.page, undecided }, config, new Date(turnNow()));
+        const rows = applyView(
+          { properties, rows: all, people, related, rollupTargets, me: userId, page: found?.page, undecided },
+          config,
+          new Date(turnNow()),
+        );
         const start = Number(input.cursor ?? 0);
         const slice = rows.slice(start, start + input.limit);
         const next = start + input.limit < rows.length ? String(start + input.limit) : null;

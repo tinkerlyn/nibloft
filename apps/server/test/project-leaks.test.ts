@@ -555,7 +555,16 @@ describe.each([
       ] as const) {
         const answer = await search(account, databaseId);
         if (!on) expect([answer.statusCode, answer.body], account).toEqual([404, unknown]);
-        else expect([ok(answer).rows.map(({ id }: { id: string }) => id).sort(), answer.json().more], account).toEqual([[...ids].sort(), false]);
+        else
+          expect(
+            [
+              ok(answer)
+                .rows.map(({ id }: { id: string }) => id)
+                .sort(),
+              answer.json().more,
+            ],
+            account,
+          ).toEqual([[...ids].sort(), false]);
       }
       for (const [account, databaseId] of [
         ["G", page.sprints],
@@ -728,7 +737,12 @@ describe.each([
 
     it("answers every route about the database like one that doesn't exist", async () => {
       // Those about single rows ask for the rights on each row.
-      const single = ["GET /api/databases/:id/rows/:rowId", "PATCH /api/databases/:id/rows/:rowId", "POST /api/databases/:id/rows/delete", "GET /api/databases/:id/rows/search"];
+      const single = [
+        "GET /api/databases/:id/rows/:rowId",
+        "PATCH /api/databases/:id/rows/:rowId",
+        "POST /api/databases/:id/rows/delete",
+        "GET /api/databases/:id/rows/search",
+      ];
       expect(Object.keys(routes("x")).concat(single).sort()).toEqual([...registered].filter((route) => route.includes(" /api/databases/:id")).sort());
       const unknown = Object.values(routes(randomUUID()));
       for (const account of partial)

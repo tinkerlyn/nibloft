@@ -31,7 +31,17 @@ function useSettled(text: string) {
 const choice = "flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left hover:bg-neutral-100 disabled:opacity-50 dark:hover:bg-neutral-800";
 
 /** The rows a relation is filtered on: found by their title, kept by their id. */
-export function RowsPicker({ data, prop, filter, onChange }: { data: DatabaseData; prop: DatabaseProperty; filter: ViewFilter; onChange: (f: ViewFilter) => void }) {
+export function RowsPicker({
+  data,
+  prop,
+  filter,
+  onChange,
+}: {
+  data: DatabaseData;
+  prop: DatabaseProperty;
+  filter: ViewFilter;
+  onChange: (f: ViewFilter) => void;
+}) {
   const qc = useQueryClient();
   const [query, setQuery] = useState("");
   const text = useSettled(query.trim());
@@ -49,14 +59,29 @@ export function RowsPicker({ data, prop, filter, onChange }: { data: DatabaseDat
       // Its title until the server's next answer brings it.
       const { title, icon, pageType } = row;
       const databaseId = prop.config.databaseId;
-      qc.setQueriesData<DatabaseData>({ queryKey: dbKey(data.id) }, (d) => d && { ...d, related: { ...d.related, [id]: { title, icon, pageType, databaseId } } });
+      qc.setQueriesData<DatabaseData>(
+        { queryKey: dbKey(data.id) },
+        (d) => d && { ...d, related: { ...d.related, [id]: { title, icon, pageType, databaseId } } },
+      );
     }
     const { value: _, rowIds: __, ...rest } = filter;
     onChange({ ...rest, ...(next.length ? { rowIds: next } : { value: null }) });
   };
   const option = (id: string, row?: FoundRow) => (
-    <button key={id} type="button" role="option" aria-selected={ids.includes(id)} disabled={!ids.includes(id) && ids.length >= FILTER_MAX_ROWS} className={choice} onClick={() => toggle(id, row)}>
-      {id === THIS_PAGE ? <Target size={14} className="shrink-0 text-neutral-400" /> : <RowGlyph row={row ?? data.related[id]} fallback={<FileText size={14} className="shrink-0 text-neutral-400" />} />}
+    <button
+      key={id}
+      type="button"
+      role="option"
+      aria-selected={ids.includes(id)}
+      disabled={!ids.includes(id) && ids.length >= FILTER_MAX_ROWS}
+      className={choice}
+      onClick={() => toggle(id, row)}
+    >
+      {id === THIS_PAGE ? (
+        <Target size={14} className="shrink-0 text-neutral-400" />
+      ) : (
+        <RowGlyph row={row ?? data.related[id]} fallback={<FileText size={14} className="shrink-0 text-neutral-400" />} />
+      )}
       <span className="min-w-0 flex-1 truncate">{row ? pageTitle(row.title) : rowName(id, data)}</span>
       {ids.includes(id) && <Check size={14} className="shrink-0" />}
     </button>
@@ -91,7 +116,11 @@ export function MakeExact({ prop, filter, onChange }: { prop: DatabaseProperty; 
   const row = text && found.data?.rows.length === 1 && !found.data.more ? found.data.rows[0] : undefined;
   if (!row) return null;
   return (
-    <button type="button" className={`${choice} text-blue-600 dark:text-blue-400`} onClick={() => onChange({ propertyId: filter.propertyId, operator: filter.operator, rowIds: [row.id] })}>
+    <button
+      type="button"
+      className={`${choice} text-blue-600 dark:text-blue-400`}
+      onClick={() => onChange({ propertyId: filter.propertyId, operator: filter.operator, rowIds: [row.id] })}
+    >
       <Target size={14} className="shrink-0" />
       <span className="min-w-0 truncate">{t("filter.makeExact", { title: pageTitle(row.title) })}</span>
     </button>

@@ -26,7 +26,14 @@ it("shows the browser's rows of exact filters and of this page, online and offli
   const twin = await add(sprints, "Sprint 1");
   const twelve = await add(sprints, "Sprint 12");
   const unused = await add(sprints, "Unused");
-  for (const [title, ids] of [["In 1", [one]], ["In the other 1", [twin]], ["In 12", [twelve]], ["In both", [one, twelve]], ["In none", []]]) await add(tasks, title, { [sprint]: ids });
+  for (const [title, ids] of [
+    ["In 1", [one]],
+    ["In the other 1", [twin]],
+    ["In 12", [twelve]],
+    ["In both", [one, twelve]],
+    ["In none", []],
+  ])
+    await add(tasks, title, { [sprint]: ids });
 
   const own = { databaseId: tasks };
   const placed = { databaseId: tasks, owner: { pageId: twelve, blockId: "block" } };
@@ -73,7 +80,12 @@ it("shows the browser's rows of exact filters and of this page, online and offli
   const { model, engine, replica } = await f.open(connection, directory);
   expect(await engine.sync()).toEqual({ phase: "idle" });
   for (const selection of [own, placed]) await follow(model, selection);
-  const expected = [["In 1", "In both"], ["In the other 1", "In 12", "In none"], ["In 12", "In both"], ["In 1", "In the other 1", "In none"]];
+  const expected = [
+    ["In 1", "In both"],
+    ["In the other 1", "In 12", "In none"],
+    ["In 12", "In both"],
+    ["In 1", "In the other 1", "In none"],
+  ];
   expect(await browser()).toEqual(expected);
   expect(await device(model)).toEqual(expected);
 
