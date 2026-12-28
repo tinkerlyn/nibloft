@@ -5,6 +5,7 @@ import { z } from "zod";
 import { buttonConfigSchema, publicLinkProtectionInput, publicLinkUnlockInput, runButtonInput, t, type ButtonConfig } from "@nibloft/shared";
 import { forbidden, HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { actingAs, findButtonBlock, requestRunner, resolveButton, runButton } from "../buttons.js";
+import { withChangeOrigin } from "../change-context.js";
 import type { Collab } from "../collab.js";
 import type { DbLike } from "../db/index.js";
 import { pages, publicForms, users } from "../db/schema.js";
@@ -98,7 +99,10 @@ export const buttonRoutes: FastifyPluginAsync = async (app) => {
   app.post("/run", { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } }, async (req) => {
     const user = requireUser(req);
     const input = parseBody(runButtonInput, req.body);
-    return runButton(app, requestRunner(req), resolveButton(app, user, input.source), input);
+    const id = input.source.kind === "block" ? input.source.blockId : input.source.propertyId;
+    return withChangeOrigin({ source: "button", executor: { type: "button", id } }, () =>
+      runButton(app, requestRunner(req), resolveButton(app, user, input.source), input),
+    );
   });
 
   const findLink = (db: DbLike, pageId: string, blockId: string) =>
@@ -276,10 +280,12 @@ export const publicFormRoutes: FastifyPluginAsync = async (app) => {
     const { revision: shown, ...input } = parseBody(submitInput, req.body);
     if (shown !== revision) throw formChanged();
     const ctx = { config, pageId: link.pageId, row: null };
-    await runButton(app, actingAs(author, req.headers["accept-language"]), ctx, {
-      ...input,
-      source: { kind: "block", pageId: link.pageId, blockId: link.blockId },
-    });
+    await withChangeOrigin({ source: "form", executor: { type: "button", id: link.blockId } }, () =>
+      runButton(app, actingAs(author, req.headers["accept-language"]), ctx, {
+        ...input,
+        source: { kind: "block", pageId: link.pageId, blockId: link.blockId },
+      }),
+    );
     return { ok: true };
   });
 };

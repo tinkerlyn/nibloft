@@ -880,6 +880,46 @@ export const itemKeys = sqliteTable(
   ],
 );
 
+/**
+ * What was changed in the rows of databases: one line per changed row and operation (row-changes.ts; the shape is in
+ * docs/TRACKER_CONTRACTS.md). `operation` is a UUID as 16 bytes, `kind` and `source` are positions in the lists of
+ * @nibloft/shared/row-events, `cells` is `{ column: [before, after, labels?] }`. Nobody may be shown a line without a
+ * check of their access to its row.
+ */
+export const rowChanges = sqliteTable(
+  "row_changes",
+  {
+    /** Never given again, so that "since line N" misses nothing when the newest line is deleted. */
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    at: integer("at").notNull(),
+    operation: blob("operation", { mode: "buffer" }).notNull(),
+    kind: integer("kind").notNull(),
+    source: integer("source").notNull(),
+    depth: integer("depth").notNull(),
+    cause: integer("cause"),
+    /** Null when nobody is known, and once the account is deleted. */
+    actorId: text("actor_id").references(() => users.id, { onDelete: "set null" }),
+    executor: text("executor"),
+    databaseId: text("database_id").notNull(),
+    rowId: text("row_id")
+      .notNull()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    cells: text("cells"),
+  },
+  (t) => [index("row_changes_row").on(t.rowId, t.id), index("row_changes_database").on(t.databaseId, t.id)],
+);
+
+/**
+ * From when on the lines of a database are complete: since it was added here, since the record began, or since its old
+ * lines were deleted. Written by a trigger (row-changes.ts). Its own date says less: an import can bring an old one.
+ */
+export const rowChangeStarts = sqliteTable("row_change_starts", {
+  databaseId: text("database_id")
+    .primaryKey()
+    .references(() => pages.id, { onDelete: "cascade" }),
+  since: integer("since").notNull(),
+});
+
 export const databaseViews = sqliteTable(
   "database_views",
   {

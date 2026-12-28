@@ -50,6 +50,9 @@ are standard pages. A backup of the instance has it.
 Which relation gives access to the rows of a database (`access_columns`, not in use yet) is a right, so it is not in the
 archive either: an imported database, like a copied one, gives access through none.
 
+The record of who changed which cell of a database row, and when, is not in the archive: it names people and rows of
+other spaces. Rows made by an import start with a record of their own. A backup of the instance has it.
+
 ## Who can refuse it
 
 The account, instance and current team membership policies can each disable `personalBackups`. One team that disables it

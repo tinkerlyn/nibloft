@@ -88,6 +88,8 @@ import {
 } from "../database-mutations.js";
 import { contentWrite } from "../mobile/parity/content-admin/requests.js";
 import { checkDatabaseExport, mobileExport } from "../mobile/parity/content-admin/interchange.js";
+import { requestChange } from "../change-context.js";
+import { recordChanges } from "../row-changes.js";
 
 /** Content-Disposition header of a download, with a non-ASCII-safe file name. */
 export function attachmentHeader(filename: string) {
@@ -247,7 +249,10 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: { id: string } }>("/:id/properties", async (req) => {
     const user = requireUser(req);
     const input = parseBody(createPropertyInput, req.body);
-    return createDatabaseProperty(db, user.id, req.params.id, randomUUID(), input, (plugin, type) => app.plugins.propertyType(plugin, type));
+    // A new ID column numbers the rows that are there.
+    return recordChanges(db, requestChange(req), () =>
+      createDatabaseProperty(db, user.id, req.params.id, randomUUID(), input, (plugin, type) => app.plugins.propertyType(plugin, type)),
+    );
   });
 
   app.patch<{ Params: { id: string; propId: string } }>("/:id/properties/:propId", async (req) => {
@@ -259,7 +264,8 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   // What a column means for Nibloft and "one entry only": the rows there are get checked first.
   app.put<{ Params: { id: string; propId: string } }>("/:id/properties/:propId/meaning", async (req) => {
     const user = requireUser(req);
-    return setPropertyMeaning(db, user.id, req.params.id, req.params.propId, parseBody(setPropertyMeaningInput, req.body));
+    const input = parseBody(setPropertyMeaningInput, req.body);
+    return recordChanges(db, requestChange(req), () => setPropertyMeaning(db, user.id, req.params.id, req.params.propId, input));
   });
 
   app.delete<{ Params: { id: string; propId: string } }>("/:id/properties/:propId", async (req) => {
@@ -364,9 +370,9 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       const change = await commitFileCellUploads(req);
       if (change) {
         app.extractor.wake();
-        const { before, after } = change;
+        const { before, after, operationId } = change;
         if (before && after && !fromAutomation(req))
-          await app.automations.rowChanged({ databaseId: req.params.id, rowId: req.params.rowId, before, after });
+          await app.automations.rowChanged({ databaseId: req.params.id, rowId: req.params.rowId, before, after, operationId });
       }
       return { ...(await savedRow(req, req.params.id, req.params.rowId)), fileUploadsCommitted: true };
     }
@@ -377,7 +383,8 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     assertUnlocked(row);
     const edit = prepareRowEdit(db, user.id, req.params.id, req.params.rowId, input);
     const snapshot = rowSnapshot(db, req.params.id, req.params.rowId);
-    const write = () => db.transaction((tx) => writeRowEdit(tx, user.id, req.params.id, req.params.rowId, edit));
+    const change = requestChange(req);
+    const write = () => recordChanges(db, change, () => writeRowEdit(db, user.id, req.params.id, req.params.rowId, edit));
     // Through a relation, a rollup or formula of another row may read this cell (sub-items adding up in their parent),
     // and the answer holds this row alone.
     const has = (...types: string[]) => edit.properties.some((p) => types.includes(p.type));
@@ -387,7 +394,13 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     else app.liveEvents.answeredTo(req, req.params.id, write);
     const after = rowSnapshot(db, req.params.id, req.params.rowId);
     if (snapshot && after && !fromAutomation(req))
-      await app.automations.rowChanged({ databaseId: req.params.id, rowId: req.params.rowId, before: snapshot, after });
+      await app.automations.rowChanged({
+        databaseId: req.params.id,
+        rowId: req.params.rowId,
+        before: snapshot,
+        after,
+        operationId: change.operationId,
+      });
     return savedRow(req, req.params.id, req.params.rowId);
   });
 
@@ -522,7 +535,12 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         if (several) {
           throw new HttpError(400, "one_entry", t("error.importOneEntry", { row: plan.rows[several.row]!.title.slice(0, 80), name: several.column }));
         }
-        connection.transaction((tx) => {
+        // The other sides of its links are written once per imported row: left to the net, each time with the whole list.
+        const change = { ...requestChange(req), source: "import" as const, executor: { type: "import" as const, id: null } };
+        recordChanges(connection, change, () => {
+          // This is the transaction. A second one inside it makes SQLite copy every page before it changes, and each
+          // import into the same database slower than the last.
+          const tx = connection;
           let position =
             (tx
               .select({ max: max(databaseProperties.position) })
@@ -583,9 +601,10 @@ export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply
 
   if (offline) {
     const notify = !fromAutomation(req);
-    const response = db.transaction((tx) => recheckRequest(tx, req, () => createOfflineSurfaceRow(tx, offline, databaseId, input, notify)), {
-      behavior: "immediate",
-    });
+    const response = db.transaction(
+      (tx) => recheckRequest(tx, req, () => recordChanges(tx, requestChange(req), () => createOfflineSurfaceRow(tx, offline, databaseId, input, notify))),
+      { behavior: "immediate" },
+    );
     req.creationReplay = response.replayed;
     if (!response.replayed && notify) await dispatchSurfaceRowCreation(app, req);
     return savedRow(req, databaseId, response.id);
@@ -607,7 +626,7 @@ export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply
   const notify = !fromAutomation(req);
   let result: { id: string; parentId: string | null };
   try {
-    result = await withStandardRowCreation<{ id: string; parentId: string | null }>(app, row, notify, (write) =>
+    result = await withStandardRowCreation<{ id: string; parentId: string | null }>(app, row, requestChange(req), notify, (write) =>
       db.transaction(
         (tx) =>
           recheckRequest(tx, req, () => {

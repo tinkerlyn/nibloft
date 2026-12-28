@@ -17,6 +17,7 @@ import { HttpError, notFound } from "./http.js";
 import { getPageMeta } from "./pages.js";
 import { getChain, isTrashed } from "./permissions.js";
 import { canWriteRelation, requireDatabase, writeRowEdit } from "./row-creation.js";
+import { tidying } from "./row-changes.js";
 
 /** What a column means (docs/TRACKER_CONTRACTS.md, "Meanings of columns"): the one way to change it, and to read it on the server. */
 
@@ -70,12 +71,13 @@ export function setPropertyMeaning(db: DbLike, userId: string, databaseId: strin
     }
   }
 
-  db.transaction((tx) => {
+  const write = (tx: DbLike) => {
     if (next.config.single && !prop.config.single) keepOneEntry(tx, userId, databaseId, properties, next, input.keep === "first");
     for (const { id, config } of [next, ...cleared]) tx.update(databaseProperties).set({ config }).where(eq(databaseProperties.id, id)).run();
     // A project that was in the trash when its item moved still lists it, and would when it comes back.
     if (next.config.single && !prop.config.single) settleOwnedLists(tx, databaseId, prop.id);
-  });
+  };
+  tidying("column", () => db.transaction(write));
   return { property: listProperties(db, databaseId).find((p) => p.id === prop.id)! };
 }
 

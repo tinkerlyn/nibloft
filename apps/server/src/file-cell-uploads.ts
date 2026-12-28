@@ -15,6 +15,8 @@ import { sha256OfFile } from "./pdf.js";
 import { recheckRequest } from "./request-credentials.js";
 import { prepareRowEdit, requireRow, writeRowEdit } from "./row-creation.js";
 import { checkWorkspaceStorageCapacity, writeStoredAttachment } from "./storage-quota.js";
+import { requestChange } from "./change-context.js";
+import { recordChanges } from "./row-changes.js";
 
 const requestIdSchema = z.uuidv7().regex(/^[a-f0-9-]+$/);
 const propertyIdSchema = z.string().min(1).max(200);
@@ -191,8 +193,9 @@ export async function commitFileCellUploads(req: RowRequest) {
       for (const upload of pending) publishFileCellUpload(tx, upload);
       // The usual Files value validator can see the new rows in this transaction only.
       const edit = prepareRowEdit(tx, userId, databaseId, rowId, { values: { [propertyId]: [...files, ...additions] } }, true);
-      writeRowEdit(tx, userId, databaseId, rowId, edit);
-      return { before, after: rowSnapshot(tx, databaseId, rowId) };
+      const change = requestChange(req);
+      recordChanges(tx, change, () => writeRowEdit(tx, userId, databaseId, rowId, edit));
+      return { before, after: rowSnapshot(tx, databaseId, rowId), operationId: change.operationId };
     },
     { behavior: "immediate" },
   );

@@ -32,6 +32,10 @@ All three endpoints are under `/api/workspaces/{id}/history-retention`. Times ar
 
 Only snapshots of live Document pages and rows in the workspace are candidates. A version must predate the cutoff and have a strictly newer version on the same page. This preserves the newest timestamp and any ties, plus at least the last 24 hours even if the configured limit is zero. Current pages, typed bodies, hidden block pages, snapshots in trash, and snapshots outside the workspace are excluded. Existing snapshot recording, thinning, listing and restore behavior still applies.
 
+### Changes of database rows
+
+The server also keeps a record of changes to database rows: who changed which cell, when, and what it held before. It isn't shown anywhere yet. The same limit, review and grace period hold for it, but nobody confirms batches: once the grace period of a review is over, the server deletes changes older than the limit every hour, for as long as that review stands. At least the last 24 hours stay. A change of the policy or the grace period stops this until an owner begins a new review. Without a limit, or before a review, nothing is deleted. A row that is deleted for good takes its record with it.
+
 Successful responses use `Cache-Control: private, no-store`. The activity log records the actor, workspace, applicable limit, start/eligibility dates or cutoff and removed count. The retention API returns page and snapshot IDs only in authorized previews.
 
 ## Errors and client handling

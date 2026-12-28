@@ -201,6 +201,11 @@ How the pages of a database's rows are arranged is one document per database (`d
 as a whole through `presentations.ts`, which also decides what of it somebody gets who can only read some of the rows. No
 screen uses it yet.
 
+Every change of a row is written down in `row_changes`: who, when, by which way, and each cell before and after (of long
+texts only the length). Whoever starts a write wraps it in `recordChanges` (`row-changes.ts`) and says who does it and
+by what (`change-context.ts`); triggers catch what was not announced. Nobody is shown it yet. It is read only through
+`row-change-log.ts`, which checks access to each row.
+
 Keys per project, page layouts, events and rights on single rows are being added in many steps. The formats those steps
 share, and the order in which they change, are in [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md) (work in progress).
 
@@ -219,6 +224,7 @@ No queue: timers in the server process, each reading what is due from the databa
 | Text of attached files (PDF, OCR) for search | `extract.ts` |
 | Automatic backups | `backups.ts` |
 | Old lines of the activity log, expired sessions, old tombstones of annotations | `audit.ts`, `auth/sessions.ts`, `annotations.ts` (hourly, from `index.ts`) |
+| Old changes of rows, in spaces with a history limit | `row-change-log.ts` (hourly, from `index.ts`) |
 | Plugins' scheduled tasks | `plugins.ts` |
 
 A button's steps run as the person who clicks it (for a public form, as the author of its link), and name only the

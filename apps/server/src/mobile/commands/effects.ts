@@ -23,7 +23,14 @@ type Effect =
   | { type: "row_copy_files" }
   | { type: "sidebar_duplicate"; pageId: string; parentId: string | null; sourceId: string; filesCopied: boolean; hasTypedRows: boolean }
   | { type: "capture_content"; pageId: string }
-  | { type: "row_created" | "row_edited"; databaseId: string; rowId: string; subscriptions: ReturnType<typeof captureRowCommand>; templateCopy?: true }
+  | {
+      type: "row_created" | "row_edited";
+      databaseId: string;
+      rowId: string;
+      commandId?: string;
+      subscriptions: ReturnType<typeof captureRowCommand>;
+      templateCopy?: true;
+    }
   | { type: "relocate_link"; pageId: string; previousParent: string | null; parentId: string | null; closePages: boolean };
 
 export function enqueueEffect(db: DbLike, actor: Actor, commandId: string, effect: Effect) {
@@ -38,6 +45,7 @@ export function enqueueRowEffect(db: DbLike, actor: Actor, commandId: string, ch
       type: change.before === null ? "row_created" : "row_edited",
       databaseId: change.databaseId,
       rowId: change.rowId,
+      commandId,
       subscriptions,
       ...(templateCopy ? { templateCopy: true } : {}),
     });
@@ -92,7 +100,7 @@ export function commandEffects(app: FastifyInstance) {
           if (page.kind === "row" && isTypedPage(page)) app.liveEvents.rowCreated(page.id);
         }
       }
-      await automations.runCommandEvent(id, effect.databaseId, effect.rowId, effect.subscriptions);
+      await automations.runCommandEvent(id, effect.commandId, effect.databaseId, effect.rowId, effect.subscriptions);
       return;
     }
     const currentPage = () => db.select({ id: pages.id, parentId: pages.parentId, title: pages.title }).from(pages).where(eq(pages.id, effect.pageId)).get();

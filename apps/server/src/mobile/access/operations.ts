@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { createThreadInput, type MobileActionType } from "@nibloft/shared";
 import { z } from "zod";
+import { withChangeOrigin } from "../../change-context.js";
 import { parseBody, unauthorized } from "../../http.js";
 import { ACT_AS_HEADER, INTERNAL_HEADER, INTERNAL_SECRET } from "../../internal.js";
 import type { DbLike } from "../../db/index.js";
@@ -83,19 +84,21 @@ export async function mobileOperationHandler(req: FastifyRequest, reply: Fastify
   const id = randomUUID();
   active.set(id, { method, url, userId: grant.userId, recheck: grant.recheck });
   try {
-    const response = await req.server.inject({
-      method,
-      url,
-      headers: {
-        [ACT_AS_HEADER]: grant.userId,
-        [INTERNAL_HEADER]: INTERNAL_SECRET,
-        [operationHeader]: id,
-        ...(req.headers["idempotency-key"] ? { "idempotency-key": req.headers["idempotency-key"] } : {}),
-        ...(req.headers["x-nibloft-sync-incarnation"] ? { "x-nibloft-sync-incarnation": req.headers["x-nibloft-sync-incarnation"] } : {}),
-        ...(grant.body === undefined ? {} : { "content-type": "application/json" }),
-      },
-      ...(grant.body === undefined ? {} : { payload: JSON.stringify(grant.body) }),
-    });
+    const response = await withChangeOrigin({ source: "ipad", executor: null }, () =>
+      req.server.inject({
+        method,
+        url,
+        headers: {
+          [ACT_AS_HEADER]: grant.userId,
+          [INTERNAL_HEADER]: INTERNAL_SECRET,
+          [operationHeader]: id,
+          ...(req.headers["idempotency-key"] ? { "idempotency-key": req.headers["idempotency-key"] } : {}),
+          ...(req.headers["x-nibloft-sync-incarnation"] ? { "x-nibloft-sync-incarnation": req.headers["x-nibloft-sync-incarnation"] } : {}),
+          ...(grant.body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        ...(grant.body === undefined ? {} : { payload: JSON.stringify(grant.body) }),
+      }),
+    );
     if (response.headers["retry-after"]) reply.header("retry-after", response.headers["retry-after"]);
     return reply.code(response.statusCode).send(response.body ? response.json() : undefined);
   } finally {

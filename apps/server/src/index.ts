@@ -9,6 +9,7 @@ import { purgeAnnotationTombstones } from "./annotations.js";
 import { loadConfig } from "./config.js";
 import { configuredBackupDestinations } from "./machine/configured-backup-destinations.js";
 import { purgeCreationKeys } from "./page-creation.js";
+import { cleanRowChanges } from "./row-change-log.js";
 import { openDb } from "./db/index.js";
 import { runStorageRecount } from "./storage-quota.js";
 
@@ -31,6 +32,8 @@ const cleanStorage = () =>
     app.log.warn({ err }, "Couldn't clean attachment storage"),
   );
 const recountStorage = () => runStorageRecount(db, app.log);
+const cleanChanges = () =>
+  cleanRowChanges(db, config.historyRetentionGraceDays).catch((err) => app.log.warn({ err }, "Couldn't delete old changes of rows"));
 
 purgeExpiredSessions(db);
 void cleanStorage();
@@ -39,6 +42,7 @@ purgeOrphanViews(db);
 purgeOldAuditEvents(db);
 purgeAnnotationTombstones(db);
 purgeCreationKeys(db);
+void cleanChanges();
 setInterval(() => {
   purgeExpiredSessions(db);
   purgeOrphanViews(db);
@@ -46,6 +50,7 @@ setInterval(() => {
   purgeAnnotationTombstones(db);
   purgeCreationKeys(db);
   void cleanStorage();
+  void cleanChanges();
   recountStorage();
 }, 60 * 60 * 1000).unref();
 

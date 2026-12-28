@@ -680,6 +680,13 @@
       "when": 1798429940343,
       "tag": "0098_access_columns",
       "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "6",
+      "when": 1798433786828,
+      "tag": "0099_row_changes",
+      "breakpoints": true
     }
   ]
 }

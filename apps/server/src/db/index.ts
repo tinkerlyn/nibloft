@@ -8,6 +8,7 @@ import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core";
 import { migrateMobile } from "./mobile-migrations.js";
 import { startMobileGeneration } from "../mobile/changes/generation.js";
 import { checkRowScopes } from "./row-scopes.js";
+import { installRowChangeRecorder } from "../row-changes.js";
 import * as schema from "./schema.js";
 
 export type Db = BetterSQLite3Database<typeof schema> & { $client: Database.Database };
@@ -50,6 +51,8 @@ export function openDb(file: string): Db {
     sqlite.pragma("foreign_keys = ON");
     // Pages of the database kept in memory: 64 MB, filled as they are read (SQLite's default is 16 MB).
     sqlite.pragma("cache_size = -65536");
+    // A large import makes the write log as large as itself; without a limit it keeps that size until the server restarts.
+    sqlite.pragma("journal_size_limit = 67108864");
     const db = drizzle(sqlite, { schema }) as Db;
     migrate(db, { migrationsFolder: migrations.drizzle });
     // After an upgrade, move its writes into the database file and empty the WAL: until then, what a migration erased is
@@ -58,6 +61,7 @@ export function openDb(file: string): Db {
     migrateMobile(sqlite, migrations.mobile);
     checkRowScopes(sqlite);
     startMobileGeneration(sqlite, sqlite.name);
+    installRowChangeRecorder(sqlite);
     return db;
   } catch (error) {
     sqlite.close();

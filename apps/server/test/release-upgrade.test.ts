@@ -214,6 +214,17 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
     }
   });
 
+  it("records changes of rows from now on, and says since when", () => {
+    const client = app.db.$client;
+    expect(client.prepare("SELECT count(*) FROM row_changes").pluck().get()).toBe(0);
+    const databases = released.rows.get("pages")!.filter((page) => page.kind === "database");
+    expect(databases.length).toBeGreaterThan(0);
+    const starts = client.prepare("SELECT database_id, since FROM row_change_starts").all() as { database_id: string; since: number }[];
+    expect(starts.map(({ database_id }) => database_id).sort()).toEqual(databases.map(({ id }) => id).sort());
+    // In milliseconds, on SQLite's own clock.
+    for (const { since } of starts) expect(since).toBeGreaterThan(Date.parse("2026-12-01"));
+  });
+
   it("gives everyone exactly the access they had", async () => {
     expect(upgraded.grants).toEqual(released.grants);
     for (const [name, expected] of Object.entries(facts.access)) {

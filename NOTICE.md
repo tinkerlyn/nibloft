@@ -160,3 +160,5 @@ Newest last. Keep this list up to date with each significant change.
   uses it yet.
 - 2026-12-28: groundwork for sharing a single project with its items: access to the rows of a database can follow one of
   its relations. Switched off in the code, so nobody's access changes.
+- 2026-12-28: changes to database rows are recorded (who, when, by which way, each cell before and after, of long texts only
+  the length), for as long as the history limit of the space allows. Nothing shows them yet.

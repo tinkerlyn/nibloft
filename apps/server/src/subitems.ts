@@ -17,6 +17,7 @@ import { databaseProperties, pages } from "./db/schema.js";
 import type { DbLike } from "./db/index.js";
 import { HttpError } from "./http.js";
 import { listProperties, listRowPages } from "./databases.js";
+import { tidying } from "./row-changes.js";
 
 /**
  * Sub-items ("parent" / "children") and dependencies ("blocks" / "blockedBy") are relations of a database to itself
@@ -133,6 +134,10 @@ const endDay = (v: CellValue | undefined): string | null => {
  * on) move by as many days, so the gaps between them stay. Each row moves once. Returns the ids of the rows moved.
  */
 export function shiftDependents(db: DbLike, databaseId: string, properties: DatabaseProperty[], rowId: string, before: Props, after: Props): string[] {
+  return tidying("date_shift", () => moveDates(db, databaseId, properties, rowId, before, after));
+}
+
+function moveDates(db: DbLike, databaseId: string, properties: DatabaseProperty[], rowId: string, before: Props, after: Props): string[] {
   const deps = dependencyProps(properties);
   if (!deps?.blocks.config.shiftDependents) return [];
   const moved: string[] = [];
