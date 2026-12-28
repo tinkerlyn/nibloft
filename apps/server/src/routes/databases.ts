@@ -19,6 +19,7 @@ import {
   viewOwnerSchema,
   type DatabaseData,
 } from "@nibloft/shared";
+import { setPropertyMeaningInput } from "@nibloft/shared/property-meanings";
 import { and, eq, inArray, isNull, max } from "drizzle-orm";
 import { databaseProperties, pages } from "../db/schema.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
@@ -39,6 +40,7 @@ import {
   enrichRows,
   listProperties,
   listRowPages,
+  listsOfOwnedRows,
   findView,
   findRowTemplate,
   loadDatabase,
@@ -71,6 +73,7 @@ import {
 } from "../row-creation.js";
 import { creationReceipt, declaredPageType, findCreation, readCreationKey, recordCreation } from "../page-creation.js";
 import { publishedViewIds } from "../public-views.js";
+import { setPropertyMeaning } from "../property-meanings.js";
 import { setStructure } from "../subitems.js";
 import { mobileRowTemplateReceipt } from "../mobile/parity/content-admin/templates.js";
 import {
@@ -248,6 +251,12 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     return updateDatabaseProperty(db, user.id, req.params.id, req.params.propId, input);
   });
 
+  // What a column means for Nibloft and "one entry only": the rows there are get checked first.
+  app.put<{ Params: { id: string; propId: string } }>("/:id/properties/:propId/meaning", async (req) => {
+    const user = requireUser(req);
+    return setPropertyMeaning(db, user.id, req.params.id, req.params.propId, parseBody(setPropertyMeaningInput, req.body));
+  });
+
   app.delete<{ Params: { id: string; propId: string } }>("/:id/properties/:propId", async (req) => {
     const user = requireUser(req);
     return deleteDatabaseProperty(db, user.id, req.params.id, req.params.propId);
@@ -355,7 +364,9 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     // Through a relation, a rollup or formula of another row may read this cell (sub-items adding up in their parent),
     // and the answer holds this row alone.
     const has = (...types: string[]) => edit.properties.some((p) => types.includes(p.type));
-    if (has("relation") && has("rollup", "formula")) write();
+    // A row given to this one can leave another row of this database.
+    const lists = edit.properties.filter((p) => p.id in edit.values && p.config.databaseId !== req.params.id);
+    if ((has("relation") && has("rollup", "formula")) || listsOfOwnedRows(db, lists).length) write();
     else app.liveEvents.answeredTo(req, req.params.id, write);
     const after = rowSnapshot(db, req.params.id, req.params.rowId);
     if (snapshot && after && !fromAutomation(req))
@@ -489,6 +500,10 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         if (long) {
           const reason = `${plan.rows[long.row]!.title.slice(0, 80)} › ${long.column}: ${long.length} > ${long.most}`;
           throw new HttpError(400, "cell_too_long", t("error.badContent", { reason }));
+        }
+        const several = plan.several[0];
+        if (several) {
+          throw new HttpError(400, "one_entry", t("error.importOneEntry", { row: plan.rows[several.row]!.title.slice(0, 80), name: several.column }));
         }
         connection.transaction((tx) => {
           let position =

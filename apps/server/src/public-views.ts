@@ -299,11 +299,11 @@ function rowsOf(views: EvaluatedView[]): Published {
 }
 
 /**
- * A column's settings without what they would tell of the others: a formula names the columns it reads. With `named`
- * (the values of its cells), without the options that no published row has.
+ * A column's settings without what they would tell of the others: a formula names the columns it reads, a meaning what the
+ * column is used for. With `named` (the values of its cells), without the options that no published row has.
  */
 function publicProperty(p: DatabaseProperty, named?: ReadonlySet<unknown>): DatabaseProperty {
-  const { button: _button, expression: _expression, ...config } = p.config;
+  const { button: _button, expression: _expression, meaning: _meaning, ...config } = p.config;
   if (named && config.options) config.options = config.options.filter((o) => named.has(o.id));
   return { ...p, config };
 }

@@ -184,6 +184,11 @@ write that can create a row. Each column has a counter that only goes up (`id_co
 in `item_keys`, also after its row is deleted for good, so that no number is used twice. Code that creates rows in a new
 way must call it in the same transaction. A key tells that a row exists: check access to its page before showing one.
 
+What a column means, whatever its name ("this is the assignee"), and "One entry only" are settings of the column that
+only `setPropertyMeaning` (`property-meanings.ts`) changes; read them with `databaseRoles`, which checks that the column
+still fits. `syncTwin` (`databases.ts`) keeps both sides of a two-way relation right, and moves a row where the other
+side takes one entry. Write relation cells through `row-creation.ts`, never directly.
+
 Keys per project, page layouts, events and rights on single rows are being added in many steps. The formats those steps
 share, and the order in which they change, are in [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md) (work in progress).
 

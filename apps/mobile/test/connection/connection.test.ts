@@ -26,8 +26,8 @@ function descriptor(base = issuer, id = instanceId) {
   return {
     issuer: base,
     instanceId: id,
-    contractVersion: 1,
-    minContractVersion: 1,
+    contractVersion: 3,
+    minContractVersion: 3,
     version: "test",
     sourceCodeUrl: "https://example.test/source",
     oauthMetadataUrl: base + "/.well-known/oauth-authorization-server",
@@ -75,7 +75,7 @@ class FakeVault implements CredentialVault {
   }
 }
 
-function fixture(contract = 1) {
+function fixture(contract = 3) {
   const vault = new FakeVault();
   const calls: WireRequest[] = [];
   const attempts: { token: string; id: string }[] = [];
@@ -200,7 +200,7 @@ function fixture(contract = 1) {
       installed = secondId;
     },
     requireUpgrade() {
-      min = 3;
+      min = 4;
     },
     advance(ms: number, wall = ms) {
       now = { ...now, elapsedMs: now.elapsedMs + ms, wallMs: now.wallMs + wall };
@@ -246,8 +246,8 @@ describe("discovery and canonical identity", () => {
   });
 
   it.each([
-    [reply(200, { contractVersion: 1, minContractVersion: 1 }), "malformed"],
-    [reply(200, { contractVersion: 4, minContractVersion: 3 }), "upgrade_required"],
+    [reply(200, { contractVersion: 3, minContractVersion: 3 }), "malformed"],
+    [reply(200, { contractVersion: 5, minContractVersion: 4 }), "upgrade_required"],
     [reply(200, { contractVersion: 1, minContractVersion: 0 }), "malformed"],
     [reply(200, { healthy: true }), "not_nibloft"],
     [reply(503, { error: "mobile_unavailable" }), "update_server"],
@@ -262,10 +262,10 @@ describe("discovery and canonical identity", () => {
     ).rejects.toMatchObject({ code });
   });
 
-  it("signs in and checks the account through /v1 after negotiating catalog contract 2", async () => {
-    const f = fixture(2);
+  it("signs in and checks the account through /v1 after negotiating contract 3", async () => {
+    const f = fixture();
     const connection = await f.client.connectServer(issuer);
-    expect(connection.contractVersion).toBe(2);
+    expect(connection.contractVersion).toBe(3);
     const identity = await f.signIn();
     await f.client.checkAccount(identity);
     const sessions = f.calls.filter(({ url }) => url.endsWith("/sessions/current"));
@@ -288,9 +288,11 @@ describe("discovery and canonical identity", () => {
 
   it("negotiates the highest version in the shared range and handles an old server", async () => {
     const range = { contractVersion: 3, minContractVersion: 2 };
-    const discovery = new Discovery(async () => reply(200, { ...descriptor(), contractVersion: 4 }), false, range);
+    const discovery = new Discovery(async () => reply(200, { ...descriptor(), contractVersion: 4, minContractVersion: 1 }), false, range);
     expect(await discovery.probe(issuer)).toMatchObject({ contractVersion: 3 });
-    await expect(new Discovery(async () => reply(200, descriptor()), false, range).probe(issuer)).rejects.toMatchObject({ code: "update_server" });
+    await expect(
+      new Discovery(async () => reply(200, { ...descriptor(), contractVersion: 1, minContractVersion: 1 }), false, range).probe(issuer),
+    ).rejects.toMatchObject({ code: "update_server" });
     await expect(
       new Discovery(
         async ({ url }) => (url.endsWith("/health") ? reply(200, { ok: true, version: "legacy", sourceCodeUrl: "https://example.test" }) : reply(404)),
@@ -853,7 +855,7 @@ describe("account transport", () => {
 
 describe("link dispatch", () => {
   const root = "https://notes.example.test";
-  const profile = { issuer, instanceId, descriptor: descriptor(), contractVersion: 1 };
+  const profile = { issuer, instanceId, descriptor: descriptor(), contractVersion: 3 };
   const profiles: ProfileConnection[] = [
     { profile, state: "online" },
     { profile: { ...profile, issuer: root, instanceId: secondId }, state: "online" },

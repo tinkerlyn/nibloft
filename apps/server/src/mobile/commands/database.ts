@@ -31,6 +31,7 @@ import type { DbLike } from "../../db/index.js";
 import { databaseProperties, databaseViews, pages } from "../../db/schema.js";
 import { HttpError, notFound } from "../../http.js";
 import { assertUnlocked } from "../../locks.js";
+import { setPropertyMeaning } from "../../property-meanings.js";
 import { placeRow, prepareRowEdit, requireDatabase, requireRow, writeRowEdit } from "../../row-creation.js";
 import { MAX_PROPERTIES, MAX_ROWS, MAX_VIEWS } from "../database/limits.js";
 import { readDatabaseCreate, recordDatabaseCreate, recordDatabaseReceipt, type CreateReceipt } from "./database-receipts.js";
@@ -415,6 +416,19 @@ export const databaseHandlers: DatabaseHandlers = {
     const target = updated.snapshot();
     if (state.property?.type !== updated.property?.type) Object.assign(target.fields, updated.cellType?.snapshot().fields);
     return target;
+  },
+  "property.setMeaning": (ctx, command) => {
+    const { tx, actor, revisions, dependency } = ctx;
+    const { id, databaseId, ...change } = command.payload;
+    requireStructure(ctx, databaseId);
+    const state = propertyState(ctx, command.payload);
+    // Cutting cells down to one entry needs the cells the person saw. Without it, rows with several refuse the command.
+    state.compare(revisions.bases(command, dependency), change.keep ? ["property", "cells"] : ["property"]);
+    if (!state.property) throw notFound();
+    if (change.single) checkRowWork(tx, databaseId, true);
+    setPropertyMeaning(tx, actor.userId, databaseId, id, change);
+    recordDatabaseReceipt(ctx, command.id, databaseId, false);
+    return propertyState(ctx, command.payload).snapshot();
   },
   "property.delete": (ctx, command) => {
     const { tx, actor, revisions, dependency } = ctx;

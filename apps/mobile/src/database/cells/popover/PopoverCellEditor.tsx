@@ -9,7 +9,7 @@ import { normalizeChoice, relationWindowSize } from "../../model/relationChoices
 import { AdvancedCellContext } from "../advanced/context";
 import { dateDraft, dateValue } from "../advanced/date";
 import { personChoices, personName, usePersonDirectory } from "../advanced/people";
-import { linkChoice } from "../advanced/registry";
+import { linkChoice, linkLimit } from "../advanced/registry";
 import { useRelationChoices } from "../advanced/RelationFields";
 import type { CellFormat } from "../core/value";
 import { DraftRefusal } from "../core/useCellDraftEditor";
@@ -91,7 +91,7 @@ export function PopoverCellEditor({ prop, value, format, rowTitle, editorRef, co
 
   const selected = ids(current);
   const relation = prop.type === "relation";
-  const limit = relation ? (prop.config.role === "parent" ? 1 : 500) : 100;
+  const limit = linkLimit(prop);
   const full = limit > 1 && selected.length >= limit;
   const untitled = t("common.untitled");
   const relationQuery = useMemo(() => ({ text: query, offset, untitled }), [query, offset, untitled]);
@@ -116,7 +116,7 @@ export function PopoverCellEditor({ prop, value, format, rowTitle, editorRef, co
         ...(full && { hint: t("mobileDatabase.choiceLimit") }),
       }));
       return {
-        multiple: true,
+        multiple: limit > 1,
         searchable: selected.length + (directory ? directory.users.length : 1) > searchThreshold,
         searchPrompt: t("mobileDatabase.searchPeople"),
         filtersLocally: false,

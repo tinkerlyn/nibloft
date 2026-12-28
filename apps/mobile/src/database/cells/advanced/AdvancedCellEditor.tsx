@@ -14,6 +14,7 @@ import { DateFields } from "./DateFields";
 import { FileFields } from "./FileFields";
 import { PersonFields } from "./PersonFields";
 import { RelationFields } from "./RelationFields";
+import { linkLimit } from "./registry";
 
 type Props = {
   prop: DatabaseProperty;
@@ -119,7 +120,14 @@ export function AdvancedCellEditor({
                 />
               )}
               {prop.type === "person" && (
-                <PersonFields value={draft as string[] | null} people={format.people} setValue={setValue} onBlur={blur} submit={returnKey} />
+                <PersonFields
+                  value={draft as string[] | null}
+                  limit={linkLimit(prop)}
+                  people={format.people}
+                  setValue={setValue}
+                  onBlur={blur}
+                  submit={returnKey}
+                />
               )}
               {prop.type === "relation" && (
                 <RelationFields

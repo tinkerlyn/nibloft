@@ -5,6 +5,7 @@ import type { FormulaResult } from "./formula.js";
 import { dateTimeFormat, intlLocale, t, tIn, type Locale } from "./i18n/index.js";
 import { daysIntoWeek } from "./dates.js";
 import { FILTER_OPERATORS, type FilterOperator } from "./filter-operators.js";
+import { holdsOne } from "./property-meanings.js";
 
 // Kept here, not imported from databases.ts, which imports this module.
 const hasOptions = (type: PropertyType) => type === "select" || type === "multi_select" || type === "status";
@@ -705,6 +706,7 @@ export function moveToGroup(prop: DatabaseProperty, value: CellValue, from: stri
       return to === "true";
     case "multi_select":
     case "person": {
+      if (holdsOne(prop)) return to ? [to] : [];
       const list = ((value as string[] | null) ?? []).filter((id) => id !== from && id !== to);
       return to ? [...list, to] : list;
     }
@@ -761,7 +763,8 @@ export function newRowValues(
     else if (prop.type === "multi_select" && op === "contains") values[prop.id] = pushUnique(values[prop.id] as string[] | undefined, f.value as string);
     else if (prop.type === "person" && op === "contains") {
       const id = f.value === "me" ? ctx.me : (f.value as string);
-      if (id) values[prop.id] = pushUnique(values[prop.id] as string[] | undefined, id);
+      // A view filtered on two people shows no row of a column with "one entry only": the first one is as good as the other.
+      if (id && !(holdsOne(prop) && values[prop.id])) values[prop.id] = pushUnique(values[prop.id] as string[] | undefined, id);
     } else if (prop.type === "relation" && op === "contains") links[prop.id] = pushUnique(links[prop.id], String(f.value).trim());
     else if (prop.type === "checkbox" && (op === "checked" || op === "unchecked")) values[prop.id] = op === "checked";
     else if (NUMBER_TYPES.includes(prop.type) && (op === "eq" || op === "gte" || op === "lte")) values[prop.id] = Number(f.value);

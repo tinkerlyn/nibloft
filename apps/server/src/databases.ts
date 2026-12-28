@@ -61,6 +61,7 @@ import { pluginFormulaPolicy, requirePluginRequestPage, withPluginFormulaScope }
 import { effectivePolicy, workspaceScope } from "./policy.js";
 import type { PageMeta } from "./pages.js";
 import { currentLocale, t } from "@nibloft/shared";
+import { holdsOne } from "@nibloft/shared/property-meanings";
 
 export { DATABASE_EVALUATOR_REVISION } from "@nibloft/shared";
 
@@ -828,6 +829,9 @@ export function validateValues(db: DbLike, properties: DatabaseProperty[], rowId
       if (found.length !== ids.length) throw new InvalidDatabaseCell(propId, "unknown_row", t("error.unknownRow", { name: prop.name }));
       value = ids;
     }
+    if (prop.config.single && Array.isArray(value) && value.length > 1) {
+      throw new InvalidDatabaseCell(propId, "one_entry", t("error.oneEntry", { name: prop.name }));
+    }
     if (prop.type === "file" && value !== null) {
       const files = value as { id: string; name: string }[];
       const owned = rowId
@@ -966,8 +970,46 @@ export function defaultConfig(type: PropertyType): PropertyConfig {
 }
 
 /**
+ * The relation columns whose other side takes one entry only ("Items" of a project, when an item has one project): a row
+ * in such a cell belongs to one row at a time, so writing it can take it out of another row's cell, and a copy can't have it.
+ */
+export function listsOfOwnedRows(db: DbLike, properties: DatabaseProperty[]): DatabaseProperty[] {
+  const twins = properties.flatMap((p) => (p.type === "relation" && p.config.twinPropertyId ? [p.config.twinPropertyId] : []));
+  if (!twins.length) return [];
+  const single = new Set(
+    db
+      .select()
+      .from(databaseProperties)
+      .where(inArray(databaseProperties.id, twins))
+      .all()
+      .filter((p) => holdsOne(toProperty(p)))
+      .map((p) => p.id),
+  );
+  return properties.filter((p) => p.type === "relation" && single.has(p.config.twinPropertyId ?? ""));
+}
+
+/** Takes a row out of the relation cell of others, wherever they are: one in the trash may come back. */
+function takeOutOfLists(db: DbLike, databaseId: string, propertyId: string, rowIds: string[], rowId: string) {
+  for (const id of rowIds) {
+    const row = db
+      .select({ props: pages.props })
+      .from(pages)
+      .where(and(eq(pages.id, id), eq(pages.parentId, databaseId), eq(pages.kind, "row")))
+      .get();
+    const props = { ...(row?.props ?? {}) } as Record<string, CellValue>;
+    const current = (props[propertyId] as string[] | null | undefined) ?? [];
+    if (!current.includes(rowId)) continue;
+    const next = current.filter((x) => x !== rowId);
+    if (next.length) props[propertyId] = next;
+    else delete props[propertyId];
+    db.update(pages).set({ props, updatedAt: new Date() }).where(eq(pages.id, id)).run();
+  }
+}
+
+/**
  * Keeps a two-way relation consistent: rows added to (or removed from) a relation cell get this row
- * added to (or removed from) the matching cell on their side.
+ * added to (or removed from) the matching cell on their side. Where that cell takes one entry only, this row
+ * replaces the one there, whose own cell loses the row: it moves, and never has two.
  */
 export function syncTwin(db: DbLike, prop: DatabaseProperty, rowId: string, before: string[], after: string[]) {
   const { databaseId, twinPropertyId: twin } = prop.config;
@@ -978,18 +1020,29 @@ export function syncTwin(db: DbLike, prop: DatabaseProperty, rowId: string, befo
   const chain = getChain(db, databaseId);
   if (chain[0]?.kind !== "database" || isTrashed(chain)) return;
   requirePluginRequestPage(db, databaseId);
+  const takes = added.length > 0 && listsOfOwnedRows(db, [prop]).length > 0;
+  const own = takes ? db.select({ template: pages.template, databaseId: pages.parentId }).from(pages).where(eq(pages.id, rowId)).get() : undefined;
+  // A row template is a model for rows to come: it takes nothing from the rows there are.
+  if (own?.template) added.length = 0;
   const written: string[] = [];
   for (const id of [...added, ...removed]) {
     const r = getRowPage(db, databaseId, id);
     if (!r) continue;
     const props = { ...(r.props ?? {}) } as Record<string, CellValue>;
     const current = (props[twin] as string[] | null) ?? [];
-    const next = added.includes(id) ? [...new Set([...current, rowId])] : current.filter((x) => x !== rowId);
+    const adds = added.includes(id);
+    const next = !adds ? current.filter((x) => x !== rowId) : takes ? [rowId] : [...new Set([...current, rowId])];
     if (next.length) props[twin] = next;
     else delete props[twin];
     db.update(pages).set({ props, updatedAt: new Date() }).where(eq(pages.id, id)).run();
     written.push(id);
+    if (adds && own?.databaseId) {
+      const former = current.filter((x) => x !== rowId);
+      takeOutOfLists(db, own.databaseId, prop.id, former, id);
+    }
   }
+  // The row it belonged to until now may be in the trash, and must not list it when it comes back.
+  if (holdsOne(prop)) takeOutOfLists(db, databaseId, twin, removed, rowId);
   settleKeys(db, databaseId, written);
 }
 

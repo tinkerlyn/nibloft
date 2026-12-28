@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { PropertyType } from "./databases.js";
+import type { DatabaseProperty, PropertyConfig, PropertyType } from "./databases.js";
 import { projectKeySchema } from "./row-keys.js";
 
 /**
@@ -89,6 +89,86 @@ export const setPropertyMeaningInput = z
     single: z.boolean().optional(),
     role: linkRoleSchema.nullable().optional(),
     meaning: meanings.optional(),
+    /** Turning `single` on: rows with several entries keep their first one. Absent: refused with a list of those rows. */
+    keep: z.literal("first").optional(),
   })
-  .refine((input) => Object.values(input).some((value) => value !== undefined));
+  .refine(({ keep: _keep, ...input }) => Object.values(input).some((value) => value !== undefined));
 export type SetPropertyMeaning = z.infer<typeof setPropertyMeaningInput>;
+
+/** The most rows named when `single` is refused; `total` counts them all. */
+export const SEVERAL_ENTRIES_MAX = 100;
+/** Sent with the 409 `several_entries`: the rows that have more than one entry. */
+export interface SeveralEntries {
+  total: number;
+  rows: { id: string; title: string; entries: number; template?: true; trashed?: true }[];
+}
+
+/** The settings changed in that way only. A package that adds one (`numberBy`, `role`) adds it here. */
+const MEANING_SETTINGS = ["single", "meaning"] as const satisfies readonly (keyof PropertyMeaningSettings)[];
+
+/** A column's settings from an ordinary change: what the column means stays as stored. A new column or type means nothing yet. */
+export function withStoredMeaning(config: PropertyConfig, stored?: PropertyConfig): PropertyConfig {
+  const next: Record<string, unknown> = { ...config };
+  for (const key of MEANING_SETTINGS) {
+    if (stored?.[key] === undefined) delete next[key];
+    else next[key] = stored[key];
+  }
+  return next as PropertyConfig;
+}
+
+type Column = Pick<DatabaseProperty, "type" | "config">;
+
+/** Whether "one entry only" can be chosen for a column. Kinds of links have their limit in `LINK_ROLES`. */
+export const canHoldOne = ({ type, config }: Column) => type === "person" || (type === "relation" && !config.role);
+
+/** Whether a cell of the column takes one entry at most: "one entry only", or a kind of link with that limit. */
+export function holdsOne({ type, config }: Column): boolean {
+  if (type === "relation" && config.role) return LINK_ROLES[config.role].single;
+  return (type === "person" || type === "relation") && config.single === true;
+}
+
+/** Why a column doesn't fit its meaning: its type, several entries, a database that is gone or in another space, or another column has it too. */
+export type MeaningProblem = "type" | "single" | "database" | "twice";
+
+/** The space a database is in; nothing when it doesn't exist or is in the trash. */
+export type SpaceOf = (databaseId: string) => string | null | undefined;
+
+/** What speaks against a column having a meaning, whatever the other columns say. */
+export function meaningProblem(column: Column, meaning: string, workspaceId: string, spaceOf: SpaceOf): MeaningProblem | undefined {
+  // Settings can name a meaning of a later version.
+  if (!Object.hasOwn(COLUMN_MEANINGS, meaning)) return "type";
+  const { types, single }: { types: readonly PropertyType[]; single?: true } = COLUMN_MEANINGS[meaning as ColumnMeaning];
+  if (!types.includes(column.type)) return "type";
+  if (single && !holdsOne(column)) return "single";
+  if (column.type === "relation" && (!column.config.databaseId || spaceOf(column.config.databaseId) !== workspaceId)) return "database";
+  return undefined;
+}
+
+export interface DatabaseRoles<P extends Column = DatabaseProperty> {
+  /** The column of each meaning. One that is absent is missing: the feature that needs it pauses. */
+  columns: Partial<Record<ColumnMeaning, P>>;
+  /** Meanings that stand in the settings and count as missing, to say why. */
+  unfit: { meaning: ColumnMeaning; column: P; problem: MeaningProblem }[];
+}
+
+/**
+ * What the columns of a database mean. The only way to read a meaning: it is checked here at each use, because the column
+ * and the databases around it change after it was set. It says nothing about who may read the columns or their rows.
+ */
+export function rolesOf<P extends Column>(database: { workspaceId: string; properties: readonly P[] }, spaceOf: SpaceOf): DatabaseRoles<P> {
+  const roles: DatabaseRoles<P> = { columns: {}, unfit: [] };
+  const named = database.properties.flatMap((column) => (column.config.meaning ?? []).map((meaning) => ({ meaning, column })));
+  for (const { meaning, column } of named) {
+    const twice = named.some((other) => other.meaning === meaning && other.column !== column);
+    const problem = meaningProblem(column, meaning, database.workspaceId, spaceOf) ?? (twice ? "twice" : undefined);
+    if (problem) roles.unfit.push({ meaning, column, problem });
+    else roles.columns[meaning] = column;
+  }
+  return roles;
+}
+
+/** The features that use a column, by the first part of its meanings: said before its type changes or it is deleted. */
+export type MeaningFeature = "number" | "task" | "tracker";
+export const featuresUsing = ({ config }: Pick<Column, "config">): MeaningFeature[] => [
+  ...new Set((config.meaning ?? []).map((meaning) => meaning.split(".")[0] as MeaningFeature)),
+];

@@ -155,3 +155,4 @@ export {
   type FValue,
   type ViewContext,
 } from "@nibloft/shared";
+export { holdsOne } from "@nibloft/shared/property-meanings";

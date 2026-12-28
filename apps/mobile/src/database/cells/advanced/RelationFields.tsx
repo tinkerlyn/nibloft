@@ -6,7 +6,7 @@ import { ShellContext } from "../../../shell/context";
 import { normalizeChoice, relationWindowSize, type RelationChoices, type RelationQuery } from "../../model/relationChoices";
 import { AdvancedCellContext } from "./context";
 import { ChoiceRow, EditorButton, EditorInput, EditorText } from "./controls";
-import { linkChoice } from "./registry";
+import { linkChoice, linkLimit } from "./registry";
 import type { RelatedRowDraft } from "../../model";
 
 const noRows: string[] = [];
@@ -72,7 +72,7 @@ export function RelationFields({
   const selected = useMemo(() => ({ ids }), [ids]);
   const choices = useRelationChoices(prop.id, query);
   const existing = useRelationChoices(prop.id, selected);
-  const limit = prop.config.role === "parent" ? 1 : 500;
+  const limit = linkLimit(prop);
   const full = limit > 1 && ids.length >= limit;
   const canOpen = Boolean(shell);
   const title = text.trim();

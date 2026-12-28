@@ -591,6 +591,7 @@ export function TableView({
             onRename={(name) => actions.updateProperty.mutate({ propId: menuProp.id, name })}
             onChangeType={(type) => actions.updateProperty.mutate({ propId: menuProp.id, type })}
             onChangeConfig={(config) => actions.updateProperty.mutate({ propId: menuProp.id, config })}
+            onSetMeaning={(change) => actions.setMeaning.mutateAsync({ propId: menuProp.id, ...change })}
             onHide={
               menuProp.type === "title"
                 ? undefined

@@ -70,7 +70,7 @@ export async function checkAccountScreen({ device, bundleId, issuers, caPath, bu
     device("settings", "text-size", "large");
   };
 
-  assert.equal((await readServer(issuers[0], "/api/mobile/discovery")).contractVersion, 2);
+  assert.equal((await readServer(issuers[0], "/api/mobile/discovery")).contractVersion, 3);
   resetSettings();
   // In landscape the device tool takes the sidebar's footer for covered and refuses to press the account button.
   device("orientation", "portrait");
