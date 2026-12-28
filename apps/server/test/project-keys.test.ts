@@ -434,6 +434,43 @@ describe("switching it on and off", () => {
     expect(await texts()).toEqual([1, 2]);
   });
 
+  it("beside kinds of links, whose columns it leaves alone and that leave it alone", async () => {
+    const structure = (input: Record<string, unknown>) => boris.put(url("/structure"), input);
+    ok(await structure({ subItems: true, dependencies: true, duplicates: true, related: true }));
+    const [first, second] = [await add({ [project]: [web] }), await add({ [project]: [web] })];
+    const kindOf = (data: DatabaseData, role: string) => data.properties.find((p) => p.config.role === role)!.id;
+    const before = await load();
+    const [parent, children, related] = ["parent", "children", "related"].map((role) => kindOf(before, role));
+    ok(await edit(second.id, { [parent!]: [first.id], [related!]: [first.id] }));
+    await switchOn();
+    expect(await texts()).toEqual(["WEB-1", "WEB-2"]);
+    const roles = (data: DatabaseData) => data.properties.flatMap((p) => (p.config.role ? [[p.id, p.config]] : []));
+    const after = await load();
+    expect(roles(after)).toEqual(roles(before));
+    expect(after.rows[0]!.values).toMatchObject({ [children!]: [second.id], [related!]: [second.id] });
+
+    // The project column leads to another database: it can't become a kind of link, and stays what it is.
+    const config = (data: DatabaseData, id: string) => data.properties.find((p) => p.id === id)!.config;
+    ok(await structure({ related: false }));
+    for (const role of ["related", "parent"]) {
+      const refused = await structure({ adopt: { propertyId: project, role } });
+      expect([refused.statusCode, refused.json().error]).toEqual([400, "link_unfit"]);
+    }
+    const still = await load();
+    for (const id of [project, ref]) expect(config(still, id)).toEqual(config(after, id));
+    // One within the database can, and the rows it rewrites keep their keys.
+    const own = (await column("relation", { databaseId: items })).id;
+    ok(await edit(first.id, { [own]: [second.id] }));
+    ok(await structure({ adopt: { propertyId: own, role: "related" } }));
+    const adopted = await load();
+    expect(adopted.rows[1]!.values[own]).toEqual([first.id]);
+    expect(await texts()).toEqual(["WEB-1", "WEB-2"]);
+    // A kind of link gives no projects: its rows are those of the same database.
+    expect((await mean({ numberBy: by({ relationPropertyId: own }) })).statusCode).toBe(400);
+    ok(await mean({ numberBy: null }));
+    expect(await texts()).toEqual([1, 2]);
+  });
+
   it("pauses in another space than the projects", async () => {
     await switchOn();
     const item = await add({ [project]: [web] });
