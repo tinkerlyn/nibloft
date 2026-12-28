@@ -47,8 +47,8 @@ built web app, the API under `/api`, the collaborative editing websocket and the
 5. The large reads listed in `COMPRESSED_ROUTES` (`compression.ts`) leave compressed, others as they are: a new route
    is not compressed until someone lists it. Never list one that answers with a token, key or secret link.
 
-Routes are thin on purpose: the same modules are called by the REST API, the MCP server (`mcp.ts`), buttons,
-automations and plugins.
+Routes are thin on purpose: the same modules are called by the REST API, the MCP server, buttons,
+automations and plugins. MCP tools (`mcp.ts` and `mcp-*.ts`) reach them through the HTTP API only, as the token's user.
 
 ## Who can see what
 

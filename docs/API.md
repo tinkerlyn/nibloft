@@ -39,8 +39,9 @@ The token (`nt_…`) is shown **once**: copy it then. The list shows when each t
 with OAuth (such as Claude), and what was changed with your tokens; revoke one there and apps using it stop at once.
 Page versions written with a token are marked with its name in the page's history. A token stops working too when it expires or when your account is disabled.
 
-A token can't change your account, other tokens, sharing or public links, delete anything for good (the trash keeps
-what it deletes), or use the administration.
+A token can't change your account, other tokens, sharing or public links, delete pages for good (the trash keeps
+what it deletes), or use the administration. As in the app, deleting a column or an option, and changing a column's type,
+remove what rows held there for good.
 
 ## Requests and errors
 

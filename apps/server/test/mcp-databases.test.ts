@@ -1,0 +1,666 @@
+import { tIn, type DatabaseData, type DatabaseProperty } from "@nibloft/shared";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FastifyInstance } from "fastify";
+import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+
+/** The tools that shape databases (mcp-databases.ts and the files it names). */
+
+let app: FastifyInstance;
+let boris: Client;
+let personal: string;
+let team: string;
+let base: string;
+
+// Servers of their own, on a busy machine.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
+beforeEach(async () => {
+  app = await makeApp();
+  boris = await setupAdmin(app);
+  personal = await boris.personalWorkspace();
+  team = (await boris.post("/api/workspaces", { name: "Équipe" })).json().workspace.id;
+  base = await app.listen({ port: 0, host: "127.0.0.1" });
+});
+
+afterEach(async () => {
+  await app.close();
+});
+
+const ok = (res: { statusCode: number; body: string; json: () => any }) => {
+  expect(res.statusCode, res.body).toBeLessThan(300);
+  return res.json();
+};
+
+async function token(who: Client, workspaceIds: string[], readOnly = false) {
+  return ok(await who.post("/api/tokens", { name: "Claude", workspaceIds, readOnly, expiresInDays: null })).token as string;
+}
+
+async function connect(bearer: string) {
+  const client = new McpClient({ name: "test", version: "1.0.0" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${bearer}` } } }));
+  return client;
+}
+
+async function call(client: McpClient, name: string, args: Record<string, unknown> = {}) {
+  const res = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text: string }[] };
+  return { error: res.isError ?? false, text: res.content[0]!.text };
+}
+
+/** A call that must work. */
+async function done(client: McpClient, name: string, args: Record<string, unknown> = {}) {
+  const res = await call(client, name, args);
+  expect(res.error, `${name}: ${res.text}`).toBe(false);
+  return JSON.parse(res.text);
+}
+
+/** A call that must be refused; the text of the refusal. */
+async function refused(client: McpClient, name: string, args: Record<string, unknown>) {
+  const res = await call(client, name, args);
+  expect(res.error, `${name}: ${res.text}`).toBe(true);
+  return res.text;
+}
+
+const load = async (databaseId: string) => ok(await boris.get(`/api/databases/${databaseId}`)).database as DatabaseData;
+const prop = (database: DatabaseData, name: string) => database.properties.find((p) => p.name === name)!;
+const optionId = (p: DatabaseProperty, name: string) => p.config.options!.find((o) => o.name === name)!.id;
+
+describe("building a tracker through MCP alone", () => {
+  it("makes columns of every ordinary type, options, views and row templates, as the API then reads them", async () => {
+    const client = await connect(await token(boris, [personal]));
+    const projects = await done(client, "create_database", {
+      spaceId: personal,
+      title: "Projects",
+      titleColumn: "Project",
+      columns: [
+        { name: "Key", type: "text" },
+        { name: "State", type: "status", options: [{ name: "Planned", group: "todo" }, { name: "Active", group: "in_progress" }, { name: "Shipped", group: "done", color: "purple" }] },
+        { name: "Lead", type: "person" },
+        { name: "Start", type: "date" },
+        { name: "Budget", type: "currency", currency: "CHF", decimals: 0 },
+        { name: "Site", type: "url" },
+        { name: "Contact", type: "email" },
+        { name: "Phone", type: "phone" },
+        { name: "Spec", type: "file" },
+      ],
+    });
+    const items = await done(client, "create_database", {
+      spaceId: personal,
+      title: "Items",
+      titleColumn: "Task",
+      columns: [
+        { name: "Status", type: "status" },
+        { name: "Priority", type: "select", options: ["Low", "High", "Later"] },
+        { name: "Labels", type: "multi_select", options: ["Web", "Api"] },
+        { name: "Assignee", type: "person" },
+        { name: "Due", type: "date", includeTime: true },
+        { name: "Estimate", type: "number", decimals: 1 },
+        { name: "Progress", type: "percent", showAs: "bar" },
+        { name: "Done", type: "checkbox" },
+        { name: "Project", type: "relation", targetDatabaseId: projects.id, otherSideName: "Items" },
+        { name: "ID", type: "unique_id", prefix: "TASK" },
+        { name: "Created", type: "created_time" },
+        { name: "Edited", type: "last_edited_time" },
+        { name: "Author", type: "created_by" },
+        { name: "Editor", type: "last_edited_by" },
+        { name: "Project key", type: "rollup", rollup: { relation: "Project", column: "Key" } },
+        { name: "Double", type: "formula", formula: 'prop("Estimate") * 2', formulaFormat: "number" },
+      ],
+    });
+    const total = await done(client, "add_column", {
+      databaseId: projects.id,
+      name: "Total estimate",
+      type: "rollup",
+      rollup: { relation: "Items", column: "Estimate", function: "sum" },
+    });
+    expect(total).toMatchObject({ type: "rollup", rollup: { relation: "Items", column: "Estimate", function: "sum" } });
+
+    let database = await load(items.id);
+    let other = await load(projects.id);
+    expect(database.properties.map((p) => [p.name, p.type])).toEqual([
+      ["Task", "title"],
+      ["Status", "status"],
+      ["Priority", "select"],
+      ["Labels", "multi_select"],
+      ["Assignee", "person"],
+      ["Due", "date"],
+      ["Estimate", "number"],
+      ["Progress", "percent"],
+      ["Done", "checkbox"],
+      ["Project", "relation"],
+      ["ID", "unique_id"],
+      ["Created", "created_time"],
+      ["Edited", "last_edited_time"],
+      ["Author", "created_by"],
+      ["Editor", "last_edited_by"],
+      ["Project key", "rollup"],
+      ["Double", "formula"],
+    ]);
+    expect(other.properties.map((p) => [p.name, p.type])).toEqual([
+      ["Project", "title"],
+      ["Key", "text"],
+      ["State", "status"],
+      ["Lead", "person"],
+      ["Start", "date"],
+      ["Budget", "currency"],
+      ["Site", "url"],
+      ["Contact", "email"],
+      ["Phone", "phone"],
+      ["Spec", "file"],
+      ["Items", "relation"],
+      ["Total estimate", "rollup"],
+    ]);
+    expect(prop(other, "State").config.options).toMatchObject([
+      { name: "Planned", group: "todo", color: "gray" },
+      { name: "Active", group: "in_progress", color: "blue" },
+      { name: "Shipped", group: "done", color: "purple" },
+    ]);
+    expect(prop(other, "Budget").config).toEqual({ currency: "CHF", decimals: 0 });
+    expect(prop(database, "Status").config.options!.map((o) => o.group)).toEqual(["todo", "in_progress", "done"]);
+    expect(prop(database, "Due").config).toEqual({ includeTime: true });
+    expect(prop(database, "Estimate").config).toEqual({ decimals: 1 });
+    expect(prop(database, "Progress").config).toEqual({ decimals: 0, showAs: "bar" });
+    expect(prop(database, "ID").config).toEqual({ prefix: "TASK" });
+    expect(prop(database, "Project").config).toEqual({ databaseId: projects.id, twinPropertyId: prop(other, "Items").id });
+    expect(prop(other, "Items").config).toEqual({ databaseId: items.id, twinPropertyId: prop(database, "Project").id });
+    expect(prop(database, "Project key").config).toEqual({
+      relationPropertyId: prop(database, "Project").id,
+      targetPropertyId: prop(other, "Key").id,
+      rollupFunction: "show_original",
+    });
+    expect(prop(database, "Double").config).toEqual({ expression: 'prop("Estimate") * 2', formulaFormat: "number" });
+
+    // Options: added, renamed, recoloured, moved to another group, put in order, deleted.
+    const priority = await done(client, "update_options", {
+      databaseId: items.id,
+      column: "priority",
+      add: ["Urgent", { name: "Someday", color: "brown" }],
+      change: [{ option: "low", name: "Minor", color: "green" }],
+      order: ["Urgent", "High"],
+      delete: ["Later"],
+    });
+    expect(priority.options).toEqual([
+      { name: "Urgent", color: "yellow" },
+      { name: "High", color: "orange" },
+      { name: "Minor", color: "green" },
+      { name: "Someday", color: "brown" },
+    ]);
+    await done(client, "update_options", { databaseId: items.id, column: "Status", add: [{ name: "Review", group: "todo" }] });
+    const status = await done(client, "update_options", { databaseId: items.id, column: "Status", change: [{ option: "Review", group: "in_progress" }] });
+    expect(status.options.map((o: { group: string }) => o.group)).toEqual(["todo", "in_progress", "in_progress", "done"]);
+
+    // Who "me" is, for a preset and a filter.
+    const people = await done(client, "list_people");
+    const me = people.find((p: { me?: boolean }) => p.me);
+    expect(me).toEqual({ id: await boris.id(), name: "Boris", me: true });
+
+    const project = await done(client, "add_database_row", { databaseId: projects.id, values: { Project: "Website", Key: "WEB", State: "Active" } });
+    await done(client, "create_row_template", {
+      databaseId: items.id,
+      title: "Task",
+      icon: "✅",
+      values: { status: "Review", Assignee: [me.id], Labels: ["Web"], Project: [project.id], Estimate: 2 },
+      markdown: "## Steps",
+      isDefault: true,
+    });
+    await done(client, "create_row_template", { databaseId: items.id, title: "Bug", values: { Priority: "High" } });
+    await done(client, "update_row_template", { databaseId: items.id, template: "bug", title: "Defect", values: { Labels: ["Api"], Priority: null, Done: false } });
+    await done(client, "create_row_template", { databaseId: items.id, title: "Spare" });
+    await done(client, "delete_row_template", { databaseId: items.id, template: "Spare" });
+
+    await done(client, "update_view", {
+      databaseId: items.id,
+      view: database.views[0]!.name,
+      name: "All tasks",
+      sorts: [{ column: "Due", direction: "desc" }, { column: "Task" }],
+      columns: ["Status", "Assignee", "Project", "Due"],
+      calculations: { Estimate: "sum" },
+    });
+    await done(client, "create_view", { databaseId: items.id, name: "Board", layout: "board", groupBy: "Status", subGroupBy: "Priority" });
+    await done(client, "create_view", {
+      databaseId: items.id,
+      name: "Mine, open",
+      filters: [
+        { column: "Assignee", operator: "contains", value: "me" },
+        { column: "Status", operator: "is_not", value: "done" },
+        { column: "Priority", operator: "is", value: "Urgent" },
+        { column: "Labels", operator: "contains", value: "api" },
+        { column: "Project", operator: "contains", value: "Website" },
+        { column: "Estimate", operator: "gte", value: "1" },
+        { column: "Due", operator: "within", value: "next:2:week" },
+        { column: "Done", operator: "unchecked" },
+      ],
+      filterMode: "or",
+    });
+    await done(client, "create_view", { databaseId: items.id, name: "Due dates", layout: "calendar", dateColumn: "Due", calendarMode: "week" });
+    await done(client, "create_view", { databaseId: items.id, name: "Plan", layout: "timeline", dateColumn: "Due", timelineScale: "week" });
+    await done(client, "create_view", { databaseId: items.id, name: "Cards", layout: "gallery", showPreview: false, cardSize: "large" });
+    await done(client, "create_view", { databaseId: items.id, name: "Short list", layout: "list", copyOf: "Mine, open", filterMode: "and" });
+    await done(client, "create_view", { databaseId: items.id, name: "Spare" });
+    await done(client, "delete_view", { databaseId: items.id, view: "Spare" });
+
+    database = await load(items.id);
+    other = await load(projects.id);
+    const [status_, assignee, priority_, labels, relation, estimate, due, done_] = ["Status", "Assignee", "Priority", "Labels", "Project", "Estimate", "Due", "Done"].map((name) =>
+      prop(database, name),
+    );
+    const views = Object.fromEntries(database.views.map((v) => [v.name, v]));
+    expect(database.views.map((v) => [v.name, v.type])).toEqual([
+      ["All tasks", "table"],
+      ["Board", "board"],
+      ["Mine, open", "table"],
+      ["Due dates", "calendar"],
+      ["Plan", "timeline"],
+      ["Cards", "gallery"],
+      ["Short list", "list"],
+    ]);
+    expect(views["All tasks"]!.config.sorts).toEqual([
+      { propertyId: due!.id, direction: "desc" },
+      { propertyId: prop(database, "Task").id, direction: "asc" },
+    ]);
+    expect(views["All tasks"]!.config.columns!.filter((c) => !c.hidden).map((c) => c.propertyId)).toEqual([status_!.id, assignee!.id, relation!.id, due!.id]);
+    expect(views["All tasks"]!.config.columns).toHaveLength(database.properties.length - 1);
+    expect(views["All tasks"]!.config.calculations).toEqual({ [estimate!.id]: "sum" });
+    expect(views.Board!.config).toMatchObject({ groupBy: status_!.id, subGroupBy: priority_!.id });
+    const filters = [
+      { propertyId: assignee!.id, operator: "contains", value: "me" },
+      { propertyId: status_!.id, operator: "is_not", value: optionId(status_!, tIn("fr", "status.done")) },
+      { propertyId: priority_!.id, operator: "is", value: optionId(priority_!, "Urgent") },
+      { propertyId: labels!.id, operator: "contains", value: optionId(labels!, "Api") },
+      { propertyId: relation!.id, operator: "contains", value: "Website" },
+      { propertyId: estimate!.id, operator: "gte", value: 1 },
+      { propertyId: due!.id, operator: "within", value: "next:2:week" },
+      { propertyId: done_!.id, operator: "unchecked", value: null },
+    ];
+    expect(views["Mine, open"]!.config).toEqual({ filters, filterMode: "or", simpleFilters: [] });
+    expect(views["Short list"]!.config).toEqual({ filters, filterMode: "and", simpleFilters: [] });
+    expect(views["Due dates"]!.config).toEqual({ dateProperty: due!.id, calendarMode: "week" });
+    expect(views.Plan!.config).toEqual({ dateProperty: due!.id, timelineScale: "week" });
+    expect(views.Cards!.config).toEqual({ showPreview: false, cardSize: "large" });
+
+    expect(database.templates.map((t) => [t.title, t.icon])).toEqual([
+      ["Task", "✅"],
+      ["Defect", null],
+    ]);
+    expect(database.defaultTemplateId).toBe(database.templates[0]!.id);
+    const preset = ok(await boris.get(`/api/databases/${items.id}/rows/${database.templates[0]!.id}`)).row.values;
+    expect(preset).toMatchObject({
+      [status_!.id]: optionId(status_!, "Review"),
+      [assignee!.id]: [me.id],
+      [labels!.id]: [optionId(labels!, "Web")],
+      [relation!.id]: [project.id],
+      [estimate!.id]: 2,
+    });
+    expect(ok(await boris.get(`/api/pages/${database.templates[0]!.id}/content`)).markdown).toBe("## Steps");
+
+    // A new row starts from the default template.
+    const row = await done(client, "add_database_row", { databaseId: items.id, values: { Task: "Ship it" } });
+    const found = await done(client, "query_database", { databaseId: items.id });
+    expect(found.rows).toMatchObject([
+      { id: row.id, values: { Status: "Review", Assignee: ["Boris"], Labels: ["Web"], Estimate: 2, "Project key": { kind: "list", values: ["WEB"] } } },
+    ]);
+
+    // What was made reads back by names, to check the work.
+    const read = await done(client, "get_database", { databaseId: items.id });
+    expect(read).toMatchObject({ title: "Items", role: "full", rowCount: 1 });
+    expect(read.columns.find((c: { name: string }) => c.name === "Project")).toMatchObject({
+      relation: { databaseId: projects.id, database: "Projects", otherSide: "Items" },
+    });
+    expect(read.columns.find((c: { name: string }) => c.name === "Project key")).toMatchObject({ rollup: { relation: "Project", column: "Key", function: "show_original" } });
+    expect(read.views.find((v: { name: string }) => v.name === "Board")).toMatchObject({ layout: "board", groupBy: "Status", subGroupBy: "Priority" });
+    expect(read.views.find((v: { name: string }) => v.name === "Mine, open").filters.slice(0, 3)).toEqual([
+      { column: "Assignee", operator: "contains", value: "me" },
+      { column: "Status", operator: "is_not", value: tIn("fr", "status.done") },
+      { column: "Priority", operator: "is", value: "Urgent" },
+    ]);
+    expect(read.views[0]).toMatchObject({ columns: ["Status", "Assignee", "Project", "Due"], calculations: { Estimate: "sum" } });
+    expect(read.templates).toMatchObject([
+      { title: "Task", default: true, values: { Status: "Review", Assignee: ["Boris"], Labels: ["Web"], Estimate: 2 } },
+      { title: "Defect", values: { Labels: ["Api"] } },
+    ]);
+
+    await done(client, "update_row_template", { databaseId: items.id, template: "Task", isDefault: false });
+    expect((await load(items.id)).defaultTemplateId).toBeNull();
+    await client.close();
+  });
+
+  it("builds the small tracker of docs/MCP.md, call by call", async () => {
+    const client = await connect(await token(boris, [personal]));
+    const projects = await done(client, "create_database", { spaceId: personal, title: "Projects", titleColumn: "Project", columns: [{ name: "Key", type: "text" }] });
+    const items = await done(client, "create_database", {
+      spaceId: personal,
+      title: "Items",
+      titleColumn: "Task",
+      columns: [
+        { name: "Status", type: "status", options: [{ name: "To do", group: "todo" }, { name: "Doing", group: "in_progress" }, { name: "Done", group: "done" }] },
+        { name: "Assignee", type: "person" },
+        { name: "Due", type: "date" },
+        { name: "Project", type: "relation", targetDatabaseId: projects.id, otherSideName: "Items" },
+        { name: "ID", type: "unique_id", prefix: "TASK" },
+      ],
+    });
+    await done(client, "add_column", { databaseId: projects.id, name: "Item count", type: "rollup", rollup: { relation: "Items", column: "Status", function: "count_all" } });
+    await done(client, "create_view", { databaseId: items.id, name: "Board", layout: "board", groupBy: "Status" });
+    await done(client, "create_view", {
+      databaseId: items.id,
+      name: "My open items",
+      filters: [
+        { column: "Assignee", operator: "contains", value: "me" },
+        { column: "Status", operator: "is_not", value: "Done" },
+      ],
+      sorts: [{ column: "Due" }],
+      columns: ["Status", "Due", "Project"],
+    });
+    const me = (await done(client, "list_people")).find((p: { me?: boolean }) => p.me).id;
+    const website = (await done(client, "add_database_row", { databaseId: projects.id, values: { Project: "Website", Key: "WEB" } })).id;
+    await done(client, "create_row_template", {
+      databaseId: items.id,
+      title: "Task",
+      isDefault: true,
+      values: { Status: "To do", Assignee: [me], Project: [website] },
+      markdown: "## Done when",
+    });
+    await done(client, "get_database", { databaseId: items.id });
+
+    await done(client, "add_database_row", { databaseId: items.id, values: { Task: "First" } });
+    const query = (await load(items.id)).views.find((v) => v.name === "My open items")!;
+    const rows = (await done(client, "query_database", { databaseId: items.id, viewId: query.id })).rows;
+    expect(rows).toMatchObject([{ title: "First", values: { Status: "To do", ID: "TASK-1" } }]);
+    expect((await done(client, "query_database", { databaseId: projects.id })).rows).toMatchObject([{ values: { "Item count": { value: 1 } } }]);
+    await client.close();
+  });
+
+  it("renames, retypes and deletes columns, keeping the settings it wasn't asked to change", async () => {
+    const client = await connect(await token(boris, [personal]));
+    const items = await done(client, "create_database", {
+      spaceId: personal,
+      title: "Items",
+      columns: [
+        { name: "Price", type: "currency", currency: "CHF" },
+        { name: "Note", type: "text" },
+        { name: "Total", type: "formula", formula: 'prop("Price") * 2' },
+      ],
+    });
+    await done(client, "add_database_row", { databaseId: items.id, values: { Note: "12" } });
+
+    await done(client, "update_column", { databaseId: items.id, column: "Price", name: "Cost", decimals: 1 });
+    let database = await load(items.id);
+    expect(prop(database, "Cost").config).toEqual({ currency: "CHF", decimals: 1 });
+    // Formulas follow the new name.
+    expect(prop(database, "Total").config.expression).toBe('prop("Cost") * 2');
+    await done(client, "update_column", { databaseId: items.id, column: "Total", formulaFormat: "currency", formula: 'prop("Cost") * 3' });
+    database = await load(items.id);
+    expect(prop(database, "Total").config).toEqual({ expression: 'prop("Cost") * 3', formulaFormat: "currency", currency: "EUR", decimals: 2 });
+    await done(client, "update_column", { databaseId: items.id, column: "Cost", decimals: null });
+    expect(prop(await load(items.id), "Cost").config).toEqual({ currency: "CHF" });
+
+    const note = await done(client, "update_column", { databaseId: items.id, column: "Note", type: "number", decimals: 2 });
+    expect(note).toMatchObject({ type: "number", decimals: 2 });
+    database = await load(items.id);
+    expect(database.rows[0]!.values[prop(database, "Note").id]).toBe(12);
+    const select = await done(client, "update_column", { databaseId: items.id, column: "Note", type: "select" });
+    expect(select.options).toMatchObject([{ name: "12" }]);
+
+    await done(client, "delete_column", { databaseId: items.id, column: "Note" });
+    expect((await load(items.id)).properties.map((p) => p.name)).toEqual([prop(database, database.properties[0]!.name).name, "Cost", "Total"]);
+    await client.close();
+  });
+
+  it("names what it didn't find and what it can't do, and leaves nothing half-made", async () => {
+    const client = await connect(await token(boris, [personal]));
+    const items = await done(client, "create_database", {
+      spaceId: personal,
+      title: "Items",
+      columns: [
+        { name: "Priority", type: "select", options: ["Low"] },
+        { name: "When", type: "date" },
+      ],
+    });
+    const at = { databaseId: items.id };
+    await done(client, "create_row_template", { ...at, title: "Task" });
+    const before = await load(items.id);
+    const says = async (tool: string, args: Record<string, unknown>, ...parts: string[]) => {
+      const text = await refused(client, tool, { ...at, ...args });
+      for (const part of parts) expect(text).toContain(part);
+    };
+    await says("update_column", { column: "Priorty", name: "x" }, 'No column "Priorty"', '"Priority"');
+    await says("update_column", { column: "Priority", name: "when" }, 'already a column named "when"');
+    await says("update_column", { column: before.properties[0]!.name, type: "text" }, "(title) can't become text");
+    await says("update_column", { column: "Priority", type: "relation" }, "(select) can't become relation");
+    await says("update_column", { column: "When", currency: "EUR" }, '"currency" doesn\'t apply to a date column');
+    await says("update_column", { column: "When" }, "Nothing to change");
+    await says("delete_column", { column: before.properties[0]!.name }, "titre");
+    await says("add_column", { name: "Priority", type: "text" }, "already a column");
+    await says("add_column", { name: "Bad", type: "formula", formula: 'prop("Nope")' }, 'Column "Bad"', "Nope");
+    await says("add_column", { name: "Stage", type: "status", options: ["Open"] }, "needs a group");
+    await says("add_column", { name: "Roll", type: "rollup", rollup: { relation: "When", column: "x" } }, "isn't a relation column");
+    await says("add_column", { name: "Link", type: "relation" }, 'Column "Link"');
+    await says("update_options", { column: "Priority", delete: ["High"] }, 'No option "High"', '"Low"');
+    await says("update_options", { column: "Priority", add: ["low"] }, "Two options");
+    await says("update_options", { column: "When", add: ["x"] }, "has no options");
+    await says("create_view", { name: "Board", layout: "board", groupBy: "Nope" }, 'No column "Nope"');
+    await says("create_view", { name: "V", filters: [{ column: "Priority", operator: "is", value: "High" }] }, 'No option "High"');
+    await says("create_view", { name: "V", filters: [{ column: "Priority", operator: "contains", value: "Low" }] }, "Use one of: is, is_not");
+    await says("create_view", { name: "V", filters: [{ column: "When", operator: "before", value: "soon" }] }, "a date as");
+    await says("create_view", { name: "V", filters: [{ column: "When", operator: "before" }] }, "needs a value");
+    await says("create_view", { name: "V", subGroupBy: "Priority" }, "Only a board");
+    await says("update_view", { view: "Nope", name: "x" }, 'No view "Nope"');
+    await says("update_view", { view: before.views[0]!.name }, "Nothing to change");
+    await says("delete_view", { view: before.views[0]!.name }, `View "${before.views[0]!.name}"`);
+    await says("create_row_template", { title: "x", values: { Nope: 1 } }, 'No column "Nope"');
+    await says("create_row_template", { title: "x", values: { Priority: "High" } }, 'No option of "Priority" "High"', '"Low"');
+    // Refused by the server while the template is filled: the empty one goes away again.
+    await says("create_row_template", { title: "x", values: { When: "tomorrow" } }, 'Template "x"', "When");
+    await says("update_row_template", { template: "Nope", title: "y" }, 'No row template "Nope"', '"Task"');
+    await says("delete_row_template", { template: "Nope" }, 'No row template "Nope"');
+    const after = await load(items.id);
+    expect([after.properties, after.views, after.templates]).toEqual([before.properties, before.views, before.templates]);
+
+    const pages = async () => ok(await boris.get(`/api/workspaces/${personal}/pages`)).pages.length;
+    const count = await pages();
+    const half = await refused(client, "create_database", { spaceId: personal, title: "Half", columns: [{ name: "A", type: "text" }, { name: "A", type: "text" }] });
+    expect(half).toContain("The database wasn't created.");
+    expect(await pages()).toBe(count);
+    await client.close();
+  });
+
+  it("keeps what a column means through a rename and through a change of its options", async () => {
+    const client = await connect(await token(boris, [personal]));
+    const items = await done(client, "create_database", {
+      spaceId: personal,
+      title: "Items",
+      columns: [
+        { name: "Who", type: "person" },
+        { name: "Priority", type: "select", options: ["Low", "High"] },
+      ],
+    });
+    const meaning = async (name: string, change: object) =>
+      ok(await boris.put(`/api/databases/${items.id}/properties/${prop(await load(items.id), name).id}/meaning`, change));
+    await meaning("Who", { single: true, meaning: ["task.assignee"] });
+    await meaning("Priority", { meaning: ["tracker.priority"] });
+
+    await done(client, "update_column", { databaseId: items.id, column: "Who", name: "Assignee" });
+    await done(client, "update_column", { databaseId: items.id, column: "Priority", name: "Importance" });
+    await done(client, "update_options", { databaseId: items.id, column: "Importance", add: ["Urgent"], change: [{ option: "Low", name: "Minor" }] });
+    const database = await load(items.id);
+    expect(prop(database, "Assignee").config).toMatchObject({ single: true, meaning: ["task.assignee"] });
+    expect(prop(database, "Importance").config).toMatchObject({ meaning: ["tracker.priority"] });
+    const read = await done(client, "get_database", { databaseId: items.id });
+    expect(read.columns[1]).toMatchObject({ name: "Assignee", oneEntryOnly: true, meaning: ["task.assignee"] });
+    await client.close();
+  });
+});
+
+describe("who may shape a database through MCP", () => {
+  let ada: Client;
+  let bearer: string;
+  let elsewhere: string;
+  let items: string;
+  let projects: string;
+  let templateId: string;
+  let rowId: string;
+
+  beforeEach(async () => {
+    const owner = await connect(await token(boris, [team]));
+    projects = (await done(owner, "create_database", { spaceId: team, title: "Projects", columns: [{ name: "Key", type: "text" }] })).id;
+    items = (
+      await done(owner, "create_database", {
+        spaceId: team,
+        title: "Items",
+        columns: [
+          { name: "Priority", type: "select", options: ["Low"] },
+          { name: "Project", type: "relation", targetDatabaseId: projects },
+        ],
+      })
+    ).id;
+    await done(owner, "create_view", { databaseId: items, name: "Second" });
+    templateId = (await done(owner, "create_row_template", { databaseId: items, title: "Task" })).id;
+    rowId = (await done(owner, "add_database_row", { databaseId: items, values: {} })).id;
+    await owner.close();
+    // Ada makes a token while a member of the team, then leaves it: what is shared with them is all they reach.
+    ada = await inviteUser(app, boris, { name: "Ada", email: "ada@example.com", password: "ada-passphrase" });
+    ok(await boris.put(`/api/workspaces/${team}/members`, { userId: await ada.id(), role: "editor" }));
+    bearer = await token(ada, [team]);
+    ok(await boris.delete(`/api/workspaces/${team}/members/${await ada.id()}`));
+    elsewhere = await token(boris, [personal]);
+  });
+
+  const share = async (pageId: string, role: string) => ok(await boris.put(`/api/pages/${pageId}/shares`, { userId: await ada.id(), role }));
+
+  const writes: Record<string, () => Record<string, unknown>> = {
+    add_column: () => ({ databaseId: items, name: "New", type: "text" }),
+    update_column: () => ({ databaseId: items, column: "Priority", name: "Renamed" }),
+    update_options: () => ({ databaseId: items, column: "Priority", add: ["High"] }),
+    delete_column: () => ({ databaseId: items, column: "Priority" }),
+    create_view: () => ({ databaseId: items, name: "Third", layout: "board" }),
+    update_view: () => ({ databaseId: items, view: "Second", name: "Renamed" }),
+    delete_view: () => ({ databaseId: items, view: "Second" }),
+    create_row_template: () => ({ databaseId: items, title: "Another" }),
+    update_row_template: () => ({ databaseId: items, template: "Task", values: { Priority: "Low" }, title: "Renamed", isDefault: true }),
+    delete_row_template: () => ({ databaseId: items, template: "Task" }),
+  };
+
+  const state = async () => {
+    const database = await load(items);
+    return JSON.stringify([database.properties, database.views, database.templates, database.defaultTemplateId, database.rows.length]);
+  };
+
+  const unknownName: Record<string, Record<string, unknown>> = {
+    add_column: { type: "rollup", rollup: { relation: "Nope", column: "Key" } },
+    update_column: { column: "Nope" },
+    update_options: { column: "Nope" },
+    delete_column: { column: "Nope" },
+    create_view: { groupBy: "Nope" },
+    update_view: { view: "Nope" },
+    delete_view: { view: "Nope" },
+    create_row_template: { values: { Nope: "x" } },
+    update_row_template: { template: "Nope" },
+    delete_row_template: { template: "Nope" },
+  };
+
+  it.each(Object.keys(writes))(
+    "%s: needs a role on the whole database, within the token's spaces, and names it knows",
+    async (tool) => {
+      const before = await state();
+      const args = writes[tool]!();
+      const notFound = [tIn("fr", "error.notFound"), tIn("en", "error.notFound")];
+      const refusedAs = async (bearerToken: string, persona: string) => {
+        const client = await connect(bearerToken);
+        const text = await refused(client, tool, args);
+        expect(notFound.some((message) => text.includes(message)), `${persona}: ${text}`).toBe(true);
+        expect(await state(), persona).toBe(before);
+        await client.close();
+      };
+      await refusedAs(elsewhere, "a token of another space");
+      await refusedAs(bearer, "no role");
+      await share(rowId, "editor");
+      await refusedAs(bearer, "one shared row");
+      // The template is a page of its own: a share of it doesn't open the database's setup.
+      await share(templateId, "editor");
+      await refusedAs(bearer, "a shared template");
+      await share(items, "viewer");
+      await refusedAs(bearer, "a viewer");
+      await share(items, "commenter");
+      await refusedAs(bearer, "a commenter");
+
+      const owner = await connect(await token(boris, [team]));
+      expect(await refused(owner, tool, { ...args, ...unknownName[tool] })).toContain('"Nope"');
+      expect(await state()).toBe(before);
+      // And with an editor's role, it works.
+      await share(items, "editor");
+      await share(projects, "viewer");
+      const editor = await connect(bearer);
+      await done(editor, tool, args);
+      expect(await state()).not.toBe(before);
+      await owner.close();
+      await editor.close();
+    },
+  );
+
+  it("get_database: reads with a viewer's role, and nothing without one", async () => {
+    for (const [who, pageId] of [
+      [elsewhere, null],
+      [bearer, null],
+      [bearer, rowId],
+      [bearer, templateId],
+    ] as const) {
+      if (pageId) await share(pageId, "editor");
+      const client = await connect(who);
+      await refused(client, "get_database", { databaseId: items });
+      await client.close();
+    }
+    await share(items, "viewer");
+    const client = await connect(bearer);
+    const read = await done(client, "get_database", { databaseId: items });
+    expect(read).toMatchObject({ role: "viewer", templates: [{ title: "Task" }] });
+    // The database a relation links to isn't told of without a role on it.
+    expect(read.columns.find((c: { name: string }) => c.name === "Project").relation).toEqual({ database: "unavailable" });
+    expect(JSON.stringify(read)).not.toContain(projects);
+    await client.close();
+  });
+
+  it("points a relation or a rollup only to a database the caller has a role on", async () => {
+    await share(items, "editor");
+    const client = await connect(bearer);
+    const link = { databaseId: items, name: "Other", type: "relation", targetDatabaseId: projects };
+    await refused(client, "add_column", link);
+    const rollup = { databaseId: items, name: "Keys", type: "rollup", rollup: { relation: "Project", column: "Key" } };
+    expect(await refused(client, "add_column", rollup)).toContain('The database that "Project" links to');
+    await refused(client, "create_database", { spaceId: team, title: "Mine", columns: [{ name: "Link", type: "relation", targetDatabaseId: items }] });
+    // The other side is a column of the linked database: that takes an editor there.
+    await share(projects, "viewer");
+    await refused(client, "add_column", { ...link, twoWay: true });
+    await done(client, "add_column", link);
+    await done(client, "add_column", rollup);
+    await client.close();
+  });
+
+  it("create_database: not in a space the caller has no role in, nor outside the token's spaces", async () => {
+    for (const bearerToken of [bearer, elsewhere]) {
+      const client = await connect(bearerToken);
+      await refused(client, "create_database", { spaceId: team, title: "No", columns: [{ name: "A", type: "text" }] });
+      await client.close();
+    }
+  });
+
+  it("leaves a locked database as it is", async () => {
+    ok(await boris.patch(`/api/pages/${items}`, { locked: true }));
+    const client = await connect(await token(boris, [team]));
+    const before = await state();
+    for (const [tool, args] of Object.entries(writes)) {
+      const text = await refused(client, tool, args());
+      expect([tIn("fr", "error.databaseLocked"), tIn("en", "error.databaseLocked")].some((m) => text.includes(m)), `${tool}: ${text}`).toBe(true);
+    }
+    expect(await state()).toBe(before);
+    await client.close();
+  });
+
+  it("gives a read-only token get_database and list_people only", async () => {
+    const client = await connect(await token(boris, [team], true));
+    const names = (await client.listTools()).tools.map((t) => t.name);
+    expect(names).toEqual(expect.arrayContaining(["get_database", "list_people"]));
+    for (const tool of ["create_database", ...Object.keys(writes)]) expect(names).not.toContain(tool);
+    await client.close();
+  });
+});
