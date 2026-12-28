@@ -429,6 +429,106 @@ describe("Notion import", () => {
     expect(listed("Garden")).toEqual([]);
   });
 
+  it("imports again into columns that became kinds of links: both sides stay complete", async () => {
+    await runImport();
+    const id = (await tree()).find((p) => p.title === "Tasks")!.id;
+    const url = `/api/databases/${id}`;
+    const { properties } = (await boris.put(`${url}/structure`, { subItems: true, related: true })).json();
+    const role = (name: string) => properties.find((p: { config: { role?: string } }) => p.config.role === name).id as string;
+    const rows = (await getDb(id)).rows;
+    const [first, second] = [rows.find((r) => r.title === "Buy paint")!, rows.find((r) => r.title !== "Buy paint")!];
+    expect((await boris.patch(`${url}/rows/${first.id}`, { values: { [role("related")]: [second.id], [role("parent")]: [second.id] } })).statusCode).toBe(200);
+    await runImport({ refresh: true });
+    const again = new Map((await getDb(id)).rows.map((r) => [r.id, r.values]));
+    expect(again.get(first.id)).toMatchObject({ [role("related")]: [second.id], [role("parent")]: [second.id] });
+    expect(again.get(second.id)).toMatchObject({ [role("related")]: [first.id], [role("children")]: [first.id] });
+  });
+
+  describe("links between tasks that became a kind of link", () => {
+    /** Imports the links, makes columns of kinds, and gives both tasks' links by column name. */
+    const adopted = async (links: Parameters<typeof notion.linkTasks>[0], kinds: Record<string, string>) => {
+      notion.linkTasks(links);
+      await runImport();
+      const id = (await tree()).find((p) => p.title === "Tasks")!.id;
+      for (const [name, role] of Object.entries(kinds)) {
+        const res = await boris.put(`/api/databases/${id}/structure`, { adopt: { propertyId: prop(await getDb(id), name).id, role } });
+        expect(res.statusCode, res.body).toBe(200);
+      }
+      const read = async () => {
+        const db = await getDb(id);
+        const titles = new Map(db.rows.map((r) => [r.id, r.title]));
+        const own = db.properties.filter((p) => p.type === "relation" && p.config.databaseId === id);
+        const of = (title: string) => {
+          const { values } = db.rows.find((r) => r.title === title)!;
+          return Object.fromEntries(own.flatMap((p) => ((values[p.id] as string[] | undefined)?.length ? [[p.name, (values[p.id] as string[]).map((x) => titles.get(x))]] : [])));
+        };
+        return { paint: of("Buy paint"), plumber: of("Call plumber") };
+      };
+      return { id, read };
+    };
+    const [paint, plumber] = ["Buy paint", "Call plumber"];
+
+    it("keeps every link when Notion is imported again unchanged, with a related link on one side only", async () => {
+      const { read } = await adopted(
+        { "Goes with": { links: { [IDS.task1]: [IDS.task2] } }, Waits: { links: { [IDS.task2]: [IDS.task1] } } },
+        { "Goes with": "related", Waits: "blockedBy" },
+      );
+      const before = await read();
+      expect(before.paint["Goes with"]).toEqual([plumber]);
+      expect(before.plumber).toMatchObject({ "Goes with": [paint], Waits: [paint] });
+      expect(Object.keys(before.paint)).toHaveLength(2);
+      for (let i = 0; i < 2; i++) {
+        const { job } = await runImport({ refresh: true });
+        expect(await read()).toEqual(before);
+        expect(job.report.notes.linkRefused).toBeUndefined();
+      }
+    });
+
+    it("leaves the former other side of a related column an ordinary column", async () => {
+      const { id, read } = await adopted(
+        { With: { twin: "Of", links: { [IDS.task1]: [IDS.task2] } }, Of: { twin: "With", links: { [IDS.task2]: [IDS.task1] } } },
+        { With: "related" },
+      );
+      const before = await read();
+      expect(before).toEqual({ paint: { With: [plumber] }, plumber: { With: [paint], Of: [paint] } });
+      await runImport({ refresh: true });
+      expect(await read()).toEqual(before);
+      const db = await getDb(id);
+      expect(prop(db, "Of").config.twinPropertyId ?? null).toBeNull();
+      expect(prop(db, "With").config.twinPropertyId).toBe(prop(db, "With").id);
+    });
+
+    it("leaves out links that a kind doesn't allow, says so, and keeps the others", async () => {
+      const { read } = await adopted({ "Goes with": { links: {} }, Waits: { links: { [IDS.task1]: [IDS.task2] } } }, { "Goes with": "related", Waits: "blockedBy" });
+      const before = await read();
+      notion.linkTasks({
+        "Goes with": { links: { [IDS.task1]: [IDS.task1, IDS.task2] } },
+        Waits: { links: { [IDS.task1]: [IDS.task2], [IDS.task2]: [IDS.task1, IDS.task2] } },
+      });
+      const { job } = await runImport({ refresh: true });
+      expect(await read()).toEqual({ paint: { ...before.paint, "Goes with": [plumber] }, plumber: { ...before.plumber, "Goes with": [paint] } });
+      // Once for each cell.
+      expect(job.report.notes.linkRefused).toBe(2);
+      expect(job.report.details.linkRefused.map(({ item }: { item: string }) => item).sort()).toEqual(["Goes with", "Waits"]);
+    });
+
+    it("takes over a link that was turned round in Notion, whichever row comes first", async () => {
+      for (const [from, to] of [
+        [IDS.task1, IDS.task2],
+        [IDS.task2, IDS.task1],
+      ] as const) {
+        const { read } = await adopted({ Waits: { links: { [from]: [to] } } }, { Waits: "blockedBy" });
+        notion.linkTasks({ Waits: { links: { [to]: [from] } } });
+        const { job } = await runImport({ refresh: true });
+        const { paint: first, plumber: second } = await read();
+        expect(from === IDS.task1 ? [first.Waits, second.Waits] : [second.Waits, first.Waits]).toEqual([undefined, [from === IDS.task1 ? paint : plumber]]);
+        expect(job.report.notes.linkRefused).toBeUndefined();
+        await stop();
+        await start();
+      }
+    });
+  });
+
   it("keeps synced blocks synced: the original and its copies show the same block", async () => {
     await runImport();
     const pagesNow = await tree();

@@ -167,3 +167,5 @@ Newest last. Keep this list up to date with each significant change.
 - 2026-12-28: a link to a page is stored as the page's id alone, and its title is looked up for each reader; titles that
   were stored with links before are removed after the upgrade.
 - 2026-12-28: AI assistants shape databases through MCP: columns, options, views and row templates.
+- 2026-12-28: rows of a database can be linked as duplicates and as related rows, beside sub-items and dependencies, and a
+  relation that is there can become one of these kinds with its links.

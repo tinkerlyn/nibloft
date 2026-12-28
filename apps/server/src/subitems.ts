@@ -1,126 +1,97 @@
-import { randomUUID } from "node:crypto";
-import { and, eq, inArray, max } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import {
   MAX_CHAIN_DEPTH,
   daysBetween,
   dependencyProps,
-  reaches,
   roleProperty,
   shiftDate,
   t,
   type CellValue,
   type DatabaseProperty,
   type DateValue,
-  type RelationRole,
 } from "@nibloft/shared";
-import { databaseProperties, pages } from "./db/schema.js";
+import { kindOfRole, LINK_KINDS } from "@nibloft/shared/link-kinds";
+import { LINK_ROLES } from "@nibloft/shared/property-meanings";
+import { pages } from "./db/schema.js";
 import type { DbLike } from "./db/index.js";
 import { HttpError } from "./http.js";
-import { listProperties, listRowPages } from "./databases.js";
 import { tidying } from "./row-changes.js";
 
 /**
- * Sub-items ("parent" / "children") and dependencies ("blocks" / "blockedBy") are relations of a database to itself
- * with a role. Here: turning them on and off, refusing loops, and moving the rows a row blocks when its dates move. A
- * sub-item leaves its previous parent through `syncTwin`, as the parent column takes one row.
+ * Links between the rows of one database: relations of a database to itself with a role. Here: refusing links that a
+ * kind doesn't allow, and moving the rows a row blocks when its dates move. The kinds themselves are switched on and off
+ * in link-kinds.ts. A sub-item leaves its previous parent through `syncTwin`, as the parent column takes one row.
  */
 
 type Props = Record<string, CellValue>;
-
-const PAIRS = {
-  subItems: { roles: ["parent", "children"], names: ["subItems.parentColumn", "subItems.childrenColumn"] },
-  dependencies: { roles: ["blockedBy", "blocks"], names: ["dependencies.blockedByColumn", "dependencies.blocksColumn"] },
-} as const;
-export type Structure = keyof typeof PAIRS;
 
 const idsOf = (props: Props | undefined, propId: string): string[] => {
   const v = props?.[propId];
   return Array.isArray(v) ? (v as string[]) : [];
 };
 
-/** Adds the two columns of sub-items or dependencies to a database (nothing when they are there), or removes them. */
-export function setStructure(db: DbLike, databaseId: string, kind: Structure, enabled: boolean) {
-  const { roles, names } = PAIRS[kind];
-  const existing = listProperties(db, databaseId).filter((p) => p.type === "relation" && roles.includes(p.config.role as never));
-  if (!enabled) {
-    for (const p of existing) removeRoleColumn(db, databaseId, p);
-    return;
-  }
-  if (existing.length === 2) return;
-  // Half a pair (left by an older version): start again with a whole one.
-  for (const p of existing) removeRoleColumn(db, databaseId, p);
-  const taken = new Set(listProperties(db, databaseId).map((p) => p.name.toLowerCase()));
-  const free = (base: string) => {
-    let name = base;
-    for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${base} ${i}`;
-    return name;
-  };
-  const position =
-    (db
-      .select({ max: max(databaseProperties.position) })
-      .from(databaseProperties)
-      .where(eq(databaseProperties.databaseId, databaseId))
-      .get()?.max ?? -1) + 1;
-  const [a, b] = [randomUUID(), randomUUID()];
-  db.insert(databaseProperties)
-    .values([
-      { id: a, databaseId, name: free(t(names[0])), type: "relation", config: { databaseId, twinPropertyId: b, role: roles[0] }, position },
-      { id: b, databaseId, name: free(t(names[1])), type: "relation", config: { databaseId, twinPropertyId: a, role: roles[1] }, position: position + 1 },
-    ])
-    .run();
-}
-
-/** Deletes a column with a role and its values (its twin is handled by the caller or the next call). */
-function removeRoleColumn(db: DbLike, databaseId: string, prop: DatabaseProperty) {
-  for (const r of listRowPages(db, databaseId)) {
-    if (!r.props || !(prop.id in r.props)) continue;
-    const { [prop.id]: _removed, ...rest } = r.props;
-    db.update(pages).set({ props: rest }).where(eq(pages.id, r.id)).run();
-  }
-  db.delete(databaseProperties).where(eq(databaseProperties.id, prop.id)).run();
-}
-
-/** The twin of a column with a role, which goes with it when it is deleted. */
+/** The other column of a pair of columns with a role, which goes with it when it is deleted. "Related" has none. */
 export function roleTwin(properties: DatabaseProperty[], prop: DatabaseProperty): DatabaseProperty | undefined {
   if (prop.type !== "relation" || !prop.config.role) return undefined;
-  return properties.find((p) => p.id === prop.config.twinPropertyId && p.config.role);
+  return properties.find((p) => p.id !== prop.id && p.id === prop.config.twinPropertyId && p.config.role);
 }
 
+const LOOP_ERRORS = { subItems: "error.subItemLoop", dependencies: "error.dependencyLoop", duplicates: "error.duplicateLoop" } as const;
+
 /**
- * Refuses values that would give a row two parents, link a row to itself, or close a loop (a row inside its own
- * sub-items, a task that ends up waiting for itself). `rowId` is null for a new row, which nothing links to yet.
+ * Refuses links of a row that its kinds don't allow: to itself, or closing a loop (a row inside its own sub-items, a task
+ * that ends up waiting for itself). That a cell takes one entry is checked with its value (`validateValues`).
  */
-export function checkRoleLinks(db: DbLike, databaseId: string, properties: DatabaseProperty[], rowId: string | null, values: Props) {
-  const written = properties.filter((p) => p.type === "relation" && p.config.role && p.id in values);
-  if (!written.length) return;
-  const rows = new Map(listRowPages(db, databaseId).map((r) => [r.id, (r.props ?? {}) as Props]));
-  const prop = (role: RelationRole) => roleProperty(properties, role);
-  // Links as they would be once these values are written.
-  const linked = (id: string, role: RelationRole): string[] => {
-    const p = prop(role);
-    if (!p) return [];
-    return id === rowId && p.id in values ? idsOf(values, p.id) : idsOf(rows.get(id), p.id);
-  };
-  const up = (id: string) => linked(id, "parent");
-  const next = (id: string) => linked(id, "blocks");
-  for (const p of written) {
-    const targets = idsOf(values, p.id);
-    if (rowId && targets.includes(rowId)) throw new HttpError(400, "self_link", t("error.selfLink", { name: p.name }));
-    if (p.config.role === "parent" && targets.length > 1) throw new HttpError(400, "one_parent", t("error.oneParent"));
-    if (!rowId) continue;
-    for (const target of targets) {
-      const loop =
-        p.config.role === "parent"
-          ? reaches(up, target, rowId)
-          : p.config.role === "children"
-            ? reaches(up, rowId, target)
-            : p.config.role === "blockedBy"
-              ? reaches(next, rowId, target)
-              : reaches(next, target, rowId);
-      if (loop)
-        throw new HttpError(400, "link_loop", t(p.config.role === "parent" || p.config.role === "children" ? "error.subItemLoop" : "error.dependencyLoop"));
-    }
+export function checkRoleLinks(db: DbLike, databaseId: string, properties: DatabaseProperty[], rowId: string, values: Props) {
+  for (const p of properties) {
+    const role = p.type === "relation" ? p.config.role : undefined;
+    const targets = role ? idsOf(values, p.id) : [];
+    if (!role || !targets.length) continue;
+    if (targets.includes(rowId)) throw new HttpError(400, "self_link", t("error.selfLink", { name: p.name }));
+    if (LINK_ROLES[role].loops) continue;
+    const kind = kindOfRole(role) as keyof typeof LOOP_ERRORS;
+    const [one, other] = LINK_KINDS[kind].map((side) => roleProperty(properties, side));
+    if (!one) continue;
+    // Every loop that this write closes goes through the row. One column of the pair is followed for both.
+    const loop =
+      p.id === one.id
+        ? reachable(db, databaseId, { one, other, rowId, values }, targets).has(rowId)
+        : ((above) => targets.some((id) => above.has(id)))(reachable(db, databaseId, { one, other, rowId, values }, [rowId]));
+    if (loop) throw new HttpError(400, "link_loop", t(LOOP_ERRORS[kind]));
   }
+}
+
+interface LinksOnceWritten {
+  /** The column followed, and the one on the other side. */
+  one: DatabaseProperty;
+  other: DatabaseProperty | undefined;
+  /** The row being written, and its new cells. */
+  rowId: string;
+  values: Props;
+}
+
+/** These rows and all that can be reached from them by the links of a column, as they are once the row is written. */
+function reachable(db: DbLike, databaseId: string, { one, other, rowId, values }: LinksOnceWritten, from: string[]): Set<string> {
+  const seen = new Set(from);
+  const sources = other && other.id in values ? new Set(idsOf(values, other.id)) : undefined;
+  for (let wave = from; wave.length; ) {
+    // From the ids to the rows: SQLite would otherwise read the whole database for each wave.
+    const rows = db.all<{ id: string; links: string | null }>(sql`
+      SELECT p.id, json_extract(p.props, ${`$."${one.id}"`}) AS links FROM json_each(${JSON.stringify(wave)}) j CROSS JOIN pages p
+      WHERE p.id = j.value AND p.parent_id = ${databaseId} AND p.kind = 'row' AND p.template = 0 AND p.deleted_at IS NULL
+    `);
+    const stored = new Map(rows.map((r) => [r.id, r.links ? (JSON.parse(r.links) as string[]) : []]));
+    const next = new Set<string>();
+    for (const id of wave) {
+      let links = id === rowId && one.id in values ? idsOf(values, one.id) : (stored.get(id) ?? []);
+      // Written from the other side: these rows link to the row from now on, and no others.
+      if (sources && id !== rowId) links = [...links.filter((x) => x !== rowId), ...(sources.has(id) ? [rowId] : [])];
+      for (const x of links) if (!seen.has(x)) next.add(x);
+    }
+    wave = [...next];
+    for (const id of wave) seen.add(id);
+  }
+  return seen;
 }
 
 const endDay = (v: CellValue | undefined): string | null => {

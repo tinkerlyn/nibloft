@@ -609,6 +609,22 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
       ok(await change(rows.checks, { [columns.due]: { start: "2030-01-16", end: null } }));
       expect((await read(rows.crash)).values[columns.due]).toMatchObject({ start: "2030-01-26" });
 
+      // The sub-items and dependencies of before are kinds beside the new ones, and lose no link by it.
+      const links = async () => {
+        const kinds = [columns.parent, columns.children, columns.blockedBy, columns.blocks];
+        const { database } = ok(await admin.get(url)) as { database: { rows: { id: string; values: Record<string, unknown> }[] } };
+        return database.rows.map(({ id, values }) => [id, ...kinds.map((column) => values[column])]);
+      };
+      const before = await links();
+      expect(before.flat(2).filter(Boolean).length).toBeGreaterThan(before.length);
+      const { properties } = ok(await admin.put(`${url}/structure`, { subItems: true, dependencies: true, duplicates: true, related: true }));
+      const roleOf = (id: string) => properties.find((p: { id: string }) => p.id === id).config.role;
+      expect([columns.parent, columns.children, columns.blockedBy, columns.blocks].map(roleOf)).toEqual(["parent", "children", "blockedBy", "blocks"]);
+      expect(await links()).toEqual(before);
+      const related = properties.find((p: { config: { role?: string } }) => p.config.role === "related").id;
+      ok(await change(rows.layout, { [related]: [rows.crash] }));
+      expect((await read(rows.crash)).values[related]).toEqual([rows.layout]);
+
       const source = { kind: "column", databaseId: issues, propertyId: columns.finish, rowId: rows.crash };
       ok(await admin.post("/api/buttons/run", { source, now: "2030-01-02T12:00" }));
       expect((await read(rows.crash)).values[columns.status]).toBe("done");

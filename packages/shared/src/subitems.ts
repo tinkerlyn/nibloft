@@ -1,16 +1,16 @@
 import { statusGroupOf, type DatabaseProperty, type DatabaseRow } from "./databases.js";
+import type { LinkRole } from "./property-meanings.js";
 
 /**
- * Sub-items and dependencies are relations of a database to itself with a role: "parent" (one row at most) and its
- * twin "children"; "blocks" and its twin "blockedBy". Filters, rollups, formulas and the API see ordinary relations.
+ * Sub-items, dependencies and the other kinds of links are relations of a database to itself with a role
+ * (`LINK_ROLES`). Filters, rollups, formulas and the API see ordinary relations.
  */
-export type RelationRole = "parent" | "children" | "blocks" | "blockedBy";
 
 /** How far moving a row's dates carries along the rows it blocks, and how deep a tree is followed. */
 export const MAX_CHAIN_DEPTH = 50;
 
 /** The relation column of a database with a role, if any. */
-export function roleProperty(properties: DatabaseProperty[], role: RelationRole): DatabaseProperty | undefined {
+export function roleProperty(properties: DatabaseProperty[], role: LinkRole): DatabaseProperty | undefined {
   return properties.find((p) => p.type === "relation" && p.config.role === role);
 }
 
@@ -32,23 +32,6 @@ const ids = (row: DatabaseRow | undefined, propId: string): string[] => {
   const v = row?.values[propId];
   return Array.isArray(v) ? (v as string[]) : [];
 };
-
-/**
- * Whether `to` can be reached from `from` by following `next` (the rows a row links to): adding a link from `to`
- * back to `from` would then close a loop. A row reaches itself.
- */
-export function reaches(next: (id: string) => readonly string[], from: string, to: string): boolean {
-  const seen = new Set<string>();
-  const queue = [from];
-  while (queue.length) {
-    const id = queue.shift()!;
-    if (id === to) return true;
-    if (seen.has(id)) continue;
-    seen.add(id);
-    queue.push(...next(id));
-  }
-  return false;
-}
 
 export interface TreeRow {
   row: DatabaseRow;

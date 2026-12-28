@@ -56,7 +56,9 @@ test("unknown keys, meanings and roles are refused", () => {
 test("the input changes something, and can take each setting away", () => {
   assert(!input({}));
   assert(!input({ single: undefined }));
-  for (const value of [{ numberBy: null }, { single: false }, { role: null }, { meaning: [] }, { numberBy, single: true }]) assert(input(value));
+  for (const value of [{ numberBy: null }, { single: false }, { meaning: [] }, { numberBy, single: true }]) assert(input(value));
+  // A kind of link has its columns: it is switched on for the database (link-kinds.ts).
+  assert(!input({ role: "parent" }));
 });
 
 test("the other side of a link's other side is the link itself", () => {

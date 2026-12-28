@@ -27,6 +27,7 @@ import type {
   ViewOwner,
 } from "@nibloft/shared";
 import { atLeast } from "@nibloft/shared";
+import type { SetStructure } from "@nibloft/shared/link-kinds";
 import type { SetPropertyMeaning } from "@nibloft/shared/property-meanings";
 import type { PresentationState } from "@nibloft/shared/presentation";
 import { api, apiIfChanged, apiWithSource, createRow, jsonRowType } from "../lib/api";
@@ -419,14 +420,20 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
     onSettled: refresh,
   });
 
-  /** Turns sub-items or dependencies on or off (their two columns are added or removed). */
+  /** Switches kinds of links on or off (their columns are added or removed). */
   const setStructure = useMutation({
-    mutationFn: (body: { subItems?: boolean; dependencies?: boolean }) => api(`/databases/${id}/structure`, { method: "PUT", body }),
+    mutationFn: (body: Omit<SetStructure, "adopt">) => api(`/databases/${id}/structure`, { method: "PUT", body }),
     onSettled: refresh,
     onError: toastError,
   });
 
-  return { setStructure, updateCell, addRow, insertRow, duplicateRow, moveRow, setRowIcon, deleteRows, addProperty, updateProperty, setMeaning, deleteProperty, updateView, createView, deleteView, refresh };
+  /** Makes a column that is there a kind of link. The caller shows what is refused: rows whose links don't fit. */
+  const adoptLinks = useMutation({
+    mutationFn: (adopt: NonNullable<SetStructure["adopt"]>) => api(`/databases/${id}/structure`, { method: "PUT", body: { adopt } }),
+    onSettled: refresh,
+  });
+
+  return { setStructure, adoptLinks, updateCell, addRow, insertRow, duplicateRow, moveRow, setRowIcon, deleteRows, addProperty, updateProperty, setMeaning, deleteProperty, updateView, createView, deleteView, refresh };
 }
 
 const VIEW_KEY = "nibloft-view-";

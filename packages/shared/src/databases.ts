@@ -128,10 +128,10 @@ export const propertyConfigSchema = z
     /** relation: the matching property in the related database, for two-way relations. Managed by the server. */
     twinPropertyId: z.string().min(1).nullable().optional(),
     /**
-     * relation of a database to itself with a meaning: "parent" and its twin "children" make sub-items, "blocks" and
-     * its twin "blockedBy" make dependencies. Set by the server when the option is turned on; fixed afterwards.
+     * relation of a database to itself: which side of which kind of link it is (`LINK_ROLES`). Set by the server when the
+     * kind is switched on or the column is made one (link-kinds.ts); fixed afterwards.
      */
-    role: z.enum(["parent", "children", "blocks", "blockedBy"]).optional(),
+    role: propertyMeaningSettingsSchema.shape.role,
     /** relation with the "blocks" role: moving a row's dates moves the rows it blocks by as many days. */
     shiftDependents: z.boolean().optional(),
     /** relation, person: one entry only. With `meaning`, set in a way of its own, see property-meanings.ts. */
@@ -172,6 +172,9 @@ export function defaultPropertyConfig(type: PropertyType): PropertyConfig {
       return {};
   }
 }
+
+/** The most rows a relation cell takes when it is written. */
+export const MAX_LINKED_ROWS = 500;
 
 export interface DatabaseProperty {
   id: string;
@@ -237,7 +240,7 @@ export function valueSchema(type: PropertyType): z.ZodType<CellValue> {
     case "status":
       return z.string().min(1).max(64).nullable() as z.ZodType<CellValue>;
     case "relation":
-      return z.array(z.string().min(1).max(64)).max(500).nullable() as z.ZodType<CellValue>;
+      return z.array(z.string().min(1).max(64)).max(MAX_LINKED_ROWS).nullable() as z.ZodType<CellValue>;
     case "multi_select":
     case "person":
       return z.array(z.string().min(1).max(64)).max(100).nullable() as z.ZodType<CellValue>;

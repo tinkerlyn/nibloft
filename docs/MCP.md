@@ -112,8 +112,8 @@ so instead of finding nothing.
   `get_database` marks a view shown by a public link as `public`: changing it changes what visitors see.
 - **Row templates:** title, icon, preset cell values and text, and the default.
 
-Not through MCP: buttons and plugin columns; "one entry only", what a column means for Nibloft, sub-items and
-dependencies (all keep what they are when a column is renamed or its options change); the views of a database shown
+Not through MCP: buttons and plugin columns; "one entry only", what a column means for Nibloft, sub-items,
+dependencies, duplicates and related rows (all keep what they are when a column is renamed or its options change); the views of a database shown
 inside another page; column widths, folded and hand-ordered groups; files in cells; automations.
 
 ## Worked example: a small tracker

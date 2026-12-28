@@ -105,7 +105,7 @@ docs/            Guides (deployment, editor, databases, API, MCP, SSO, plugins, 
 | --- | --- |
 | [Deployment](docs/DEPLOYMENT.md) | Docker, variables, updates, HTTPS and security, S3 storage, passkeys, e-mail, imports |
 | [Writing, finding and printing](docs/EDITOR.md) | Editor, equations, tabs, synced blocks, linked views, tasks, search, guests, public links |
-| [Databases](docs/DATABASES.md) | Sub-items and dependencies |
+| [Databases](docs/DATABASES.md) | One entry only, sub-items, dependencies, duplicates and related rows |
 | [Page types](docs/PAGE_TYPES.md) | File, Notebook and Whiteboard pages; the [sync contract](docs/SURFACE_SYNC.md) and [ink format](docs/INK_FORMAT.md) for other clients |
 | [Timer and time tracking](docs/TIMER.md) | Timer modes, personal trackers and templates |
 | [Buttons](docs/BUTTONS.md) | Buttons, automations and forms |

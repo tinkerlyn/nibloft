@@ -43,6 +43,25 @@ export function fakeNotion() {
   let notesText = "First notes.";
   let breakContent = false;
   let twoProjects = false;
+  // Relations of the tasks to themselves, by column name: the other side's name if there is one, and each task's links.
+  let taskLinks: Record<string, { twin?: string; links: Record<string, string[]> }> = {};
+  const taskLinkSchema = () =>
+    Object.fromEntries(
+      Object.entries(taskLinks).map(([name, { twin }]) => [
+        name,
+        {
+          id: name,
+          name,
+          type: "relation",
+          relation: {
+            database_id: IDS.tasks,
+            ...(twin ? { type: "dual_property", dual_property: { synced_property_id: twin, synced_property_name: twin } } : { type: "single_property", single_property: {} }),
+          },
+        },
+      ]),
+    );
+  const taskLinkCells = (id: string) =>
+    Object.fromEntries(Object.entries(taskLinks).map(([name, { links }]) => [name, { id: name, type: "relation", relation: (links[id] ?? []).map((id) => ({ id })), has_more: false }]));
   const page = (id: string, parent: unknown, title: string, edited: string, icon: unknown = null, cover: unknown = null) => ({
     object: "page",
     id,
@@ -187,6 +206,7 @@ export function fakeNotion() {
       Created: { id: "cr", type: "created_time", created_time: "2024-01-03T09:00:00.000Z" },
       Phone: { id: "ph", type: "phone_number", phone_number: "+33 6 12 34 56 78" },
       Ref: { id: "rf", type: "unique_id", unique_id: { prefix: "TASK", number: 7 } },
+      ...taskLinkCells(IDS.task1),
     }),
     row(IDS.task2, IDS.tasks, {
       Name: { id: "title", type: "title", title: [rt("Call plumber")] },
@@ -194,6 +214,7 @@ export function fakeNotion() {
       Price: { id: "pr", type: "number", number: 80 },
       // More than 25 related rows: Notion sends them on their own.
       Project: { id: "pj", type: "relation", relation: [], has_more: true },
+      ...taskLinkCells(IDS.task2),
     }),
   ];
   const projectRows = () => [
@@ -331,7 +352,7 @@ export function fakeNotion() {
                 external: { url: "/images/page-cover/gradients_8.png" },
               },
             ),
-            database(IDS.tasks, { type: "page_id", page_id: IDS.home }, "Tasks", tasksSchema, true),
+            database(IDS.tasks, { type: "page_id", page_id: IDS.home }, "Tasks", { ...tasksSchema, ...taskLinkSchema() }, true),
             {
               ...database(IDS.projects, { type: "workspace", workspace: true }, "Projects", projectsSchema, false),
               icon: { type: "file", file: { url: `${NOTION_FILE_ORIGIN}/files/pic.png?icon=1` } },
@@ -372,6 +393,10 @@ export function fakeNotion() {
     /** "Buy paint" belongs to a second project, "Garden", too. */
     addSecondProject() {
       twoProjects = true;
+    },
+    /** Links between "Buy paint" (`IDS.task1`) and "Call plumber" (`IDS.task2`). */
+    linkTasks(columns: typeof taskLinks) {
+      taskLinks = columns;
     },
     editNotes(text: string) {
       notesText = text;

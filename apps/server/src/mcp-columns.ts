@@ -393,7 +393,7 @@ export function columnTools({ tool, call }: ToolKit) {
     {
       title: "Delete a column",
       description:
-        "Deletes a column and what the rows hold in it; this can't be undone. The other side of a two-way relation stays, as a one-way relation; a column of sub-items or dependencies takes its pair with it. The title column stays. A column with meaning in get_database is used by Nibloft itself and needs confirm.",
+        "Deletes a column and what the rows hold in it; this can't be undone. The other side of a two-way relation stays, as a one-way relation; a column of sub-items, dependencies or duplicates takes its pair with it, and a Related column holds both sides itself. The title column stays. A column with meaning in get_database is used by Nibloft itself and needs confirm.",
       inputSchema: { databaseId: id("database"), column: z.string().describe("The column's name (or id)."), confirm },
       annotations: { ...write, destructiveHint: true },
     },

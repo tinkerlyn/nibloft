@@ -31,8 +31,9 @@ import { imageExtension } from "../images.js";
 import { iconsDir, saveCustomIcon } from "../routes/icons.js";
 import { fileStore } from "../files.js";
 import { writeContent, type Collab, type ProseMirrorNode } from "../collab.js";
-import { checkFormula, listProperties } from "../databases.js";
+import { checkFormula, listProperties, syncTwin } from "../databases.js";
 import { HttpError, notFound } from "../http.js";
+import { fitLinks } from "../link-kinds.js";
 import { dropTakenNumbers, reserveNumbers, settleKeys } from "../item-keys.js";
 import { spaceMoveRefusal } from "../page-editing.js";
 import { getPageMeta, nextPosition } from "../pages.js";
@@ -569,7 +570,9 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
       const mine = columns.get(normId(database.id))!.get(p.id);
       if (!twin || !mine) continue;
       const theirs = columns.get(normId(p.relation!.database_id))?.get(twin) ?? columns.get(normId(p.relation!.database_id))?.get(decodeURIComponent(twin));
-      if (!theirs) continue;
+      // One made a kind of link here has its other side: "Related" is one column, whatever Notion has, and the column that
+      // was its other side is an ordinary one.
+      if (!theirs || mine.config.role || theirs.config.role) continue;
       const config = { ...mine.config, twinPropertyId: theirs.id };
       writeTo(target.get(normId(database.id))!.id, (tx) => tx.update(databaseProperties).set({ config }).where(eq(databaseProperties.id, mine.id)).run());
       mine.config = config;
@@ -672,6 +675,10 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
       await unlessOutOfReach(key, () => writeTo(dbId, (tx) => reserveNumbers(tx, dbId, prop.id, highest)));
     }
   }
+  const linkColumns = (tx: DbLike, dbId: string) => listProperties(tx, dbId).filter((p) => p.type === "relation" && p.config.role);
+  const cellsOf = (tx: DbLike, rowId: string) => ({ ...tx.select({ props: pages.props }).from(pages).where(eq(pages.id, rowId)).get()?.props }) as Record<string, CellValue>;
+  // Links that a kind of link refuses, tried again once all rows are in: two rows may have changed places in Notion.
+  const refusedLinks: { id: string; dbId: string; prop: DatabaseProperty; to: string }[] = [];
   for (const [id, item] of allRows) {
     const row = target.get(id)!;
     if (row.changed)
@@ -712,7 +719,16 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
         const taken = writeTo(row.id, (tx) => {
           const kept = { ...values };
           const taken = dropTakenNumbers(tx, dbId, row.id, kept);
+          // Kinds of links have two complete sides, and Notion may know only one of them, or none.
+          const kinds = linkColumns(tx, dbId);
+          const before = kinds.length ? cellsOf(tx, row.id) : {};
+          const imported = new Set([...cols.values()].map((p) => p.id));
+          for (const { id } of kinds) if (!imported.has(id) && before[id]) kept[id] = before[id];
+          for (const { prop, target } of fitLinks(tx, dbId, row.id, kinds, before, kept)) refusedLinks.push({ id, dbId, prop, to: target });
           tx.update(pages).set({ props: kept }).where(eq(pages.id, row.id)).run();
+          for (const prop of kinds) {
+            if (imported.has(prop.id)) syncTwin(tx, prop, row.id, (before[prop.id] as string[]) ?? [], (kept[prop.id] as string[]) ?? []);
+          }
           settleKeys(tx, dbId, [row.id]);
           return taken;
         });
@@ -723,6 +739,22 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
       });
     job.done++;
   }
+  for (const { id, dbId, prop, to } of refusedLinks)
+    await unlessOutOfReach(id, () => {
+      const rowId = target.get(id)!.id;
+      const linked = writeTo(rowId, (tx) => {
+        const before = cellsOf(tx, rowId);
+        const had = (before[prop.id] as string[] | null | undefined) ?? [];
+        if (had.includes(to)) return true;
+        if (had.length && holdsOne(prop)) return false;
+        const props = { ...before, [prop.id]: [...had, to] };
+        if (fitLinks(tx, dbId, rowId, linkColumns(tx, dbId), before, props).length) return false;
+        tx.update(pages).set({ props }).where(eq(pages.id, rowId)).run();
+        syncTwin(tx, prop, rowId, had, props[prop.id] as string[]);
+        return true;
+      });
+      if (!linked) note("linkRefused", at(id, { item: prop.name }));
+    });
   // "One entry only": Notion sends both sides of a link, so a row can still be in the lists of others.
   // ID columns: rows left without a number (those of an import that stopped, or added here before the column) get the next ones.
   for (const { database } of databases) {

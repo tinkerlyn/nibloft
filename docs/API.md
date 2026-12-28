@@ -200,6 +200,26 @@ of body. A row directly shared with the caller can be read through the single-ro
 | `POST /api/databases/:id/import` | Imports CSV into ordinary rows. Use the File interchange ZIP to import File rows. |
 | `POST /api/databases/:id/properties` | Adds a column: `{ "name", "type", "config" }`. `PATCH`/`DELETE …/properties/:propId` change or remove one. A new rollup, or one pointed at another column, needs read access to the database it reads. |
 
+### Kinds of links between rows
+
+`PUT /api/databases/:id/structure` switches the [kinds of links](DATABASES.md) on and off, for people who may change the
+columns: `{ "subItems"?, "dependencies"?, "duplicates"?, "related"?: true | false, "adopt"? }`. A kind that isn't named
+stays as it is. The answer is `{ "properties" }`, the columns afterwards. **`false` deletes the columns of the kind with
+their values, without a question.**
+
+`"adopt": { "propertyId", "role" }` makes a relation of the database to itself a kind, with its links. The role is what
+the column holds: `parent`, `children`, `blockedBy`, `blocks`, `duplicates` ("Duplicate of"), `duplicatedBy` or
+`related`. A link that stands on one side only is written on the other. Everything in one request happens or nothing does.
+
+| Refusal | Meaning |
+| --- | --- |
+| `400 link_unfit` | The column isn't a relation of the database to itself, or has a role or a meaning already. |
+| `409 link_kind_taken` | The database has this kind already. |
+| `409 links_conflict` | Links break a rule of the kind; nothing was changed. `total`, and `rows` with at most 100 of `{ "id", "title", "problem", "template"?, "trashed"? }`, `problem` being `self`, `several`, `loop` or `full` (more than 500 rows on the other side). |
+
+The columns have their role in `config.role` and are written like any relation. A write that breaks a rule answers `400`:
+`self_link`, `link_loop` (sub-items, dependencies, duplicates) or `one_entry` (two entries where one is allowed).
+
 ### Cell values
 
 `values` is keyed by column id **or name** (any case). A select option may be given by its id or its name.

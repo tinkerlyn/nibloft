@@ -1152,6 +1152,7 @@ it("fences a deletion when a browser insert populated the column after capture",
 it.each([
   ["subItems", "parent", "children"],
   ["dependencies", "blockedBy", "blocks"],
+  ["duplicates", "duplicatedBy", "duplicates"],
 ])("fences deletion of either side of %s after the paired column changes", async (feature, role, pairedRole) => {
   const db = await database();
   ok(await owner.put(web(db, "/structure"), { [feature]: true }));
@@ -1170,6 +1171,29 @@ it.each([
   expect(await outcomes([command("property.delete", { id: field, databaseId: db }, bases(base, "property", "cells"))])).toMatchObject([
     { outcome: "conflicted", current: { fields: { cells: { value: [0, 1] } } } },
   ]);
+});
+
+it("keeps the kinds of links whatever a device sends for their columns, and deletes related as the one column it is", async () => {
+  const db = await database();
+  ok(await owner.put(web(db, "/structure"), { related: true, duplicates: true }));
+  const columnOf = async (role: string) => (await webDatabase(db)).properties.find((p) => p.config.role === role)!;
+  const [a, b] = [await row(db, "A"), await row(db, "B")];
+  for (const role of ["related", "duplicates"]) {
+    const { id, config } = await columnOf(role);
+    ok(await owner.patch(web(db, `/rows/${a}`), { values: { [id]: [b] } }));
+    const change = { id, databaseId: db, name: `My ${role}`, config: { databaseId: randomUUID(), twinPropertyId: null } };
+    const state = await applied(command("property.update", change, bases(await propertyRevision(id, db), "property")));
+    expect(await columnOf(role)).toMatchObject({ id, name: `My ${role}`, config });
+    expect(await outcomes([command("property.setMeaning", { id, databaseId: db, single: true }, bases(state, "property"))])).toMatchObject([
+      { outcome: "refused", reason: "validation" },
+    ]);
+  }
+  const { id } = await columnOf("related");
+  await applied(command("property.delete", { id, databaseId: db }, bases(await propertyRevision(id, db), "property", "cells")));
+  const { properties, rows } = await webDatabase(db);
+  expect(properties.map((p) => p.config.role).filter(Boolean)).toEqual(["duplicates", "duplicatedBy"]);
+  expect(app.db.select().from(pages).where(eq(pages.parentId, db)).all().some((page) => id in (page.props ?? {}))).toBe(false);
+  expect(rows).toHaveLength(2);
 });
 
 it("tracks ABA edits to a view setting across removal and reinsertion", async () => {

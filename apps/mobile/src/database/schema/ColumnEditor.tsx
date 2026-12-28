@@ -78,8 +78,10 @@ export function ColumnEditor({
       },
     ]);
   }
+  // The two columns of a kind of link go together.
+  const otherSide = config.role && properties.find((p) => p.id !== id && p.id === config.twinPropertyId);
   const remove = () =>
-    Alert.alert(t("property.delete"), withUse(property, t("property.confirmDelete", { name }), t), [
+    Alert.alert(t("property.delete"), withUse(property, t("property.confirmDelete", { name }), t, otherSide ? t("linkKinds.deletedWith", { name: otherSide.name }) : ""), [
       { text: t("common.cancel"), style: "cancel" },
       { text: t("common.delete"), style: "destructive", onPress: () => void change((current) => ({ kind: "delete", expected: current })) },
     ]);

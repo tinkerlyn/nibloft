@@ -62,6 +62,8 @@ export function PropertyMenu({
 }) {
   const [name, setName] = useState(prop.name);
   const [buttonEditor, setButtonEditor] = useState(false);
+  // The two columns of a kind of link go together.
+  const otherSide = prop.config.role && properties.find((p) => p.id !== prop.id && p.id === prop.config.twinPropertyId);
   const commitName = () => name.trim() && name.trim() !== prop.name && onRename(name.trim());
   const isNumeric = prop.type === "number" || prop.type === "currency" || prop.type === "percent" || prop.type === "formula";
   const isCurrency = prop.type === "currency" || (prop.type === "formula" && prop.config.formulaFormat === "currency");
@@ -194,7 +196,7 @@ export function PropertyMenu({
         )}
         {prop.type !== "title" && (
           <button
-            onClick={() => confirm(withUse(prop, t("property.confirmDelete", { name: prop.name }))) && onDelete()}
+            onClick={() => confirm(withUse(prop, t("property.confirmDelete", { name: prop.name }), otherSide ? t("linkKinds.deletedWith", { name: otherSide.name }) : "")) && onDelete()}
             className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
           >
             <Trash2 size={14} /> {t("property.delete")}

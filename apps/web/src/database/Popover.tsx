@@ -38,7 +38,19 @@ export function Popover({
     // Only a real element: the block menu anchors to a fixed spot (an object with a rectangle), not observable.
     const observer = typeof ResizeObserver === "undefined" || !(anchor instanceof Element) ? null : new ResizeObserver(place);
     observer?.observe(anchor);
-    return () => observer?.disconnect();
+    // The panel can grow too (a form or a list of rows in it). It moves only when its end would be out of reach, so that
+    // a list which gets shorter while somebody types stays where it is.
+    const own =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(() => {
+            if (ref.current && ref.current.getBoundingClientRect().bottom > window.innerHeight) place();
+          });
+    if (ref.current) own?.observe(ref.current);
+    return () => {
+      observer?.disconnect();
+      own?.disconnect();
+    };
   }, [anchor, width, align]);
 
   useEffect(() => {

@@ -872,7 +872,7 @@ export function validateValues(db: DbLike, properties: DatabaseProperty[], rowId
       if (found.length !== ids.length) throw new InvalidDatabaseCell(propId, "unknown_row", t("error.unknownRow", { name: prop.name }));
       value = ids;
     }
-    if (prop.config.single && Array.isArray(value) && value.length > 1) {
+    if (holdsOne(prop) && Array.isArray(value) && value.length > 1) {
       throw new InvalidDatabaseCell(propId, "one_entry", t("error.oneEntry", { name: prop.name }));
     }
     if (prop.type === "file" && value !== null) {
@@ -1052,8 +1052,9 @@ function writeTwin(db: DbLike, prop: DatabaseProperty, rowId: string, before: st
   if (chain[0]?.kind !== "database" || isTrashed(chain)) return;
   requirePluginRequestPage(db, databaseId);
   const takes = added.length > 0 && listsOfOwnedRows(db, [prop]).length > 0;
-  const own = takes ? db.select({ template: pages.template, databaseId: pages.parentId }).from(pages).where(eq(pages.id, rowId)).get() : undefined;
-  // A row template is a model for rows to come: it takes nothing from the rows there are.
+  const own = added.length ? db.select({ template: pages.template, databaseId: pages.parentId }).from(pages).where(eq(pages.id, rowId)).get() : undefined;
+  // A row template is a model for rows to come: it takes nothing from the rows there are, and doesn't show in their
+  // cells. Nobody would see it there, and a device that writes such a cell would never agree with the server.
   if (own?.template) added.length = 0;
   const written: string[] = [];
   for (const id of [...added, ...removed]) {
@@ -1067,7 +1068,7 @@ function writeTwin(db: DbLike, prop: DatabaseProperty, rowId: string, before: st
     else delete props[twin];
     db.update(pages).set({ props, updatedAt: new Date() }).where(eq(pages.id, id)).run();
     written.push(id);
-    if (adds && own?.databaseId) {
+    if (adds && takes && own?.databaseId) {
       const former = current.filter((x) => x !== rowId);
       takeOutOfLists(db, own.databaseId, prop.id, former, id);
     }
