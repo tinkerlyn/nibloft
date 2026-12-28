@@ -110,8 +110,8 @@ so instead of finding nothing. For exactly one row or several, whatever they are
 `value`: `{ "column": "Sprint", "operator": "contains", "rows": [{ "id": "…" }] }`. `get_database` shows it in the same form,
 with the title and key of each row you can read. A filter with a part the tools don't know is refused.
 
-A board grouped by a relation has a column for every linked row, also without cards. `relatedGroups` in `create_view` and
-`update_view` changes that: `"all"`, `"used"` (those with cards) or `{ "filters": […] }` with columns of the related
+A board newly grouped by a relation to another database has a column for every linked row, also without cards. `relatedGroups`
+in `create_view` and `update_view` changes that: `"all"`, `"used"` (those with cards, as when a board says nothing) or `{ "filters": […] }` with columns of the related
 database; `relatedSubGroups` does the same for `subGroupBy`. Anywhere else they are refused.
 
 - **Column types:** text, number, currency, percent, date, select, multi_select, status (with its three groups), checkbox,

@@ -658,10 +658,13 @@ stays. File exports contain the rows, not the filter.
 
 **Which rows of a relation are groups** (C8.2). `relatedGroups` (of `groupBy`) and `relatedSubGroups` (of `subGroupBy`) in
 the settings of a board: `"all"`, `"used"`, or `{ filters, filterMode? }` on the columns of the related database, without
-`rowIds`. Absent: all, or for a relation of the database to itself those used (`relatedGroupsOf`).
+`rowIds`. Absent: those used, as on every board from before the setting (`relatedGroupsOf`). Grouping a board by a relation
+to another database writes `"all"` (`groupedBy`, in the app and for assistants).
 
 - The rows come from `GET /api/databases/:id/groups` (`relation-groups.ts`, server), those the reader may read, in the
-  manual order of their database. Without them `groupRows` gives the groups that cells name, as before.
+  manual order of their database, 100 at a time. The first answer has `later`: the ids of rows beyond it that a card links
+  to, in the same order, so that no column changes its place when the next ones are asked for. Only for whoever reads
+  all cards. Without these rows `groupRows` gives the groups that cells name, by title.
 - The filter is evaluated on the server only, and said of the whole related database: who reads a part of it gets the
   view without the setting, and all the rows they may read.
 - A change of the grouping column takes order, folding and this setting with it (`groupedBy`).
@@ -860,7 +863,7 @@ type DatabaseAccess =
 | Options | Those a readable row uses, and those they may choose: offered (`when`) in a row they may edit. `when` names what they can read; an option offered only for something hidden comes without `when`. If a condition of a view names another one, that option is sent **without name and colour**; an editor shows it as "hidden option" and keeps it: the iPad sends it back as `{ id, group? }`, and the server leaves name and colour as stored (C20.2) |
 | ID column | Current keys of readable rows. Prefixes and "next number" of readable projects only |
 | Views of the database | None, not even their names. Views on a page they can read: see [the filter tree](#the-filter-tree) |
-| Order and folding of groups | Groups that readable rows have. For a relation this holds for whole readers too (C8.2): keys of related rows they can't read, or that are in the trash, are left out of the settings they get (`readableGroups`), and kept when they save the view (`keepUnreadGroups`) |
+| Order and folding of groups | Groups that readable rows have. For a relation this holds for whole readers too (C8.2): keys of related rows they can't read, or that are in the trash, are left out of the settings they get (`readableGroups`), and kept when they save the view (`keepUnreadGroups`). The same on the web, in a device's copy of a view, and in the revisions and answers of its commands (`viewState`) |
 | Relations, rollups, formulas | From readable rows |
 | Button columns | Label, question and form, not the steps |
 | Row templates | Those of a readable project, without hidden ids |

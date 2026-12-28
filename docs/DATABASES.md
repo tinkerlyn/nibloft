@@ -196,13 +196,17 @@ side and projects below each other.
 - **Which columns**, in the **Group** menu under "Columns shown": **All, empty ones too**, **Only with cards**, or
   **Matching a filter** on the related database, such as the sprints whose State is Open. With a filter,
   cards of the other sprints are in no column; a line below the board says how many. Rows of columns have the same choice.
-  A board starts with all, but by a relation of the database to itself (parents) with those that have cards, since any
-  row could be a parent.
+  A board you group by another database starts with all; by a relation of the database to itself (parents) with those
+  that have cards, since any row could be a parent.
+- **A board from before this choice** keeps the columns it had, those with cards. To see the empty ones, open its
+  **Group** menu and choose **All, empty ones too** under "Columns shown".
 - **Order**: that of the rows in their own database, sorted by hand there. Columns moved by hand on the board keep their
-  place, and the others follow. 100 are shown at first, and the rest with **Show more columns**.
+  place, and the others follow. 100 are shown at first, and the rest with **Show more columns**; those that have cards
+  are there from the start, in the same order.
 - **Dragging a card** links it to the row of the new column instead of the one it leaves; if it has several, the others
   stay. Dropped in "No sprint" it loses only that one. Dragged to another column and another row of columns at once, it
-  changes both or, if one is refused, neither. **Move to…** on the card does the same without dragging, also on a phone.
+  changes both or, if one is refused, neither. **Move to…** on the card does the same without dragging, also on a phone or
+  with the keyboard (Tab to the card).
 - A card with several sprints is in the column of each.
 - **+ New** in a column links the new card to that row, and to that of the row of columns.
 - What is refused in a cell is refused on the board, with the same words, and the card goes back: a row inside its own

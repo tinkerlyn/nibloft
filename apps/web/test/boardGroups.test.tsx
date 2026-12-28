@@ -1,7 +1,7 @@
 import type { CellValue, DatabaseData, DatabaseProperty, DatabaseRow, DatabaseViewInfo, NewRowValues, RelatedGroupsPage, ViewConfig } from "@nibloft/shared";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { BoardView } from "../src/database/BoardView";
+import { BoardCard, BoardView } from "../src/database/BoardView";
 import MoveCard, { type MoveChoice } from "../src/database/MoveCard";
 import RelatedGroupsSetting from "../src/database/RelatedGroupsSetting";
 
@@ -21,7 +21,7 @@ vi.mock("react", async (importOriginal) => ({
   ...(await importOriginal<typeof import("react")>()),
   useState: (initial: unknown) => {
     const at = board.at++;
-    if (!(at in board.slots)) board.slots[at] = initial;
+    if (!(at in board.slots)) board.slots[at] = typeof initial === "function" ? initial() : initial;
     return [board.slots[at], (to: unknown) => void (board.slots[at] = typeof to === "function" ? to(board.slots[at]) : to)];
   },
   useMemo: (make: () => unknown) => make(),
@@ -127,10 +127,10 @@ const lanes = () => draw().filter(({ props }) => "data-group" in props);
 const columns = (lane?: string) =>
   (lane === undefined ? draw() : elements(lanes().find(({ props }) => props["data-group"] === lane)!)).filter(({ props }) => "data-column" in props);
 const column = (key: string, lane?: string) => columns(lane).find(({ props }) => props["data-column"] === key)!;
-const cardsIn = (section: ReactElement<Props>) => elements(section.props.children).filter(({ type }) => type === "article");
-const shown = (lane?: string) => columns(lane).map((section) => [section.props["data-column"], cardsIn(section).map(({ props }) => props["aria-label"])]);
+const cardsIn = (section: ReactElement<Props>) => elements(section.props.children).filter(({ type }) => type === BoardCard);
+const shown = (lane?: string) => columns(lane).map((section) => [section.props["data-column"], cardsIn(section).map(({ props }) => props.title)]);
 const event = () => ({ dataTransfer: {}, preventDefault: vi.fn(), stopPropagation() {}, currentTarget: {} });
-const card = (title: string, key: string, lane?: string) => cardsIn(column(key, lane)).find(({ props }) => props["aria-label"] === title)!;
+const card = (title: string, key: string, lane?: string) => cardsIn(column(key, lane)).find(({ props }) => props.title === title)!;
 function drag(title: string, from: [string, string?], to: [string, string?]) {
   card(title, ...from).props.onDragStart(event());
   const over = event();
@@ -316,10 +316,17 @@ describe("a board by a relation", () => {
 });
 
 describe("without dragging", () => {
+  /** A card itself, drawn as often as asked. Its state lies behind that of the board. */
+  function drawn(props: Props) {
+    board.at = 1000;
+    return elements(BoardCard(props as Parameters<typeof BoardCard>[0]));
+  }
+  const button = (parts: ReactElement<Props>[]) => parts.find(({ props }) => props["aria-haspopup"] === "menu");
   /** The menu of a card, opened with the button on it. */
   function menu(title: string, key: string, lane?: string) {
-    const button = elements(card(title, key, lane)).find(({ props }) => props["aria-haspopup"] === "menu")!;
-    button.props.onClick(event());
+    const { props } = card(title, key, lane);
+    drawn(props)[0]!.props.onPointerEnter?.();
+    button(drawn(props))!.props.onClick(event());
     const { choices, onClose } = draw().find(({ props }) => "choices" in props)!.props as { choices: MoveChoice[]; onClose: () => void };
     return elements(MoveCard({ anchor: {} as HTMLElement, choices, onClose })).filter(({ props }) => props.role === "menuitemradio");
   }
@@ -336,9 +343,30 @@ describe("without dragging", () => {
     expect(draw().some(({ props }) => "choices" in props)).toBe(false);
   });
 
+  it("the button of the menu is drawn once the pointer or the keyboard comes to the card, and for a finger at once", () => {
+    const { props } = card("A", "s12");
+    for (const come of ["onPointerEnter", "onFocus"]) {
+      board.slots = [];
+      const [article] = drawn(props);
+      expect(button(drawn(props))).toBeUndefined();
+      expect(article!.props.tabIndex).toBe(0);
+      article!.props[come]();
+      expect(button(drawn(props))).toBeDefined();
+      // It stays, so that the menu keeps its place and the keyboard gets back to it.
+      expect(drawn(props)[0]!.props[come]).toBeUndefined();
+    }
+    board.slots = [];
+    vi.stubGlobal("window", { matchMedia: () => ({ matches: true }) });
+    expect(button(drawn(props))).toBeDefined();
+    vi.unstubAllGlobals();
+  });
+
   it("there is no menu on a board that takes no cards", () => {
     editable = false;
-    expect(elements(card("A", "s12")).some(({ props }) => props["aria-haspopup"] === "menu")).toBe(false);
+    const { props } = card("A", "s12");
+    const [article] = drawn(props);
+    expect([article!.props.tabIndex, article!.props.onPointerEnter, article!.props.onFocus]).toEqual([undefined, undefined, undefined]);
+    expect(button(drawn(props))).toBeUndefined();
   });
 });
 

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState, type ComponentProps } from "react";
 import { useNavigate } from "react-router-dom";
 import { MoveRight, Plus } from "lucide-react";
 import {
@@ -34,6 +34,38 @@ const MoveCard = lazy(() => import("./MoveCard"));
 const CARDS_BATCH = 50;
 
 export const isEmpty = (v: CellValue | undefined) => v === null || v === undefined || v === "" || v === false || (Array.isArray(v) && !v.length);
+
+/** For a finger, that doesn't come near a card before it touches it. */
+const touch = () => !!globalThis.window?.matchMedia?.("(pointer: coarse)").matches;
+
+/**
+ * A card. The button with the columns it can go to is only drawn once the pointer or the keyboard comes to the card: on a
+ * board of thousands of them, all those buttons would hold up its opening.
+ */
+export function BoardCard({ title, onMove, children, ...props }: ComponentProps<"article"> & { title: string; onMove?: (anchor: HTMLElement) => void }) {
+  const [met, setMet] = useState(touch);
+  const meet = onMove && !met ? () => setMet(true) : undefined;
+  return (
+    <article {...props} aria-label={title} tabIndex={onMove ? 0 : undefined} onPointerEnter={meet} onFocus={meet}>
+      {onMove && met && (
+        <button
+          data-print-hide
+          aria-label={t("board.moveCard", { name: title })}
+          title={t("board.moveTo")}
+          aria-haspopup="menu"
+          onClick={(e) => {
+            e.stopPropagation();
+            onMove(e.currentTarget);
+          }}
+          className="absolute top-1 right-1 rounded bg-white p-1 text-neutral-500 opacity-0 group-hover/card:opacity-100 hover:bg-neutral-100 focus-visible:opacity-100 pointer-coarse:p-2 pointer-coarse:opacity-100 dark:bg-neutral-800 dark:hover:bg-neutral-700"
+        >
+          <MoveRight size={14} />
+        </button>
+      )}
+      {children}
+    </article>
+  );
+}
 
 /**
  * Kanban: one column per value of a property; cards move between columns by drag and drop, or with the menu on the card.
@@ -184,8 +216,10 @@ export function BoardView({
         <GroupDropLine side={columnDrag.side(g.key)} axis="x" />
         {!lane && header(g, cards.length)}
         {(cards.length > limit ? cards.slice(0, limit) : cards).map((row) => (
-          <article
+          <BoardCard
             key={row.id}
+            title={row.title || t("common.untitled")}
+            onMove={movable && actions ? (anchor) => setMoving({ row, from: g.key, lane: lane?.key ?? null, anchor }) : undefined}
             draggable={movable}
             onDragStart={(e) => {
               e.dataTransfer.effectAllowed = "move";
@@ -199,7 +233,9 @@ export function BoardView({
               // Links inside the card (relations, files) keep their own behaviour.
               if (!(e.target as HTMLElement).closest("a")) navigate(rowHref(row));
             }}
-            aria-label={row.title || t("common.untitled")}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && e.target === e.currentTarget) navigate(rowHref(row));
+            }}
             data-prefetch={rowHref(row)}
             className={`group/card relative cursor-pointer rounded-md border border-neutral-200 bg-white p-2 shadow-sm hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-800 dark:hover:bg-neutral-700/70 ${dragging?.rowId === row.id ? "opacity-50" : ""}`}
           >
@@ -207,21 +243,6 @@ export function BoardView({
               <BlockedMark rowId={row.id} className="mr-1 align-[-2px]" />
               <RowTitle row={row} />
             </div>
-            {movable && actions && (
-              <button
-                data-print-hide
-                aria-label={t("board.moveCard", { name: row.title || t("common.untitled") })}
-                title={t("board.moveTo")}
-                aria-haspopup="menu"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setMoving({ row, from: g.key, lane: lane?.key ?? null, anchor: e.currentTarget });
-                }}
-                className="absolute top-1 right-1 rounded bg-white p-1 text-neutral-500 opacity-0 group-hover/card:opacity-100 hover:bg-neutral-100 focus-visible:opacity-100 pointer-coarse:p-2 pointer-coarse:opacity-100 dark:bg-neutral-800 dark:hover:bg-neutral-700"
-              >
-                <MoveRight size={14} />
-              </button>
-            )}
             {cardProps
               .filter((c) => !isEmpty(row.values[c.prop.id]))
               .map((c) => (
@@ -233,7 +254,7 @@ export function BoardView({
                   <ReadOnlyCell data={data} prop={c.prop} row={row} fileUrl={fileUrl} rowHref={(id) => rowHref({ id } as DatabaseRow)} />
                 </div>
               ))}
-          </article>
+          </BoardCard>
         ))}
         <ShowMoreRows shown={Math.min(limit, cards.length)} total={cards.length} onMore={() => showMore(spot)} />
         {movable && actions && (
