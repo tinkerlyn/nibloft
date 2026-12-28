@@ -3131,7 +3131,8 @@ Actions is off for this repository). A change to the editor session, the journal
   `unknown-names.mixed.mjs` and `unknown-ways.mixed.mjs` are about the web editor alone: blocks it doesn't know, also
   under names that mean something to it, on every way a page gets on screen, and as somebody types. `MIXED_ROUNDS=5`
   repeats the ways of the second, whose faults were of timing. Run both after changing
-  `apps/web/src/editor/unknownBlocks.ts` or `pluginSchema.ts`.
+  `apps/web/src/editor/unknownBlocks.ts` or `pluginSchema.ts`. `synced-offline.mixed.mjs` checks that a synced block
+  stays on screen in the web app without a connection. Run it after changing `apps/web/src/editor/SyncedBlockView.tsx`.
 - **Record.** A run ends with one line (`record.mts`): the commit, whether the tree had changes, the counts, and the
   expected failures by name, so that a pass can be tied to a commit.
 - **Strict updates are the default.** Every device of the harness sends strict updates, as the app does against a server

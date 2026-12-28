@@ -100,9 +100,16 @@ function SyncedContent({
 }) {
   const info = useQuery({
     queryKey: syncedKey(id),
-    queryFn: async () => (await api<{ block: SyncedBlockInfo }>(`/synced-blocks/${id}`)).block,
-    // No access stays no access: no retries.
-    retry: (count, e) => !(e instanceof ApiError && [403, 404].includes(e.status)) && count < 2,
+    // Refused is an answer, null, that replaces what was known. Any other failure, such as no connection, leaves that.
+    queryFn: async () => {
+      try {
+        return (await api<{ block: SyncedBlockInfo }>(`/synced-blocks/${id}`)).block;
+      } catch (e) {
+        if (e instanceof ApiError && [401, 403, 404].includes(e.status)) return null;
+        throw e;
+      }
+    },
+    retry: 2,
   });
   // Just pasted, the page isn't saved yet: the pages showing it are counted again a moment later.
   const { refetch } = info;
@@ -111,16 +118,17 @@ function SyncedContent({
     return () => window.clearTimeout(timer);
   }, [refetch]);
   const plugins = usePlugins();
-  usePluginResourceWorkspace(info.isSuccess ? id : undefined);
+  usePluginResourceWorkspace(info.data ? id : undefined);
   const touch = useIsTouch();
   const [pagesAnchor, setPagesAnchor] = useState<HTMLElement | null>(null);
   const [copied, setCopied] = useState(false);
-  if (info.isError)
+  if (info.data === null)
     return (
       <div className={box} data-synced-block-missing="">
         🔒 {t("synced.noAccess")}
       </div>
     );
+  if (!info.data && info.isError) return <div className={box}>{info.error.message}</div>;
   if (!info.data || !plugins.data) return <div className="px-1 py-2 text-sm text-neutral-400">{t("synced.loading")}</div>;
   const block = info.data;
   const canEdit = mayEdit && atLeast(block.role, "editor") && !block.locked;
