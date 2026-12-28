@@ -2,8 +2,9 @@ import { and, eq, isNull, placeholder, sql } from "drizzle-orm";
 import { matchTitle, t, type CellValue, type DatabaseProperty, type KnownPageType, type PageRole } from "@nibloft/shared";
 import type { DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
-import { assignUniqueIds, listProperties, listRowPages, optionValueById, syncTwin, validateValues } from "./databases.js";
+import { listProperties, listRowPages, optionValueById, syncTwin, validateValues } from "./databases.js";
 import { HttpError, notFound } from "./http.js";
+import { settleKeys } from "./item-keys.js";
 import { assertUnlocked } from "./locks.js";
 import { assertChoosablePeople } from "./person-cells.js";
 import { nextPosition } from "./pages.js";
@@ -192,7 +193,7 @@ export function finishRow(tx: DbLike, input: NewRow, properties: DatabasePropert
   }
   afterRoleLinks(tx, input.databaseId, properties, input.id, values);
   if (input.after !== undefined) placeRow(tx, input.databaseId, input.id, input.after);
-  assignUniqueIds(tx, input.databaseId);
+  settleKeys(tx, input.databaseId, [input.id]);
 }
 
 export function requireRow(db: DbLike, userId: string, databaseId: string, rowId: string, min: PageRole, opts: { includeTrashed?: boolean } = {}) {
@@ -244,4 +245,5 @@ export function writeRowEdit(tx: DbLike, userId: string, databaseId: string, row
   afterRoleLinks(tx, databaseId, properties, rowId, values, before);
   // Rows waiting on this one follow its dates, when the database asks for it.
   shiftDependents(tx, databaseId, properties, rowId, before, props);
+  settleKeys(tx, databaseId, [rowId]);
 }

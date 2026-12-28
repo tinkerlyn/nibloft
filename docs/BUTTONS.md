@@ -50,7 +50,7 @@ Texts may hold variables between double braces, inserted by clicking them under 
 | `{{today}}`, `{{now}}` | The date (and time) of the person clicking. |
 | `{{user}}`, `{{user.email}}`, `{{me}}` | Their name, email, and id (for person columns). |
 | `{{page.title}}`, `{{page.url}}` | The page the button is in (for a button column: the row). |
-| `{{row.title}}`, `{{row.<column>}}`, `{{row.id}}` | The current row's values, by column name. |
+| `{{row.title}}`, `{{row.<column>}}`, `{{row.id}}` | The current row's values, by column name. A relation gives the ids of the related rows that the person clicking can read. |
 | `{{form.<field>}}` | An answer to the form, by field name. |
 | `{{created.title}}`, `{{created.url}}`, `{{created.id}}` | The last page or row a step created. |
 

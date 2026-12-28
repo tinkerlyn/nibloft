@@ -66,7 +66,8 @@ These sit beside it:
 - **Public links and public forms** (`routes/public.ts`, `routes/buttons.ts`) serve people without an account, and
   only what the link names. Their password and end date are checked in `public-access.ts`, on every request: the
   password is exchanged for a cookie limited to the link's addresses and signed with the link's token and password
-  hash, so a new password invalidates it.
+  hash, so a new password invalidates it. The views of a database are published as the link's author sees them, and
+  not at all once they have no role on it (`public-views.ts`).
 - **Calendar feeds** (`ical.ts`, `routes/calendar.ts`) are secret addresses, one per user and calendar block. They show
   what that user can read, except from spaces whose owner has turned public links off (`sharing-policy.ts`).
 - **Tokens** narrow a user's rights to some spaces, read-only or not. They never widen them.
@@ -78,8 +79,10 @@ These sit beside it:
   nested there, startup moves Home to the root and preserves its subtree. A legacy pointer into an ordinary space
   is cleared without deleting the page. The legacy `users.inbox_page_id` column remains
   for compatibility with the deployed mobile migration chain and is always cleared by the startup migration.
-- **The people directory** (`users.ts`) only lists those who share a space or a page with you; administrators see
-  everyone.
+- **The people directory** (`users.ts`) only lists those who share a space, a group or a page with you; administrators
+  see everyone. A page shared with you gives its own people (`sharedPagePeople`): those it is shared with by name, on the
+  page or on a page above it that you can open, and whoever shared it, never the others of its space. The web, the
+  devices' lists and guests all use this one answer. "Who has access" names nobody from a page above that you can't open.
 - **Groups** (`groups.ts`) are sets of people, made by administrators or through SCIM. A space or a page shared with
   a group (`workspace_group_members`, `page_group_permissions`) counts for everyone in it: the views
   `effective_workspace_members` and `effective_page_permissions` join them with the direct memberships and shares, and
@@ -88,7 +91,7 @@ These sit beside it:
 - **Guests** (`guests.ts`) are accounts with the role `guest`, invited on a page: never in a
   space, so `permissions.ts` gives them only the pages shared with them. What they may not do besides (tokens,
   looking people up, sharing, Home and quick capture…) is one list of routes, refused in a hook of `app.ts` for every
-  request; `guests.test.ts` covers it. Their directory is limited to the people of those pages.
+  request; `guests.test.ts` covers it. Their directory is the people of those pages.
 - **The activity log** (`audit.ts`, table `audit_events`) is written by the routes concerned, after the change, with
   one call to `audit()`: who (name and address copied, so that a line outlives the account), the action (the list is
   `AUDIT_CATEGORIES` in `packages/shared/src/audit.ts`), the target and small facts, never page content nor secret
@@ -176,6 +179,14 @@ A route that returns formulas reads them through `app.reads` (`database-reads.ts
 `enrichRows` directly: it puts the reads of costly tables in a queue, so that others are answered in between
 ([DATABASES.md](DATABASES.md#large-tables)). Tests fail when a route forgets it.
 
+The numbers of ID columns are given out in one place, `settleKeys` (`item-keys.ts`), inside the transaction of every
+write that can create a row. Each column has a counter that only goes up (`id_counters`), and every number it gave stays
+in `item_keys`, also after its row is deleted for good, so that no number is used twice. Code that creates rows in a new
+way must call it in the same transaction. A key tells that a row exists: check access to its page before showing one.
+
+Keys per project, page layouts, events and rights on single rows are being added in many steps. The formats those steps
+share, and the order in which they change, are in [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md) (work in progress).
+
 The schema changes through Drizzle migrations (`apps/server/migrations/`), generated with
 `pnpm --filter @nibloft/server db:generate` and applied at startup.
 
@@ -193,7 +204,8 @@ No queue: timers in the server process, each reading what is due from the databa
 | Old lines of the activity log, expired sessions, old tombstones of annotations | `audit.ts`, `auth/sessions.ts`, `annotations.ts` (hourly, from `index.ts`) |
 | Plugins' scheduled tasks | `plugins.ts` |
 
-A button's steps run as the person who clicks it (for a public form, as the author of its link). An automation runs as
+A button's steps run as the person who clicks it (for a public form, as the author of its link), and name only the
+related rows that person can read. An automation runs as
 the person who last saved or resumed it, and a recurring template runs as the person who last saved its schedule.
 Each uses that account's rights at the time of the run.
 
@@ -247,6 +259,9 @@ the same list, naming the routes and places that go away when an administrator s
   else that opens a place says which with `data-prefetch="/page/<id>"`.
 - Offline (`lib/offline.ts` and the service worker): pages already opened are kept in the browser, page content
   merges when the connection returns (Yjs for Documents), and ordinary database changes wait in a queue and are replayed in order.
+  A browser drops what still waits to be written when a page is closed, so the last keys typed in a Document are put in
+  `localStorage` at that moment, and merged when it is opened again (`editor/document-journal.ts`). A page's title that
+  isn't saved yet goes to the queue of offline edits (`keepPageEdit` in `lib/offline.ts`).
   Images and other files are asked for each time, so that access is checked, but an `ETag` spares sending them again
   (`isNotModified` in the server's `http.ts`). Signing in or out empties the browser's own cache of
   them (`session-cookie.ts`), as it does the offline copies. The service worker removes the app's files of older versions after an update.
@@ -275,6 +290,10 @@ the same list, naming the routes and places that go away when an administrator s
 `makeApp`, `setupAdmin`, `inviteUser`) and talks to it over HTTP, as a client would. Formulas, views and dates
 have unit tests in the same folder (`formula.test.ts`, `views.test.ts`…). `pnpm test` runs everything; CI runs it on every pull request.
 
+`tracker.ts` makes a tracker of any size (projects, sprints and linked work items) through the HTTP API, for tests here
+and for the iPad's real-server tests. `pnpm --filter @nibloft/server bench:tracker <empty folder> --items 3000` fills a
+data folder with one, to try the app with.
+
 Tests remove their temporary fixtures automatically. Set `NIBLOFT_KEEP_TEST_TMP=1` to keep them for debugging.
 Vitest prints the location of the retained directory.
 
@@ -291,5 +310,6 @@ Vitest prints the location of the retained directory.
 | typed bodies and the drawing protocol | `apps/server/src/page-types.ts`, `apps/web/src/page-types/`, [Surface sync](SURFACE_SYNC.md) |
 | annotations of files, the reader's sync | `apps/server/src/annotations.ts`, `packages/shared/src/annotations.ts`, [READER.md](READER.md) |
 | a database view or cell | `apps/web/src/database/`, `packages/shared/src/views.ts` |
+| a format of the tracker work | [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md) first, then its file in `packages/shared/src/` |
 | the instance's options | `packages/shared/src/settings.ts`, `apps/server/src/settings.ts` |
 | security headers, proxies, rate limits | `apps/server/src/app.ts`, `apps/server/src/config.ts` |

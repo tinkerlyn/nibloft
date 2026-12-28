@@ -23,8 +23,9 @@ import { and, eq, max } from "drizzle-orm";
 import type { z } from "zod";
 import type { DbLike } from "./db/index.js";
 import { databaseProperties, databaseViews, pages } from "./db/schema.js";
-import { assignUniqueIds, checkFormula, convertColumn, defaultConfig, findView, listProperties, listRowPages, toRow, viewScope } from "./databases.js";
+import { checkFormula, convertColumn, defaultConfig, findView, listProperties, listRowPages, toRow, viewScope } from "./databases.js";
 import { HttpError, notFound } from "./http.js";
+import { clearNumbers, settleKeys } from "./item-keys.js";
 import { assertUnlocked } from "./locks.js";
 import { requirePageRole } from "./permissions.js";
 import { requirePluginRequestPage, requirePlugins } from "./plugin-policy.js";
@@ -129,8 +130,8 @@ export function createDatabaseProperty(
         })
         .run();
     }
+    if (input.type === "unique_id") settleKeys(tx, databaseId);
   });
-  if (input.type === "unique_id") assignUniqueIds(db, databaseId);
   return {
     property: listProperties(db, databaseId).find((p) => p.id === id),
   };
@@ -218,6 +219,8 @@ export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: s
         else props[prop.id] = values[i];
         tx.update(pages).set({ props }).where(eq(pages.id, r.id)).run();
       });
+      // Rows in the trash and row templates kept their cell: what it holds isn't a number this column gave.
+      if (target === "unique_id") clearNumbers(tx, databaseId, prop.id);
       set.type = target;
       set.config = config;
       if (hasOptions(prop.type) && !hasOptions(target)) nameFilteredOptions(tx, databaseId, prop);
@@ -239,8 +242,8 @@ export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: s
       }
     }
     if (Object.keys(set).length) writePropertyDefinition(tx, prop.id, set);
+    if (input.type === "unique_id") settleKeys(tx, databaseId);
   });
-  if (input.type === "unique_id") assignUniqueIds(db, databaseId);
   return {
     property: listProperties(db, databaseId).find((p) => p.id === prop.id),
   };

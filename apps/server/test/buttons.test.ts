@@ -226,6 +226,94 @@ describe("buttons", () => {
     }
   });
 
+  it("put nothing of a related row the clicker can't read into a text or a web request", async () => {
+    const received: { url: string; body: string }[] = [];
+    const server = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        received.push({ url: req.url!, body });
+        res.end("ok");
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const hook = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      await boris.put("/api/admin/settings", { webhookPrivateNetworks: true });
+      const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "motdepasse-alice" });
+      const clients = (await boris.post("/api/databases", { workspaceId: team, parentId: null, title: "Clients" })).json().database;
+      const client = async (title: string) =>
+        (await boris.post(`/api/databases/${clients.id}/rows`, { values: { [clients.properties[0].id]: title } })).json().row.id;
+      const [seen, hidden, trashed] = [await client("Seen client"), await client("Hidden client"), await client("Trashed client")];
+      const rel = (await boris.post(`/api/databases/${db}/properties`, { name: "Client", type: "relation", config: { databaseId: clients.id } })).json()
+        .property;
+      const other = (await boris.post(`/api/databases/${db}/properties`, { name: "Autre", type: "relation", config: { databaseId: clients.id } })).json()
+        .property;
+      const steps = [
+        { type: "webhook", url: `${hook}/?client={{row.Autre}}` },
+        { type: "webhook", url: hook, body: '{"client": "{{row.Client}}", "formula": "{{= prop("Client")}}"}' },
+        { type: "add_row", databaseId: db, values: { [col.Nom!]: "Pour {{row.Client}}" }, content: "Client : {{row.Client}}" },
+        { type: "create_page", title: "Page {{row.Client}}", content: "Client : {{row.Client}}" },
+      ];
+      const button = (await boris.post(`/api/databases/${db}/properties`, { name: "Envoyer", type: "button", config: { button: { steps } } })).json().property;
+      const row = (
+        await boris.post(`/api/databases/${db}/rows`, { values: { [col.Nom!]: "Facture", [rel.id]: [seen, hidden, trashed], [other.id]: [hidden] } })
+      ).json().row.id;
+      await boris.delete(`/api/pages/${trashed}`);
+      await boris.put(`/api/pages/${db}/shares`, { userId: await alice.id(), role: "editor" });
+      await boris.put(`/api/pages/${seen}/shares`, { userId: await alice.id(), role: "viewer" });
+
+      const click = async (who: Client) => {
+        received.length = 0;
+        const res = await run(who, { source: { kind: "column", databaseId: db, propertyId: button.id, rowId: row } });
+        expect(res.statusCode, res.body).toBe(200);
+        const [added, page] = res.json().created;
+        const texts = await Promise.all([added, page].map(async ({ id }) => (await boris.get(`/api/pages/${id}/content`)).json().markdown));
+        return {
+          client: JSON.parse(received[0]!.body).row.values.Client,
+          titles: [added.title, page.title],
+          texts,
+          all: JSON.stringify([received, res.json(), texts]),
+        };
+      };
+      const hers = await click(alice);
+      expect(hers).toMatchObject({ client: seen, titles: [`Pour ${seen}`, `Page ${seen}`], texts: [`Client : ${seen}`, `Client : ${seen}`] });
+      for (const text of [hidden, "Hidden client", trashed, "Trashed client"]) expect(hers.all).not.toContain(text);
+      // Somebody who can read them all gets them all, those in the trash left out as in the cell itself.
+      const his = await click(boris);
+      expect(his.client).toBe(`${seen}, ${hidden}`);
+      expect(received[0]!.url).toBe(`/?client=${hidden}`);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("lose no related row when they write a relation back to its own column", async () => {
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "motdepasse-alice" });
+    const clients = (await boris.post("/api/databases", { workspaceId: team, parentId: null, title: "Clients" })).json().database;
+    const client = async (title: string) =>
+      (await boris.post(`/api/databases/${clients.id}/rows`, { values: { [clients.properties[0].id]: title } })).json().row.id;
+    const linked = [await client("Un"), await client("Deux")];
+    const rel = (await boris.post(`/api/databases/${db}/properties`, { name: "Client", type: "relation", config: { databaseId: clients.id } })).json().property;
+    const steps = [{ type: "update_row", values: { [rel.id]: "{{row.Client}}" } }];
+    const button = (await boris.post(`/api/databases/${db}/properties`, { name: "Garder", type: "button", config: { button: { steps } } })).json().property;
+    const row = (await boris.post(`/api/databases/${db}/rows`, { values: { [col.Nom!]: "Facture", [rel.id]: linked } })).json().row.id;
+    await boris.put(`/api/pages/${db}/shares`, { userId: await alice.id(), role: "editor" });
+    const click = async (who: Client) => (await run(who, { source: { kind: "column", databaseId: db, propertyId: button.id, rowId: row } })).statusCode;
+    const cell = async () => (await boris.get(`/api/databases/${db}/rows/${row}`)).json().row.values[rel.id];
+
+    // With none of the rows readable the text is empty, which leaves the cell as it is.
+    expect(await click(alice)).toBe(200);
+    expect(await cell()).toEqual(linked);
+    // With one of them only, the step is refused: writing the column takes a role on the related database.
+    await boris.put(`/api/pages/${linked[0]}/shares`, { userId: await alice.id(), role: "viewer" });
+    expect(await click(alice)).toBe(404);
+    expect(await cell()).toEqual(linked);
+    await boris.put(`/api/pages/${clients.id}/shares`, { userId: await alice.id(), role: "viewer" });
+    expect(await click(alice)).toBe(200);
+    expect(await cell()).toEqual(linked);
+  });
+
   it("say which step failed, and run steps with the clicker's rights", async () => {
     const page = await pageWithButton({
       steps: [

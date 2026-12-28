@@ -302,6 +302,8 @@ With `wholeDatabases`, it returns every row and column. Otherwise:
   and in a synced block made outside what the link publishes, they show published rows and columns only.
 - Views come without their filters and sorts. `rowIds` gives each view's rows in order.
 - A filter whose column or option was deleted, or whose column has a type its condition doesn't fit, lets no row through.
+  Nor does one on a relation to a database that the person who made the link can't read, or on a rollup or formula that
+  follows it, also when the relation is a column of the related rows.
 - A condition on a formula that a limit kept from having a value (too much to compute in one cell, for example) lets no row
   through, whatever it asks for; under "or", another condition still can. Any other error counts as a cell without a value.
 - Select options come only when a sent cell has them, or a board shows a column for each. `groupOrder` and
@@ -310,6 +312,11 @@ With `wholeDatabases`, it returns every row and column. Otherwise:
   `createdAt` and `updatedAt` for rows: columns tell these.
 - Filters see what the person who made the link sees, and "me" is that person. Dates such as "today" follow the server's
   time zone.
+- Of a database on which the person who made the link has no role any more, nothing is published: no rows, no views, also
+  with `wholeDatabases`. When somebody who has a role there saves the link's settings (`PUT`, with or without a change),
+  the link becomes theirs and publishes again, with the same `token`. So does a link whose author's account was deleted. In
+  every other case saving keeps its author. From then on "me" is the new author, and synced blocks they can read are
+  published with the page.
 - Relations, rollups and formulas count published rows only. A computed column that is published gives its result even when
   it reads columns that are not.
 

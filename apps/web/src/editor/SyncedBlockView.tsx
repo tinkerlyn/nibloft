@@ -30,6 +30,7 @@ import { usePluginResourceWorkspace } from "../plugins/resourceScope";
 import { Popover } from "../database/Popover";
 import { baseExtensions } from "./extensions";
 import { useKeptCursor, usePluginSchema, useTrustedSchema } from "./pluginSchema";
+import { RemoteCursor } from "./remoteCursor";
 import { createSuggestionExtension } from "./suggestion";
 import { mentionItems, mentionRowItems, NOT_IN_SYNCED_BLOCK, slashItems, type CommandContext } from "./commands";
 import { BlockShortcuts } from "./blockActions";
@@ -287,6 +288,7 @@ function InnerEditor({
           syncedAncestors: ancestors,
         }),
         Collaboration.configure({ document: doc, ySyncOptions: pluginSchema.sync }),
+        RemoteCursor,
         CollaborationCaret.configure({ provider, user: { name: user?.name ?? "?", color: colorFor(user?.id ?? "") } }),
         createSuggestionExtension("slashCommands", "/", slashItems(ctx, NOT_IN_SYNCED_BLOCK), t("editor.noCommand"), undefined, subscribeToAppPlugins),
         createSuggestionExtension("pageMentions", "@", mentionItems(ctx), t("editor.noPage"), mentionRowItems(ctx)),

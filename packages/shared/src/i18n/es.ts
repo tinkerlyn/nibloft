@@ -2363,6 +2363,7 @@ export const es: Catalogue = {
   "notion.note.externalFile": "Archivos enlazados desde otro sitio, omitidos de las columnas de archivos",
   "notion.note.fileMissing": "Archivos que no se pudieron descargar",
   "notion.note.icon": "Iconos de imagen que no se pudieron copiar",
+  "notion.note.numberTaken": "Números de ID que ya tenía otra fila: estas filas han recibido el número siguiente",
   "notion.note.pageNotShared": "Enlaces a páginas que la integración no puede ver",
   "notion.note.person": "Personas sin cuenta de Nibloft con el mismo correo",
   "notion.note.propertyType": "Columnas de un tipo que Nibloft no tiene (botones…)",

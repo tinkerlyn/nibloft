@@ -80,10 +80,11 @@ export function libraryMetadataCheckpoints(db: Db) {
       `
     WITH actors(id) AS MATERIALIZED (SELECT value FROM json_each(@actors) UNION SELECT @userId),
       spaces(id) AS MATERIALIZED (SELECT value FROM json_each(@spaces)),
-    guest_ancestors(id) AS (
-      SELECT g.page_id FROM page_permissions g JOIN pages p ON p.id = g.page_id
-      WHERE g.user_id = @userId AND @guest AND ${guestWorkspaceAllowedSql("p.workspace_id")}
-      UNION SELECT p.parent_id FROM guest_ancestors a JOIN pages p ON p.id = a.id WHERE p.parent_id IS NOT NULL
+    -- The pages whose people are in the directory (sharedPagePeople), and those that decide whether they still are.
+    shared_ancestors(id) AS (
+      SELECT g.page_id FROM effective_page_permissions g JOIN pages p ON p.id = g.page_id
+      WHERE g.user_id = @userId AND ${guestWorkspaceAllowedSql("p.workspace_id")}
+      UNION SELECT p.parent_id FROM shared_ancestors a JOIN pages p ON p.id = a.id WHERE p.parent_id IS NOT NULL
     )
     SELECT EXISTS (SELECT 1 FROM mobile_catalog_changes c WHERE c.seq > @since AND (
       -- Cascaded grant deletion is also covered by the page delete below.
@@ -92,14 +93,14 @@ export function libraryMetadataCheckpoints(db: Db) {
       OR (c.entity IN ('group_grants', 'group_page_grant_delete') AND EXISTS (
         SELECT 1 FROM group_members gm WHERE gm.group_id = c.entity_id AND gm.user_id IN (SELECT id FROM actors)
       ))
-      OR (c.entity IN ('page_move', 'page_delete') AND c.entity_id IN (SELECT id FROM guest_ancestors))
+      OR ((c.entity IN ('page_move', 'page_delete') OR (c.entity = 'page' AND c.structural)) AND c.entity_id IN (SELECT id FROM shared_ancestors))
       OR (NOT @guest AND c.entity = 'page_move' AND c.scope_id IS NOT c.previous_scope_id AND (
         c.scope_id IN (SELECT id FROM spaces) OR c.previous_scope_id IN (SELECT id FROM spaces)
       ) AND EXISTS (SELECT 1 FROM effective_page_permissions p
         WHERE p.page_id = c.entity_id AND p.user_id IN (SELECT id FROM actors)))
     )) OR EXISTS (SELECT 1 FROM mobile_library_metadata_changes c WHERE c.seq > @metadataSeq AND (
       (c.entity = 'library_identity' AND c.entity_id IN (SELECT id FROM actors))
-      OR (c.entity = 'library_directory_page' AND c.entity_id IN (SELECT id FROM guest_ancestors))
+      OR (c.entity = 'library_directory_page' AND c.entity_id IN (SELECT id FROM shared_ancestors))
     ))
   `,
     )

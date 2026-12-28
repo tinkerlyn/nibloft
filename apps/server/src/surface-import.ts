@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { t } from "@nibloft/shared";
 import { isCanonicalId, isOrderKey, KNOWN_ITEM_TYPES, SURFACE_LIMITS, validatePaper, type CapacityLimit } from "@nibloft/surface";
-import { assignUniqueIds } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { pages, surfaceHeads, surfaceItems, surfaceScopes } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
+import { settleKeys } from "./item-keys.js";
 import { nextPosition } from "./pages.js";
 import { assertMayHaveChildren, assertPageTypeCreatable } from "./page-types.js";
 import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "./permissions.js";
@@ -251,7 +251,7 @@ export function importSingleSurface(db: DbLike, target: { userId: string; worksp
     .returning()
     .get();
   insertSurfaceArchive(db, page.id, userId, archive);
-  if (kind === "row") assignUniqueIds(db, parentId!);
+  if (kind === "row") settleKeys(db, parentId!, [page.id]);
   checkSurfaceStorageGrowth(db, page.id, userId, [{ accountId: userId, at: new Date(), bytes: archive.drawingBytes }]);
   return page;
 }

@@ -5,6 +5,7 @@ import { attachments, filePageBodies, pages } from "./db/schema.js";
 import { canAnnotate } from "./annotations.js";
 import { fileStore, holdFiles, isAttachmentId } from "./files.js";
 import { HttpError, notFound } from "./http.js";
+import { settleKeys } from "./item-keys.js";
 import { nextPosition, type PageMeta } from "./pages.js";
 import { assertMayHaveChildren, assertPageTypeCreatable } from "./page-types.js";
 import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "./permissions.js";
@@ -79,6 +80,7 @@ export function insertFilePageRecord(db: DbLike, input: FilePageInput) {
     .returning()
     .get();
   insertFilePageBody(db, id, userId, attachment);
+  if (kind === "row") settleKeys(db, parentId!, [id]);
   return page;
 }
 

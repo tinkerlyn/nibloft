@@ -55,6 +55,7 @@ import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages, users } from "./db/schema.js";
 import { columnName, computedCells, computingOutside, stampOf, turnNow, type Pass, type Spend } from "./formula-turns.js";
 import { HttpError, notFound } from "./http.js";
+import { settleKeys } from "./item-keys.js";
 import { getChain, getPageRole, isTrashed, requirePageRole } from "./permissions.js";
 import { pluginFormulaPolicy, requirePluginRequestPage, withPluginFormulaScope } from "./plugin-policy.js";
 import { effectivePolicy, workspaceScope } from "./policy.js";
@@ -948,34 +949,6 @@ export function convertColumn(rowValues: CellValue[], from: DatabaseProperty, to
   return { values, config };
 }
 
-/**
- * Numbers the rows of a database's ID columns that have no number yet, after the highest one given so far
- * (rows in the trash count, so a number is never given twice), in the rows' order. Returns how many were numbered.
- */
-export function assignUniqueIds(db: DbLike, databaseId: string): number {
-  const props = listProperties(db, databaseId).filter((p) => p.type === "unique_id");
-  if (!props.length) return 0;
-  const rows = db
-    .select({ id: pages.id, props: pages.props, position: pages.position, createdAt: pages.createdAt, deletedAt: pages.deletedAt })
-    .from(pages)
-    .where(and(eq(pages.parentId, databaseId), eq(pages.kind, "row"), eq(pages.template, false)))
-    .all()
-    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.position - b.position);
-  const changed = new Map<string, Record<string, unknown>>();
-  for (const p of props) {
-    let next = Math.max(0, ...rows.map((r) => (typeof r.props?.[p.id] === "number" ? (r.props[p.id] as number) : 0))) + 1;
-    for (const r of rows) {
-      if (r.deletedAt || typeof r.props?.[p.id] === "number") continue;
-      const values = changed.get(r.id) ?? { ...(r.props ?? {}) };
-      values[p.id] = next++;
-      changed.set(r.id, values);
-      r.props = values;
-    }
-  }
-  for (const [id, values] of changed) db.update(pages).set({ props: values }).where(eq(pages.id, id)).run();
-  return changed.size;
-}
-
 export function defaultConfig(type: PropertyType): PropertyConfig {
   switch (type) {
     case "select":
@@ -1005,6 +978,7 @@ export function syncTwin(db: DbLike, prop: DatabaseProperty, rowId: string, befo
   const chain = getChain(db, databaseId);
   if (chain[0]?.kind !== "database" || isTrashed(chain)) return;
   requirePluginRequestPage(db, databaseId);
+  const written: string[] = [];
   for (const id of [...added, ...removed]) {
     const r = getRowPage(db, databaseId, id);
     if (!r) continue;
@@ -1014,7 +988,9 @@ export function syncTwin(db: DbLike, prop: DatabaseProperty, rowId: string, befo
     if (next.length) props[twin] = next;
     else delete props[twin];
     db.update(pages).set({ props, updatedAt: new Date() }).where(eq(pages.id, id)).run();
+    written.push(id);
   }
+  settleKeys(db, databaseId, written);
 }
 
 /** Relations and rollups only read databases the user can see. */

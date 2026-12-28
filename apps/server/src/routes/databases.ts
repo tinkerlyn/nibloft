@@ -26,6 +26,7 @@ import { CAN_CREATE_ROOT_PAGES, pageReader, requirePageRole, requireWorkspaceRol
 import { byRowid, nextPosition, treeKinds } from "../pages.js";
 import { assertDocumentCreation, assertMayHaveChildren, assertPageTypeUnspecified } from "../page-types.js";
 import { createOfflineSurfaceRow, dispatchSurfaceRowCreation, offlineSurfaceCreate } from "../surface-creation.js";
+import { settleKeys } from "../item-keys.js";
 import { recheckRequest } from "../request-credentials.js";
 import { commitFileCellUploads, isFileCellCommit, prepareFileCellUpload } from "../file-cell-uploads.js";
 import { duplicateRow } from "../row-duplication.js";
@@ -34,7 +35,6 @@ import { recordAgentVersion } from "../history.js";
 import { markdownBody, parseMarkdown } from "../markdown-in.js";
 import {
   collectPeople,
-  assignUniqueIds,
   createDatabase,
   enrichRows,
   listProperties,
@@ -142,8 +142,6 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       position: nextPosition(db, input.workspaceId, input.parentId),
       userId: user.id,
     });
-    // Rows added another way (synced from a device, moved in…) get their number when the database is read.
-    assignUniqueIds(db, id);
     const database = await app.reads.member(
       req,
       (userId) => requireDatabase(db, userId, id, "viewer"),
@@ -514,14 +512,16 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
           }
           let rowPosition = nextPosition(tx, database.workspaceId, database.id);
           const insert = preparePageInsert(tx, "row", database.workspaceId, user.id);
+          const imported: string[] = [];
           for (const row of plan.rows) {
             const values = Object.fromEntries(Object.entries(row.values).map(([k, v]) => [newIds.get(k) ?? k, v]));
             const id = randomUUID();
+            imported.push(id);
             insert({ id, parentId: database.id, title: row.title, icon: null, position: rowPosition++, props: values });
             for (const p of properties) if (p.type === "relation" && values[p.id]) syncTwin(tx, p, id, [], values[p.id] as string[]);
           }
+          settleKeys(tx, database.id, imported);
         });
-        assignUniqueIds(connection, database.id);
         return { imported: plan.rows.length, createdColumns: plan.newColumns.map((c) => c.name), ignoredColumns: plan.ignored };
       },
       guard,

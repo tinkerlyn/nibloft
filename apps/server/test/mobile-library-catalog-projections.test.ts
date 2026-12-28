@@ -306,19 +306,25 @@ async function readFrozenMetadata(auth: Auth) {
   return () => anon.request("GET", `${metadataSnapshotPath}&cursor=${initial.nextCursor!}`, undefined, auth);
 }
 
-it("rechecks the guest's author directory when an unreadable ancestor moves", async () => {
+it("rechecks the guest's author directory when a page above a shared one moves", async () => {
   const writer = await catalogMember(app, admin, "Writer");
   const writerId = await writer.id();
   const space = await admin.personalWorkspace();
-  const branch = await admin.createPage(space, "Private old root");
-  const other = await admin.createPage(space, "Private new root");
-  const ancestor = await admin.createPage(space, "Unreadable ancestor", branch);
+  const root = await admin.createPage(space, "Private root");
+  const branch = await admin.createPage(space, "Shared branch", root);
+  const old = await admin.createPage(space, "Shared with the writer", branch);
+  const other = await admin.createPage(space, "Private new place");
+  const ancestor = await admin.createPage(space, "Ancestor", old);
   const page = await admin.createPage(space, "Shared", ancestor);
   const guest = await catalogGuest(app, admin, page);
-  json(await admin.put(`/api/pages/${branch}/shares`, { userId: writerId, role: "viewer" }));
-  editBody(page, "Guest sees writer label initially", writerId);
+  json(await admin.put(`/api/pages/${root}/shares`, { userId: writerId, role: "viewer" }));
+  editBody(page, "Guest sees writer label once they can read a page shared with the writer", writerId);
   publish();
   const auth = await signIn(guest);
+  // Somebody a page above is shared with that the guest can't open is not named.
+  expect(libraryOf(await snapshot(auth), page)?.updatedByName).toBeNull();
+  json(await admin.put(`/api/pages/${branch}/shares`, { userId: await guest.id(), role: "viewer" }));
+  json(await admin.put(`/api/pages/${old}/shares`, { userId: writerId, role: "viewer" }));
   expect(libraryOf(await snapshot(auth), page)?.updatedByName).toBe("Writer");
   const continueSnapshot = await readFrozenMetadata(auth);
   app.db.$client.prepare("UPDATE pages SET parent_id = ? WHERE id = ?").run(other, ancestor);

@@ -54,3 +54,22 @@ export function useEditedText(stored: string) {
   const settled = useCallback((value: string, saved: boolean) => show(draft.settled(value, saved)), [draft, show]);
   return { value, edit, settled };
 }
+
+/** Calls `save` after `ms`, or at once, with `leaving`, when the page is hidden or closed before. Returns the cancel. */
+export function saveSoon(ms: number, save: (leaving: boolean) => void): () => void {
+  const run = (leaving: boolean) => {
+    cancel();
+    save(leaving);
+  };
+  const leave = () => run(true);
+  const hide = () => document.visibilityState === "hidden" && leave();
+  const timer = window.setTimeout(() => run(false), ms);
+  window.addEventListener("pagehide", leave);
+  document.addEventListener("visibilitychange", hide);
+  const cancel = () => {
+    window.clearTimeout(timer);
+    window.removeEventListener("pagehide", leave);
+    document.removeEventListener("visibilitychange", hide);
+  };
+  return cancel;
+}

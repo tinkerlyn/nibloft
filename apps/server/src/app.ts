@@ -184,7 +184,8 @@ function decodedPath(url: string): string {
  * spaces deleted or emptied, space members and groups removed or given a lower role, group members removed and groups
  * deleted (here or through SCIM), accounts disabled, deleted or demoted, guests turned off. Live editing only checks
  * access when a connection opens, so these drop every live editing session: clients reconnect at once and are checked
- * again. Pages moved or put in the trash only reset the sockets carrying them (see collab.closePages, in their routes).
+ * again. Pages moved or put in the trash only reset the sockets carrying them (see collab.closePages, in their routes),
+ * and an invitation of somebody who has an account already, which can lower their role, does the same in its own route.
  */
 const ACCESS_CHANGES: [methods: string, route: RegExp][] = [
   ["DELETE", /^\/api\/auth\/me$/],

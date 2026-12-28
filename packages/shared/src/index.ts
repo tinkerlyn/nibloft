@@ -17,6 +17,7 @@ export {
   evaluateFormula,
   formulaReferences,
   isLimitError,
+  walkFormula,
   makeDate,
   parseFormula,
   registerFormulaFunction,

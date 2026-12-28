@@ -12,6 +12,7 @@ import { copySurface } from "./surface-store.js";
 import { newUnreservedPageId } from "./page-ids.js";
 import { insertFilePageBody } from "./file-pages.js";
 import { notFound } from "./http.js";
+import { settleKeys } from "./item-keys.js";
 import { assertUnlocked } from "./locks.js";
 import { CAN_CREATE_ROOT_PAGES, pageReader, requirePageRole, requireWorkspaceRole } from "./permissions.js";
 import { getPageMeta, listDescendants, type PageMeta } from "./pages.js";
@@ -299,6 +300,8 @@ export async function copyTree(
           })
           .run();
       }
+      // The copied rows keep their numbers; new ones go on after the highest.
+      for (const id of databases) settleKeys(tx, ids.get(id)!);
       for (const v of views) {
         // A linked view's views go with its page: copied with it, left behind when it isn't copied.
         if (v.ownerPageId && !ids.has(v.ownerPageId)) continue;

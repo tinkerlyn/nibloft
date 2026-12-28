@@ -26,7 +26,7 @@ import { canReadAs, evaluateExpressions, listProperties, getRowPage, toRow } fro
 import type { Spend } from "./formula-turns.js";
 import { withPluginFormulaScope } from "./plugin-policy.js";
 import { getPageMeta } from "./pages.js";
-import { requirePageRole } from "./permissions.js";
+import { pageReader, requirePageRole } from "./permissions.js";
 import { HttpError, notFound } from "./http.js";
 import type { UserRow } from "./users.js";
 import { ACT_AS_HEADER, INTERNAL_HEADER, INTERNAL_SECRET } from "./internal.js";
@@ -276,6 +276,10 @@ export function* buttonExecution(
     const rowPage = getRowPage(db, ctx.row.databaseId, ctx.row.id);
     if (rowPage) {
       const row = toRow(rowPage, properties);
+      // Of related rows, only those the runner can read: a text or a web request would carry the ids of the others out.
+      const relations = properties.filter((p) => p.type === "relation" && row.values[p.id]);
+      const canRead = pageReader(db, user.id, relations.flatMap((p) => row.values[p.id] as string[]));
+      for (const p of relations) row.values[p.id] = (row.values[p.id] as string[]).filter(canRead);
       const people = properties.filter((p) => PEOPLE_TYPES.includes(p.type)).flatMap((p) => (row.values[p.id] as string[] | null) ?? []);
       const names = new Map(
         people.length
