@@ -205,8 +205,10 @@ section  { id, kind, title, folded, when?, … }
   document.
 - **A layout is not protection.** A property hidden by a condition still reaches people who may read the row. Public
   pages are different: there the server evaluates the conditions and sends only what is visible. A hidden value still
-  decides which rows a public view shows and in which order, because the author of the view chose that, but nothing
-  that would print it is sent: no cell, file, group heading or result of a formula.
+  decides which rows a public view shows and in which order, because the author of the view chose that. That holds for
+  `$blocked` too, which reads the status of *other* rows: a view filtered on it shows which rows are blocked though the
+  status and the links are hidden. Nothing that would print a hidden value is sent: no cell, file, group heading or
+  result of a formula, and the mark "blocked" only where the link, the blocker and its status are all sent.
 
 **What it means for a row** is one function, `arrangePage` in `@nibloft/shared/page-arrangement`: the document, the
 columns and the cells of the row give the sections to show and the hidden columns with the reason. The web, the server
