@@ -582,7 +582,7 @@ describe("typing goes on while a block arrives that the editor doesn't know", ()
       await owner.put(`/api/pages/${outer}/content`, {
         content: { type: "doc", content: [{ type: "databaseBlock", attrs: { pageId: table } }, { type: "paragraph" }] },
       });
-      const remark = async () => (await owner.get(`/api/databases/${table}`)).json().rows.find(({ id }) => id === row).values[column];
+      const remark = async () => (await owner.get(`/api/databases/${table}`)).json().database.rows.find(({ id }) => id === row).values[column];
       await page.goto(`/page/${outer}`);
       await page.getByRole("gridcell", { name: "Remark" }).first().click();
       await page.keyboard.type("one", { delay: 50 });
