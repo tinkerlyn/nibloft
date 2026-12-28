@@ -181,6 +181,15 @@ const pagesOutsideQuery = `
   SELECT DISTINCT a.page_id FROM effective_page_access a JOIN pages p ON p.id = a.page_id
   WHERE a.user_id = (SELECT ?) AND p.workspace_id NOT IN (SELECT value FROM json_each(?))`;
 
+const sharedSpacesQuery = `
+  SELECT DISTINCT p.workspace_id FROM effective_page_permissions s CROSS JOIN pages p ON p.id = s.page_id WHERE s.user_id = (SELECT ?)`;
+
+/**
+ * The spaces of the pages shared with somebody by themselves. A row they reach through its project is in the project's
+ * space, so these are all the spaces they have something in beyond their own.
+ */
+export const sharedSpaces = (db: DbLike, userId: string) => kept<[string], string>(db, sharedSpacesQuery).pluck().all(userId) as string[];
+
 /** The pages outside these spaces that somebody has something on, not those below them. They may be in the trash. */
 export const pagesOutsideSpaces = (db: DbLike, userId: string, workspaceIds: string[]) =>
   kept<[string, string], string>(db, pagesOutsideQuery).pluck().all(userId, JSON.stringify(workspaceIds)) as string[];

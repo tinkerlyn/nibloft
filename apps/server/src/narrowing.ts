@@ -1,4 +1,4 @@
-import { atLeast, type DatabaseProperty, type DatabaseRow, type PageRole } from "@nibloft/shared";
+import { atLeast, COMPUTED_TYPES, type DatabaseProperty, type DatabaseRow, type PageRole } from "@nibloft/shared";
 import { namedInPart, narrowDatabase } from "@nibloft/shared/narrow-database";
 import type { PresentationDocument } from "@nibloft/shared/presentation";
 import { eq } from "drizzle-orm";
@@ -47,6 +47,16 @@ export function narrowedTo(
     },
     { row: readable, person: (id) => !known || known.has(id), database: readable },
   );
+}
+
+/**
+ * The columns with a value that somebody with a part of the database may still not be sent: those worked out, an ID column
+ * among them, that the layout limits to some rows (`narrowDatabase`). Any other column that has a value is sent. Ask this
+ * first: telling what somebody is sent of a row means reading all they have of the database.
+ */
+export function limitedColumns(db: DbLike, databaseId: string, properties: readonly Pick<DatabaseProperty, "id" | "type">[]): Set<string> {
+  const conditions = storedPresentation(db, databaseId).document?.properties ?? {};
+  return new Set(properties.filter(({ id, type }) => COMPUTED_TYPES.includes(type) && Object.hasOwn(conditions, id)).map(({ id }) => id));
 }
 
 /** The same for one row, by its id. Whether they may read it is the caller's to check, who knows their role on it. */

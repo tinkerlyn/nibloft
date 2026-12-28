@@ -31,8 +31,8 @@ import { pages, savedSearches } from "../db/schema.js";
 import { MAX_SAVED_SEARCHES, toSavedSearch } from "../saved-searches.js";
 import type { Db } from "../db/index.js";
 import { cellsTexts, refreshCellsText } from "../search-index.js";
-import { listProperties } from "../databases.js";
-import { narrowedToRow } from "../narrowing.js";
+import { canReadAs, listProperties } from "../databases.js";
+import { limitedColumns, narrowedToRow } from "../narrowing.js";
 import { findByKey } from "../key-lookup.js";
 import { parseItemKey } from "@nibloft/shared/row-keys";
 import { prosemirrorToText, type ProseMirrorNode } from "../collab.js";
@@ -274,7 +274,7 @@ const LONGER_KEYS = 10;
  */
 function keyCandidates(db: Db, userId: string, input: string, filters: SearchFilters, scope: Reach): Row[] {
   if (filters.kind === "file" || !parseItemKey(input)) return [];
-  const found = findByKey(db, userId, input, { longer: LONGER_KEYS });
+  const found = findByKey(db, userId, input, { longer: LONGER_KEYS, outside: scope.params.reachPages });
   if (!found.length) return [];
   const c = conditions(filters, false);
   // No extract: none of the words of a text were matched. What an item is found by here is its key, which the result shows.
@@ -328,15 +328,27 @@ function partCells(db: Db, userId: string, candidates: Row[], roleOf: (userId: s
          FROM pages WHERE id IN (SELECT value FROM json_each(?))`,
     )
     .all(JSON.stringify(rows.map(({ id }) => id)));
-  const columns = new Map<string, DatabaseProperty[]>();
-  const theirs = stored.map((row) => {
-    let all = columns.get(row.databaseId);
-    if (!all) columns.set(row.databaseId, (all = listProperties(db, row.databaseId)));
-    const sent = new Set(narrowedToRow(db, userId, row.databaseId, row.id, roleOf(userId, row.id)!, { properties: all }).properties.map(({ id }) => id));
+  // Only where the layout limits a column that is in the text can anybody be sent less of it.
+  const columns = new Map<string, { all: DatabaseProperty[]; limited: boolean }>();
+  const of = (databaseId: string) => {
+    let found = columns.get(databaseId);
+    if (!found) {
+      const all = listProperties(db, databaseId);
+      columns.set(databaseId, (found = { all, limited: limitedColumns(db, databaseId, all.filter(({ type }) => type === "unique_id")).size > 0 }));
+    }
+    return found;
+  };
+  // One reader for all the rows: what they have of a database is read once.
+  const canRead = canReadAs(db, userId);
+  const narrowed = stored.filter((row) => of(row.databaseId).limited);
+  const theirs = narrowed.map((row) => {
+    const { all } = of(row.databaseId);
+    const part = narrowedToRow(db, userId, row.databaseId, row.id, roleOf(userId, row.id)!, { canRead, properties: all });
+    const sent = new Set(part.properties.map(({ id }) => id));
     return { id: row.id, props: JSON.parse(row.props ?? "null") as Record<string, unknown> | null, properties: all.filter(({ id }) => sent.has(id)) };
   });
   const texts = cellsTexts(db, theirs);
-  return stored.flatMap(({ id, title, body, cells }) => (texts.get(id) === (cells ?? "") ? [] : [{ id, title, body: body ?? "", cells: texts.get(id)! }]));
+  return narrowed.flatMap(({ id, title, body, cells }) => (texts.get(id) === (cells ?? "") ? [] : [{ id, title, body: body ?? "", cells: texts.get(id)! }]));
 }
 
 /**

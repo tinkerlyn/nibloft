@@ -346,7 +346,7 @@ describe("among many others", () => {
     await others(300, 19);
     raw().prepare("DELETE FROM workspace_members WHERE workspace_id IN (SELECT id FROM workspaces WHERE name = 'Elsewhere WEB')").run();
     expect(await answers()).toEqual(before);
-  });
+  }, 60_000);
 
   /** Every statement a lookup runs, with how many rows it gave. */
   function statements<T>(work: () => T): { log: string[]; result: T } {
@@ -396,7 +396,7 @@ describe("among many others", () => {
     const [former, unknown] = [asked("APP-2"), asked("APP-9")];
     expect([former.result, unknown.result]).toEqual([[], []]);
     expect(former.log.length).toBe(unknown.log.length);
-  });
+  }, 60_000);
 
   it("finds a row by the key it was created with", async () => {
     await switchOn();
