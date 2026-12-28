@@ -88,7 +88,7 @@ function checkEvaluator(frames: Map<string, MobileDatabaseFrame>, page: MobileDa
     expect({ ...frame.row, values: undefined, cover: undefined }).toEqual({ ...browser, values: undefined, cover: undefined });
     for (const p of schema.properties) {
       if (p.type === "formula" || p.type === "rollup") {
-        const actual = frame.computed[p.id]!;
+        const actual = frame.computed[p.id] ?? { value: null };
         expect(actual.value, p.id).toEqual(browser.values[p.id]);
         expect(frame.row.values).not.toHaveProperty(p.id);
         const offline = result.rows.get(frame.row.id)!;
@@ -99,8 +99,11 @@ function checkEvaluator(frames: Map<string, MobileDatabaseFrame>, page: MobileDa
           expect(offline.values[p.id], p.id).toEqual(browser.values[p.id]);
         }
       } else {
-        expect(frame.row.values[p.id], p.id).toEqual(browser.values[p.id]);
-        if (p.type === "relation") expect(frame.computed[p.id]?.value, p.id).toEqual(browser.values[p.id]);
+        // Nothing twice: an empty cell is left out, and a relation has its value in the row alone.
+        const value = browser.values[p.id] ?? null;
+        expect(Object.hasOwn(frame.row.values, p.id), p.id).toBe(value !== null);
+        expect(frame.row.values[p.id] ?? null, p.id).toEqual(value);
+        expect(frame.computed).not.toHaveProperty(p.id);
       }
     }
   }

@@ -44,7 +44,9 @@ authorization-server metadata keeps its standard `/.well-known/` location.
 
 Contract 2 introduced the current catalog wire shape. Contract 3 adds columns limited to one entry
 (`single`, `meaning` and the command `property.setMeaning`), the `presentation` frame in every copy of a database, and
-the command `presentation.update`. Servers using it advertise a minimum of 3, and clients that understand
+the command `presentation.update`. In contract 3 the frame of a row also leaves out empty cells, empty results of formulas
+and rollups, and the computed value of relations, which was always the row's own
+([what the app reads instead](../TRACKER_CONTRACTS.md)). Servers using it advertise a minimum of 3, and clients that understand
 only an earlier contract report an app upgrade during discovery. The authenticated route prefix is
 always `/api/mobile/v1`, independent of the negotiated contract.
 

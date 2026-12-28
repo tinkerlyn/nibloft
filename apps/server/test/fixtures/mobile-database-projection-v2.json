@@ -293,16 +293,6 @@
           "createdBy": null
         },
         "computed": {
-          "links": {
-            "value": [
-              "target-row"
-            ]
-          },
-          "private-links": {
-            "value": [
-              "hidden-row"
-            ]
-          },
           "sum": {
             "value": {
               "kind": "number",
@@ -404,8 +394,7 @@
             "amount": 4,
             "links": [
               "target-row"
-            ],
-            "private-links": null
+            ]
           },
           "cover": null,
           "coverPosition": 50,
@@ -414,14 +403,6 @@
           "createdBy": null
         },
         "computed": {
-          "links": {
-            "value": [
-              "target-row"
-            ]
-          },
-          "private-links": {
-            "value": null
-          },
           "sum": {
             "value": {
               "kind": "number",
@@ -455,9 +436,6 @@
                 "Related row"
               ]
             }
-          },
-          "private-labels": {
-            "value": null
           },
           "dep-depth": {
             "value": {
@@ -760,8 +738,7 @@
             "amount": 6,
             "links": [
               "target-row"
-            ],
-            "private-links": null
+            ]
           },
           "cover": null,
           "coverPosition": 50,
@@ -770,14 +747,6 @@
           "createdBy": null
         },
         "computed": {
-          "links": {
-            "value": [
-              "target-row"
-            ]
-          },
-          "private-links": {
-            "value": null
-          },
           "sum": {
             "value": {
               "kind": "number",
@@ -789,9 +758,6 @@
               "kind": "number",
               "value": 22
             }
-          },
-          "secret-sum": {
-            "value": null
           },
           "lookup": {
             "value": {
@@ -808,9 +774,6 @@
                 "Related row"
               ]
             }
-          },
-          "private-labels": {
-            "value": null
           },
           "dep-depth": {
             "value": {
@@ -871,8 +834,7 @@
             "amount": 4,
             "links": [
               "target-row"
-            ],
-            "private-links": null
+            ]
           },
           "cover": null,
           "coverPosition": 50,
@@ -881,14 +843,6 @@
           "createdBy": null
         },
         "computed": {
-          "links": {
-            "value": [
-              "target-row"
-            ]
-          },
-          "private-links": {
-            "value": null
-          },
           "sum": {
             "value": {
               "kind": "number",
@@ -900,9 +854,6 @@
               "kind": "number",
               "value": 22
             }
-          },
-          "secret-sum": {
-            "value": null
           },
           "lookup": {
             "value": {
@@ -919,9 +870,6 @@
                 "Related row"
               ]
             }
-          },
-          "private-labels": {
-            "value": null
           },
           "dep-depth": {
             "value": {
@@ -1158,9 +1106,7 @@
           "icon": null,
           "values": {
             "identity": "Shared row",
-            "amount": 6,
-            "links": null,
-            "private-links": null
+            "amount": 6
           },
           "cover": null,
           "coverPosition": 50,
@@ -1169,30 +1115,6 @@
           "createdBy": null
         },
         "computed": {
-          "links": {
-            "value": null
-          },
-          "private-links": {
-            "value": null
-          },
-          "sum": {
-            "value": null
-          },
-          "deep-sum": {
-            "value": null
-          },
-          "secret-sum": {
-            "value": null
-          },
-          "lookup": {
-            "value": null
-          },
-          "labels": {
-            "value": null
-          },
-          "private-labels": {
-            "value": null
-          },
           "dep-depth": {
             "value": {
               "kind": "number",
@@ -1554,16 +1476,6 @@
           "createdBy": null
         },
         "computed": {
-          "links": {
-            "value": [
-              "target-row"
-            ]
-          },
-          "private-links": {
-            "value": [
-              "hidden-row"
-            ]
-          },
           "sum": {
             "value": {
               "kind": "number",
@@ -1665,8 +1577,7 @@
             "amount": 4,
             "links": [
               "target-row"
-            ],
-            "private-links": null
+            ]
           },
           "cover": null,
           "coverPosition": 50,
@@ -1675,14 +1586,6 @@
           "createdBy": null
         },
         "computed": {
-          "links": {
-            "value": [
-              "target-row"
-            ]
-          },
-          "private-links": {
-            "value": null
-          },
           "sum": {
             "value": {
               "kind": "number",
@@ -1716,9 +1619,6 @@
                 "Related row"
               ]
             }
-          },
-          "private-labels": {
-            "value": null
           },
           "dep-depth": {
             "value": {

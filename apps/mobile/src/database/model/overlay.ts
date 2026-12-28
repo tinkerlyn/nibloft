@@ -34,15 +34,22 @@ const timestamp = (id: string) => new Date(Number.parseInt(id.slice(0, 8) + id.s
 export const rowCreates = (overlays: readonly RowOverlay[]) =>
   overlays.flatMap(({ entries }) => entries.filter((entry) => entry.command.type === "row.create" && (pending(entry) || entry.state === "applied")));
 
+/** A row's cells with the empty ones, which its frame leaves out. */
+function allCells(properties: readonly DatabaseProperty[], sent: DatabaseRow["values"]): DatabaseRow["values"] {
+  const values = { ...sent };
+  for (const { id, type } of properties) if (type !== "formula" && type !== "rollup") values[id] ??= null;
+  return values;
+}
+
+/** A kept row as the views read it: with every cell, and with the changes made here. */
 export function overlayRow(
   properties: readonly DatabaseProperty[],
   frame: RowFrame | undefined,
   entries: readonly Entry[],
   account: string,
 ): RowFrame | undefined {
-  let row: DatabaseRow | undefined = frame?.row;
+  let row: DatabaseRow | undefined = frame && { ...frame.row, values: allCells(properties, frame.row.values) };
   const titleId = properties.find((p) => p.type === "title")?.id;
-  if (row && entries.length) row = { ...row, values: { ...row.values } };
   let local = false;
   let localMetadata = false;
   for (const entry of entries) {

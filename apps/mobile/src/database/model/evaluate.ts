@@ -25,6 +25,8 @@ type SchemaFrame = Extract<MobileDatabaseFrame, { type: "relatedSchema" }>;
 export type Evaluated = { frame: RowFrame; marks: Record<string, CellMark>; references: string[]; clock: boolean; labelsChanged: boolean };
 export type EvaluationContext = {
   schema: DatabaseSchema;
+  /** The formulas and rollups the server calculated for this copy. One that a row's frame leaves out is empty there. */
+  calculated: ReadonlySet<string>;
   views: DatabaseViewInfo[];
   relatedSchemas: Map<string, SchemaFrame>;
   people: Record<string, string>;
@@ -50,6 +52,7 @@ export function* readEvaluationContext(tx: ReadTransaction, key: string, include
   if (!schema) return;
   return {
     schema,
+    calculated: new Set(schema.properties.flatMap(({ id, type }) => (type === "formula" || type === "rollup" ? [id] : []))),
     views: frames.flatMap((entry) => (entry.type === "view" ? [entry.view] : [])).sort((a, b) => a.position - b.position),
     relatedSchemas: new Map(frames.flatMap((entry) => (entry.type === "relatedSchema" ? [[entry.databaseId, entry]] : []))),
     // The server names the people its cells hold; someone chosen here and not sent yet is named by the kept picker list.
@@ -290,7 +293,7 @@ export function* evaluateRows(
       }
     }
     for (const prop of computed) {
-      const cache = original?.computed[prop.id];
+      const cache = original && (original.computed[prop.id] ?? (context.calculated.has(prop.id) ? { value: null } : undefined));
       const problem = calc?.incomplete?.[prop.id];
       const reason = !compatible
         ? "revision"
