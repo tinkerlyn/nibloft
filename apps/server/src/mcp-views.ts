@@ -175,6 +175,8 @@ export function describeView(database: DatabaseData, { id, name, type, config }:
           column: nameOf(f.propertyId),
           operator: f.operator,
           ...(f.value !== null && f.value !== undefined && { value: prop(f.propertyId)?.config.options?.find((o) => o.id === f.value)?.name ?? f.value }),
+          // Exactly these rows of the related database: without a title when the token may not read the row.
+          ...(f.rowIds && { rows: f.rowIds.map((rowId) => ({ id: rowId, title: database.related[rowId]?.title })) }),
         }))
       : undefined;
   const calculations = Object.entries(config.calculations ?? {});

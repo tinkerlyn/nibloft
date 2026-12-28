@@ -589,6 +589,30 @@ describe("building a tracker through MCP alone", () => {
     await client.close();
   });
 
+  it("shows the rows of a filter set in the app on exactly these rows", async () => {
+    const client = await connect(await token(boris, [personal]));
+    const projects = await done(client, "create_database", { spaceId: personal, title: "Projects", titleColumn: "Name" });
+    const items = await done(client, "create_database", {
+      spaceId: personal,
+      title: "Items",
+      columns: [{ name: "Project", type: "relation", targetDatabaseId: projects.id }],
+    });
+    const rowId = (await done(client, "add_database_row", { databaseId: projects.id, values: { Name: "Website" } })).id;
+    const { database } = (await boris.get(`/api/databases/${items.id}`)).json();
+    const propertyId = database.properties.find((p: { name: string }) => p.name === "Project").id;
+    const saved = await boris.patch(`/api/databases/${items.id}/views/${database.views[0].id}`, {
+      config: { filters: [{ propertyId, operator: "contains", rowIds: [rowId] }] },
+    });
+    expect(saved.statusCode).toBe(200);
+
+    const { views } = await done(client, "get_database", { databaseId: items.id });
+    expect(views[0].filters).toEqual([{ column: "Project", operator: "contains", rows: [{ id: rowId, title: "Website" }] }]);
+    // A change of something else keeps it.
+    const changed = await done(client, "update_view", { databaseId: items.id, view: views[0].name, name: "Of the website" });
+    expect(changed.filters).toEqual(views[0].filters);
+    await client.close();
+  });
+
   it("says that a relation filter takes a title when it is given a row's id", async () => {
     const client = await connect(await token(boris, [personal]));
     const projects = await done(client, "create_database", { spaceId: personal, title: "Projects", titleColumn: "Name" });
