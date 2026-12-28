@@ -11,10 +11,15 @@ import { formatCell, markLabel, type CellFormat, type editKind } from "./value";
 import type { CellMark } from "../../model";
 import { optionName } from "../../schema/options";
 
+/** Whose text can hold the key of a row. */
+const keyTypes: ReadonlySet<string> = new Set(["unique_id", "relation", "rollup"]);
+
 type Action = { label: string; run: () => void };
 type CellProps = {
   prop: DatabaseProperty;
   value: CellValue;
+  /** Of an ID column: the row's key. */
+  shownKey?: string;
   format: CellFormat;
   rowTitle: string;
   mark?: CellMark;
@@ -33,6 +38,7 @@ type CellProps = {
 export const Cell = memo(function Cell({
   prop,
   value,
+  shownKey,
   format,
   rowTitle,
   mark,
@@ -48,10 +54,12 @@ export const Cell = memo(function Cell({
 }: CellProps) {
   const { scheme, t } = useAccountPresentation();
   const { account } = useAccountPreferences();
-  const text = formatCell(prop, value, format, account) || (prop.type === "title" ? t("common.untitled") : "");
+  const text = formatCell(prop, value, format, account, shownKey) || (prop.type === "title" ? t("common.untitled") : "");
   const markText = mark && t(markLabel(mark));
   const checked = prop.type === "checkbox" && typeof value === "boolean";
-  const spoken = checked ? t(value ? "group.checked" : "group.unchecked") : text || t("cell.empty");
+  const spoken = checked
+    ? t(value ? "group.checked" : "group.unchecked")
+    : (keyTypes.has(prop.type) ? formatCell(prop, value, { ...format, spoken: true }, account, shownKey) : text) || t("cell.empty");
   const option = (prop.type === "select" || prop.type === "status") && prop.config.options?.find(({ id }) => id === value);
   const optionColor = option && option.color && optionChip[option.color];
   return (

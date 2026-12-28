@@ -7,7 +7,7 @@ import { Queue } from "../../storage/transaction";
 import { pendingAccessChange } from "../../policy/pending";
 import { readCatalogState } from "../../sync/catalog";
 import { recoveryLocked, targetId } from "../../sync/outbox";
-import { evaluateRows, readEvaluationContext, relationRef, type Evaluated, type EvaluationContext } from "./evaluate";
+import { evaluateRows, readEvaluationContext, relatedLabel, relationRef, type Evaluated, type EvaluationContext } from "./evaluate";
 import { readFilterNames } from "./filterRows";
 import { changedFact, hasDateFilter, layoutInputs, ViewLayout, viewColumns, type Fact } from "./layout";
 import { membershipBasis } from "./membership";
@@ -613,7 +613,7 @@ export class DatabaseView {
         const [, , id] = JSON.parse(item) as [string, string, string];
         delete context.related[id];
       }
-      for (const frame of relatedFrames) if (frame.type === "relatedRow") context.related[frame.raw.id] = frame.label;
+      for (const frame of relatedFrames) if (frame.type === "relatedRow") context.related[frame.raw.id] = relatedLabel(frame);
       rebuild = true;
     }
     if (!reset && changes.rows.size) {

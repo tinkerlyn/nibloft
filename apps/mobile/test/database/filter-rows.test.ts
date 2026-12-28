@@ -149,7 +149,7 @@ it("doesn't call a copy complete that is no longer brought up to date", async ()
 
 it("shows what is here until the server answers for the text, and is sure of one row only then", () => {
   const row = (id: string, title: string) => ({ id, title, icon: null, pageType: "document" });
-  const here: FilterRows = { databaseId: "target", rows: [searchableRow(row("a", "Sprint 1"))], edited: new Set(), complete: false };
+  const here: FilterRows = { databaseId: "target", rows: [searchableRow(row("a", "Sprint 1"))], former: new Map(), edited: new Set(), complete: false };
   expect(offeredRows(here, "sprint")).toEqual({ rows: [row("a", "Sprint 1")], more: false, sure: false });
   const seen = [searchableRow(row("b", "Sprint 12"))];
   expect(offeredRows(here, "sprint", seen).rows.map(({ id }) => id)).toEqual(["a", "b"]);

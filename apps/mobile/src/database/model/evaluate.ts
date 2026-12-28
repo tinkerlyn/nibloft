@@ -12,11 +12,12 @@ import {
   type EvaluationRow,
   type MobileDatabaseFrame,
   type RelatedRow,
+  type RowKeys,
 } from "../../reuse/database";
 import { readKeptDirectory } from "../../people/store";
 import type { ReadTransaction, Task } from "../../storage";
 import { frameBodies, frameKey, relatedKey, type ProjectionState } from "./replica";
-import { overlayRow, rowCommands, type RowOverlay } from "./overlay";
+import { overlayRow, rowCommands, sameCell, type RowOverlay } from "./overlay";
 import { applyReciprocal, reciprocalEdits, type Reciprocal } from "./reciprocal";
 import type { CellMark, DatabaseSchema, DatabaseSelection, RowFrame } from "./types";
 
@@ -42,8 +43,8 @@ export function* readEvaluationContext(tx: ReadTransaction, key: string, include
     [key],
   );
   const related = includeRelated
-    ? yield* tx.all<{ subject: string; label: string }>(
-        "SELECT subject, body->'label' AS label FROM database_frames WHERE selection = ? AND kind = 'relatedRow'",
+    ? yield* tx.all<{ subject: string; label: string; keys: string | null }>(
+        "SELECT subject, body->'label' AS label, body->'$.raw.keys' AS keys FROM database_frames WHERE selection = ? AND kind = 'relatedRow'",
         [key],
       )
     : [];
@@ -61,13 +62,13 @@ export function* readEvaluationContext(tx: ReadTransaction, key: string, include
       ...Object.fromEntries(frames.flatMap((entry) => (entry.type === "person" ? [[entry.id, entry.name]] : []))),
     },
     related: Object.fromEntries(
-      related.map(({ subject, label }) => {
-        const parsed = JSON.parse(label) as RelatedRow;
-        return [subject, parsed];
-      }),
+      related.map(({ subject, label, keys }) => [subject, { ...(JSON.parse(label) as RelatedRow), ...(keys && { keys: JSON.parse(keys) as RowKeys }) }]),
     ),
   };
 }
+
+/** What a related row is called where it is named. Its keys come once, with its values. */
+export const relatedLabel = ({ label, raw }: RelatedFrame): RelatedRow => ({ ...label, ...(raw.keys && { keys: raw.keys }) });
 
 /** The names in the person picker's kept list for this selection (people/store.ts), by account ID. */
 function* keptPeopleNames(tx: ReadTransaction, key: string): Task<Record<string, string>> {
@@ -198,10 +199,11 @@ export function* evaluateRows(
       byRow.set(id, updated);
       relatedProperties.set(databaseId, input.properties);
       if (!context.relatedSchemas.has(databaseId)) complete.add(databaseId);
-      labels[id] = { ...own?.label, databaseId, title: updated.row.title, icon: updated.row.icon };
+      const { title, icon, keys } = updated.row;
+      labels[id] = { ...own?.label, databaseId, title, icon, ...(keys && { keys }) };
     } else if (own) {
       byRow.set(id, own);
-      labels[id] = own.label;
+      labels[id] = relatedLabel(own);
     }
   }
   const databases = new Map<string, EvaluationRelatedDatabase>();
@@ -323,7 +325,7 @@ export function* evaluateRows(
     const references = linkedRows(properties, frame.row);
     const labelsChanged = references.some((ref) => {
       const [, id] = JSON.parse(ref) as [string, string];
-      return labels[id] !== undefined && labels[id]?.title !== context.related[id]?.title;
+      return labels[id] !== undefined && (labels[id].title !== context.related[id]?.title || !sameCell(labels[id].keys, context.related[id]?.keys));
     });
     result.push({ frame: { ...frame, row: { ...frame.row, values } }, marks, references, clock: usesClock.has(frame.row.id), labelsChanged });
   }

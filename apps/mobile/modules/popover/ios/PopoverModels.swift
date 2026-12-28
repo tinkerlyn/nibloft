@@ -62,6 +62,8 @@ struct ListItem: Decodable, Equatable {
   let symbol: String?
   let disabled: Bool?
   let hint: String?
+  /// What VoiceOver says instead of the title.
+  let spoken: String?
   let openable: Bool?
 }
 

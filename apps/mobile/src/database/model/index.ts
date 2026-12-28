@@ -410,7 +410,7 @@ export class DatabaseModel {
 
   async readRelationChoices(selection: DatabaseSelection, propertyId: string, query: RelationQuery = {}) {
     if (!this.canRead() || this.replica.restoredFromBackup) return;
-    const result = await this.replica.readSnapshot((tx) => readRelationChoices(tx, selection, propertyId, query));
+    const result = await this.replica.readSnapshot((tx) => readRelationChoices(tx, selection, propertyId, query, this.dependencies.accountId));
     if (this.canRead()) return result;
   }
 

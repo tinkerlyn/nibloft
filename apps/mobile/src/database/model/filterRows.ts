@@ -1,5 +1,7 @@
 import { ConnectionError } from "../../connection/errors";
 import {
+  filterText,
+  parseItemKey,
   rowKeyText,
   searchableRow,
   searchRows,
@@ -29,6 +31,8 @@ export type FilterRows = {
   databaseId: string;
   /** In the order of the database, or by their titles when only some of them are here. */
   rows: SearchableRow[];
+  /** The keys rows had before, by which a whole key typed still finds them. Only of a database that is all here. */
+  former: ReadonlyMap<string, readonly string[]>;
   /** Those created or renamed here and not sent yet: the server doesn't know their titles. */
   edited: ReadonlySet<string>;
   /** All rows of the related database are here, as of its last sync. */
@@ -57,9 +61,10 @@ function* wholeRows(tx: ReadTransaction, state: ProjectionState, databaseId: str
     pageType: string | null;
     keys: string | null;
     number: string | number | null;
+    former: string | null;
   }>(
     `SELECT subject AS id, predecessor AS after, body->>'$.row.title' AS title, body->>'$.row.icon' AS icon, body->>'$.row.pageType' AS pageType,
-       body->'$.row.keys' AS keys, body->>? AS number FROM database_frames WHERE selection = ? AND kind = 'row'`,
+       body->'$.row.keys' AS keys, body->>? AS number, body->'$.formerKeys' AS former FROM database_frames WHERE selection = ? AND kind = 'row'`,
     [`$.row.values.${JSON.stringify(numbered?.id ?? "")}`, state.key],
   );
   const rows = new Map<string, FoundRow>();
@@ -75,7 +80,8 @@ function* wholeRows(tx: ReadTransaction, state: ProjectionState, databaseId: str
     const { title, icon, pageType } = frame.row;
     rows.set(id, { ...rows.get(id), id, title, icon, pageType });
   }
-  return { databaseId, rows: [...rows.values()].map(searchableRow), edited };
+  const former = new Map(kept.flatMap(({ id, former }) => (former ? [[id, JSON.parse(former) as string[]] as const] : [])));
+  return { databaseId, rows: [...rows.values()].map(searchableRow), former, edited };
 }
 
 /** The rows with changes made here, as they are shown. */
@@ -119,7 +125,7 @@ function* namedRows(tx: ReadTransaction, source: ProjectionState, databaseId: st
     const key = (numbered && rowKeyText(numbered.config, values[numbered.id], keys?.[numbered.id])) || Object.values(keys ?? {})[0];
     return [searchableRow({ id, title: frame.label.title, icon: frame.label.icon, pageType: frame.label.pageType ?? "document", ...(key && { key }) })];
   });
-  return { databaseId, rows: rows.sort((a, b) => (a.titleText < b.titleText ? -1 : a.titleText > b.titleText ? 1 : a.id < b.id ? -1 : 1)), edited: new Set() };
+  return { databaseId, rows: rows.sort((a, b) => (a.titleText < b.titleText ? -1 : a.titleText > b.titleText ? 1 : a.id < b.id ? -1 : 1)), former: new Map(), edited: new Set() };
 }
 
 export function* readFilterRows(tx: ReadTransaction, selection: DatabaseSelection, propertyId: string, account: string): Task<FilterRows | undefined> {
@@ -135,7 +141,7 @@ export function* readFilterRows(tx: ReadTransaction, selection: DatabaseSelectio
     // A copy that is no longer brought up to date lacks what was added since.
     if (whole) return { ...whole, complete: !(yield* readCopyRow(tx, state.key))?.stopped };
   }
-  if (withdrawn) return { databaseId, rows: [], edited: new Set(), complete: false };
+  if (withdrawn) return { databaseId, rows: [], former: new Map(), edited: new Set(), complete: false };
   return { ...(yield* namedRows(tx, source, databaseId)), complete: false };
 }
 
@@ -202,18 +208,23 @@ export type OfferedRows = {
  * open. Once it answers for the text, its answer, with the rows it doesn't know as they are here.
  */
 export function offeredRows(source: FilterRows | undefined, text: string, seen: readonly SearchableRow[] = [], answer?: FoundRows): OfferedRows {
+  // As on the server (`findRows`): the row that had this very key is as good as the one that has it.
+  const wanted = parseItemKey(text)?.key;
+  const local = !wanted || !source?.former.size
+    ? (source?.rows ?? [])
+    : source.rows.map((row) => (source.former.get(row.id)?.includes(wanted) ? { ...row, keyText: filterText(text) } : row));
   const strip = ({ titleText: _title, keyText: _key, ...row }: SearchableRow): FoundRow => row;
   if (answer?.text === text) {
     const edited = source
       ? searchRows(
-          source.rows.filter(({ id }) => source.edited.has(id)),
+          local.filter(({ id }) => source.edited.has(id)),
           text,
         ).rows
       : [];
     return { rows: [...answer.rows.filter(({ id }) => !source?.edited.has(id)), ...edited.map(strip)], more: answer.more, sure: true };
   }
   const here = new Set(source?.rows.map(({ id }) => id));
-  const known = seen.length ? [...(source?.rows ?? []), ...seen.filter(({ id }) => !here.has(id))] : (source?.rows ?? []);
+  const known = seen.length ? [...local, ...seen.filter(({ id }) => !here.has(id))] : local;
   const { rows, more } = searchRows(known, text);
   return { rows: rows.map(strip), more, sure: !!source?.complete };
 }

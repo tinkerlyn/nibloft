@@ -1,10 +1,13 @@
+import { parseItemKey, rowKeyText, spokenKey, type DatabaseProperty, type RowKeys } from "../../reuse/database";
 import type { ReadTransaction, Task } from "../../storage";
+import { findRowKeys } from "./keyLookup";
 import { rowCommands, rowCreates } from "./overlay";
 import { frameBodies, frameKey, projectionState, readableProjection } from "./replica";
 import { selectionKey } from "./selection";
 import type { DatabaseSelection } from "./types";
 
-export type RelationChoice = { id: string; title: string };
+/** `key`: what the row shows in the first ID column of its database, WEB-12. */
+export type RelationChoice = { id: string; title: string; key?: string };
 export type RelationQuery = { text?: string; offset?: number; ids?: readonly string[]; untitled?: string };
 export type RelationChoices = {
   databaseId: string;
@@ -25,12 +28,24 @@ export function normalizeChoice(s: string) {
     .toLowerCase();
 }
 
-/** Look only at the target's readable root projection or this source's authorized dependency frames. */
+/** A choice as it is written, its key before its title, and as VoiceOver says it. */
+export function choiceNames({ title, key }: RelationChoice, untitled: string): { title: string; spoken?: string } {
+  const name = title.trim() || untitled;
+  return key ? { title: `${key} ${name}`, spoken: `${spokenKey(key)}, ${name}` } : { title: name };
+}
+
+/**
+ * The rows a relation can link to. A text finds a row by its title, by a part of its key and, in a database that is on
+ * this iPad, by a whole key it had before; whose key it is comes first.
+ *
+ * Look only at the target's readable root projection or this source's authorized dependency frames.
+ */
 export function* readRelationChoices(
   tx: ReadTransaction,
   selection: DatabaseSelection,
   propertyId: string,
   { text = "", offset = 0, ids, untitled = "" }: RelationQuery,
+  account = "",
 ): Task<RelationChoices | undefined> {
   const source = yield* readableProjection(tx, selectionKey(selection));
   if (!source) return;
@@ -73,32 +88,54 @@ export function* readRelationChoices(
       }
     }
   }
-  let skipped = 0;
+  const properties = full ? targetSchema : (yield* frameBodies(tx, source.key, [JSON.stringify(["relatedSchema", databaseId])]))[0];
+  const numbered: DatabaseProperty | undefined =
+    properties?.type === "schema" || properties?.type === "relatedSchema" ? properties.properties.find(({ type }) => type === "unique_id") : undefined;
+  const values = full ? "$.row" : "$.raw";
+  const rowsAmong = (scope: string, args: (string | number)[]) =>
+    tx.all<{ id: string; title: string; keys: string | null; number: string | number | null }>(
+      `SELECT subject AS id, ${full ? "body->>'$.row.title'" : "body->>'$.label.title'"} AS title, body->'${values}.keys' AS keys, body->>? AS number
+       FROM database_frames WHERE selection = ? AND kind = ? AND source = ? AND ${scope}`,
+      [`${values}.values.${JSON.stringify(numbered?.id ?? "")}`, full ? key : source.key, full ? "row" : "relatedRow", databaseId, ...args],
+    );
+  function choice({ id, title, keys, number }: { id: string; title: string; keys: string | null; number: string | number | null }): RelationChoice {
+    const shown = numbered && number != null ? rowKeyText(numbered.config, number, keys ? (JSON.parse(keys) as RowKeys)[numbered.id] : undefined) : "";
+    return shown ? { id, title, key: shown } : { id, title };
+  }
+  const window = (more: boolean): RelationChoices => ({
+    databaseId,
+    title: targetSchema?.type === "schema" ? targetSchema.database?.title : undefined,
+    rows: more ? rows.slice(0, relationWindowSize) : rows,
+    more,
+    canCreate,
+    prerequisites,
+  });
+
+  // The rows whose very key it is go before all others, on the first page.
+  const typed = requested ? null : parseItemKey(text);
+  const named = typed && full ? (yield* findRowKeys(tx, text, account, { databaseId })).map(({ row }) => row.id) : [];
+  const first = named.length ? (yield* rowsAmong("subject IN (SELECT value FROM json_each(?))", [JSON.stringify(named)])).map(choice) : [];
+  first.sort((a, b) => named.indexOf(a.id) - named.indexOf(b.id));
+  const before = new Set(first.map(({ id }) => id));
+  rows.push(...first.slice(offset));
+  let skipped = first.length;
   let after = "";
   for (;;) {
-    const page = yield* tx.all<RelationChoice>(
-      `SELECT subject AS id, ${full ? "body->>'$.row.title'" : "body->>'$.label.title'"} AS title
-       FROM database_frames WHERE selection = ? AND kind = ? AND source = ? AND subject > ?
-       AND (? IS NULL OR subject IN (SELECT value FROM json_each(?))) ORDER BY subject LIMIT ?`,
-      [full ? key : source.key, full ? "row" : "relatedRow", databaseId, after, ids === undefined ? null : "ids", JSON.stringify(ids ?? []), scanSize],
-    );
+    const page = yield* rowsAmong("subject > ? AND (? = '' OR subject IN (SELECT value FROM json_each(?))) ORDER BY subject LIMIT ?", [
+      after,
+      ids === undefined ? "" : "ids",
+      JSON.stringify(ids ?? []),
+      scanSize,
+    ]);
     for (const row of page) {
-      if (!requested && !normalizeChoice(row.title.trim() || untitled).includes(query)) continue;
+      if (before.has(row.id)) continue;
+      const found = choice(row);
+      if (!requested && !normalizeChoice(row.title.trim() || untitled).includes(query) && !normalizeChoice(found.key ?? "").includes(query)) continue;
       if (!requested && skipped++ < offset) continue;
-      rows.push(row);
-      if (!requested && rows.length > relationWindowSize) {
-        return {
-          databaseId,
-          title: targetSchema?.type === "schema" ? targetSchema.database?.title : undefined,
-          rows: rows.slice(0, relationWindowSize),
-          more: true,
-          canCreate,
-          prerequisites,
-        };
-      }
+      rows.push(found);
+      if (!requested && rows.length > relationWindowSize) return window(true);
     }
-    if (page.length < scanSize) break;
+    if (page.length < scanSize) return window(false);
     after = page.at(-1)!.id;
   }
-  return { databaseId, title: targetSchema?.type === "schema" ? targetSchema.database?.title : undefined, rows, more: false, canCreate, prerequisites };
 }

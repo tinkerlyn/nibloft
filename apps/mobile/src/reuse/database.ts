@@ -85,6 +85,7 @@ export {
   THIS_PAGE,
   FILTER_MAX_ROWS,
   VIEW_FILTER_MAX_ROWS,
+  filterText,
   firstOperator,
   isExactFilter,
   madeExact,

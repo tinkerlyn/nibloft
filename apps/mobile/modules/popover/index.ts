@@ -17,6 +17,8 @@ export type PopoverListItem = {
   symbol?: string;
   disabled?: boolean;
   hint?: string;
+  /** What VoiceOver says instead of the title. */
+  spoken?: string;
 };
 
 export type PopoverIconItem = {

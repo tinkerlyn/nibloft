@@ -5,7 +5,7 @@ import { useAccountPreferences, useAccountPresentation } from "../../../account/
 import { intlLocale, type CellValue, type DatabaseProperty, type DateValue } from "../../../reuse/database";
 import { nativePageId } from "../../../sync/native";
 import type { RelatedRowDraft } from "../../model";
-import { normalizeChoice, relationWindowSize } from "../../model/relationChoices";
+import { choiceNames, normalizeChoice, relationWindowSize } from "../../model/relationChoices";
 import { AdvancedCellContext } from "../advanced/context";
 import { dateDraft, dateValue } from "../advanced/date";
 import { personChoices, personName, usePersonDirectory } from "../advanced/people";
@@ -136,7 +136,7 @@ export function PopoverCellEditor({ prop, value, format, rowTitle, editorRef, co
       const title = query.trim();
       const linked: PopoverListItem[] = (existing?.rows ?? []).map((row) => ({
         id: row.id,
-        title: row.title.trim() || untitled,
+        ...choiceNames(row, untitled),
         selected: selected.includes(row.id),
         symbol: "doc.text",
       }));
@@ -144,7 +144,7 @@ export function PopoverCellEditor({ prop, value, format, rowTitle, editorRef, co
         .filter((row) => !selected.includes(row.id))
         .map((row) => ({
           id: row.id,
-          title: row.title.trim() || untitled,
+          ...choiceNames(row, untitled),
           selected: false,
           symbol: "doc.text",
           disabled: full,
