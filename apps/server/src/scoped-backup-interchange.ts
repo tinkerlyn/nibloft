@@ -11,17 +11,19 @@ import {
   t,
   valueSchema,
   type CellValue,
+  type DatabaseRow,
   type FileInterchangeEntry,
   type PropertyType,
   type ProseMirrorNode,
 } from "@nibloft/shared";
 import { z } from "zod";
 import yazl from "yazl";
-import { listProperties } from "./databases.js";
+import { listProperties, wholeOrNothing } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { filePageBodies, pages, surfaceItems } from "./db/schema.js";
 import { csvField, exportJson, safeName } from "./export.js";
 import { isAttachmentId } from "./files.js";
+import { addKeys } from "./item-keys.js";
 import { IMPORT_MAX_ROWS } from "./import.js";
 import { frontMatter, toMarkdown } from "./markdown.js";
 import { scopedDocument } from "./scoped-backup-document.js";
@@ -133,16 +135,29 @@ function surfaceProjection(db: DbLike, page: Page, date: string) {
 
 function databaseProjection(db: DbLike, page: Page, children: Page[]) {
   if (!uuid.safeParse(page.id).success || children.length > IMPORT_MAX_ROWS || children.some(({ id }) => !uuid.safeParse(id).success)) throw unsupported();
-  const properties = listProperties(db, page.id).filter(({ type }) => portableColumns.has(type));
+  const all = listProperties(db, page.id);
+  const names = all.filter(({ type }) => portableColumns.has(type)).map(({ name }) => name);
+  // An ID column goes as the texts it shows. One named like another column stays out: it must not make the backup fail.
+  const ids = all.filter(({ type, name }, i) => type === "unique_id" && !names.includes(name) && all.findIndex((p) => p.type === type && p.name === name) === i);
+  const properties = all.filter((p) => portableColumns.has(p.type) || ids.includes(p));
+  const shown = children.map((row) => ({ id: row.id, values: (row.props ?? {}) as DatabaseRow["values"], keys: undefined as DatabaseRow["keys"] }));
+  // The archive is its owner's: the space with every row of it.
+  addKeys(
+    db,
+    ids,
+    shown,
+    wholeOrNothing(() => true),
+  );
   if (properties.filter(({ type }) => type === "title").length !== 1 || new Set(properties.map(({ name }) => name)).size !== properties.length)
     throw unsupported();
   properties.sort((a, b) => Number(b.type === "title") - Number(a.type === "title"));
   // The formatter uses the option labels of this database. No names, relations, lookups or formulas are resolved.
   const lookup = { people: {}, related: {}, rollupTargets: {} } as Parameters<typeof exportJson>[2];
   const csv = [properties.map(({ name }) => name)];
-  const rows = children.map((row) => {
+  const rows = children.map((row, i) => {
     const values = properties.map((prop) => {
       let value: CellValue = row.title;
+      if (prop.type === "unique_id") return exportJson(prop, shown[i]!.values[prop.id] ?? null, lookup, shown[i]!.keys?.[prop.id]);
       if (prop.type !== "title") {
         const parsed = valueSchema(prop.type).safeParse(row.props?.[prop.id] ?? null);
         if (!parsed.success) throw unsupported();

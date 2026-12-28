@@ -17,7 +17,10 @@ const BOOLEAN_WORDS = new Set([
 ]);
 
 /** Parses CSV (RFC 4180), guessing the separator (",", ";" from French spreadsheets, or tab). */
-export function parseCsv(text: string): string[][] {
+export const parseCsv = (text: string): string[][] => parseCsvLines(text).map(({ cells }) => cells);
+
+/** With the number each line has in a spreadsheet, from 1: empty lines count, line breaks inside a cell don't. */
+export function parseCsvLines(text: string): { cells: string[]; line: number }[] {
   const src = text.replace(/^﻿/, "");
   const firstLine = src.slice(0, src.search(/\r?\n|$/));
   const count = (c: string) => firstLine.split(c).length;
@@ -42,7 +45,7 @@ export function parseCsv(text: string): string[][] {
     } else field += c;
   }
   if (field !== "" || row.length) (row.push(field), rows.push(row));
-  return rows.filter((r) => r.some((f) => f.trim() !== ""));
+  return rows.map((cells, i) => ({ cells, line: i + 1 })).filter(({ cells }) => cells.some((f) => f.trim() !== ""));
 }
 
 const IMPORTABLE = new Set([
@@ -75,6 +78,8 @@ export interface ImportPlan {
   cut: { row: number; column: string; length: number; most: number }[];
   /** Cells that name several people or rows for a column that takes one: the row's number from 0, the column's name. */
   several: { row: number; column: string }[];
+  /** With `keepKeys`: the ID columns the file has a column for, and what it says in them: the row's number from 0, the text. */
+  keys: { column: DatabaseProperty; cells: { row: number; key: string }[] }[];
 }
 
 /** Adds the rows or the pages of an import one by one. Prepared once: preparing it takes longer than running it. */
@@ -100,14 +105,15 @@ export function planImport(
   /**
    * canLink: whether the user may fill a relation column (sees the other database, may edit it for two-way links).
    * namedOnly: a second column of the same name and cells without a column name are ignored and named as such.
+   * keepKeys: what the file says in ID columns are the keys its rows are to have. Otherwise these columns are ignored.
    */
-  opts: { createColumns: boolean; namedOnly?: boolean; canLink: (prop: DatabaseProperty) => boolean },
+  opts: { createColumns: boolean; namedOnly?: boolean; keepKeys?: boolean; canLink: (prop: DatabaseProperty) => boolean },
 ): ImportPlan {
   const [header = [], ...lines] = csv;
   const byName = new Map(properties.map((p) => [p.name.trim().toLowerCase(), p]));
   const title = properties.find((p) => p.type === "title")!;
   const titleIndex = header.findIndex((h) => h.trim().toLowerCase() === title.name.trim().toLowerCase());
-  const plan: ImportPlan = { newColumns: [], ignored: [], options: new Map(), rows: [], cut: [], several: [] };
+  const plan: ImportPlan = { newColumns: [], ignored: [], options: new Map(), rows: [], cut: [], several: [], keys: [] };
   const titleAt = titleIndex >= 0 ? titleIndex : 0;
   const imported = lines.slice(0, IMPORT_MAX_ROWS);
 
@@ -132,6 +138,10 @@ export function planImport(
     if (prop && prop.type !== "title" && !taken.has(prop)) {
       taken.add(prop);
       if (IMPORTABLE.has(prop.type)) return prop;
+      if (opts.keepKeys && prop.type === "unique_id") {
+        plan.keys.push({ column: prop, cells: [] });
+        return prop;
+      }
       plan.ignored.push(prop.name);
       return null;
     }
@@ -223,7 +233,9 @@ export function planImport(
       if (!target || !raw) continue;
       if (target === "rest") rest.push(`${names[i]}: ${raw}`);
       else if (target === "new") cells.get(i)!.push({ row: plan.rows.length, raw: cutAt(raw, 20000, names[i]!) });
-      else {
+      else if (target.type === "unique_id") {
+        plan.keys.find(({ column }) => column === target)!.cells.push({ row: plan.rows.length, key: raw });
+      } else {
         const value = convert(target, raw);
         if (target.type === "title") rowTitle = String(value ?? "");
         else if (value !== null) values[target.id] = value;

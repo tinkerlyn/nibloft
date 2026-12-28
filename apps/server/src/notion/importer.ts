@@ -34,7 +34,8 @@ import { checkFormula, listProperties, syncTwin } from "../databases.js";
 import { HttpError, notFound } from "../http.js";
 import { rowKeyText } from "@nibloft/shared/row-keys";
 import { fitLinks } from "../link-kinds.js";
-import { dropTakenNumbers, dropUnfitKeys, reserveNumbers, settleKeys } from "../item-keys.js";
+import { dropTakenNumbers, dropUnfitKeys, reserveKeyNumbers, reserveNumbers, settleKeys } from "../item-keys.js";
+import { mayWishKeys, takeKey } from "../wished-keys.js";
 import { spaceMoveRefusal } from "../page-editing.js";
 import { getPageMeta, nextPosition } from "../pages.js";
 import { reservedPageId } from "../page-ids.js";
@@ -673,6 +674,15 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
       const name = Object.values(database.properties).find((p) => p.id === notionPropId)?.name;
       const highest = (rowsByDb.get(key) ?? []).reduce((most, row) => Math.max(most, (name && row.properties[name]?.unique_id?.number) || 0), 0);
       await unlessOutOfReach(key, () => writeTo(dbId, (tx) => reserveNumbers(tx, dbId, prop.id, highest)));
+      const prefix = idPrefix(Object.values(database.properties).find((p) => p.id === notionPropId)?.unique_id?.prefix).toUpperCase();
+      if (!prop.config.numberBy || !prefix || !mayWishKeys(db, o.userId, dbId)) continue;
+      // Here each project counts for itself. Where one has the prefix of Notion's IDs as its key, its rows keep them.
+      const brought = (rowsByDb.get(key) ?? []).flatMap((row) => {
+        const number = name && row.properties[name]?.unique_id?.number;
+        const page = target.get(normId(row.id));
+        return number && page ? [{ id: page.id, number }] : [];
+      });
+      await unlessOutOfReach(key, () => writeTo(dbId, (tx) => reserveKeyNumbers(tx, dbId, prop.id, prefix, brought)));
     }
   }
   const linkColumns = (tx: DbLike, dbId: string) => listProperties(tx, dbId).filter((p) => p.type === "relation" && p.config.role);
@@ -686,10 +696,13 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
         const d = items.get(item.databaseId) as Extract<Item, { kind: "database" }>;
         const cols = columns.get(item.databaseId)!;
         const values: Record<string, CellValue> = {};
+        const keys: [prop: DatabaseProperty, key: string][] = [];
         for (const [name, value] of Object.entries(item.page.properties)) {
           const schema = d.database.properties[name];
           const prop = schema && cols.get(schema.id);
           if (!schema || !prop || prop.type === "title") continue;
+          if (prop.type === "unique_id" && prop.config.numberBy && value.unique_id?.number)
+            keys.push([prop, `${idPrefix(value.unique_id.prefix)}-${value.unique_id.number}`]);
           const v = await cellValue(schema, value, prop, {
             snapshot: snapshots.get(item.databaseId)!.get(schema.id),
             relationIds: async () =>
@@ -727,6 +740,8 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
           for (const { prop, target } of fitLinks(tx, dbId, row.id, kinds, before, kept)) refusedLinks.push({ id, dbId, prop, to: target });
           const unfit = dropUnfitKeys(tx, dbId, row.id, kept);
           tx.update(pages).set({ props: kept }).where(eq(pages.id, row.id)).run();
+          if (keys.length && mayWishKeys(tx, o.userId, dbId))
+            for (const [prop, key] of keys) if (takeKey(tx, dbId, prop, row.id, kept, key) === "taken") taken.push(prop.id);
           for (const prop of kinds) {
             if (imported.has(prop.id)) syncTwin(tx, prop, row.id, (before[prop.id] as string[]) ?? [], (kept[prop.id] as string[]) ?? []);
           }
@@ -735,7 +750,7 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
         });
         for (const propId of [...taken, ...unfit]) {
           const prop = [...cols.values()].find((p) => p.id === propId)!;
-          note(taken.includes(propId) ? "numberTaken" : "projectKey", at(id, { item: prop.name, info: rowKeyText(prop.config, values[propId]) }));
+          note(taken.includes(propId) ? "numberTaken" : "projectKey", at(id, { item: prop.name, info: keys.find(([p]) => p.id === propId)?.[1] ?? rowKeyText(prop.config, values[propId]) }));
         }
       });
     job.done++;
@@ -1045,6 +1060,9 @@ export function pageTitle(page: NotionPage): string {
   return plainText(title?.title);
 }
 
+/** The prefix of Notion's IDs as Nibloft takes it: letters, digits and _. */
+const idPrefix = (prefix?: string | null) => (prefix ?? "").replace(/[^\p{L}\p{N}_]/gu, "").slice(0, 20);
+
 /** Column types that need nothing else than their own settings. */
 function plainColumn(p: NotionPropertySchema, note: (what: string, info?: string) => void): { type: PropertyType; config: PropertyConfig } | null {
   switch (p.type) {
@@ -1055,8 +1073,7 @@ function plainColumn(p: NotionPropertySchema, note: (what: string, info?: string
     case "phone_number":
       return { type: "phone", config: {} };
     case "unique_id": {
-      // Nibloft's prefixes are letters, digits and _.
-      const prefix = (p.unique_id?.prefix ?? "").replace(/[^\p{L}\p{N}_]/gu, "").slice(0, 20);
+      const prefix = idPrefix(p.unique_id?.prefix);
       return { type: "unique_id", config: prefix ? { prefix } : {} };
     }
     case "number": {

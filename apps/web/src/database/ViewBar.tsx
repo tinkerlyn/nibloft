@@ -44,6 +44,7 @@ import {
   boardGroupProp,
   orderedColumns,
 } from "@nibloft/shared";
+import type { KeyImportPreview } from "@nibloft/shared/row-keys";
 import { Popover } from "./Popover";
 import { TemplatesMenu } from "./TemplatesMenu";
 import { AutomationsDialog } from "./Automations";
@@ -78,6 +79,7 @@ const control =
 const menuItem = "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-neutral-100 dark:hover:bg-neutral-800";
 
 const NumberPer = lazy(() => import("./NumberPer"));
+const KeyImport = lazy(() => import("./KeyImport"));
 
 /** View tabs, and the buttons that set the filters, sorts, groups and visible properties of the current view. */
 export function ViewBar({
@@ -109,6 +111,7 @@ export function ViewBar({
   const [automations, setAutomations] = useState(false);
   const mobile = useIsMobile();
   const [numbering, setNumbering] = useState<string | null>(null);
+  const [withKeys, setWithKeys] = useState<{ csv: string; preview: KeyImportPreview } | null>(null);
   const numbered = data.properties.find((p) => p.id === numbering && p.type === "unique_id");
   const config = view.config;
   const save = (patch: Partial<ViewConfig>) => actions?.updateView.mutate({ viewId: view.id, config: { ...config, ...patch } });
@@ -124,6 +127,19 @@ export function ViewBar({
   // A board's cards can be grouped too, in rows across its columns.
   const subGroupProp = view.type === "board" ? data.properties.find((p) => p.id === config.subGroupBy && p.id !== groupProp?.id && canGroupBy(p.type)) : undefined;
   const dateProp = view.type === "calendar" || view.type === "timeline" ? calendarDateProp(data.properties, config.dateProperty) : undefined;
+  const runImport = async (csv: string, keepKeys = false) => {
+    await importCsv(data.id, csv, keepKeys);
+    void actions?.refresh();
+  };
+  const startImport = async () => {
+    const csv = await chooseCsv();
+    if (csv === null) return;
+    // Keys of an ID column (WEB-7) can be kept, by people with full access: they are asked first.
+    const asks = data.role === "full" && data.properties.some((p) => p.type === "unique_id");
+    const preview = asks ? await api<KeyImportPreview>(`/databases/${data.id}/import/keys`, { method: "POST", body: { csv } }) : null;
+    if (preview?.kept) setWithKeys({ csv, preview });
+    else await runImport(csv);
+  };
   const tool = (on: boolean) =>
     `flex items-center gap-1 rounded px-1.5 py-1 hover:bg-neutral-100 dark:hover:bg-neutral-800 ${on ? "text-blue-600 dark:text-blue-400" : "text-neutral-500"}`;
 
@@ -220,6 +236,11 @@ export function ViewBar({
         </div>
       )}
       {menu?.kind === "templates" && <TemplatesMenu data={data} anchor={menu.anchor} onClose={close} newRow={newRow} />}
+      {withKeys && (
+        <Suspense fallback={null}>
+          <KeyImport preview={withKeys.preview} onImport={(keepKeys) => runImport(withKeys.csv, keepKeys)} onClose={() => setWithKeys(null)} />
+        </Suspense>
+      )}
       {automations && <AutomationsDialog data={data} onClose={() => setAutomations(false)} />}
       {menu?.kind === "more" && actions && (
         <Popover anchor={menu.anchor} onClose={close} width={editable ? 300 : 260}>
@@ -238,9 +259,7 @@ export function ViewBar({
               className={menuItem}
               onClick={() => {
                 close();
-                void importCsv(data.id).then((done) => {
-                  if (done) void actions.refresh();
-                });
+                void startImport().catch(toastError);
               }}
             >
               <Upload size={14} /> {t("view.importCsv")}
@@ -578,30 +597,29 @@ function SortEditor({ properties, sorts, onChange }: { properties: DatabasePrope
   );
 }
 
-/** Asks for a CSV file and adds its rows to the database. */
-function importCsv(databaseId: string): Promise<boolean> {
-  return new Promise((resolve) => {
+/** Asks for a CSV file; null when none is chosen. */
+function chooseCsv(): Promise<string | null> {
+  return new Promise((resolve, reject) => {
     const input = document.createElement("input");
     input.type = "file";
     input.accept = ".csv,text/csv,text/plain";
-    input.onchange = async () => {
+    input.onchange = () => {
       const file = input.files?.[0];
-      if (!file) return resolve(false);
-      try {
-        const res = await api<{ imported: number; createdColumns: string[]; ignoredColumns: string[] }>(`/databases/${databaseId}/import`, {
-          method: "POST",
-          body: { csv: await file.text() },
-        });
-        const lines = [t("import.done", { count: res.imported })];
-        if (res.createdColumns.length) lines.push(t("import.created", { names: res.createdColumns.join(", ") }));
-        if (res.ignoredColumns.length) lines.push(t("import.ignored", { names: res.ignoredColumns.join(", ") }));
-        toast({ text: lines.join("\n") });
-        resolve(true);
-      } catch (e) {
-        toastError(e);
-        resolve(false);
-      }
+      if (file) file.text().then(resolve, reject);
+      else resolve(null);
     };
     input.click();
   });
+}
+
+/** Adds the rows of a CSV file to the database, and says what became of its columns. */
+async function importCsv(databaseId: string, csv: string, keepKeys: boolean) {
+  const res = await api<{ imported: number; createdColumns: string[]; ignoredColumns: string[] }>(`/databases/${databaseId}/import`, {
+    method: "POST",
+    body: { csv, keepKeys },
+  });
+  const lines = [t("import.done", { count: res.imported })];
+  if (res.createdColumns.length) lines.push(t("import.created", { names: res.createdColumns.join(", ") }));
+  if (res.ignoredColumns.length) lines.push(t("import.ignored", { names: res.ignoredColumns.join(", ") }));
+  toast({ text: lines.join("\n") });
 }

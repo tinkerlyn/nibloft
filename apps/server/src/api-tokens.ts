@@ -195,7 +195,7 @@ const ACTIONS: Record<string, AgentAction> = {
 
 /** What a successful request made with a token changed, or null when it only read. */
 export function agentAction(method: string, route: string | undefined): AgentAction | null {
-  if (!route || method === "GET" || method === "HEAD" || route === "/api/databases/:id/query") return null;
+  if (!route || method === "GET" || method === "HEAD" || ["/api/databases/:id/query", "/api/databases/:id/import/keys"].includes(route)) return null;
   return ACTIONS[`${method} ${route}`] ?? (route.startsWith("/api/databases/") ? "database.update" : null);
 }
 

@@ -968,7 +968,8 @@ export function checkFormula(properties: DatabaseProperty[], propId: string | nu
  * unknown or computed column, wrong type, unknown option, unknown person, file of another page.
  */
 export class InvalidDatabaseCell extends HttpError {
-  constructor(readonly propertyId: string, code: string, message: string) {
+  /** `rowId`: the row, where a write is about several. */
+  constructor(readonly propertyId: string, code: string, message: string, readonly rowId?: string) {
     super(400, code, message);
   }
 }
