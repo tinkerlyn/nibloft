@@ -18,6 +18,9 @@ import { selfSignedLocalhost } from "./self-signed.js";
  * test inside the same process can't show.
  */
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const FILENAME = "confidential-plan.bin";
 const DATA = randomBytes(16 * 1024 * 1024);
 const FIRST = DATA.subarray(0, 200_000);

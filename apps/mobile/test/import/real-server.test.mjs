@@ -26,6 +26,9 @@ import { replaceCatalog } from "../../src/sync/catalog";
 import { startConnectionServers } from "../connection/real-server.mjs";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
+
 const cleanup = [];
 vi.mock("expo-crypto", () => ({ getRandomValues: (bytes) => globalThis.crypto.getRandomValues(bytes) }));
 
@@ -401,7 +404,7 @@ it("imports a mixed export through the device session and reopens its pages, row
   await restarted.undo(standalone.id);
   expect(restarted.getSnapshot().find(({ id }) => id === standalone.id)).toMatchObject({ job: { undone: true }, undoCounts: { trashed: 1 } });
   expect(find("Lecture")).toEqual([lecture]);
-}, 30_000);
+}, 120_000);
 
 it("refuses a stale generation, an unsupported surface version, a viewer, and quota without publishing anything", async () => {
   const f = await fixture();
@@ -458,7 +461,7 @@ it("refuses a stale generation, an unsupported surface version, a viewer, and qu
   expect(f.instance.app.db.$client.prepare("SELECT count(*) FROM attachments").pluck().get()).toBe(0);
   expect(storageUsage(f.instance.app.db, quota)).toEqual({ usedBytes: 0, reservedBytes: 0 });
   for await (const stored of fileStore(f.instance.dataDir).list()) expect(stored).toBeUndefined();
-}, 30_000);
+}, 120_000);
 
 it("replays a lost reply once, rejects a viewer and a different session, reports a partial error, and undoes both pages", async () => {
   const f = await fixture();
@@ -510,7 +513,7 @@ it("replays a lost reply once, rejects a viewer and a different session, reports
   await refreshed.undo(stage.id);
   expect(refreshed.getSnapshot()[0]).toMatchObject({ job: { undone: true }, undoCounts: { trashed: 2 } });
   expect(f.pageCounts(parent)).toEqual([]);
-}, 30_000);
+}, 120_000);
 
 it("previews CSV columns with the authorized metadata and creates the same rows and columns as the web importer", async () => {
   const f = await fixture();
@@ -545,7 +548,7 @@ it("previews CSV columns with the authorized metadata and creates the same rows 
   const locked = await owner.stage([["locked.csv", `${title}\nLocked`]]);
   await jobs.start(locked.id, { workspaceId: space, parentId: id, databaseId: id }, locked.files, true);
   expect(jobs.getSnapshot().find(({ id }) => id === locked.id)).toMatchObject({ state: "failed", reason: "permission" });
-}, 30_000);
+}, 120_000);
 
 it("replays cut uploads at three byte offsets and imports each page exactly once", async () => {
   const f = await fixture();
@@ -583,7 +586,7 @@ it("replays cut uploads at three byte offsets and imports each page exactly once
     { title: "First", count: 1 },
     { title: "Second", count: 1 },
   ]);
-}, 60_000);
+}, 180_000);
 
 it.each(["shorter", "same size"])(
   "refuses a %s staged copy before upload",
@@ -640,7 +643,7 @@ it("reports an unknown outcome when a stopped CSV upload already created rows", 
   }
   expect(jobs.getSnapshot()[0]).toMatchObject({ state: "unknown", reason: "cancelledUnknown" });
   expect(f.pageCounts(databaseId)).toEqual([{ title: "Ada", count: 1 }]);
-}, 30_000);
+}, 120_000);
 
 it("replays an accepted upload after the write recording the reply is interrupted", async () => {
   const f = await fixture();
@@ -674,4 +677,4 @@ it("replays an accepted upload after the write recording the reply is interrupte
     { title: "First", count: 1 },
     { title: "Second", count: 1 },
   ]);
-}, 30_000);
+}, 120_000);

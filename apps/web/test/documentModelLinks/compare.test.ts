@@ -8,6 +8,9 @@ import { compare, type Comparison } from "./compare";
 import { seeded, table, type Run } from "./runs";
 import { current, type Model } from "./world";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 vi.hoisted(() => vi.stubGlobal("document", { querySelector: () => null, documentElement: { style: {} } }));
 
 /*

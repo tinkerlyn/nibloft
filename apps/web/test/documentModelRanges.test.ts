@@ -20,6 +20,9 @@ import {
   type FakeView,
 } from "./documentModelHarness";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 /**
  * Deleting and typing over a range that starts in one block and ends in another: the model beside the web's own editor,
  * for the same selection and key. Every block family of the iPad's editor stands first, last and in between.

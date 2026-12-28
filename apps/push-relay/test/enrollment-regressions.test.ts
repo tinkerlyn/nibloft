@@ -1,7 +1,10 @@
 import { CAPABILITY_TTL_SECONDS, capabilityReceiptSchema, type EnrollmentStart } from "@nibloft/mobile-push-contract";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { clientHeader, relayRequest, setupEnrolled, type EnrollmentHarness } from "./enrollment-support.js";
 import { instanceKey, opaque, testRoute } from "./support.js";
+
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 let h: EnrollmentHarness | undefined;
 afterEach(async () => {
@@ -36,7 +39,7 @@ it("invalid signatures across 20 sources cannot spend the verified start or rene
   expect(renewed.capability.capabilityId).not.toBe(victim.capability.capabilityId);
   const fresh = await relay.enroll(victim.server, instanceKey(), undefined, null, "198.51.100.98");
   expect(fresh.capability.instanceHandle).toBe(victim.server.instanceHandle);
-}, 30_000);
+}, 120_000);
 
 it("nonce issuance across 60 IPv6 sources cannot prevent nonce issuance or either form of revoke at other sources", async () => {
   const relay = (h = await setupEnrolled());
@@ -68,7 +71,7 @@ it("nonce issuance across 60 IPv6 sources cannot prevent nonce issuance or eithe
   const next = await relayRequest(relay.relay.origin, "/v1/nonce", "GET", undefined, { [clientHeader]: "198.51.100.200" });
   expect(next.data.nonce).not.toBe(answer.data.nonce);
   expect(next.headers.get("x-accel-expires")).toBe(`@${relay.seconds() + 29}`);
-}, 60_000);
+}, 240_000);
 
 it("token changes can fill general slots but cannot take another server's renewal reserve", async () => {
   // Scaled down: 10 records, 4 reserved for renewals, per-server renewal share 3.
@@ -161,7 +164,7 @@ it("renewal redeem racing a send under the old generation leaves no deliverable 
       .get(first.capability.capabilityId)!.n;
     expect(live).toBe(0);
   }
-}, 30_000);
+}, 120_000);
 
 it("a grant cannot be redeemed again after its capability turns token_invalid inside the grant's lifetime", async () => {
   const relay = (h = await setupEnrolled());

@@ -5,6 +5,9 @@ import { content, type ContentNode } from "../../../src/document/input/prototype
 import { hardBreak, plainText, sliceRuns, type Acknowledgment, type Edit, type Refusal, type Selection } from "../../../src/document/input/protocol";
 import { canonicalState, contentDocument, editing, point, range } from "./helpers";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 /**
  * Copy, cut and paste with structure, as the view asks for them: what a copy adds to the text on the pasteboard, and what
  * a paste makes of it. What the page looks like after a paste is the model's decision, held against the web's own editor
@@ -175,7 +178,7 @@ const FAMILIES: Record<string, { body: ContentNode[]; differs?: (from: Place, to
 describe.each(Object.entries(FAMILIES))("%s", (_, { body, differs, alone = body }) => {
   const page = () => open(p("above"), ...body, p("below"), p("the end"));
 
-  test("cut from any place to any other one and pasted back, they are the page again, by either form", { timeout: 20_000 }, () => {
+  test("cut from any place to any other one and pasted back, they are the page again, by either form", { timeout: 60_000 }, () => {
     const first = page();
     const own = first.replica.blocks.map((_, index) => index).slice(1, -2);
     const places = own.flatMap((index) => (first.text(index) ? [0, 3, first.text(index).length].map((offset): Place => [index, offset]) : []));

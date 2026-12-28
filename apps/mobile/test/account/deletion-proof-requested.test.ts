@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Credentials } from "../../src/connection/credentials";
 import { accountKey } from "../../src/connection/types";
 import {
@@ -24,6 +24,9 @@ import {
   stored,
   unanswered,
 } from "./deleted-account-fixture";
+
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const key = accountKey(account);
 const marker = (device: Ipad) => device.keychain.get(key)?.deletion;

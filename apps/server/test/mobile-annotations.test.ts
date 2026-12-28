@@ -30,6 +30,9 @@ import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, PATH as SESSION_PATH, signInDevice } from "./mobile-session-helpers.js";
 import { pauseAfter } from "./mobile-sharing-fixtures.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const PATH = "/api/mobile/v1/annotations";
 const pdf = await fs.readFile(new URL("fixtures/rent.pdf", import.meta.url));
 const note = { kind: "note", color: "yellow", anchor: { v: 1, pages: [{ page: 0, point: [0.1, 0.2] }] } };

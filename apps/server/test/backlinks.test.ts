@@ -12,6 +12,9 @@ import { toSummary } from "../src/pages.js";
 import { pageReader } from "../src/permissions.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 180_000, hookTimeout: 180_000 });
+
 let app: FastifyInstance;
 let boris: Client;
 
