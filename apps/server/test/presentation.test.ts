@@ -374,12 +374,14 @@ describe("live events", () => {
     };
     heard();
     ok(await put(boris, db.id, 0, doc([], { [budget.id]: on(kind, "bug") })));
-    expect(heard()).toEqual([[{ type: "presentation", pageId: db.id, databaseId: db.id }], [{ type: "presentation", pageId: row, databaseId: db.id }], []]);
+    // The views too: the column with a condition is put into them as hidden.
+    const views = { type: "database", pageId: db.id };
+    expect(heard()).toEqual([[views, { type: "presentation", pageId: db.id, databaseId: db.id }], [{ type: "presentation", pageId: row, databaseId: db.id }], []]);
     // What changed is about a project Eve can't read: a message would tell her that something is hidden.
     ok(await put(boris, db.id, 1, doc([layout("x", [text()], on(project, secret))], { [budget.id]: on(kind, "bug") })));
     expect(heard()).toEqual([[{ type: "presentation", pageId: db.id, databaseId: db.id }], [], []]);
     ok(await put(boris, db.id, 2, null));
-    expect(heard().map((got) => got.length)).toEqual([1, 1, 0]);
+    expect(heard()).toEqual([[views, { type: "presentation", pageId: db.id, databaseId: db.id }], [{ type: "presentation", pageId: row, databaseId: db.id }], []]);
     // A refused one changes nothing.
     expect((await put(boris, db.id, 2, null)).statusCode).toBe(409);
     expect(heard()).toEqual([[], [], []]);

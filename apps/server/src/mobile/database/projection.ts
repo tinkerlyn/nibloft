@@ -364,7 +364,7 @@ export function projectDatabase(
   if (!slice) {
     const numbers = new Map<string, { column: DatabaseProperty; number: CellValue }>();
     const named = Object.entries(
-      namedInFilters(db, properties, views, canRead, result.related, owner?.pageId, (id, column, number) => numbers.set(id, { column, number })),
+      namedInFilters(db, properties, views, canRead, result.related, owner?.pageId, [], (id, column, number) => numbers.set(id, { column, number })),
     );
     if (relatedCount + named.length > MAX_ROWS) tooLarge();
     for (const [id, { keys, ...label }] of named) {

@@ -87,7 +87,7 @@ const update = (document: PresentationDocument | null, presentation: string | { 
   dependsOn: typeof presentation === "string" ? [] : [presentation.commandId],
 });
 
-it("puts the document into every copy of the database, null when there is none, and sends only it when it changes", async () => {
+it("puts the document into every copy of the database, null when there is none, and sends it and the views it changes, and nothing else", async () => {
   const read = deviceDatabase(app, headers);
   const host = await owner.createPage(made.workspaceId, "Host");
   const placement = { databaseId: made.db, pageId: host, blockId: "block" };
@@ -95,17 +95,22 @@ it("puts the document into every copy of the database, null when there is none, 
   for (const selector of [{ databaseId: made.db }, { databaseId: made.db, rowId: made.item }] as Record<string, string>[]) {
     expect(frameOf((await collect(read, selector)).frames)).toEqual({ type: "presentation", databaseId: made.db, version: 0, document: null });
   }
-  const linked = await read("projection", placement);
-  if (linked.statusCode === 200) expect(linked.body).toContain('"type":"presentation"');
+  const standard = { type: "presentation", databaseId: made.db, version: 0, document: null };
+  expect(frameOf((await collect(read, placement)).frames)).toEqual(standard);
   const copy = await collect(read, { databaseId: made.db });
   const document = shownFor(made.open, made.secret);
   ok(await browser(0, document));
   const { changes, cursor } = responsePage(await read("changes", { databaseId: made.db }, copy.page.cursor));
-  expect(changes).toEqual([{ op: "upsert", key: "presentation", frame: { type: "presentation", databaseId: made.db, version: 1, document } }]);
+  /** The column with the condition stands in both views as hidden, and leaves them again. */
+  const viewIn = (list: typeof changes) => list.flatMap((change) => (change.op === "upsert" && change.frame.type === "view" ? [change.frame.view.config.columns] : []));
+  const rest = (list: typeof changes) => list.filter((change) => change.op !== "upsert" || change.frame.type !== "view");
+  expect(rest(changes)).toEqual([{ op: "upsert", key: "presentation", frame: { type: "presentation", databaseId: made.db, version: 1, document } }]);
+  const hidden = { propertyId: made.note, hidden: true, auto: true };
+  expect(viewIn(changes)).toEqual([[hidden], [hidden]]);
   ok(await browser(1, null));
-  expect(responsePage(await read("changes", { databaseId: made.db }, cursor)).changes).toEqual([
-    { op: "upsert", key: "presentation", frame: { type: "presentation", databaseId: made.db, version: 2, document: null } },
-  ]);
+  const back = responsePage(await read("changes", { databaseId: made.db }, cursor)).changes;
+  expect(rest(back)).toEqual([{ op: "upsert", key: "presentation", frame: { type: "presentation", databaseId: made.db, version: 2, document: null } }]);
+  expect(viewIn(back)).toEqual([[], []]);
 });
 
 it("gives somebody with one row their part, and nothing at all when a hidden part changes", async () => {

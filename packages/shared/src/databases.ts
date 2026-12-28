@@ -264,20 +264,28 @@ export interface ViewColumn {
   propertyId: string;
   width?: number;
   hidden?: boolean;
+  /**
+   * Hidden by the server because the column has a condition ("show when Project is Web"), not by a person. It has no
+   * place of its own in the view, and goes away with the condition. Without `hidden` it means nothing: somebody has then
+   * put the column there.
+   */
+  auto?: boolean;
 }
 
 /** Orders the properties by the view settings; properties missing from the view come last. */
 export function orderedColumns(properties: readonly DatabaseProperty[], columns: readonly ViewColumn[] = []) {
   const byId = new Map(properties.map((p) => [p.id, p]));
   const out: { prop: DatabaseProperty; col: ViewColumn }[] = [];
+  const unplaced = new Map<string, ViewColumn>();
   for (const c of columns) {
     const p = byId.get(c.propertyId);
-    if (p) {
+    if (p && c.auto && c.hidden) unplaced.set(p.id, c);
+    else if (p) {
       out.push({ prop: p, col: c });
       byId.delete(p.id);
     }
   }
-  for (const p of byId.values()) out.push({ prop: p, col: { propertyId: p.id } });
+  for (const p of byId.values()) out.push({ prop: p, col: unplaced.get(p.id) ?? { propertyId: p.id } });
   // The title column always comes first.
   return out.sort((a, b) => Number(b.prop.type === "title") - Number(a.prop.type === "title"));
 }
@@ -321,7 +329,14 @@ export interface ViewConfig {
 export const viewConfigSchema = z
   .object({
     columns: z
-      .array(z.object({ propertyId: z.string().min(1), width: z.number().int().min(60).max(1200).optional(), hidden: z.boolean().optional() }))
+      .array(
+        z.object({
+          propertyId: z.string().min(1),
+          width: z.number().int().min(60).max(1200).optional(),
+          hidden: z.boolean().optional(),
+          auto: z.boolean().optional(),
+        }),
+      )
       .max(500)
       .optional(),
     calculations: z.record(z.string(), z.enum(CALC_FUNCTIONS)).optional(),

@@ -25,6 +25,7 @@ import {
 import { withStoredMeaning } from "@nibloft/shared/property-meanings";
 import { and, eq, max } from "drizzle-orm";
 import type { z } from "zod";
+import { startingColumns } from "./conditional-columns.js";
 import type { DbLike } from "./db/index.js";
 import { databaseProperties, databaseViews, pages } from "./db/schema.js";
 import { checkFormula, convertColumn, findView, listProperties, listRowPages, needsPageError, toRow, viewScope, wholeOrNothing } from "./databases.js";
@@ -37,6 +38,7 @@ import { requirePageRole } from "./permissions.js";
 import { requirePluginRequestPage, requirePlugins } from "./plugin-policy.js";
 import { workspaceScope } from "./policy.js";
 import { requireDatabase } from "./row-creation.js";
+import { storedPresentation } from "./stored-presentation.js";
 import { roleTwin } from "./subitems.js";
 
 type PluginTypeLookup = (pluginId: string, typeId: string) => unknown;
@@ -319,7 +321,8 @@ export function updateDatabaseView(db: DbLike, userId: string, databaseId: strin
 export function createDatabaseView(db: DbLike, userId: string, databaseId: string, id: string, input: z.infer<typeof createViewInput>) {
   const owner = input.owner ?? null;
   requireViewEditor(db, userId, databaseId, owner);
-  let config: Record<string, unknown> = {};
+  const columns = startingColumns(storedPresentation(db, databaseId).document);
+  let config: Record<string, unknown> = columns.length ? { columns } : {};
   if (input.duplicateOf) {
     // Any view of the database: a linked view may start from one of the original's. Another linked view's only for
     // those who can read the page showing it.

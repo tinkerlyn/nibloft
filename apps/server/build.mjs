@@ -1,4 +1,11 @@
+import fs from "node:fs";
 import { build } from "esbuild";
+
+const shared = "../../packages/shared";
+/** The entry points the shared package exports: an alias for the package's name alone would keep whatever follows it. */
+const entryPoints = Object.entries(JSON.parse(fs.readFileSync(new URL(`${shared}/package.json`, import.meta.url), "utf8")).exports)
+  .sort(([a], [b]) => b.length - a.length)
+  .map(([name, file]) => [`@nibloft/shared${name.slice(1)}`, `${shared}${file.slice(1)}`]);
 
 await build({
   entryPoints: ["src/index.ts", "src/files-move.ts", "src/sso-migrate.ts"],
@@ -9,11 +16,9 @@ await build({
   outdir: "dist",
   // Native modules and fastify plugins stay in node_modules.
   packages: "external",
-  // Workspace packages are TypeScript sources: bundle them. Each entry point a package exports needs its own line,
-  // because an alias replaces the package name and keeps whatever follows it.
+  // Workspace packages are TypeScript sources: bundle them.
   alias: {
-    "@nibloft/shared/server/database-evaluation": "../../packages/shared/src/database-evaluation-server.ts",
-    "@nibloft/shared": "../../packages/shared/src/index.ts",
+    ...Object.fromEntries(entryPoints),
     "@nibloft/mobile-push-contract": "../../packages/mobile-push-contract/src/index.ts",
     "@nibloft/surface": "../../packages/surface/src/index.ts",
   },
