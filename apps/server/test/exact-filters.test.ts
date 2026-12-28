@@ -126,6 +126,13 @@ describe("a filter on exact rows", () => {
     expect((await read(owner, tasks.id)).views[0]!.config.filters).toEqual([text]);
   });
 
+  it("exports a view filtered on oneself with the rows it shows", async () => {
+    const person = ok(await owner.post(`/api/databases/${tasks.id}/properties`, { name: "Assignee", type: "person" })).property;
+    await add(tasks.id, "Mine", { [person.id]: [await owner.id()] });
+    ok(await save({ filters: [{ propertyId: person.id, operator: "contains", value: "me" }] }));
+    expect(await shown()).toEqual(["Mine"]);
+  });
+
   it("shows no row for a sprint in the trash or gone, and names it like one that never was; restored, it is back", async () => {
     // Named by the filter alone: no cell has it.
     const unused = await add(sprints.id, "Unused");
