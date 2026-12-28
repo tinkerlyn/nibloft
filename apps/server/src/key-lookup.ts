@@ -1,11 +1,13 @@
 import { parseItemKey, rowKeyText } from "@nibloft/shared/row-keys";
 import type { DatabaseProperty, DatabaseRow, PageRole } from "@nibloft/shared";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
+import { scopeAllows } from "./api-tokens.js";
+import { canReadAs, type CanRead } from "./databases.js";
 import type { DbLike } from "./db/index.js";
-import { databaseProperties, itemKeys, pages } from "./db/schema.js";
-import { goesWithRow } from "./item-keys.js";
+import { itemKeys } from "./db/schema.js";
+import { goesWithRow, mayKnowFormerKey } from "./item-keys.js";
 import { narrowedToRow } from "./narrowing.js";
-import { databaseAccess, getPageRole, pageRolesForReaders } from "./permissions.js";
+import { getPageRole, memberWorkspaceIds, pageReader, pageRolesForReaders, pagesOutsideSpaces } from "./permissions.js";
 
 /**
  * Items by their keys (WEB-12, TASK-12): the one place that says what a key that somebody types finds, for that person.
@@ -14,8 +16,11 @@ import { databaseAccess, getPageRole, pageRolesForReaders } from "./permissions.
  * in its settings.
  *
  * A key finds an item its reader may read, judged by the role on the item. A key left behind by a former project is for
- * people with a role on the whole database, and for those who may read that project. Anything else is not found, like a
- * key that never existed: nothing is said about it, in the answer or by work that is only done for keys that exist.
+ * some of them only (`mayKnowFormerKey`). Anything else is not found, like a key that never existed.
+ *
+ * Keys are looked for among what the reader can reach, never among all there are: in the columns of databases they read as
+ * a whole, and else in the rows that are shared with them. So what others have neither takes a place under a limit, nor
+ * costs work that would show in the time of an answer.
  */
 
 export interface FoundKey {
@@ -29,7 +34,10 @@ export interface FoundKey {
   current: boolean;
 }
 
-/** Of the items whose number only begins with the one typed, at most so many are looked at for each search. */
+/**
+ * Of the items whose number only begins with the one typed, at most so many are looked at in the databases read as a whole.
+ * Each of them is the reader's to see.
+ */
 const LONGER_LOOKED_AT = 60;
 
 interface Candidate {
@@ -39,6 +47,10 @@ interface Candidate {
   projectId: string | null;
   pageId: string;
   current: number;
+  /** Of the item. */
+  parentId: string | null;
+  kind: string;
+  props: string | null;
 }
 
 interface Column {
@@ -47,10 +59,25 @@ interface Column {
   config: DatabaseProperty["config"];
 }
 
-const COLUMNS = sql.raw(
-  "k.property_id AS propertyId, k.key, k.number, k.project_id AS projectId, k.page_id AS pageId, k.current",
-);
-const list = (values: string[]) => sql`json_each(${JSON.stringify(values)}) AS wanted`;
+/**
+ * The ID columns of the databases in the spaces somebody has anything in (a page is in the space of its root), and the
+ * pages shared with them in other spaces than their own, rows of shared projects too. Both are more than they may read:
+ * the roles decide.
+ */
+function reach(db: DbLike, userId: string, databaseId: string | undefined) {
+  const spaces = memberWorkspaceIds(db, userId).filter((id) => scopeAllows(id));
+  const outside = JSON.stringify(pagesOutsideSpaces(db, userId, spaces));
+  const columns = db
+    .all<{ id: string; databaseId: string; config: string; workspaceId: string }>(sql`
+      SELECT c.id, c.database_id AS databaseId, c.config, d.workspace_id AS workspaceId
+        FROM pages d CROSS JOIN database_properties c ON c.database_id = d.id AND c.type = 'unique_id'
+       WHERE d.kind IN ('page', 'database') AND d.kind = 'database' ${databaseId ? sql`AND d.id = ${databaseId}` : sql.empty()}
+         AND d.workspace_id IN (SELECT value FROM json_each(${JSON.stringify(spaces)})
+                                UNION SELECT workspace_id FROM pages WHERE id IN (SELECT value FROM json_each(${outside})))`)
+    .filter(({ workspaceId }) => scopeAllows(workspaceId))
+    .map(({ id, databaseId, config }): Column => ({ id, databaseId, config: JSON.parse(config) as Column["config"] }));
+  return { columns, outside };
+}
 
 /**
  * `longer`: at most so many items besides, whose key begins with what was typed (WEB-1 finds WEB-10), by number.
@@ -59,59 +86,89 @@ const list = (values: string[]) => sql`json_each(${JSON.stringify(values)}) AS w
 export function findByKey(db: DbLike, userId: string, text: string, { longer = 0, databaseId }: { longer?: number; databaseId?: string } = {}): FoundKey[] {
   const typed = parseItemKey(text);
   if (!typed) return [];
-  const columns = db
-    .select({ id: databaseProperties.id, databaseId: databaseProperties.databaseId, config: databaseProperties.config })
-    .from(databaseProperties)
-    .where(and(eq(databaseProperties.type, "unique_id"), databaseId ? eq(databaseProperties.databaseId, databaseId) : undefined))
-    .all() as Column[];
+  const { columns, outside } = reach(db, userId, databaseId);
   const byId = new Map(columns.map((column) => [column.id, column]));
-  const all = columns.map(({ id }) => id);
-  /** The columns that show their numbers with the prefix typed. */
-  const plain = columns.flatMap(({ id, config }) => (!config.numberBy && config.prefix?.toUpperCase() === typed.prefix ? [id] : []));
-
-  const exactly = (ids: string[], key: string, currentOnly: boolean) =>
-    db.all<Candidate>(sql`
-      SELECT ${COLUMNS} FROM ${list(ids)} CROSS JOIN item_keys k ON k.property_id = wanted.value AND k.key = ${key}
-      WHERE k.page_id IS NOT NULL ${currentOnly ? sql`AND k.current = 1` : sql.empty()}`);
-  const exact = [...exactly(all, typed.key, false), ...exactly(plain, typed.number, true)].sort(
-    (a, b) => b.current - a.current || a.propertyId.localeCompare(b.propertyId),
+  const readsDatabase = pageReader(
+    db,
+    userId,
+    columns.map((column) => column.databaseId),
   );
+  /** The columns of databases read as a whole. */
+  const whole = new Set(columns.filter((column) => readsDatabase(column.databaseId)).map(({ id }) => id));
+  const canRead = canReadAs(db, userId);
 
-  const reader = readerOfKeys(db, userId, byId);
+  /** The keys of a text in the columns (`begins`: of the texts that begin with it), among what this person reaches. */
+  const look = (wanted: Column[], key: string, { current = false, begins = false }) => {
+    const match = begins ? sql`k.key > ${key} AND k.key < ${`${key}:`}` : sql`k.key = ${key}`; // ":" comes right after "9".
+    const found = (from: SQL, limit: SQL) =>
+      db.all<Candidate>(sql`
+        SELECT k.property_id AS propertyId, k.key, k.number, k.project_id AS projectId, k.page_id AS pageId, k.current,
+               p.parent_id AS parentId, p.kind, p.props
+          FROM ${from} CROSS JOIN pages p ON p.id = k.page_id
+         WHERE ${match} AND p.deleted_at IS NULL AND p.template = 0 ${current ? sql`AND k.current = 1` : sql.empty()}
+         ORDER BY length(k.key), k.key ${limit}`);
+    const ids = wanted.map(({ id }) => id);
+    const inWhole = JSON.stringify(ids.filter((id) => whole.has(id)));
+    const inPart = ids.filter((id) => !whole.has(id));
+    return [
+      // A database read as a whole gives all its rows: no role decides among them, so the limit can come first.
+      ...(inPart.length < ids.length
+        ? found(sql`json_each(${inWhole}) AS wanted CROSS JOIN item_keys k ON k.property_id = wanted.value`, begins ? sql`LIMIT ${LONGER_LOOKED_AT}` : sql.empty())
+        : []),
+      // Else from the rows that are theirs, all of them: the roles come after.
+      ...(inPart.length
+        ? found(
+            sql`json_each(${outside}) AS mine CROSS JOIN item_keys k INDEXED BY item_keys_page_idx
+                  ON k.page_id = mine.value AND k.property_id IN (SELECT value FROM json_each(${JSON.stringify(inPart)}))`,
+            sql.empty(),
+          )
+        : []),
+    ];
+  };
+  /** The columns that show their numbers with the prefix typed. */
+  const plain = columns.filter(({ config }) => !config.numberBy && config.prefix?.toUpperCase() === typed.prefix);
+  const candidates = (begins: boolean) => [...look(columns, typed.key, { begins }), ...look(plain, typed.number, { current: true, begins })];
+
+  /** A key the row has now, of the project it is in. Any other is a former one to somebody. */
+  const goes = (candidate: Candidate, key: Pick<Candidate, "key" | "number" | "projectId">) => {
+    const { id, config } = byId.get(candidate.propertyId)!;
+    const values = JSON.parse(candidate.props ?? "{}") as DatabaseRow["values"];
+    return config.numberBy ? goesWithRow(config.numberBy, values, key) : key.key === String(key.number) && values[id] === key.number;
+  };
+  const exact = candidates(false);
+  const further = longer > 0 ? candidates(true) : [];
+  // Former keys that aren't this person's to know go first, before anything else is looked up for them. At least one role
+  // is asked for, whether there is one to judge or not; all are judged at once, so that it is asked once.
+  const doubtful = new Set(
+    [...exact, ...further].filter((candidate) => !whole.has(candidate.propertyId) && !(candidate.current && goes(candidate, candidate))),
+  );
+  for (const projectId of new Set(doubtful.size ? [...doubtful].map(({ projectId }) => projectId ?? "") : [""])) canRead.page(projectId);
+  const known = (all: Candidate[]) => all.filter((candidate) => !doubtful.has(candidate) || mayKnowFormerKey(canRead, false, candidate.projectId));
+
+  const match = matcher(db, userId, byId, whole, canRead, goes);
   const found = new Map<string, FoundKey>();
-  // The role of each on its own, and of a missing page where there is none: a key that exists and one that doesn't are
-  // looked up with the same work.
-  if (!exact.length) getPageRole(db, userId, "");
-  for (const candidate of exact) {
+  for (const candidate of known(exact).sort((a, b) => b.current - a.current || a.propertyId.localeCompare(b.propertyId))) {
     if (found.has(candidate.pageId)) continue;
     const role = getPageRole(db, userId, candidate.pageId);
-    const match = role && reader(candidate, role);
-    if (match) found.set(match.id, match);
+    const item = role && match(candidate, role);
+    if (item) found.set(item.id, item);
   }
 
   if (longer > 0) {
-    // ":" comes right after "9".
-    const beginning = (ids: string[], key: string, currentOnly: boolean) =>
-      db.all<Candidate>(sql`
-        SELECT ${COLUMNS} FROM ${list(ids)} CROSS JOIN item_keys k ON k.property_id = wanted.value AND k.key > ${key} AND k.key < ${`${key}:`}
-        WHERE k.page_id IS NOT NULL ${currentOnly ? sql`AND k.current = 1` : sql.empty()}
-        ORDER BY length(k.key), k.key LIMIT ${LONGER_LOOKED_AT}`);
-    const candidates = [...beginning(all, typed.key, false), ...beginning(plain, typed.number, true)]
-      .sort((a, b) => a.number - b.number || b.current - a.current)
-      .slice(0, LONGER_LOOKED_AT);
+    const inOrder = known(further).sort((a, b) => a.number - b.number || b.current - a.current);
     const roleOn = pageRolesForReaders(
       db,
       [userId],
-      candidates.map(({ pageId }) => pageId),
+      inOrder.map(({ pageId }) => pageId),
     );
     let added = 0;
-    for (const candidate of candidates) {
+    for (const candidate of inOrder) {
       if (added >= longer) break;
       if (found.has(candidate.pageId)) continue;
       const role = roleOn(userId, candidate.pageId);
-      const match = role && reader(candidate, role);
-      if (match) {
-        found.set(match.id, match);
+      const item = role && match(candidate, role);
+      if (item) {
+        found.set(item.id, item);
         added++;
       }
     }
@@ -119,51 +176,35 @@ export function findByKey(db: DbLike, userId: string, text: string, { longer = 0
   return [...found.values()];
 }
 
-/** What a key is to this person, once they have a role on its item: the match, or null when it isn't theirs to know. */
-function readerOfKeys(db: DbLike, userId: string, columns: ReadonlyMap<string, Column>) {
-  const whole = new Map<string, boolean>();
-  const readsWhole = (databaseId: string) => {
-    let answer = whole.get(databaseId);
-    if (answer === undefined) whole.set(databaseId, (answer = databaseAccess(db, userId, databaseId)?.kind === "whole"));
-    return answer;
-  };
-  const projects = new Map<string, boolean>();
-  const readsProject = (projectId: string | null) => {
-    if (!projectId) return false;
-    let answer = projects.get(projectId);
-    if (answer === undefined) projects.set(projectId, (answer = getPageRole(db, userId, projectId) !== null));
-    return answer;
-  };
+/** What a key is to this person, once they have a role on its item: the match, or null when its column isn't theirs. */
+function matcher(
+  db: DbLike,
+  userId: string,
+  columns: ReadonlyMap<string, Column>,
+  whole: ReadonlySet<string>,
+  canRead: CanRead,
+  goes: (candidate: Candidate, key: Pick<Candidate, "key" | "number" | "projectId">) => boolean,
+) {
   return (candidate: Candidate, role: PageRole): FoundKey | null => {
     const column = columns.get(candidate.propertyId)!;
-    const item = db
-      .select({ props: pages.props })
-      .from(pages)
-      .where(and(eq(pages.id, candidate.pageId), eq(pages.parentId, column.databaseId), eq(pages.kind, "row"), eq(pages.template, false)))
-      .get();
-    if (!item) return null;
-    const values = (item.props ?? {}) as DatabaseRow["values"];
-    const all = readsWhole(column.databaseId);
+    if (candidate.parentId !== column.databaseId || candidate.kind !== "row") return null;
+    const all = whole.has(column.id);
     // A column that isn't sent to somebody with a part of the database says nothing to them.
     if (!all && !narrowedToRow(db, userId, column.databaseId, candidate.pageId, role).properties.some(({ id }) => id === column.id)) return null;
     const { numberBy } = column.config;
-    /** A key of a row's present project, or the number of a column that counts all its rows together. */
-    const present = (key: Pick<Candidate, "key" | "number" | "projectId">) =>
-      numberBy ? goesWithRow(numberBy, values, key) : key.key === String(key.number) && values[column.id] === key.number;
-    // Anything but the key the row has now, of the project it is in, is an old one to somebody.
-    if (!all && !(candidate.current && present(candidate)) && !readsProject(candidate.projectId)) return null;
+    const values = JSON.parse(candidate.props ?? "{}") as DatabaseRow["values"];
     const now = db
       .select({ key: itemKeys.key, number: itemKeys.number, projectId: itemKeys.projectId })
       .from(itemKeys)
       .where(and(eq(itemKeys.pageId, candidate.pageId), eq(itemKeys.propertyId, column.id), eq(itemKeys.current, true)))
       .get();
-    const shownKey = numberBy && now && now.key !== String(now.number) && (all || present(now) || readsProject(now.projectId)) ? now.key : undefined;
-    const shown = rowKeyText(column.config, values[column.id], shownKey);
+    const shownKey =
+      numberBy && now && now.key !== String(now.number) && (goes(candidate, now) || mayKnowFormerKey(canRead, all, now.projectId)) ? now.key : undefined;
     return {
       id: candidate.pageId,
       databaseId: column.databaseId,
       key: candidate.key.includes("-") ? candidate.key : `${column.config.prefix!.toUpperCase()}-${candidate.key}`,
-      shown,
+      shown: rowKeyText(column.config, values[column.id], shownKey),
       current: !!candidate.current,
     };
   };

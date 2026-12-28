@@ -91,7 +91,7 @@ export function getWorkspaceRole(db: DbLike, userId: string, workspaceId: string
 }
 
 /** The spaces a user is in, by themselves or through a group. */
-export function memberWorkspaceIds(db: Db, userId: string): string[] {
+export function memberWorkspaceIds(db: DbLike, userId: string): string[] {
   return db
     .selectDistinct({ id: effectiveWorkspaceMembers.workspaceId })
     .from(effectiveWorkspaceMembers)

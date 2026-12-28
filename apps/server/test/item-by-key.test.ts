@@ -3,6 +3,7 @@ import type { DatabaseRow, SearchResult } from "@nibloft/shared";
 import { parseItemKey, type KeyMatch } from "@nibloft/shared/row-keys";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { findByKey } from "../src/key-lookup.js";
 import { Client, inviteUser, makeApp, setupAdmin, usePartialDatabases } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
@@ -280,7 +281,157 @@ describe.each([
   });
 });
 
+describe("among many others", () => {
+  let emma: Client;
+  beforeEach(async () => {
+    emma = await inviteUser(app, boris, { name: "Emma", email: "emma@example.com", password: "password-emma" });
+  });
+
+  const raw = () => app.db.$client;
+  const share = async (pageId: string) => ok(await boris.put(`/api/pages/${pageId}/shares`, { userId: await emma.id(), role: "viewer" }));
+
+  /**
+   * Copies of a tracker that exists, rows and keys too, written straight into the tables: hundreds of them take long through
+   * the API.
+   */
+  function copies(databaseId: string, count: number) {
+    type Stored = Record<string, unknown>;
+    const all = (query: string, ...params: unknown[]) => raw().prepare(query).all(...params) as Stored[];
+    const insert = (table: string, row: Stored) => {
+      const columns = Object.keys(row);
+      raw().prepare(`INSERT INTO ${table} (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`).run(...Object.values(row));
+    };
+    const [database] = all("SELECT * FROM pages WHERE id = ?", databaseId);
+    const properties = all("SELECT * FROM database_properties WHERE database_id = ? AND type IN ('title', 'unique_id')", databaseId);
+    const rows = all("SELECT * FROM pages WHERE parent_id = ? AND kind = 'row'", databaseId);
+    const keys = all("SELECT k.* FROM item_keys k JOIN pages p ON p.id = k.page_id WHERE p.parent_id = ?", databaseId);
+    raw().transaction(() => {
+      for (let i = 0; i < count; i++) {
+        const ids = new Map([databaseId, ...rows.map((r) => r.id as string), ...properties.map((p) => p.id as string)].map((id) => [id, randomUUID()]));
+        insert("pages", { ...database, id: ids.get(databaseId) });
+        for (const property of properties) insert("database_properties", { ...property, id: ids.get(property.id as string), database_id: ids.get(databaseId) });
+        for (const row of rows) insert("pages", { ...row, id: ids.get(row.id as string), parent_id: ids.get(databaseId) });
+        for (const k of keys) insert("item_keys", { ...k, property_id: ids.get(k.property_id as string), page_id: ids.get(k.page_id as string) });
+      }
+    })();
+  }
+  /** A tracker of somebody else's, in a space of its own, with WEB-1 to WEB-`rows`; `count` of it in all. */
+  async function others(count: number, rows: number, prefix = "WEB") {
+    const theirs = ok(await boris.post("/api/workspaces", { name: `Elsewhere ${prefix}` })).workspace.id as string;
+    const tracker = await newDatabase("Theirs", theirs);
+    await column("unique_id", { prefix }, tracker, "No");
+    for (let i = 0; i < rows; i++) await add({}, "Theirs", tracker);
+    copies(tracker, count - 1);
+  }
+
+  it("finds the one row somebody has, however many rows with such keys come before it", async () => {
+    await switchOn();
+    let last = "";
+    for (let i = 0; i < 171; i++) last = (await add({ [project]: [web] })).id;
+    await share(last);
+    // Far more than 60 keys begin like it and come before it: WEB-10 to WEB-19, and WEB-100 to WEB-170.
+    expect(await keyed("web-1", emma)).toEqual([`${last}:WEB-171`]);
+    expect(await found("WEB-171", emma)).toEqual([`${last}:WEB-171`]);
+  }, 60_000);
+
+  it("gives the same answer and the same ten longer keys, whatever others have on the server", async () => {
+    await switchOn();
+    const mine: string[] = [];
+    for (let i = 0; i < 19; i++) mine.push((await add({ [project]: [web] })).id);
+    const answers = async () => [(await byKey("WEB-1")).body, (await boris.get("/api/search?q=WEB-1&kind=row")).body];
+    const before = await answers();
+    const wanted = [0, ...Array.from({ length: 10 }, (_, i) => i + 9)].map((i) => mine[i]);
+    expect((await keyed("WEB-1")).map((r) => r.split(":")[0])).toEqual(wanted);
+    // Another account's: Boris is taken out of the space they are in.
+    await others(300, 19);
+    raw().prepare("DELETE FROM workspace_members WHERE workspace_id IN (SELECT id FROM workspaces WHERE name = 'Elsewhere WEB')").run();
+    expect(await answers()).toEqual(before);
+  });
+
+  /** Every statement a lookup runs, with how many rows it gave. */
+  function statements<T>(work: () => T): { log: string[]; result: T } {
+    const prototype = Object.getPrototypeOf(raw().prepare("SELECT 1")) as Record<string, (...args: unknown[]) => unknown>;
+    const real = { all: prototype.all!, get: prototype.get!, run: prototype.run!, iterate: prototype.iterate! };
+    const log: string[] = [];
+    for (const [name, call] of Object.entries(real))
+      prototype[name] = function (this: { source: string }, ...args: unknown[]) {
+        const result = call.apply(this, args);
+        const rows = Array.isArray(result) ? result.length : name === "get" && result !== undefined ? 1 : 0;
+        log.push(`${rows} ${this.source.replace(/\s+/g, " ")}`);
+        return result;
+      };
+    try {
+      const result = work();
+      return { log, result };
+    } finally {
+      Object.assign(prototype, real);
+    }
+  }
+
+  it("does no work for a key of others that it wouldn't do for a key nobody has", async () => {
+    await switchOn();
+    const left = await add({ [project]: [web] });
+    await move(left.id, mobile);
+    const userId = await emma.id();
+    const asked = (text: string) => statements(() => findByKey(app.db, userId, text, { longer: 10 }));
+
+    // Somebody who can reach nothing: as many statements and rows, with hundreds of trackers that have the key or not.
+    const nothing = asked("TASK-9");
+    await others(300, 1, "TASK");
+    for (const text of ["TASK-1", "WEB-1", "APP-1"]) expect(asked(text), text).toEqual(nothing);
+
+    // Somebody with one row, in a space with many trackers that have the key: none of their keys or rows is read.
+    const own = await add({ [project]: [mobile] });
+    await share(own.id);
+    await column("unique_id", { prefix: "BUG" }, items, "Bug");
+    const shared = await newDatabase("Shared space tracker");
+    await column("unique_id", { prefix: "HID" }, shared, "No");
+    await add({}, "Hidden", shared);
+    copies(shared, 100);
+    const never = asked("HID-9");
+    expect(asked("HID-1")).toEqual(never);
+
+    // A former key of the row she has, of a project she can't read: as many statements as for a key nobody has.
+    await move(own.id, web);
+    const [former, unknown] = [asked("APP-2"), asked("APP-9")];
+    expect([former.result, unknown.result]).toEqual([[], []]);
+    expect(former.log.length).toBe(unknown.log.length);
+  });
+
+  it("finds a row by the key it was created with", async () => {
+    await switchOn();
+    const row = ok(await boris.post(url("/rows"), { values: { [project]: [web] }, keys: { [ref]: "WEB-7" } })).row as DatabaseRow;
+    expect(await found("web-7")).toEqual([`${row.id}:WEB-7`]);
+  });
+});
+
 describe("search", () => {
+  it("shows somebody with one row no text of a column they aren't sent", async () => {
+    await switchOn();
+    const emma = await inviteUser(app, boris, { name: "Emma", email: "emma@example.com", password: "password-emma" });
+    const note = (await column("text", {}, items, "Note")).id;
+    const item = await add({ [project]: [web], [note]: "Lighthouse" }, "Header");
+    ok(await boris.put(`/api/pages/${item.id}/shares`, { userId: await emma.id(), role: "viewer" }));
+    // The layout has the ID column for the other project only.
+    const document = { format: 1, layouts: [], properties: { [ref]: { propertyId: project, isAnyOf: [mobile] } } };
+    ok(await boris.put(url("/presentation"), { baseVersion: 0, document }));
+    for (const on of [false, true]) {
+      usePartialDatabases(on);
+      expect(ok<{ row: DatabaseRow }>(await emma.get(url(`/rows/${item.id}`))).row.keys).toBeUndefined();
+      // Found by a word of the title or of a cell she is sent, or listed without words.
+      for (const [q, extra] of [["Header", ""], ["Lighthouse", ""], ["", `&databaseId=${items}`]] as const) {
+        const [result, ...rest] = await search(q, emma, extra);
+        expect([result?.id, rest], q).toEqual([item.id, []]);
+        expect(JSON.stringify(result), q).not.toMatch(/WEB-1|Ref/);
+        if (q !== "Header") expect(result!.snippet, q).toContain("Lighthouse");
+      }
+      // Nor found by it.
+      for (const q of ["Ref", "WEB-1"]) expect(await search(q, emma), q).toEqual([]);
+      // Somebody with the whole database still has the column.
+      expect((await search("Lighthouse"))[0]!.snippet).toContain("Ref: WEB-1");
+    }
+  });
+
   it("puts the item with the key first, also before a page that has the words", async () => {
     await switchOn();
     const row = await add({ [project]: [web] }, "Header");
