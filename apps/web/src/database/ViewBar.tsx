@@ -162,10 +162,8 @@ export function ViewBar({
       <Suspense>
         <div className="my-1 border-t border-neutral-200 dark:border-neutral-700" />
         <RelatedGroupsSetting
-          data={data}
           view={view}
           axis={axis}
-          prop={prop}
           onChange={save}
           onEditFilter={() => {
             setGroupFilter({ axis, anchor });

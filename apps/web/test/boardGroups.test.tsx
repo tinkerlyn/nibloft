@@ -371,27 +371,26 @@ describe("without dragging", () => {
 });
 
 describe("the setting", () => {
-  const options = (axis: "groupBy" | "subGroupBy", prop: DatabaseProperty, onChange = vi.fn(), onEditFilter = vi.fn()) => ({
+  const options = (axis: "groupBy" | "subGroupBy", onChange = vi.fn(), onEditFilter = vi.fn()) => ({
     onChange,
     onEditFilter,
-    radios: elements(RelatedGroupsSetting({ data, view: view(), axis, prop, onChange, onEditFilter })).filter(({ props }) => props.role === "radio"),
+    radios: elements(RelatedGroupsSetting({ view: view(), axis, onChange, onEditFilter })).filter(({ props }) => props.role === "radio"),
   });
   const checked = (radios: ReactElement<Props>[]) => radios.findIndex(({ props }) => props["aria-checked"]);
 
   it("is all, those with cards, or a filter; each kind of group has its own", () => {
-    const [, sprint, area, parent] = properties as [DatabaseProperty, DatabaseProperty, DatabaseProperty, DatabaseProperty];
-    expect(checked(options("groupBy", sprint).radios)).toBe(0);
+    expect(checked(options("groupBy").radios)).toBe(0);
     config = { groupBy: "sprint" };
-    for (const prop of [sprint, parent]) expect(checked(options("groupBy", prop).radios)).toBe(1);
+    expect(checked(options("groupBy").radios)).toBe(1);
     config = { groupBy: "sprint", relatedGroups: { filters: [{ propertyId: "open", operator: "checked" }] } };
-    const { radios, onChange, onEditFilter } = options("groupBy", sprint);
+    const { radios, onChange, onEditFilter } = options("groupBy");
     expect(checked(radios)).toBe(2);
     radios[1]!.props.onClick();
     expect(onChange).toHaveBeenLastCalledWith({ relatedGroups: "used" });
     radios[2]!.props.onClick();
     expect(onEditFilter).toHaveBeenCalledOnce();
     expect(onChange).toHaveBeenCalledOnce();
-    const lane = options("subGroupBy", area);
+    const lane = options("subGroupBy");
     expect(checked(lane.radios)).toBe(1);
     lane.radios[0]!.props.onClick();
     expect(lane.onChange).toHaveBeenLastCalledWith({ relatedSubGroups: "all" });

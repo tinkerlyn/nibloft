@@ -28,7 +28,7 @@ interface Props {
 const saved = (axis: GroupAxis, chosen: RelatedGroups | undefined): Partial<ViewConfig> => ({ [GROUP_SETTINGS[axis].related]: chosen });
 
 /** Which rows of the related database are columns of a board: all of them, those with cards, or those a filter keeps. */
-export default function RelatedGroupsSetting({ data, view, axis, prop, onChange, onEditFilter }: Props & { onEditFilter: () => void }) {
+export default function RelatedGroupsSetting({ view, axis, onChange, onEditFilter }: Pick<Props, "view" | "axis" | "onChange"> & { onEditFilter: () => void }) {
   const chosen = relatedGroupsOf(view, axis);
   const current = typeof chosen === "object" ? "filter" : chosen;
   const heading = t(axis === "groupBy" ? "view.relatedGroups.columns" : "view.relatedGroups.lanes");
