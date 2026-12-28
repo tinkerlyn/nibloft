@@ -34,6 +34,7 @@ import { hasPageAccessLoss } from "../lib/offline-authorization";
 import { toastError } from "../components/Toasts";
 import { useChangePolling } from "../lib/live-stream";
 import { noteRead, readMark, readSince } from "../lib/reads";
+import { busyRetry, pollingAfter } from "../lib/busy-read";
 
 export const dbKey = (id: string) => ["database", id] as const;
 /** A linked view's copy: the same database with that block's views (refreshed along with the database's key). */
@@ -55,6 +56,7 @@ export const rowKey = (rowId: string) => ["database-row", rowId] as const;
 
 export const rowQuery = (databaseId: string, rowId: string) =>
   queryOptions({
+    ...busyRetry,
     queryKey: rowKey(rowId),
     queryFn: async () => {
       const hold = observeQueuedPageAccess(rowId);
@@ -91,6 +93,7 @@ const savedSince = new WeakSet<object>();
 /** How a database is read and kept, for `useQuery` and `prefetchQuery`; with `owner`, as shown in that linked view. */
 export const databaseQuery = (id: string, owner?: ViewOwner | null) =>
   queryOptions({
+    ...busyRetry,
     queryKey: linkedKey(id, owner) as readonly string[],
     queryFn: async ({ client, queryKey }) => {
       const current = client.getQueryData<DatabaseData>(queryKey);
@@ -130,6 +133,7 @@ export function useDatabase(id: string, owner?: ViewOwner | null) {
     enabled: !!id,
     // Picks up changes made by other people.
     ...polling,
+    refetchInterval: ({ state }) => pollingAfter(polling.refetchInterval, state),
   });
 }
 

@@ -4,10 +4,12 @@ import type { NodeViewProps } from "@tiptap/react";
 import { NodeViewWrapper } from "@tiptap/react";
 import { BarChart3 } from "lucide-react";
 import { intlLocale, orderedOptions, t, type DatabaseProperty, type DatabaseRow, type DateValue } from "@nibloft/shared";
+import { isLost } from "../../lib/busy-read";
 import { useUserDirectory } from "../../lib/queries";
 import { pageTitle } from "../../lib/tree";
 import { pageIcon } from "../../lib/icons";
 import { formatNumber, formatValue } from "../../database/format";
+import { ReadState } from "../../database/ReadState";
 import { Widget, empty, isPublic } from "../HomeWidgets";
 import { DatabaseFields, Field, OPTION_HEX, PALETTE, field, useSettings, useViewRows } from "./shared";
 
@@ -131,12 +133,12 @@ export function ChartView({ node, updateAttributes, editor, extension }: NodeVie
             </button>
           )}
         </div>
-      ) : db.isError ? (
-        <p className={empty}>🔒 {t("database.private")}</p>
-      ) : data && !list.length ? (
+      ) : !data || isLost(db.error) ? (
+        <ReadState read={db} lost={<p className={empty}>🔒 {t("database.private")}</p>} />
+      ) : !list.length ? (
         <p className={empty}>{t("widget.rowsEmpty")}</p>
       ) : (
-        data && <ChartBody kind={attrs.kind} list={list} fmt={fmt} />
+        <ChartBody kind={attrs.kind} list={list} fmt={fmt} />
       )}
       {settings.panel(
         <>

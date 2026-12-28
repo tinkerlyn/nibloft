@@ -393,6 +393,32 @@ describe("what is loaded", () => {
     expect(paths()).toContain("/pages/other");
   });
 
+  it("once from a busy server, unless it is opened in the meantime: then it is tried again", async () => {
+    failing = 503;
+    await warm("/page/db0");
+    expect(paths().filter((path) => path === "/databases/db0")).toHaveLength(1);
+    expect(qc.getQueryState(["database", "db0"])).toBeUndefined();
+
+    vi.advanceTimersByTime(30_000);
+    failing = undefined;
+    const refusing = vi.mocked(fetch).getMockImplementation()!;
+    let refused = false;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      const answer = await refusing(url, init);
+      if (String(url) !== "/api/databases/db1" || refused) return answer;
+      refused = true;
+      close = new QueryObserver(qc, databaseQuery("db1")).subscribe(() => {});
+      return Response.json({ error: "try_again", message: "Busy." }, { status: 503 });
+    });
+    let close = () => {};
+    const warmed = warm("/page/db1");
+    await vi.advanceTimersByTimeAsync(5000);
+    await warmed;
+    expect(paths().filter((path) => path === "/databases/db1")).toHaveLength(2);
+    expect(qc.getQueryState(["database", "db1"])).toMatchObject({ status: "success", error: null });
+    close();
+  });
+
   it("nothing for long in memory, unless it is opened", async () => {
     await warm("/page/db0");
     await warm("/page/db1");

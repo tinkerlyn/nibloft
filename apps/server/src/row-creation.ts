@@ -181,8 +181,8 @@ export function finishRow(tx: DbLike, input: NewRow, properties: DatabasePropert
   settleKeys(tx, input.databaseId, [input.id]);
 }
 
-export function requireRow(db: DbLike, userId: string, databaseId: string, rowId: string, min: PageRole) {
-  const access = requirePageRole(db, userId, rowId, min);
+export function requireRow(db: DbLike, userId: string, databaseId: string, rowId: string, min: PageRole, opts: { includeTrashed?: boolean } = {}) {
+  const access = requirePageRole(db, userId, rowId, min, opts);
   if (access.page.kind !== "row" || access.page.parentId !== databaseId) throw notFound();
   requirePluginRequestPage(db, databaseId);
   return access;

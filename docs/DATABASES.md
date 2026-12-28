@@ -89,21 +89,114 @@ matched by `packages/shared/src/formula-pattern.ts` and never by the engine of t
 that a formula gives the same result everywhere and no pattern can hold up the server. A pattern has at most 200
 characters, a text at most 5,000.
 
-The work for a text is in proportion to its length and the size of the pattern. Each formula cell has an allowance for
-its patterns, counted in steps and not in time. It is enough for more than a hundred usual patterns on texts of 5,000
-characters, or for one on the titles of several thousand related pages. A cell that goes over it shows an error. These
-patterns can do that:
+The work for a text is in proportion to its length and the size of the pattern, and is taken from the cell's allowance
+(below): 10 million units for all patterns of a cell together, 2 million for one use of a pattern. That is enough for a hundred usual patterns on texts of 5,000
+characters, or for one on the titles of several thousand related pages. These patterns can go over it:
 
 - a group repeated hundreds of times, such as `(\d\d,){500}` (a single character can be repeated any number of times);
-- a reference to a group that could be almost any part of the text, from about 300 to 1,000 characters on. Removing
-  duplicates from a list is the usual case: `([^,]+), (?=.*\1)` works on a list of tags of about 500 characters,
-  `(.+) \1` on about 300, and `\b(\w+)\b,?\s*(?=.*\b\1\b)`, where the group is one word, on about 900. For lists,
-  `unique(split(prop("Tags"), ", "))` has no such limit. References to a word or a quotation mark right after it, such
-  as `\b(\w+) \1\b`, are fine;
+- a reference to a group that could be almost any part of the text, on long texts. Removing duplicates from a list is
+  the usual case: `([^,]+), (?=.*\1)` works on a list of tags of about 1,500 characters, `([^,]+),\s*\1` on any,
+  `\b(\w+)\b,?\s*(?=.*\b\1\b)` on about 2,400, and `(.+) \1`, where the group could be anything, on about 450. For
+  lists, `unique(split(prop("Tags"), ", "))` has no such limit. References to a word or a quotation mark right after it,
+  such as `\b(\w+) \1\b`, are fine;
 - on long texts, groups inside what looks ahead when the replacement uses them.
 
-Change the allowance or how work is counted only together with `DATABASE_EVALUATOR_REVISION`: both decide which cells
-show an error.
+### What a formula may compute
+
+One thread serves everybody, so each formula cell has an allowance (`packages/shared/src/formula-work.ts`): 30 million
+units for everything it does, of which regular expressions can take 10 million. Each step, each item of a list, each
+comparison of a sort and each character of a text takes some; a unit is about a nanosecond on a server. Units are counted
+from the formula and its values only, never from time, from other cells or from what was computed before. A cell therefore
+has the same result on the server, in the browser and on the iPad, whatever the other rows of its table. A cell that goes
+over the allowance shows an error. A column that a formula reads has an allowance of its own.
+
+These take, in millions of units, for a cell with as many related pages:
+
+| Formula | 500 pages | 2,000 | 5,000 |
+| --- | --- | --- | --- |
+| Total of price times hours | 0.2 | 0.7 | 1.8 |
+| Number of overdue tasks | 1.2 | 2.0 | 3.6 |
+| Report: open tasks, sorted by date, a line for each | 1.6 | 3.8 | 8.2 |
+| Tasks whose description, of 400 characters, has a word | 0.7 | 2.9 | 7.3 |
+| Dates of all tasks, written out | 2.0 | 5.1 | 11.3 |
+| Hours of each of 12 people, by going through the list for each | 1.8 | 7.1 | 17.7 |
+
+Formulas that go through the whole list for each of its items take the square of its length:
+
+| Formula | 100 pages | 200 | 300 |
+| --- | --- | --- | --- |
+| Items that occur more than once, comparing every item with every other | 1.9 | 7.7 | 17.2 |
+| Running total by date | 4.5 | 16.3 | over |
+
+For duplicates, `unique()` does it in one pass.
+
+Units and prices were set by measuring. A cell that uses up its allowance takes, on a development Mac: 98 ms going through
+all related pages for each of them, 76 ms writing numbers as text, 69 ms reading numbers from texts, 59 ms looking for long
+texts, 48 ms sorting texts, 44 ms joining lists, and 30 ms or less with everything else, regular expressions included.
+Change the allowance, a price or how work is counted only together with `DATABASE_EVALUATOR_REVISION`: they decide which
+cells show an error.
+
+### Large tables
+
+The allowance bounds a cell, not a table: 10,000 rows of the costliest formulas are minutes of work. All reads that compute
+formulas therefore go through one queue (`apps/server/src/formula-turns.ts`), which leaves time for other requests:
+
+- A read runs at once when nothing waits. Most tables are done after that, as if there were no queue.
+- A read whose formulas take more than 0.4 seconds gives way, then runs again from its start. It takes over what it has
+  computed for rows, linked rows and columns that are still the same. Each run reads the database without a pause, so an
+  answer never mixes values from before and after a change. All runs of a read have the same `now()`.
+- Reads that have just come go first, with a short run. A read that needed more goes on when none is waiting, and at the
+  latest after four turns of new ones. After a new read the queue waits 25 ms before it goes back to a long one: a page or
+  an iPad that asks for one database after the other is back by then.
+- Both kinds take turns by person, and by public link whoever opens it. In a turn, other new reads of the same person follow
+  while they are quick, as when a page shows many databases. Of a person's own new reads, the last and the first one that
+  came go in turn, so that a table just opened doesn't wait for all those before it. Long reads are finished one by one.
+- Visitors who ask for the same page of a public link while it is computed share the result.
+- A person or a link can have 100 reads waiting; further ones get `429 too_many_requests` with `Retry-After`. The answer to
+  a change that is saved is never refused for that.
+- The pictures and files of a public link don't wait in the queue: they are looked up in what the link shows, which is
+  computed once for all of them, and kept until something changes. Whether the link still opens is checked for each file.
+- A read ends after 2,000 runs, or when all it had computed was of no use 20 times because columns kept changing. Tables
+  then open with a message in place of their formulas, so that these can be changed; other reads get `503 try_again`.
+- When the server stops, waiting reads end with `503 try_again`.
+
+A route reads formulas through `app.reads` (`apps/server/src/database-reads.ts`): `member(req, access, read)` for someone
+with an account, `visitor(req, token, same, access, read)` for a public link. Before every run the session, token or device
+and the account are checked, then `access`, whose result `read` gets: checks belong there, and nowhere before it. `read`
+must be synchronous and may run several times: anything it writes belongs in a transaction inside it, and limits that count
+requests are applied before it, or only `if (!startedOver())`. Take the time from `turnNow()`. In the tests, computing
+formulas outside of it is an error, so a route that calls `loadDatabase` or `enrichRows` directly is noticed.
+
+The web app asks a server that answers `429` or `503` three more times, each time later and never before `Retry-After`. It
+then shows the server's message with a button to try again (`apps/web/src/lib/busy-read.ts`). A table already on screen
+stays.
+
+Formulas that give more than 30 million characters together show a message instead of their results, in all rows of that
+answer. What would filter or sort by them, such as a query or the export of a view, is refused instead
+(`422 formulas_too_long`). Sorting reads the first 1,000 characters of a text.
+
+Not in the queue: the formulas in the steps of a button or an automation, which belong to the change the steps make. All of
+one press or run have an allowance together, linked pages with formulas included (`RUN_FORMULA_WORK` in
+`apps/server/src/buttons.ts`): 400 million units for all steps, worked out before the first one changes anything, and 600
+million while the steps run, since they change what the formulas read. Beyond, the button is refused with a message, and an
+automation stops and shows it as its last error. Twenty steps that each go through 2,000 linked pages with everyday
+formulas (overdue, days left, totals, a list of labels) take up to about 130 million. Days whose time difference several
+cells look up count once here, since the calendar keeps them; the allowance of a cell counts them each time, so that its
+result never depends on other cells.
+
+Measured on an Apple M3 Pro, in processor time: costly formulas are refused after 0.3 s, and those of a press that takes
+all of both allowances hold the server for about 0.7 s. Reading the linked pages comes on top, about 0.07 s for 2,000 of
+them, once per step. On the web, other requests are answered between the steps; an automation, or a button pressed on the
+iPad, runs all its steps at once: 1.4 to 2 s for twenty steps with 2,000 linked pages each.
+
+### Filtering by a formula without a value
+
+An ordinary error, such as a date calculated from an empty one, counts as a cell without a value: "is empty" and "is not"
+let its row through. An error that comes from a limit (too much work, a pattern that is too complex, a text that is too
+long) says nothing about the row, so its result has `limit: true`. Formulas and rollups that read such a cell are in the
+same error, whatever they do with it. Where rows leave the server (public links, `/query`, exports of a view, view
+membership for the iPad), a condition on such a cell lets no row through; under "or", another condition still can. In the
+app itself the row stays on screen, with the message in its cell.
 
 ### Loading
 

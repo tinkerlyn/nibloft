@@ -16,6 +16,8 @@ import { coverRoutes } from "./routes/covers.js";
 import { linkPreviewRoutes } from "./routes/link-preview.js";
 import { createCoverSearch, type CoverEndpoints, type CoverSearch } from "./covers.js";
 import { databaseRoutes } from "./routes/databases.js";
+import { createDatabaseReads, type DatabaseReads } from "./database-reads.js";
+import { TryAgain, Turns } from "./formula-turns.js";
 import { cleanOrphanFiles } from "./attachments.js";
 import { configureFileStore, fileStore } from "./files.js";
 import { compressAnswers } from "./compression.js";
@@ -136,6 +138,7 @@ declare module "fastify" {
     sso: Sso;
     updates: Updates;
     liveEvents: LiveEvents;
+    reads: DatabaseReads;
     coverSearch: CoverSearch;
   }
   interface FastifyRequest {
@@ -371,6 +374,10 @@ export async function buildApp(opts: {
   const liveEvents = createLiveEvents(opts.db, app.log);
   app.decorate("liveEvents", liveEvents);
   app.addHook("preClose", async () => liveEvents.stop());
+  // Reads that compute formulas, taking turns with everything else.
+  const turns = new Turns();
+  app.decorate("reads", createDatabaseReads(opts.db, turns));
+  app.addHook("preClose", async () => turns.close());
 
   await app.register(cookie, { secret: opts.config.appSecret });
   await app.register(rateLimit, { global: false });
@@ -547,6 +554,7 @@ export async function buildApp(opts: {
     const operatorRequest = req.mobilePrincipal && (isOperatorRequest(req) || req.routeOptions.url === "/api/mobile/v1/account/step-up/start");
     if (err instanceof HttpError && (!operatorRequest || err.statusCode < 500)) {
       if (err instanceof PdfValidationUnavailable) reply.header("retry-after", err.retryAfter);
+      if (err instanceof TryAgain) reply.header("retry-after", String(err.data!.retryAfter));
       return reply.status(err.statusCode).send({ ...err.data, error: err.code, message: err.message });
     }
     const backupRequest = isMachineBackupRoute(matchedRoute(req));

@@ -13,8 +13,10 @@ export * from "./calculations.js";
 export {
   FormulaError,
   FUNCTIONS,
+  computeFormula,
   evaluateFormula,
   formulaReferences,
+  isLimitError,
   walkFormula,
   makeDate,
   parseFormula,

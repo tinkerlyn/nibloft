@@ -86,9 +86,10 @@ export function beginApiOperation(path: string, method: string) {
     const code = data?.error ?? fallbackCode;
     const reason = privateOperation && code === "storage_limit" ? storageLimitReason(data?.reason) : undefined;
     const localized = privateOperation ? policyMessage(code, reason) : undefined;
-    const retryAt = status === 429 ? retryDeadline(retryAfter, data?.retryAfterSeconds) : undefined;
+    // A busy server names a time too: what is read again by itself waits for it (busy-read.ts).
+    const retryAt = status === 429 || (status === 503 && method === "GET") ? retryDeadline(retryAfter, data?.retryAfterSeconds) : undefined;
     const error = new ApiError(status, code, localized ?? data?.message ?? t("common.errorStatus", { status }), retryAt, reason, data ?? undefined);
-    if (retryAt && retryAt > Date.now() && generation === cooldownGeneration && sessionStamp() === stamp) cooldowns.set(key, error);
+    if (status === 429 && retryAt && retryAt > Date.now() && generation === cooldownGeneration && sessionStamp() === stamp) cooldowns.set(key, error);
     if (privateOperation) observe(code, status);
     return error;
   };

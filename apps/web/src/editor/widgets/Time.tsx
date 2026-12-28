@@ -3,6 +3,7 @@ import type { NodeViewProps } from "@tiptap/react";
 import { NodeViewWrapper } from "@tiptap/react";
 import { Clock3, Gauge, Hourglass, Minus, Pause, Play, Plus, RotateCcw, SkipForward, Timer } from "lucide-react";
 import { daysIntoWeek, intlLocale, t } from "@nibloft/shared";
+import { ReadState } from "../../database/ReadState";
 import { Widget, empty, isPublic } from "../HomeWidgets";
 import { withPomodoroPrefix } from "./pomodoroTitle";
 import { DatabaseFields, Field, field, useNow, useSettings, useViewRows } from "./shared";
@@ -49,7 +50,7 @@ export function ProgressView({ node, updateAttributes, editor, extension }: Node
   const settings = useSettings();
   const now = useNow(60_000);
   const fromDb = a.mode === "database" && !isPublic(extension);
-  const { data, rows } = useViewRows(fromDb ? a.databaseId : null, a.viewId);
+  const { db, data, rows } = useViewRows(fromDb ? a.databaseId : null, a.viewId);
   const check = data?.properties.find((p) => p.id === a.checkbox) ?? data?.properties.find((p) => p.type === "checkbox");
 
   let share = 0;
@@ -73,6 +74,8 @@ export function ProgressView({ node, updateAttributes, editor, extension }: Node
     <Widget name="progress" icon={<Gauge size={14} />} title={label} tools={editable && settings.button}>
       {a.mode === "database" && !a.databaseId ? (
         <p className={empty}>{t("widget.progressChoose")}</p>
+      ) : fromDb && !data ? (
+        <ReadState read={db} lost={<p className={empty}>🔒 {t("database.private")}</p>} lines={2} />
       ) : (
         <div className={box} data-progress={pct}>
           <div className="mb-2 flex items-baseline justify-between gap-2 text-sm">

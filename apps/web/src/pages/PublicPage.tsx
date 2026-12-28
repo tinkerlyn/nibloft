@@ -3,9 +3,11 @@ import { Link, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CellValue, CoverCredit, DatabaseProperty, PageSummary, PropertiesView, RelatedRow } from "@nibloft/shared";
 import { api } from "../lib/api";
+import { busyRetry } from "../lib/busy-read";
 import { buildTree, pageTitle, type TreeNode } from "../lib/tree";
 import type { JSONContent } from "@tiptap/core";
 import { PublicContent } from "../editor/PublicContent";
+import { ReadState } from "../database/ReadState";
 import { ReadOnlyCell } from "../database/Cell";
 import { PropertyLabel } from "../database/RowProperties";
 import { PublicDatabase } from "../database/DatabaseBlockView";
@@ -31,7 +33,7 @@ export function PublicPage() {
   const site = useQuery({
     queryKey: link,
     queryFn: () => answerOf(api<{ root: PageSummary; pages: PageSummary[] }>(`/public/${token}`)),
-    retry: false,
+    ...busyRetry,
   });
   const listed = site.data?.content;
   const currentId = pageId ?? listed?.root.id;
@@ -66,13 +68,14 @@ export function PublicPage() {
       return answer;
     },
     enabled: !!currentId,
+    ...busyRetry,
   });
 
   // The code of a Notebook, Whiteboard or PDF comes with its page, not after it.
   const listedType = [listed?.root, ...(listed?.pages ?? [])].find((p) => p?.id === currentId)?.pageType;
   useEffect(() => void publicSurfaces.get(listedType ?? "")?.preload(), [listedType]);
 
-  if (site.isLoading) return null;
+  if (site.isLoading && !site.failureReason) return null;
   const refusal = site.data?.refusal;
   const lock = lockOf(refusal);
   if (lock)
@@ -87,12 +90,12 @@ export function PublicPage() {
     );
   // A passing failure doesn't take away what is already shown, nor does it undo a refusal.
   if (!listed) {
-    const problem = refusal ?? site.error;
+    const problem = refusal ?? site.failureReason;
     return (
       <div className="flex h-full items-center justify-center p-8 text-center text-neutral-500">
         <div>
           {isTemporary(problem) ? (
-            <p>{problem.message}</p>
+            <ReadState read={site} lost={null} lines={2} />
           ) : (
             <>
               <h1 className="text-xl font-semibold text-neutral-900 dark:text-neutral-100">{t("public.unavailable")}</h1>
@@ -153,7 +156,9 @@ export function PublicPage() {
             )}
           </>
         )}
-        {isTemporary(pageProblem) ? (
+        {!pageQuery.data && isTemporary(pageQuery.failureReason) ? (
+          <ReadState read={pageQuery} lost={null} />
+        ) : isTemporary(pageProblem) ? (
           <p className="text-neutral-500">{pageProblem.message}</p>
         ) : (
           pageProblem && !page.data && <p className="text-neutral-500">{t("page.notFound")}</p>

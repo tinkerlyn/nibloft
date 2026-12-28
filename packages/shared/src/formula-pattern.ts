@@ -1,4 +1,5 @@
 import { foldCase, parsePattern, type AssertionKind, type CharSet, type PatternNode } from "./formula-pattern-syntax.js";
+import type { FormulaWork } from "./formula-work.js";
 
 /**
  * Regular expressions for formulas, with the results of JavaScript's own (without the `u` flag), but where the work is
@@ -11,34 +12,20 @@ import { foldCase, parsePattern, type AssertionKind, type CharSet, type PatternN
  * numbered state, shared by the places that allow the same (a "lazy automaton"), which is what makes it quick.
  *
  * Patterns with references to groups (\1) can't be matched that way. They are tried in order as JavaScript does, one
- * counted step at a time.
+ * counted step at a time, but for the numbers of repetitions after which the next character can't match.
  *
  * All work is counted in units that depend on the pattern and the text only, never on time or on what was computed
  * before, so that the server, the browser and the iPad agree on a formula that goes over its allowance.
  */
 
-/** What one formula cell may still spend on patterns, and the patterns it has used. */
-export interface PatternWork {
-  left: number;
-  patterns: Map<string, Pattern>;
-  /** The cell is computed: others can take over its patterns, with what was learnt about them. */
-  done: boolean;
-}
+/** The allowance of the cell a pattern is used in, shared with everything else the formula computes. */
+export type PatternWork = FormulaWork<Pattern>;
 
 /**
- * The allowance of one formula cell for all its patterns together, and of one use of a pattern. A unit is about a
- * nanosecond on a server. A usual pattern takes some 60,000 on a text of 5,000 characters, the longest accepted, and
- * under 1,000 on a title, so that a formula can go through the titles of thousands of related pages.
+ * What one use of a pattern may take of it. A usual pattern takes some 60,000 on a text of 5,000 characters, the longest
+ * accepted, and under 1,000 on a title, so that a formula can go through the titles of thousands of related pages.
  */
-const CELL_WORK = 8_000_000;
 const CALL_WORK = 2_000_000;
-
-export const patternWork = (): PatternWork => ({ left: CELL_WORK, patterns: new Map(), done: false });
-
-export function endPatternWork(work: PatternWork) {
-  work.done = true;
-  work.patterns.clear();
-}
 
 /** The pattern is too large, or needs more work than is left. */
 export class PatternWorkError extends Error {}
@@ -64,6 +51,7 @@ const PER_RUN = 10;
 const PER_STATE = 80;
 const PER_INSTRUCTION = 5;
 const PER_STEP = 8;
+const PER_READ = 2;
 
 // --- Instructions -----------------------------------------------------------------------------
 
@@ -101,6 +89,15 @@ const enum Op {
   REFERENCE,
 }
 
+/** What the instructions after a RUN ask of the place where it ends, before anything else can happen there. */
+interface Follow {
+  /** Facts (a number and 1 or 0 each) that must hold. */
+  facts: number[];
+  /** The set of the next character, or the reference whose text comes next. -1 if that isn't known. */
+  set: number;
+  reference: number;
+}
+
 const FACT_KINDS: AssertionKind[] = ["start", "end", "lineStart", "lineEnd", "word"];
 
 interface Program {
@@ -124,6 +121,8 @@ interface Program {
   /** How many RUN instructions the programs before it have: the pattern's own comes first, then its looks. */
   runBase: number;
   hasFresh: boolean;
+  /** For patterns with references, by RUN instruction. */
+  follows: (Follow | undefined)[];
   /** Units to compute a state from the next one. */
   stepCost: number;
   automaton: Automaton | undefined;
@@ -349,6 +348,25 @@ function compile(src: string, captures: boolean): Pattern {
     const runNumbers = new Int32Array(op.length);
     runs.forEach((pc, run) => (runNumbers[pc] = run));
 
+    const whatFollows = (run: number): Follow | undefined => {
+      const follow: Follow = { facts: [], set: -1, reference: -1 };
+      const saved = new Set<number>();
+      for (let pc = run + 1; ; pc++) {
+        if (op[pc] === Op.SAVE) saved.add(x[pc]! >> 1);
+        else if (op[pc] === Op.JUMP) pc = y[pc]! - 1;
+        else if (op[pc] === Op.FACT) follow.facts.push(x[pc]!, y[pc]!);
+        else {
+          if (op[pc] === Op.CHAR || (op[pc] === Op.RUN && y[pc])) follow.set = x[pc]!;
+          // Not a group that ends with this RUN: its text is another one for each length.
+          else if (op[pc] === Op.REFERENCE && !references[x[pc]!]!.ignoreCase && !references[x[pc]!]!.groups.some((group) => saved.has(group))) follow.reference = x[pc]!;
+          break;
+        }
+      }
+      return follow.facts.length || follow.set >= 0 || follow.reference >= 0 ? follow : undefined;
+    };
+    const follows: Program["follows"] = [];
+    if (parsed.hasReference) for (const run of runs) follows[run] = whatFollows(run);
+
     // Where each instruction's bytes are in a state.
     let width = 0;
     let stepCost = PER_STATE;
@@ -379,6 +397,7 @@ function compile(src: string, captures: boolean): Pattern {
       runNumbers,
       runBase: 0,
       hasFresh: inside.includes(true),
+      follows,
       stepCost,
       automaton: undefined,
     };
@@ -443,7 +462,7 @@ function compile(src: string, captures: boolean): Pattern {
     boundClasses: pieces,
     classCount,
     members,
-    cost: 2_000 + src.length * 100 + total * 60 + pieceWork * 60 + parsed.caseWork * 60,
+    cost: 12_000 + src.length * 100 + total * 60 + pieceWork * 60 + parsed.caseWork * 60,
     owner: undefined,
   };
 }
@@ -675,6 +694,8 @@ class Reading {
   /** Where a match from the last call to `find` ends, and its groups (start and end each, -1 for none). */
   end = 0;
   private readonly classes: Uint16Array;
+  /** See `reach`. */
+  private spans: Int32Array = NO_GROUPS;
 
   constructor(
     private readonly pattern: Pattern,
@@ -686,12 +707,14 @@ class Reading {
     const n = text.length;
     if (unitClasses.length < n) unitClasses = new Uint16Array(Math.max(n, unitClasses.length * 2));
     this.classes = unitClasses;
-    spend(work, PER_CALL);
-    if (pattern.hasReference) return;
-    spend(work, n * PER_CHARACTER);
+    spend(work, PER_CALL + n * PER_CHARACTER);
     for (let i = 0; i < n; i++) {
       const unit = text.charCodeAt(i);
       this.classes[i] = unit < 256 ? classes[unit]! : boundClasses[lastAtMost(bounds, unit)]!;
+    }
+    if (pattern.hasReference) {
+      this.spans = new Int32Array((pattern.members.length / pattern.classCount) * 4);
+      return;
     }
     pattern.looks.forEach((look, i) => this.sweep(look.program, i + 1));
     this.sweep(pattern.program, 0);
@@ -970,10 +993,75 @@ class Reading {
 
   // --- With references --------------------------------------------------------------------------
 
+  /**
+   * How many characters of a set can be read from a place on. For each set and direction, the start and end of the last
+   * such stretch are kept, so that going through its places doesn't read it again from each.
+   */
+  private reach(set: number, place: number, direction: 1 | -1): number {
+    const { spans, classes } = this;
+    const { members, classCount } = this.pattern;
+    const row = set * classCount;
+    const kept = set * 4 + (direction === 1 ? 0 : 2);
+    if (place < spans[kept]! || place > spans[kept + 1]! || !spans[kept + 1]) {
+      let end = place;
+      if (direction === 1) while (end < this.text.length && members[row + classes[end]!]) end++;
+      else while (end > 0 && members[row + classes[end - 1]!]) end--;
+      spend(this.work, Math.abs(end - place) * PER_READ);
+      spans[kept] = Math.min(place, end);
+      spans[kept + 1] = Math.max(place, end);
+    }
+    return direction === 1 ? spans[kept + 1]! - place : place - spans[kept]!;
+  }
+
+  /** The last of the groups that has a text, or -1. */
+  private referred(reference: number): number {
+    const { groups } = this;
+    let found = -1;
+    for (const group of this.pattern.references[reference]!.groups) if (groups[group * 2]! >= 0 && groups[group * 2 + 1]! >= 0) found = group;
+    return found;
+  }
+
+  /** From `count` to `last` characters read from `start` on: the first number after which what follows can match, or -1. */
+  private nextCount(follow: Follow, start: number, count: number, last: number, direction: 1 | -1): number {
+    const { text, classes, work, groups } = this;
+    const { members, classCount } = this.pattern;
+    const step = count <= last ? 1 : -1;
+    // The character that is read after so many, and the one where to stop.
+    const move = step * direction;
+    const first = start + count * direction - (direction === 1 ? 0 : 1);
+    let from = first;
+    let stop = first + (last - count + step) * direction;
+    const row = follow.set * classCount;
+    if (follow.set >= 0) {
+      // Only the first and the last one can be beyond the text, where there is no character.
+      if (from < 0 || from >= text.length) from += move;
+      if (from !== stop && (stop - move < 0 || stop - move >= text.length)) stop -= move;
+    }
+    const group = follow.reference >= 0 ? this.referred(follow.reference) : -1;
+    const known = group >= 0 && groups[group * 2] !== groups[group * 2 + 1];
+    const unit = known ? text.charCodeAt(direction === 1 ? groups[group * 2]! : groups[group * 2 + 1]! - 1) : 0;
+    for (let read = from; read !== stop; read += move) {
+      from = read;
+      if (follow.set >= 0) {
+        while (read !== stop && !members[row + classes[read]!]) read += move;
+      } else if (known) while (read !== stop && text.charCodeAt(read) !== unit) read += move;
+      spend(work, PER_STEP + Math.abs(read - from) * PER_READ);
+      if (read === stop) break;
+      let holds = true;
+      for (let i = 0; i < follow.facts.length && holds; i += 2) {
+        spend(work, PER_STEP);
+        holds = factHolds(text, read + (direction === 1 ? 0 : 1), follow.facts[i]!) === (follow.facts[i + 1] === 1);
+      }
+      if (holds) return count + Math.abs(read - first) * step;
+    }
+    return -1;
+  }
+
   /** Tries a program from a place, choice by choice as JavaScript does. Returns the end of the match, or -1. */
   private attempt(program: Program, from: number): number {
-    const { op, x, y, z, greedy, direction } = program;
-    const { text, groups, work, pattern } = this;
+    const { op, x, y, z, greedy, direction, follows } = program;
+    const { text, groups, work, pattern, classes } = this;
+    const { members, classCount } = pattern;
     /**
      * What to come back to, four numbers each: place, fresh, characters read, and the instruction (plus their number for
      * a RUN to go on with). Or a group to restore: its value, and -1 - its slot.
@@ -987,10 +1075,6 @@ class Reading {
       back.push(0, 0, groups[slot]!, -1 - slot);
       groups[slot] = value;
     };
-    const reads = (id: number, at: number) => {
-      const read = direction === 1 ? at : at - 1;
-      return read >= 0 && read < text.length && this.member(id, text.charCodeAt(read));
-    };
     for (;;) {
       spend(work, PER_STEP);
       let failed = false;
@@ -1000,25 +1084,24 @@ class Reading {
         case Op.NEVER:
           failed = true;
           break;
-        case Op.CHAR:
-          if (reads(x[pc]!, place)) {
+        case Op.CHAR: {
+          const read = direction === 1 ? place : place - 1;
+          if (read >= 0 && read < text.length && members[x[pc]! * classCount + classes[read]!]) {
             place += direction;
             fresh = 0;
             pc++;
           } else failed = true;
           break;
+        }
         case Op.RUN: {
           const min = y[pc]!;
-          const max = z[pc] === -1 ? Infinity : z[pc]!;
-          let count = 0;
-          const enough = greedy[pc] ? max : min;
-          while (count < enough && reads(x[pc]!, place + count * direction)) count++;
-          spend(work, count * PER_STEP);
-          if (count < min) {
+          const max = Math.min(this.reach(x[pc]!, place, direction), z[pc] === -1 ? Infinity : z[pc]!);
+          if (max < min) {
             failed = true;
             break;
           }
-          if (greedy[pc] ? count > min : count < max) back.push(place, fresh, count, pc + op.length);
+          const count = greedy[pc] ? max : min;
+          if (max > min) back.push(place, fresh, count, pc + op.length);
           place += count * direction;
           if (count) fresh = 0;
           pc++;
@@ -1076,14 +1159,9 @@ class Reading {
           break;
         case Op.REFERENCE: {
           const reference = pattern.references[x[pc]!]!;
-          let start = -1;
-          let end = -1;
-          for (const group of reference.groups) {
-            if (groups[group * 2]! < 0 || groups[group * 2 + 1]! < 0) continue;
-            start = groups[group * 2]!;
-            end = groups[group * 2 + 1]!;
-          }
-          const length = end - start;
+          const group = this.referred(x[pc]!);
+          const start = group < 0 ? 0 : groups[group * 2]!;
+          const length = group < 0 ? 0 : groups[group * 2 + 1]! - start;
           const other = direction === 1 ? place : place - length;
           spend(work, length + reference.groups.length);
           if (other < 0 || other + length > text.length) failed = true;
@@ -1115,22 +1193,20 @@ class Reading {
         fresh = wasFresh;
         pc = to;
         if (to < op.length) break;
-        // A RUN with one character less, or one more if it prefers few.
+        // A RUN with fewer characters, or more if it prefers few. Numbers after which it can't go on are left out.
         pc = to - op.length;
-        const next = greedy[pc] ? count - 1 : count + 1;
-        if (!greedy[pc] && !reads(x[pc]!, start + count * direction)) continue;
-        if (greedy[pc] ? next > y[pc]! : next !== z[pc]) back.push(start, wasFresh, next, to);
+        const last = greedy[pc] ? y[pc]! : Math.min(this.reach(x[pc]!, start, direction), z[pc] === -1 ? Infinity : z[pc]!);
+        let next = greedy[pc] ? count - 1 : count + 1;
+        const follow = follows[pc];
+        if (follow) next = this.nextCount(follow, start, next, last, direction);
+        if (next < 0) continue;
+        if (next !== last) back.push(start, wasFresh, next, to);
         place = start + next * direction;
         if (next) fresh = 0;
         pc++;
         break;
       }
     }
-  }
-
-  private member(set: number, unit: number): boolean {
-    const { members, classCount, classes, bounds, boundClasses } = this.pattern;
-    return members[set * classCount + (unit < 256 ? classes[unit]! : boundClasses[lastAtMost(bounds, unit)]!)] === 1;
   }
 }
 
@@ -1145,7 +1221,8 @@ const programs = (pattern: Pattern) => [pattern.program, ...pattern.looks.map((l
  */
 function patternFor(src: string, captures: boolean, work: PatternWork): Pattern {
   const key = (captures ? "+" : "-") + src;
-  let pattern = work.patterns.get(key);
+  const used = (work.patterns ??= new Map());
+  let pattern = used.get(key);
   if (pattern) return pattern;
   pattern = prepared.get(key);
   if (!pattern || (pattern.owner && !pattern.owner.done)) {
@@ -1155,7 +1232,7 @@ function patternFor(src: string, captures: boolean, work: PatternWork): Pattern 
   }
   spend(work, pattern.cost);
   pattern.owner = work;
-  work.patterns.set(key, pattern);
+  used.set(key, pattern);
   for (const program of programs(pattern)) {
     if (program.automaton?.large) program.automaton = undefined;
     program.automaton?.newCell();
@@ -1164,15 +1241,25 @@ function patternFor(src: string, captures: boolean, work: PatternWork): Pattern 
 }
 
 function read<T>(src: string, text: string, captures: boolean, work: PatternWork, use: (reading: Reading, pattern: Pattern) => T): T {
-  const pattern = patternFor(src, captures, work);
-  const reserve = Math.max(0, work.left - CALL_WORK);
-  work.left -= reserve;
+  // What the pattern may take is set apart: to prepare it, all that is left for patterns, and to use it, a part of that.
+  const before = work.left;
+  const all = Math.min(before, work.patternsLeft);
+  let apart = before - all;
+  work.left = all;
   try {
-    const groups = captures || pattern.hasReference ? new Int32Array((pattern.groups + 1) * 2) : undefined;
-    return use(new Reading(pattern, text, work, groups), pattern);
+    const pattern = patternFor(src, captures, work);
+    const more = Math.max(0, work.left - CALL_WORK);
+    work.left -= more;
+    apart += more;
+    try {
+      const groups = captures || pattern.hasReference ? new Int32Array((pattern.groups + 1) * 2) : undefined;
+      return use(new Reading(pattern, text, work, groups), pattern);
+    } finally {
+      for (const program of programs(pattern)) if (program.automaton?.largeForCell) program.automaton = undefined;
+    }
   } finally {
-    work.left += reserve;
-    for (const program of programs(pattern)) if (program.automaton?.largeForCell) program.automaton = undefined;
+    work.left += apart;
+    work.patternsLeft -= before - work.left;
   }
 }
 

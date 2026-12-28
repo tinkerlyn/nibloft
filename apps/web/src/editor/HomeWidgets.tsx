@@ -28,6 +28,7 @@ import { SourcesPanel, useSourceDatabases } from "../database/CalendarBlockView"
 import { OPTION_CLASSES } from "../database/format";
 import { useDatabase, useDatabaseActions } from "../database/hooks";
 import { Popover } from "../database/Popover";
+import { ReadState } from "../database/ReadState";
 import { isTypedBody, PageGlyph, pageIcon, RowGlyph } from "../lib/icons";
 import { DatabaseFields, tool } from "./widgets/shared";
 
@@ -139,7 +140,7 @@ export function UpcomingEventsView({ node, updateAttributes, editor, extension }
   const sources = calendarSources(node.attrs.sources);
   const days = Number(node.attrs.days) || 14;
   const editable = editor.isEditable && !isPublic(extension);
-  const { loaded, hidden } = useSourceDatabases(isPublic(extension) ? [] : sources, null);
+  const { loaded, hidden, unread } = useSourceDatabases(isPublic(extension) ? [] : sources, null);
   const [panel, setPanel] = useState<{ kind: "sources" | "days"; anchor: HTMLElement } | null>(null);
   const today = localDay(new Date());
   const last = shiftDate(today, days);
@@ -182,6 +183,7 @@ export function UpcomingEventsView({ node, updateAttributes, editor, extension }
         )
       }
     >
+      {unread?.failureReason && <ReadState read={unread} lost={null} lines={2} className="mb-2" />}
       {!sources.length ? (
         <div className={`${empty} flex flex-col items-start gap-2`}>
           <span>{editable ? t("widget.upcomingChoose") : t("calendarBlock.emptyReadOnly")}</span>
@@ -195,7 +197,7 @@ export function UpcomingEventsView({ node, updateAttributes, editor, extension }
           )}
         </div>
       ) : !events.length ? (
-        <p className={empty}>{t("widget.upcomingEmpty", { count: days })}</p>
+        !unread?.failureReason && <p className={empty}>{t("widget.upcomingEmpty", { count: days })}</p>
       ) : (
         <div className="divide-y divide-neutral-200 rounded-xl border border-neutral-200 dark:divide-neutral-800 dark:border-neutral-800">
           {byDay.map((day) => (
@@ -348,7 +350,7 @@ function DatabaseRows({
         )
       }
     >
-      {db.isError && <p className={empty}>🔒 {t("database.private")}</p>}
+      <ReadState read={db} lost={<p className={empty}>🔒 {t("database.private")}</p>} lines={3} />
       {data && !rows.length && <p className={empty}>{t("widget.rowsEmpty")}</p>}
       {data && rows.length > 0 && (
         <div className="divide-y divide-neutral-200 rounded-xl border border-neutral-200 dark:divide-neutral-800 dark:border-neutral-800">

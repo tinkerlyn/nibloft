@@ -24,6 +24,7 @@ import {
   type FileValue,
   type FormulaResult,
   type RollupValue,
+  type ViewContext,
 } from "@nibloft/shared";
 import { HttpError, notFound } from "./http.js";
 import { fileStore } from "./files.js";
@@ -45,7 +46,9 @@ import { frontMatter, toMarkdown } from "./markdown.js";
 import { canReadSynced, inlineSyncedBlocks } from "./synced-blocks.js";
 import { listDescendants, type PageMeta } from "./pages.js";
 import { checkDatabaseExport, type mobileExport } from "./mobile/parity/content-admin/interchange.js";
+import { turnNow } from "./formula-turns.js";
 import { documentPageReader, pageReader, pageRolesForReaders } from "./permissions.js";
+import { requireDatabase, requireRow } from "./row-creation.js";
 import { zipSources } from "./zip-sources.js";
 
 // --- Cell values ------------------------------------------------------------------------------
@@ -116,9 +119,9 @@ export function exportJson(prop: DatabaseProperty, value: CellValue, data: Datab
 const cellOf = (prop: DatabaseProperty, row: DatabaseRow): CellValue => (prop.type === "title" ? row.title : (row.values[prop.id] ?? null));
 
 /** Rows of a database, filtered and sorted like a view when one is given. */
-export function exportRows(data: DatabaseData, viewId?: string): DatabaseRow[] {
+export function exportRows(data: DatabaseData, viewId?: string, undecided?: ViewContext["undecided"]): DatabaseRow[] {
   const view = viewId ? data.views.find((v) => v.id === viewId) : undefined;
-  return view ? applyView({ ...data }, view.config) : data.rows;
+  return view ? applyView({ ...data, undecided }, view.config, new Date(turnNow())) : data.rows;
 }
 
 /** Columns in the order of the view (or of the first view), hidden ones included unless a view is asked for. */
@@ -135,21 +138,21 @@ export function csvField(s: string, separator = ","): string {
 }
 
 /** CSV with a byte order mark, so spreadsheet software reads accents correctly. */
-export function databaseCsv(data: DatabaseData, viewId?: string, separator = ","): string {
+export function databaseCsv(data: DatabaseData, viewId?: string, separator = ",", rows = exportRows(data, viewId)): string {
   const columns = exportColumns(data, viewId);
   // Spreadsheets set to French read "12,5" as a number, not "12.5".
   const excel = (t: string) => (separator === ";" && /^-?\d+\.\d+$/.test(t) ? t.replace(".", ",") : t);
   const lines = [columns.map((p) => csvField(p.name, separator)).join(separator)];
-  for (const row of exportRows(data, viewId)) lines.push(columns.map((p) => csvField(excel(exportText(p, cellOf(p, row), data)), separator)).join(separator));
+  for (const row of rows) lines.push(columns.map((p) => csvField(excel(exportText(p, cellOf(p, row), data)), separator)).join(separator));
   return `﻿${lines.join("\r\n")}\r\n`;
 }
 
-export function databaseJson(data: DatabaseData, viewId?: string) {
+export function databaseJson(data: DatabaseData, viewId?: string, rows = exportRows(data, viewId)) {
   const columns = exportColumns(data, viewId);
   return {
     database: { id: data.id, title: data.title },
     properties: columns.map((p) => ({ id: p.id, name: p.name, type: p.type })),
-    rows: exportRows(data, viewId).map((row) => ({
+    rows: rows.map((row) => ({
       id: row.id,
       pageType: row.pageType,
       createdAt: row.createdAt,
@@ -209,6 +212,8 @@ export async function exportPagesZip(
   dataDir: string,
   userId: string,
   roots: PageMeta[],
+  /** Runs a read that computes formulas, once whoever exports has been checked anew (database-reads.ts). */
+  inTurn: <T>(read: () => T) => Promise<T>,
   mobile?: ReturnType<typeof mobileExport>,
   scope: "page" | "workspace" = "page",
 ) {
@@ -339,6 +344,15 @@ export async function exportPagesZip(
     return data;
   };
 
+  // Computed first, one at a time: the formulas of a large one take turns with other requests.
+  for (const p of readable.values()) {
+    const id = p.kind === "database" ? p.id : p.kind === "row" ? p.parentId : null;
+    if (!paths.has(p.id) || !id || !readable.has(id) || databases.has(id)) continue;
+    await inTurn(() => {
+      requireDatabase(db, userId, id, "viewer");
+      return databaseOf(id);
+    });
+  }
   for (const p of readable.values()) {
     if (!paths.has(p.id)) continue;
     const file = fileOf(p);
@@ -385,14 +399,17 @@ export async function exportPagesZip(
       if (row) rowMeta(row, data);
     } else if (typed && p.kind === "row" && p.parentId) {
       // A row exported on its own can show the same cells as its directly shared page.
-      const source = getRowPage(db, p.parentId, p.id);
-      if (source) {
-        const properties = listProperties(db, p.parentId);
+      const databaseId = p.parentId;
+      const found = await inTurn(() => {
+        requireRow(db, userId, databaseId, p.id, "viewer");
+        const source = getRowPage(db, databaseId, p.id);
+        if (!source) return undefined;
+        const properties = listProperties(db, databaseId);
         const row = toRow(source, properties);
         const { related, rollupTargets } = enrichRows(db, properties, [row], canReadDatabase);
-        const people = collectPeople(db, properties, [row], rollupTargets);
-        rowMeta(row, { properties, related, rollupTargets, people });
-      }
+        return { row, data: { properties, related, rollupTargets, people: collectPeople(db, properties, [row], rollupTargets) } };
+      });
+      if (found) rowMeta(found.row, found.data);
     }
     let originalPath: string | undefined;
     if (p.pageType === "file") {
@@ -496,11 +513,6 @@ export async function exportPagesZip(
         mobile?.countBytes(bytes.length, true);
         entries.push(() => zip.addBuffer(bytes, SURFACE_ASSET_MANIFEST));
       }
-      // A revoked archive member, synced block or relation invalidates the prepared export.
-      mobile?.authorize();
-      const archiveIds = [...new Set([...ids, ...referenced])];
-      const canStillRead = pageReader(db, userId, archiveIds);
-      if (archiveIds.some((id) => !canStillRead(id))) throw notFound();
       for (const { entry, original } of originals) {
         const staged = path.join(staging, original.id);
         entries.push(() => sources.addFile(staged, entry.path, { compress: false }));
@@ -510,6 +522,11 @@ export async function exportPagesZip(
         entries.push(() => zip.addBuffer(manifest, FILE_INTERCHANGE_MANIFEST));
       }
     }
+    // A revoked archive member, synced block or relation invalidates the prepared export.
+    mobile?.authorize();
+    const archiveIds = [...new Set([...ids, ...referenced])];
+    const canStillRead = pageReader(db, userId, archiveIds);
+    if (archiveIds.some((id) => !canStillRead(id))) throw notFound();
     // A label is optional. Render it against current grants after staging, without adding it to the archive's page cap.
     const canReadPage = documentPageReader(db, userId, documents.values());
     for (const addEntry of entries) addEntry(canReadPage);

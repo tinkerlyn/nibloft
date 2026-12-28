@@ -36,15 +36,18 @@ import {
   addImagePreviews,
   canReadAs,
   collectPeople,
+  columnsToCompute,
   databaseVersion,
   enrichRows,
   listProperties,
   listRowPages,
   listViews,
+  orderingColumns,
   toRow,
   type CanRead,
   type ProjectRow,
 } from "./databases.js";
+import { inTurn, turnNow } from "./formula-turns.js";
 import { getPageMeta, listDescendants, type PageMeta } from "./pages.js";
 import { getChain, getPageRole, isTrashed, pageRolesForReaders, roleFromChain, type ChainEntry } from "./permissions.js";
 import { featureAllowed, featureSetting } from "./sharing-policy.js";
@@ -179,9 +182,9 @@ function namesIn(expression: string): { own: Set<string>; related: Set<string> }
  * Rows of a view, in its order. The app ignores a filter whose column is gone, or has a type its condition doesn't fit
  * any more, and "is not" an option that was deleted, a person in a column that became text, or a row of a database that
  * can't be read any more (`unreadable`), is true of every row. Here that would publish the rows the filter was there to
- * leave out: it lets no row through.
+ * leave out: it lets no row through. (What a limit kept from being computed lets none through either: `undecided`.)
  */
-function rowsShown(db: Db, ctx: ViewContext, config: ViewConfig, unreadable: (prop: DatabaseProperty) => boolean): DatabaseRow[] {
+function rowsShown(db: Db, ctx: ViewContext, config: ViewConfig, now: Date, unreadable: (prop: DatabaseProperty) => boolean): DatabaseRow[] {
   const isPerson = (value: ViewFilter["value"]) =>
     value === "me" ||
     !!db
@@ -200,7 +203,7 @@ function rowsShown(db: Db, ctx: ViewContext, config: ViewConfig, unreadable: (pr
   const filters = config.filters?.filter(works) ?? [];
   // With "or", the other filters still say what the view shows.
   if (filters.length < (config.filters?.length ?? 0) && !(config.filterMode === "or" && filters.some((f) => isActiveFilter(f, ctx)))) return [];
-  return applyView(ctx, { ...config, filters });
+  return applyView(ctx, { ...config, filters }, now);
 }
 
 interface EvaluatedView {
@@ -222,6 +225,13 @@ interface Evaluated {
 const CACHE_SIZE = 50;
 const caches = new WeakMap<Db, Map<string, Evaluated>>();
 
+/** Which rows a link shows must be worked out first, in a read of its own: files are given out without one. */
+export class ViewsNeeded extends Error {
+  constructor(readonly databaseId: string) {
+    super();
+  }
+}
+
 function evaluateViews(db: Db, link: PublicLink, databaseId: string, reachable: CanRead): Map<string, EvaluatedView> {
   // Asked at each visit, before what was worked out for an earlier one.
   if (authorLost(db, link, databaseId)) return new Map();
@@ -232,35 +242,40 @@ function evaluateViews(db: Db, link: PublicLink, databaseId: string, reachable: 
   if (!cache) caches.set(db, (cache = new Map()));
   const key = `${databaseId}:${author ?? link.token}`;
   // The day: filters such as "this week" move with it.
-  const version = `${databaseVersion(db, { id: databaseId }, "viewer", canRead)}${localDay(new Date())}`;
+  const now = new Date(turnNow());
+  const version = `${databaseVersion(db, { id: databaseId }, "viewer", canRead)}${localDay(now)}`;
   const known = cache.get(key);
   if (known?.version === version) {
     cache.delete(key);
     cache.set(key, known);
     return known.views;
   }
+  if (!inTurn()) throw new ViewsNeeded(databaseId);
 
   const properties = listProperties(db, databaseId);
   const rows = listRowPages(db, databaseId).map((r) => toRow(r, properties));
-  const { related, rollupTargets } = enrichRows(db, properties, rows, canRead);
-  const people = collectPeople(db, properties, rows, rollupTargets);
   const all = db
     .select({ ownerPageId: databaseViews.ownerPageId, ownerBlockId: databaseViews.ownerBlockId })
     .from(databaseViews)
     .where(eq(databaseViews.databaseId, databaseId))
     .all();
   const owners = new Map(all.map((o) => [`${o.ownerPageId}:${o.ownerBlockId}`, o]));
+  const saved = [...owners.values()].flatMap(({ ownerPageId, ownerBlockId }) =>
+    listViews(db, databaseId, ownerPageId && ownerBlockId ? { pageId: ownerPageId, blockId: ownerBlockId } : null),
+  );
+  // Only what the views are filtered and sorted by: what else the database computes has no say in which rows they show.
+  const columns = columnsToCompute(properties, saved.flatMap((view) => orderingColumns(view.config)));
+  const { related, rollupTargets, undecided } = enrichRows(db, properties, rows, canRead, { pass: "published", columns });
+  const people = collectPeople(db, properties, rows, rollupTargets);
+  const ctx: ViewContext = { properties, rows, people, related, rollupTargets, me: author, undecided };
   const views = new Map<string, EvaluatedView>();
   const unreadable = readsHidden(db, properties, canRead);
-  for (const { ownerPageId, ownerBlockId } of owners.values()) {
-    const owner = ownerPageId && ownerBlockId ? { pageId: ownerPageId, blockId: ownerBlockId } : null;
-    for (const view of listViews(db, databaseId, owner)) {
-      const { filters, simpleFilters } = view.config;
-      // "Me" is nobody once the author's account is gone: a view that asks for them shows nothing.
-      const lost = !author && [...(filters ?? []), ...(simpleFilters ?? [])].some((f) => f.value === "me");
-      const shown = lost ? [] : rowsShown(db, { properties, rows, people, related, rollupTargets, me: author }, view.config, unreadable);
-      views.set(view.id, { view, rowIds: shown.map((r) => r.id), columns: shownColumns(view, properties) });
-    }
+  for (const view of saved) {
+    const { filters, simpleFilters } = view.config;
+    // "Me" is nobody once the author's account is gone: a view that asks for them shows nothing.
+    const lost = !author && [...(filters ?? []), ...(simpleFilters ?? [])].some((f) => f.value === "me");
+    const shown = lost ? [] : rowsShown(db, ctx, view.config, now, unreadable);
+    views.set(view.id, { view, rowIds: shown.map((r) => r.id), columns: shownColumns(view, properties) });
   }
   cache.delete(key);
   cache.set(key, { version, views });
@@ -502,7 +517,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
     const all = listProperties(db, databaseId);
     const columns = columnsOf(databaseId, page.id);
     const row = toRow(page, all);
-    const { related, rollupTargets } = enrichRows(db, all, [row], canRead, projectRow);
+    const { related, rollupTargets } = enrichRows(db, all, [row], canRead, { project: projectRow });
     const properties = all.filter(
       (p) => (!columns || columns.has(p.id)) && (page.propertiesView !== "filled" || p.type === "title" || cellHasValue(p, row.values[p.id])),
     );
@@ -535,7 +550,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
       .filter((r) => !allowed || (inViews.has(r.id) && allowed.has(r.id)))
       .map((r) => toRow(r, all));
     if (views.some(({ view }) => view.type === "gallery")) addImagePreviews(db, rows);
-    const { related, rollupTargets } = enrichRows(db, all, rows, canRead, projectRow);
+    const { related, rollupTargets } = enrichRows(db, all, rows, canRead, { project: projectRow });
     for (const row of rows) {
       row.createdBy = null;
       if (!allowed) {
@@ -578,7 +593,11 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
   /** Columns the database's own published views show. */
   const showsColumn = (databaseId: string, id: string) => whole(databaseId) || ownViews(databaseId).some((v) => v.columns.has(id));
 
-  return { inScope, allows, contentOf: (content: ProseMirrorNode) => contentOf(content), columnsOf, showsColumn, rowCells, database };
+  /** Rows shown by the views of a database that were worked out before (ViewsNeeded), unless its author lost it since. */
+  const know = (databaseId: string, views: Map<string, EvaluatedView>) => {
+    if (!authorLost(db, link, databaseId)) evaluated.set(databaseId, views);
+  };
+  return { know, viewsOf, inScope, allows, contentOf: (content: ProseMirrorNode) => contentOf(content), columnsOf, showsColumn, rowCells, database };
 }
 
 /**

@@ -4,8 +4,9 @@ import { test } from "node:test";
 import { evaluateDatabaseRows } from "../src/database-evaluation.js";
 import type { DatabaseProperty } from "../src/databases.js";
 import { evaluateFormula, FormulaError, parseFormula, type FValue } from "../src/formula.js";
-import { endPatternWork, patternMatches, patternReplace, patternTest, patternWork, PatternWorkError } from "../src/formula-pattern.js";
+import { patternMatches, patternReplace, patternTest, PatternWorkError } from "../src/formula-pattern.js";
 import { PatternSyntaxError } from "../src/formula-pattern-syntax.js";
+import { endFormulaWork, formulaWork } from "../src/formula-work.js";
 
 const formula = (expression: string, columns: Record<string, FValue> = {}) => evaluateFormula(parseFormula(expression), (name) => columns[name] ?? null);
 const matches = (text: string, pattern: string) => formula('match(prop("Text"), prop("Pattern"))', { Text: text, Pattern: pattern });
@@ -62,7 +63,7 @@ test("patterns: results that engines disagree about", () => {
     ["(?:[^a][^])*", "kabé1Ā", ["kabé1Ā", ""]],
     ["(?:[^a][^])*", "kabé1Āx", ["kabé1Ā", "", ""]],
   ] as const)
-    assert.deepEqual(patternMatches(pattern, text, patternWork()), expected, pattern);
+    assert.deepEqual(patternMatches(pattern, text, formulaWork()), expected, pattern);
 });
 
 function compiles(pattern: string): boolean {
@@ -123,7 +124,7 @@ test("patterns give the results of JavaScript's regular expressions", () => {
     }
     let result: unknown;
     try {
-      const work = patternWork();
+      const work = formulaWork();
       result = [patternTest(pattern, text, work), patternMatches(pattern, text, work), patternReplace(pattern, text, by, false, work), patternReplace(pattern, text, by, true, work)];
     } catch (error) {
       if (!(error instanceof PatternSyntaxError)) throw new Error(`${pattern} failed on ${JSON.stringify(text)}`, { cause: error });
@@ -149,13 +150,22 @@ const usual: [string, string][] = [
 
 test("usual patterns work on the longest texts, and leave room for many more", () => {
   const text = fill('The quick "brown" fox, order 1234-56 for jane.doe@example.com on 2026-12-27; total total 1.250,00 EUR.\n');
-  const work = patternWork();
-  const allowance = work.left;
+  const work = formulaWork();
+  const allowance = work.patternsLeft;
   for (const [pattern, by] of usual) assert.equal(patternReplace(pattern, text, by, true, work), text.replace(new RegExp(pattern, "g"), by), pattern);
-  assert.ok(work.left > allowance / 2, `${allowance - work.left} used`);
+  assert.ok(work.patternsLeft > allowance / 2, `${allowance - work.patternsLeft} used`);
   // One cell going through the titles of ten thousand related pages.
   const titles = Array.from({ length: 10_000 }, (_, i) => `Invoice ${i} of 2026, paid`);
   assert.equal(formula('filter(prop("Titles"), test(current, "^Invoice \\\\d*7 .*paid$")).length()', { Titles: titles }), 1_000);
+});
+
+test("patterns with references work on long lists of tags", () => {
+  const words = ["invoice", "delivery", "report", "client", "meeting", "budget", "travel", "design", "review", "support", "training", "hardware"];
+  const random = randomNumbers(3);
+  let tags = "";
+  while (tags.length < 1_200) tags += `${tags && ", "}${words[Math.floor(random() * words.length)]}${Math.floor(random() * 40)}`;
+  for (const pattern of ["([^,]+), (?=.*\\1)", "([^,]+),\\s*\\1", "\\b(\\w+)\\b,?\\s*(?=.*\\b\\1\\b)", "\\b(\\w+)\\b(?=.*\\b\\1\\b)"])
+    assert.equal(replaced(tags, pattern, "<$1>"), tags.replace(new RegExp(pattern, "g"), "<$1>"), pattern);
 });
 
 /** Processor time, which a busy computer hardly changes. The bounds are many times what is needed. */
@@ -188,9 +198,9 @@ const demanding: [string, string][] = [
 test("no pattern takes long, whatever the text", () => {
   for (const [pattern, text] of demanding) {
     const time = milliseconds(() => {
-      for (const use of [patternMatches, (p: string, t: string, work: ReturnType<typeof patternWork>) => patternReplace(p, t, "$1$2", true, work)]) {
+      for (const use of [patternMatches, (p: string, t: string, work: ReturnType<typeof formulaWork>) => patternReplace(p, t, "$1$2", true, work)]) {
         try {
-          use(pattern, text, patternWork());
+          use(pattern, text, formulaWork());
         } catch (error) {
           if (!(error instanceof PatternWorkError)) throw error;
         }
@@ -230,7 +240,7 @@ test("the patterns of a whole database have a bounded cost, however often a form
 
 test("what a pattern may cost doesn't depend on what was computed before", () => {
   const cost = (pattern: string, texts: string[]) => {
-    const work = patternWork();
+    const work = formulaWork();
     const allowance = work.left;
     for (const text of texts) {
       try {
@@ -240,7 +250,7 @@ test("what a pattern may cost doesn't depend on what was computed before", () =>
       }
     }
     const cost = allowance - work.left;
-    endPatternWork(work);
+    endFormulaWork(work);
     return cost;
   };
   const text = 'The quick "brown" fox, order 1234-56 on 2026-12-27.\n';
@@ -249,7 +259,7 @@ test("what a pattern may cost doesn't depend on what was computed before", () =>
     cost(pattern, [mixed("abcdefgh ", LONGEST, 7), mixed("ab", LONGEST, 8)]);
     assert.equal(cost(pattern, [...texts]), first, pattern);
     // Another cell computed meanwhile, as when a formula reads another formula's column.
-    const work = patternWork();
+    const work = formulaWork();
     const allowance = work.left;
     texts.forEach((text) => {
       try {
@@ -284,13 +294,13 @@ test("a cell that is refused leaves the results of others as they are", () => {
 
 test("a cell can go through any number of texts that differ in what a pattern asks", () => {
   const pattern = `${sixteenAhead}|b`;
-  const work = patternWork();
-  work.left = 1e12;
+  const work = formulaWork();
+  work.left = work.patternsLeft = 1e12;
   for (let i = 0; i < 24; i++) {
     const text = mixed("ab", 1_500, 500 + i);
     assert.deepEqual(patternMatches(pattern, text, work), text.match(new RegExp(pattern, "g")));
   }
-  endPatternWork(work);
+  endFormulaWork(work);
 });
 
 /**
@@ -327,7 +337,7 @@ test("the units of a pattern are in proportion to what the matcher does", async 
     for (const [name, use] of Object.entries(laborious)) {
       await session.post("Profiler.takePreciseCoverage"); // Starts from zero.
       elements = 0;
-      const work = matcher.patternWork();
+      const work = formulaWork();
       const allowance = work.left;
       try {
         use(matcher, work);
@@ -335,7 +345,7 @@ test("the units of a pattern are in proportion to what the matcher does", async 
         if (!(error instanceof matcher.PatternWorkError)) throw error;
       }
       const units = allowance - work.left;
-      matcher.endPatternWork(work);
+      endFormulaWork(work);
       const { result } = await session.post("Profiler.takePreciseCoverage");
       const code = result.find((script) => /formula-pattern\.[jt]s\?counted/.test(script.url));
       assert.ok(code, "the matcher's code is counted");
@@ -350,7 +360,7 @@ test("the units of a pattern are in proportion to what the matcher does", async 
 });
 
 /** Each stresses another part of the matcher: many repetitions, looks, groups, states, characters. */
-const laborious: Record<string, (matcher: typeof import("../src/formula-pattern.js"), work: ReturnType<typeof patternWork>) => void> = Object.fromEntries(
+const laborious: Record<string, (matcher: typeof import("../src/formula-pattern.js"), work: ReturnType<typeof formulaWork>) => void> = Object.fromEntries(
   (
     [
       ["counted repetitions, prepared", "(?:a{0,9}){9990}", () => ""],
@@ -366,6 +376,9 @@ const laborious: Record<string, (matcher: typeof import("../src/formula-pattern.
       ["short matches", "a?", (i) => mixed("ab", 3_000, i)],
       ["letters of many alphabets", "[α-ω]+|[а-я]+|é", (i) => mixed("αωдяéx", 3_000, i)],
       ["references", "(a+)(b+)\\1\\2c", (i) => mixed("aaab", 300, i)],
+      ["references, far apart", "(a).*\\bz\\1", (i) => mixed("abz ", 1_000, i)],
+      ["references after a word", "\\b(\\w+)\\b(?=.*?\\b\\1\\b)c", (i) => mixed("ab ", 1_000, i)],
+      ["references behind", "(?<=\\1\\W*(\\w))x", (i) => mixed("ab ,", 1_000, i)],
       ["references after anything", "(.+)(?=.*\\1)x", (i) => mixed("abcd", 100, i)],
     ] as const
   ).map(([name, pattern, text]) => [

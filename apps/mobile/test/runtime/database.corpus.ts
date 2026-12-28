@@ -1,6 +1,7 @@
 import {
   applyView,
   computeCalc,
+  computeFormula,
   evaluateFormula,
   formulaReferences,
   groupRows,
@@ -64,6 +65,28 @@ export const databaseCorpus = defineCorpus("Database", (test) => {
         const columns: Record<string, FValue> = { Text: text, Pattern: pattern, By: by };
         try {
           return toFormulaResult(evaluateFormula(parseFormula('replaceAllRegex(prop("Text"), prop("Pattern"), prop("By"))'), (name) => columns[name] ?? null));
+        } catch (error) {
+          return { kind: "error", value: (error as Error).message };
+        }
+      },
+      expected,
+    );
+  }
+  // What a cell may compute is counted the same everywhere: these are just within the allowance, and just beyond.
+  const demanding: [string, Value][] = [
+    ['split(repeat("x,", 3279), ",").map(split(repeat("y,", 200), ",").length()).sum()', { kind: "number", value: 659_280 }],
+    ['split(repeat("x,", 3280), ",").map(split(repeat("y,", 200), ",").length()).sum()', { kind: "error", value: "This formula has too much to compute in one cell: its lists or texts are too long." }],
+    ['sort(split(repeat("éa,ea,", 3), ","))', { kind: "list", value: ["ea", "ea", "ea", "éa", "éa", "éa", ""] }],
+    ['replace("a-b-c", "-", "[$&$$$`]")', { kind: "text", value: "a[-$a]b-c" }],
+    [`replaceAll("${"ab".repeat(80)}", "${"ab".repeat(40)}", "$&")`, { kind: "text", value: "$&$&" }],
+    ['replaceAllRegex("red, blue1, green, blue1, red", "([^,]+), (?=.*\\\\1)", "")', { kind: "text", value: "green, blue1, red" }],
+  ];
+  for (const [expression, expected] of demanding) {
+    test(
+      `formula within the allowance ${expression.slice(0, 60)}`,
+      () => {
+        try {
+          return computeFormula(parseFormula(expression), () => null);
         } catch (error) {
           return { kind: "error", value: (error as Error).message };
         }

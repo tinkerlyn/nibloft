@@ -144,6 +144,8 @@ Newest last. Keep this list up to date with each significant change.
   data stays.
 - 2026-12-27: regular expressions in formulas are matched by Nibloft's own code, with a bounded amount of work and the same
   results on the server, on the web and on the iPad.
+- 2026-12-27: each formula cell can compute a fixed amount, counted in steps, and tables whose formulas take long are read
+  in turns with other requests.
 - 2026-12-27: the number of an ID column is never given out twice, also after its row is deleted for good; each column keeps
   its own counter, and numbers are given in the same transaction as the row.
 - 2026-12-27: a public link publishes nothing of a database its author has no role on any more, until somebody with a role

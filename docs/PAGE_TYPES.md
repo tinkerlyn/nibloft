@@ -304,6 +304,8 @@ With `wholeDatabases`, it returns every row and column. Otherwise:
 - A filter whose column or option was deleted, or whose column has a type its condition doesn't fit, lets no row through.
   Nor does one on a relation to a database that the person who made the link can't read, or on a rollup or formula that
   follows it, also when the relation is a column of the related rows.
+- A condition on a formula that a limit kept from having a value (too much to compute in one cell, for example) lets no row
+  through, whatever it asks for; under "or", another condition still can. Any other error counts as a cell without a value.
 - Select options come only when a sent cell has them, or a board shows a column for each. `groupOrder` and
   `collapsedGroups` name only the groups sent. The error of a formula comes without its text.
 - `position` is counted among what is sent, and is 0 for a row's page. `updatedAt` is empty for a row's page, and
