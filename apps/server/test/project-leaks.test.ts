@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import type { DatabaseData, DatabaseProperty, PageRole } from "@nibloft/shared";
+import type { DatabaseData, DatabaseProperty, MobileDatabaseFrame, PageRole } from "@nibloft/shared";
 import fastify, { type FastifyInstance, type LightMyRequestResponse } from "fastify";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getPageRole } from "../src/permissions.js";
-import { makeApp, usePartialDatabases } from "./helpers.js";
+import { Client, makeApp, usePartialDatabases } from "./helpers.js";
 import { collect, deviceDatabase, responsePage } from "./mobile-database-fixture.js";
+import { bearer, signInDevice } from "./mobile-session-helpers.js";
 import { makeLeakTracker, searched, SECRET, withoutTrace, type LeakTracker } from "./project-leaks-data.js";
 import { accounts, aside, closed, matrix, type Account } from "./project-leaks-matrix.js";
 
@@ -358,6 +359,62 @@ describe.each([
       }
     });
 
+    it("gives the iPad the same frame whether or not the item is linked to hidden ones", async () => {
+      const { column, page } = tracker;
+      const { project, sprint, parent, children, blockedBy } = column;
+      // Not the project: it gives E and G the item, and its key is the item's own (`A-3`).
+      const relations = [sprint, parent, children, blockedBy];
+      const whole = ok(await tracker.rowOf("O", page.inA)).row.values as Record<string, string[] | null>;
+      const write = async (id: string, values: Record<string, unknown>) =>
+        ok(await tracker.client.O.patch(`/api/databases/${page.items}/rows/${id}`, { values }));
+      const readers = [
+        ["E", page.inA],
+        ["G", page.inA],
+        ["S", page.alone],
+      ] as const;
+      const alone = ok(await tracker.rowOf("O", page.alone)).row.values as Record<string, string[] | null>;
+      // Devices of their own: each may ask for 24 copies a minute.
+      const devices = new Map<Account, Record<string, string>>();
+      for (const [account] of readers) devices.set(account, bearer((await signInDevice(new Client(app), tracker.client[account])).access_token));
+      const frames = async () => {
+        const sent = [];
+        for (const [account, id] of readers) {
+          const selector = { databaseId: page.items, rowId: id };
+          const { frames } = await collect(deviceDatabase(app, devices.get(account)!), selector);
+          const { row, computed, ...rest } = frames.get(JSON.stringify(["row", id])) as Extract<MobileDatabaseFrame, { type: "row" }>;
+          for (const relation of [project, ...relations]) {
+            // Its own value and nothing else. One with hidden links alone is left out, as an empty one is.
+            expect(computed).not.toHaveProperty(relation);
+            expect(row.values[relation] ?? "left out").not.toEqual([]);
+          }
+          expect(row.values).not.toHaveProperty(sprint);
+          expect(row.values).not.toHaveProperty(parent);
+          const { updatedAt: _, ...shown } = row;
+          sent.push(JSON.stringify({ row: shown, computed, ...rest }));
+        }
+        return sent;
+      };
+      const before = await frames();
+      const readable = async (account: Account, id: string) => {
+        const { values } = ok(await tracker.rowOf(account, id)).row;
+        return Object.fromEntries(relations.map((relation) => [relation, values[relation]]));
+      };
+      const without = [await readable("E", page.inA), await readable("S", page.alone)];
+      try {
+        await write(page.inA, without[0]!);
+        await write(page.alone, without[1]!);
+        expect(ok(await tracker.rowOf("O", page.inA)).row.values[sprint]).toBeNull();
+        expect(await frames()).toEqual(before);
+      } finally {
+        for (const [id, values] of [
+          [page.inA, whole],
+          [page.alone, alone],
+        ] as const)
+          await write(id, Object.fromEntries(relations.map((relation) => [relation, values[relation]])));
+      }
+      expect(await frames()).toEqual(before);
+    });
+
     it("doesn't name the column of another project as what a rollup shows", async () => {
       const { column, page } = tracker;
       const target = (properties: DatabaseProperty[], id: string) => properties.find((property) => property.id === id)!.config.targetPropertyId;
@@ -375,7 +432,7 @@ describe.each([
         expect(row.values[column.ofBlockers]).toEqual(value);
         const { frames } = await collect(deviceDatabase(app, await tracker.device(account)), { databaseId: page.items, rowId: id });
         const sent = frames.get(JSON.stringify(["row", id]));
-        expect(sent?.type === "row" && sent.computed[column.ofBlockers]).toEqual({ value, ...(on && { partial: "different-result" }) });
+        expect(sent?.type === "row" && sent.computed[column.ofBlockers]).toEqual(on ? { value, partial: "different-result" } : undefined);
         // One they get is named.
         expect(target(properties, column.effort)).toBe(column.estimate);
       }

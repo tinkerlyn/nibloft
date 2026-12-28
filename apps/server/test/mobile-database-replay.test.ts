@@ -232,6 +232,10 @@ for (const seed of [1, 2, 3, 4]) {
       ["title", () => void sql.prepare("UPDATE pages SET title = ? WHERE id = ?").run(`t${Math.floor(random() * 4)}`, pick(liveA()))],
       ["number", () => void sql.prepare(`UPDATE pages SET props = json_set(props, '$."a-n"', ?) WHERE id = ?`).run(Math.floor(random() * 5), pick(liveA()))],
       [
+        "clear",
+        () => void sql.prepare("UPDATE pages SET props = json_set(props, ?, null) WHERE id = ?").run(pick(['$."a-n"', '$."a-r"']), pick(liveA())),
+      ],
+      [
         "related",
         () =>
           void sql

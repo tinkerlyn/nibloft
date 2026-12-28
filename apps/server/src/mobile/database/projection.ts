@@ -34,7 +34,7 @@ import type { DbLike } from "../../db/index.js";
 import { pages } from "../../db/schema.js";
 import { notFound } from "../../http.js";
 import { onlyKeys } from "../../item-keys.js";
-import { forColumns, keysFor, namedTargets, narrowedToRow } from "../../narrowing.js";
+import { keysFor, namedTargets, narrowedToRow } from "../../narrowing.js";
 import { requirePageRole } from "../../permissions.js";
 import { readsWhole } from "../../presentations.js";
 import { requireDatabase, requireRow } from "../../row-creation.js";
@@ -353,9 +353,15 @@ export function projectDatabase(
   const clock = new Set([...clockProperties(properties, clockRollups, relatedClockNames)].filter((id) => sentColumns.has(id)));
   const anchored = clock.size ? recomputeClock?.(digestAt, clock, relatedClocks) : undefined;
   const digestValues = new Map<string, Extract<MobileDatabaseFrame, { type: "row" }>["computed"]>();
+  // Without empty cells. Rows the reader can't read were taken out of the relations before (`enrichRows`), so one with
+  // hidden links alone is left out like an empty one.
+  const own = published.filter((p) => p.type !== "formula" && p.type !== "rollup");
   const rawRows = rows.map((row) => {
-    const values = forColumns(published, row.values);
-    for (const p of derived) delete values[p.id];
+    const values: DatabaseRow["values"] = {};
+    for (const { id } of own) {
+      const value = row.values[id] ?? null;
+      if (value !== null) values[id] = value;
+    }
     const { keys: all, ...rest } = row;
     const keys = keysFor(published, all);
     return { ...rest, values, ...(keys && { keys }) };
@@ -391,7 +397,6 @@ export function projectDatabase(
     const cached = rows[order]!.values;
     const evaluated = local.rows.get(row.id);
     const computed: Extract<MobileDatabaseFrame, { type: "row" }>["computed"] = {};
-    for (const p of published) if (p.type === "relation") computed[p.id] = { value: cached[p.id] ?? null };
     for (const p of derived) {
       const value = cached[p.id] ?? null;
       const problem = evaluated?.incomplete?.[p.id]?.kind;
@@ -403,7 +408,8 @@ export function projectDatabase(
             : JSON.stringify(value) !== JSON.stringify(evaluated?.values[p.id] ?? null)
               ? "different-result"
               : undefined;
-      computed[p.id] = { value, ...(clock.has(p.id) ? { clock: true } : {}), ...(partial ? { partial } : {}) };
+      if (value !== null || clock.has(p.id) || partial)
+        computed[p.id] = { value, ...(clock.has(p.id) ? { clock: true } : {}), ...(partial ? { partial } : {}) };
     }
     const normalized = anchored?.[order]?.values;
     if (normalized) {

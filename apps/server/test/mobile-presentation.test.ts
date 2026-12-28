@@ -123,10 +123,10 @@ it("gives somebody with one row their part, and nothing at all when a hidden par
   ok(await browser(1, shownFor(made.open, made.secret)));
   const hidden = responsePage(await read("changes", selector, seen.cursor));
   expect(hidden.changes).toEqual([]);
-  // A column that is only for a project they can't read leaves their copy, with its empty cell.
+  // A column that is only for a project they can't read leaves their copy. The row isn't sent: it never had the empty cell.
   ok(await browser(2, shownFor(made.secret)));
   const left = responsePage(await read("changes", selector, hidden.cursor));
-  expect(left.changes.map(({ key }) => key).sort()).toEqual([JSON.stringify(["row", made.item]), "presentation", "schema"]);
+  expect(left.changes.map(({ key }) => key).sort()).toEqual(["presentation", "schema"]);
   for (const id of [made.note, made.secret]) expect(JSON.stringify(left.changes)).not.toContain(id);
   ok(await browser(3, { ...shownFor(made.secret), layouts: [forSecret] }));
   expect(responsePage(await read("changes", selector, left.cursor)).changes).toEqual([]);

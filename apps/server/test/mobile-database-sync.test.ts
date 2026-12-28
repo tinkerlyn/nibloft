@@ -115,7 +115,7 @@ it("resets a staged snapshot, completed cursor and delta when permission changes
     expect(response.body).not.toContain("Related row");
   }
   const redacted = await collect(other);
-  expect(row(redacted.frames, "shared-row").computed.sum?.value).toBeNull();
+  expect(row(redacted.frames, "shared-row").computed).not.toHaveProperty("sum");
   app.db.insert(pagePermissions).values({ pageId: "target", userId, role: "viewer" }).run();
   expect((await other("changes", {}, redacted.page.cursor)).json()).toMatchObject(refusal);
   app.db.delete(pagePermissions).where(eq(pagePermissions.pageId, "source")).run();

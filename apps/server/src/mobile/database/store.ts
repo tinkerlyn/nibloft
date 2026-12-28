@@ -53,8 +53,11 @@ type Revisions = {
   layout?: string;
 };
 
+/** Of what a device has. Raised when frames change their form: every device then loads its copies again completely. */
+const FORMAT = 5;
+
 interface Checkpoint extends Environment {
-  format: 4;
+  format: typeof FORMAT;
   evaluatorRevision: number;
   digestAt: number;
   mode: Mode;
@@ -377,7 +380,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
       locale,
       timeZone,
       evaluatedAt,
-      format: 4,
+      format: FORMAT,
       evaluatorRevision: DATABASE_EVALUATOR_REVISION,
       digestAt,
       mode,
@@ -462,7 +465,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
           const saved = checkpoints.read(id, principal.sessionId, now);
           if (saved) {
             const recorded = JSON.parse(saved) as Checkpoint;
-            if (recorded.format !== 4 || after !== recorded.count) throw reset("projection_unavailable", generation);
+            if (recorded.format !== FORMAT || after !== recorded.count) throw reset("projection_unavailable", generation);
             checkpoint = recorded;
           }
         }

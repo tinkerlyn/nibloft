@@ -149,6 +149,9 @@ it.each([7, 919, 3_107])(
       () => sqlEdit("a-n", next(99), row()),
       () => sqlEdit("b-n", next(99), target()),
       () => sqlEdit("a-r", [target(), target()], row()),
+      // An emptied cell is left out of its row's frame, in a small change as in a full copy.
+      () => sqlEdit("a-n", null, row()),
+      () => sqlEdit("a-r", null, row()),
       () => mutate("UPDATE pages SET title = ? WHERE id = ?", `title ${next(9)}`, target()),
       () => mutate("UPDATE pages SET position = ? WHERE id = ?", next(25), row()),
       () => mutate("UPDATE pages SET deleted_at = ? WHERE id = ?", next(2) ? +instant : null, row()),

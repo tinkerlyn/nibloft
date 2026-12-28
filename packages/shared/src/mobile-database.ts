@@ -96,6 +96,10 @@ export type MobileDatabaseFrame =
   | { type: "view"; view: DatabaseViewInfo }
   /** Always sent, `document` null for the standard page. `version` null: a part of it, for somebody who can't read the whole database. */
   | ({ type: "presentation"; databaseId: string } & PresentationState)
+  /**
+   * Nothing twice: `row.values` leaves out empty cells (`null`). `computed` holds formulas and rollups alone, without those
+   * that are empty and carry no mark. A relation's value is the one in `row.values`, without the rows its reader can't read.
+   */
   | {
       type: "row";
       after: string | null;

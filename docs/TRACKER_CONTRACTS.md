@@ -3,7 +3,7 @@
 **Work in progress: filled in as the packages land.** Nibloft is getting what a tracker for projects needs: keys such as
 `WEB-12`, page layouts, links between items, an activity list, projects shared on their own. That is built in many
 packages, several of which change the same format. This page fixes those formats before anything is built on them.
-**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C2.1, C28.1, C28.2.
+**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C2.1, C18.7, C28.1, C28.2.
 
 Codes such as C20 are the names of packages in the plan for this work, which isn't part of the repository. A
 **Decision** is a point the plan left open, or where the code or a limit speaks against the plan; the reason stands
@@ -622,11 +622,19 @@ The server names the version it speaks and the lowest one it accepts; the app ha
 4. It counts against the size of the copy (`apps/server/src/mobile/database/limits.ts`: 8 MB, 500 KB per frame). A
    field for each row says how many bytes it adds.
 
-**Nothing is sent twice** (C18.7). Half of a copy is links, each of them sent in the row, as a computed value and as a
-related row. From C18.7 on a row's frame leaves out the computed value of a relation that equals the row's own, and
-empty cells. For a missing computed value the app takes the row's own, and a missing cell is empty. The two are
-compared after hidden ids were taken out of both, and nothing in the frame shows that they differed. A new field
-follows the same rule: what the app can work out from the frame isn't sent.
+**Nothing is sent twice** (C18.7). In the frame of a row:
+
+- `row.values` leaves out empty cells (`null`). A missing cell is empty. An emptied cell arrives as the row's new frame
+  without it, since a frame always replaces the whole one before it. An empty list, as "Created by" has when nobody is
+  known, isn't `null` and is sent.
+- `computed` holds formulas and rollups alone, and leaves out an empty one unless it is marked `partial` or `clock`. A
+  missing one is empty.
+- A relation never has a computed value: the one in `row.values` is what formulas, rollups and views use. Hidden ids are
+  taken out before the server works anything out, so the two never differed. A relation with hidden links alone is left
+  out like an empty one, and nothing in the frame tells them apart.
+
+The frame of a related row (`relatedRow`) still sends its empty values: there a missing one means "not available", and the
+app doesn't calculate with it. A new field follows the same rule: what the app can work out from the frame isn't sent.
 
 **Adding a frame.** As above, and: its key in `mobileDatabaseFrameKey`, its kind in the app's list
 (`apps/mobile/src/database/model/selection.ts`), and it is always sent, with `null` for "none", so that "missing" never

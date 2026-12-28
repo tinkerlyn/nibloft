@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { expect } from "vitest";
-import type { MobileDatabaseCursor, MobileDatabaseFrame, MobileDatabasePage, PropertyConfig, PropertyType } from "@nibloft/shared";
+import type { CellValue, DatabaseProperty, MobileDatabaseCursor, MobileDatabaseFrame, MobileDatabasePage, PropertyConfig, PropertyType } from "@nibloft/shared";
 import { databaseProperties, databaseViews, pages, workspaces, workspaceMembers } from "../src/db/schema.js";
 import { Client, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
@@ -26,6 +26,20 @@ export function applyPage(frames: Map<string, MobileDatabaseFrame>, reply: Mobil
     if (change.op === "remove") expect(frames.delete(change.key)).toBe(true);
     else frames.set(change.key, change.frame);
   }
+}
+
+type RowFrame = Extract<MobileDatabaseFrame, { type: "row" }>;
+/** A row's frame as it was before contract 3: with its empty cells, and the value of a relation a second time as computed. */
+export function twiceOver(frame: RowFrame, properties: readonly DatabaseProperty[]): RowFrame {
+  const values: Record<string, CellValue> = {};
+  const computed: RowFrame["computed"] = {};
+  for (const { id, type } of properties) {
+    if (type === "formula" || type === "rollup") continue;
+    values[id] = frame.row.values[id] ?? null;
+    if (type === "relation") computed[id] = { value: values[id] };
+  }
+  for (const { id, type } of properties) if (type === "formula" || type === "rollup") computed[id] = frame.computed[id] ?? { value: null };
+  return { ...frame, row: { ...frame.row, values }, computed };
 }
 
 export function deviceDatabase(app: FastifyInstance, headers: Record<string, string>) {
