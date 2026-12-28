@@ -37,7 +37,11 @@ export default function MoveCard({ anchor, choices, onClose }: { anchor: HTMLEle
               </button>
             ))}
             {more && (
-              <button role="menuitem" onClick={more} className="w-full rounded px-2 py-1.5 text-left text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800">
+              <button
+                role="menuitem"
+                onClick={more}
+                className="w-full rounded px-2 py-1.5 text-left text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              >
                 {t(i ? "board.moreLanes" : "board.moreColumns")}
               </button>
             )}

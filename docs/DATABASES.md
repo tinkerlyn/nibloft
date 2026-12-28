@@ -1,4 +1,4 @@
-# Databases: exact filters, one entry only, and links between rows
+# Databases: boards by relation, exact filters, one entry only, and links between rows
 
 Four kinds of links organise the rows of a database among themselves: sub-items, dependencies, duplicates and related
 rows. They are in the **⋯** menu of the database's toolbar, under "Organise rows", for people who can edit the database.
@@ -184,6 +184,35 @@ a row, and the values for quick capture, leave out what the new row wouldn't sho
 
 A copied database has the arrangement too. The iPad app still shows the properties in the order of the columns. If two
 people change the arrangement at the same time, the second one is asked whether to load the other's or to replace it.
+
+## Boards by relation
+
+A board can have the rows of another database as columns: a board of tasks by **Sprint**, by **Project**, or by **Parent
+item**. "Group by" in the same menu does it for the rows of columns across the board, so a board can show sprints side by
+side and projects below each other.
+
+- **Empty columns.** Sprint 13 is a column before it has a card, so cards can be dragged into it. A sprint somebody adds,
+  renames or puts in the trash shows on every open board without a reload.
+- **Which columns**, in the **Group** menu under "Columns shown": **All, empty ones too**, **Only with cards**, or
+  **Matching a filter** on the related database, such as the sprints whose State is Open. With a filter,
+  cards of the other sprints are in no column; a line below the board says how many. Rows of columns have the same choice.
+  A board starts with all, but by a relation of the database to itself (parents) with those that have cards, since any
+  row could be a parent.
+- **Order**: that of the rows in their own database, sorted by hand there. Columns moved by hand on the board keep their
+  place, and the others follow. 100 are shown at first, and the rest with **Show more columns**.
+- **Dragging a card** links it to the row of the new column instead of the one it leaves; if it has several, the others
+  stay. Dropped in "No sprint" it loses only that one. Dragged to another column and another row of columns at once, it
+  changes both or, if one is refused, neither. **Move to…** on the card does the same without dragging, also on a phone.
+- A card with several sprints is in the column of each.
+- **+ New** in a column links the new card to that row, and to that of the row of columns.
+- What is refused in a cell is refused on the board, with the same words, and the card goes back: a row inside its own
+  sub-items, for instance. Where you can't change the link at all, cards can't be dragged.
+- A row you can't read is no column, and nothing tells you of it: a card that has only such a sprint is under "No
+  sprint", like one without. A sprint in the trash counts the same way, until it is restored.
+- A **public page** shows the columns that have cards. If its link doesn't show the related database, all cards are in one
+  column without a value, and a filter on the columns that can't be applied shows none.
+- Tables, lists and galleries grouped by a relation show the groups that have rows, ordered by title.
+- On the iPad, such a board shows the columns that have cards, for now without dragging.
 
 ## Database evaluation
 

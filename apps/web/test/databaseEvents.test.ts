@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { commentsKey, commentsQuery, useThreadUpdate } from "../src/comments/queries";
 import { api } from "../src/lib/api";
 import { isPart, keepPresentation, presentationKey, presentationQuery, wholePresentation } from "../src/database/presentation";
-import { cellMutation, databaseQuery, dbKey, pendingCells, rowKey, rowQuery, useDatabaseActions } from "../src/database/hooks";
+import { cellMutation, databaseQuery, dbKey, pendingCells, rowKey, rowQuery, useCellEdits, useDatabaseActions } from "../src/database/hooks";
 import { useLiveEvents } from "../src/lib/live";
 import { nameEdit, useChangePolling } from "../src/lib/live-stream";
 import { sendOrQueue } from "../src/lib/offline";
@@ -28,6 +28,7 @@ const page = vi.hoisted(() => {
 vi.mock("react", async (importOriginal) => ({
   ...(await importOriginal<typeof import("react")>()),
   useEffect: (run: () => void | (() => void)) => void (page.leave = run()),
+  useMemo: (make: () => unknown) => make(),
   useSyncExternalStore: (subscribe: (changed: () => void) => () => void, read: () => unknown) => {
     page.stop ??= subscribe(() => page.redraw());
     return read();
@@ -449,6 +450,38 @@ it.each([900, 3000])("shows a colleague's later value once the answer to one's o
   expect(seen).toEqual(["mine", "theirs"]);
   expect(asked).toEqual([200, 200]);
   cache();
+});
+
+it("changes several cells of a row in one request, shown at once and taken back together when it is refused", async () => {
+  let settle!: { resolve: (saved: unknown) => void; reject: (why: Error) => void };
+  vi.mocked(sendOrQueue).mockClear();
+  vi.mocked(sendOrQueue).mockImplementation((() => new Promise((resolve, reject) => (settle = { resolve, reject }))) as never);
+  const result = () => useCellEdits("db")?.(qc.getQueryData<DatabaseData>(dbKey("db"))!.rows[0]!, properties as never).values;
+  const edit = (edit: object) => new MutationObserver<unknown, Error, never>(qc, cellMutation(qc, "db") as never).mutate({ rowId: "a", ...edit } as never);
+  const moved = edit({ values: { state: "doing", sprint: ["s13"] } });
+  await pass(10);
+  expect(vi.mocked(sendOrQueue).mock.calls).toEqual([["/databases/db/rows/a", { values: { state: "doing", sprint: ["s13"] } }, undefined, true]]);
+  expect(result()).toEqual({ state: "doing", sprint: ["s13"] });
+  const refused = expect(moved).rejects.toThrow("No");
+  settle.reject(new Error("No"));
+  await refused;
+  await pass(10);
+  expect(result()).toBeUndefined();
+  expect(shown()).toBe("todo");
+
+  // A cell that a later edit has changed meanwhile keeps that value; the other one is still this edit's.
+  const first = edit({ values: { state: "doing", sprint: ["s13"] } });
+  await pass(10);
+  const { resolve } = settle;
+  const second = edit({ propId: "state", value: "done" });
+  await pass(10);
+  settle.resolve({ row: { ...row("done", 2) }, related: {}, people: {} });
+  await second;
+  expect(result()).toMatchObject({ state: "done", sprint: ["s13"] });
+  resolve({ row: { ...row("doing", 1), values: { state: "doing", sprint: ["s13"] } }, related: {}, people: {} });
+  await first;
+  expect(shown()).toBe("done");
+  expect(qc.getQueryData<DatabaseData>(dbKey("db"))!.rows[0]!.values).toEqual({ state: "done", sprint: ["s13"] });
 });
 
 it("adds a new row, column or view once, and not over what was read before its answer", async () => {

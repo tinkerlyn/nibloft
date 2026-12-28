@@ -1,6 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
 import { SlidersHorizontal } from "lucide-react";
-import { GROUP_SETTINGS, relatedGroupsOf, t, type DatabaseData, type DatabaseProperty, type DatabaseViewInfo, type GroupAxis, type RelatedGroups, type ViewConfig } from "@nibloft/shared";
+import {
+  GROUP_SETTINGS,
+  relatedGroupsOf,
+  t,
+  type DatabaseData,
+  type DatabaseProperty,
+  type DatabaseViewInfo,
+  type GroupAxis,
+  type RelatedGroups,
+  type ViewConfig,
+} from "@nibloft/shared";
 import { api } from "../lib/api";
 import { AdvancedFilterEditor, newFilter } from "./Filters";
 import { Popover } from "./Popover";
@@ -59,7 +69,8 @@ export function RelatedGroupsFilter({ data, view, axis, prop, onChange, anchor, 
   const chosen = relatedGroupsOf(view, axis, prop, data.id);
   const properties = columns.data?.properties.filter(FILTERED_BY) ?? [];
   const related: DatabaseData = { ...data, id: target, properties, rows: [], related: {}, people: {} };
-  const config = typeof chosen === "object" ? chosen : { filters: properties[0] ? [newFilter(properties.find((p) => p.type === "status") ?? properties[0], related)] : [] };
+  const config =
+    typeof chosen === "object" ? chosen : { filters: properties[0] ? [newFilter(properties.find((p) => p.type === "status") ?? properties[0], related)] : [] };
   return (
     <Popover anchor={anchor} onClose={onClose} width={600}>
       {columns.isError ? (

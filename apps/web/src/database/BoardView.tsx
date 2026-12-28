@@ -291,44 +291,44 @@ export function BoardView({
   // Rows of columns: the columns' titles once at the top, then each group with its own cards in every column.
   return (
     <>
-    <div className="thin-scroll overflow-x-auto pb-2 text-sm" data-board-groups>
-      <div className="w-max min-w-full">
-        <div className="flex gap-3 px-1.5">
-          {groups.map((g) => (
-            <div key={g.key} className="relative w-64 shrink-0" {...columnDrag.target(g.key)}>
-              <GroupDropLine side={columnDrag.side(g.key)} axis="x" />
-              {header(g, countOf(g))}
-            </div>
-          ))}
-          {moreColumns}
-        </div>
-        {lanes.groups.map((lane) => {
-          const ids = new Set(lane.rows.map((r) => r.id));
-          const open = lanes.isOpen(lane);
-          return (
-            <section
-              key={lane.key}
-              aria-label={t("table.group", { name: lane.label })}
-              className="relative mt-2 border-t border-neutral-200 pt-1.5 dark:border-neutral-800"
-              data-group={lane.key}
-              {...laneDrag.target(lane.key)}
-            >
-              <GroupDropLine side={laneDrag.side(lane.key)} />
-              <div className="sticky left-0 w-fit max-w-[80vw] pb-1">
-                <GroupHeader group={lane} prop={sub} open={open} onToggle={() => lanes.toggle(lane.key)} drag={laneDrag} inline />
+      <div className="thin-scroll overflow-x-auto pb-2 text-sm" data-board-groups>
+        <div className="w-max min-w-full">
+          <div className="flex gap-3 px-1.5">
+            {groups.map((g) => (
+              <div key={g.key} className="relative w-64 shrink-0" {...columnDrag.target(g.key)}>
+                <GroupDropLine side={columnDrag.side(g.key)} axis="x" />
+                {header(g, countOf(g))}
               </div>
-              {open && <div className="flex gap-3">{groups.map((g) => column(g, g.rows.filter((r) => ids.has(r.id)), lane))}</div>}
-            </section>
-          );
-        })}
-        {laneRows.more && (
-          <button type="button" data-print-hide data-more-lanes onClick={laneRows.more} className={`${moreButton} sticky left-0 mt-2`}>
-            {t("board.moreLanes")}
-          </button>
-        )}
+            ))}
+            {moreColumns}
+          </div>
+          {lanes.groups.map((lane) => {
+            const ids = new Set(lane.rows.map((r) => r.id));
+            const open = lanes.isOpen(lane);
+            return (
+              <section
+                key={lane.key}
+                aria-label={t("table.group", { name: lane.label })}
+                className="relative mt-2 border-t border-neutral-200 pt-1.5 dark:border-neutral-800"
+                data-group={lane.key}
+                {...laneDrag.target(lane.key)}
+              >
+                <GroupDropLine side={laneDrag.side(lane.key)} />
+                <div className="sticky left-0 w-fit max-w-[80vw] pb-1">
+                  <GroupHeader group={lane} prop={sub} open={open} onToggle={() => lanes.toggle(lane.key)} drag={laneDrag} inline />
+                </div>
+                {open && <div className="flex gap-3">{groups.map((g) => column(g, g.rows.filter((r) => ids.has(r.id)), lane))}</div>}
+              </section>
+            );
+          })}
+          {laneRows.more && (
+            <button type="button" data-print-hide data-more-lanes onClick={laneRows.more} className={`${moreButton} sticky left-0 mt-2`}>
+              {t("board.moreLanes")}
+            </button>
+          )}
+        </div>
       </div>
-    </div>
-    {around}
+      {around}
     </>
   );
 }

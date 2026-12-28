@@ -656,6 +656,22 @@ schema accepts.
 **Copies and files.** `copyTree` replaces the ids inside; a condition on a row outside the copy keeps it, and `@page`
 stays. File exports contain the rows, not the filter.
 
+**Which rows of a relation are groups** (C8.2). `relatedGroups` (of `groupBy`) and `relatedSubGroups` (of `subGroupBy`) in
+the settings of a board: `"all"`, `"used"`, or `{ filters, filterMode? }` on the columns of the related database, without
+`rowIds`. Absent: all, or for a relation of the database to itself those used (`relatedGroupsOf`).
+
+- The rows come from `GET /api/databases/:id/groups` (`relation-groups.ts`, server), those the reader may read, in the
+  manual order of their database. Without them `groupRows` gives the groups that cells name, as before.
+- The filter is evaluated on the server only, and said of the whole related database: who reads a part of it gets the
+  view without the setting, and all the rows they may read.
+- A change of the grouping column takes order, folding and this setting with it (`groupedBy`).
+- A drag is one `PATCH` of the row with the cells of both groupings, from `moveToGroup`. C8.3 adds the place among the
+  cards to the same request (`after`, as a new row has it), never a second one.
+- `canMoveBetweenGroups` still says no to relations: it is what the iPad and the other layouts go by.
+  `takesDroppedRows` says yes, for whoever asks for the groups.
+- *Public pages fail closed*: a related database that isn't published names no column, and a filter that can't be
+  evaluated as the author of the link gives none. Cards in no column shown aren't published.
+
 **Partial readers** get views only on pages they can read, and of those none that names a hidden row or has a text
 condition on a relation: such a condition compares titles, and nobody can tell whether it names a hidden project.
 People with a role on the whole database see "an item you can't see" for a target they can't read.
@@ -669,8 +685,9 @@ menu uses (`packages/shared/src/relation-filter.ts`). The rows to choose come fr
 is when the others are changed, and the view shows the server's list. The titles of rows chosen on the device travel with
 the command in its queue (`effect.view.named`), never to the server.
 
-**Filled in by** C8.1 (`rowIds`, `@page`: done, in the lists of today), C8.5 (the iPad's menu: done), C2.3 (`$blocked`: done, in the lists of
-today), C11 (`categories`), C14.1 (the tree, `any_of`, the migration), C14.3 and C14.5 (the editors).
+**Filled in by** C8.1 (`rowIds`, `@page`: done, in the lists of today), C8.5 (the iPad's menu: done), C2.3 (`$blocked`:
+done, in the lists of today), C8.2 (groups of a relation: done), C11 (`categories`), C14.1 (the tree, `any_of`, the
+migration), C14.3 and C14.5 (the editors).
 
 ## Device frames and commands
 
@@ -843,7 +860,7 @@ type DatabaseAccess =
 | Options | Those a readable row uses, and those they may choose: offered (`when`) in a row they may edit. `when` names what they can read; an option offered only for something hidden comes without `when`. If a condition of a view names another one, that option is sent **without name and colour**; an editor shows it as "hidden option" and keeps it: the iPad sends it back as `{ id, group? }`, and the server leaves name and colour as stored (C20.2) |
 | ID column | Current keys of readable rows. Prefixes and "next number" of readable projects only |
 | Views of the database | None, not even their names. Views on a page they can read: see [the filter tree](#the-filter-tree) |
-| Order and folding of groups | Groups that readable rows have |
+| Order and folding of groups | Groups that readable rows have. For a relation this holds for whole readers too (C8.2): keys of related rows they can't read, or that are in the trash, are left out of the settings they get (`readableGroups`), and kept when they save the view (`keepUnreadGroups`) |
 | Relations, rollups, formulas | From readable rows |
 | Button columns | Label, question and form, not the steps |
 | Row templates | Those of a readable project, without hidden ids |

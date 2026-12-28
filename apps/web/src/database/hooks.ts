@@ -335,12 +335,14 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
     mutationFn: ({ values = {}, links, after, pageType }: Partial<NewRowValues> & { after: string | null }) =>
       api<RowResponse>(`/databases/${id}/rows`, { method: "POST", body: { values, links, after, ...jsonRowType(pageType) } }),
     onMutate: readMark,
-    onSuccess: ({ row, related, people }, { after }, since) =>
+    onSuccess: ({ row, related, people }, { after }, since) => {
       add(since, "rows", row.id, (d) => {
         const rows = d.rows.filter((r) => r.id !== row.id);
         rows.splice(after === null ? 0 : rows.findIndex((r) => r.id === after) + 1, 0, row);
         return { ...d, related: { ...d.related, ...related }, people: { ...d.people, ...people }, rows };
-      }),
+      });
+      void qc.invalidateQueries(groupedByRowsOf(id));
+    },
     onError: toastError,
   });
 
@@ -355,6 +357,7 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
         return { ...d, related: { ...d.related, ...related }, people: { ...d.people, ...people }, rows };
       });
       // Two-way relations show the copy in other databases.
+      void qc.invalidateQueries(groupedByRowsOf(id));
       return qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === "database" });
     },
     onError: toastError,

@@ -51,7 +51,13 @@ interface BoardGroups {
  * for a page at a time, and again with each new answer of the board's own database (`databaseQuery`). A relation of a
  * database to itself has them on screen already. Without an answer the board shows the ones its cards name.
  */
-export function useRelatedGroups(data: DatabaseData, view: DatabaseViewInfo, ctx: ViewContext, axis: GroupAxis, prop: DatabaseProperty | undefined): BoardGroups {
+export function useRelatedGroups(
+  data: DatabaseData,
+  view: DatabaseViewInfo,
+  ctx: ViewContext,
+  axis: GroupAxis,
+  prop: DatabaseProperty | undefined,
+): BoardGroups {
   const relation = prop?.type === "relation" ? prop : undefined;
   const chosen = relation && relatedGroupsOf(view, axis, relation, data.id);
   const isPublic = !!view.rowIds;
@@ -80,7 +86,8 @@ export function useRelatedGroups(data: DatabaseData, view: DatabaseViewInfo, ctx
     [rows, own, count, isPublic, chosen],
   );
   if (!relation || isPublic) return { related, waiting: false, writable: !relation };
-  if (own) return { related, waiting: false, writable: true, ...(chosen !== "used" && rows!.length > count && { more: () => setShown({ of, count: count + PAGE }) }) };
+  if (own)
+    return { related, waiting: false, writable: true, ...(chosen !== "used" && rows!.length > count && { more: () => setShown({ of, count: count + PAGE }) }) };
   return {
     related,
     waiting: query.isPending && !query.isError,

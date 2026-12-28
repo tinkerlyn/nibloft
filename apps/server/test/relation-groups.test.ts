@@ -1,5 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { groupRows, moveToGroup, subItemProps, type DatabaseData, type DatabaseProperty, type RelatedGroups, type RelatedGroupsPage, type ViewConfig } from "@nibloft/shared";
+import {
+  groupRows,
+  moveToGroup,
+  subItemProps,
+  type DatabaseData,
+  type DatabaseProperty,
+  type RelatedGroups,
+  type RelatedGroupsPage,
+  type ViewConfig,
+} from "@nibloft/shared";
 import { recordedChangeSchema } from "@nibloft/shared/row-events";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -123,9 +132,12 @@ describe("the rows a relation can be grouped by", () => {
   });
 
   it("refuse what they can't answer, and a view on exact rows or without a condition", async () => {
-    const answers = async (...asked: Parameters<typeof ask>[]) => Promise.all(asked.map(async (each) => ((answer) => [answer.statusCode, answer.json().error])(await ask(...each))));
+    const answers = async (...asked: Parameters<typeof ask>[]) =>
+      Promise.all(asked.map(async (each) => ((answer) => [answer.statusCode, answer.json().error])(await ask(...each))));
     const title = (await read()).properties.find(({ type }) => type === "title")!.id;
-    expect(await answers(["Nothing"], [title], [sprint.id, { viewId: randomUUID() }], [sprint.id, { cursor: "-1" }], [sprint.id, {}, owner, randomUUID()])).toEqual([
+    expect(
+      await answers(["Nothing"], [title], [sprint.id, { viewId: randomUUID() }], [sprint.id, { cursor: "-1" }], [sprint.id, {}, owner, randomUUID()]),
+    ).toEqual([
       [400, "unknown_property"],
       [400, "not_a_relation"],
       [404, "not_found"],
@@ -184,7 +196,8 @@ describe("the rows a relation can be grouped by", () => {
     const toSprints = await column(mine.id, "Sprint", "relation", { databaseId: sprints });
     const token = ok(await owner.post("/api/tokens", { name: "Script", workspaceIds: [personal], readOnly: true, expiresInDays: null })).token;
     const anon = new Client(app);
-    const get = (id: string, property: string) => anon.request("GET", `/api/databases/${id}/groups?property=${property}`, undefined, { authorization: `Bearer ${token}` });
+    const get = (id: string, property: string) =>
+      anon.request("GET", `/api/databases/${id}/groups?property=${property}`, undefined, { authorization: `Bearer ${token}` });
     expect(ok(await get(mine.id, toSprints.id))).toEqual({ rows: [], nextCursor: null, writable: false });
     expect((await get(tasks, sprint.id)).statusCode).toBe(404);
     expect((await anon.get(`/api/databases/${tasks}/groups?property=${sprint.id}`)).statusCode).toBe(401);
@@ -224,7 +237,12 @@ describe("the groups a view puts in order and folds", () => {
 });
 
 describe("a card dragged to another column and row of columns", () => {
-  const stored = () => app.db.select().from(pages).all().map(({ id, props, title }) => ({ id, props, title }));
+  const stored = () =>
+    app.db
+      .select()
+      .from(pages)
+      .all()
+      .map(({ id, props, title }) => ({ id, props, title }));
   const drag = (row: string, values: object) => owner.patch(`/api/databases/${tasks}/rows/${row}`, { values });
   const changes = async () => changesOfDatabase(app.db, await owner.id(), tasks, { since: 0 }).map((line) => recordedChangeSchema.parse(line));
 
@@ -233,7 +251,7 @@ describe("a card dragged to another column and row of columns", () => {
     ok(await drag(task.inOne, { [sprint.id]: [s.three], [project.id]: [p.app] }));
     const made = (await changes()).slice(before.length);
     expect(made.map(({ rowId }) => rowId)).toEqual([task.inOne]);
-    expect(Object.keys(made[0]!.cells).sort()).toEqual([sprint.id, project.id].sort());
+    expect(Object.keys(made[0]!.cells!).sort()).toEqual([sprint.id, project.id].sort());
     const linked = (await read(owner, projects)).rows.map((row) => row.values[project.config.twinPropertyId!] ?? null);
     expect(linked).toEqual([null, [task.inOne]]);
   });
@@ -261,7 +279,11 @@ describe("a card dragged to another column and row of columns", () => {
 
   it("gets the key of the project it goes to", async () => {
     const key = await column(projects, "Key", "text");
-    for (const [id, value] of [[p.web, "WEB"], [p.app, "APP"]] as const) ok(await owner.patch(`/api/databases/${projects}/rows/${id}`, { values: { [key.id]: value } }));
+    for (const [id, value] of [
+      [p.web, "WEB"],
+      [p.app, "APP"],
+    ] as const)
+      ok(await owner.patch(`/api/databases/${projects}/rows/${id}`, { values: { [key.id]: value } }));
     ok(await owner.put(`/api/databases/${tasks}/properties/${project.id}/meaning`, { single: true }));
     const id = await column(tasks, "ID", "unique_id");
     ok(await owner.put(`/api/databases/${tasks}/properties/${id.id}/meaning`, { numberBy: { relationPropertyId: project.id, keyPropertyId: key.id } }));
@@ -312,7 +334,11 @@ describe("a public board", () => {
     ok(await owner.patch(`/api/pages/${s.two}`, { title: "Autumn" }));
     await save({ groupBy: sprint.id, relatedGroups: "all", collapsedGroups: [s.three], groupOrder: [] });
     const { body, board, columns } = await visit(await page(true));
-    expect(columns).toEqual([["Sprint 1", ["In 1", "In 1 and 2"]], ["Autumn", ["In 1 and 2"]], ["No sprint", ["In none"]]]);
+    expect(columns).toEqual([
+      ["Sprint 1", ["In 1", "In 1 and 2"]],
+      ["Autumn", ["In 1 and 2"]],
+      ["No sprint", ["In none"]],
+    ]);
     expect(body).not.toContain(s.three);
     expect(board.config).not.toHaveProperty("relatedGroups");
   });
@@ -322,7 +348,10 @@ describe("a public board", () => {
     await save({ groupBy: sprint.id, relatedGroups: open });
     const token = await page(true);
     const { body, columns } = await visit(token);
-    expect(columns).toEqual([["Sprint 2", ["In 1 and 2"]], ["No sprint", ["In none"]]]);
+    expect(columns).toEqual([
+      ["Sprint 2", ["In 1 and 2"]],
+      ["No sprint", ["In none"]],
+    ]);
     expect(body).not.toContain(task.inOne);
     expect(body).not.toContain(state.id);
     ok(await owner.delete(`/api/databases/${sprints}/properties/${state.id}`));
