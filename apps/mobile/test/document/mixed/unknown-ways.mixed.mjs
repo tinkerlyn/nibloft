@@ -572,6 +572,56 @@ describe("typing goes on while a block arrives that the editor doesn't know", ()
     }
   });
 
+  it("in a table's cell, when the page around it gets the block", async () => {
+    const { context, page, errors } = await person();
+    try {
+      const outer = await owner.createPage(workspaceId, "Around a table");
+      const table = (await owner.post("/api/databases", { workspaceId, title: "Cells" })).json().database.id;
+      const column = (await owner.post(`/api/databases/${table}/properties`, { name: "Remark", type: "text" })).json().property.id;
+      const row = (await owner.post(`/api/databases/${table}/rows`, { values: {} })).json().row.id;
+      await owner.put(`/api/pages/${outer}/content`, {
+        content: { type: "doc", content: [{ type: "databaseBlock", attrs: { pageId: table } }, { type: "paragraph" }] },
+      });
+      const remark = async () => (await owner.get(`/api/databases/${table}`)).json().rows.find(({ id }) => id === row).values[column];
+      await page.goto(`/page/${outer}`);
+      await page.getByRole("gridcell", { name: "Remark" }).first().click();
+      await page.keyboard.type("one", { delay: 50 });
+      await arrive(outer, "future", "above");
+      await page.keyboard.type(" two", { delay: 100 });
+      await page.waitForTimeout(300);
+      await page.keyboard.type(" three");
+      expect(await page.locator('[data-unknown-shown="future"]').count()).toBe(0);
+      await page.keyboard.press("Enter");
+      await waitUntil(async () => (await remark()) === "one two three", { what: "the cell to be saved" });
+      await page.locator("body").click({ position: { x: 5, y: 5 } });
+      await page.locator('[data-unknown-shown="future"]').waitFor();
+      expect(read(outer).split('<future data="{}"></future>').length).toBe(2);
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("but a synced block takes none once the page around it is locked, also one that takes none itself", async () => {
+    const { context, page, errors } = await person();
+    try {
+      const { place, outer } = await PLACES["a synced block"](page, "Locked around");
+      const editor = page.locator(place);
+      await line(editor).waitFor();
+      await arrive(outer, "inline", "below");
+      await page.locator("[role=status]", { hasText: NOTICE }).first().waitFor();
+      const takesTyping = () => editor.evaluate((el) => el.isContentEditable);
+      await waitUntil(takesTyping, { what: "the synced block to take typing" });
+      expect((await owner.patch(`/api/pages/${outer}`, { locked: true })).statusCode).toBe(200);
+      await waitUntil(async () => !(await takesTyping()), { what: "the synced block to be locked with its page", timeout: 5_000 });
+      expect((await owner.patch(`/api/pages/${outer}`, { locked: false })).statusCode).toBe(200);
+      await waitUntil(takesTyping, { what: "the synced block to take typing again", timeout: 5_000 });
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
   it("also behind another window, and with a block selected", async () => {
     const { context, page, errors } = await person();
     try {

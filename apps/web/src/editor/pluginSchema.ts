@@ -48,16 +48,16 @@ function stuckEditors() {
   };
 }
 
-/** Whether somebody types in an editor inside this one, that of a synced block. */
+/** Whether somebody types inside this editor, but not in its own text: in a synced block, or in a field such as a table's cell. */
 function typedInside(editor: Editor | null) {
   const own = editor && !editor.isDestroyed ? editor.view.dom : null;
-  const typedIn = document.activeElement?.closest(".ProseMirror");
+  const typedIn = document.activeElement?.closest(".ProseMirror, input, textarea");
   return !!own && !!typedIn && typedIn !== own && own.contains(typedIn);
 }
 
 /**
- * `value`, but not while somebody types in a synced block of this editor: its own editor would go with this one, and the
- * keys after that nowhere. This one takes no typing until then, and the page keeps what it holds (keepUnknown).
+ * `value`, but not while somebody types in a synced block or a table's cell of this editor: those would go with this one,
+ * and the keys after that nowhere. This one takes no typing until then, and the page keeps what it holds (keepUnknown).
  */
 function useOnceLeft<T extends object>(value: T, current: RefObject<Editor | null>): T {
   const [taken, take] = useState(value);

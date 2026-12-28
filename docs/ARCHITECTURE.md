@@ -280,9 +280,9 @@ the same list, naming the routes and places that go away when an administrator s
   before its editor is made, and compares afterwards what the editor was made of. Formatting it doesn't know can't have
   one: such a page takes no typing there, and says so. Reloading helps when the server has a newer version, not when the
   server itself doesn't know the formatting, as after going back to an older one. An editor that is made again takes over
-  the cursor, the focus and what can be undone from the one that was on screen; while somebody types in a synced block, the
-  page around it waits with that. When a tab first meets a new kind of block in an open page, at most one character, or a
-  paste in the same moment, can be lost.
+  the cursor, the focus and what can be undone from the one that was on screen; while somebody types in a synced block or a
+  table's cell, the page around it waits with that. When a tab first meets a new kind of block in an open page, at most one
+  character, or a paste in the same moment, can be lost.
 - Anyone who can edit a page chooses the names in it, and in a schema a name can stand for more than a block: a group
   (`inline`), formatting (`bold`), the first block of all (digits). So a stand-in is only made for a plain word that means
   nothing to the editor, only for the page it was met in, and is never what an empty place is filled with. With any
