@@ -29,7 +29,7 @@ const shares: Record<string, [count: number, reason: string]> = {
   "src/db/schema.ts": [8, "Defines them"],
   "src/permissions.ts": [
     13,
-    'What is shared with somebody by itself: for "Shared with me" and Tasks, to find their rows and projects of a database (whose roles then come from the other view), to say from when on they see the past of a row, and in which spaces they have something (keys are looked for there). And says which view to use',
+    'What is shared with somebody by itself: for "Shared with me" and Tasks, to find their rows and projects of a database (whose roles then come from the other view), to say from when on they see the past of a row, and in which spaces they have something (keys are looked for there, and search refreshes the text of cells there). And says which view to use',
   ],
   "src/routes/pages.ts": [31, "Shares pages, and lists the shares"],
   "src/routes/admin.ts": [6, "Lists the shares of guests for administrators"],
@@ -39,7 +39,6 @@ const shares: Record<string, [count: number, reason: string]> = {
   "src/events.ts": [7, "Tells who gains or loses a share; and who has one at all, and on which pages, before the role on what changed is asked"],
   "src/guest-policy-sql.ts": [2, "In which spaces guests have something: a project and its items are in one"],
   "src/machine/team-access.ts": [4, "Removes the shares of somebody who leaves a team"],
-  "src/routes/search.ts": [1, "In which spaces somebody has something: a project and its items are in one"],
   "src/mobile/catalog/projection.ts": [3, "The iPad's list of pages: SQLite refuses the wider view this deep in the query (C28.7)"],
   "src/mobile/catalog/trash.ts": [1, "Asks for full access, which no access column gives"],
   "src/mobile/library/metadata.ts": [3, "The people of users.ts, as the iPad stores them (C28.5); and in which spaces somebody has something"],
