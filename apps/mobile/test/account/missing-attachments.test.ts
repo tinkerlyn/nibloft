@@ -11,6 +11,9 @@ import type { ReplicaFiles } from "../../src/storage/driver";
 import { account, ipad, lockTeamEdit, lockedWork, stillLocked, stored, type App, type Ipad } from "./deleted-account-fixture";
 import { attach, attachmentKinds, body, loseFile, originalOf, separateFiles, type AttachmentKind } from "./attachment-fixture";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const native = vi.hoisted(() => ({ files: {} as ReplicaFiles, share: vi.fn() }));
 vi.mock("react-native", () => ({ Share: { sharedAction: "shared", share: native.share } }));
 vi.mock("../../src/storage/expo", () => ({

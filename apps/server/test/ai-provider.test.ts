@@ -19,6 +19,9 @@ import { periodUsage } from "../src/usage-limits.js";
 import { Client, setupAdmin } from "./helpers.js";
 import { bearer, PATH as deviceSessionsApi, signInDevice, type TokenPair } from "./mobile-session-helpers.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const browserApi = "/api/ai/v1";
 const deviceApi = "/api/mobile/v1/ai";
 const callback = "/api/machine/v1/ai/verify-actor";

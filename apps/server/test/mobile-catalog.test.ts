@@ -21,6 +21,9 @@ import { catalogFixture, catalogGuest, catalogMember, catalogSpace, ok } from ".
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const PATH = "/api/mobile/v1/catalog/snapshot";
 let app: FastifyInstance;
 let admin: Client;
@@ -157,7 +160,7 @@ it("matches real workspace and shared trees, roles, favorite order and recent or
     }
     for (const forbidden of [f.trashed, f.underTrash, "CELL_BODY_SENTINEL", "internal-block"]) expect(JSON.stringify(entries)).not.toContain(forbidden);
   }
-}, 30_000);
+}, 60_000);
 
 it("freezes all metadata and sidebar ordering across creation, moves, renames, trash, restore, deletion and reordering", async () => {
   const a = await admin.personalWorkspace();

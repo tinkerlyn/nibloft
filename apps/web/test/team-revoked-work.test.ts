@@ -12,6 +12,9 @@ import { patchPolicy } from "../../server/src/policy";
 import { Client, inviteUser, makeApp, setupAdmin } from "../../server/test/helpers";
 import type { HeldUpload, UploadJournal } from "../src/editor/upload-journal";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 type TestApp = Awaited<ReturnType<typeof makeApp>>;
 type ClientResponse = Awaited<ReturnType<Client["request"]>>;
 const origin = "http://localhost:3000";

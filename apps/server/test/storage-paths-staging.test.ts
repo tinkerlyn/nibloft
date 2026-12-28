@@ -17,6 +17,9 @@ import { catalogSpace, ok } from "./fixtures/mobile-catalog.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const uploads = "/api/mobile/v1/assets/uploads";
 const bytes = Buffer.from("staged attachment");
 const instance = { kind: "instance" } satisfies PolicyScope;

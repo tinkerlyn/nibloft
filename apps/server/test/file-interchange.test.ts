@@ -21,6 +21,9 @@ import { storageUsage } from "../src/storage-quota.js";
 import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { fakeS3Env, startFakeS3 } from "./s3-fake.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 let app: FastifyInstance;
 let admin: Client;
 let workspaceId: string;

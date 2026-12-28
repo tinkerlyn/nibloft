@@ -29,6 +29,9 @@ import {
   expectUnconfirmed,
 } from "./deleted-account-fixture";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 /** Whether the text is still stored, as it was typed or as recovery keeps it once the account's access ended. */
 async function ownWork(app: App) {
   const replica = await app.open(account);

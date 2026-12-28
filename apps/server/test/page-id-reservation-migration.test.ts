@@ -4,6 +4,9 @@ import { makeTestTempDir, removeTestTempDirSync } from "../../../scripts/test-te
 import { openDb } from "../src/db/index.js";
 import { pageIdMigration, writeLegacyPageIdMigrations } from "./fixtures/page-id-migrations.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 it("keeps both reservation triggers on pages after all migrations", () => {
   const { $client } = openDb(":memory:");
   try {

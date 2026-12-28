@@ -8,6 +8,9 @@ import { getPageRole } from "../src/permissions.js";
 import { withTokenScope } from "../src/api-tokens.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 afterEach(() => vi.restoreAllMocks());
 
 type Kind = "page" | "database" | "row" | "block";

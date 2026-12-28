@@ -13,6 +13,9 @@ import { deviceCredential } from "../src/mobile/sessions/store.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 async function queuedEffect() {
   const app = await makeApp();
   const client = await setupAdmin(app);

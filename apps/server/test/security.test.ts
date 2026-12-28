@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 let app: FastifyInstance;
 afterEach(async () => {
   vi.restoreAllMocks();

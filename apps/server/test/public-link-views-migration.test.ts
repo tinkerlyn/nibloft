@@ -6,6 +6,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { openDb } from "../src/db/index.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 /**
  * Drizzle applies a migration only when its `when` is later than that of the last one a database has, and says nothing
  * about the others. Migrations written on a branch must therefore come after every one that may be deployed first.

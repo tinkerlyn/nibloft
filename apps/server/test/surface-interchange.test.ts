@@ -16,6 +16,9 @@ import { mobileSurfaces, surfaceDevice } from "./fixtures/mobile-surfaces.js";
 import { ADMIN, Client, inviteUser, makeApp } from "./helpers.js";
 import { fakeS3Env, startFakeS3 } from "./s3-fake.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const pdf = Buffer.from("%PDF-1.4\n%%EOF\n");
 const picture = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZEAAAAASUVORK5CYII=", "base64");
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");

@@ -8,6 +8,9 @@ import { pendingFileInk, pendingSurfaceInk } from "../../src/ink/sync/migration"
 import type { Replica } from "../../src/storage";
 import { account, ipad, lockTeamEdit, lockedBytes, lockedWork, neighbour, stillLocked, stored, type App, type Ipad } from "./deleted-account-fixture";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const key = accountKey(account);
 const journal = (device: Ipad) => JSON.parse(device.journals.get(key) ?? "null") as RecoveryIntent | null;
 

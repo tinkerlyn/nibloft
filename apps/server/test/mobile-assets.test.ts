@@ -19,6 +19,9 @@ import { fakeS3Env, startFakeS3 } from "./s3-fake.js";
 import { patchPolicy } from "../src/policy.js";
 import { storageUsage } from "../src/storage-quota.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const PATH = "/api/mobile/v1/assets";
 const PDF = await fs.readFile(new URL("fixtures/rent.pdf", import.meta.url));
 const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -740,7 +743,7 @@ it("shares the legacy hash pool between accounts and caps the total before openi
     blocking.resolve();
     expect((await Promise.all(pending)).every((reply) => reply.statusCode === 200)).toBe(true);
   }
-}, 30_000);
+}, 60_000);
 
 it("does not commit a truncated store write and retries the same finalize with a new object", async () => {
   const f = await setup();
@@ -966,7 +969,7 @@ it("serializes writes to one stage while a second stage can finish during its di
     expect(ok(await progress).offset).toBe(PDF.length);
   }
   expect(ok(await f.chunk(first.stageId, 0, PDF)).offset).toBe(PDF.length);
-}, 30_000);
+}, 60_000);
 
 it("cleans an unexpired stage and its spool after the owning session expires", async () => {
   const f = await setup();

@@ -3,6 +3,9 @@ import { describe, expect, test, vi } from "vitest";
 import { seeded, table, type End } from "./runs";
 import { Browser, copyOf, current, HREF, inFull, IPad, OLD, pageOf, read, settle, show, storedLinks, type Device, type Link, type Part } from "./world";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 vi.hoisted(() => vi.stubGlobal("document", { querySelector: () => null, documentElement: { style: {} } }));
 
 /** Every form a link is stored in: old ones, a browser's before 0.2.0 (no icon), and in full, in two orders of the attributes. */

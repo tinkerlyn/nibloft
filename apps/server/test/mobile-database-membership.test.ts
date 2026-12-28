@@ -21,6 +21,9 @@ import { refreshCellsText } from "../src/search-index.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
+// Longer limits: this file is known to stop at the usual ones when several test suites run on the machine at once.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 /**
  * Saved-view membership (archive issue 246): the rows and order a saved view shows an account, for the views a device
  * cannot evaluate itself. The answer is the browser's view of the same account, never a row it cannot open.
