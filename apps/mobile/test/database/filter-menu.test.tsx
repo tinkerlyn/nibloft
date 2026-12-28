@@ -322,6 +322,26 @@ it("finds rows on the server that aren't here, and keeps their titles with the e
   expect((await s.sent())!.effect.view?.named).toMatchObject({ far: { title: "Empty sprint", databaseId: target.databaseId } });
 });
 
+it("shows a row taken by a search as chosen, also when it isn't among the first rows", async () => {
+  const first = Array.from({ length: 20 }, (_, i): [string, string] => [`r${i}`, `Row ${i}`]);
+  const s = await menu({ rows: (text) => (text ? found(["far", "Empty sprint", "WEB-4"]) : { ...found(...first), more: true }) });
+  await addFilter("Related");
+  await press(t("filter.value"));
+  const others = first.slice(1).map(([, title]) => title);
+  await lists("Row 0", ...others);
+  await type(search, "empty", false);
+  await lists("WEB-4, Empty sprint");
+  await act(async () => find("input", search)!.onSubmitEditing!());
+  await lists("✓ WEB-4, Empty sprint", "Row 0", ...others);
+  // One of the first rows is listed once, and the row taken by the search can be taken out again.
+  await press("Row 0");
+  await lists("✓ WEB-4, Empty sprint", "✓ Row 0", ...others);
+  await press("WEB-4, Empty sprint");
+  await lists("WEB-4, Empty sprint", "✓ Row 0", ...others);
+  await press(t("common.back"));
+  expect(await s.save()).toEqual({ simpleFilters: [is("r0")] });
+});
+
 it("offers what is here when the server can't be reached, and nothing of a database it no longer opens", async () => {
   const failing: { status?: number } = {};
   await menu({

@@ -95,9 +95,10 @@ fits. For rows that have all of several, add one rule for each to the advanced f
 - On a public page, a filter that names a row which is deleted, or which the person who made the link can't read, shows no
   rows at all, also beside other filters joined by "or".
 - On the iPad, exact filters are made and changed the same way, also offline, and show the same rows. Offline, the iPad
-  offers all rows of the linked database if you have opened or downloaded that one; otherwise the rows it already has, and
-  it says so. A row that was chosen once keeps its name there without a connection. The iPad shows no views that lie on a
-  page yet, so "This page" is set on the web for now.
+  offers all rows of the linked database if you have opened or downloaded that one; otherwise the rows it already has,
+  and it says so. A key a row had [before](#finding-by-key) finds it only with a connection. A row that was chosen once
+  keeps its name there without a connection. The iPad shows no views that lie on a page yet, so "This page" is set on
+  the web for now.
 
 ## One entry only
 

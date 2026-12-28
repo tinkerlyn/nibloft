@@ -191,6 +191,32 @@ it("loses neither side when the filter was changed on the web meanwhile", async 
   expect([await s.evaluated(), await device.rows()]).toEqual([[], []]);
 });
 
+it("names every chosen row when the second of two refused edits is applied again", async () => {
+  const s = await setup();
+  const winter = await s.add(s.sprints, "Winter");
+  const device = await s.ipad(s.admin, "ipad");
+  const theirs = withRowToggled(s.blank, s.twelve);
+  const first = withRowToggled(s.blank, s.empty);
+  const both = withRowToggled(first, winter);
+  s.offline();
+  // The menu gives each edit only the titles of the rows chosen in it.
+  await device.set(first, { [s.empty]: label(s, "Empty sprint") });
+  await device.set(both, { [winter]: label(s, "Winter") });
+  ok(await s.admin.patch(`/api/databases/${s.tasks}/views/${s.view}`, { config: { filters: [theirs] } }));
+  s.offline(false);
+  await device.sync();
+  expect(await s.stored()).toEqual([theirs]);
+  const held = await device.engine.readNotSent();
+  expect(held).toHaveLength(2);
+  const second = held.find(({ command }) => command.payload.config.filters[0].rowIds.length === 2);
+  expect(describeViewFailure(second, second.command, "Tasks", (key, args) => tIn("en", key, args)).intent).toBe("Empty sprint, Winter");
+  await device.model.reapplyView(second.command.id);
+  const { related } = (await device.read()).options;
+  expect([related[s.empty]?.title, related[winter]?.title]).toEqual(["Empty sprint", "Winter"]);
+  await device.sync();
+  expect(await s.stored()).toEqual([both]);
+});
+
 it("sends a filter whose row went to the trash meanwhile, and then says no more than the web", async () => {
   const s = await setup();
   const device = await s.ipad(s.admin, "ipad");

@@ -155,7 +155,9 @@ export function writeView(
       if (supersedes && !(yield* discardNotSent(tx, supersedes))) throw new Error("The edit is no longer available for review.");
       return view.id;
     }
-    const named = yield* titlesOf(tx, action, supersedes);
+    // Also those of the edits still waiting: if the server refuses them all, this one may be applied again alone.
+    const waiting = entries.map(({ effect }) => effect.view?.named);
+    const named = yield* titlesOf(tx, { ...action, named: Object.assign({}, ...waiting, action.named) }, supersedes);
     if (inherited) {
       if (!action.placementId) throw new Error("Supply an ID for the linked view.");
       const id = action.placementId;

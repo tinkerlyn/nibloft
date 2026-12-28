@@ -35,24 +35,35 @@ export function RowsPicker({
   const [query, setQuery] = useState("");
   // Listed first as they were when the picker was opened: what is chosen now stays where it is.
   const [listed] = useState(ids);
+  const [taken, setTaken] = useState<FoundRow[]>([]);
   const { rows, more, loading, short } = useRelatedRows(source, propertyId, databaseId, query);
-  const first = query.trim() ? [] : [...(thisPage || listed.includes(THIS_PAGE) ? [THIS_PAGE] : []), ...listed.filter((id) => id !== THIS_PAGE)];
+  // A row taken by a search has its place there too, unless it is among the rows below.
+  const added = taken.filter(({ id }) => !listed.includes(id) && !rows.some((row) => row.id === id));
+  const first = query.trim()
+    ? []
+    : [...(thisPage || listed.includes(THIS_PAGE) ? [THIS_PAGE] : []), ...listed.filter((id) => id !== THIS_PAGE), ...added.map(({ id }) => id)];
   const found = rows.filter(({ id }) => !first.includes(id));
+  const titleOf = ({ title }: FoundRow) => title.trim() || t("common.untitled");
   const items: Listed[] = [
     ...first.map((id) => {
-      const { label, keyText = rows.find((row) => row.id === id)?.key } = name(id);
-      return { id, label, keyText };
+      const row = added.find((row) => row.id === id);
+      const { label, keyText = (row ?? rows.find((row) => row.id === id))?.key } = row ? { label: titleOf(row) } : name(id);
+      return { id, label, keyText, row };
     }),
-    ...found.map((row) => ({ id: row.id, label: row.title.trim() || t("common.untitled"), keyText: row.key, row })),
+    ...found.map((row) => ({ id: row.id, label: titleOf(row), keyText: row.key, row })),
   ];
   const chosen = new Set(ids);
+  const press = (id: string, row?: FoundRow) => {
+    if (row && !taken.some(({ id }) => id === row.id)) setTaken([...taken, row]);
+    toggle(id, row);
+  };
   /** Return takes the row that fits best, and leaves the field ready for the next one. */
   const takeFirst = () => {
     const [best] = found;
     if (!query.trim() || !best) return;
     if (!chosen.has(best.id)) {
       if (full) return;
-      toggle(best.id, best);
+      press(best.id, best);
     }
     setQuery("");
   };
@@ -88,7 +99,7 @@ export function RowsPicker({
             keyText={item.keyText}
             chosen={chosen.has(item.id)}
             disabled={!chosen.has(item.id) && !!full}
-            press={() => toggle(item.id, item.row)}
+            press={() => press(item.id, item.row)}
           />
         )}
         ListFooterComponent={
