@@ -33,7 +33,7 @@ import { computedCells, stampOf } from "../../formula-turns.js";
 import type { DbLike } from "../../db/index.js";
 import { pages } from "../../db/schema.js";
 import { notFound } from "../../http.js";
-import { forColumns, narrowedToRow } from "../../narrowing.js";
+import { forColumns, namedTargets, narrowedToRow } from "../../narrowing.js";
 import { requirePageRole } from "../../permissions.js";
 import { readsWhole } from "../../presentations.js";
 import { requireDatabase, requireRow } from "../../row-creation.js";
@@ -69,10 +69,10 @@ export function selectionLayout(
   { databaseId, rowId }: DatabaseSelection,
   role: PageRole,
   properties = listProperties(db, databaseId),
-): { properties: DatabaseProperty[]; presentation: PresentationState } {
-  if (!rowId || readsWhole(db, userId, databaseId)) return { properties, presentation: storedPresentation(db, databaseId) };
+): { part: boolean; properties: DatabaseProperty[]; presentation: PresentationState } {
+  if (!rowId || readsWhole(db, userId, databaseId)) return { part: false, properties, presentation: storedPresentation(db, databaseId) };
   const narrowed = narrowedToRow(db, userId, databaseId, rowId, role, { properties });
-  return { properties: narrowed.properties, presentation: { version: null, document: narrowed.document } };
+  return { part: true, properties: narrowed.properties, presentation: { version: null, document: narrowed.document } };
 }
 
 interface Target {
@@ -278,7 +278,7 @@ export function projectDatabase(
   );
   // Computed with all columns, whatever is sent of them. A slice only sends rows: a change of the layout has the whole copy compared.
   const layout = slice ? null : selectionLayout(db, userId, selection, access.role, properties);
-  const published = layout?.properties ?? properties;
+  const published = layout?.part ? namedTargets(properties, layout.properties, result.rollupTargets) : properties;
   const sentColumns = new Set(published.map((p) => p.id));
   /** Of a related database: its columns as they are sent, by their ids. */
   const relatedColumns = (id: string) => new Map((result.relatedColumns ? result.relatedColumns(id) : targets.get(id)!.properties).map((p) => [p.id, p]));

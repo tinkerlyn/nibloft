@@ -483,12 +483,10 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
       function checkMoves(moved: { parentId: string | null }[]) {
         if (moved.length > MAX_DATABASES || moved.some(({ parentId }) => !parentId || canRead.grants(parentId) !== true)) throw reset("grants_changed", generation);
       }
-      // The rows of a batch that is still being sent, where a row can be hidden while its database stays readable in part.
-      function checkRows(permissions: Checkpoint["permissions"], rowParents: string) {
+      // The rows of a batch, where a row can be hidden while its database stays readable in part.
+      function checkRows(permissions: Checkpoint["permissions"], rowsOf: () => [rowId: string, parentId: string][]) {
         const partly = new Set(permissions.flatMap(([id, grants]) => (typeof grants === "string" ? [id] : [])));
-        if (!partly.size) return;
-        const rows = JSON.parse(rowParents) as [string, string][];
-        if (rows.some(([rowId, parentId]) => partly.has(parentId) && !canRead.row(parentId, rowId))) throw reset("grants_changed", generation);
+        if (partly.size && rowsOf().some(([rowId, parentId]) => partly.has(parentId) && !canRead.row(parentId, rowId))) throw reset("grants_changed", generation);
       }
 
       function validate(saved: Checkpoint, cached?: Batch, applied?: string) {
@@ -499,7 +497,8 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
         if (live.source !== old.source || JSON.stringify(live.dependencies) !== JSON.stringify(old.dependencies)) {
           if (cached?.pending) {
             checkMoves(movedRows.all(cached.pending.rowParents));
-            checkRows(saved.permissions, cached.pending.rowParents);
+            const { rowParents } = cached.pending;
+            checkRows(saved.permissions, () => JSON.parse(rowParents));
           }
           if (applied && index.head(key) === applied) {
             const events =
@@ -622,6 +621,8 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
         }
       } else {
         if (selected.last?.offset !== after || index.head(key) !== id) throw reset("projection_unavailable", generation);
+        // The last part, once more: it is applied already, and a row in it can have been hidden since.
+        checkRows(selected.checkpoint.permissions, () => index.parents(key).map(({ rowId, parentId }) => [rowId, parentId]));
         changes = selected.last.changes;
         after = selected.checkpoint.count;
       }
@@ -630,7 +631,10 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
         {
           ...replyPage(selected.checkpoint, { ...next, stream: "database" }, changes),
           ...(selected.replace ? { replace: true } : {}),
-          staleDependencies: selected.visibleDependencies.filter((id) => versions.version(id) !== selected.originalRevisions.dependencies[id]),
+          // Not of one read in part: the change can be in a row they can't read. One in a row they have comes with the next changes.
+          staleDependencies: selected.visibleDependencies.filter(
+            (id) => versions.version(id) !== selected.originalRevisions.dependencies[id] && canRead.grants(id) === true,
+          ),
           more: after < selected.checkpoint.count,
         },
         selected.checkpoint,

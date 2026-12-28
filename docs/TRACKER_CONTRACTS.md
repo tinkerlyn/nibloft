@@ -604,7 +604,8 @@ people have to enter them again from "Not sent". So this is avoided, and a packa
 
 The proofs of a database's columns (settings, cells, order) come with its copy, only the changed ones in a small change
 (`propertyRevisions`, C20.2), so every column can be changed offline. The proofs of cells and order stay good through the
-same device's own later changes.
+same device's own later changes. They name every column by its id and count the places of all, so they never go to
+somebody who reads a part of the database (C28.8).
 
 **Changes that wait on a device survive the update.** The queue stores commands in the form of the app that made them,
 and sends them after the update, to the new server. So:
@@ -646,22 +647,33 @@ do.
 | `setAccessColumn(tx, userId, databaseId, propertyId, { earlierHistory })` | The only one that writes which column gives access. Refuses while `partialDatabases` is off | C28.1; its route in C28.9 |
 
 ```ts
-interface DatabaseAccess {
-  page: PageMeta;
-  role: PageRole | null; // on the whole database
-  projects: ReadonlyMap<string, PageRole>; // live projects shared with this person directly
-  opens: boolean; // role !== null, or at least one project
-  rows: ReadonlyMap<string, PageRole>; // role null: all readable rows; else rows with more than `role`
-  roleOf(rowId: string): PageRole | null;
-  createIn: ReadonlySet<string>; // projects in which they may make a row
-  grants: string; // fingerprint of the shares, not of the rows
-}
+type DatabaseAccess =
+  | {
+      kind: "whole"; // a role on the database itself: every row, column and view
+      page: PageMeta;
+      role: PageRole;
+      more: ReadonlyMap<string, PageRole>; // rows on which they have more than `role`
+      createIn: "anywhere" | ReadonlySet<string>; // "anywhere" as an editor, else projects in which they may make a row
+      roleOf(rowId: string): PageRole;
+    }
+  | {
+      kind: "part"; // no role on the database
+      page: PageMeta;
+      rows: ReadonlyMap<string, PageRole>; // exactly the rows they can read; none in an empty project
+      projects: ReadonlyMap<string, PageRole>; // live projects shared with this person directly
+      opens: boolean; // at least one project: they get the database itself
+      createIn: ReadonlySet<string>;
+      roleOf(rowId: string): PageRole | null;
+      grants: string; // fingerprint of the shares, not of the rows
+    };
+// databaseAccess(…): DatabaseAccess | null — null is "not found"
 ```
 
 **Rules**
 
-- What `databaseAccess` works out for a part costs queries, so it is worked out when it is asked for. For somebody who may
-  edit the whole database, `projects`, `rows` and `createIn` are empty: ask `role` first.
+- Ask `kind` first. `rows` exists only for a part, where it is everything: an empty one means no row, never all of them.
+  For somebody with the whole, `more` only raises the role on single rows. It and `createIn` cost queries, and are worked
+  out when they are asked for.
 - `CanRead.grants(databaseId)` is false for nothing, true for the whole, and for a part a text that changes with the
   shares behind it, never with the rows. Whatever is kept for later compares it: a device's copy, the tag of an answer, an
   export at its end. `true` and nothing else means "send the columns as they are".
@@ -697,7 +709,7 @@ interface DatabaseAccess {
 
 | Part | A partial reader gets |
 | --- | --- |
-| Columns | All, except those limited to other projects. Such a column is sent if a readable row has a value there, or if it is meant for a row they may edit (its condition holds there): it is theirs to fill in, and comes without that condition. What a formula or a rollup gives is no value. Places are counted anew. A formula that names a column left out comes without its expression, a rollup of one without `targetPropertyId` |
+| Columns | All, except those limited to other projects. Such a column is sent if a readable row has a value there, or if it is meant for a row they may edit (its condition holds there): it is theirs to fill in, and comes without that condition. What a formula or a rollup gives is no value. Places are counted anew. A formula that names a column left out comes without its expression. A rollup of one comes without `targetPropertyId`, unless the column is sent with it as its target (`namedTargets`) |
 | Options | Those a readable row uses, and those they may choose: offered (`when`) in a row they may edit. `when` names what they can read; an option offered only for something hidden comes without `when`. If a condition of a view names another one, that option is sent **without name and colour**; an editor shows it as "hidden option" and keeps it: the iPad sends it back as `{ id, group? }`, and the server leaves name and colour as stored (C20.2) |
 | ID column | Current keys of readable rows. Prefixes and "next number" of readable projects only |
 | Views of the database | None, not even their names. Views on a page they can read: see [the filter tree](#the-filter-tree) |
@@ -719,7 +731,9 @@ is refused like one that doesn't exist.
 **The standing leak test.** The suite `project-leaks` has the plan as a table (`test/project-leaks-matrix.ts`), a tracker
 to ask about (`test/project-leaks-data.ts`: everything hidden has the word HIDDEN in it, and its id on a list) and three
 general tests: it searches every answer for hidden texts and ids (`searched`, `withoutTrace`); it changes only hidden rows
-and expects equal answers, ETag and order included; and it lists all routes, so that a new one fails until it is entered.
+and expects equal answers, ETag and order included; and it lists all routes, each by its method and path, so that a new one
+fails until it is entered. One ETag still tells of hidden rows, that of a database that links to the tracker: a line of its
+own, for C28.3.
 All of it runs with `partialDatabases` off and on. **Each package adds its routes, live events and frames in the same pull
 request**, and a review checks that first. To take over a line of the table: remove its `pending` and write
 `describe(line("…"))` with the same name; without one of the two the suite fails.

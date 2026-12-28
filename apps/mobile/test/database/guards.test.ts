@@ -2,18 +2,19 @@ import { randomBytes } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { ConnectionError } from "../../src/connection/errors";
 import type { ConnectionClient } from "../../src/connection/client";
+import { cellFormat, formatCell } from "../../src/database/cells/core/value";
 import { DatabaseModel, type DatabaseSelection, type DatabaseTransport } from "../../src/database/model";
 import { selectionKey, readDatabasePage } from "../../src/database/model/selection";
 import { databaseTransport } from "../../src/database/model/wire";
 import type { MobileCommandTarget } from "../../src/reuse/contracts";
-import { mobileDatabaseFrameKey, type MobileDatabasePage } from "../../src/reuse/database";
+import { mobileDatabaseFrameKey, type MobileDatabaseFrame, type MobileDatabasePage } from "../../src/reuse/database";
 import type { Binding, Replica } from "../../src/storage";
 import { purgeDatabasePage } from "../../src/database/model/purge";
 import { acknowledge, planBatch, readOutbox } from "../../src/sync/outbox";
 import { reconcilePendingEdits } from "../../src/policy/pending";
 import { markReset, replaceCatalog } from "../../src/sync/catalog";
 import type { PageFrame, SyncTransport } from "../../src/sync/types";
-import { amount, at, dataset, device, fakeProjection, follow, generation, property, row, selection, session, target } from "./fixture";
+import { amount, at, dataset, device, fakeProjection, follow, generation, property, rollup, row, selection, session, target } from "./fixture";
 
 vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
@@ -639,6 +640,34 @@ it.each(["evaluator revision", "stale dependency", "server partial"])("uses a ma
     },
   });
   handle.close();
+});
+
+it("shows the server's result of a rollup that doesn't say which column it shows", async () => {
+  // As sent to somebody who doesn't get that column: neither its id nor the column itself.
+  const frames = dataset(1, 5).map((frame): MobileDatabaseFrame => {
+    if (frame.type === "schema") {
+      const { targetPropertyId: _hidden, ...config } = rollup.config;
+      return { ...frame, properties: frame.properties.map((p) => (p.id === rollup.id ? { ...p, config: { ...config, rollupFunction: "count_all" } } : p)) };
+    }
+    if (frame.type === "relatedSchema") return { ...frame, properties: [] };
+    if (frame.type === "relatedRow") return { ...frame, raw: { ...frame.raw, values: {} } };
+    if (frame.type !== "row") return frame;
+    return { ...frame, computed: { ...frame.computed, rollup: { value: { kind: "count", value: 3 }, partial: "different-result" } } };
+  });
+  const { model } = await open(fakeProjection(frames).transport);
+  await follow(model);
+  const view = model.openView(selection);
+  const window = (await view.readRowWindow("row-0"))!;
+  const [shown] = window.rows;
+  expect(shown).toMatchObject({
+    row: { values: { rollup: { kind: "count", value: 3 }, double: { kind: "number", value: 2 } } },
+    marks: { rollup: { source: "server", partial: "different-result", stale: false } },
+  });
+  expect(window.info.rollupTargets.rollup).toBeNull();
+  const format = cellFormat("en", "mdy", { people: window.people, related: window.related, rollupTargets: window.info.rollupTargets });
+  const column = window.info.schema.properties.find(({ id }) => id === rollup.id)!;
+  expect(formatCell(column, shown!.row.values.rollup!, format)).toBe("3");
+  view.close();
 });
 
 it.each(["unfollowed", "linked placement", "another session"])("does not use unauthorized relation rows from an %s target", async (caseName) => {

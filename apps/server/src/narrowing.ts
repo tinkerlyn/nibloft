@@ -80,13 +80,26 @@ export function readRow(db: DbLike, userId: string, databaseId: string, rowId: s
   if (!stored) throw notFound();
   const row = toRow(stored, all);
   // Before relations are cut down to what they can read: which options are offered depends on all of them.
-  const properties =
-    canRead.grants(databaseId) === true ? all : narrowedTo(db, userId, databaseId, [{ values: row.values, role }], { canRead, properties: all }).properties;
+  const part = canRead.grants(databaseId) === true ? null : narrowedTo(db, userId, databaseId, [{ values: row.values, role }], { canRead, properties: all });
   const { related, rollupTargets } = enrichRows(db, all, [row], canRead);
+  const properties = part ? namedTargets(all, part.properties, rollupTargets) : all;
   // Worked out with all columns, whatever is sent of them.
   row.values = forColumns(properties, row.values);
   const targets = forColumns(properties, rollupTargets);
   return { properties, row, people: collectPeople(db, properties, [row], targets), related, rollupTargets: targets };
+}
+
+/**
+ * The columns of a part as they are sent: a rollup over rows of the same database doesn't name a column that was left out,
+ * unless it comes with it as its target (`rollupTargets`). Which targets do is known once the rows are worked out.
+ */
+export function namedTargets(all: DatabaseProperty[], sent: DatabaseProperty[], rollupTargets: Record<string, DatabaseProperty | null>) {
+  const kept = new Set(sent.map(({ id }) => id));
+  const leftOut = new Set(all.flatMap(({ id }) => (kept.has(id) ? [] : [id])));
+  return sent.map((property) => {
+    const { targetPropertyId, ...config } = property.config;
+    return targetPropertyId && leftOut.has(targetPropertyId) && !rollupTargets[property.id] ? { ...property, config } : property;
+  });
 }
 
 function knownTo(db: DbLike, userId: string) {

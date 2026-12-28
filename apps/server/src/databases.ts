@@ -1091,11 +1091,11 @@ export function canReadAs(db: DbLike, userId: string): CanRead {
   return Object.assign((databaseId: string) => access(databaseId) !== null, {
     row: (databaseId: string, rowId: string) => {
       const found = access(databaseId);
-      return !!found && (found.role !== null || found.rows.has(rowId));
+      return !!found && (found.kind === "whole" || found.rows.has(rowId));
     },
     grants: (databaseId: string) => {
       const found = access(databaseId);
-      return !!found && (found.role !== null || found.grants);
+      return !!found && (found.kind === "whole" || found.grants);
     },
   });
 }

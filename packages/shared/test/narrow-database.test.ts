@@ -129,6 +129,32 @@ test("a column limited to hidden rows stays where a row has a value in it, witho
   assert.equal(result.document, null);
 });
 
+test("a column meant for a row they may change is there to fill in, though they can't read what it is meant for", () => {
+  const properties = columns(project, ["estimate", "number"]);
+  const document = withProperties({ estimate: inB });
+  const of = (cells: Record<string, unknown>, choosing = [cells as never]) => narrow({ properties, document, rows: [{}], choosing });
+  // Empty, in the hidden project itself: nothing says why it is there.
+  assert.deepEqual(of({ project: ["b"] }), { properties, document: null });
+  assert.deepEqual(names(of({ project: ["a"] }).properties), ["project"]);
+  // Whoever only reads the row has nothing to fill in.
+  assert.deepEqual(names(of({ project: ["b"] }, []).properties), ["project"]);
+  // Of several projects they can read some: a condition that doesn't fit their row would hide the column from them.
+  const both = withProperties({ estimate: { propertyId: "project", isAnyOf: ["a", "b"] } });
+  const seen = (id: string) => narrow({ properties, document: both, rows: [{}], choosing: [{ project: [id] }] }).document;
+  assert.deepEqual([seen("a"), seen("b")], [withProperties({ estimate: inA }), null]);
+});
+
+test("a condition over a column left out names it nowhere", () => {
+  const properties = columns(project, ["later", "text"], ["team", "select", { options: [option("red")] }], ["size", "text"]);
+  const ofRed = { propertyId: "team", isAnyOf: ["red"] };
+  const document = withProperties({ team: inB, size: ofRed, later: ofRed }, [{ id: "l", name: "", tabs: [tab("t", plain("kept"), plain("of-red", ofRed))] }]);
+  const row = { project: ["a"], size: "L" };
+  const result = narrow({ properties, document, rows: [row], choosing: [row] });
+  // `size` has a value there; `later` is empty.
+  assert.deepEqual(names(result.properties), ["project", "size"]);
+  assert.deepEqual(result.document, withProperties({}, [{ id: "l", name: "", tabs: [tab("t", plain("kept"))] }]));
+});
+
 test("a formula that names a column left out is sent without its expression", () => {
   const properties = columns(
     ["title", "title"],

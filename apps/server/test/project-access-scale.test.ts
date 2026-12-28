@@ -119,7 +119,8 @@ async function statementsOf(work: () => unknown) {
 /** What a list of the rows somebody may read is made of (C28.3 gives it a route): the rows, what they link to, and the columns. */
 function partOf(userId: string, databaseId = tracker.items.id) {
   const canRead = canReadAs(app.db, userId);
-  const access = databaseAccess(app.db, userId, databaseId)!;
+  const access = databaseAccess(app.db, userId, databaseId);
+  if (access?.kind !== "part") throw new Error("not a part");
   const all = listProperties(app.db, databaseId);
   const rows = listRowPages(app.db, databaseId, { ids: access.rows.keys() }).map((row) => toRow(row, all));
   const part = rows.map(({ id, values }) => ({ values: { ...values }, role: access.roleOf(id)! }));

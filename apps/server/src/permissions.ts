@@ -354,21 +354,40 @@ export function pageReader(db: DbLike, userId: string, ids: Iterable<string>): (
   return (id) => atLeast(role(userId, id), "viewer");
 }
 
-/** What somebody may do with a database and its rows (`databaseAccess`). */
-export interface DatabaseAccess {
+/**
+ * What somebody may do with a database and its rows (`databaseAccess`): with the whole of it, or with a part. Ask `kind`
+ * first; what only one of them has can't be read before.
+ */
+export type DatabaseAccess = WholeAccess | PartAccess;
+
+/** They have a role on the database itself, and with it every row, view and column. */
+export interface WholeAccess {
+  kind: "whole";
   page: PageMeta;
-  /** On the whole database, and so on each of its rows. Null for somebody who has only some of them. */
-  role: PageRole | null;
-  /** Without `editor` on the whole database: the live rows its access column can point to that are shared with them, and what each gives on the rows pointing there. */
+  /** On the database, and so on each of its rows. */
+  role: PageRole;
+  /** The rows on which they have more than `role`, and what. Usually none: the others give `role`. */
+  more: ReadonlyMap<string, PageRole>;
+  /** Where they may make a row: anywhere as an editor, else in these projects. */
+  createIn: "anywhere" | ReadonlySet<string>;
+  /** On a live row of this database, for lists. That of a single row comes from `getPageRole`. */
+  roleOf(rowId: string): PageRole;
+}
+
+/** They have no role on the database: `rows` is all they get of it, and no other row may show in any way. */
+export interface PartAccess {
+  kind: "part";
+  page: PageMeta;
+  /** Every row they can read, with their role on it, row templates too. None at all in an empty project. */
+  rows: ReadonlyMap<string, PageRole>;
+  /** The live rows its access column can point to that are shared with them, and what each gives on the rows pointing there. */
   projects: ReadonlyMap<string, PageRole>;
   /** Whether they get the database itself: its title, columns and list of rows. One row shared on its own doesn't give that. */
   opens: boolean;
-  /** Without a role on the database, all the rows they can read; else those on which they have more. Row templates are among them. */
-  rows: ReadonlyMap<string, PageRole>;
-  /** On a live row of this database, for lists. That of a single row comes from `getPageRole`. */
-  roleOf(rowId: string): PageRole | null;
-  /** Without `editor` on the whole database: the projects in which they may make a row. */
+  /** The projects in which they may make a row. */
   createIn: ReadonlySet<string>;
+  /** As above; null for a row they can't read. */
+  roleOf(rowId: string): PageRole | null;
   /** Changes with the shares behind `projects` and `rows`, and not when a row comes or goes. */
   grants: string;
 }
@@ -404,36 +423,45 @@ const once = <T>(make: () => T) => {
 export function databaseAccess(db: DbLike, userId: string, databaseId: string): DatabaseAccess | null {
   const chain = getChain(db, databaseId);
   const role = roleFromChain(db, userId, chain, databaseId);
-  if (!role && !partialDatabases.on) return null;
-  // Asked only when it is needed: somebody who may edit everything has nothing more on a part of it.
-  const part = once(() => (atLeast(role, "editor") ? nothingMore : partOf(db, userId, databaseId, role)));
+  const isDatabase = () => chain[0]?.kind === "database" && !isTrashed(chain);
+  if (role) {
+    if (!isDatabase()) return null;
+    // Costs queries, and most places only need the role on the whole.
+    const beyond = once(() => partOf(db, userId, databaseId, role));
+    return {
+      kind: "whole",
+      page: getPageMeta(db, databaseId)!,
+      role,
+      get more() {
+        return beyond().rows;
+      },
+      get createIn() {
+        return atLeast(role, "editor") ? "anywhere" : editable(beyond().projects);
+      },
+      roleOf: (rowId) => beyond().rows.get(rowId) ?? role,
+    };
+  }
+  if (!partialDatabases.on) return null;
+  const { projects, rows, shares } = partOf(db, userId, databaseId, null);
   // Before looking whether there is such a database, so that the time of the answer doesn't tell a missing one from a hidden one.
-  if (!role && !part().projects.size && !part().rows.size) return null;
-  if (chain[0]?.kind !== "database" || isTrashed(chain)) return null;
+  if ((!projects.size && !rows.size) || !isDatabase()) return null;
   return {
+    kind: "part",
     page: getPageMeta(db, databaseId)!,
-    role,
-    get projects() {
-      return part().projects;
-    },
-    get opens() {
-      return role !== null || part().projects.size > 0;
-    },
-    get rows() {
-      return part().rows;
-    },
-    roleOf: (rowId) => (atLeast(role, "editor") ? role : maxRole(role, part().rows.get(rowId) ?? null)),
-    get createIn() {
-      return new Set([...part().projects].flatMap(([id, given]) => (atLeast(given, "editor") ? [id] : [])));
-    },
+    rows,
+    projects,
+    opens: projects.size > 0,
+    createIn: editable(projects),
+    roleOf: (rowId) => rows.get(rowId) ?? null,
     get grants() {
-      const { projects, shares } = part();
       return createHash("sha1")
-        .update(JSON.stringify([role, [...projects].sort(), shares]))
+        .update(JSON.stringify([[...projects].sort(), shares]))
         .digest("base64url");
     },
   };
 }
+
+const editable = (projects: ReadonlyMap<string, PageRole>) => new Set([...projects].flatMap(([id, role]) => (atLeast(role, "editor") ? [id] : [])));
 
 interface Part {
   projects: ReadonlyMap<string, PageRole>;
@@ -441,15 +469,15 @@ interface Part {
   /** The rows shared on their own. */
   shares: [id: string, role: PageRole][];
 }
-const nothingMore: Part = { projects: new Map(), rows: new Map(), shares: [] };
 
 /** The projects and rows of a database that somebody has beyond a role on the whole of it. All go through the one check of a page's role. */
 function partOf(db: DbLike, userId: string, databaseId: string, role: PageRole | null): Part {
   type Share = { id: string; role: PageRole };
-  const direct = kept<[string, string], Share>(db, sharedRowsQuery).all(userId, databaseId);
+  // Nothing is more than `full`, and a project gives at most `editor`.
+  const direct = role === "full" ? [] : kept<[string, string], Share>(db, sharedRowsQuery).all(userId, databaseId);
   const given = new Map<string, PageRole>();
-  for (const share of kept<[string, string], Share>(db, sharedProjectsQuery).all(userId, databaseId))
-    given.set(share.id, maxRole(given.get(share.id) ?? null, share.role)!);
+  const ofProjects = atLeast(role, "editor") ? [] : kept<[string, string], Share>(db, sharedProjectsQuery).all(userId, databaseId);
+  for (const share of ofProjects) given.set(share.id, maxRole(given.get(share.id) ?? null, share.role)!);
   const pointing = kept<[string, string], string>(db, rowsOfProjectsQuery).pluck();
   const inProjects = given.size ? (pointing.all(JSON.stringify([...given.keys()]), databaseId) as string[]) : [];
   const ids = new Set([...direct.map(({ id }) => id), ...inProjects]);

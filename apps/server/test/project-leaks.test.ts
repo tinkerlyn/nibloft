@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseData, DatabaseProperty, PageRole } from "@nibloft/shared";
-import type { FastifyInstance, LightMyRequestResponse } from "fastify";
+import fastify, { type FastifyInstance, type LightMyRequestResponse } from "fastify";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getPageRole } from "../src/permissions.js";
 import { makeApp, usePartialDatabases } from "./helpers.js";
@@ -10,11 +10,11 @@ import { accounts, aside, closed, matrix, type Account } from "./project-leaks-m
 
 const registered = vi.hoisted(() => new Set<string>());
 vi.mock("fastify", async (importOriginal) => {
-  const fastify = await importOriginal<typeof import("fastify")>();
+  const original = await importOriginal<typeof import("fastify")>();
   return {
-    ...fastify,
-    default: (options: Parameters<typeof fastify.default>[0]) => {
-      const app = fastify.default(options);
+    ...original,
+    default: (options: Parameters<typeof original.default>[0]) => {
+      const app = original.default(options);
       app.addHook("onRoute", ({ method, url }) => {
         for (const one of [method].flat()) if (one !== "HEAD" && one !== "OPTIONS") registered.add(`${one} ${url.replace(/(?<=.)\/$/, "")}`);
       });
@@ -240,6 +240,30 @@ describe.each([
       }
     });
 
+    it("has an empty column that is meant for the item, to fill in and to clear", async () => {
+      const { column, page, document, client } = tracker;
+      const url = `/api/databases/${page.items}/presentation`;
+      const save = async (next: unknown) => ok(await client.O.put(url, { baseVersion: ok(await client.O.get(url)).version, document: next }));
+      // The item is of A, which S can't read.
+      await save({ ...document, properties: { ...document.properties, [column.estimate]: { propertyId: column.project, isAnyOf: [page.a] } } });
+      try {
+        for (const value of [null, 8, null, 5]) {
+          ok(await searched(tracker, "S").patch(`/api/databases/${page.items}/rows/${page.alone}`, { values: { [column.estimate]: value } }));
+          const { properties, row } = await rowFor("S", page.alone);
+          expect(properties.map(({ id }) => id)).toContain(column.estimate);
+          expect(row.values[column.estimate] ?? null).toBe(value);
+          const { frames } = await collect(deviceDatabase(app, await tracker.device("S")), { databaseId: page.items, rowId: page.alone });
+          const schema = frames.get("schema");
+          expect(schema?.type === "schema" && schema.properties).toEqual(properties);
+          // Nothing says what it is meant for.
+          const shown = ok(await searched(tracker, "S").get(`${url}?row=${page.alone}`));
+          for (const said of [properties, shown, [...frames.values()]]) expect(JSON.stringify(said)).not.toContain(page.a);
+        }
+      } finally {
+        await save(document);
+      }
+    });
+
     it("gives the layout of that row", async () => {
       const { column, page, document } = tracker;
       const url = `/api/databases/${page.items}/presentation`;
@@ -308,7 +332,12 @@ describe.each([
         ["G", page.inA],
       ] as const) {
         const { properties, row } = await rowFor(account, id);
-        const { frames } = await collect(deviceDatabase(app, await tracker.device(account)), { databaseId: page.items, rowId: id });
+        const read = deviceDatabase(app, await tracker.device(account));
+        const selector = { databaseId: page.items, rowId: id };
+        const { frames, page: last } = await collect(read, selector);
+        // The proofs for columns name them all: none, also when asked for.
+        for (const answer of [last, responsePage(await read("changes", { ...selector, propertyRevisions: "1" }, last.cursor))])
+          expect(answer).not.toHaveProperty("propertyRevisions");
         withoutTrace(tracker, JSON.stringify([...frames.values()]), `${account}: device`);
         const schema = frames.get("schema");
         expect(schema?.type === "schema" && schema.properties).toEqual(properties);
@@ -326,6 +355,39 @@ describe.each([
         const told = await tracker.assistant(account, "read_page", { pageId: id });
         withoutTrace(tracker, told.body, `${account}: assistant`);
         expect(told.body).toContain("Used in A");
+      }
+    });
+
+    it("doesn't name the column of another project as what a rollup shows", async () => {
+      const { column, page } = tracker;
+      const target = (properties: DatabaseProperty[], id: string) => properties.find((property) => property.id === id)!.config.targetPropertyId;
+      expect(target(ok(await tracker.rowOf("O", page.inA)).properties, column.ofBlockers)).toBe(column.ofB);
+      for (const [account, id, readable] of [
+        ["S", page.alone, 0],
+        ["E", page.inA, 1],
+      ] as const) {
+        const { properties, row, rollupTargets } = await rowFor(account, id);
+        const { config } = properties.find((property) => property.id === column.ofBlockers)!;
+        expect(config).toEqual({ relationPropertyId: column.blockedBy, rollupFunction: "count_all" });
+        expect(rollupTargets[column.ofBlockers]).toBeNull();
+        // The result is there all the same. The iPad can't work it out from that, and is told to show it.
+        const value = on ? { kind: "count", value: readable } : null;
+        expect(row.values[column.ofBlockers]).toEqual(value);
+        const { frames } = await collect(deviceDatabase(app, await tracker.device(account)), { databaseId: page.items, rowId: id });
+        const sent = frames.get(JSON.stringify(["row", id]));
+        expect(sent?.type === "row" && sent.computed[column.ofBlockers]).toEqual({ value, ...(on && { partial: "different-result" }) });
+        // One they get is named.
+        expect(target(properties, column.effort)).toBe(column.estimate);
+      }
+      // A blocker of A that has something in it: the column comes as the target, so it is named.
+      const write = (value: string | null) => tracker.client.O.patch(`/api/databases/${page.items}/rows/${page.plain}`, { values: { [column.ofB]: value } });
+      ok(await write("Left over"));
+      try {
+        const { properties, rollupTargets } = ok(await tracker.rowOf("E", page.inA));
+        expect(rollupTargets[column.ofBlockers]?.id).toBe(on ? column.ofB : undefined);
+        expect(target(properties, column.ofBlockers)).toBe(on ? column.ofB : undefined);
+      } finally {
+        ok(await write(null));
       }
     });
 
@@ -411,6 +473,23 @@ describe.each([
       const { rollupTargets } = ok(await tracker.rowOf("T", page.inA));
       expect(rollupTargets[column.areas].config.options).toHaveLength(4);
     });
+
+    it("are cut down in a database that links to the tracker too, for those who read all of that one", async () => {
+      const { page, column } = tracker;
+      for (const account of ["G", "E"] as const) {
+        const { properties, rows, related, rollupTargets } = ok(await searched(tracker, account).get(`/api/databases/${page.reports}`))
+          .database as DatabaseData;
+        const cell = (row: number, name: string) => rows[row]!.values[byName(properties, name)!.id] ?? null;
+        const about = rows.findIndex(({ id }) => id === page.report);
+        expect([cell(about, "Items"), cell(about, "Effort")]).toEqual(on ? [[page.plain], { kind: "number", value: 3 }] : [null, null]);
+        // Linked to nothing they can read: like a report about nothing at all.
+        expect([cell(1 - about, "Items"), cell(1 - about, "Effort")]).toEqual([null, on ? { kind: "number", value: 0 } : null]);
+        expect(Object.keys(related)).toEqual(on ? [page.plain] : []);
+        const areas = rollupTargets[byName(properties, "Areas")!.id];
+        expect(areas).toEqual(on ? expect.objectContaining({ id: column.area }) : null);
+        expect(areas?.config.options ?? []).toEqual(on ? [{ id: "used", name: "Used in A", color: "gray" }] : []);
+      }
+    });
   });
 
   describe(line("Old keys of an item that came from B"), () => {
@@ -468,9 +547,7 @@ describe.each([
       const copy = await collect(read, selector);
       const key = JSON.stringify(["relatedRow", page.items, page.plain]);
       expect(copy.frames.has(key)).toBe(true);
-      const firstPart = () =>
-        app.inject({ method: "GET", url: `/api/mobile/v1/database/projection?${new URLSearchParams({ ...selector, limit: "1" })}`, headers });
-      const part = responsePage(await firstPart());
+      const part = responsePage(await read("projection", { ...selector, limit: "1" }));
       expect(part.more).toBe(true);
       await move(page.b);
       try {
@@ -482,6 +559,63 @@ describe.each([
       } finally {
         await move(page.a);
       }
+    });
+
+    it.runIf(on)("the last part of a copy or of changes isn't sent again once a row of it is hidden", async () => {
+      const { page, column, client } = tracker;
+      const selector = { databaseId: page.items, rowId: page.inA };
+      const read = deviceDatabase(app, await tracker.device("E"));
+      const write = async (body: object) => ok(await client.O.patch(`/api/databases/${page.items}/rows/${page.plain}`, body));
+      let part = responsePage(await read("projection", { ...selector, limit: "4" }));
+      let last = part.cursor;
+      while (part.more) {
+        last = part.cursor;
+        part = responsePage(await read("projection", { ...selector, limit: "4" }, last));
+      }
+      const again = async (mode: "projection" | "changes", cursor: typeof last) => {
+        const answer = await read(mode, { ...selector, limit: "4" }, cursor);
+        return [answer.statusCode, answer.statusCode === 200 ? responsePage(answer).changes.length : answer.json().reason];
+      };
+      // An answer that got lost is there to ask for again.
+      expect(await again("projection", last)).toEqual([200, part.changes.length]);
+      await write({ values: { [column.project]: [page.b] } });
+      try {
+        expect(await again("projection", last)).toEqual([409, "grants_changed"]);
+      } finally {
+        await write({ values: { [column.project]: [page.a] } });
+      }
+
+      const { page: whole } = await collect(read, selector);
+      await write({ title: "Plain item, renamed" });
+      const changed = responsePage(await read("changes", selector, whole.cursor)).changes;
+      expect(JSON.stringify(changed)).toContain("Plain item, renamed");
+      await write({ values: { [column.project]: [page.b] } });
+      try {
+        expect(await again("changes", whole.cursor)).toEqual([409, "grants_changed"]);
+      } finally {
+        await write({ title: "Plain item", values: { [column.project]: [page.a] } });
+      }
+    });
+
+    it.runIf(on)("a copy that is being sent doesn't tell that something hidden changed", async () => {
+      const { page, column, client } = tracker;
+      const selector = { databaseId: page.items, rowId: page.inA, limit: "1" };
+      const write = async (value: number) =>
+        ok(await client.O.patch(`/api/databases/${page.items}/rows/${page.inB}`, { values: { [column.estimate]: value } }));
+      /** The databases named as changed: before and after the change. */
+      const named = async (account: Account) => {
+        const read = deviceDatabase(app, await tracker.device(account));
+        const first = responsePage(await read("projection", selector));
+        const second = responsePage(await read("projection", selector, first.cursor));
+        await write(77);
+        const third = responsePage(await read("projection", selector, second.cursor));
+        await write(1000);
+        expect([first.more, second.more, third.more]).toEqual([true, true, true]);
+        return [second.staleDependencies, third.staleDependencies];
+      };
+      for (const account of ["E", "G", "H"] as const) expect(await named(account), account).toEqual([[], []]);
+      // The rest of the copy would not fit what they have by then: whoever reads the whole is told.
+      expect(await named("T")).toEqual([[], [page.items]]);
     });
   });
 
@@ -567,13 +701,22 @@ describe.each([
     const selector = { databaseId: page.items, rowId: page.inA };
     const copy = await collect(read, selector);
     const streams = (["G", "E", "S"] as const).map((account) => tracker.stream(account));
+    /** Every answer, with its tag: of these, only a database has one. */
     const all = async () => {
       const answers: unknown[] = [];
       for (const account of partial)
         for (const url of [...places, `/api/databases/${page.items}/rows/${page.alone}`]) {
           const { statusCode, headers, body } = await client[account].get(url);
-          answers.push([account, url, statusCode, headers.etag, body]);
+          expect(headers.etag, url).toBeUndefined();
+          answers.push([account, url, statusCode, body]);
         }
+      // They read the whole of this one, which links to the tracker.
+      for (const account of ["G", "E"] as const) {
+        const { statusCode, headers, body } = await client[account].get(`/api/databases/${page.reports}`);
+        expect([statusCode, headers.etag]).toEqual([200, expect.stringMatching(/^W?\/?".+"$/)]);
+        // With a part of the tracker, the tag still changes: a line of its own in the matrix, pending.
+        answers.push([account, body, on ? null : headers.etag]);
+      }
       return answers;
     };
     const before = await all();
@@ -587,32 +730,49 @@ describe.each([
     expect(streams.flatMap((stream) => stream.heard())).toEqual([]);
     for (const { connection } of streams) connection.disconnect();
     const after = responsePage(await read("changes", selector, copy.page.cursor));
+    // The place in the journal counts for the whole server. That a database changed is told while a copy is sent: see the line of the iPad.
     expect(after.changes).toEqual([]);
-    // Not in the answer either: that another database changed. The place in the journal counts for the whole server.
-    expect(after.staleDependencies).toEqual([]);
     ok(await client.O.patch(`${rows}/${page.inB}`, inB));
   });
 });
 
 describe("the list of routes", () => {
+  const listed = [...matrix.flatMap(({ routes = [] }) => routes), ...Object.values(closed).flat(), ...Object.values(aside).flat()];
+  const inNoList = (routes: Iterable<string>) => [...routes].filter((route) => !listed.includes(route)).sort();
+
   it("says of every route what somebody with a part of a database gets from it", () => {
     expect(registered.size).toBeGreaterThan(400);
-    const inMatrix = matrix.flatMap(({ routes = [] }) => routes);
-    const patterns = [...Object.values(closed), ...Object.values(aside)];
-    const places = (route: string) =>
-      inMatrix.filter((one) => one === route).length + (inMatrix.includes(route) ? 0 : patterns.filter((pattern) => pattern.test(route)).length);
     // Of a new route: does it say anything of a row, or let one be written? Then it belongs to a line of the matrix.
     // Otherwise to `closed` or `aside`.
-    expect([...registered].filter((route) => places(route) === 0).sort(), "in no list").toEqual([]);
-    expect([...registered].filter((route) => places(route) > 1).sort(), "in two lists").toEqual([]);
+    expect(inNoList(registered), "in no list").toEqual([]);
     expect(
-      inMatrix.filter((route) => !registered.has(route)),
+      listed.filter((route, i) => listed.indexOf(route) !== i),
+      "in two lists",
+    ).toEqual([]);
+    expect(
+      listed.filter((route) => !registered.has(route)),
       "no longer a route",
     ).toEqual([]);
-    for (const [name, pattern] of Object.entries({ ...closed, ...aside }))
-      expect(
-        [...registered].some((route) => pattern.test(route)),
-        name,
-      ).toBe(true);
+  });
+
+  it("misses no new one, wherever it is", async () => {
+    const before = new Set(registered);
+    const server = fastify();
+    const answer = async () => "";
+    server.get("/api/invented", answer);
+    // Below beginnings that exist, and with another method.
+    for (const path of ["automations/:id/rows", "me/rows", "import/rows", "inbox/rows", "capture/rows", "gallery/used", "teams/:teamId/rows", "tokens/rows"])
+      server.post(`/api/${path}`, answer);
+    server.get("/api/automations/:id", answer);
+    server.route({ method: ["GET", "DELETE"], url: "/api/mobile/v1/account/rows", handler: answer });
+    server.get("/api/admin/*", answer);
+    await server.register(async (part) => void part.get("/rows", answer), { prefix: "/api/mobile/v1/personal/timer" });
+    await server.ready();
+    await server.close();
+    const added = [...registered].filter((route) => !before.has(route));
+    for (const route of added) registered.delete(route);
+    expect(added).toHaveLength(14);
+    expect(added).toContain("GET /api/mobile/v1/personal/timer/rows");
+    expect(inNoList(added)).toEqual(added.sort());
   });
 });

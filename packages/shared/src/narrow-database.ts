@@ -10,7 +10,8 @@ import type { PropertyMeaningSettings } from "./property-meanings.js";
  *
  * - An option is sent if a row they get uses it, or if they may choose it. To choose it, it must be offered in one of the
  *   rows they may change. Its condition ("offered for") names only what they can read.
- * - A column that the layout limits to rows they can't read is left out, unless a row they get has a value in it.
+ * - A column that the layout limits to rows they can't read is left out, unless a row they get has a value in it, or it is
+ *   meant for a row they may change: then it is there to fill in, and only the condition isn't sent.
  * - The layout is sent without conditions, sections and tabs that then depend on nothing they can read.
  *
  * Nothing says that something was left out.
@@ -83,6 +84,12 @@ export function narrowDatabase({ properties, document, rows, choosing }: Databas
     return isAnyOf.length ? { ...when, isAnyOf } : null;
   };
 
+  const holds = (when: ShowWhen | undefined, cells: Cells) => !when || conditionHolds(when, byId.get(when.propertyId)?.type, cells, true);
+  /** The rows they may change for which something with this condition is meant. */
+  const meantFor = (when: ShowWhen | undefined) => choosing.filter((cells) => holds(when, cells));
+  /** Meant for something they can't read, it has no condition for them: they would not find it otherwise. */
+  const findable = (when: ShowWhen, seen: ShowWhen) => meantFor(when).every((cells) => holds(seen, cells));
+
   function narrowOptions(property: DatabaseProperty) {
     const known = sent.get(property.id);
     if (known) return known;
@@ -95,15 +102,11 @@ export function narrowDatabase({ properties, document, rows, choosing }: Databas
     for (const option of optionsOf(property)) {
       const { when, ...rest } = option;
       const seen = when && visible(when);
-      const offered = (condition: ShowWhen | undefined, cells: Cells) =>
-        !condition || conditionHolds(condition, byId.get(condition.propertyId)?.type, cells, true);
-      const offers = choosing.filter((cells) => offered(when, cells));
-      if (!used.has(option.id) && !offers.length) {
+      if (!used.has(option.id) && !meantFor(when).length) {
         if (seen === null) hidden.add(option.id);
         continue;
       }
-      // Offered for something they can't read, it has no condition for them: they would not find it otherwise.
-      const conditional = seen && offers.every((cells) => offered(seen, cells));
+      const conditional = when && seen && findable(when, seen);
       kept.push(conditional ? { ...rest, when: seen } : when ? rest : option);
     }
     return kept;
@@ -113,9 +116,14 @@ export function narrowDatabase({ properties, document, rows, choosing }: Databas
   const conditionOf = (id: string) => (Object.hasOwn(conditions, id) ? conditions[id] : undefined);
   const hasValue = (property: DatabaseProperty) => !COMPUTED_TYPES.includes(property.type) && rows.some((cells) => cellHasValue(property, cells[property.id]));
   const leftOut = new Set<string>();
-  for (const property of properties) {
-    const when = conditionOf(property.id);
-    if (when && property.type !== "title" && visible(when) === null && !hasValue(property)) leftOut.add(property.id);
+  /** As `visible`; a column that is left out can't be named either. */
+  const seenOf = (when: ShowWhen) => (leftOut.has(when.propertyId) ? null : visible(when));
+  for (let before = -1; before < leftOut.size;) {
+    before = leftOut.size;
+    for (const property of properties) {
+      const when = conditionOf(property.id);
+      if (when && property.type !== "title" && seenOf(when) === null && !hasValue(property) && !meantFor(when).length) leftOut.add(property.id);
+    }
   }
   // One that is worked out from a relation left out has nothing to show, and would name it.
   for (const { id, type, config } of properties) if (type === "rollup" && leftOut.has(config.relationPropertyId ?? "")) leftOut.add(id);
@@ -146,10 +154,17 @@ export function narrowDatabase({ properties, document, rows, choosing }: Databas
       if (hiddenNames.size && config.expression && namesHidden(config.expression)) delete config.expression;
       return { ...property, config, position };
     });
-  return { properties: columns, document: document && narrowDocument(document, (id) => byId.has(id) && !leftOut.has(id), visible, reader) };
+  const shown = (id: string) => byId.has(id) && !leftOut.has(id);
+  const shownWhen = Object.fromEntries(
+    Object.entries(conditions).flatMap(([id, when]) => {
+      const seen = shown(id) && seenOf(when);
+      return seen && findable(when, seen) ? [[id, seen]] : [];
+    }),
+  );
+  return { properties: columns, document: document && narrowDocument({ ...document, properties: shownWhen }, shown, seenOf, reader) };
 }
 
-/** A document of which nothing remains is none. */
+/** The layouts for them; the conditions of the columns are narrowed already. A document of which nothing remains is none. */
 function narrowDocument(
   document: PresentationDocument,
   shown: (propertyId: string) => boolean,
@@ -192,11 +207,5 @@ function narrowDocument(
     }
     layouts.push(kept);
   }
-  const properties = Object.fromEntries(
-    Object.entries(document.properties).flatMap(([id, when]) => {
-      const seen = shown(id) && visible(when);
-      return seen ? [[id, seen]] : [];
-    }),
-  );
-  return layouts.length || Object.keys(properties).length ? { ...document, layouts, properties } : null;
+  return layouts.length || Object.keys(document.properties).length ? { ...document, layouts } : null;
 }

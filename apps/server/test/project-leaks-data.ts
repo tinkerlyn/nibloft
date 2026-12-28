@@ -16,7 +16,7 @@ import type { Account } from "./project-leaks-matrix.js";
 export const SECRET = "HIDDEN";
 
 type Rows = "a" | "b" | "unshared" | "empty" | "inA" | "alone" | "plain" | "moved" | "inB" | "none" | "two" | "sprint" | "elsewhere" | "notShared";
-type Pages = Rows | "projects" | "items" | "sprints" | "notes" | "below" | "belowB" | "template";
+type Pages = Rows | "projects" | "items" | "sprints" | "notes" | "reports" | "below" | "belowB" | "template" | "report" | "noReport";
 const COLUMNS = {
   project: "Project",
   id: "ID",
@@ -34,6 +34,7 @@ const COLUMNS = {
   effort: "Effort of blockers",
   areas: "Areas of blockers",
   names: "Names of blockers",
+  ofBlockers: "Texts of blockers",
   text: "Blocked by, as text",
   progress: "Children done",
 } as const;
@@ -42,7 +43,8 @@ export type LeakTracker = Awaited<ReturnType<typeof makeLeakTracker>>;
 
 /**
  * The tracker of the leak matrix: projects A and B, one nobody has a share of and one shared and empty; items of them that
- * link to each other, in no project and in two; an item moved from B to A; and a second database with a row shared alone.
+ * link to each other, in no project and in two; an item moved from B to A; a second database with a row shared alone; and one
+ * that links to the items, which E and G read as a whole.
  * With the seven accounts and their shares. The access column isn't set yet: `followProjects` does that.
  */
 export async function makeLeakTracker(app: FastifyInstance) {
@@ -95,6 +97,8 @@ export async function makeLeakTracker(app: FastifyInstance) {
   await add(items, COLUMNS.effort, "rollup", { relationPropertyId: blockedBy, targetPropertyId: column.estimate, rollupFunction: "sum" });
   await add(items, COLUMNS.areas, "rollup", { relationPropertyId: blockedBy, targetPropertyId: column.area, rollupFunction: "show_original" });
   await add(items, COLUMNS.names, "rollup", { relationPropertyId: blockedBy, targetPropertyId: title, rollupFunction: "show_original" });
+  // The layout below has the column it shows for B alone.
+  await add(items, COLUMNS.ofBlockers, "rollup", { relationPropertyId: blockedBy, targetPropertyId: column.ofB, rollupFunction: "count_all" });
   await add(items, COLUMNS.text, "formula", { expression: `format(length(prop("${blockedName}"))) + ": " + join(prop("${blockedName}"), ", ")` });
   await add(items, COLUMNS.progress, "rollup", { relationPropertyId: children, targetPropertyId: column.estimate, rollupFunction: "sum" });
   column = idsOf(await read());
@@ -134,6 +138,13 @@ export async function makeLeakTracker(app: FastifyInstance) {
   page.template = (await make(`/api/databases/${items}/templates`, {})).template.id;
   page.elsewhere = await row(page.notes, "Note shared alone");
   page.notShared = await row(page.notes, `${SECRET} note`);
+
+  page.reports = await database("Reports");
+  const itemsOf = await add(page.reports, "Items", "relation", { databaseId: items });
+  await add(page.reports, "Effort", "rollup", { relationPropertyId: itemsOf, targetPropertyId: column.estimate, rollupFunction: "sum" });
+  await add(page.reports, "Areas", "rollup", { relationPropertyId: itemsOf, targetPropertyId: column.area, rollupFunction: "show_original" });
+  page.report = await row(page.reports, "Report", { [itemsOf]: [page.inB, page.plain, page.none] });
+  page.noReport = await row(page.reports, "Report about nothing", { [itemsOf]: [page.two] });
 
   const sqlite = app.db.$client;
   const cell = sqlite.prepare("UPDATE pages SET props = json_set(props, '$.\"' || ? || '\"', json(?)) WHERE id = ?");
@@ -195,6 +206,8 @@ export async function makeLeakTracker(app: FastifyInstance) {
   for (const id of [projects, items]) share("T", id, "viewer");
   share("T", page.a, "editor");
   for (const account of ["E", "S"] as const) share(account, page.elsewhere, "editor");
+  share("E", page.reports, "editor");
+  share("G", page.reports, "viewer");
   app.db.insert(groups).values({ id: "of-a", name: "Of A" }).run();
   app.db.insert(groupMembers).values({ groupId: "of-a", userId: ids.H }).run();
   app.db.insert(pageGroupPermissions).values({ pageId: page.a, groupId: "of-a", role: "editor" }).run();
@@ -204,6 +217,8 @@ export async function makeLeakTracker(app: FastifyInstance) {
     client[account] = new Client(app);
     client[account].cookie = `${SESSION_COOKIE}=${createSession(app.db, id).token}`;
   }
+  // One each: signing in has a limit.
+  const devices: Partial<Record<Account, ReturnType<typeof signInDevice>>> = {};
   const hidden = ["b", "unshared", "sprint", "inB", "none", "two", "belowB", "notShared"] as const;
 
   return {
@@ -230,7 +245,7 @@ export async function makeLeakTracker(app: FastifyInstance) {
     },
     /** The account's iPad, signed in like any other. */
     async device(account: Account) {
-      return bearer((await signInDevice(new Client(app), client[account])).access_token);
+      return bearer((await (devices[account] ??= signInDevice(new Client(app), client[account]))).access_token);
     },
     /** The answer an assistant gets that is connected with a token of the account. */
     async assistant(account: Account, name: string, input: object) {
