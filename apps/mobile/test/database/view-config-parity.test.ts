@@ -1,8 +1,9 @@
 import { expect, it } from "vitest";
-import { ViewLayout, type Fact } from "../../src/database/model/layout";
+import { orderingColumns, ViewLayout, viewColumns, type Fact } from "../../src/database/model/layout";
 import { makeLayout } from "../../src/database/table/window";
 import {
   applyView,
+  BLOCKED_FILTER_ID,
   calcFunctionsFor,
   computeCalc,
   FILTER_OPERATORS_BY_KIND,
@@ -68,7 +69,8 @@ function device(config: ViewConfig) {
   const layout = view.materialize(ctx, facts, new Set());
   return { layout, rows: (group?: string) => view.window(layout, 0, ids.length, group).map(({ id }) => id) };
 }
-const inputs: Record<FilterKind, ViewFilter["value"]> = {
+/** Of a column. "Is blocked" is about the rows of a database with dependencies: below. */
+const inputs: Record<Exclude<FilterKind, "blocked">, ViewFilter["value"]> = {
   text: "elan",
   number: 3,
   date: "today",
@@ -81,7 +83,8 @@ const inputs: Record<FilterKind, ViewFilter["value"]> = {
   key: "web-2",
 };
 const filters = Object.entries(FILTER_OPERATORS_BY_KIND).flatMap(([name, operators]) => {
-  const kind = name as FilterKind;
+  if (name === "blocked") return [];
+  const kind = name as Exclude<FilterKind, "blocked">;
   const propertyId = kind === "page_type" ? PAGE_TYPE_FILTER_ID : columns[kind].id;
   return operators.map((operator) => ({
     kind,
@@ -136,6 +139,47 @@ it("matches the browser's filters on exact rows and on this page", () => {
   expect(shown("b", { rowIds: ["@page", "c"] })).toEqual([1, 2, 3]);
   expect(shown("b", { operator: "not_contains", rowIds: ["@page"] })).toEqual([0, 3, 4]);
   expect(shown(undefined, { operator: "not_contains", rowIds: ["@page"] })).toEqual([]);
+});
+
+it("matches the browser's filter on blocked rows, and moves the others when a blocker changes", () => {
+  const status = property("status", "status", "Status", {
+    options: [
+      { id: "todo", name: "To do", color: "gray", group: "todo" },
+      { id: "done", name: "Done", color: "green", group: "done" },
+    ],
+  });
+  const link = (role: "blockedBy" | "blocks", twinPropertyId: string) => property(role, "relation", role, { databaseId: "db", role, twinPropertyId });
+  const properties = [status, link("blockedBy", "blocks"), link("blocks", "blockedBy")];
+  const ids = ["one", "waits", "free"];
+  const fact = (id: string, state: string, blockedBy: string[] = []): [string, Fact] => [
+    id,
+    { row: row(id, null, { status: state, blockedBy }).row, partial: new Set() },
+  ];
+  for (const [operator, before, after] of [
+    ["checked", ["waits"], []],
+    ["unchecked", ["one", "free"], ["one", "waits", "free"]],
+  ] as const) {
+    const config: ViewConfig = { filters: [{ propertyId: BLOCKED_FILTER_ID, operator, value: null }] };
+    const saved = { id: "view", type: "table" as const, name: "Table", position: 0, config };
+    // The columns it reads are kept for it, and a value not known yet stops the view from being ordered here.
+    expect([...viewColumns(saved, properties)].sort()).toEqual(["blockedBy", "status"]);
+    expect([...orderingColumns(saved, properties)].sort()).toEqual(["blockedBy", "status"]);
+    const facts = new Map([fact("one", "todo"), fact("waits", "todo", ["one"]), fact("free", "todo")]);
+    const view = new ViewLayout(saved);
+    const shown = (dirty: string[], first = false) => {
+      const context: ViewContext = { ...ctx, properties, rows: ids.map((id) => facts.get(id)!.row) };
+      view.update(context, ids, facts, new Set(dirty), now, first);
+      const rows = view.window(view.materialize(context, facts, new Set()), 0, 10).map(({ id }) => id);
+      expect(rows).toEqual(applyView(context, config, new Date(now)).map(({ id }) => id));
+      return rows;
+    };
+    expect(shown(ids, true)).toEqual(before);
+    facts.set(...fact("one", "done"));
+    // Only the blocker changed.
+    expect(shown(["one"])).toEqual(after);
+    facts.set(...fact("one", "todo"));
+    expect(shown(["one"])).toEqual(before);
+  }
 });
 
 it.each(["and", "or"] as const)("combines simple filters, %s rules, and ordered sorts as the browser does", (filterMode) => {

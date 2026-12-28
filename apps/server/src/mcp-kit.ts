@@ -1,7 +1,9 @@
 import { z } from "zod";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import {
+  BLOCKED_FILTER_ID,
   FILTER_MAX_ROWS,
+  FILTER_OPERATORS_BY_KIND,
   type DatabaseProperty,
   type DatabaseRow,
   type FilterOperator,
@@ -49,7 +51,7 @@ export const cellValues = z
   );
 /** Strict: a part of a condition that isn't understood would let every row through. */
 export const filterSchema = z.strictObject({
-  column: z.string().describe("Column name, or $pageType with is / is_not and a page type such as document or file."),
+  column: z.string().describe("Column name, or $pageType with is / is_not and a page type such as document or file, or $blocked with checked / unchecked: rows that wait for a row under \"Blocked by\" that isn't done (databases with dependencies)."),
   operator: z
     .string()
     .describe(
@@ -96,6 +98,14 @@ export function exactFilter(where: string, prop: DatabaseProperty | undefined, {
     throw new ApiError(`${where}: "rows" goes with contains or not_contains, not with "${operator}".`);
   if (value !== undefined && value !== null) throw new ApiError(`${where}: give "rows" or a "value", not both.`);
   return { propertyId: prop.id, operator: operator as FilterOperator, rowIds: [...new Set(rows!.map((row) => row.id))] };
+}
+
+/** "Is blocked" or its opposite. Anything else is refused: skipped, it would let every row through. */
+export function blockedFilter({ operator, rows }: z.infer<typeof filterSchema>): ViewFilter {
+  const operators = FILTER_OPERATORS_BY_KIND.blocked;
+  if (!operators.includes(operator as FilterOperator)) throw new ApiError(`The filter on $blocked: use one of ${operators.join(", ")}.`);
+  if (rows) throw new ApiError("The filter on $blocked takes no rows: it is about any row that isn't done.");
+  return { propertyId: BLOCKED_FILTER_ID, operator: operator as FilterOperator, value: null };
 }
 
 export const databasePath = (databaseId: string) => `/databases/${encodeURIComponent(databaseId)}`;

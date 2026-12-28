@@ -29,7 +29,18 @@ without a status column, when its first checkbox is checked.
 
 "Dependencies" adds a **Blocked by** column and its twin, **Blocking**. On a timeline, an arrow goes from the end of
 each row's bar to the start of every row waiting on it; it turns red when a row starts before the row it waits on
-ends. A row opened as a page says which rows it is still waiting on (those not done yet).
+ends. A row that waits for another one which isn't done carries a **mark** beside its title, on cards, in tables and in
+lists; pointing at it names those rows. The row opened as a page names them too, with links. The mark goes when the last of
+them is done.
+
+- "Done" is what the progress of sub-items goes by: the first status column has an option of the category "done", or, in a
+  database without a status column, the first checkbox is ticked. With neither, no row is marked.
+- A row in the trash blocks nothing, and neither does one that you can't open: nothing tells you of it.
+- **Blocked** in the list of filters gives a view the rows that are blocked ("is blocked"), or all the others ("is not
+  blocked"). It is there while dependencies are on; switched off, the filter is skipped, and a public page that has it
+  shows no rows.
+- On a public page, a row has the mark when visitors are shown the link, the other row and its status.
+- On the iPad, such views show the same rows, also offline. The filter is made on the web for now, and the mark comes later.
 
 - Dependencies can't go round in a loop: a row can't end up waiting for itself, directly or through other rows.
 - **When a row's dates move, move the rows it blocks too**: with this box ticked (under the option), moving the end

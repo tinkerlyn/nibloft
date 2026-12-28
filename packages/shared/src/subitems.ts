@@ -1,5 +1,5 @@
-import { statusGroupOf, type DatabaseProperty, type DatabaseRow } from "./databases.js";
-import type { LinkRole } from "./property-meanings.js";
+import type { DatabaseProperty, DatabaseRow } from "./databases.js";
+import { statusGroupOf, type LinkRole } from "./property-meanings.js";
 
 /**
  * Sub-items, dependencies and the other kinds of links are relations of a database to itself with a role
@@ -98,13 +98,45 @@ export function nestRows(shown: DatabaseRow[], all: DatabaseRow[], parentPropId:
  * or else its first checkbox is checked. Null when the database has neither.
  */
 export function rowDone(properties: DatabaseProperty[], row: DatabaseRow): boolean | null {
-  const status = properties.find((p) => p.type === "status");
-  if (status) {
-    const v = row.values[status.id];
-    return v != null && statusGroupOf(status.config.options?.find((o) => o.id === v)) === "done";
+  const column = doneProperty(properties);
+  if (!column) return null;
+  const v = row.values[column.id];
+  return column.type === "checkbox" ? v === true : v != null && statusGroupOf(column.config.options?.find((o) => o.id === v)) === "done";
+}
+
+/** The column that says whether a row is done. */
+export const doneProperty = (properties: DatabaseProperty[]): DatabaseProperty | undefined =>
+  properties.find((p) => p.type === "status") ?? properties.find((p) => p.type === "checkbox");
+
+/** Whether a row holds up the rows it blocks: the one place that says so. Without a column that says "done", none does. */
+const holdsUp = (properties: DatabaseProperty[], row: DatabaseRow): boolean => rowDone(properties, row) === false;
+
+/** The columns that `openBlockers` reads: none when dependencies are off. */
+export function blockedInputs(properties: DatabaseProperty[]): string[] {
+  const deps = dependencyProps(properties);
+  return deps ? [deps.blockedBy.id, doneProperty(properties)?.id ?? []].flat() : [];
+}
+
+/**
+ * What the rows wait for: by the id of each blocked row, the rows under its "Blocked by" that are not done. `rows` are all
+ * the rows this reader may read: one that is hidden from them or in the trash isn't among them, and so blocks nothing.
+ */
+export function openBlockers(properties: DatabaseProperty[], rows: readonly DatabaseRow[]): Map<string, DatabaseRow[]> {
+  const blocked = new Map<string, DatabaseRow[]>();
+  const blockedBy = dependencyProps(properties)?.blockedBy.id;
+  if (!blockedBy) return blocked;
+  let byId: Map<string, DatabaseRow> | undefined;
+  for (const row of rows) {
+    const named = ids(row, blockedBy);
+    if (!named.length) continue;
+    byId ??= new Map(rows.map((r) => [r.id, r]));
+    const open = named.flatMap((id) => {
+      const blocker = id === row.id ? undefined : byId!.get(id);
+      return blocker && holdsUp(properties, blocker) ? [blocker] : [];
+    });
+    if (open.length) blocked.set(row.id, open);
   }
-  const box = properties.find((p) => p.type === "checkbox");
-  return box ? row.values[box.id] === true : null;
+  return blocked;
 }
 
 /** Sub-items of a row, in the database's order, with how many are done (null: nothing tells). */

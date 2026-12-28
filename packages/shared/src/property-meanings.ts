@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { DatabaseProperty, PropertyConfig, PropertyType } from "./databases.js";
+import type { DatabaseProperty, PropertyConfig, PropertyType, SelectOption, StatusGroup } from "./databases.js";
 import { projectKeySchema } from "./row-keys.js";
 
 /**
@@ -12,6 +12,9 @@ const id = z.string().min(1).max(64);
 /** Categories of a status column's options, in workflow order. `STATUS_GROUPS` has the middle three until C11. */
 export const STATUS_CATEGORIES = ["backlog", "todo", "in_progress", "done", "cancelled"] as const;
 export type StatusCategory = (typeof STATUS_CATEGORIES)[number];
+
+/** Category of a status option (options without one count as "to do"). Here, as `views.ts` needs it before `databases.ts`. */
+export const statusGroupOf = (o: Pick<SelectOption, "group"> | undefined): StatusGroup => o?.group ?? "todo";
 
 /**
  * Kinds of links between rows of one database, by the role of the relation column. `twin` is the role of the other side

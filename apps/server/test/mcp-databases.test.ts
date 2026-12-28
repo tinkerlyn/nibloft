@@ -477,6 +477,7 @@ describe("building a tracker through MCP alone", () => {
     await says("create_view", { name: "V", filters: [{ column: "When", operator: "before", value: "soon" }] }, "a date as");
     await says("create_view", { name: "V", filters: [{ column: "When", operator: "before" }] }, "needs a value");
     await says("create_view", { name: "V", subGroupBy: "Priority" }, "Only a board");
+    await says("create_view", { name: "V", filters: [{ column: "$blocked", operator: "checked" }] }, "needs a database with dependencies");
     await says("update_view", { view: "Nope", name: "x" }, 'No view "Nope"');
     await says("update_view", { view: before.views[0]!.name }, "Nothing to change");
     await says("delete_view", { view: before.views[0]!.name }, `View "${before.views[0]!.name}"`);
@@ -703,6 +704,39 @@ describe("building a tracker through MCP alone", () => {
     expect((await load(items.id)).views.map((v) => v.name)).not.toContain("By id");
     expect((await done(client, "query_database", { databaseId: items.id, ...filter("Website") })).rows).toHaveLength(1);
     await done(client, "create_view", { databaseId: items.id, name: "Website", ...filter("Website") });
+    await client.close();
+  });
+
+  it("makes, reads and queries a view of blocked rows", async () => {
+    const client = await connect(await token(boris, [personal]));
+    const items = await done(client, "create_database", { spaceId: personal, title: "Items", columns: [{ name: "Ready", type: "checkbox" }] });
+    const { properties } = ok(await boris.put(`/api/databases/${items.id}/structure`, { dependencies: true }));
+    const { name } = (properties as DatabaseProperty[]).find((p) => p.config.role === "blockedBy")!;
+    const title = (await load(items.id)).properties[0]!.name;
+    const add = async (values: object) => (await done(client, "add_database_row", { databaseId: items.id, values })).id;
+    const first = await add({ [title]: "First" });
+    await add({ [title]: "Second", [name]: [first] });
+    const filters = [{ column: "$blocked", operator: "checked" }];
+    expect((await done(client, "create_view", { databaseId: items.id, name: "Waiting", filters })).filters).toEqual(filters);
+    const view = (await done(client, "get_database", { databaseId: items.id })).views.find((v: { name: string }) => v.name === "Waiting");
+    expect(view.filters).toEqual(filters);
+    const titles = async (query: object) => (await done(client, "query_database", { databaseId: items.id, ...query })).rows.map((r: { title: string }) => r.title);
+    expect(await titles({ viewId: view.id })).toEqual(["Second"]);
+    expect(await titles({ filters: [{ column: "$blocked", operator: "unchecked" }] })).toEqual(["First"]);
+    await done(client, "update_database_row", { databaseId: items.id, rowId: first, values: { Ready: true } });
+    expect(await titles({ viewId: view.id })).toEqual([]);
+    const unchecked = [{ column: "$blocked", operator: "unchecked" }];
+    expect((await done(client, "update_view", { databaseId: items.id, view: "Waiting", filters: unchecked })).filters).toEqual(unchecked);
+    expect(await titles({ viewId: view.id })).toEqual(["First", "Second"]);
+    const wrong = async (part: object) => {
+      const filters = [{ column: "$blocked", operator: "checked", ...part }];
+      const answers = [refused(client, "create_view", { databaseId: items.id, name: "V", filters }), refused(client, "update_view", { databaseId: items.id, view: "Waiting", filters })];
+      return (await Promise.all([...answers, refused(client, "query_database", { databaseId: items.id, filters })])).join("\n");
+    };
+    expect((await wrong({ operator: "is", value: "x" })).match(/use one of checked, unchecked/g)).toHaveLength(3);
+    expect((await wrong({ rows: [{ id: first }] })).match(/takes no rows/g)).toHaveLength(3);
+    expect((await wrong({ by: "First" })).match(/"by"/g)?.length).toBeGreaterThanOrEqual(3);
+    expect((await load(items.id)).views.find((v) => v.name === "Waiting")!.config.filters).toEqual([{ propertyId: "$blocked", operator: "unchecked", value: null }]);
     await client.close();
   });
 });

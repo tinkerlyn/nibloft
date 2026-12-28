@@ -5,6 +5,7 @@ import { ReadState } from "./ReadState";
 import {
   applyView,
   nestRows,
+  dependencyProps,
   subItemProps,
   subItemsOf,
   canGroupBy,
@@ -61,6 +62,7 @@ import { RowMenu } from "./RowMenu";
 import type { MenuAnchor } from "../components/PageMenu";
 import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progressive";
 import { useFoldedRows } from "./subItems";
+import { BlockersContext, blockersOf } from "./blocked";
 import { GroupDropLine, GroupGrip, saveGroupOrder, useGroupDrag } from "./grouping";
 
 const rowPage = (row: DatabaseRow) => `/page/${row.id}`;
@@ -109,7 +111,11 @@ export function DatabaseViews(props: ViewProps) {
     const byId = new Map(ctx.rows.map((r) => [r.id, r]));
     return view.rowIds.flatMap((id) => byId.get(id) ?? []);
   }, [ctx, view]);
+  const { properties, rows: all, blockers: sent } = data;
+  const isPublic = !actions;
+  const blockers = useMemo(() => blockersOf({ properties, rows: all, blockers: sent }, isPublic), [properties, all, sent, isPublic]);
   return (
+    <BlockersContext.Provider value={blockers}>
     <div>
       {view && <ViewBar
           data={data}
@@ -145,6 +151,7 @@ export function DatabaseViews(props: ViewProps) {
         <TableView {...props} view={view} ctx={ctx} rows={rows} />
       )}
     </div>
+    </BlockersContext.Provider>
   );
 }
 
@@ -347,6 +354,8 @@ export function TableView({
     sorted,
     rowHref,
     fileUrl,
+    // A public page may show one of the two columns only: there the server says what is blocked.
+    dependencies: !!dependencyProps(data.properties) || !!data.blockers,
     fence: `${lossGeneration()} ${sessionStamp()}`,
     locale: intlLocale(),
     on,

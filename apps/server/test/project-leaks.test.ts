@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { DatabaseData, DatabaseProperty, MobileDatabaseFrame, PageRole } from "@nibloft/shared";
+import { openBlockers, type DatabaseData, type DatabaseProperty, type DatabaseRow, type MobileDatabaseFrame, type PageRole } from "@nibloft/shared";
 import fastify, { type FastifyInstance, type LightMyRequestResponse } from "fastify";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getPageRole } from "../src/permissions.js";
@@ -514,6 +514,31 @@ describe.each([
           expect(part, account).toEqual({ links: [null, null, null, null, null], computed: [null, null, null, null, "0: ", null], titles: [] });
         }
       }
+    });
+  });
+
+  describe(line("Rollup, formula, progress, whether an item is blocked"), () => {
+    it("a hidden blocker blocks nothing", async () => {
+      const { page } = tracker;
+      const items = ["inA", "alone", "plain", "moved", "inB", "none", "two"] as const;
+      // Nothing is done, so whatever is named as a blocker and can be read holds up the item.
+      const blockedIn = async (account: Account) => {
+        const rows: DatabaseRow[] = [];
+        let properties: DatabaseProperty[] = [];
+        for (const name of items) {
+          const answer = await tracker.rowOf(account, page[name]);
+          if (answer.statusCode !== 200) continue;
+          rows.push(answer.json().row);
+          properties = answer.json().properties;
+        }
+        const done = { id: "done", type: "checkbox", name: "Done", config: {}, position: 99 } as DatabaseProperty;
+        return Object.fromEntries([...openBlockers([...properties, done], rows)].map(([id, open]) => [id, open.map((row) => row.id).sort()]));
+      };
+      const all = [page.plain, page.inB, page.two].sort();
+      expect(await blockedIn("O")).toMatchObject({ [page.inA]: all, [page.alone]: all, [page.none]: [page.alone] });
+      for (const account of ["G", "E", "V", "H"] as const)
+        expect(await blockedIn(account), account).toEqual(on ? { [page.inA]: [page.plain], [page.alone]: [page.plain] } : {});
+      expect(await blockedIn("S")).toEqual({});
     });
   });
 

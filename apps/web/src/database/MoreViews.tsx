@@ -13,6 +13,7 @@ import {
   orderedColumns,
 } from "@nibloft/shared";
 import { ReadOnlyCell } from "./Cell";
+import { BlockedMark } from "./blocked";
 import { isEmpty } from "./BoardView";
 import type { useDatabaseActions } from "./hooks";
 import { CoverFill } from "../components/PageCover";
@@ -105,6 +106,7 @@ export function ListView(props: MoreViewProps) {
           className="flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-0.5 rounded px-2 py-1.5 hover:bg-neutral-50 dark:hover:bg-neutral-800/60"
         >
           <span className="min-w-0 flex-1 truncate font-medium">
+            <BlockedMark rowId={row.id} className="mr-1 align-[-2px]" />
             <RowTitle row={row} />
           </span>
           <span className="flex max-w-full flex-wrap items-center justify-end gap-x-3 text-neutral-500">
@@ -209,6 +211,7 @@ export function GalleryView(props: MoreViewProps) {
       )}
       <div className={size === "small" ? "px-2.5 pt-2 pb-2.5" : "px-3 pt-2.5 pb-3"}>
         <div className="line-clamp-2 font-medium leading-snug break-words">
+          <BlockedMark rowId={row.id} className="mr-1 align-[-2px]" />
           <RowTitle row={row} />
         </div>
         <div className="mt-1.5 flex flex-col gap-1 empty:hidden">

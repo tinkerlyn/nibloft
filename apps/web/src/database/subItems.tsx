@@ -1,10 +1,11 @@
 import { useCallback, useState } from "react";
 import { Link } from "react-router-dom";
-import { AlertTriangle, Check, Plus } from "lucide-react";
-import { atLeast, dependencyProps, rowDone, subItemProps, subItemsOf, t, type DatabaseData, type DatabaseRow } from "@nibloft/shared";
+import { Ban, Check, Plus } from "lucide-react";
+import { atLeast, dependencyProps, openBlockers, rowDone, subItemProps, subItemsOf, t, type DatabaseData, type DatabaseRow } from "@nibloft/shared";
 import { useDatabase, useDatabaseActions } from "./hooks";
 import { pageTitle } from "../lib/tree";
 import { isTypedBody, RowGlyph } from "../lib/icons";
+import { rowLabel } from "./blocked";
 
 type Actions = ReturnType<typeof useDatabaseActions>;
 
@@ -58,18 +59,18 @@ export function RowStructure({ databaseId, rowId }: { databaseId: string; rowId:
   if (!row || (!sub && !deps)) return null;
   const editable = atLeast(data.role, "editor");
   const { items, done } = subItemsOf(data.properties, data.rows, row);
-  const blockedBy = deps ? ((row.values[deps.blockedBy.id] as string[] | null) ?? []) : [];
-  const waiting = data.rows.filter((r) => blockedBy.includes(r.id) && rowDone(data.properties, r) === false);
+  const waiting = openBlockers(data.properties, data.rows).get(row.id) ?? [];
+  const idColumn = data.properties.find((p) => p.type === "unique_id");
   return (
     <div className="mt-3 space-y-3 text-sm" data-row-structure>
-      {deps && waiting.length > 0 && (
+      {waiting.length > 0 && (
         <p className="flex items-center gap-1.5 rounded bg-amber-50 px-2 py-1.5 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200" data-waiting>
-          <AlertTriangle size={14} /> {t("dependencies.waiting", { count: waiting.length })}{" "}
+          <Ban size={14} className="shrink-0" aria-hidden /> {t("dependencies.waiting", { count: waiting.length })}{" "}
           {waiting.map((r, i) => (
             <span key={r.id}>
               {i > 0 && ", "}
               <Link to={`/page/${r.id}`} className="underline">
-                {pageTitle(r.title)}
+                {rowLabel(r, idColumn)}
               </Link>
             </span>
           ))}

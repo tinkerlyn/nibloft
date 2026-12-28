@@ -2,6 +2,7 @@ import { useNavigate } from "react-router-dom";
 import { Plus } from "lucide-react";
 import { canMoveBetweenGroups, newRowValues, t, type RowGroup, type DatabaseData, type DatabaseProperty, type DatabaseRow, type DatabaseViewInfo, type ViewColumn, type ViewContext } from "@nibloft/shared";
 import { ReadOnlyCell } from "./Cell";
+import { BlockedMark } from "./blocked";
 import { OptionChip } from "./OptionPicker";
 import { isEmpty } from "./BoardView";
 import type { useDatabaseActions } from "./hooks";
@@ -65,6 +66,7 @@ export function RowCards({
         className="cursor-pointer rounded-lg border border-neutral-200 bg-white px-3 py-2 active:bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-900 dark:active:bg-neutral-800"
       >
         <div className="font-medium">
+          <BlockedMark rowId={row.id} className="mr-1 align-[-2px]" />
           <RowTitle row={row} />
         </div>
         {shown

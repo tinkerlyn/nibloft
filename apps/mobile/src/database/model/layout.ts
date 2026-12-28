@@ -1,4 +1,6 @@
 import {
+  BLOCKED_FILTER_ID,
+  blockedInputs,
   calcFunctionsFor,
   computeCalc,
   filterKind,
@@ -47,12 +49,17 @@ export function groupingColumns(view: DatabaseViewInfo | null, properties: reado
   return [config.groupBy, board, config.subGroupBy, calendar].flatMap((key) => (key ? [key] : []));
 }
 
+const viewFilters = (view: DatabaseViewInfo | null) => [...(view?.config.simpleFilters ?? []), ...(view?.config.filters ?? [])];
+
+/** The columns that a view's filters read: "is blocked" reads two, also of other rows than the one it is about. */
+const filterColumns = (view: DatabaseViewInfo | null, properties: readonly DatabaseProperty[]): string[] =>
+  viewFilters(view).flatMap((f) => (f.propertyId === BLOCKED_FILTER_ID ? blockedInputs([...properties]) : [f.propertyId]));
+
 /** The columns that decide which rows a view shows and where: its filters, sorts and grouping. */
 export function orderingColumns(view: DatabaseViewInfo | null, properties: readonly DatabaseProperty[]): Set<string> {
   const config = view?.config ?? {};
   return new Set([
-    ...(config.simpleFilters ?? []).map((f) => f.propertyId),
-    ...(config.filters ?? []).map((f) => f.propertyId),
+    ...filterColumns(view, properties),
     ...(config.sorts ?? []).map((s) => s.propertyId),
     ...groupingColumns(view, properties),
   ]);
@@ -68,8 +75,7 @@ export function viewColumns(view: DatabaseViewInfo | null, properties: DatabaseP
   const config = view?.config ?? {};
   const sub = subItemProps(properties);
   return new Set([
-    ...(config.simpleFilters ?? []).map((f) => f.propertyId),
-    ...(config.filters ?? []).map((f) => f.propertyId),
+    ...filterColumns(view, properties),
     ...(config.sorts ?? []).map((s) => s.propertyId),
     ...Object.keys(config.calculations ?? {}),
     ...groupingColumns(view, properties),
@@ -160,7 +166,9 @@ export class ViewLayout {
             ctx,
           ) !== kind,
       );
-    const rebuild = invalidate || !this.pipeline || wasDisabled !== this.disabled || kindChanged || this.serverChanged;
+    // "Is blocked": a changed row can let others in or out.
+    const others = dirty.size > 0 && viewFilters(this.view).some((f) => f.propertyId === BLOCKED_FILTER_ID);
+    const rebuild = invalidate || !this.pipeline || wasDisabled !== this.disabled || kindChanged || this.serverChanged || others;
     if (!rebuild && !dirty.size) return 0;
     this.serverChanged = false;
     this.current = undefined;
@@ -313,7 +321,7 @@ function calculationInput(property: DatabaseProperty, values: CellValue[], targe
 }
 
 export const hasDateFilter = (view: DatabaseViewInfo | null, kinds?: ReadonlyMap<string, FilterKind>) =>
-  [...(view?.config.simpleFilters ?? []), ...(view?.config.filters ?? [])].some(
+  viewFilters(view).some(
     (f) =>
       (f.operator === "within" ||
         f.operator === "between" ||

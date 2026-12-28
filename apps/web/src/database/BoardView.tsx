@@ -16,6 +16,7 @@ import {
   boardGroupProp,
 } from "@nibloft/shared";
 import { ReadOnlyCell } from "./Cell";
+import { BlockedMark } from "./blocked";
 import { OptionChip } from "./OptionPicker";
 import type { useDatabaseActions } from "./hooks";
 import { t } from "@nibloft/shared";
@@ -172,6 +173,7 @@ export function BoardView({
             className={`cursor-pointer rounded-md border border-neutral-200 bg-white p-2 shadow-sm hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-800 dark:hover:bg-neutral-700/70 ${dragging?.rowId === row.id ? "opacity-50" : ""}`}
           >
             <div className="font-medium">
+              <BlockedMark rowId={row.id} className="mr-1 align-[-2px]" />
               <RowTitle row={row} />
             </div>
             {cardProps
