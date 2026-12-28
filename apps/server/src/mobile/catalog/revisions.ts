@@ -56,7 +56,7 @@ export const catalogRevisionQuery = `
       FROM lineage l CROSS JOIN pages p ON p.id = l.parent_id WHERE l.depth < 1000
     ),
     grants(id, rank, local_only) AS MATERIALIZED (
-      SELECT page_id, max(${pageRank}), local_only FROM effective_page_permissions
+      SELECT page_id, max(${pageRank}), local_only FROM effective_page_access
       WHERE user_id = @userId AND page_id IN (SELECT DISTINCT id FROM lineage) GROUP BY page_id, local_only
     ),
     authorized AS MATERIALIZED (

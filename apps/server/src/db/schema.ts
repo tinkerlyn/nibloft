@@ -657,6 +657,17 @@ export const effectivePagePermissions = sqliteView("effective_page_permissions",
   role: text("role", { enum: ["full", "editor", "commenter", "viewer"] }).notNull(),
 }).existing();
 
+/**
+ * The same, and who reaches a row through its access column (`accessColumns`): the role somebody has on the row it points
+ * to. Rights are read from here (permissions.ts); the view above only says what is shared itself.
+ */
+export const effectivePageAccess = sqliteView("effective_page_access", {
+  pageId: text("page_id").notNull(),
+  localOnly: integer("local_only", { mode: "boolean" }).notNull(),
+  userId: text("user_id").notNull(),
+  role: text("role", { enum: ["full", "editor", "commenter", "viewer"] }).notNull(),
+}).existing();
+
 export const publicLinks = sqliteTable("public_links", {
   // One public link per page; the token is random and unguessable.
   pageId: text("page_id")
@@ -746,6 +757,56 @@ export const databaseProperties = sqliteTable(
     syncClock: integer("sync_clock").notNull().default(0),
   },
   (t) => [index("database_properties_db_idx").on(t.databaseId)],
+);
+
+/**
+ * The relation column of a database that decides who may read its rows besides the people of the whole database: whoever
+ * the row it points to is shared with. At most one. Not a setting of the column, which a copy or an import would bring
+ * along. Written by `setAccessColumn` (access-columns.ts) alone.
+ */
+export const accessColumns = sqliteTable("access_columns", {
+  databaseId: text("database_id")
+    .primaryKey()
+    .references(() => pages.id, { onDelete: "cascade" }),
+  propertyId: text("property_id")
+    .notNull()
+    .unique()
+    .references(() => databaseProperties.id, { onDelete: "cascade" }),
+  /** The database the column points to. */
+  scopeDatabaseId: text("scope_database_id")
+    .notNull()
+    .references(() => pages.id, { onDelete: "cascade" }),
+});
+
+/** Where each row of such a database points now, if to exactly one row. Kept by triggers (db/row-scopes.ts), never written by hand. */
+export const rowScopes = sqliteTable(
+  "row_scopes",
+  {
+    rowId: text("row_id")
+      .primaryKey()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    databaseId: text("database_id").notNull(),
+    scopeRowId: text("scope_row_id").notNull(),
+    scopeDatabaseId: text("scope_database_id").notNull(),
+    /** Since when (ms); 0: from its beginning. Whoever reads the row through this alone may see its past from here on. */
+    since: integer("since").notNull(),
+  },
+  // Not on the database alone: SQLite would then read all its rows to find those of one person.
+  (t) => [index("row_scopes_scope_idx").on(t.scopeRowId, t.databaseId)],
+);
+
+/** Where a row pointed before, from `since` to `until` (ms). It gives no access: it only tells where the past of a reader begins. */
+export const rowScopePast = sqliteTable(
+  "row_scope_past",
+  {
+    rowId: text("row_id")
+      .notNull()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    until: integer("until").notNull(),
+    since: integer("since").notNull(),
+    scopeRowId: text("scope_row_id").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.rowId, t.until] })],
 );
 
 /** Private file-cell preparations and their replay receipts. Only committed files enter attachments. */

@@ -6,6 +6,7 @@ import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { openDb } from "../src/db/index.js";
 import { outsideReads } from "../src/formula-turns.js";
+import { partialDatabases } from "../src/permissions.js";
 
 export async function makeApp(
   prepare?: (dataDir: string) => void,
@@ -17,6 +18,11 @@ export async function makeApp(
   outsideReads.forbidden = true;
   const config = loadConfig({ APP_SECRET: "test-secret-0123456789", APP_URL: "http://localhost:3000", DATA_DIR: dataDir, DEMO_PAGE: "false", UPDATE_CHECK: "false", ...env });
   return buildApp({ db: openDb(":memory:"), config, ...extra });
+}
+
+/** Turns access to a part of a database on (it is still switched off), or off again, for the rest of a test file. */
+export function usePartialDatabases(on = true) {
+  partialDatabases.on = on;
 }
 
 /** A tiny cookie-keeping client around app.inject. */

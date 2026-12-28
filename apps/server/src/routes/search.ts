@@ -23,7 +23,7 @@ import {
   updateSavedSearchInput,
 } from "@nibloft/shared";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import { getPageChains, memberWorkspaceIds, pageReader, pageRolesFromChains } from "../permissions.js";
+import { getPageChains, memberWorkspaceIds, pageReader, pageRolesFromChains, pagesOutsideSpaces } from "../permissions.js";
 import { currentTokenScope, scopeAllows } from "../api-tokens.js";
 import { pages, savedSearches } from "../db/schema.js";
 import { MAX_SAVED_SEARCHES, toSavedSearch } from "../saved-searches.js";
@@ -116,11 +116,15 @@ type Row = {
 function reach(db: Db, userId: string) {
   const token = currentTokenScope();
   const spaces = memberWorkspaceIds(db, userId).filter((id) => scopeAllows(id));
-  const params = { reachUser: userId, reachSpaces: JSON.stringify(spaces), reachToken: token ? JSON.stringify(token.workspaceIds) : null };
+  const params = {
+    // Read once: worked out in each of the statements below, it would cost them more than the rest of their preparation.
+    reachPages: JSON.stringify(pagesOutsideSpaces(db, userId, spaces)),
+    reachSpaces: JSON.stringify(spaces),
+    reachToken: token ? JSON.stringify(token.workspaceIds) : null,
+  };
   const cte = `WITH RECURSIVE
     reach_shared(id) AS (
-      SELECT s.page_id FROM effective_page_permissions s JOIN pages sp ON sp.id = s.page_id
-       WHERE s.user_id = @reachUser AND sp.workspace_id NOT IN (SELECT value FROM json_each(@reachSpaces))
+      SELECT value FROM json_each(@reachPages)
       UNION
       SELECT c.id FROM pages c JOIN reach_shared r ON c.parent_id = r.id
     ),

@@ -147,6 +147,8 @@ describe("live events", () => {
       prepare.mockRestore();
       return length;
     };
+    // Statements that are prepared once and kept are not counted.
+    await queries(1);
     const one = await queries(1);
     expect(await queries(25)).toBe(one);
     expect(eveTab).toEqual([]);

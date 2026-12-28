@@ -29,7 +29,7 @@ export function catalogRelevance(sqlite: Db["$client"]) {
     ),
     -- Keep raw grant edges for structural events: an unreadable ancestor can still affect a readable descendant.
     grants(id, rank, local_only) AS MATERIALIZED (
-      SELECT page_id, max(${pageRank}), local_only FROM effective_page_permissions
+      SELECT page_id, max(${pageRank}), local_only FROM effective_page_access
       WHERE user_id = @userId AND ${guestInstanceAllowedSql()} GROUP BY page_id, local_only
     ),
     structural(id) AS (

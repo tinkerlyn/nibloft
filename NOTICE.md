@@ -158,3 +158,5 @@ Newest last. Keep this list up to date with each significant change.
   change in the space, and an invitation with a lower role counts at once in open pages.
 - 2026-12-27: a database can store how the pages of its rows are arranged, on the server and in the iPad's copy. No screen
   uses it yet.
+- 2026-12-28: groundwork for sharing a single project with its items: access to the rows of a database can follow one of
+  its relations. Switched off in the code, so nobody's access changes.

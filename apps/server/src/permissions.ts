@@ -1,5 +1,15 @@
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
-import { atLeast, documentPageReferenceIds, maxRole, WORKSPACE_ROLE_TO_PAGE_ROLE, type PageKind, type PageRole, type ProseMirrorNode, type WorkspaceRole } from "@nibloft/shared";
+import type Database from "better-sqlite3";
+import { and, eq, isNull, sql } from "drizzle-orm";
+import {
+  atLeast,
+  documentPageReferenceIds,
+  maxRole,
+  WORKSPACE_ROLE_TO_PAGE_ROLE,
+  type PageKind,
+  type PageRole,
+  type ProseMirrorNode,
+  type WorkspaceRole,
+} from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { effectivePagePermissions, effectiveWorkspaceMembers, groupMembers, groups, pages } from "./db/schema.js";
 import { notFound } from "./http.js";
@@ -14,9 +24,20 @@ import { pluginRequestAllowsWorkspace } from "./plugin-policy.js";
  * Effective role on a page = the best of:
  *  - the user's role in the page's workspace (mapped to a page role), given to them or to one of their groups,
  *  - any share granted to the user or to one of their groups on the page or on one of its ancestors (shares are
- *    inherited).
+ *    inherited),
+ *  - when a row of a database, itself or an ancestor, points to another row through the access column of its database:
+ *    any share of that other row itself, at most as an editor (see db/row-scopes.ts).
+ * The last two are the view `effective_page_access`: whatever asks who can read or change a page reads that one, and never
+ * `page_permissions` or `effective_page_permissions`, which are the shares alone (test/access-sources.test.ts).
  * A page in the trash (itself or through an ancestor) is invisible unless explicitly asked for.
  */
+
+/**
+ * Access to a part of a database: its rows that point to a row somebody has a share of. Off until every place that shows
+ * rows, or facts about them, keeps to that part. While it is, no access column can be set (access-columns.ts), so nobody
+ * has more than the shares they were given. Not a setting: only tests turn it on (`usePartialDatabases`).
+ */
+export const partialDatabases = { on: false };
 
 export interface ChainEntry {
   id: string;
@@ -125,21 +146,57 @@ export function groupIdsOf(db: Db, userId: string): string[] {
     .map((r) => r.id);
 }
 
+const keptStatements = new WeakMap<Database.Database, Map<string, Database.Statement>>();
+
+/**
+ * A statement on `effective_page_access`, prepared once for each connection: that takes twenty times as long as the
+ * answer, and rights are asked for every page anybody opens or changes. Compare a column with `(SELECT ?)`: with a
+ * parameter beside it, SQLite would prepare the statement again for each value.
+ */
+function kept<Params extends unknown[], Row>(db: DbLike, text: string) {
+  // The same connection for the database and for a transaction in it. Drizzle keeps it out of its types.
+  const { client } = (db as unknown as { session: { client: Database.Database } }).session;
+  let statements = keptStatements.get(client);
+  if (!statements) keptStatements.set(client, (statements = new Map()));
+  let statement = statements.get(text);
+  if (!statement) statements.set(text, (statement = client.prepare(text)));
+  return statement as Database.Statement<Params, Row>;
+}
+
+const accessQuery = `
+  SELECT page_id AS pageId, role, local_only AS localOnly FROM effective_page_access
+  WHERE user_id = (SELECT ?) AND page_id IN (SELECT value FROM json_each(?))`;
+
+/** What somebody has on these pages other than by the space they are in. */
+const accessOf = (db: DbLike, userId: string, pageIds: string[]) =>
+  kept<[string, string], { pageId: string; role: PageRole; localOnly: number }>(db, accessQuery).all(userId, JSON.stringify(pageIds));
+
+const accessOfManyQuery = `
+  SELECT user_id AS userId, page_id AS id, role, local_only AS localOnly FROM effective_page_access
+  WHERE user_id IN (SELECT value FROM json_each(?)) AND page_id IN (SELECT value FROM json_each(?))`;
+
+const pagesOutsideQuery = `
+  SELECT DISTINCT a.page_id FROM effective_page_access a JOIN pages p ON p.id = a.page_id
+  WHERE a.user_id = (SELECT ?) AND p.workspace_id NOT IN (SELECT value FROM json_each(?))`;
+
+/** The pages outside these spaces that somebody has something on, not those below them. They may be in the trash. */
+export const pagesOutsideSpaces = (db: DbLike, userId: string, workspaceIds: string[]) =>
+  kept<[string, string], string>(db, pagesOutsideQuery).pluck().all(userId, JSON.stringify(workspaceIds)) as string[];
+
+/**
+ * Of a page that does not exist, pass the id asked for: the same query then runs as for one that does, so that the time
+ * of the answer doesn't tell a missing page from a hidden one.
+ */
 export function roleFromChain(db: DbLike, userId: string, chain: ChainEntry[], missingPageId?: string): PageRole | null {
-  // Mobile probes run both grant queries even when the target is missing. An empty workspace id can never grant access.
+  const shares = accessOf(db, userId, chain.length || missingPageId === undefined ? chain.map((c) => c.id) : [missingPageId]);
+  // An empty workspace id can never grant access.
   const workspaceId = chain[0]?.workspaceId ?? "";
   if ((!chain.length && missingPageId === undefined) || !scopeAllows(workspaceId) || !pluginRequestAllowsWorkspace(db, workspaceId)) return null;
   const wsRole = getWorkspaceRole(db, userId, workspaceId);
   const localSharesOnly = chain.some((c) => c.workspaceId !== workspaceId) && requiresLocalPageShares(db, userId, workspaceId);
-  const pageIds = chain.length ? chain.filter((c) => !localSharesOnly || c.workspaceId === workspaceId).map((c) => c.id) : [missingPageId!];
   let role: PageRole | null = wsRole ? WORKSPACE_ROLE_TO_PAGE_ROLE[wsRole] : null;
-  const shares = db
-    .select({ pageId: effectivePagePermissions.pageId, role: effectivePagePermissions.role, localOnly: effectivePagePermissions.localOnly })
-    .from(effectivePagePermissions)
-    .where(and(eq(effectivePagePermissions.userId, userId), inArray(effectivePagePermissions.pageId, pageIds)))
-    .all();
   const ownWorkspace = new Set(chain.filter((c) => c.workspaceId === workspaceId).map((c) => c.id));
-  for (const s of shares) if (!s.localOnly || ownWorkspace.has(s.pageId)) role = maxRole(role, s.role);
+  for (const s of shares) if (ownWorkspace.has(s.pageId) || (!s.localOnly && !localSharesOnly)) role = maxRole(role, s.role);
   if (!chain.length) return null;
   // Guests are never members: all they have comes from shares, which the owner of the space can turn off.
   if (role && !wsRole && guestBarrier(db, [userId]).refused(userId, workspaceId)) return null;
@@ -167,10 +224,16 @@ function revokedSpaces(db: DbLike, userIds: Iterable<string>) {
 }
 
 function grantRestrictedSpaces(db: DbLike, ids?: ReadonlySet<string>) {
-  return new Set(db.all<{ id: string }>(sql`
+  return new Set(
+    db
+      .all<{ id: string }>(
+        sql`
     SELECT workspace_id AS id FROM workspace_ownership WHERE team_grants_only = 1
     ${ids ? sql`AND workspace_id IN (SELECT value FROM json_each(${JSON.stringify([...ids])}))` : sql.empty()}
-  `).map(({ id }) => id));
+  `,
+      )
+      .map(({ id }) => id),
+  );
 }
 
 export function requiresLocalPageShares(db: DbLike, userId: string, workspaceId: string): boolean {
@@ -188,9 +251,8 @@ export function isTrashed(chain: ChainEntry[]): boolean {
 
 export function getPageRole(db: DbLike, userId: string, pageId: string, opts: { includeTrashed?: boolean } = {}): PageRole | null {
   const chain = getChain(db, pageId);
-  if (chain.length === 0) return null;
-  if (!opts.includeTrashed && isTrashed(chain)) return null;
-  return roleFromChain(db, userId, chain);
+  const role = roleFromChain(db, userId, chain, pageId);
+  return !opts.includeTrashed && isTrashed(chain) ? null : role;
 }
 
 /** The usual page chains, with a single recursive query for the requested pages. */
@@ -244,11 +306,10 @@ export function pageRolesFromChains(db: DbLike, userIds: Iterable<string>, chain
     roles.set(row.id, bestWorkspaceRole(roles.get(row.id) ?? null, row.role)!);
   }
   const pageShares = new Map<string, Map<string, { local: PageRole | null; foreign: PageRole | null }>>();
-  for (const row of db.all<{ userId: string; id: string; role: PageRole; localOnly: number }>(sql`
-    SELECT user_id AS userId, page_id AS id, role, local_only AS localOnly FROM effective_page_permissions
-    WHERE user_id IN (SELECT value FROM json_each(${usersJson}))
-      AND page_id IN (SELECT value FROM json_each(${JSON.stringify([...ancestors])}))
-  `)) {
+  for (const row of kept<[string, string], { userId: string; id: string; role: PageRole; localOnly: number }>(db, accessOfManyQuery).all(
+    usersJson,
+    JSON.stringify([...ancestors]),
+  )) {
     let shares = pageShares.get(row.userId);
     if (!shares) pageShares.set(row.userId, (shares = new Map()));
     const grant = shares.get(row.id) ?? { local: null, foreign: null };
@@ -312,9 +373,8 @@ export function documentPageReader(db: DbLike, userId: string, documents: Iterab
  */
 export function requirePageRole(db: DbLike, userId: string, pageId: string, min: PageRole, opts: { includeTrashed?: boolean } = {}) {
   const chain = getChain(db, pageId);
-  if (chain.length === 0) throw notFound();
+  const role = roleFromChain(db, userId, chain, pageId);
   if (!opts.includeTrashed && isTrashed(chain)) throw notFound();
-  const role = roleFromChain(db, userId, chain);
   if (!atLeast(role, "viewer")) throw notFound();
   if (!atLeast(role, min)) throw notFound();
   const page = getPageMeta(db, pageId)!;

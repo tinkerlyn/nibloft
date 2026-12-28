@@ -148,7 +148,7 @@ export function createMobileCollabAccess(db: Db) {
       AND ${guestWorkspaceAllowedSql("p.workspace_id")}
       AND (
         (NOT @guest AND EXISTS (SELECT 1 FROM effective_workspace_members WHERE workspace_id = p.workspace_id AND user_id = @userId))
-        OR EXISTS (SELECT 1 FROM effective_page_permissions g JOIN chain c ON c.id = g.page_id WHERE g.user_id = @userId
+        OR EXISTS (SELECT 1 FROM effective_page_access g JOIN chain c ON c.id = g.page_id WHERE g.user_id = @userId
           AND ${inheritedTeamShareAllowedSql("p.workspace_id", "c.workspace_id", "@userId", "g.local_only")})
       )
   `,

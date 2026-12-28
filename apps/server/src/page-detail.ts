@@ -1,6 +1,6 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "./db/index.js";
-import { effectivePagePermissions } from "./db/schema.js";
+import { effectivePageAccess } from "./db/schema.js";
 import { homePageOf } from "./home.js";
 import { breadcrumbFor, toDetail } from "./pages.js";
 import { getWorkspaceRole, pageReader, requirePageRole, requiresLocalPageShares, type ChainEntry } from "./permissions.js";
@@ -14,18 +14,18 @@ export function readablePageDetail(db: Db, userId: string, pageId: string) {
   if (!isMember) {
     const shared = new Map(
       db
-        .select({ id: effectivePagePermissions.pageId, localOnly: sql<number>`min(${effectivePagePermissions.localOnly})` })
-        .from(effectivePagePermissions)
+        .select({ id: effectivePageAccess.pageId, localOnly: sql<number>`min(${effectivePageAccess.localOnly})` })
+        .from(effectivePageAccess)
         .where(
           and(
-            eq(effectivePagePermissions.userId, userId),
+            eq(effectivePageAccess.userId, userId),
             inArray(
-              effectivePagePermissions.pageId,
+              effectivePageAccess.pageId,
               chain.map((c) => c.id),
             ),
           ),
         )
-        .groupBy(effectivePagePermissions.pageId)
+        .groupBy(effectivePageAccess.pageId)
         .all()
         .map((r) => [r.id, r.localOnly]),
     );

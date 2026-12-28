@@ -3,6 +3,7 @@ import { eq, inArray, or, sql } from "drizzle-orm";
 import * as Y from "yjs";
 import { calendarSources } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
+import { madeInItsScope } from "./db/row-scopes.js";
 import { attachments, databaseProperties, databaseViews, pages } from "./db/schema.js";
 import { fileStore, holdFiles, type FileStore } from "./files.js";
 import { encodeContent, setProsemirrorJSON, writeContent, type Collab, type ProseMirrorNode } from "./collab.js";
@@ -368,6 +369,7 @@ export async function copyTree(
           .run();
       }
       target.onCreate?.(tx, ids.get(sourceId)!);
+      if (!into) madeInItsScope(tx, ids.get(sourceId)!);
     };
     if (target.commitCopy) {
       return target.commitCopy(write, {

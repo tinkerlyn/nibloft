@@ -47,6 +47,9 @@ the columns and values without it.
 How the pages of a database's rows are arranged is not in the archive either, nor in a ZIP export: after an import they
 are standard pages. A backup of the instance has it.
 
+Which relation gives access to the rows of a database (`access_columns`, not in use yet) is a right, so it is not in the
+archive either: an imported database, like a copied one, gives access through none.
+
 ## Who can refuse it
 
 The account, instance and current team membership policies can each disable `personalBackups`. One team that disables it

@@ -29,7 +29,7 @@ const badgeQuery = `
     WHERE user_id = @userId AND NOT @guest AND role IN (${WORKSPACE_ROLES.map((role) => `'${role}'`).join(", ")})
   ),
   grants(id, local_only) AS MATERIALIZED (
-    SELECT DISTINCT page_id, local_only FROM effective_page_permissions WHERE user_id = @userId AND role IN (${PAGE_ROLES.map((role) => `'${role}'`).join(", ")})
+    SELECT DISTINCT page_id, local_only FROM effective_page_access WHERE user_id = @userId AND role IN (${PAGE_ROLES.map((role) => `'${role}'`).join(", ")})
   ),
   chain(root, id, parent_id, deleted_at, in_space, depth) AS (
     SELECT p.id, p.id, p.parent_id, p.deleted_at, w.id IS NOT NULL, 0

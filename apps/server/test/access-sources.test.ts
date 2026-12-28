@@ -1,0 +1,98 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, it } from "vitest";
+import { partialDatabases } from "../src/permissions.js";
+
+const server = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const files = (dir: string): string[] =>
+  fs
+    .readdirSync(path.join(server, dir), { recursive: true, encoding: "utf8" })
+    .filter((file) => /\.(ts|mts|js|mjs|sql)$/.test(file))
+    .map((file) => path.posix.join(dir, file.split(path.sep).join("/")));
+const read = (file: string) => fs.readFileSync(path.join(server, file), "utf8");
+/** How often each file of the server names one of these, in SQL or through Drizzle, comments and imports included. */
+const uses = (names: RegExp) =>
+  Object.fromEntries(
+    files("src")
+      .map((file) => [file, read(file).match(names)?.length ?? 0] as const)
+      .filter(([, count]) => count),
+  );
+
+/**
+ * Who can read or change a page is asked of `effective_page_access`, through permissions.ts wherever possible. The
+ * shares themselves (`page_permissions`, `page_group_permissions` and `effective_page_permissions`, which joins the two)
+ * leave out the rows somebody reaches through an access column. A use of them belongs here only when it means the shares
+ * themselves, with the reason. If it asks who may see something, it is a mistake: use the other view.
+ */
+const shares: Record<string, [count: number, reason: string]> = {
+  "src/db/schema.ts": [8, "Defines them"],
+  "src/permissions.ts": [8, 'What is shared with somebody by itself, for "Shared with me" and Tasks; and says which view to use'],
+  "src/routes/pages.ts": [31, "Shares pages, and lists the shares"],
+  "src/routes/admin.ts": [6, "Lists the shares of guests for administrators"],
+  "src/groups.ts": [6, "Lists what is shared with a group"],
+  "src/guests.ts": [4, "Shares the page of an invitation"],
+  "src/users.ts": [4, "The people of a shared page: who it is shared with, and by whom (rows of a project: C28.5)"],
+  "src/events.ts": [7, "Tells who gains or loses a share; and who has one at all, and on which pages, before the role on what changed is asked"],
+  "src/guest-policy-sql.ts": [2, "In which spaces guests have something: a project and its items are in one"],
+  "src/machine/team-access.ts": [4, "Removes the shares of somebody who leaves a team"],
+  "src/routes/search.ts": [1, "In which spaces somebody has something: a project and its items are in one"],
+  "src/mobile/catalog/projection.ts": [3, "The iPad's list of pages: SQLite refuses the wider view this deep in the query (C28.7)"],
+  "src/mobile/catalog/trash.ts": [1, "Asks for full access, which no access column gives"],
+  "src/mobile/library/metadata.ts": [3, "The people of users.ts, as the iPad stores them (C28.5); and in which spaces somebody has something"],
+  "src/mobile/parity/account-admin/delete-account.ts": [2, "Which shares an account leaves behind"],
+};
+const advice = "A new or removed use of the shares themselves. Who can read a page is asked of effective_page_access: see the comment on `shares` in this file";
+
+it("asks who can read a page of the view that knows every way to it", () => {
+  expect(
+    uses(/effective_page_permissions|effectivePagePermissions|page_permissions|pagePermissions|page_group_permissions|pageGroupPermissions/gi),
+    advice,
+  ).toEqual(Object.fromEntries(Object.entries(shares).map(([file, [count]]) => [file, count])));
+});
+
+/** Views and triggers are code too, and the server may read them under names of their own. A merged migration never changes. */
+const migrations: Record<string, string> = {
+  "migrations/0001_pages_and_sharing.sql": "Makes the shares with people",
+  "migrations/0047_groups.sql": "Makes the shares with groups, and the view of both",
+  "migrations/0076_team_access_revocations.sql": "That view again",
+  "migrations/0079_team_workspace_grants.sql": "That view again",
+  "migrations/0080_team_groups.sql": "That view again; and removes the shares with a team's groups from a page that leaves the team",
+  "migrations/0087_team_member_limit.sql": "That view again, as it is today",
+  "migrations/0098_access_columns.sql": "Access through a column: its tables and triggers, and the view of every way to a page",
+  "migrations/mobile/0004_s04_catalog.sql": "Tells devices of changed shares; and which rows anything refers to, not for whom",
+  "migrations/mobile/0005.01_s05_relevance.sql": "Tells devices of changed shares",
+  "migrations/mobile/0031_s18_library_device_api.sql": "Tells devices of changed shares",
+};
+
+it("knows every migration that reads the shares, or writes what follows from an access column", () => {
+  const names = /page_permissions|page_group_permissions|effective_page_|access_columns|row_scope/i;
+  expect(
+    files("migrations")
+      .filter((file) => names.test(read(file)))
+      .sort(),
+    "A new view must not give the shares another name, nor a new trigger write row_scopes: see `shares`. Otherwise add the migration, with the reason",
+  ).toEqual(Object.keys(migrations).sort());
+});
+
+it("writes an access column in one place, and what follows from it nowhere", () => {
+  expect(uses(/access_columns|accessColumns/gi)).toEqual({ "src/access-columns.ts": 7, "src/db/row-scopes.ts": 6, "src/db/schema.ts": 3 });
+  expect(Object.keys(uses(/row_scopes|rowScopes|row_scope_past|rowScopePast|row_scope_source/gi)).sort()).toEqual([
+    "src/access-columns.ts",
+    // Checks them at the start.
+    "src/db/index.ts",
+    "src/db/row-scopes.ts",
+    "src/db/schema.ts",
+    // Only asks whether a row points anywhere.
+    "src/events.ts",
+  ]);
+});
+
+it("leaves access to a part of a database switched off, but for the tests that ask for it", () => {
+  // The value in the code: this file never turns it on.
+  expect(partialDatabases).toEqual({ on: false });
+  expect(uses(/partialDatabases/g)).toEqual({ "src/access-columns.ts": 2, "src/permissions.ts": 1 });
+  const tests = files("test").filter((file) => file !== "test/access-sources.test.ts" && /partialDatabases\b.*\bon\b.*=/.test(read(file)));
+  expect(tests).toEqual(["test/helpers.ts"]);
+  expect(read("test/helpers.ts").match(/partialDatabases\.on = on/g)).toHaveLength(1);
+});
