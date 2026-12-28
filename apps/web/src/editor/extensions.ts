@@ -1,4 +1,4 @@
-import { Extension, type AnyExtension } from "@tiptap/core";
+import { Extension, getSchema, type AnyExtension, type JSONContent } from "@tiptap/core";
 import { columnResizing } from "@tiptap/pm/tables";
 import StarterKit from "@tiptap/starter-kit";
 import { TaskList } from "@tiptap/extension-list";
@@ -26,6 +26,7 @@ import {
 } from "./nodes";
 import { pluginNodes } from "../plugins/nodes";
 import type { EmbedProvider } from "../plugins/embeds";
+import { AcceptUnknownBlocks, placeholderNodes, unknownNodes, withPlaceholders, type UnknownBlock } from "./unknownBlocks";
 import { BlockAttributes } from "./blockAttrs";
 import { HandleTargets } from "./handleTargets";
 import { ColumnResize } from "./columnResize";
@@ -67,6 +68,8 @@ export function baseExtensions(opts: {
   navigate?: (path: string) => void;
   /** Inside a synced block: the synced blocks it is in (see SyncedBlock). */
   syncedAncestors?: string[];
+  /** Blocks of the content that nothing here knows: shown as placeholders and kept. */
+  unknown?: readonly UnknownBlock[];
 }): AnyExtension[] {
   return [
     StarterKit.configure({
@@ -139,6 +142,8 @@ export function baseExtensions(opts: {
       opts.pluginCanWrite,
       opts.embeds,
     ),
+    ...unknownNodes(opts.unknown ?? []),
+    AcceptUnknownBlocks,
     BlockAttributes,
     HandleTargets,
     ColumnResize,
@@ -150,4 +155,10 @@ export function baseExtensions(opts: {
       showOnlyCurrent: true,
     }),
   ];
+}
+
+/** What an editor needs to show content that isn't edited. A block that nothing knows would leave all of it blank. */
+export function readOnly(content: JSONContent, opts: Omit<Parameters<typeof baseExtensions>[0], "collaborative" | "unknown">) {
+  const extensions = [...baseExtensions({ ...opts, collaborative: false }), ...placeholderNodes];
+  return { extensions, content: withPlaceholders(content, getSchema(extensions)) };
 }

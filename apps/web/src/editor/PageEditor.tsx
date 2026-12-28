@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
+import { EditorContent, useEditorState, type Editor } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
-import Collaboration from "@tiptap/extension-collaboration";
+import type { AnyExtension } from "@tiptap/core";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import type * as Y from "yjs";
@@ -17,7 +17,8 @@ import { atLeast, type GroupSummary, type PageDetail, type PageSummary, type Use
 import { useSession } from "../lib/session";
 import { cachedPageTitle, keys, useGroups, useRefreshPages, useUserDirectory } from "../lib/queries";
 import { baseExtensions } from "./extensions";
-import { useKeptCursor, usePluginSchema, useTrustedSchema } from "./pluginSchema";
+import { useSharedEditor } from "./pluginSchema";
+import type { UnknownBlock } from "./unknownBlocks";
 import { createSuggestionExtension } from "./suggestion";
 import { mentionItems, mentionRowItems, slashItems, type CommandContext } from "./commands";
 import { insertFiles } from "./upload";
@@ -128,7 +129,7 @@ export function PageEditor({
       release(document);
     };
   }, [page.id, qc, accountId, canWrite]);
-  // The editor's schema needs the plugins' blocks: without them, their blocks would be dropped from the page.
+  // The editor's schema needs the plugins' blocks: without them, it would only show placeholders for them.
   if (plugins.isError && !plugins.data) return <p className="text-sm text-red-600">{t("editor.pluginsFailed")}</p>;
   // The text to come, under the line of people and of the connection's state.
   if (!collab || !plugins.data) return <WaitingLines since={opened} className="pt-9" />;
@@ -145,7 +146,6 @@ export function PageEditor({
       local={local}
       connection={collab.connection}
       plugins={plugins.data}
-      pluginsConfirmed={plugins.dataUpdatedAt > 0}
     />
   );
 }
@@ -161,7 +161,6 @@ function CollabEditor({
   local,
   connection,
   plugins,
-  pluginsConfirmed,
 }: {
   page: PageDetail;
   since: number;
@@ -173,8 +172,6 @@ function CollabEditor({
   local: IndexeddbPersistence | null;
   connection: CollabWatch;
   plugins: ClientPluginInfo[];
-  /** The server has answered: they aren't only what this device kept. */
-  pluginsConfirmed: boolean;
 }) {
   const { user } = useSession();
   const qc = useQueryClient();
@@ -245,12 +242,12 @@ function CollabEditor({
     [page.id, page.workspaceId, qc, refreshPages, plugins, pluginCanWrite, user?.id],
   );
 
-  // Kept while what it is made of stays the same. A new list alone doesn't make a new editor: that follows useEditor's own dependencies.
-  const pluginSchema = usePluginSchema(plugins, pluginsConfirmed);
+  const editorRef = useMemo(() => ({ current: null as Editor | null }), []);
   const userId = user?.id;
   const userName = user?.name;
-  const extensions = useMemo(
-    () => [
+  // A new list of plugins alone doesn't make a new editor: useSharedEditor decides.
+  const make = useCallback(
+    (unknown: readonly UnknownBlock[], shared: AnyExtension[]) => [
       ...baseExtensions({
         collaborative: true,
         plugins,
@@ -258,9 +255,10 @@ function CollabEditor({
         pageId: page.id,
         workspaceId: page.workspaceId,
         pluginCanWrite,
+        unknown,
         navigate: (path) => navigateRef.current(path),
       }),
-      Collaboration.configure({ document: doc, ySyncOptions: pluginSchema.sync }),
+      ...shared,
       RemoteCursor,
       CollaborationCaret.configure({ provider, user: { name: userName ?? "?", color: colorFor(userId ?? "") } }),
       createSuggestionExtension("slashCommands", "/", slashItems(ctx), t("editor.noCommand"), undefined, subscribeToAppPlugins),
@@ -274,15 +272,17 @@ function CollabEditor({
       BlockFlash,
       EditTracking.configure({ user: userId ? { id: userId, name: userName! } : null }),
     ],
-    [ctx, plugins, pluginSchema.sync, qc, page.id, page.workspaceId, pluginCanWrite, doc, provider, userId, userName],
+    [ctx, plugins, qc, page.id, page.workspaceId, pluginCanWrite, provider, userId, userName],
   );
-  const editorRef = useMemo(() => ({ current: null as Editor | null }), []);
-  const keptCursor = useKeptCursor(editorRef);
-  const editor = useEditor(
-    {
-      ...keptCursor,
+  const { editor, stuck } = useSharedEditor({
+    page: page.id,
+    doc,
+    plugins,
+    make,
+    current: editorRef,
+    deps: [provider, page.workspaceId],
+    options: {
       editable: canEdit,
-      extensions,
       editorProps: {
         attributes: { class: "nibloft-content", "aria-label": t("editor.content") },
         handlePaste: (view, event) => {
@@ -300,10 +300,7 @@ function CollabEditor({
         },
       },
     },
-    [doc, provider, page.workspaceId, pluginSchema.version],
-  );
-  editorRef.current = editor;
-  useTrustedSchema(editor, pluginsConfirmed);
+  });
   // Image blocks offer "Comment" and open their threads from their badge.
   if (editor?.storage.image) {
     editor.storage.image.onComment = comments?.canComment ? (pos) => commentsRef.current && commentBlock(editor, pos, commentsRef.current) : null;
@@ -393,7 +390,11 @@ function CollabEditor({
             {p.name.slice(0, 1).toUpperCase()}
           </span>
         ))}
-        {notice === "denied" ? (
+        {stuck ? (
+          <span className="text-amber-600" role="status" data-editor-state="unknown">
+            {t("editor.unknownContent")}
+          </span>
+        ) : notice === "denied" ? (
           <span className="text-red-600" role="status" data-editor-state="denied">
             {t("editor.notSaved")}
           </span>

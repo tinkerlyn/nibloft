@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { EditorContent, NodeViewWrapper, useEditor, type NodeViewProps } from "@tiptap/react";
-import Collaboration from "@tiptap/extension-collaboration";
+import { EditorContent, NodeViewWrapper, type Editor, type NodeViewProps } from "@tiptap/react";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import * as Y from "yjs";
@@ -29,7 +28,7 @@ import { subscribeToAppPlugins, usePlugins } from "../plugins/registry";
 import { usePluginResourceWorkspace } from "../plugins/resourceScope";
 import { Popover } from "../database/Popover";
 import { baseExtensions } from "./extensions";
-import { useKeptCursor, usePluginSchema, useTrustedSchema } from "./pluginSchema";
+import { useSharedEditor } from "./pluginSchema";
 import { RemoteCursor } from "./remoteCursor";
 import { createSuggestionExtension } from "./suggestion";
 import { mentionItems, mentionRowItems, NOT_IN_SYNCED_BLOCK, slashItems, type CommandContext } from "./commands";
@@ -72,6 +71,8 @@ export function SyncedBlockView({ node, extension, editor, updateAttributes, get
         id={sourceId}
         ancestors={options.ancestors}
         outerEditable={editable}
+        // A page around it that takes no typing for what it holds (keepUnknown) is no reason: this is a page of its own.
+        mayEdit={editor.options.editable && !!options.pageId}
         onCopy={() => {
           const pos = getPos();
           if (pos !== undefined) copySyncedBlock(editor, pos);
@@ -86,12 +87,14 @@ function SyncedContent({
   id,
   ancestors,
   outerEditable,
+  mayEdit,
   onCopy,
   onUnsync,
 }: {
   id: string;
   ancestors: string[];
   outerEditable: boolean;
+  mayEdit: boolean;
   onCopy: () => void;
   onUnsync: () => void;
 }) {
@@ -120,7 +123,7 @@ function SyncedContent({
     );
   if (!info.data || !plugins.data) return <div className="px-1 py-2 text-sm text-neutral-400">{t("synced.loading")}</div>;
   const block = info.data;
-  const canEdit = outerEditable && atLeast(block.role, "editor") && !block.locked;
+  const canEdit = mayEdit && atLeast(block.role, "editor") && !block.locked;
   const count = Math.max(1, block.pages.length);
   const tool =
     "flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200";
@@ -179,14 +182,7 @@ function SyncedContent({
           </div>
         </Popover>
       )}
-      <SyncedEditor
-        id={id}
-        canEdit={canEdit}
-        canWrite={atLeast(block.role, "editor")}
-        ancestors={[...ancestors, id]}
-        plugins={plugins.data}
-        pluginsConfirmed={plugins.dataUpdatedAt > 0}
-      />
+      <SyncedEditor id={id} canEdit={canEdit} canWrite={atLeast(block.role, "editor")} ancestors={[...ancestors, id]} plugins={plugins.data} />
     </div>
   );
 }
@@ -203,7 +199,6 @@ function SyncedEditor({
   canWrite: boolean;
   ancestors: string[];
   plugins: ClientPluginInfo[];
-  pluginsConfirmed: boolean;
 }) {
   const [collab, setCollab] = useState<(ReturnType<typeof authorizedCollab> & { doc: Y.Doc }) | null>(null);
   const accountId = useSession().user?.id;
@@ -230,7 +225,6 @@ function InnerEditor({
   editable,
   ancestors,
   plugins,
-  pluginsConfirmed,
   doc,
   provider,
 }: {
@@ -238,7 +232,6 @@ function InnerEditor({
   editable: boolean;
   ancestors: string[];
   plugins: ClientPluginInfo[];
-  pluginsConfirmed: boolean;
   doc: Y.Doc;
   provider: HocuspocusProvider;
 }) {
@@ -270,30 +263,33 @@ function InnerEditor({
     }),
     [id, plugins, pluginCanWrite, user?.id, qc, refreshPages],
   );
-  const pluginSchema = usePluginSchema(plugins, pluginsConfirmed);
-  const editorRef = useRef<ReturnType<typeof useEditor>>(null);
-  const keptCursor = useKeptCursor(editorRef);
-  const editor = useEditor(
-    {
-      ...keptCursor,
+  const editorRef = useRef<Editor | null>(null);
+  const { editor, stuck } = useSharedEditor({
+    page: id,
+    doc,
+    plugins,
+    current: editorRef,
+    deps: [provider],
+    make: (unknown, shared) => [
+      ...baseExtensions({
+        collaborative: true,
+        plugins,
+        pageLink: { titleFor: (target) => cachedPageTitle(qc, target) },
+        pageId: id,
+        pluginCanWrite,
+        navigate: (path) => navigateRef.current(path),
+        syncedAncestors: ancestors,
+        unknown,
+      }),
+      ...shared,
+      RemoteCursor,
+      CollaborationCaret.configure({ provider, user: { name: user?.name ?? "?", color: colorFor(user?.id ?? "") } }),
+      createSuggestionExtension("slashCommands", "/", slashItems(ctx, NOT_IN_SYNCED_BLOCK), t("editor.noCommand"), undefined, subscribeToAppPlugins),
+      createSuggestionExtension("pageMentions", "@", mentionItems(ctx), t("editor.noPage"), mentionRowItems(ctx)),
+      BlockShortcuts,
+    ],
+    options: {
       editable,
-      extensions: [
-        ...baseExtensions({
-          collaborative: true,
-          plugins,
-          pageLink: { titleFor: (target) => cachedPageTitle(qc, target) },
-          pageId: id,
-          pluginCanWrite,
-          navigate: (path) => navigateRef.current(path),
-          syncedAncestors: ancestors,
-        }),
-        Collaboration.configure({ document: doc, ySyncOptions: pluginSchema.sync }),
-        RemoteCursor,
-        CollaborationCaret.configure({ provider, user: { name: user?.name ?? "?", color: colorFor(user?.id ?? "") } }),
-        createSuggestionExtension("slashCommands", "/", slashItems(ctx, NOT_IN_SYNCED_BLOCK), t("editor.noCommand"), undefined, subscribeToAppPlugins),
-        createSuggestionExtension("pageMentions", "@", mentionItems(ctx), t("editor.noPage"), mentionRowItems(ctx)),
-        BlockShortcuts,
-      ],
       editorProps: {
         attributes: { class: "nibloft-content synced-block-content", "aria-label": t("synced.name") },
         handlePaste: (_view, event) => {
@@ -304,10 +300,7 @@ function InnerEditor({
         },
       },
     },
-    [doc, provider, pluginSchema.version],
-  );
-  editorRef.current = editor;
-  useTrustedSchema(editor, pluginsConfirmed);
+  });
   const uploads = useEditorUploads(editor, id, editable);
   useEffect(() => {
     editor?.setEditable(editable);
@@ -321,6 +314,11 @@ function InnerEditor({
   return (
     <div data-synced-inner="">
       <UploadRecoveryActions recovery={uploads} progress />
+      {stuck && (
+        <p className="text-xs text-amber-600" role="status">
+          {t("editor.unknownContent")}
+        </p>
+      )}
       <EditorContent editor={editor} />
       {editor && editable && <LinkEditorHost editor={editor} pageId={id} />}
     </div>

@@ -275,8 +275,25 @@ the same list, naming the routes and places that go away when an administrator s
   (`isNotModified` in the server's `http.ts`). Signing in or out empties the browser's own cache of
   them (`session-cookie.ts`), as it does the offline copies. The service worker removes the app's files of older versions after an update.
 - The last list of plugins of an account is kept too (`lib/kept-plugins.ts`), so that a page opens before the server has
-  answered, or without it. An editor deletes blocks it doesn't know: until the server's list is in, one that meets such a
-  block leaves the page alone and takes no typing (`editor/pluginSchema.ts`).
+  answered, or without it.
+- An editor never drops a block it doesn't know: one of a plugin that was removed, that can't be read or that came after
+  the tab was opened, or of a newer version. The binding between Yjs and ProseMirror would delete it from the page, for
+  everyone. Instead the editor is made again with a stand-in under the block's own name (`editor/unknownBlocks.ts`), which
+  keeps all it holds, shows a placeholder and gives way to the plugin when the list has it. `useSharedEditor`
+  (`editor/pluginSchema.ts`) makes the editors of pages and synced blocks: it looks through a page that is there already
+  before its editor is made, and compares afterwards what the editor was made of. Formatting it doesn't know can't have
+  one: such a page takes no typing there, and says so. Reloading helps when the server has a newer version, not when the
+  server itself doesn't know the formatting, as after going back to an older one. An editor that is made again takes over
+  the cursor, the focus and what can be undone from the one that was on screen; while somebody types in a synced block or a
+  table's cell, the page around it waits with that. When a tab first meets a new kind of block in an open page, at most one
+  character, or a paste in the same moment, can be lost.
+- Anyone who can edit a page chooses the names in it, and in a schema a name can stand for more than a block: a group
+  (`inline`), formatting (`bold`), the first block of all (digits). So a stand-in is only made for a plain word that means
+  nothing to the editor, only for the page it was met in, and is never what an empty place is filled with. With any
+  other name the page takes no typing, as with unknown formatting. The same goes for attributes that aren't plain data (a
+  shared type leads back to the whole document) and for an unknown block that holds something this version would tidy up.
+  Published pages and older versions are never written back: there every unknown block becomes one of two fixed
+  placeholders, whatever its name.
 - `page-types/registry.ts` maps type strings to lazy authenticated and public bodies. `TypedPage.tsx` picks the body and
   keeps the shared `SurfaceFrame.tsx` visible during loading or fallback. The frame handles title and icon, row properties,
   comments, navigation and actions. File and Notebook bodies are registered here.

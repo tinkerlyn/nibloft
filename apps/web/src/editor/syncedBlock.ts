@@ -120,13 +120,13 @@ export async function unsyncBlock(editor: Editor, node: PmNode, getPos: () => nu
   const content = id ? ((await api<{ block: SyncedBlockInfo }>(`/synced-blocks/${id}`)).block.content as { content?: unknown[] }).content : [];
   const pos = getPos();
   if (pos === undefined || editor.state.doc.nodeAt(pos) !== node) return false;
-  const nodes = (content ?? []).flatMap((json) => {
-    try {
-      return [editor.schema.nodeFromJSON(json)];
-    } catch {
-      return [];
-    }
-  });
+  let nodes: PmNode[];
+  try {
+    nodes = (content ?? []).map((json) => editor.schema.nodeFromJSON(json));
+  } catch {
+    // Something in it is unknown here: as ordinary blocks it would be left out.
+    throw new Error(t("synced.unsyncUnknown"));
+  }
   return editor
     .chain()
     .focus()

@@ -7,7 +7,7 @@ import { atLeast, intlLocale, t, type ClientPluginInfo, type PageDetail, type Pa
 import { api } from "../lib/api";
 import { cachedPageTitle, keys, useRefreshPages } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
-import { baseExtensions } from "../editor/extensions";
+import { readOnly } from "../editor/extensions";
 import { usePlugins } from "../plugins/registry";
 import { formatMentionDate } from "../lib/reminders";
 import { usePane } from "../lib/panes";
@@ -277,14 +277,17 @@ function ReadOnly({ content, workspaceId }: { content: JSONContent; workspaceId:
 
 function ReadOnlyEditor({ content, plugins, workspaceId }: { content: JSONContent; plugins: ClientPluginInfo[]; workspaceId: string }) {
   const qc = useQueryClient();
+  const shown = useMemo(
+    () => readOnly(content, { plugins, workspaceId, pageLink: { titleFor: (id) => cachedPageTitle(qc, id) } }),
+    [content, plugins, workspaceId, qc],
+  );
   const editor = useEditor(
     {
       editable: false,
-      content,
-      extensions: baseExtensions({ collaborative: false, plugins, workspaceId, pageLink: { titleFor: (id) => cachedPageTitle(qc, id) } }),
+      ...shown,
       editorProps: { attributes: { class: "nibloft-content" } },
     },
-    [content, plugins, workspaceId],
+    [shown],
   );
   return <EditorContent editor={editor} />;
 }

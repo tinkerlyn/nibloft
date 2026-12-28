@@ -2,11 +2,9 @@ import { getSchema } from "@tiptap/core";
 import { EditorState } from "@tiptap/pm/state";
 import { ySyncPlugin } from "@tiptap/y-tiptap";
 import type { ClientPluginInfo } from "@nibloft/shared";
-import * as Y from "yjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { baseExtensions } from "../src/editor/extensions";
 import { slashItems, type CommandContext } from "../src/editor/commands";
-import { trustSchema } from "../src/editor/pluginSchema";
 import { endPolicySession, startPolicySession, trackWorkspacePolicy, waitForClientPolicy } from "../src/lib/client-policy";
 import { claimOfflineData, clearOfflineData } from "../src/lib/offline";
 import { moduleOn, setModulesOff } from "../src/lib/modules";
@@ -19,7 +17,7 @@ import {
   setEnabledPlugins,
   startFromKept,
 } from "../src/plugins/registry";
-import { FakeView, schema, serialized } from "./documentModelHarness";
+import { FakeView, serialized } from "./documentModelHarness";
 
 const auth = vi.hoisted(() => ({ id: "" }));
 vi.hoisted(() => vi.stubGlobal("document", { querySelector: () => null, documentElement: { style: {} } }));
@@ -212,60 +210,18 @@ describe("the list of plugins kept on the device", () => {
   });
 });
 
-describe("a page with a block of a plugin that the kept list doesn't have", () => {
-  const page = () => {
-    const known = getSchema(baseExtensions({ collaborative: true, plugins: [plugin("sketch", false)] }));
-    const node = known.node("doc", null, [known.node("paragraph", null, known.text("Text")), known.node("plugin_sketch__note", { data: '{"text":"mine"}' })]);
-    return { known, doc: serialized(node, 7) };
-  };
-  const open = (doc: Y.Doc, withSchema: typeof schema, onInvalidContent?: () => void) => {
-    const plugins = [ySyncPlugin(doc.getXmlFragment("default"), { onInvalidContent })];
-    return new FakeView(EditorState.create({ schema: withSchema, plugins }));
-  };
-
-  it("leaves the block in the page, takes no typing, and shows it once the editor is made from the server's list", () => {
-    const { known, doc } = page();
-    const before = Y.encodeStateAsUpdate(doc);
-    const unknown = vi.fn();
-    const view = open(doc, schema, unknown);
-    expect(unknown).toHaveBeenCalledOnce();
-    view.dispatch(view.state.tr.insertText("typed", 1));
-    view.destroy();
-    expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
-    const again = open(doc, known);
-    expect(again.state.doc.lastChild!.toJSON()).toMatchObject({ type: "plugin_sketch__note", attrs: { data: '{"text":"mine"}' } });
-    again.destroy();
-  });
-
-  it("goes on through a page emptied by undo once the server's list is in, but not past an unknown block", () => {
-    const { known, doc } = page();
-    const unknown = vi.fn();
-    const view = open(doc, known, unknown);
-    trustSchema(view.state);
-    const shared = doc.getXmlFragment("default");
-    shared.delete(0, shared.length);
-    view.dispatch(view.state.tr.insertText("typed", 1));
-    expect(unknown).not.toHaveBeenCalled();
-    expect(shared.toString()).toContain("typed");
-    view.destroy();
-
-    const other = page().doc;
-    const paused = open(other, schema, unknown);
-    trustSchema(paused.state);
-    paused.dispatch(paused.state.tr.insertText("typed", 1));
-    expect(other.getXmlFragment("default").toString()).not.toContain("typed");
-    expect(other.getXmlFragment("default").length).toBe(2);
-    paused.destroy();
-  });
-
-  it("keeps the block's content through edits while its plugin is off", () => {
-    const { known, doc } = page();
-    const view = open(doc, known);
-    view.dispatch(view.state.tr.insertText("More ", 1));
-    view.destroy();
-    const again = open(doc, known);
-    expect(again.state.doc.textContent).toBe("More Text");
-    expect(again.state.doc.lastChild!.attrs.data).toBe('{"text":"mine"}');
-    again.destroy();
-  });
+it("keeps a block's content through edits while its plugin is off", () => {
+  const known = getSchema(baseExtensions({ collaborative: true, plugins: [plugin("sketch", false)] }));
+  const doc = serialized(
+    known.node("doc", null, [known.node("paragraph", null, known.text("Text")), known.node("plugin_sketch__note", { data: '{"text":"mine"}' })]),
+    7,
+  );
+  const open = () => new FakeView(EditorState.create({ schema: known, plugins: [ySyncPlugin(doc.getXmlFragment("default"))] }));
+  const view = open();
+  view.dispatch(view.state.tr.insertText("More ", 1));
+  view.destroy();
+  const again = open();
+  expect(again.state.doc.textContent).toBe("More Text");
+  expect(again.state.doc.lastChild!.attrs.data).toBe('{"text":"mine"}');
+  again.destroy();
 });

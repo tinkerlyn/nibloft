@@ -58,7 +58,9 @@ my_plugin/
 - Setting types: `text`, `password`, `number`, `boolean`, `select`. Passwords are encrypted (with
   `APP_SECRET`) and never sent back to the browser.
 - Blocks declared here stay known to the editor even when the plugin is off: pages keep them and show a
-  "plugin turned off" placeholder. So don't rename a block's `id` from one version to the next.
+  "plugin turned off" placeholder. When the plugin is removed, or a version no longer declares a block, pages keep it
+  too, behind a placeholder that names the plugin's id, until a version that declares it is back. A block whose `id` was
+  renamed stays behind that placeholder, so don't rename one from one version to the next.
 
 ### Translations
 
