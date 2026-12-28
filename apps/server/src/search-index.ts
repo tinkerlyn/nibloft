@@ -2,7 +2,7 @@ import { inArray } from "drizzle-orm";
 import type { RowKeys } from "@nibloft/shared/row-keys";
 import { PEOPLE_TYPES, type CellValue, type DatabaseProperty, type PropertyType } from "@nibloft/shared";
 import { backgroundIndexer, type IndexerLog } from "./background-indexer.js";
-import type { Db } from "./db/index.js";
+import type { Db, DbLike } from "./db/index.js";
 import { users } from "./db/schema.js";
 import { listProperties, wholeOrNothing } from "./databases.js";
 import { cellText } from "./buttons.js";
@@ -47,6 +47,45 @@ export function rowCellsText(properties: DatabaseProperty[], props: Record<strin
   return parts.join(CELL_SEPARATOR);
 }
 
+/**
+ * The text of each row's cells, from the columns given for it: all of its database for the index, and for somebody who
+ * isn't sent all of them, those they are.
+ */
+export function cellsTexts(db: DbLike, rows: { id: string; props: Record<string, unknown> | null; properties: DatabaseProperty[] }[]): Map<string, string> {
+  // Names of the people mentioned in person columns, read once.
+  const people = new Set<string>();
+  const alike = new Map<DatabaseProperty[], typeof rows>();
+  for (const row of rows) {
+    let group = alike.get(row.properties);
+    if (!group) alike.set(row.properties, (group = []));
+    group.push(row);
+    for (const p of row.properties) {
+      if (!PEOPLE_TYPES.includes(p.type)) continue;
+      const v = row.props?.[p.id];
+      if (Array.isArray(v)) for (const id of v) if (typeof id === "string") people.add(id);
+    }
+  }
+  const names = new Map(
+    people.size
+      ? db
+          .select({ id: users.id, name: users.name })
+          .from(users)
+          .where(inArray(users.id, [...people]))
+          .all()
+          .map((u) => [u.id, u.name] as const)
+      : [],
+  );
+
+  // Everybody who may read a row finds it by the text: only the keys that go with their rows.
+  const texts = new Map<string, string>();
+  for (const [properties, group] of alike) {
+    const keyed = group.map((r) => ({ id: r.id, values: (r.props ?? {}) as Record<string, CellValue>, keys: undefined as RowKeys | undefined }));
+    addKeys(db, properties, keyed, wholeOrNothing(() => false));
+    for (const [i, row] of group.entries()) texts.set(row.id, rowCellsText(properties, row.props, names, keyed[i]!.keys));
+  }
+  return texts;
+}
+
 type Stale = { id: string; databaseId: string | null; props: string | null; kind: string | null };
 
 /**
@@ -78,43 +117,18 @@ export function refreshCellsText(db: Db, max = 500, workspaceIds?: string[]): nu
     if (r.kind === "row" && r.databaseId && !propertiesOf.has(r.databaseId)) propertiesOf.set(r.databaseId, listProperties(db, r.databaseId));
     return { ...r, props };
   });
-
-  // Names of the people mentioned in person columns, read once.
-  const people = new Set<string>();
-  for (const r of parsed) {
-    if (r.kind !== "row" || !r.databaseId) continue;
-    for (const p of propertiesOf.get(r.databaseId) ?? []) {
-      if (!PEOPLE_TYPES.includes(p.type)) continue;
-      const v = r.props?.[p.id];
-      if (Array.isArray(v)) for (const id of v) if (typeof id === "string") people.add(id);
-    }
-  }
-  const names = new Map(
-    people.size
-      ? db
-          .select({ id: users.id, name: users.name })
-          .from(users)
-          .where(inArray(users.id, [...people]))
-          .all()
-          .map((u) => [u.id, u.name] as const)
-      : [],
+  const rows = parsed.flatMap(({ id, databaseId, props, kind }) =>
+    kind === "row" && databaseId ? [{ id, props, properties: propertiesOf.get(databaseId) ?? [] }] : [],
   );
-
-  // Everybody who may read a row finds it by the text: only the keys that go with their rows.
-  const keys = new Map<string, RowKeys | undefined>();
-  for (const [databaseId, properties] of propertiesOf) {
-    const rows = parsed.filter((r) => r.databaseId === databaseId).map((r) => ({ id: r.id, values: (r.props ?? {}) as Record<string, CellValue>, keys: undefined as RowKeys | undefined }));
-    addKeys(db, properties, rows, wholeOrNothing(() => false));
-    for (const row of rows) keys.set(row.id, row.keys);
-  }
+  const texts = cellsTexts(db, rows);
 
   const write = client.prepare(`UPDATE pages SET cells_text = ? WHERE id = ? AND cells_text IS NOT ?`);
   const done = client.prepare(`DELETE FROM search_stale WHERE page_id = ?`);
   client.transaction(() => {
     for (const r of parsed) {
       if (r.kind === "row" && r.databaseId) {
-        const text = rowCellsText(propertiesOf.get(r.databaseId) ?? [], r.props, names, keys.get(r.id));
-        write.run(text || null, r.id, text || null);
+        const text = texts.get(r.id) || null;
+        write.run(text, r.id, text);
       } else if (r.kind) {
         write.run(null, r.id, null); // No longer a row.
       }

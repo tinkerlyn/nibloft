@@ -21,6 +21,8 @@ import {
   SEARCH_WEIGHTS,
   searchExtract,
   updateSavedSearchInput,
+  type DatabaseProperty,
+  type PageRole,
 } from "@nibloft/shared";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { getPageChains, memberWorkspaceIds, pageReader, pageRolesFromChains, pagesOutsideSpaces, readablePageTitles } from "../permissions.js";
@@ -28,7 +30,9 @@ import { currentTokenScope, scopeAllows } from "../api-tokens.js";
 import { pages, savedSearches } from "../db/schema.js";
 import { MAX_SAVED_SEARCHES, toSavedSearch } from "../saved-searches.js";
 import type { Db } from "../db/index.js";
-import { refreshCellsText } from "../search-index.js";
+import { cellsTexts, refreshCellsText } from "../search-index.js";
+import { listProperties } from "../databases.js";
+import { narrowedToRow } from "../narrowing.js";
 import { findByKey } from "../key-lookup.js";
 import { parseItemKey } from "@nibloft/shared/row-keys";
 import { prosemirrorToText, type ProseMirrorNode } from "../collab.js";
@@ -235,7 +239,7 @@ function findCandidates(db: Db, query: string | null, filters: SearchFilters, sc
     rows = client
       .prepare(
         `${scope.cte}
-         SELECT p.id, p.title, p.icon, p.kind, p.page_type AS pageType, p.updated_at AS updatedAt, -p.updated_at AS score,
+         SELECT p.id, p.title, p.icon, p.kind, p.page_type AS pageType, p.parent_id AS parentId, p.updated_at AS updatedAt, -p.updated_at AS score,
                 substr(coalesce(p.content_text, ''), 1, 160) AS body, substr(coalesce(p.cells_text, ''), 1, 160) AS cells
            FROM pages p
           WHERE ${c.where} AND p.template = 0 AND p.kind <> 'block' AND ${scope.where}
@@ -273,7 +277,7 @@ function keyCandidates(db: Db, userId: string, input: string, filters: SearchFil
   const found = findByKey(db, userId, input, { longer: LONGER_KEYS });
   if (!found.length) return [];
   const c = conditions(filters, false);
-  // No extract: no words were found, and the text of the cells names things that not every reader of the row is offered.
+  // No extract: none of the words of a text were matched. What an item is found by here is its key, which the result shows.
   const kept = db.$client
     .prepare(
       `${scope.cte}
@@ -312,10 +316,34 @@ function withExtracts(db: Db, query: string, kept: Row[]): Row[] {
 }
 
 /**
- * Recheck matches and make snippets from the reader's text, where its links read otherwise than in the index: a page this
- * person may not see, or one renamed since the text was saved.
+ * cells_text is one text for everybody who may read a row, with every column. Somebody without a role on the database
+ * isn't sent all of them: the rows among the candidates where what they are sent reads otherwise, with that text.
  */
-function readerExtracts(db: Db, userId: string, query: string | null, candidates: Row[]) {
+function partCells(db: Db, userId: string, candidates: Row[], roleOf: (userId: string, pageId: string) => PageRole | null) {
+  const rows = candidates.filter((row) => row.kind === "row" && !row.fileId && row.parentId && !roleOf(userId, row.parentId));
+  if (!rows.length) return [];
+  const stored = db.$client
+    .prepare<[string], { id: string; databaseId: string; title: string; props: string | null; body: string | null; cells: string | null }>(
+      `SELECT id, parent_id AS databaseId, title, props, content_text AS body, cells_text AS cells
+         FROM pages WHERE id IN (SELECT value FROM json_each(?))`,
+    )
+    .all(JSON.stringify(rows.map(({ id }) => id)));
+  const columns = new Map<string, DatabaseProperty[]>();
+  const theirs = stored.map((row) => {
+    let all = columns.get(row.databaseId);
+    if (!all) columns.set(row.databaseId, (all = listProperties(db, row.databaseId)));
+    const sent = new Set(narrowedToRow(db, userId, row.databaseId, row.id, roleOf(userId, row.id)!, { properties: all }).properties.map(({ id }) => id));
+    return { id: row.id, props: JSON.parse(row.props ?? "null") as Record<string, unknown> | null, properties: all.filter(({ id }) => sent.has(id)) };
+  });
+  const texts = cellsTexts(db, theirs);
+  return stored.flatMap(({ id, title, body, cells }) => (texts.get(id) === (cells ?? "") ? [] : [{ id, title, body: body ?? "", cells: texts.get(id)! }]));
+}
+
+/**
+ * Recheck matches and make snippets from the reader's text, where it reads otherwise than in the index: links to a page
+ * this person may not see, or one renamed since the text was saved, and columns of a row that they aren't sent.
+ */
+function readerExtracts(db: Db, userId: string, query: string | null, candidates: Row[], roleOf: (userId: string, pageId: string) => PageRole | null) {
   const client = db.$client;
   const ids = candidates.filter((row) => !row.fileId).map((row) => row.id);
   const documents = client.prepare<[string], { id: string; title: string; json: string; indexed: string | null; cells: string | null }>(`
@@ -327,10 +355,14 @@ function readerExtracts(db: Db, userId: string, query: string | null, candidates
     return { ...r, body, references: documentPageReferenceIds(body) };
   });
   const titles = readablePageTitles(db, userId, documents.flatMap(({ references }) => [...references]));
-  const redacted = documents
-    .map(({ id, title, body, indexed, cells }) => ({ id, title, indexed, body: prosemirrorToText(body, (page) => titles.get(page)).trim(), cells: cells ?? "" }))
-    .filter(({ body, indexed }) => body !== indexed);
-  const affected = new Map(redacted.map(({ id, body }) => [id, body]));
+  const affected = new Map(
+    documents
+      .map(({ id, title, body, indexed, cells }) => ({ id, title, indexed, body: prosemirrorToText(body, (page) => titles.get(page)).trim(), cells: cells ?? "" }))
+      .filter(({ body, indexed }) => body !== indexed)
+      .map(({ id, title, body, cells }) => [id, { id, title, body, cells }]),
+  );
+  for (const row of partCells(db, userId, candidates, roleOf)) affected.set(row.id, { ...row, body: affected.get(row.id)?.body ?? row.body });
+  const redacted = [...affected.values()];
   const extracts = new Map<string, Partial<Row>>();
 
   if (query && redacted.length) {
@@ -352,9 +384,10 @@ function readerExtracts(db: Db, userId: string, query: string | null, candidates
   }
 
   return (row: Row): Row | null => {
-    const body = !row.fileId ? affected.get(row.id) : undefined;
-    if (body === undefined) return row;
-    if (!query) return { ...row, body: [...body.replace(/\s+/g, " ")].slice(0, 160).join("") };
+    const own = !row.fileId ? affected.get(row.id) : undefined;
+    if (!own) return row;
+    const start = (text: string) => [...text.replace(/\s+/g, " ")].slice(0, 160).join("");
+    if (!query) return { ...row, body: start(own.body), cells: start(own.cells) };
     const extract = extracts.get(row.id);
     return extract ? { ...row, ...extract, fts: undefined } : null;
   };
@@ -405,7 +438,7 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
       const roleOf = pageRolesFromChains(db, [user.id], allChains);
       const readable = batch.filter((row) => atLeast(roleOf(user.id, row.id), "viewer"));
       // Row suggestions never read content, references or cells and never return an extract.
-      const readerExtract = rowTitles ? (row: Row) => row : readerExtracts(db, user.id, query, readable);
+      const readerExtract = rowTitles ? (row: Row) => row : readerExtracts(db, user.id, query, readable, roleOf);
       for (const found of readable) {
         const source = chains.get(found.id)!;
         // Words found in a synced block lead to the page where it lives.
