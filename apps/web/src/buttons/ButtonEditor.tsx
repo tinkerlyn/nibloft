@@ -23,6 +23,9 @@ import { api, ApiError } from "../lib/api";
 import { Button, ErrorText, Select, useClosing } from "../components/ui";
 import { databaseQuery } from "../database/hooks";
 import { PropertyIcon } from "../database/icons";
+import { wholePresentation } from "../database/presentation";
+import { HiddenProperties } from "../database/PropertySections";
+import { hiddenInDraft } from "./draft-columns";
 import { BUTTON_STYLES } from "./ButtonAction";
 import { copyText, randomId } from "../lib/browser";
 import { pageIcon } from "../lib/icons";
@@ -451,7 +454,14 @@ function StepEditor({
               </Select>,
             )}
           </TemplateFree>
-          {target.data && <ColumnValues properties={target.data.properties} values={step.values} onChange={(values) => onChange({ ...step, values })} />}
+          {target.data && (
+            <ColumnValues
+              properties={target.data.properties}
+              newRowOf={step.databaseId}
+              values={step.values}
+              onChange={(values) => onChange({ ...step, values })}
+            />
+          )}
           {field(
             t("button.content"),
             <TemplateInput multiline label={t("button.content")} value={step.content ?? ""} onChange={(content) => onChange({ ...step, content })} />,
@@ -549,40 +559,51 @@ const VALUE_HINTS: Partial<Record<DatabaseProperty["type"], MessageKey>> = {
 /** A text per column: what the step writes there (empty leaves the cell as it is). */
 export function ColumnValues({
   properties,
+  newRowOf,
   values,
   onChange,
 }: {
   properties: DatabaseProperty[];
+  /** The values are for a new row of this database: columns that its page wouldn't show with them aren't asked for. */
+  newRowOf?: string;
   values: Record<string, string>;
   onChange: (v: Record<string, string>) => void;
 }) {
+  const arranged = useQuery({ ...wholePresentation(newRowOf ?? ""), ...(!newRowOf && { enabled: false }) }).data?.document;
+  const [all, setAll] = useState(false);
   const editable = properties.filter((p) => !COMPUTED_TYPES.includes(p.type) && p.type !== "file");
+  const hidden = hiddenInDraft(newRowOf ? arranged : null, properties, values);
+  const field = (p: DatabaseProperty) => {
+    const hint = VALUE_HINTS[p.type];
+    const options = p.config.options?.map((o) => o.name).join(", ");
+    return (
+      <div key={p.id} className="flex items-start gap-2">
+        <span className="flex w-28 shrink-0 items-center gap-1 truncate pt-1.5 text-xs text-neutral-600 sm:w-36 dark:text-neutral-400">
+          <PropertyIcon type={p.type} size={12} /> <span className="truncate">{p.name}</span>
+        </span>
+        <div className="min-w-0 flex-1">
+          <TemplateInput
+            label={p.name}
+            value={values[p.id] ?? ""}
+            placeholder={hint ? `${t(hint)}${options ? ` : ${options}` : ""}` : undefined}
+            onChange={(v) => {
+              const next = { ...values };
+              if (v) next[p.id] = v;
+              else delete next[p.id];
+              onChange(next);
+            }}
+          />
+        </div>
+      </div>
+    );
+  };
+  const below = editable.filter((p) => hidden.has(p.id));
   return (
     <div className="space-y-1.5" data-column-values>
-      {editable.map((p) => {
-        const hint = VALUE_HINTS[p.type];
-        const options = p.config.options?.map((o) => o.name).join(", ");
-        return (
-          <div key={p.id} className="flex items-start gap-2">
-            <span className="flex w-28 shrink-0 items-center gap-1 truncate pt-1.5 text-xs text-neutral-600 sm:w-36 dark:text-neutral-400">
-              <PropertyIcon type={p.type} size={12} /> <span className="truncate">{p.name}</span>
-            </span>
-            <div className="min-w-0 flex-1">
-              <TemplateInput
-                label={p.name}
-                value={values[p.id] ?? ""}
-                placeholder={hint ? `${t(hint)}${options ? ` : ${options}` : ""}` : undefined}
-                onChange={(v) => {
-                  const next = { ...values };
-                  if (v) next[p.id] = v;
-                  else delete next[p.id];
-                  onChange(next);
-                }}
-              />
-            </div>
-          </div>
-        );
-      })}
+      {editable.filter((p) => !hidden.has(p.id)).map(field)}
+      <HiddenProperties count={below.length} open={all} onToggle={() => setAll(!all)}>
+        {below.map(field)}
+      </HiddenProperties>
     </div>
   );
 }

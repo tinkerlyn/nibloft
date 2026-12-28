@@ -13,6 +13,8 @@ import {
   moveSection,
   renameSection,
   showProperty,
+  stepProperty,
+  stepSection,
   startDocument,
   unplaced,
 } from "../src/arrange-page.js";
@@ -84,6 +86,50 @@ test("properties move within a section, to another one, and to More and back", (
     ["b", "kind"],
   ]);
   assert.equal(moveProperty(document, "kind", "b", "kind"), document);
+});
+
+test("step by step a property goes through all sections to More and back", () => {
+  let document = presentationDocumentSchema.parse({
+    format: 1,
+    layouts: [{ id: "l", name: "", tabs: [{ id: "t", name: "", main: [list("a", "kind", "gone", "steps"), list("b"), list("c", "budget")], side: [] }] }],
+    properties: {},
+  });
+  const step = (by: -1 | 1) => {
+    document = stepProperty(document, properties, "kind", by);
+    return outline(document)
+      .map(([id, ...items]) => `${id}:${items.join()}`)
+      .join(" ");
+  };
+  const way = [
+    "a:kind,gone,steps b: c:budget",
+    "a:gone,steps,kind b: c:budget",
+    "a:gone,steps b:kind c:budget",
+    "a:gone,steps b: c:kind,budget",
+    "a:gone,steps b: c:budget,kind",
+    "a:gone,steps b: c:budget",
+  ];
+  assert.deepEqual(
+    [1, 1, 1, 1, 1].map(() => step(1)),
+    way.slice(1),
+  );
+  assert.equal(step(1), way[5]);
+  assert.deepEqual(
+    [1, 2, 3].map(() => step(-1)),
+    [way[4], way[3], way[2]],
+  );
+  assert.equal(step(-1), "a:gone,steps,kind b: c:budget");
+  // Past a column that was deleted, whose place is kept.
+  assert.equal(step(-1), "a:gone,kind,steps b: c:budget");
+  assert.equal(stepProperty(document, properties, "kind", -1), document);
+  assert.deepEqual(
+    outline(stepSection(document, "c", -1)).map(([id]) => id),
+    ["a", "c", "b"],
+  );
+  assert.deepEqual(
+    outline(stepSection(document, "a", 1)).map(([id]) => id),
+    ["b", "a", "c"],
+  );
+  assert.equal(stepSection(document, "c", 1), document);
 });
 
 test("sections are added after the last, named, folded, moved and deleted", () => {

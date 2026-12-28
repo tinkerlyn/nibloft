@@ -30,7 +30,7 @@ it("keeps what a colleague changed in a column while the answer to an option add
       if (init.method === "PATCH") return new Promise((resolve) => (answer = (property) => resolve(Response.json({ property }))));
       reads++;
       const row = { id: "r", title: "", icon: null, values: { tag: "a" } };
-      return Response.json({ database: { id: "db", role: "owner", properties: [server], views: [], rows: [row], people: {}, related: {}, rollupTargets: {} } });
+      return Response.json({ database: { id: "db", role: "owner", properties: [server], views: [], rows: [row], people: {}, related: {}, rollupTargets: {} }, presentation: { version: 0, document: null } });
     }),
   );
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, networkMode: "always" } } });

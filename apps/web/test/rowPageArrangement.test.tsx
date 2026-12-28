@@ -1,0 +1,139 @@
+import type { DatabaseProperty } from "@nibloft/shared";
+import type { PresentationDocument, ShowWhen } from "@nibloft/shared/presentation";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderToStaticMarkup } from "react-dom/server";
+import { beforeEach, expect, it, vi } from "vitest";
+import { ColumnValues } from "../src/buttons/ButtonEditor";
+import { rowKey, type RowData } from "../src/database/hooks";
+import { keepPresentation, presentationQuery } from "../src/database/presentation";
+import { RowProperties } from "../src/database/RowProperties";
+
+vi.mock("react", async (original) => ({
+  ...(await original<typeof import("react")>()),
+  useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
+}));
+vi.mock("../src/lib/branding", () => ({}));
+// A cell is its column's name here: what is tested is which stand where.
+vi.mock("../src/database/Cell", () => ({ Cell: ({ prop }: { prop: DatabaseProperty }) => <i>{prop.name}</i>, ReadOnlyCell: () => null }));
+vi.mock("../src/plugins/resourceScope", async () => ({
+  DatabasePluginWorkspace: (await import("react")).createContext(null),
+  usePluginResourceWorkspace: () => null,
+}));
+vi.mock("../src/plugins/registry", () => ({ usePluginPropertyTypes: () => [] }));
+vi.mock("../src/lib/session", () => ({ useSession: () => ({ user: { id: "me" } }) }));
+vi.mock("../src/lib/capabilities", () => ({ useCapabilities: () => ({ creatable: ["document"] }) }));
+
+const column = (id: string, type = "text", config = {}) => ({ id, name: id, type, config, position: 0 }) as DatabaseProperty;
+const options = ["web", "app"].map((id) => ({ id, name: id.toUpperCase(), color: "gray" }));
+const properties = [
+  column("Title", "title"),
+  column("Project", "select", { options }),
+  column("Browser"),
+  column("Due", "date"),
+  column("Notes"),
+  column("New"),
+];
+const web: ShowWhen = { propertyId: "Project", isAnyOf: ["web"] };
+const item = (propertyId: string, show: "always" | "filled" | "never" = "always") => ({ propertyId, show });
+const section = (id: string, title: string, items: object[], more = {}) => ({ id, kind: "properties", title, folded: false, items, ...more });
+const document = (sections: object[], conditions: Record<string, ShowWhen> = {}) =>
+  ({
+    format: 1,
+    layouts: [{ id: "l", name: "", tabs: [{ id: "t", name: "", main: sections, side: [] }] }],
+    properties: conditions,
+  }) as unknown as PresentationDocument;
+
+let qc: QueryClient;
+beforeEach(() => {
+  qc = new QueryClient();
+});
+const page = (values: object, arranged: PresentationDocument | null | undefined, view: "all" | "filled" = "all") => {
+  qc.setQueryData(rowKey("r"), {
+    row: { id: "r", title: "", icon: null, values },
+    properties,
+    role: "editor",
+    people: {},
+    related: {},
+    rollupTargets: {},
+  } as unknown as RowData);
+  if (arranged !== undefined) keepPresentation(qc, "db", { version: 1, document: arranged });
+  return renderToStaticMarkup(
+    <QueryClientProvider client={qc}>
+      <RowProperties databaseId="db" rowId="r" view={view} />
+    </QueryClientProvider>,
+  );
+};
+/** The headings and columns, in order. */
+const outline = (html: string) =>
+  [...html.matchAll(/<span class="truncate">([^<]*)<\/span><\/button>|<i>([^<]*)<\/i>/g)].map(([, title, name]) => (title ? `# ${title}` : name));
+
+it("is one plain list without an arrangement, without anything of one", () => {
+  const html = page({ Project: "web" }, null);
+  expect(outline(html)).toEqual(["Project", "Browser", "Due", "Notes", "New"]);
+  expect(html).not.toMatch(/<section|<h2|data-hidden-properties/);
+  // Each line right under the list, as ever.
+  expect(html).toMatch(/^<div class="mt-4 space-y-0\.5 border-b [^"]*" aria-label="Properties"><div class="flex items-start gap-2"><div title="Project"/);
+  expect(outline(page({ Browser: "x" }, null, "filled"))).toEqual(["Browser"]);
+});
+
+it("waits for the arrangement, and shows the standard page when it can't be had", () => {
+  expect(page({}, undefined)).toBe("");
+  qc.getQueryCache()
+    .build(qc, presentationQuery("db", "r"))
+    .setState({ status: "error", fetchStatus: "idle", failureCount: 1, errorUpdateCount: 1, failureReason: new Error("offline"), error: new Error("offline") });
+  expect(outline(page({}, undefined))).toEqual(["Project", "Browser", "Due", "Notes", "New"]);
+});
+
+it("shows sections with their properties, new columns under “More”, and how many are hidden", () => {
+  const arranged = document([
+    section("a", "Plan", [item("Due", "filled"), item("Project")]),
+    section("b", "Web", [item("Browser")], { when: web }),
+    section("c", "Rest", [item("Notes", "never")]),
+  ]);
+  let html = page({ Project: "web", Due: { start: "2026-01-01" } }, arranged);
+  expect(outline(html)).toEqual(["# Plan", "Due", "Project", "# Web", "Browser", "# More", "New"]);
+  expect(html).toContain("1 hidden property · ");
+  html = page({ Project: "app" }, arranged);
+  expect(outline(html)).toEqual(["# Plan", "Project", "# More", "New"]);
+  expect(html).toContain("3 hidden properties · ");
+  // Not what they are called, until somebody asks for them.
+  expect(html).not.toContain("Browser");
+});
+
+it("follows a property's condition, also where the page shows only what is filled", () => {
+  const arranged = document([section("a", "", [item("Project"), item("Browser"), item("Notes")])], { Browser: web });
+  expect(outline(page({ Project: "web" }, arranged))).toEqual(["# Properties", "Project", "Browser", "Notes", "# More", "Due", "New"]);
+  expect(outline(page({ Project: "app", Browser: "kept" }, arranged))).toEqual(["# Properties", "Project", "Notes", "# More", "Due", "New"]);
+  expect(outline(page({ Project: "web" }, arranged, "filled"))).toEqual(["Project"]);
+});
+
+it("starts folded where the arrangement says so", () => {
+  const html = page({}, document([section("a", "Plan", [item("Due")], { folded: true }), section("b", "Rest", [item("Notes")])]));
+  expect(outline(html)).toEqual(["# Plan", "# Rest", "Notes", "# More", "Project", "Browser", "New"]);
+  expect(html).toContain('aria-expanded="false"');
+});
+
+it("asks in the form of a new row for what its page would show", () => {
+  keepPresentation(qc, "db", { version: 1, document: document([], { Browser: web }) });
+  const form = (values: Record<string, string>, newRowOf: string | undefined = "db") =>
+    renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <ColumnValues properties={properties} newRowOf={newRowOf} values={values} onChange={() => {}} />
+      </QueryClientProvider>,
+    );
+  const asks = (html: string) => html.includes('aria-label="Browser"');
+  expect(asks(form({ Project: "Web" }))).toBe(true);
+  expect(asks(form({ Project: "app" }))).toBe(false);
+  expect(form({ Project: "app" })).toContain("1 hidden property");
+  expect(asks(form({}))).toBe(false);
+  // What it will be isn't known here, and what has a text isn't put away.
+  expect(asks(form({ Project: '{{= prop("Project")}}' }))).toBe(true);
+  expect(asks(form({ Project: "app", Browser: "Firefox" }))).toBe(true);
+  // A step that changes an existing row.
+  const change = renderToStaticMarkup(
+    <QueryClientProvider client={qc}>
+      <ColumnValues properties={properties} values={{ Project: "app" }} onChange={() => {}} />
+    </QueryClientProvider>,
+  );
+  expect(asks(change)).toBe(true);
+});

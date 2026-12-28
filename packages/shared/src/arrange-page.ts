@@ -106,6 +106,40 @@ export function moveProperty(document: PresentationDocument, propertyId: string,
   );
 }
 
+/** Whether there is a place one step up (-1) or down (1). */
+export type Step = -1 | 1;
+
+export function stepSection(document: PresentationDocument, id: string, step: Step): PresentationDocument {
+  const ids = arrangedSections(document).map((section) => section.id);
+  const to = ids.indexOf(id) + step;
+  if (!ids.includes(id) || to < 0 || to >= ids.length) return document;
+  return moveSection(document, id, step < 0 ? ids[to]! : (ids[to + 1] ?? null));
+}
+
+/**
+ * One place up or down as the editor lists them, from one section into the next. "More" is the last; there a property has no
+ * place of its own, so that down leads into it and up out of it.
+ */
+export function stepProperty(document: PresentationDocument, properties: readonly Column[], propertyId: string, step: Step): PresentationDocument {
+  const known = new Set(properties.map(({ id }) => id));
+  const lists = arrangedSections(document).map(({ id, items }) => ({
+    id,
+    ids: items.flatMap((item) => (known.has(item.propertyId) ? [item.propertyId] : [])),
+  }));
+  const at = lists.findIndex(({ ids }) => ids.includes(propertyId));
+  if (at < 0) {
+    const last = lists.at(-1);
+    return step < 0 && last ? moveProperty(document, propertyId, last.id) : document;
+  }
+  const { id, ids } = lists[at]!;
+  const from = ids.indexOf(propertyId);
+  const to = from + step;
+  if (to >= 0 && to < ids.length) return moveProperty(document, propertyId, id, step < 0 ? ids[to]! : (ids[to + 1] ?? null));
+  if (step < 0) return at > 0 ? moveProperty(document, propertyId, lists[at - 1]!.id) : document;
+  const next = lists[at + 1];
+  return next ? moveProperty(document, propertyId, next.id, next.ids[0] ?? null) : moveProperty(document, propertyId, null);
+}
+
 export const showProperty = (document: PresentationDocument, propertyId: string, show: PropertyShow) =>
   withSections(
     document,

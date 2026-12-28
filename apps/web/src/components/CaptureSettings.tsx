@@ -93,6 +93,7 @@ function PresetValues({
       <p className="text-xs text-neutral-500">{t("capture.valuesHelp", VARIABLES)}</p>
       <ColumnValues
         properties={properties}
+        newRowOf={databaseId}
         values={draft}
         onChange={(v) => {
           setDraft(v);

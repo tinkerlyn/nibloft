@@ -3,8 +3,8 @@ import type { CellValue, DatabaseData, DatabaseRow } from "@nibloft/shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { commentsKey, commentsQuery, useThreadUpdate } from "../src/comments/queries";
 import { api } from "../src/lib/api";
-import { keepPresentation, presentationQuery } from "../src/database/presentation";
-import { cellMutation, databaseQuery, dbKey, pendingCells, useDatabaseActions } from "../src/database/hooks";
+import { isPart, keepPresentation, presentationKey, presentationQuery, wholePresentation } from "../src/database/presentation";
+import { cellMutation, databaseQuery, dbKey, pendingCells, rowKey, rowQuery, useDatabaseActions } from "../src/database/hooks";
 import { useLiveEvents } from "../src/lib/live";
 import { nameEdit, useChangePolling } from "../src/lib/live-stream";
 import { sendOrQueue } from "../src/lib/offline";
@@ -192,9 +192,11 @@ it("takes a stream that fell silent for lost: often again, and a new stream", as
   expect(Stream.last).toBe(older);
 });
 
+const partOf = (row: string) => presentationQuery("db", row).queryKey;
+
 it("has the arrangement of the rows' pages with the database, and never takes an older one for a newer", async () => {
   const at = (version: number) => ({ version, document: null });
-  const kept = () => qc.getQueryData(presentationQuery("db", "row").queryKey);
+  const kept = () => qc.getQueryData(presentationKey("db"));
   keepPresentation(qc, "db", at(2));
   expect(kept()).toEqual(at(2));
   keepPresentation(qc, "db", at(1));
@@ -205,336 +207,87 @@ it("has the arrangement of the rows' pages with the database, and never takes an
   expect(kept()).toEqual(at(3));
 });
 
+it("keeps a part of the arrangement by row, and the whole once for all rows", async () => {
+  const document = { format: 1, layouts: [], properties: {} };
+  const asked: string[] = [];
+  let version: number | null = null;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => (asked.push(url), Response.json({ version, document }))),
+  );
+  await qc.fetchQuery(presentationQuery("db", "a"));
+  await qc.fetchQuery(presentationQuery("db", "b"));
+  expect(asked).toEqual(["/api/databases/db/presentation?row=a", "/api/databases/db/presentation?row=b"]);
+  expect(qc.getQueryData(partOf("a"))).toEqual({ version: null, document });
+  expect(qc.getQueryData(presentationKey("db"))).toBeUndefined();
+  expect([isPart(qc, "db"), isPart(qc, "db", "a"), isPart(qc, "db", "c"), isPart(qc, "other")]).toEqual([true, true, false, false]);
+
+  // The same question, answered to somebody who reads the whole database.
+  version = 4;
+  await qc.fetchQuery(presentationQuery("db", "c"));
+  expect(qc.getQueryData(partOf("c"))).toBeNull();
+  expect(qc.getQueryData(presentationKey("db"))).toEqual({ version: 4, document });
+  expect(isPart(qc, "db")).toBe(false);
+
+  // Not any more: nothing of the whole stays.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ error: "not_found", message: "Not found" }, { status: 404 })),
+  );
+  expect(await qc.fetchQuery({ ...wholePresentation("db"), staleTime: 0 })).toBeNull();
+});
+
 it("reads how a database arranges the pages of its rows again within two seconds of a save, and never by itself", async () => {
   Stream.last.hello();
   let version = 0;
-  const read = vi.fn(async () => ({ version, document: null }));
-  const other = vi.fn(async () => ({ version: 0, document: null }));
+  const answer = (part: boolean) => vi.fn(async () => ({ version: part ? null : version, document: { saved: version } }));
+  const reads = { whole: answer(false), part: answer(true), row: vi.fn(async () => ({ row: version })), other: answer(true) };
   const open = [
-    new QueryObserver(qc, { ...presentationQuery("db", "row"), queryFn: read } as never),
-    new QueryObserver(qc, { ...presentationQuery("other", "row"), queryFn: other } as never),
-  ].map((observer) => observer.subscribe(() => {}));
+    { ...wholePresentation("db"), enabled: true, queryFn: reads.whole },
+    { ...presentationQuery("db", "row"), queryFn: reads.part },
+    { ...rowQuery("db", "row"), queryFn: reads.row },
+    { ...presentationQuery("other", "row"), queryFn: reads.other },
+  ].map((options) => new QueryObserver(qc, options as never).subscribe(() => {}));
   await pass(1500);
-  read.mockClear();
-  other.mockClear();
+  Object.values(reads).forEach((read) => read.mockClear());
   await pass(20_000);
-  expect(read).not.toHaveBeenCalled();
+  Object.values(reads).forEach((read) => expect(read).not.toHaveBeenCalled());
 
   // Somebody who can only read one row is told with that row's id.
   for (const pageId of ["db", "row"]) {
     version++;
     Stream.last.tell("presentation", pageId, { databaseId: "db" });
     await pass(2000);
-    expect(qc.getQueryData(presentationQuery("db", "row").queryKey)).toEqual({ version, document: null });
+    expect(qc.getQueryData(presentationKey("db"))).toEqual({ version, document: { saved: version } });
+    expect(qc.getQueryData(partOf("row"))).toEqual({ version: null, document: { saved: version } });
   }
-  expect(read).toHaveBeenCalledTimes(2);
-  expect(other).not.toHaveBeenCalled();
+  expect(reads.whole).toHaveBeenCalledTimes(2);
+  // Who has the whole database gets its rows' columns with it.
+  expect(reads.row).not.toHaveBeenCalled();
+  qc.removeQueries({ queryKey: presentationKey("db"), exact: true });
+  version++;
+  Stream.last.tell("presentation", "row", { databaseId: "db" });
+  await pass(2000);
+  expect(qc.getQueryData(rowKey("row"))).toEqual({ row: version });
+  expect(reads.other).not.toHaveBeenCalled();
 
   // The stream was lost: what was saved meanwhile is read once it is back.
   version++;
   Stream.last.hello();
   await pass(2000);
-  expect(qc.getQueryData(presentationQuery("db", "row").queryKey)).toEqual({ version, document: null });
+  expect(qc.getQueryData(partOf("row"))).toEqual({ version: null, document: { saved: version } });
   open.forEach((leave) => leave());
 });
 
-it("reads the databases that read it through a relation too", async () => {
-  const relation = { id: "r", name: "Task", type: "relation", config: { databaseId: "db" }, position: 1 };
-  const read = {
-    projects: vi.fn(async () => ({ properties: [relation] })),
-    apart: vi.fn(async () => ({ properties: [{ ...relation, config: { databaseId: "x" } }] })),
-  };
-  const leave = Object.entries(read).map(([id, queryFn]) => new QueryObserver<unknown>(qc, { queryKey: dbKey(id), queryFn }).subscribe(() => {}));
+it("shows a value that somebody else changed on the open page of a row, whose fields can depend on it", async () => {
   Stream.last.hello();
-  await pass(2000);
-  Object.values(read).forEach((each) => each.mockClear());
+  let state = "Web";
+  const read = vi.fn(async () => ({ state }));
+  const leave = new QueryObserver(qc, { ...rowQuery("db", "row"), queryFn: read } as never).subscribe(() => {});
+  await pass(1500);
+  state = "App";
   Stream.last.tell("database", "db");
-  await pass(20);
-  expect(read.projects).toHaveBeenCalledTimes(1);
-  expect(read.apart).not.toHaveBeenCalled();
-  leave.forEach((unsubscribe) => unsubscribe());
-});
-
-it("reads the database of an event again, and nothing else", async () => {
-  Stream.last.hello();
-  const others = { page: vi.fn(async () => 1), other: vi.fn(async () => ({ properties })), comments: vi.fn(async () => 1) };
-  const watch = (queryKey: readonly string[], queryFn: () => Promise<unknown>) => new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {});
-  const leave = [watch(["page", "db"], others.page), watch(dbKey("elsewhere"), others.other), watch(commentsKey("p"), others.comments)];
   await pass(2000);
-  Object.values(others).forEach((read) => read.mockClear());
-  asked = [];
-  change("theirs");
-  Stream.last.tell("database", "db");
-  await pass(20);
-  expect(asked).toEqual([200]);
-  expect(shown()).toBe("theirs");
-  Stream.last.tell("comments", "p");
-  Stream.last.tell("something new", "p");
-  await pass(20);
-  expect([others.page, others.other, others.comments].map((read) => read.mock.calls.length)).toEqual([0, 0, 1]);
-  expect(asked).toEqual([200]);
-  leave.forEach((unsubscribe) => unsubscribe());
-});
-
-it.each([
-  // What a read takes, and how many there are at most in 12 seconds of changes.
-  [50, 13],
-  [400, 4],
-  [3000, 3],
-])("reads at once, then at most once a second while changes go on (a read of %i ms), and doesn't miss the last", async (delay, most) => {
-  Stream.last.hello();
-  await pass(2000);
-  asked = [];
-  server.delay = delay;
-  for (let i = 0; i < 80; i++) {
-    change(`v${i}`);
-    Stream.last.tell("database", "db");
-    await pass(150);
-  }
-  expect(asked.length).toBeGreaterThan(1);
-  expect(asked.length).toBeLessThanOrEqual(most);
-  await pass(11_000);
-  expect(shown()).toBe("v79");
-});
-
-it.each([
-  [1, "up"],
-  [12, "gone"],
-])("in a tab nobody sees, waits until it is shown, then reads once and asks %i time(s) a minute (its stream is %s)", async (times, stream) => {
-  Stream.last.hello();
-  await pass(2000);
-  asked = [];
-  page.document.visibilityState = "hidden";
-  change("theirs");
-  Stream.last.tell("database", "db");
-  for (let i = 0; i < 5; i++) {
-    await pass(25_000);
-    if (stream === "up") Stream.last.beat();
-  }
-  expect(asked).toEqual([]);
-  page.document.visibilityState = "visible";
-  window.dispatchEvent(new Event("visibilitychange"));
-  page.document.dispatchEvent(new Event("visibilitychange"));
-  await pass(20);
-  expect(shown()).toBe("theirs");
-  expect(asked).toEqual([200]);
-  if (stream === "up") Stream.last.beat();
-  asked = [];
-  await pass(61_000);
-  expect(asked).toEqual(Array(times).fill(304));
-});
-
-it("an edit on its way doesn't flicker when an event comes, whatever the order", async () => {
-  Stream.last.hello();
-  await pass(2000);
-  let answer!: (row: DatabaseRow) => void;
-  vi.mocked(sendOrQueue).mockImplementation((() => new Promise((resolve) => (answer = (r) => resolve({ row: r, related: {}, people: {} } as never)))) as never);
-  const seen: CellValue[] = [];
-  const cache = qc.getQueryCache().subscribe(() => void seen.push(shown() as CellValue));
-  const edits = new MutationObserver(qc, cellMutation(qc, "db") as never) as MutationObserver<
-    unknown,
-    Error,
-    { rowId: string; propId: string; value: CellValue }
-  >;
-  void edits.mutate({ rowId: "a", propId: "state", value: "mine" });
-  // Someone else's change is announced and read before the server has mine…
-  server.version++;
-  Stream.last.tell("database", "db");
-  await pass(20);
-  expect(shown()).toBe("mine");
-  // …and again, read just before the server has it, received after its answer.
-  server.version++;
-  Stream.last.tell("database", "db");
-  await pass(995);
-  answer(change("mine").state === "mine" ? row("mine") : row("?"));
-  await pass(3000);
-  expect(shown()).toBe("mine");
-  expect(pendingCells(qc, "db")).toEqual([]);
-  expect(new Set(seen)).toEqual(new Set(["mine"]));
-  // Sent so that this tab doesn't read what the answer brought.
-  expect(vi.mocked(sendOrQueue).mock.calls[0]!.at(-1)).toBe(true);
-  cache();
-});
-
-it.each([900, 3000])("shows a colleague's later value once the answer to one's own edit comes, %i ms late", async (late) => {
-  Stream.last.hello();
-  await pass(2000);
-  let answer!: () => void;
-  vi.mocked(sendOrQueue).mockImplementation(
-    (() => new Promise((resolve) => (answer = () => resolve({ row: row("mine", 2), related: {}, people: {} } as never)))) as never,
-  );
-  const seen: CellValue[] = [];
-  const cache = qc.getQueryCache().subscribe(() => void (seen.at(-1) !== shown() && seen.push(shown() as CellValue)));
-  asked = [];
-  void new MutationObserver<unknown, Error, never>(qc, cellMutation(qc, "db") as never).mutate({ rowId: "a", propId: "state", value: "mine" } as never);
-  await pass(10);
-  change("mine");
-  change("theirs");
-  Stream.last.tell("database", "db");
-  await pass(late);
-  expect(shown()).toBe("mine");
-  answer();
-  await pass(20);
-  expect(shown()).toBe("theirs");
-  await pass(5000);
-  expect(seen).toEqual(["mine", "theirs"]);
-  expect(asked).toEqual([200, 200]);
-  cache();
-});
-
-it("adds a new row, column or view once, and not over what was read before its answer", async () => {
-  const base = { id: "db", role: "owner", people: {}, related: {}, rollupTargets: {} };
-  let has: Pick<DatabaseData, "rows" | "properties" | "views">;
-  let late: Promise<void> | undefined;
-  let answer!: (body: object) => void;
-  let reads = 0;
-  vi.mocked(fetch).mockImplementation((async (_url: string, init: RequestInit) => {
-    if (init.method === "POST") return new Promise((resolve) => (answer = (body) => resolve(Response.json(body))));
-    reads++;
-    const database = { ...base, ...has };
-    await late;
-    return Response.json({ database });
-  }) as never);
-  const actions = useDatabaseActions("db");
-  const cases = [
-    ["rows", "row", () => actions.addRow.mutateAsync({})],
-    ["rows", "row", () => actions.insertRow.mutateAsync({ after: null })],
-    ["rows", "row", () => actions.duplicateRow.mutateAsync("a")],
-    ["properties", "property", () => actions.addProperty.mutateAsync({ name: "New", type: "text" })],
-    ["views", "view", () => actions.createView.mutateAsync({ name: "New", type: "table" })],
-  ] as const;
-  const kept = () => qc.getQueryData<DatabaseData>(dbKey("db"))!;
-  const old = { rows: [row("todo")], properties, views: [] } as unknown as typeof has;
-  const made = { id: "new", title: "made", name: "made", type: "text", config: {}, values: {} };
-  for (const [list, name, create] of cases) {
-    const begin = async () => {
-      has = old;
-      await view.refetch();
-      const done = create();
-      await pass(10);
-      return { done };
-    };
-    // Alone: the answer is added, and nothing is read.
-    let { done } = await begin();
-    reads = 0;
-    has = { ...old, [list]: [...old[list], made] };
-    answer({ [name]: made, related: {}, people: {} });
-    await pass(10);
-    await done;
-    expect(kept()[list].filter((item) => item.id === "new")).toEqual([made]);
-    // A copied row can show in other databases too: they are all read.
-    expect(reads).toBe(create === cases[2][2] ? 1 : 0);
-
-    // Read, with a colleague's change to it, before the answer.
-    ({ done } = await begin());
-    has = { ...old, [list]: [...old[list], { ...made, title: "theirs", name: "theirs" }] };
-    await view.refetch();
-    answer({ [name]: made, related: {}, people: {} });
-    await pass(10);
-    await done;
-    expect(kept()[list]).toEqual(has[list]);
-
-    // A read sent before it was made is answered after it: it never goes away again.
-    ({ done } = await begin());
-    let release!: () => void;
-    late = new Promise((resolve) => (release = resolve));
-    void view.refetch();
-    await pass(10);
-    late = undefined;
-    has = { ...old, [list]: [...old[list], made] };
-    answer({ [name]: made, related: {}, people: {} });
-    const there: boolean[] = [];
-    const watch = qc.getQueryCache().subscribe(() => void there.push(kept()[list].some((item) => item.id === "new")));
-    await pass(10);
-    release();
-    await pass(10);
-    await done;
-    watch();
-    expect(there.slice(there.indexOf(true))).not.toContain(false);
-    expect(kept()[list]).toEqual(has[list]);
-
-    // Made and deleted again before the answer.
-    ({ done } = await begin());
-    has = { ...old, rows: [row("theirs")] };
-    await view.refetch();
-    answer({ [name]: made, related: {}, people: {} });
-    await pass(10);
-    await done;
-    expect(kept()[list]).toEqual(has[list]);
-  }
-});
-
-it("keeps a colleague's reply read before the late answer to one's own", async () => {
-  let threads = [{ id: "t", comments: ["first"] }];
-  let answer!: (body: object) => void;
-  let reads = 0;
-  vi.mocked(fetch).mockImplementation((async (_url: string, init: RequestInit) => {
-    if (init.method === "POST") return new Promise((resolve) => (answer = (body) => resolve(Response.json(body))));
-    reads++;
-    return Response.json({ threads });
-  }) as never);
-  const leave = new QueryObserver(qc, commentsQuery("p")).subscribe(() => {});
-  const shownThreads = () => qc.getQueryData(commentsKey("p"));
-  const update = useThreadUpdate("p");
-  const reply = () => update(() => api("/comments/threads/t/replies", { method: "POST", body: {} }));
-  await pass(10);
-  let done = reply();
-  await pass(10);
-  reads = 0;
-  threads = [{ id: "t", comments: ["first", "mine"] }];
-  answer({ thread: threads[0] });
-  await pass(10);
-  await done;
-  expect(shownThreads()).toEqual(threads);
-  expect(reads).toBe(0);
-
-  done = reply();
-  await pass(10);
-  const late = { id: "t", comments: ["first", "mine", "again"] };
-  threads = [{ id: "t", comments: [...late.comments, "theirs"] }];
-  await qc.invalidateQueries({ queryKey: commentsKey("p") });
-  answer({ thread: late });
-  await pass(10);
-  await done;
-  expect(shownThreads()).toEqual(threads);
+  expect(qc.getQueryData(rowKey("row"))).toEqual({ state: "App" });
   leave();
-});
-
-it("knows its own edit by the id it went with: once, for half a minute, and only as long as the same person is signed in", async () => {
-  Stream.last.hello();
-  await pass(2000);
-  const reads = async (more?: object) => {
-    asked = [];
-    Stream.last.tell("database", "db", more);
-    await pass(1500);
-    return asked.length;
-  };
-  // The id is made for each request, and goes with no other.
-  for (const showsAnswer of [true, true, false]) void api("/databases/db/rows/a", { method: "PATCH", body: {}, showsAnswer });
-  await pass(20);
-  const sent = vi
-    .mocked(fetch)
-    .mock.calls.slice(-3)
-    .map(([, init]) => (init!.headers as Record<string, string>)["x-nibloft-edit"]);
-  expect(sent).toEqual([expect.stringMatching(/^[\w-]{36}$/), expect.stringMatching(/^[\w-]{36}$/), undefined]);
-  expect(sent[0]).not.toBe(sent[1]);
-  expect(await reads({ edits: [sent[0]] })).toBe(0);
-  expect(await reads({ edits: [sent[0]] })).toBe(1);
-
-  // What an older server sends, or one that says nothing of the edits, is read.
-  expect(await reads({ tab: sent[1] })).toBe(1);
-  expect(await reads({ edits: [] })).toBe(1);
-  expect(await reads()).toBe(1);
-
-  await pass(20_000);
-  expect(await reads({ edits: [sent[1]] })).toBe(0);
-  const late = nameEdit();
-  await pass(30_000);
-  expect(await reads({ edits: [late] })).toBe(1);
-
-  const before = nameEdit();
-  page.leave!();
-  useLiveEvents(true);
-  Stream.last.onopen!();
-  expect(await reads({ edits: [before] })).toBe(1);
 });

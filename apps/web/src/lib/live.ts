@@ -12,7 +12,7 @@ import { readerKeys } from "./reader";
 import { dispatchPluginLive } from "../plugins/registry";
 import { flush } from "./offline";
 import { dbKey } from "../database/hooks";
-import { presentationKey } from "../database/presentation";
+import { isPart, presentationKey } from "../database/presentation";
 import { commentsKey } from "../comments/queries";
 import { refreshClientPolicy } from "./client-policy";
 
@@ -108,6 +108,13 @@ function rereadDatabase(qc: QueryClient, id: string) {
   for (const [key, data] of qc.getQueriesData<DatabaseData>({ queryKey: ["database"], type: "active" }))
     if (data?.properties.some((p) => p.type === "relation" && p.config.databaseId === id)) ids.add(key[1] as string);
   for (const each of ids) void reread(qc, dbKey(each));
+  rereadRows(qc, id);
+}
+
+/** The rows of a database that are open as pages: what is above their text is read by itself. */
+function rereadRows(qc: QueryClient, databaseId: string) {
+  for (const { queryKey } of qc.getQueryCache().findAll({ queryKey: ["database-row"], type: "active", predicate: ({ meta }) => meta?.databaseId === databaseId }))
+    void reread(qc, queryKey);
 }
 
 export const refreshSharingViews = (qc: QueryClient) =>
@@ -211,6 +218,7 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
       forgetEdits();
       void reread(qc, ["database"]);
       void reread(qc, ["presentation"]);
+      void reread(qc, ["database-row"]);
       void reread(qc, ["comments"]);
     };
     const onError = () => {
@@ -239,7 +247,11 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
       // Not the page: only what it lists.
       else if (event.type === "database") {
         if (!isOwnEdit(event.edits)) rereadDatabase(qc, event.pageId);
-      } else if (event.type === "presentation") void reread(qc, presentationKey(event.databaseId));
+      } else if (event.type === "presentation") {
+        void reread(qc, presentationKey(event.databaseId));
+        // Which columns somebody gets who reads only some of the rows depends on it.
+        if (isPart(qc, event.databaseId)) rereadRows(qc, event.databaseId);
+      }
       else if (event.type === "comments") void reread(qc, commentsKey(event.pageId));
       // Annotations of a file changed: a reader showing it asks for what changed since its cursor (reader/annotations.ts).
       else if (event.type === "annotations")
