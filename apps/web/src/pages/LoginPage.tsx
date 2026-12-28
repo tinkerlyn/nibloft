@@ -2,7 +2,6 @@ import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   Link,
   useLocation,
-  useNavigate,
   useSearchParams,
 } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -23,7 +22,6 @@ export function LoginPage({ afterSignIn, ssoReturn, approvalContext, approvalCan
   approvalCancel?: ReactNode;
 } = {}) {
   const { refresh } = useSession();
-  const navigate = useNavigate();
   // After signing in, go back to the page that was asked for (e.g. a shared page link).
   const from = (useLocation().state as { from?: string } | null)?.from;
   const [form, setForm] = useState({ email: "", password: "" });
@@ -72,8 +70,8 @@ export function LoginPage({ afterSignIn, ssoReturn, approvalContext, approvalCan
 
   async function signedIn() {
     if (afterSignIn) return afterSignIn();
+    // Then the app is drawn and goes where the visitor was headed (App.tsx). A second redirect from here could cross that one.
     await refresh();
-    navigate(from && from !== "/login" ? from : "/", { replace: true });
   }
 
   async function submit(e: FormEvent) {
