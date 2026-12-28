@@ -35,7 +35,7 @@ import { byRowid, nextPosition, treeKinds } from "../pages.js";
 import { assertDocumentCreation, assertMayHaveChildren, assertPageTypeUnspecified } from "../page-types.js";
 import { createOfflineSurfaceRow, dispatchSurfaceRowCreation, offlineSurfaceCreate } from "../surface-creation.js";
 import { settleKeys } from "../item-keys.js";
-import { rowIdOfKey } from "../key-lookup.js";
+import { findByKey, rowIdOfKey } from "../key-lookup.js";
 import { parseItemKey } from "@nibloft/shared/row-keys";
 import { recheckRequest } from "../request-credentials.js";
 import { commitFileCellUploads, isFileCellCommit, prepareFileCellUpload } from "../file-cell-uploads.js";
@@ -329,7 +329,8 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   app.get<{ Params: { id: string }; Querystring: { q?: string } }>("/:id/rows/search", async (req) => {
     const user = requireUser(req);
     const { q } = parseBody(z.object({ q: z.string().max(500).default("") }), req.query);
-    const found = findRows(db, user.id, req.params.id, q);
+    const named = findByKey(db, user.id, q, { databaseId: req.params.id }).map(({ id }) => id);
+    const found = findRows(db, user.id, req.params.id, q, new Set(named));
     if (!found) throw notFound();
     return found;
   });

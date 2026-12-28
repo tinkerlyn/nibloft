@@ -263,7 +263,17 @@ describe.each([
     const row = (text: string) => emma.get(url(`/rows/${text}`));
     expect(ok(await row("app-1")).row.id).toBe(shared);
     const never = await row("WEB-9");
-    for (const text of ["WEB-2", "WEB-1"]) {
+    // With a part of the database, rows are offered to choose from only where access to a part is on.
+    const chosen = async (q: string) => {
+      const answer = await emma.get(url(`/rows/search?q=${q}`));
+      return on ? ok(answer).rows.map((r: { id: string }) => r.id) : answer.statusCode;
+    };
+    expect(await chosen("APP-1")).toEqual(on ? [shared] : 404);
+    for (const text of ["WEB-1", "WEB-2"]) expect(await chosen(text), text).toEqual(on ? [] : 404);
+    await share(web);
+    if (on) expect(await chosen("WEB-1")).toContain(shared);
+
+    for (const text of ["WEB-2", "WEB-9"]) {
       const answer = await row(text);
       expect([answer.statusCode, answer.body], text).toEqual([never.statusCode, never.body]);
     }
@@ -328,6 +338,19 @@ describe("search", () => {
     await add({}, "Row");
     const emma = await inviteUser(app, boris, { name: "Emma", email: "emma@example.com", password: "password-emma" });
     expect(await search("TASK-1", emma)).toEqual([]);
+  });
+});
+
+describe("the rows to choose from", () => {
+  it("are found by a former key too, typed in full", async () => {
+    await switchOn();
+    const rows = [await add({ [project]: [web] }, "First"), await add({ [project]: [web] }, "Second")];
+    await move(rows[1]!.id, mobile);
+    const chosen = async (q: string, database = items) =>
+      ok<{ rows: { id: string; key?: string }[] }>(await boris.get(url(`/rows/search?q=${q}`, database))).rows.map((r) => `${r.id}:${r.key}`);
+    expect(await chosen("web-2")).toEqual([`${rows[1]!.id}:APP-1`]);
+    expect(await chosen("WEB-9")).toEqual([]);
+    expect(await chosen("web-2", projects)).toEqual([]);
   });
 });
 

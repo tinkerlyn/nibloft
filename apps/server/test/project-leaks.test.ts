@@ -727,6 +727,20 @@ describe.each([
       expect((await tracker.assistant("E", "read_page", { pageId: keyOf(page.inA) })).body).toContain("Item of A");
     });
 
+    it("offers no row to choose for a key left behind in a project that isn't theirs", async () => {
+      const { page } = tracker;
+      const choose = (account: Account, q: string) => searched(tracker, account).get(`/api/databases/${page.items}/rows/search?q=${q}`);
+      for (const account of partial) {
+        const never = await choose(account, "A-999");
+        for (const key of [keyOf(page.inB), keyOf(page.moved, 0)]) {
+          const answer = await choose(account, key);
+          expect([answer.statusCode, answer.body], account).toEqual([never.statusCode, never.body]);
+        }
+      }
+      const found = ok(await tracker.client.T.get(`/api/databases/${page.items}/rows/search?q=${keyOf(page.moved, 0)}`)).rows;
+      expect(found.map(({ id }: { id: string }) => id)).toEqual([page.moved]);
+    });
+
     it("is unknown once the item left the project, or the share ended", async () => {
       const { page, column, client } = tracker;
       const key = keyOf(page.inA);

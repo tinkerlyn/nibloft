@@ -446,8 +446,15 @@ const FOUND_ROWS = 20;
 /**
  * The rows of a database whose title or present key (WEB-12) contains a text, as text filters compare it: the one with that
  * very title or key first, then those that begin with it, then in the order of the database. Null: this person can read none of it.
+ * `named`: the rows that the text is a key of, also a former one, as far as this person may know it (key-lookup.ts).
  */
-export function findRows(db: DbLike, userId: string, databaseId: string, text: string): { rows: FoundRow[]; more: boolean } | null {
+export function findRows(
+  db: DbLike,
+  userId: string,
+  databaseId: string,
+  text: string,
+  named: ReadonlySet<string> = new Set(),
+): { rows: FoundRow[]; more: boolean } | null {
   const access = databaseAccess(db, userId, databaseId);
   if (!access) return null;
   const wanted = filterText(text);
@@ -465,7 +472,10 @@ export function findRows(db: DbLike, userId: string, databaseId: string, text: s
   const keysOf = rowKeysFor(db, databaseId, canRead, wanted ? readable : rows.map(({ id }) => id));
   const ranks: (typeof rows)[] = [[], [], []];
   const rank = (text: string) => (text === wanted ? 0 : text.startsWith(wanted) ? 1 : text.includes(wanted) ? 2 : 3);
-  for (const row of rows) ranks[wanted ? Math.min(rank(filterText(row.title)), rank(filterText(keysOf(row.id).key ?? ""))) : 0]?.push(row);
+  for (const row of rows) {
+    const at = !wanted || named.has(row.id) ? 0 : Math.min(rank(filterText(row.title)), rank(filterText(keysOf(row.id).key ?? "")));
+    ranks[at]?.push(row);
+  }
   const found = ranks.flat();
   return {
     rows: found.slice(0, FOUND_ROWS).map((row) => {
