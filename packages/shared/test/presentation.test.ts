@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MOBILE_COMMAND_BATCH_MAX_BYTES } from "../src/mobile-commands.js";
 import {
+  canControl,
+  conditionHolds,
+  hiddenProperties,
   isKnownSection,
   PRESENTATION_MAX_BYTES,
   type PresentationDocument,
@@ -145,4 +148,44 @@ test("saving names the version it is based on, and can go back to the standard p
   assert(presentationInput.safeParse({ baseVersion: 3, document: null }).success);
   for (const input of [{ document: full }, { baseVersion: 1 }, { baseVersion: -1, document: null }, { baseVersion: 1, document: null, force: true }])
     assert(!presentationInput.safeParse(input).success);
+});
+
+test("a condition holds when the cell has one of its values, whatever the type of the column", () => {
+  const holds = (type: string, value: unknown, ...isAnyOf: string[]) => conditionHolds({ propertyId: "p", isAnyOf }, type, { p: value }, false);
+  assert(holds("select", "bug", "task", "bug"));
+  assert(!holds("select", "idea", "task", "bug"));
+  for (const type of ["multi_select", "relation", "person"]) {
+    assert(holds(type, ["a", "b"], "b", "c"));
+    assert(!holds(type, ["a"], "b"));
+    for (const empty of [[], null, undefined]) assert(!holds(type, empty, "a"));
+  }
+  for (const empty of [null, undefined, ""]) assert(!holds("status", empty, "a"));
+  // A box never ticked has no cell.
+  assert(holds("checkbox", true, "true"));
+  for (const off of [false, null, undefined]) {
+    assert(holds("checkbox", off, "false"));
+    assert(!holds("checkbox", off, "true"));
+  }
+});
+
+test("a column that is gone, or can't control anything, answers as the caller says", () => {
+  assert(!canControl("text") && !canControl("title") && !canControl("formula") && canControl("select"));
+  for (const type of [undefined, "text"])
+    for (const gone of [true, false]) assert.equal(conditionHolds({ propertyId: "p", isAnyOf: ["bug"] }, type, { p: "bug" }, gone), gone);
+});
+
+test("a condition hides its own column only, and never the title", () => {
+  const columns = [
+    { id: "name", type: "title" },
+    { id: "type", type: "select" },
+    { id: "severity", type: "select" },
+    { id: "constructor", type: "text" },
+  ];
+  const document = { properties: { severity: when, name: when, lost: when } };
+  assert.deepEqual([...hiddenProperties(document, columns, { type: "idea" })], ["severity"]);
+  assert.deepEqual([...hiddenProperties(document, columns, { type: "bug" })], []);
+  assert.deepEqual([...hiddenProperties(null, columns, {})], []);
+  const without = columns.filter(({ id }) => id !== "type");
+  assert.deepEqual([...hiddenProperties(document, without, {})], []);
+  assert.deepEqual([...hiddenProperties(document, without, {}, false)], ["severity"]);
 });

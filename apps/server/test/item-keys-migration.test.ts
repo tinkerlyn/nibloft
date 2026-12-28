@@ -8,6 +8,7 @@ import { createSession, SESSION_COOKIE } from "../src/auth/sessions.js";
 import { loadConfig } from "../src/config.js";
 import { openDb } from "../src/db/index.js";
 import { Client } from "./helpers.js";
+import { addMobileMigrations } from "./old-migrations.js";
 
 const migrations = fileURLToPath(new URL("../migrations", import.meta.url));
 const tag = "0096_item_keys";
@@ -29,7 +30,7 @@ function olderMigrations() {
   fs.mkdirSync(path.join(old, "meta"), { recursive: true });
   for (const entry of entries) fs.copyFileSync(path.join(migrations, `${entry.tag}.sql`), path.join(old, `${entry.tag}.sql`));
   fs.writeFileSync(path.join(old, "meta/_journal.json"), JSON.stringify({ ...journal, entries }));
-  fs.symlinkSync(path.join(migrations, "mobile"), path.join(old, "mobile"), "dir");
+  addMobileMigrations(old, entries);
   return old;
 }
 

@@ -2,6 +2,7 @@ import type { MobileCaptureCommand } from "../reuse/capture";
 import type { SendFilePage } from "../file/queue";
 import type { CoverDraft, PrepareCover } from "../page-actions/covers";
 import type { PageActionCapability } from "../page-actions/commands";
+import type { PresentationCommand } from "../database/presentation/command";
 import type { ViewCommand, ViewTarget } from "../database/view-config/command";
 import type { DatabaseViewInfo } from "../reuse/database";
 import type { RequestOptions } from "../connection/client";
@@ -43,7 +44,7 @@ export type ChangesRequest = CatalogProjection & {
 } & ({ watermark: MobileCatalogWatermark } | { cursor: MobileChangeCursor });
 
 export type PropertyCommand = Extract<MobileDatabaseCommand, { type: "property.create" | "property.update" }>;
-export type JournalCommand = MobileCommand | MobileSidebarCommand | MobilePageCommand | MobileGalleryCommand | MobilePersonalCommand | PropertyCommand | ViewCommand;
+export type JournalCommand = MobileCommand | MobileSidebarCommand | MobilePageCommand | MobileGalleryCommand | MobilePersonalCommand | PropertyCommand | ViewCommand | PresentationCommand;
 export type CommandDraft = JournalCommand extends infer C ? (C extends JournalCommand ? Omit<C, "id"> : never) : never;
 export type CommandContext = { session: string; generation: string };
 export type RowCommandWrite<T extends "row.create" | "row.setCells"> = {
@@ -149,7 +150,7 @@ export interface SyncTransport {
   supportsGallery?(nested?: boolean): boolean;
   checkGalleryAccess?(session: string, nested?: boolean): Promise<"no_permission" | "gallery_unavailable" | undefined>;
   commands(
-    input: { incarnation: string; commands: (MobileCommand | MobileSidebarCommand | MobilePageCommand | MobileGalleryCommand | PropertyCommand | ViewCommand)[] },
+    input: { incarnation: string; commands: (MobileCommand | MobileSidebarCommand | MobilePageCommand | MobileGalleryCommand | PropertyCommand | ViewCommand | PresentationCommand)[] },
     session?: string,
     guard?: Pick<RequestOptions, "beforeSend">,
   ): Promise<CommandResults>;
@@ -185,6 +186,7 @@ export interface SyncTransport {
   revalidateCellSupport?(): Promise<unknown>;
   propertyRevision?(databaseId: string, id: string, session: string, signal?: AbortSignal, beforeSend?: RequestOptions["beforeSend"]): Promise<MobileCommandTarget & { incarnation: string }>;
   supportsViewCommands?(): boolean;
+  presentationRevision?(databaseId: string, session: string): Promise<MobileCommandTarget & { incarnation: string }>;
   viewRevisions?(target: ViewTarget, session: string): Promise<MobileCommandTarget & { incarnation: string }>;
   catalogRevisions?(ids: string[], session: string): Promise<ReturnType<typeof mobileCatalogRevisionsSchema.parse>>;
   trash?(cursor: MobileCatalogTrashPage["cursor"], session: string): Promise<MobileCatalogTrashPage>;

@@ -99,6 +99,8 @@ The owning area names the device contract, where one exists. For outside routes,
 | `HEAD` | `/api/databases/:id/export` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET` | `/api/databases/:id/export` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `POST` | `/api/databases/:id/import` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
+| `HEAD` | `/api/databases/:id/presentation` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
+| `GET`, `PUT` | `/api/databases/:id/presentation` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/databases/:id/properties` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET`, `POST` | `/api/databases/:id/properties` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `DELETE`, `PATCH` | `/api/databases/:id/properties/:propId` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |

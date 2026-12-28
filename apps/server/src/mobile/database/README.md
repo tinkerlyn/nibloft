@@ -9,7 +9,7 @@ A device can mirror one database, one linked placement, or one shared row. Disco
 | `GET` | `/api/mobile/v1/database/people` | Database | Device | Yes | The person picker's directory, with the rights of the browser's `GET /api/users`. |
 | `GET` | `/api/mobile/v1/database/membership` | Database | Device | Yes | Rows and order of up to eight saved views, with the database read check of the projection. |
 
-Both routes take `databaseId`. Add `rowId` for the one-row projection. It contains the column schema and the single row. Add the pair `pageId` and `blockId` for one linked placement, with no `rowId`. The placement uses its own views. A placement whose views have never been saved inherits the first source view. The inherited flag tells the client that this view has no placement-specific ID yet. Reading a placement requires read access to both pages and creates no views. Use each placement's own selector for offline mirroring.
+Both routes take `databaseId`. Add `rowId` for the one-row projection. It contains the column schema and the single row. Add the pair `pageId` and `blockId` for one linked placement, with no `rowId`. The placement uses its own views. A placement whose views have never been saved inherits the first source view. The inherited flag tells the client that this view has no placement-specific ID yet. Reading a placement requires read access to both pages and creates no views. Every copy also has one `presentation` frame, which says how the pages of the rows are arranged: `document` is null for the standard page, and `version` is null in a one-row copy for somebody who can't read the database, whose document leaves out what they can't read. Use each placement's own selector for offline mirroring.
 
 ## Person picker directory
 

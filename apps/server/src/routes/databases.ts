@@ -19,6 +19,7 @@ import {
   viewOwnerSchema,
   type DatabaseData,
 } from "@nibloft/shared";
+import { presentationInput } from "@nibloft/shared/presentation";
 import { setPropertyMeaningInput } from "@nibloft/shared/property-meanings";
 import { and, eq, inArray, isNull, max } from "drizzle-orm";
 import { databaseProperties, pages } from "../db/schema.js";
@@ -73,6 +74,7 @@ import {
 } from "../row-creation.js";
 import { creationReceipt, declaredPageType, findCreation, readCreationKey, recordCreation } from "../page-creation.js";
 import { publishedViewIds } from "../public-views.js";
+import { presentationFor, readPresentation, savePresentation } from "../presentations.js";
 import { setPropertyMeaning } from "../property-meanings.js";
 import { setStructure } from "../subitems.js";
 import { mobileRowTemplateReceipt } from "../mobile/parity/content-admin/templates.js";
@@ -158,7 +160,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   app.get<{ Params: { id: string }; Querystring: { page?: string; block?: string } }>("/:id", async (req, reply) => {
     requireUser(req);
     const owner = req.query.page && req.query.block ? parseBody(viewOwnerSchema, { pageId: req.query.page, blockId: req.query.block }) : undefined;
-    const { version, database } = await app.reads.member(
+    const { version, database, presentation } = await app.reads.member(
       req,
       (userId) => ({ ...requireDatabase(db, userId, req.params.id, "viewer"), host: owner && requirePageRole(db, userId, owner.pageId, "viewer") }),
       ({ page, role, host }, userId) => {
@@ -171,16 +173,19 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         // Whoever may change the views is told which ones a public link shows.
         const publicViews = atLeast(role, "editor") || linked?.canEditViews ? publishedViewIds(db, page.id, linked) : [];
         if (publicViews.length) version = `${version.slice(0, -1)}:${createHash("sha1").update(publicViews.join()).digest("base64url").slice(0, 10)}"`;
+        // Sent along, so that the first row opened from a table doesn't wait for another request.
+        const presentation = presentationFor(db, userId, page.id, true);
+        if (presentation.version) version = `${version.slice(0, -1)}:${presentation.version}"`;
         if (req.headers["if-none-match"] === version) return { version };
         const database = { ...loadDatabase(db, page, role, canRead, linked), ...(publicViews.length && { publicViews }) };
         // Formulas that took too long this time may not the next: the answer isn't one to keep.
-        return { version: formulasWithheld() === "long" ? undefined : version, database };
+        return { version: formulasWithheld() === "long" ? undefined : version, database, presentation };
       },
       { without: TABLE_WITHOUT },
     );
     reply.header("cache-control", "private, no-cache");
     if (version) reply.header("etag", version);
-    return database ? { database } : reply.code(304).send();
+    return database ? { database, presentation } : reply.code(304).send();
   });
 
   // Rows filtered and sorted (by a view's settings, or by the ones given), a page at a time. For the API.
@@ -315,6 +320,18 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       },
       guard,
     );
+  });
+
+  // How the pages of the rows are arranged. `row`: for somebody who may read that row and not the database.
+  app.get<{ Params: { id: string }; Querystring: { row?: string } }>("/:id/presentation", async (req) => {
+    const { row } = req.query;
+    return readPresentation(db, requireUser(req).id, req.params.id, typeof row === "string" ? row : undefined);
+  });
+
+  app.put<{ Params: { id: string } }>("/:id/presentation", async (req) => {
+    const user = requireUser(req);
+    const input = parseBody(presentationInput, req.body);
+    return db.transaction((tx) => savePresentation(tx, user.id, req.params.id, input), { behavior: "immediate" });
   });
 
   app.get<{ Params: { id: string; rowId: string } }>("/:id/rows/:rowId", async (req) =>

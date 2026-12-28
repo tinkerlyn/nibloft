@@ -44,6 +44,9 @@ the archive. A [backup of the instance](DEPLOYMENT.md#verified-instance-backup-a
 What a column is for ("One entry only" and its use by a feature) is not in the archive either: an imported database has
 the columns and values without it.
 
+How the pages of a database's rows are arranged is not in the archive either, nor in a ZIP export: after an import they
+are standard pages. A backup of the instance has it.
+
 ## Who can refuse it
 
 The account, instance and current team membership policies can each disable `personalBackups`. One team that disables it

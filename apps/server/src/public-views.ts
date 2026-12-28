@@ -29,6 +29,7 @@ import {
   type ViewFilter,
   type ViewOwner,
 } from "@nibloft/shared";
+import { hiddenProperties } from "@nibloft/shared/presentation";
 import type { ProseMirrorNode } from "./collab.js";
 import type { Db, DbLike } from "./db/index.js";
 import { databaseViews, pages, publicLinks, users } from "./db/schema.js";
@@ -39,6 +40,7 @@ import {
   columnsToCompute,
   databaseVersion,
   enrichRows,
+  getRowPage,
   listProperties,
   listRowPages,
   listViews,
@@ -50,6 +52,7 @@ import {
 import { inTurn, turnNow } from "./formula-turns.js";
 import { getPageMeta, listDescendants, type PageMeta } from "./pages.js";
 import { getChain, getPageRole, isTrashed, pageRolesForReaders, roleFromChain, type ChainEntry } from "./permissions.js";
+import { storedPresentation } from "./presentations.js";
 import { featureAllowed, featureSetting } from "./sharing-policy.js";
 import { inlineSyncedBlocks, shows } from "./synced-blocks.js";
 
@@ -476,11 +479,50 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
     return owner;
   };
 
+  const documents = new Map<string, ReturnType<typeof storedPresentation>["document"]>();
+  const documentOf = (databaseId: string) => {
+    let document = documents.get(databaseId);
+    if (document === undefined) documents.set(databaseId, (document = storedPresentation(db, databaseId).document));
+    return document;
+  };
+  /**
+   * Columns that the presentation document hides on a row (its conditions). Unlike in the app they are not sent, nor read by
+   * the formulas and rollups that are. `values`: the cells as they are stored, before what visitors can't see is taken out.
+   */
+  const hiddenOf = (databaseId: string, properties: DatabaseProperty[], values: DatabaseRow["values"]): ReadonlySet<string> =>
+    hiddenProperties(documentOf(databaseId), properties, values, false);
+  const concealIn =
+    (sourceId: string): ProjectRow =>
+    (row, properties, databaseId = sourceId) => {
+      for (const id of hiddenOf(databaseId, properties, row.values)) row.values[id] = null;
+      projectRow(row, properties, databaseId);
+    };
+
   /** Columns published of a row, or null for all of them (whole databases, and a row shared by its own link that shows them). */
   const columnsOf = (databaseId: string, rowId: string): ReadonlySet<string> | null => {
-    if (whole(databaseId)) return null;
-    if (rowId === link.pageId) return getPageMeta(db, rowId)?.propertiesView === "hidden" ? new Set() : null;
-    return rowsIn(databaseId).get(rowId) ?? new Set();
+    // Asked for each file on a row: worked out once.
+    const known = columnsAtRows.get(rowId);
+    if (known !== undefined) return known;
+    const columns = columnsAt(databaseId, rowId);
+    columnsAtRows.set(rowId, columns);
+    return columns;
+  };
+  const columnsAtRows = new Map<string, ReadonlySet<string> | null>();
+  const columnsAt = (databaseId: string, rowId: string): ReadonlySet<string> | null => {
+    const columns = whole(databaseId)
+      ? null
+      : rowId !== link.pageId
+        ? (rowsIn(databaseId).get(rowId) ?? new Set<string>())
+        : getPageMeta(db, rowId)?.propertiesView === "hidden"
+          ? new Set<string>()
+          : null;
+    // The row and its columns are read only when there is a document.
+    if (columns?.size === 0 || !documentOf(databaseId)) return columns;
+    const page = getRowPage(db, databaseId, rowId);
+    if (!page) return columns;
+    const all = listProperties(db, databaseId);
+    const hidden = hiddenOf(databaseId, all, toRow(page, all).values);
+    return hidden.size ? new Set([...(columns ?? all.map((p) => p.id))].filter((id) => !hidden.has(id))) : columns;
   };
 
   // Relations, rollups and formulas count published rows only.
@@ -517,7 +559,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
     const all = listProperties(db, databaseId);
     const columns = columnsOf(databaseId, page.id);
     const row = toRow(page, all);
-    const { related, rollupTargets } = enrichRows(db, all, [row], canRead, { project: projectRow });
+    const { related, rollupTargets } = enrichRows(db, all, [row], canRead, { project: concealIn(databaseId) });
     const properties = all.filter(
       (p) => (!columns || columns.has(p.id)) && (page.propertiesView !== "filled" || p.type === "title" || cellHasValue(p, row.values[p.id])),
     );
@@ -550,16 +592,17 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
       .filter((r) => !allowed || (inViews.has(r.id) && allowed.has(r.id)))
       .map((r) => toRow(r, all));
     if (views.some(({ view }) => view.type === "gallery")) addImagePreviews(db, rows);
-    const { related, rollupTargets } = enrichRows(db, all, rows, canRead, { project: projectRow });
+    const hidden = new Map(rows.map((row) => [row.id, hiddenOf(meta.id, all, row.values)]));
+    const { related, rollupTargets } = enrichRows(db, all, rows, canRead, { project: concealIn(meta.id) });
     for (const row of rows) {
       row.createdBy = null;
       if (!allowed) {
-        row.values = only(row.values, () => true);
+        row.values = only(row.values, (id) => !hidden.get(row.id)!.has(id));
         continue;
       }
       // When a row was made and changed are columns too: told only by those.
       row.createdAt = row.updatedAt = "";
-      row.values = only(row.values, (id) => inViews.get(row.id)!.has(id) && allowed.get(row.id)!.has(id));
+      row.values = only(row.values, (id) => inViews.get(row.id)!.has(id) && allowed.get(row.id)!.has(id) && !hidden.get(row.id)!.has(id));
     }
     const columns = columnsIn(properties, rows);
     // A board has a column for each option, those without a row too.

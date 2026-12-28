@@ -14,6 +14,7 @@ import type { SearchFilters } from "../reuse/search";
 import { SavedSearches } from "../library/savedSearches";
 import { LibraryLinkSync } from "../library/links";
 import type { BeforeSend } from "../database/model/types";
+import type { PresentationDraft } from "../database/presentation/command";
 import type { PropertyRevisionReader } from "../database/schema/projection";
 import { TIMER_COMMENT_LIMIT, timerLogLongEnough, trackerFieldsReady, trackerFieldsSchema, validateTimerReview } from "../reuse/timer";
 import type { TimerLogReview } from "../plugins/timer/tracking/model";
@@ -680,6 +681,7 @@ export class SyncEngine {
       command.type === "form.submit" ||
       command.type === "property.create" ||
       command.type === "property.update" ||
+      command.type === "presentation.update" ||
       command.type.startsWith("automation.") ||
       isTimerCommand(command) ||
       isInboxCommand(command)
@@ -833,7 +835,7 @@ export class SyncEngine {
   ) {
     if (this.frozen) return Promise.reject(new Error("Finish account recovery before editing."));
     if (command.type === "gallery.create") return Promise.reject(new ConnectionError("cancelled"));
-    if (isViewCommand(command)) return Promise.reject(new Error("Review view changes in the database model."));
+    if (isViewCommand(command) || command.type === "presentation.update") return Promise.reject(new Error("Review this change in the database model."));
     if (isSidebarCommand(command) && !this.services.transport.supportsSidebarCommands?.()) {
       return Promise.reject(new Error("Page commands are unavailable on this server."));
     }
@@ -1342,6 +1344,19 @@ export class SyncEngine {
       const queue = (draft: ViewDraft, effect: LocalEffect, context: CommandContext, supersedes?: string) =>
         enqueueIn(tx, services, draft, effect, context, supersedes, guard);
       return yield* plan(tx, queue);
+    });
+  }
+
+  enqueuePresentation<T>(
+    plan: (tx: WriteTransaction, queue: (draft: PresentationDraft, effect: LocalEffect, context: CommandContext, supersedes?: string) => Task<string>) => Task<T>,
+  ) {
+    const { replica, services } = this;
+    const guard = () => {
+      if (this.frozen || replica.restoredFromBackup) throw new Error("Refresh the account before editing.");
+    };
+    return replica.write(function* (tx) {
+      guard();
+      return yield* plan(tx, (draft, effect, context, supersedes) => enqueueIn(tx, services, draft, effect, context, supersedes, guard));
     });
   }
 
@@ -2159,6 +2174,8 @@ export class SyncEngine {
           try {
             const target = isViewCommand(entry.command)
               ? await this.services.transport.viewRevisions?.(entry.command.payload, session)
+              : entry.command.type === "presentation.update"
+                ? await this.services.transport.presentationRevision?.(id, session)
               : entry.command.type === "property.update"
                 ? await this.services.transport.propertyRevision?.(entry.command.payload.databaseId, id, session)
                 : await reader.revisions(id, session);

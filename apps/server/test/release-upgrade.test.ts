@@ -334,7 +334,17 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
     expect(rows.map(({ title }) => title)).toEqual(expect.arrayContaining(["Power company", "Water company"]));
   });
 
-  it("continues every iPad where it was, without a reset or a second effect of a command it repeats", async () => {
+  it("shows the pages of every database's rows as before: none has an arrangement yet, and each can get one", async () => {
+    const admin = browser("admin");
+    const path = `/api/databases/${pages.invoices}/presentation`;
+    expect(ok(await admin.get(path))).toEqual({ version: 0, document: null });
+    expect(app.db.$client.prepare("SELECT count(*) FROM database_presentations").pluck().get()).toBe(0);
+    const document = { format: 1, layouts: [], properties: {} };
+    expect(ok(await admin.put(path, { baseVersion: 0, document }))).toEqual({ version: 1, document });
+    app.db.$client.prepare("DELETE FROM database_presentations").run();
+  });
+
+  it("continues every iPad where it was, but for its copies of databases, and without a second effect of a command it repeats", async () => {
     const { incarnation } = readSidecar(upgraded.sidecar);
     expect(incarnation).toBe(readSidecar(fs.readFileSync(path.join(release, "nibloft.db.mobile-generation"), "utf8")).incarnation);
     for (const name of ["admin", "alice", "reader", "guest"] as const) {
@@ -356,14 +366,18 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
     const changed = ok(await anon().post(`${mobile}/documents/changes`, { incarnation: document.incarnation, documents: [{ id, sequence }] }, auth));
     expect(JSON.stringify(changed)).not.toContain("reset");
     expect(ok(await anon().request("GET", `${mobile}/documents/snapshot?id=${id}`, undefined, auth)).update).toBe(document.update);
-    ok(
-      await anon().request(
-        "GET",
-        `${mobile}/database/changes?${new URLSearchParams({ databaseId: pages.invoices, generation: facts.rows.generation, position: facts.rows.position })}`,
-        undefined,
-        auth,
-      ),
-    );
+    // Copies of databases got a new kind of frame since: the iPad starts them again, once.
+    const copy = (mode: string, at = {}) =>
+      anon().request("GET", `${mobile}/database/${mode}?${new URLSearchParams({ databaseId: pages.invoices, ...at })}`, undefined, auth);
+    const continued = await copy("changes", { generation: facts.rows.generation, position: facts.rows.position });
+    expect(continued.json()).toMatchObject({ error: "database_projection_reset", reason: "projection_unavailable" });
+    const again = ok(await copy("projection"));
+    expect(again.changes).toContainEqual({
+      op: "upsert",
+      key: "presentation",
+      frame: { type: "presentation", databaseId: pages.invoices, version: 0, document: null },
+    });
+    ok(await copy("changes", { generation: again.cursor.generation, position: again.cursor.position }));
     expect(ok(await browser("admin").get(`/api/pages/${notebook.page}/surface`)).epoch.incarnation).toBe(document.incarnation);
 
     ok(await browser("admin").patch(`/api/pages/${pages.child}`, { title: "Renamed since" }));

@@ -18,7 +18,7 @@ export function compareDatabaseWatermark(left: MobileDatabaseWatermark, right: M
   return BigInt(left.seq) < BigInt(right.seq) ? -1 : BigInt(left.seq) > BigInt(right.seq) ? 1 : 0;
 }
 
-const kinds = new Set(["schema", "view", "row", "relatedSchema", "relatedRow", "person"]);
+const kinds = new Set(["schema", "view", "row", "relatedSchema", "relatedRow", "person", "presentation"]);
 
 function readChange(value: unknown): MobileDatabaseChange {
   const change = record(value);
@@ -49,6 +49,14 @@ function readChange(value: unknown): MobileDatabaseChange {
       break;
     case "person":
       if (typeof frame.id !== "string" || typeof frame.name !== "string") throw invalidProjection();
+      break;
+    case "presentation":
+      if (
+        typeof frame.databaseId !== "string" ||
+        (frame.version !== null && !(Number.isSafeInteger(frame.version) && Number(frame.version) >= 0)) ||
+        (frame.document !== null && !Array.isArray(record(frame.document).layouts))
+      )
+        throw invalidProjection();
       break;
     case "view":
       if (typeof record(frame.view).id !== "string" || !record(frame.view).config) throw invalidProjection();

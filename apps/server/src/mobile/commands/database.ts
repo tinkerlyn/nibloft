@@ -13,6 +13,7 @@ import {
   type MobileCommandRevisionQuery,
   type MobileCommand,
 } from "@nibloft/shared";
+import { presentationInput } from "@nibloft/shared/presentation";
 import { isDeepStrictEqual } from "node:util";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import {
@@ -31,6 +32,7 @@ import type { DbLike } from "../../db/index.js";
 import { databaseProperties, databaseViews, pages } from "../../db/schema.js";
 import { HttpError, notFound } from "../../http.js";
 import { assertUnlocked } from "../../locks.js";
+import { savePresentation, storedPresentation } from "../../presentations.js";
 import { setPropertyMeaning } from "../../property-meanings.js";
 import { placeRow, prepareRowEdit, requireDatabase, requireRow, writeRowEdit } from "../../row-creation.js";
 import { MAX_PROPERTIES, MAX_ROWS, MAX_VIEWS } from "../database/limits.js";
@@ -136,6 +138,12 @@ function orderState({ tx, revisions }: StateContext, id: string) {
   };
 }
 
+// The device has the document from its copy, so the field only holds the version that its revision stands for.
+function presentationState({ tx, revisions }: StateContext, id: string) {
+  const { version } = storedPresentation(tx, id);
+  return { version, ...revisions.exact(id, ["presentation"], 0, { presentation: { value: version, version } }) };
+}
+
 function positionState({ tx, revisions }: StateContext, { id, databaseId }: Scoped) {
   const row = tx
     .select({ position: pages.position, props: pages.props, createdAt: pages.createdAt })
@@ -185,7 +193,7 @@ export function databaseCommandRevision(ctx: StateContext, query: RevisionQuery)
     return state.snapshot();
   }
   requireStructure(ctx, query.id);
-  return orderState(ctx, query.id).snapshot();
+  return (query.kind === "presentation" ? presentationState : orderState)(ctx, query.id).snapshot();
 }
 
 function currentCreation(ctx: StateContext, saved: CreateReceipt) {
@@ -458,6 +466,18 @@ export const databaseHandlers: DatabaseHandlers = {
     });
     recordDatabaseReceipt(ctx, command.id, id, false);
     return orderState(ctx, id).snapshot();
+  },
+  "presentation.update": (ctx, command) => {
+    const { tx, actor, revisions, dependency } = ctx;
+    const { databaseId: id } = command.payload;
+    requireStructure(ctx, id);
+    const { success, data: document } = presentationInput.shape.document.safeParse(command.payload.document);
+    if (!success) throw invalidCommand();
+    const state = presentationState(ctx, id);
+    state.compare(revisions.bases({ ...command, payload: { id } }, dependency), ["presentation"]);
+    savePresentation(tx, actor.userId, id, { baseVersion: state.version, document });
+    recordDatabaseReceipt(ctx, command.id, id, false);
+    return presentationState(ctx, id).snapshot();
   },
   "row.move": (ctx, command) => {
     const { tx, actor, revisions, dependency } = ctx;

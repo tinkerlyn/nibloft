@@ -1583,6 +1583,8 @@ export const es: Catalogue = {
   "error.unknownOption": "Opción desconocida para «{name}».",
   "error.unknownPerson": "Persona desconocida para «{name}».",
   "error.personUnavailable": "Una persona elegida para «{name}» ya no se puede elegir aquí. Elige a otra persona.",
+  "error.presentationChanged": "Alguien cambió la disposición de estas páginas mientras tanto. Carga su versión antes de guardar la tuya.",
+  "error.presentationReference": "La disposición menciona algo que no existe en esta base de datos. Vuelve a cargarla y elige de nuevo.",
   "error.unknownProperty": "Columna desconocida.",
   "error.unknownRow": "Fila desconocida para «{name}».",
   "error.unknownSetting": "Ajuste desconocido: {key}.",

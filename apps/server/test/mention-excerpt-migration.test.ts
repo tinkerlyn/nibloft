@@ -9,6 +9,7 @@ import { makeTestTempDir, removeTestTempDirSync } from "../../../scripts/test-te
 import { writeInitialContent } from "../src/collab.js";
 import { openDb } from "../src/db/index.js";
 import { listPageMentions } from "../src/mentions.js";
+import { addMobileMigrations } from "./old-migrations.js";
 
 const migrations = fileURLToPath(new URL("../migrations", import.meta.url));
 const excerptMigration = "0066_mention_excerpt_source";
@@ -23,7 +24,7 @@ function migrationFolder(dir: string, entries: typeof oldEntries) {
   fs.mkdirSync(path.join(dir, "meta"), { recursive: true });
   for (const { tag } of entries) fs.copyFileSync(path.join(migrations, tag + ".sql"), path.join(dir, tag + ".sql"));
   fs.writeFileSync(path.join(dir, "meta/_journal.json"), JSON.stringify({ ...journal, entries }));
-  fs.symlinkSync(path.join(migrations, "mobile"), path.join(dir, "mobile"), "dir");
+  addMobileMigrations(dir, entries);
   return dir;
 }
 

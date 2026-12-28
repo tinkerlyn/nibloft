@@ -3,6 +3,7 @@ import type { CellValue, DatabaseData, DatabaseRow } from "@nibloft/shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { commentsKey, commentsQuery, useThreadUpdate } from "../src/comments/queries";
 import { api } from "../src/lib/api";
+import { keepPresentation, presentationQuery } from "../src/database/presentation";
 import { cellMutation, databaseQuery, dbKey, pendingCells, useDatabaseActions } from "../src/database/hooks";
 import { useLiveEvents } from "../src/lib/live";
 import { nameEdit, useChangePolling } from "../src/lib/live-stream";
@@ -189,6 +190,52 @@ it("takes a stream that fell silent for lost: often again, and a new stream", as
   older.onopen!();
   await pass(180_000);
   expect(Stream.last).toBe(older);
+});
+
+it("has the arrangement of the rows' pages with the database, and never takes an older one for a newer", async () => {
+  const at = (version: number) => ({ version, document: null });
+  const kept = () => qc.getQueryData(presentationQuery("db", "row").queryKey);
+  keepPresentation(qc, "db", at(2));
+  expect(kept()).toEqual(at(2));
+  keepPresentation(qc, "db", at(1));
+  expect(kept()).toEqual(at(2));
+  const answer = { database: qc.getQueryData(dbKey("db")), presentation: at(3) };
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(answer)));
+  await qc.refetchQueries({ queryKey: dbKey("db") });
+  expect(kept()).toEqual(at(3));
+});
+
+it("reads how a database arranges the pages of its rows again within two seconds of a save, and never by itself", async () => {
+  Stream.last.hello();
+  let version = 0;
+  const read = vi.fn(async () => ({ version, document: null }));
+  const other = vi.fn(async () => ({ version: 0, document: null }));
+  const open = [
+    new QueryObserver(qc, { ...presentationQuery("db", "row"), queryFn: read } as never),
+    new QueryObserver(qc, { ...presentationQuery("other", "row"), queryFn: other } as never),
+  ].map((observer) => observer.subscribe(() => {}));
+  await pass(1500);
+  read.mockClear();
+  other.mockClear();
+  await pass(20_000);
+  expect(read).not.toHaveBeenCalled();
+
+  // Somebody who can only read one row is told with that row's id.
+  for (const pageId of ["db", "row"]) {
+    version++;
+    Stream.last.tell("presentation", pageId, { databaseId: "db" });
+    await pass(2000);
+    expect(qc.getQueryData(presentationQuery("db", "row").queryKey)).toEqual({ version, document: null });
+  }
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(other).not.toHaveBeenCalled();
+
+  // The stream was lost: what was saved meanwhile is read once it is back.
+  version++;
+  Stream.last.hello();
+  await pass(2000);
+  expect(qc.getQueryData(presentationQuery("db", "row").queryKey)).toEqual({ version, document: null });
+  open.forEach((leave) => leave());
 });
 
 it("reads the databases that read it through a relation too", async () => {

@@ -1,5 +1,6 @@
 import { mobileCommandRevisionSchema } from "../../reuse/contracts";
 import { mobileDatabaseMembershipSchema, mobileDatabaseMembershipTag, mobileDatabasePeopleSchema } from "../../reuse/database";
+import { presentationRevisionQuery } from "../presentation/command";
 import { viewRevisionQuery } from "../view-config/command";
 import { mobileApiPrefix, type ConnectionClient } from "../../connection/client";
 import { ConnectionError, record } from "../../connection/errors";
@@ -62,6 +63,12 @@ export function databaseTransport(connection: ConnectionClient, identity: Accoun
     async viewRevisions(target, session, signal, beforeSend) {
       if (!pin || pin.session !== session) throw new ConnectionError("cancelled");
       const response = await pin.account.request(mobileApiPrefix + viewRevisionQuery(target), { maxResponseBytes: 256 * 1024, signal, beforeSend });
+      if (response.notModified) throw new ConnectionError("malformed");
+      return mobileCommandRevisionSchema.parse(response.data);
+    },
+    async presentationRevision(databaseId, session, signal, beforeSend) {
+      if (!pin || pin.session !== session) throw new ConnectionError("cancelled");
+      const response = await pin.account.request(mobileApiPrefix + presentationRevisionQuery(databaseId), { maxResponseBytes: 64 * 1024, signal, beforeSend });
       if (response.notModified) throw new ConnectionError("malformed");
       return mobileCommandRevisionSchema.parse(response.data);
     },

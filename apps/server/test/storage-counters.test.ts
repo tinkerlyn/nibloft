@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { eq, sql } from "drizzle-orm";
 import { afterEach, expect, it, vi } from "vitest";
@@ -27,6 +27,7 @@ import {
 import { workspaceScope, type PolicyScope } from "../src/policy.js";
 import { moveSubtreeToSpace } from "../src/spaces-move.js";
 import { recountStorage, recountStorageIfDue, storageUsage } from "../src/storage-quota.js";
+import { addMobileMigrations } from "./old-migrations.js";
 
 const instance = { kind: "instance" } satisfies PolicyScope;
 const alice = { kind: "account", id: "alice" } satisfies PolicyScope;
@@ -383,7 +384,7 @@ it("backfills counters on upgrade from 0073 with the totals the old scan reporte
   mkdirSync(join(migrations, "meta"), { recursive: true });
   writeFileSync(join(migrations, "0073_local_image_storage.sql"), earlier.join("\n--> statement-breakpoint\n"));
   writeFileSync(join(migrations, "meta/_journal.json"), JSON.stringify({ ...journal, entries: [journal.entries[lastLegacyEntry]] }));
-  symlinkSync(join(bundled, "mobile"), join(migrations, "mobile"));
+  addMobileMigrations(migrations, journal.entries.slice(0, lastLegacyEntry + 1));
   const file = join(dir, "nibloft.db");
 
   vi.stubEnv("MIGRATIONS_DIR", migrations);

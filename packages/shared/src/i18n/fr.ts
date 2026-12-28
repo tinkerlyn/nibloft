@@ -1585,6 +1585,8 @@ export const fr: Messages = {
   "error.unknownOption": "Option inconnue pour « {name} ».",
   "error.unknownPerson": "Personne inconnue pour « {name} ».",
   "error.personUnavailable": "Une personne choisie pour « {name} » ne peut plus être choisie ici. Choisissez une autre personne.",
+  "error.presentationChanged": "Quelqu'un a modifié la disposition de ces pages entre-temps. Chargez sa version avant d'enregistrer la vôtre.",
+  "error.presentationReference": "La disposition mentionne un élément absent de cette base de données. Rechargez-la et choisissez à nouveau.",
   "error.unknownProperty": "Colonne inconnue.",
   "error.unknownRow": "Ligne inconnue pour « {name} ».",
   "error.unknownSetting": "Réglage inconnu : {key}.",

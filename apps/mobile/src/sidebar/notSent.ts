@@ -3,6 +3,7 @@ import { MINUTE } from "../plugins/timer/core/clock";
 import { previewLogCandidate } from "../plugins/timer/tracking/model";
 import { canRetryTimerLog, savedTimerEntry } from "../plugins/timer/tracking/journal";
 import { canWriteProperties } from "../database/schema/choices";
+import { isPresentationCommand } from "../database/presentation/command";
 import { describeViewFailure } from "../database/view-config/notSent";
 import { isViewCommand } from "../database/view-config/command";
 import { describeDatabaseFailure, type DatabaseFailure, type FailureFormat } from "../database/notSent";
@@ -62,6 +63,31 @@ export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Cata
   if (isViewCommand(command)) {
     const database = catalog.pages.get(command.payload.databaseId);
     return describeViewFailure(record, command, database && pageTitle(database, t), t);
+  }
+  if (isPresentationCommand(command)) {
+    const database = catalog.pages.get(command.payload.databaseId);
+    return {
+      title: database ? pageTitle(database, t) : t("common.untitled"),
+      label: t("view.layout"),
+      intent: undefined,
+      current: undefined,
+      message:
+        outcome?.outcome === "refused" && outcome.reason === "validation"
+          ? outcome.message
+          : t(
+              reason === "conflicted" || reason === "edit_base_requires_review"
+                ? "error.presentationChanged"
+                : reason === "locked" || (reason === "access_changed" && database?.locked)
+                  ? "error.pageLocked"
+                  : reason === "clock_skew"
+                    ? "mobileAccount.checkClock"
+                    : reason === "dependency_failed"
+                      ? "mobileView.dependencyFailed"
+                      : "mobileSidebar.editFailed",
+            ),
+      canRetry: reason === "clock_skew",
+      copyText: undefined,
+    };
   }
   if (command.type === "task.setDueDate" || command.type === "task.setAssignees") {
     return describeTaskEdit({ ...record, command }, catalog, t, format);

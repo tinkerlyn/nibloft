@@ -2,6 +2,7 @@ import { lostSidebarMembership } from "../account/profile/current";
 import { supportsGallery } from "../gallery/creation";
 import { coverPreparation } from "../page-actions/covers";
 import { mobileLibraryLinksPageSchema } from "../reuse/discovery";
+import { presentationRevisionQuery } from "../database/presentation/command";
 import { viewRevisionQuery } from "../database/view-config/command";
 import {
   mobileCatalogChangesSchema,
@@ -142,6 +143,9 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     supportsViewCommands: () => operations()?.commands?.views === true,
     async viewRevisions(target, session) {
       return mobileCommandRevisionSchema.parse(await request(pinned(session), viewRevisionQuery(target)));
+    },
+    async presentationRevision(databaseId, session) {
+      return mobileCommandRevisionSchema.parse(await request(pinned(session), presentationRevisionQuery(databaseId)));
     },
     supportsGallery: (nested) => supportsGallery(operations()?.commands, nested),
     async checkGalleryAccess(session, nested) {

@@ -1589,6 +1589,8 @@ export const de: Catalogue = {
   "error.unknownOption": "Unbekannte Option für „{name}“.",
   "error.unknownPerson": "Unbekannte Person für „{name}“.",
   "error.personUnavailable": "Eine für „{name}“ gewählte Person kann hier nicht mehr gewählt werden. Wähle eine andere Person.",
+  "error.presentationChanged": "Jemand hat die Anordnung dieser Seiten inzwischen geändert. Lade diese Fassung, bevor du deine speicherst.",
+  "error.presentationReference": "Die Anordnung nennt etwas, das es in dieser Datenbank nicht gibt. Lade sie neu und wähle noch einmal.",
   "error.unknownProperty": "Unbekannte Spalte.",
   "error.unknownRow": "Unbekannte Zeile für „{name}“.",
   "error.unknownSetting": "Unbekannte Einstellung: {key}.",

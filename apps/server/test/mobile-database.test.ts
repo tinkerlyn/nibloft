@@ -175,7 +175,7 @@ it("matches every server-derived cell across the role matrix and supplies reusab
   grant(rowOnly.userId, "shared-row");
   grant(rowOnly.userId, "target-row");
   const shared = await check("rowOnly", rowOnly.account, rowOnly.read, { rowId: "shared-row" }, "/rows/shared-row");
-  expect([...shared.values()].map(({ type }) => type)).toEqual(["schema", "row"]);
+  expect([...shared.values()].map(({ type }) => type)).toEqual(["schema", "presentation", "row"]);
   expect(framesOf(shared, "schema")[0]).not.toHaveProperty("database");
   expect((await rowOnly.read()).statusCode).toBe(404);
   expect((await rowOnly.read("projection", { rowId: "sibling-row" })).statusCode).toBe(404);
