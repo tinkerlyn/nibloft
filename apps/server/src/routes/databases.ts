@@ -14,6 +14,8 @@ import {
   type DatabaseSummary,
   applyView,
   needsPage,
+  BLOCKED_FILTER_ID,
+  dependencyProps,
   PAGE_TYPE_FILTER_ID,
   viewFilterSchema,
   viewSortSchema,
@@ -218,7 +220,8 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         // Options may be named too ("Done" for its id).
         const filters =
           input.filters?.map((f) => {
-            if (f.propertyId === PAGE_TYPE_FILTER_ID) return f;
+            // "Is blocked" is there with dependencies only: else it is refused like an unknown column.
+            if (f.propertyId === PAGE_TYPE_FILTER_ID || (f.propertyId === BLOCKED_FILTER_ID && dependencyProps(properties))) return f;
             const propertyId = idOf(f.propertyId);
             const multi = properties.find((p) => p.id === propertyId)?.type === "multi_select";
             const named = typeof f.value === "string" ? valuesByIds(properties, { [propertyId]: multi ? [f.value] : f.value })[propertyId] : f.value;

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  BLOCKED_FILTER_ID,
   CALC_FUNCTIONS,
   FILTER_OPERATORS_BY_KIND,
   PAGE_TYPE_FILTER_ID,
@@ -9,6 +10,7 @@ import {
   calcFunctionsFor,
   canGroupBy,
   canSortBy,
+  dependencyProps,
   filterKind,
   isActiveFilter,
   orderedColumns,
@@ -28,6 +30,7 @@ import {
   about,
   assertNotRowId,
   databasePath,
+  blockedFilter,
   exactFilter,
   filterSchema,
   id,
@@ -79,6 +82,10 @@ const view = (database: DatabaseData, key: string) => named(database.views, key,
 /** A filter named by column and option names, as the view stores it. */
 async function filterOf(call: Call, database: DatabaseData, given: z.infer<typeof filterSchema>): Promise<ViewFilter> {
   const { column: key, operator, value } = given;
+  if (key === BLOCKED_FILTER_ID) {
+    if (!dependencyProps(database.properties)) throw new ApiError("The filter on $blocked needs a database with dependencies (“Blocked by”).");
+    return blockedFilter(given);
+  }
   const prop = key === PAGE_TYPE_FILTER_ID ? undefined : column(database.properties, key);
   const propertyId = prop?.id ?? PAGE_TYPE_FILTER_ID;
   const where = prop ? `The filter on "${prop.name}"` : "The filter on the page type";

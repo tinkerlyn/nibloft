@@ -538,7 +538,7 @@ condition  { propertyId, operator, and at most one of
 ```
 
 One level of groups, 50 conditions in a group, 100 in all, with 1,000 ids in all `values` and `rowIds` together.
-`propertyId` can be a reserved field: `$pageType` (exists) or `$blocked` (C2.3, with `checked` and `unchecked`).
+`propertyId` can be a reserved field: `$pageType` or `$blocked` (with `checked` and `unchecked`).
 
 **Rules**
 
@@ -547,6 +547,10 @@ One level of groups, 50 conditions in a group, 100 in all, with 1,000 ids in all
 - With `rowIds` only the ids count. No title is stored, and a row is never looked up by its title.
 - *"This page"* is `@page` in `rowIds`. The server puts in the page of the placement whose access it has just checked,
   never one named in the request. A query without a page answers "this view needs a page".
+- *"Is blocked"* (`$blocked`) is worked out by `openBlockers` in `subitems.ts` from the rows the evaluation is given, which
+  are those the reader may read, once per evaluation. A blocker that isn't among them blocks nothing. What "done" means to
+  it stands in `holdsUp` there, and nowhere else. It reads two columns of *other* rows (`blockedInputs`): whoever evaluates
+  row by row works the view out anew when any row changed. Without dependencies it is a condition without effect.
 - A condition without effect (no value yet, column gone) is **skipped**, as today: neither true nor false. A group with
   nothing left is skipped too. A tree with nothing left lets every row through.
 - *Public pages fail closed*: an unknown operator, a deleted target or a condition that doesn't fit anywhere in the
@@ -602,8 +606,8 @@ rows without values if no cell names them. The text
 that says what a device's list was computed from (`mobileViewMembershipBasis`) is made from the **parsed** tree, whose
 keys have one order.
 
-**Filled in by** C8.1 (`rowIds`, `@page`: done, in the lists of today), C2.3 (`$blocked`), C11 (`categories`), C14.1 (the tree, `any_of`, the
-migration), C14.3 and C14.5 (the editors).
+**Filled in by** C8.1 (`rowIds`, `@page`: done, in the lists of today), C2.3 (`$blocked`: done, in the lists of
+today), C11 (`categories`), C14.1 (the tree, `any_of`, the migration), C14.3 and C14.5 (the editors).
 
 ## Device frames and commands
 

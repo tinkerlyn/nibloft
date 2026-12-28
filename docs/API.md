@@ -281,12 +281,17 @@ Operators, by column type:
 | person, created_by, last_edited_by | `contains`, `not_contains` | user id, or `me` for you |
 | relation, file | `contains`, `not_contains` | text found in a linked row's title or a file's name |
 | all | `is_empty`, `is_not_empty` | none |
+| `$blocked`, in databases with dependencies | `checked`, `unchecked` | none |
 
 To filter a relation on exactly these rows, give their ids as `rowIds` instead of `value`: `{ "propertyId": "Sprint",
 "operator": "contains", "rowIds": ["…"] }`. `contains` lets through the rows that link to at least one of them,
 `not_contains` those that link to none, whatever the rows are called; for all of several, use one filter for each. A
 filter takes up to 100 ids, a view up to 1,000. In a linked view, `"@page"` among the ids is the page the view lies on. A
 query or a view of the database itself that asks for it has no such page: `400 view_needs_page`.
+
+`$blocked` as `propertyId` stands for "is blocked": `checked` lets through the rows that wait for a row, under "Blocked by",
+which isn't done, `unchecked` all the others. Only blockers that the caller can read count, and none in the trash. In a
+database without dependencies a query with it is refused (`400 unknown_property`), and a view that has it skips it.
 
 ## Files
 

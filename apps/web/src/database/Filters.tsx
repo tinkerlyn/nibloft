@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Layers, ListFilter, MoreHorizontal, Plus, Trash2, X } from "lucide-react";
+import { Ban, Check, ChevronDown, ChevronLeft, ChevronRight, Layers, ListFilter, MoreHorizontal, Plus, Trash2, X } from "lucide-react";
 import {
+  BLOCKED_FILTER_ID,
+  dependencyProps,
   t,
   type MessageKey,
   FILTER_OPERATORS_BY_KIND,
@@ -77,7 +79,7 @@ function conditions(f: ViewFilter, prop: FilterField | undefined, kind: FilterKi
   if (prop?.type !== "relation")
     return {
       value: f.operator,
-      options: FILTER_OPERATORS_BY_KIND[kind].map((op) => ({ op, label: operatorLabel(op) })),
+      options: FILTER_OPERATORS_BY_KIND[kind].map((op) => ({ op, label: t(operatorKey(op, undefined, kind)) })),
       change: (op: FilterOperator) => withFilterOperator(f, kind, op),
     };
   const exact = isExact(f, prop);
@@ -114,12 +116,19 @@ function rangeParts(value: unknown): [string | null, string | null] {
   return [a || null, b || null];
 }
 
-type FilterField = DatabaseProperty | { id: typeof PAGE_TYPE_FILTER_ID; type: "page_type"; name: string };
+type FilterField =
+  DatabaseProperty | { id: typeof PAGE_TYPE_FILTER_ID; type: "page_type"; name: string } | { id: typeof BLOCKED_FILTER_ID; type: "blocked"; name: string };
 const pageTypeField = (): FilterField => ({ id: PAGE_TYPE_FILTER_ID, type: "page_type", name: t("filter.pageType") });
-const fieldKind = (field: FilterField, data: Pick<DatabaseData, "rows">) => (field.type === "page_type" ? "page_type" : filterKind(field, data));
-const fieldOf = (data: DatabaseData, id: string) => (id === PAGE_TYPE_FILTER_ID ? pageTypeField() : data.properties.find((p) => p.id === id));
+/** Only with dependencies: without them there is nothing to be blocked by. */
+const blockedField = (data: Pick<DatabaseData, "properties">): FilterField | undefined =>
+  dependencyProps(data.properties) ? { id: BLOCKED_FILTER_ID, type: "blocked", name: t("filter.blocked") } : undefined;
+const fieldKind = (field: FilterField, data: Pick<DatabaseData, "rows">) =>
+  field.type === "page_type" || field.type === "blocked" ? field.type : filterKind(field, data);
+const fieldOf = (data: DatabaseData, id: string) =>
+  id === PAGE_TYPE_FILTER_ID ? pageTypeField() : id === BLOCKED_FILTER_ID ? blockedField(data) : data.properties.find((p) => p.id === id);
 
 function FieldIcon({ field }: { field: FilterField }) {
+  if (field.type === "blocked") return <Ban size={14} />;
   return field.type === "page_type" ? <Layers size={14} /> : <PropertyIcon type={field.type} />;
 }
 
@@ -129,6 +138,8 @@ function useFilterFields(data: DatabaseData, config: ViewConfig): FilterField[] 
   const usesPageType = [...(config.simpleFilters ?? []), ...(config.filters ?? [])].some((f) => f.propertyId === PAGE_TYPE_FILTER_ID);
   if (usesPageType || creatable.some((type) => type !== "document") || data.rows.some((row) => row.pageType != null && row.pageType !== "document"))
     properties.push(pageTypeField());
+  const blocked = blockedField(data);
+  if (blocked) properties.push(blocked);
   return properties;
 }
 
@@ -140,7 +151,7 @@ export function newFilter(prop: FilterField, data: Pick<DatabaseData, "rows">): 
 /** Short text of a filter for its chip ("" while it has no value). */
 function useFilterSummary(prop: FilterField, kind: FilterKind, f: ViewFilter, data: DatabaseData): string {
   const users = useUserDirectory();
-  if (VALUELESS_OPERATORS.includes(f.operator)) return operatorLabel(f.operator);
+  if (VALUELESS_OPERATORS.includes(f.operator)) return t(operatorKey(f.operator, undefined, kind));
   if (!isActiveFilter(f, data)) {
     if (f.operator === "between") {
       const [start] = rangeParts(f.value);
@@ -169,7 +180,7 @@ function useFilterSummary(prop: FilterField, kind: FilterKind, f: ViewFilter, da
     }
     case "select":
     case "multi_select": {
-      if (prop.type === "page_type") return "";
+      if (prop.type === "page_type" || prop.type === "blocked") return "";
       const name = prop.config.options?.find((o) => o.id === v)?.name ?? String(v);
       return f.operator === "is" || f.operator === "contains" ? name : withOp(name);
     }
@@ -311,8 +322,9 @@ function SimpleFilterChip({
     <>
       <button ref={setEl} disabled={!editable} aria-expanded={open} onClick={() => (open ? onClose() : onOpen())} className={chipClass(active)}>
         <FieldIcon field={prop} />
-        <span className="max-w-40 truncate font-medium">{prop.name}</span>
-        {summary && <span className="max-w-56 truncate">: {summary}</span>}
+        {/* "Is blocked" says it all: no "Blocked: is blocked". */}
+        <span className="max-w-40 truncate font-medium first-letter:uppercase">{kind === "blocked" ? summary : prop.name}</span>
+        {summary && kind !== "blocked" && <span className="max-w-56 truncate">: {summary}</span>}
         {editable && <ChevronDown size={13} className={`shrink-0 opacity-70 transition-transform duration-200 ${open ? "rotate-180" : ""}`} />}
       </button>
       {open && el && (
@@ -646,6 +658,7 @@ function FieldValue({
   data: DatabaseData;
 }) {
   const setValue = (value: ViewFilter["value"]) => onChange({ ...filter, value });
+  if (prop.type === "blocked") return null;
   if (prop.type === "page_type") return <PageTypeValue data={data} value={filter.value} onChange={setValue} />;
   if (isExact(filter, prop)) return <RowsValue data={data} prop={prop} filter={filter} onChange={onChange} compact={compact} />;
   const value = <FilterValue prop={prop} kind={kind} filter={filter} onChange={setValue} compact={compact} />;

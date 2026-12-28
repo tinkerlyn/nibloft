@@ -6,6 +6,7 @@ import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/
 import { rowKeyText } from "@nibloft/shared/row-keys";
 import {
   anchorQuote,
+  BLOCKED_FILTER_ID,
   jsonPageTypeSchema,
   t,
   SEARCH_KINDS,
@@ -30,6 +31,7 @@ import {
   ApiError,
   assertNotRowId,
   cellValues,
+  blockedFilter,
   exactFilter,
   filterSchema,
   id,
@@ -268,7 +270,8 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
         const { column: key, operator, value } = filter;
         const prop = properties.find((p) => p.id === key || sameName(p.name, key));
         const where = `The filter on "${prop?.name ?? key}"`;
-        if (filter.rows) asked.push(exactFilter(where, prop, filter));
+        if (key === BLOCKED_FILTER_ID) asked.push(blockedFilter(filter));
+        else if (filter.rows) asked.push(exactFilter(where, prop, filter));
         else {
           if (prop?.type === "relation" && looksLikeId(value)) await assertNotRowId(call, where, value);
           asked.push({ propertyId: key, operator: operator as FilterOperator, value: (value ?? null) as ViewFilter["value"] });

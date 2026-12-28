@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight, GripVertical, Maximize2, Plus } from "lucide
 import { t, type CellValue, type DatabaseData, type DatabaseProperty, type DatabaseRow, type SelectOption, type ViewColumn } from "@nibloft/shared";
 import { isTypedBody, pageIcon, TypeGlyph } from "../lib/icons";
 import { Cell, type CellProps } from "./Cell";
+import { BlockedMark } from "./blocked";
 
 export interface ShownColumn {
   prop: DatabaseProperty;
@@ -58,6 +59,8 @@ export interface RowsProps extends Pick<DatabaseData, "people" | "related" | "ro
   sorted: boolean;
   rowHref: (row: DatabaseRow) => string;
   fileUrl?: (id: string) => string;
+  /** Rows can be blocked by others: there is a place for the mark, so that its coming and going leaves the title's cell as it is. */
+  dependencies: boolean;
   /**
    * Changes when access to something was lost: what a cell drew before that no longer opens (lib/content-access.ts), so it
    * is drawn again with the table.
@@ -182,8 +185,8 @@ export const TableRow = memo(function TableRow(props: RowProps) {
           className="relative shrink-0 border-r border-neutral-200 dark:border-neutral-800"
           data-prefetch={c.prop.type === "title" ? rowHref(row) : undefined}
         >
-          {c.prop.type === "title" && (row.icon || depth !== undefined || isTypedBody(row.pageType)) ? (
-            // The row's page icon sits between any sub-item indent and the title.
+          {c.prop.type === "title" && (row.icon || depth !== undefined || isTypedBody(row.pageType) || props.dependencies) ? (
+            // The row's page icon sits between any sub-item indent and the title, and the mark of a blocked row right before it.
             <div className="flex items-start">
               {depth !== undefined && <TreeLead {...props} depth={depth} />}
               {row.icon && (
@@ -196,6 +199,7 @@ export const TableRow = memo(function TableRow(props: RowProps) {
                   <TypeGlyph type={row.pageType} small={!!row.icon} />
                 </span>
               )}
+              {props.dependencies && <BlockedMark rowId={row.id} className="h-[34px] items-center pl-2" />}
               <div className="min-w-0 flex-1">{cell(c)}</div>
             </div>
           ) : (

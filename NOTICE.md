@@ -176,3 +176,4 @@ Newest last. Keep this list up to date with each significant change.
   key reserved.
 - 2026-12-28: a relation can be filtered on exactly these rows, by their ids, and in a view on a page on "this page", on the
   web, through the API and in the iPad app, which shows them.
+- 2026-12-28: a row that waits for another one that isn't done carries a mark, and views can be filtered on blocked rows.

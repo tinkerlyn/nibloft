@@ -4,9 +4,10 @@ import type { CellValue, DatabaseProperty, DatabaseRow, DateValue, FileValue, Pr
 import type { FormulaResult } from "./formula.js";
 import { dateTimeFormat, intlLocale, t, tIn, type Locale } from "./i18n/index.js";
 import { daysIntoWeek } from "./dates.js";
-import { FILTER_OPERATORS, THIS_PAGE, type FilterOperator } from "./filter-operators.js";
+import { BLOCKED_FILTER_ID, FILTER_OPERATORS, THIS_PAGE, type FilterOperator } from "./filter-operators.js";
 import { holdsOne } from "./property-meanings.js";
 import { rowKeyText } from "./row-keys.js";
+import { dependencyProps, openBlockers } from "./subitems.js";
 
 // Kept here, not imported from databases.ts, which imports this module.
 const hasOptions = (type: PropertyType) => type === "select" || type === "multi_select" || type === "status";
@@ -24,7 +25,7 @@ export function orderedOptions(prop: Pick<DatabaseProperty, "type" | "config">):
 export const VIEW_TYPES = ["table", "board", "list", "gallery", "calendar", "timeline"] as const;
 export type ViewType = (typeof VIEW_TYPES)[number];
 
-export { FILTER_OPERATORS, THIS_PAGE, type FilterOperator };
+export { BLOCKED_FILTER_ID, FILTER_OPERATORS, THIS_PAGE, type FilterOperator };
 
 /** Relative dates a date filter can compare to (or an exact YYYY-MM-DD date). */
 export const RELATIVE_DATES = ["today", "tomorrow", "yesterday", "one_week_ago", "one_week_from_now", "one_month_ago", "one_month_from_now"] as const;
@@ -118,10 +119,11 @@ export const viewFilterSchema = z
 export const viewSortSchema = z.object({ propertyId: z.string().min(1).max(64), direction: z.enum(["asc", "desc"]) });
 
 /** How a column behaves in filters and sorts. */
-export type FilterKind = "text" | "number" | "date" | "checkbox" | "select" | "multi_select" | "people" | "list" | "key" | "page_type";
+export type FilterKind = "text" | "number" | "date" | "checkbox" | "select" | "multi_select" | "people" | "list" | "key" | "page_type" | "blocked";
 
 export const FILTER_OPERATORS_BY_KIND: Record<FilterKind, FilterOperator[]> = {
   page_type: ["is", "is_not"],
+  blocked: ["checked", "unchecked"],
   text: ["contains", "not_contains", "is", "is_not", "starts_with", "ends_with", "is_empty", "is_not_empty"],
   number: ["eq", "neq", "gt", "lt", "gte", "lte", "is_empty", "is_not_empty"],
   date: ["is", "before", "after", "on_or_before", "on_or_after", "between", "within", "is_empty", "is_not_empty"],
@@ -390,6 +392,8 @@ export function isActiveFilter(f: ViewFilter, ctx: Pick<ViewContext, "properties
   if (f.propertyId === PAGE_TYPE_FILTER_ID) {
     return FILTER_OPERATORS_BY_KIND.page_type.includes(f.operator) && typeof f.value === "string" && f.value.length > 0;
   }
+  // Without dependencies there is nothing to be blocked by: as on a column that is gone.
+  if (f.propertyId === BLOCKED_FILTER_ID) return FILTER_OPERATORS_BY_KIND.blocked.includes(f.operator) && !!dependencyProps(ctx.properties);
   const prop = ctx.properties.find((p) => p.id === f.propertyId);
   if (!prop || !FILTER_OPERATORS_BY_KIND[kind ?? filterKind(prop, ctx)].includes(f.operator)) return false;
   if (f.rowIds) return prop.type === "relation" && f.rowIds.length > 0 && (f.operator === "contains" || f.operator === "not_contains");
@@ -398,8 +402,13 @@ export function isActiveFilter(f: ViewFilter, ctx: Pick<ViewContext, "properties
   return VALUELESS_OPERATORS.includes(f.operator) || (f.value !== null && f.value !== undefined && f.value !== "");
 }
 
-/** The text of a condition. On exact rows, "contains" reads "is" or "is any of". */
-export function operatorKey(op: FilterOperator, rowIds?: readonly string[]): `filter.op.${FilterOperator | "any_of" | "none_of"}` {
+/** The text of a condition. On exact rows, "contains" reads "is" or "is any of"; "is blocked" is a condition of its own. */
+export function operatorKey(
+  op: FilterOperator,
+  rowIds?: readonly string[],
+  kind?: FilterKind,
+): `filter.op.${FilterOperator | "any_of" | "none_of" | "blocked" | "not_blocked"}` {
+  if (kind === "blocked") return op === "unchecked" ? "filter.op.not_blocked" : "filter.op.blocked";
   if (!rowIds || (op !== "contains" && op !== "not_contains")) return `filter.op.${op}`;
   if (rowIds.length > 1) return op === "contains" ? "filter.op.any_of" : "filter.op.none_of";
   return op === "contains" ? "filter.op.is" : "filter.op.is_not";
@@ -437,6 +446,13 @@ function exactFilter(f: ViewFilter, page: string | null | undefined): (row: Data
   return (row) => ((row.values[f.propertyId] as string[] | null | undefined) ?? []).some((id) => ids.has(id)) === wanted;
 }
 
+/** "Is blocked" and its opposite, worked out once for all the rows. */
+function blockedFilter(f: ViewFilter, ctx: Pick<ViewContext, "properties" | "rows">): (row: DatabaseRow) => boolean {
+  const blocked = openBlockers(ctx.properties, ctx.rows);
+  const wanted = f.operator === "checked";
+  return (row) => blocked.has(row.id) === wanted;
+}
+
 /** What the filters of a view compare of the row they are at, by column: a long text is read once, not by each of them. */
 type FilteredCells = Map<string, { row: DatabaseRow; value: ReturnType<typeof comparable>; text?: string }>;
 
@@ -445,6 +461,7 @@ export function matchesFilter(row: DatabaseRow, f: ViewFilter, ctx: ViewContext,
     const matches = (row.pageType ?? "document") === f.value;
     return f.operator === "is_not" ? !matches : matches;
   }
+  if (f.propertyId === BLOCKED_FILTER_ID) return blockedFilter(f, ctx)(row);
   const prop = ctx.properties.find((p) => p.id === f.propertyId)!;
   if (f.rowIds) return exactFilter(f, ctx.page)(row);
   const kind = preparedKind ?? filterKind(prop, ctx);
@@ -607,7 +624,12 @@ export function prepareView(ctx: ViewContext, config: ViewOrderConfig, now = new
   const makeFilter = (f: ViewFilter) => {
     const kind = kindOf(f.propertyId);
     if (!isActiveFilter(f, ctx, kind)) return;
-    const matches = f.rowIds ? exactFilter(f, ctx.page) : (r: DatabaseRow) => matchesFilter(r, f, ctx, now, kind, cells);
+    const matches =
+      f.propertyId === BLOCKED_FILTER_ID
+        ? blockedFilter(f, ctx)
+        : f.rowIds
+          ? exactFilter(f, ctx.page)
+          : (r: DatabaseRow) => matchesFilter(r, f, ctx, now, kind, cells);
     return (r: DatabaseRow) => !ctx.undecided?.(r, f.propertyId) && matches(r);
   };
   const simple = (config.simpleFilters ?? []).flatMap((f) => makeFilter(f) ?? []);
@@ -846,6 +868,8 @@ export function newRowValues(
       if (f.operator === "is" && f.value !== "document") pageType = f.value as string;
       continue;
     }
+    // No link is made up: a new row waits for nothing.
+    if (f.propertyId === BLOCKED_FILTER_ID) continue;
     const prop = ctx.properties.find((p) => p.id === f.propertyId)!;
     const op = f.operator;
     if (isSingleOption(prop.type) && op === "is") values[prop.id] = f.value as string;

@@ -3,10 +3,13 @@ import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import {
   applyView,
   atLeast,
+  BLOCKED_FILTER_ID,
+  blockedInputs,
   boardGroupProp,
   calendarDateProp,
   canGroupBy,
   cellHasValue,
+  dependencyProps,
   FILTER_OPERATORS_BY_KIND,
   filterKind,
   FormulaError,
@@ -17,6 +20,7 @@ import {
   needsPage,
   viewFilters,
   localDay,
+  openBlockers,
   orderedColumns,
   PAGE_TYPE_FILTER_ID,
   parseFormula,
@@ -212,6 +216,10 @@ function rowsShown(
       .get();
   const works = (f: ViewFilter) => {
     if (f.propertyId === PAGE_TYPE_FILTER_ID) return true;
+    if (f.propertyId === BLOCKED_FILTER_ID) {
+      const blockedBy = dependencyProps(ctx.properties)?.blockedBy;
+      return !!blockedBy && !unreadable(blockedBy) && isActiveFilter(f, ctx);
+    }
     const prop = ctx.properties.find((p) => p.id === f.propertyId);
     if (!prop || unreadable(prop) || !FILTER_OPERATORS_BY_KIND[filterKind(prop, ctx)].includes(f.operator)) return false;
     if (f.rowIds) {
@@ -602,6 +610,21 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
     };
   };
 
+  /**
+   * What the rows wait for, as far as the cells sent say so: that a row is blocked by another one, and that this one isn't
+   * done. Whoever makes the page can't tell from the columns there: which one says "done" may not be among them.
+   */
+  const blockersIn = (all: DatabaseProperty[], rows: DatabaseRow[]): DatabaseData["blockers"] => {
+    const [, done] = blockedInputs(all);
+    if (!done) return undefined;
+    const blocked = [...openBlockers(all, rows)].flatMap(([id, open]) => {
+      const told = open.filter((row) => done in row.values).map((row) => row.id);
+      return told.length ? [[id, told] as const] : [];
+    });
+    // Nothing is said when there is none: that would tell of a column that isn't published.
+    return blocked.length ? Object.fromEntries(blocked) : undefined;
+  };
+
   /** A database as visitors get it, with its own published views or those of a block (`shown`) on a published page. */
   const database = (meta: PageMeta, shown?: ViewOwner | null): DatabaseData => {
     const all = listProperties(db, meta.id);
@@ -637,6 +660,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
       row.values = only(row.values, shown);
       row.keys = onlyKeys(row.keys, shown);
     }
+    const blockers = blockersIn(all, rows);
     const columns = columnsIn(properties, rows);
     // A board has a column for each option, those without a row too.
     for (const { view } of views) {
@@ -663,6 +687,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
       rollupTargets: targetsIn(properties, rollupTargets, rows),
       templates: [],
       defaultTemplateId: null,
+      ...(blockers && { blockers }),
     };
   };
 

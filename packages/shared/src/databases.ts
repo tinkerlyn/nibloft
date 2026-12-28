@@ -6,8 +6,9 @@ import type { FormulaResult } from "./formula.js";
 import { VIEW_FILTER_MAX_ROWS, VIEW_TYPES, viewFilters, viewFilterSchema, viewSortSchema, type ViewFilter, type ViewSort, type ViewType } from "./views.js";
 import { t } from "./i18n/index.js";
 import { buttonConfigSchema } from "./buttons.js";
-import { propertyMeaningSettingsSchema } from "./property-meanings.js";
+import { propertyMeaningSettingsSchema, statusGroupOf } from "./property-meanings.js";
 import type { RowKeys } from "./row-keys.js";
+export { statusGroupOf };
 
 export const PROPERTY_TYPES = [
   "title",
@@ -72,9 +73,6 @@ export const SINGLE_OPTION_TYPES: readonly PropertyType[] = ["select", "status"]
 export const OPTION_TYPES: readonly PropertyType[] = ["select", "multi_select", "status"];
 export const hasOptions = (type: PropertyType) => OPTION_TYPES.includes(type);
 export const isSingleOption = (type: PropertyType) => SINGLE_OPTION_TYPES.includes(type);
-
-/** Category of a status option (options without one count as "to do"). */
-export const statusGroupOf = (o: Pick<SelectOption, "group"> | undefined): StatusGroup => o?.group ?? "todo";
 
 /**
  * Options as stored for a column type: a status column's options all have a category and are
@@ -401,6 +399,8 @@ export interface DatabaseData {
    * them (an editor of the page may, even if they can only read the database).
    */
   linked?: { pageId: string; blockId: string; canEditViews: boolean };
+  /** On a public page: the rows that each blocked row waits for, as far as visitors are shown both. Elsewhere see `openBlockers`. */
+  blockers?: Record<string, string[]>;
   /** Those of `views` a public link shows, when there are any: changing them changes what visitors see. */
   publicViews?: string[];
 }

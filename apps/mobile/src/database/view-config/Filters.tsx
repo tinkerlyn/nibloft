@@ -3,6 +3,7 @@ import { View } from "react-native";
 import { colors } from "../../design/tokens";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import {
+  BLOCKED_FILTER_ID,
   dayIn,
   localDay,
   FILTER_OPERATORS_BY_KIND,
@@ -55,7 +56,12 @@ export function Filters({ properties, options, creatable, config, today, open, u
   if (pageTypes.length > 1 || [...(config.filters ?? []), ...(config.simpleFilters ?? [])].some(({ propertyId }) => propertyId === PAGE_TYPE_FILTER_ID)) {
     fields.push({ id: PAGE_TYPE_FILTER_ID, label: t("filter.pageType") });
   }
-  const kindFor = (id: string): FilterKind => (id === PAGE_TYPE_FILTER_ID ? "page_type" : (options.filterKinds[id] ?? "text"));
+  // Made on the web until C2.4 offers it here: read, turned around and removed.
+  if ([...(config.filters ?? []), ...(config.simpleFilters ?? [])].some(({ propertyId }) => propertyId === BLOCKED_FILTER_ID)) {
+    fields.push({ id: BLOCKED_FILTER_ID, label: t("filter.blocked") });
+  }
+  const kindFor = (id: string): FilterKind =>
+    id === PAGE_TYPE_FILTER_ID ? "page_type" : id === BLOCKED_FILTER_ID ? "blocked" : (options.filterKinds[id] ?? "text");
   const rowName = (id: string) =>
     id === THIS_PAGE ? t("filter.thisPage") : options.related[id] ? options.related[id].title || t("common.untitled") : t("filter.hiddenRow");
   const ruleFor = (propertyId: string): ViewFilter => ({ propertyId, operator: FILTER_OPERATORS_BY_KIND[kindFor(propertyId)][0]!, value: null });
@@ -101,7 +107,7 @@ export function Filters({ properties, options, creatable, config, today, open, u
                   <ChoiceField
                     label={t("filter.condition")}
                     value={rule.operator}
-                    options={FILTER_OPERATORS_BY_KIND[kind].map((id) => ({ id, label: t(operatorKey(id, rule.rowIds)) }))}
+                    options={FILTER_OPERATORS_BY_KIND[kind].map((id) => ({ id, label: t(operatorKey(id, rule.rowIds, kind)) }))}
                     open={open}
                     change={(id) => setRule(withFilterOperator(rule, kind, id as FilterOperator))}
                   />
