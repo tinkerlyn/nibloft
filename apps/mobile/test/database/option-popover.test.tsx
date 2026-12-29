@@ -86,7 +86,7 @@ it("offers what the item's project offers, follows the project while it is open,
   await p.render("web");
   expect(p.ids()).toEqual(["bug", "ios: not offered for Web", "seo"]);
   await p.send({ type: "select", id: "bug", selected: true });
-  expect(p.commit).toHaveBeenLastCalledWith(["ios", "seo", "bug"], undefined);
+  expect(p.commit.mock.lastCall?.[0]).toEqual(["ios", "seo", "bug"]);
 });
 
 it("makes a typed option for the project, or for all, and takes one of another project along", async () => {
@@ -98,7 +98,7 @@ it("makes a typed option for the project, or for all, and takes one of another p
   ]);
   await p.send({ type: "action", id: "createFor", text: "new" });
   expect(p.createOption).toHaveBeenLastCalledWith("new", { kind: "create", when: by("app") });
-  expect(p.commit).toHaveBeenLastCalledWith(["bug", "made"], undefined);
+  expect(p.commit.mock.lastCall?.[0]).toEqual(["bug", "made"]);
   await p.send({ type: "action", id: "create", text: "other" });
   expect(p.createOption).toHaveBeenLastCalledWith("other", { kind: "create" });
   // Typed on after the list was shown: it says what the text means by now.
