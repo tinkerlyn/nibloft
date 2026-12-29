@@ -305,9 +305,13 @@ it("lets a person choose when somebody else saved first, and shows theirs until 
   expect(outline()[0]![0]).toBe("Changed");
   expect(applyButton().props.disabled).toBe(true);
   expect(closed).not.toHaveBeenCalled();
+  // Two steps, and both are said: keeping isn't saving yet.
+  expect(text(find(items, having("data-arrange-changed"))!)).toContain("choose “Keep mine”, then apply");
 
   server.save = ({ document }) => ({ version: 6, document });
-  await click("Keep mine and replace it");
+  const saves = server.saved.length;
+  await click("Keep mine");
+  expect(server.saved).toHaveLength(saves);
   await act(applyButton(), "onClick");
   expect(lastSaved()).toMatchObject({ baseVersion: 5 });
   expect(arrangedSections(lastSaved().document!)[0]!.title).toBe("Changed");

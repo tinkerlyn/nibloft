@@ -175,6 +175,12 @@ const marked = () => {
   return option && (option.props["data-target"] ?? "new");
 };
 const newItem = () => find(items, having("data-new-item"));
+/** What the dialog says where Enter leaves an item of the typed key where it is. */
+const held = () => {
+  const line = find(items, having("data-held"));
+  return line && text(line);
+};
+const HELD = "Choose the item from the list to link it.";
 const targets = () => findAll(items, having("data-target")).map((el) => el.props["data-target"] as string);
 const open = async (role: LinkRole) => {
   await press(labelled("Link item"));
@@ -329,17 +335,17 @@ it.each(moving)("never takes an item from another one with Enter alone: %s", asy
   // Nothing typed, nothing marked.
   expect([targets(), marked()]).toEqual([["other", "third"], undefined]);
   await key("Enter");
-  expect(!!dialog()).toBe(true);
+  expect([!!dialog(), held()]).toEqual([true, undefined]);
   // Its key names an item, not a new one: it is found, and waits to be chosen.
   await search("web-2");
-  expect([targets(), marked()]).toEqual([["other"], undefined]);
+  expect([targets(), marked(), held()]).toEqual([["other"], undefined, HELD]);
   await key("Enter");
   await rush("WEB-2");
-  expect([!!dialog(), rows.size]).toEqual([true, 3]);
+  expect([!!dialog(), rows.size, held()]).toEqual([true, 3, HELD]);
   stays();
   // A title makes a new item, whatever it finds, and however fast Enter comes.
   await search("slow");
-  expect([targets(), marked()]).toEqual([["other"], "new"]);
+  expect([targets(), marked(), held()]).toEqual([["other"], "new", undefined]);
   await key("Enter");
   expect([rows.size, [...rows.values()].at(-1)!.title]).toEqual([4, "slow"]);
   await open(role);
@@ -351,9 +357,16 @@ it.each(moving)("never takes an item from another one with Enter alone: %s", asy
   await search("web-2");
   expect(text(dialog()!)).toContain("moves here");
   await key("ArrowDown");
-  expect(marked()).toBe("other");
+  expect([marked(), held()]).toEqual(["other", undefined]);
   await key("Enter");
   expect(ids(rows.get("me")!, role)).toEqual(["new3", "new4", "other"]);
+});
+
+it("says nothing of the list where Enter takes the item of the typed key", async () => {
+  await visit("me");
+  await open("related");
+  await search("web-2");
+  expect([marked(), held()]).toEqual(["other", undefined]);
 });
 
 it("makes a new sub-item of a title and Enter from “Add a sub-item”, also when an item has such a title", async () => {
@@ -456,7 +469,7 @@ it("says why the server refuses a choice, and leaves the links and the dialog as
 it("removes a link with one action, on both items", async () => {
   write(rows.get("me")!, { blockedBy: ["other", "third"], related: ["third"] });
   await visit("me");
-  expect(text(must(items, having("data-waiting"), "banner"))).toBe("Waiting on 2 rows not done yet: WEB-2 Search is slow, WEB-3 Dark theme");
+  expect(text(must(items, having("data-waiting"), "banner"))).toBe("Waiting on 2 items not done yet: WEB-2 Search is slow, WEB-3 Dark theme");
   await press(labelled("Remove link: WEB-2 Search is slow (Blocked by)"));
   expect(groups()).toEqual({ "Blocked by 1": ["WEB-3Dark themeOpen"], "Related 1": ["WEB-3Dark themeOpen"] });
   expect(said()).toBe("Link removed: WEB-2 Search is slow (Blocked by)");
