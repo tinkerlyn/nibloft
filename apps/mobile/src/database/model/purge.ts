@@ -1,4 +1,5 @@
 import { presentationCommandSql } from "../presentation/command";
+import { forgetFolds } from "../presentation/folds";
 import { viewCommandSql } from "../view-config/command";
 import type { Task, WriteTransaction } from "../../storage";
 import { forgetDirectories } from "../../people/store";
@@ -88,6 +89,7 @@ export function* revokeDatabaseGrants(tx: WriteTransaction, scope?: DatabaseSele
  */
 export function* purgeDatabasePage(tx: WriteTransaction, pageId: string, exceptKey?: string, rowSource?: string, keepSource?: string): Task<void> {
   yield* tx.run({ table: "database_row_properties", key: pageId }, "DELETE FROM database_row_properties WHERE database_id = ?", [pageId]);
+  yield* forgetFolds(tx, pageId);
   // Fence a pre-omission pull even if its row has not yet been published.
   const matches = yield* tx.all<{ key: string }>(
     `SELECT key FROM (

@@ -227,7 +227,8 @@ columns and the cells of the row give the sections to show and the hidden column
 `@nibloft/shared/show-when`). It is given the cells that the reader gets, so that a row they can't read counts for
 nothing. Columns that have another place on the page are left out with `elsewhere`; conditions still ask about them. Since C2.2
 those are the columns of links (`isLinkColumn`): the web's section "Links" shows them, the editor doesn't list them, and
-`withoutColumns` takes them out of a document that had placed or limited one. The
+`withoutColumns` takes them out of a document that had placed or limited one. The iPad lists them as properties until C2.4,
+under "More" where the document doesn't name them; its `rowSections` takes the same `elsewhere`. The
 steps of an editor (move, add a section, limit) are in `@nibloft/shared/arrange-page`. They leave alone what the editor
 doesn't show.
 
@@ -294,9 +295,12 @@ The server checks the document with its schema when it carries the command out: 
 app's start files, and a wrong document is refused alone, not with everything sent along with it. What the change is
 based on stands in `base.presentation`, as in every other command, not in the payload: a revision that stands for the
 version, or `{ commandId }` of the earlier command. So a second change made offline names the first one and needs no
-guess at the version it will have. On a conflict it appears in "Not sent".
+guess at the version it will have. On a conflict it appears in "Not sent". The page of a row is arranged on the device,
+by `arrangePage` and the document of that row's copy, with the changes made there, so a changed value applies at once and
+offline. The hidden columns of views are the server's: they follow when the new arrangement has been sent. Copies of a
+whole database also carry the names of the rows and people that conditions name.
 
-**Filled in by** C3.1 (table, route, frame, command), C3.2 (`properties`, conditions), C4.2 (header), C4.3 (tabs,
+**Filled in by** C3.1 (table, route, frame, command), C3.2 (`properties`, conditions), C6.1 (the page on the iPad), C4.2 (header), C4.3 (tabs,
 sections), C5 (several layouts, `view`), C7 (pages outside databases: a space as a second kind of owner).
 
 ## Row keys

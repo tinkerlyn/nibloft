@@ -37,6 +37,7 @@ import { personDirectoryMigration } from "../people/store";
 import { viewMembershipMigration } from "../database/model/membershipStore";
 import { databaseCopyMigration } from "../database/model/copyState";
 import { rowKeysMigration } from "../database/model/rowKeys";
+import { sectionFoldsMigration } from "../database/presentation/folds";
 import type { ReplicaFiles, Row, SqlConnection } from "./driver";
 import { classify, ReplicaError } from "./errors";
 
@@ -128,6 +129,7 @@ export const replicaMigrations: readonly Migration[] = [
   searchLinkTitlesMigration,
   databaseCopyMigration,
   rowKeysMigration,
+  sectionFoldsMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

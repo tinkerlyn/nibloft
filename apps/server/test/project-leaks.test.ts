@@ -966,6 +966,35 @@ describe.each([
     });
   });
 
+  describe(line("The iPad: names of the projects that conditions of the layout name"), () => {
+    it("sends those of readable projects alone, and starts anew when access to them ends", async () => {
+      const { page, document } = tracker;
+      const read = deviceDatabase(app, await tracker.device("T"));
+      const selector = { databaseId: page.items };
+      const sent = async () => {
+        const { frames, page: last } = await collect(read, selector);
+        // T reads all items, so the layout comes whole, with the ids of all projects.
+        expect((frames.get("presentation") as { document: unknown }).document).toEqual(document);
+        const projects = [...frames.values()].filter((frame) => frame.type === "relatedRow" && frame.databaseId === page.projects);
+        return { projects, titles: projects.flatMap((frame) => (frame.type === "relatedRow" ? [frame.label.title] : [])).sort(), cursor: last.cursor };
+      };
+      const before = await sent();
+      expect(before.titles).toEqual([`${SECRET} project B`, "Project A"].sort());
+      tracker.unshare("T", page.projects);
+      try {
+        const answer = await read("changes", selector, before.cursor);
+        expect([answer.statusCode, answer.json().reason]).toEqual([409, "grants_changed"]);
+        const after = await sent();
+        // Its share of project A alone counts once access to a part is on.
+        expect(after.titles).toEqual(on ? ["Project A"] : []);
+        expect(JSON.stringify(after.projects)).not.toContain(SECRET);
+        expect(JSON.stringify(after.projects)).not.toContain(page.b);
+      } finally {
+        tracker.share("T", page.projects, "viewer");
+      }
+    });
+  });
+
   describe(line("The iPad: related rows after one of two shares ended"), () => {
     it("the copy starts anew, without the row", async () => {
       const { page, client } = tracker;

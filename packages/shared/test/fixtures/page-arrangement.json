@@ -1,0 +1,414 @@
+{
+  "columns": [
+    { "id": "name", "type": "title" },
+    { "id": "kind", "type": "select" },
+    { "id": "steps", "type": "text" },
+    { "id": "budget", "type": "number" },
+    { "id": "done", "type": "checkbox" }
+  ],
+  "pages": [
+    { "name": "no arrangement", "document": null, "values": { "kind": "bug" }, "shows": ["kind", "steps", "budget", "done"], "hidden": [] },
+    {
+      "name": "an empty arrangement",
+      "document": { "format": 1, "layouts": [], "properties": {} },
+      "values": {},
+      "shows": ["kind", "steps", "budget", "done"],
+      "hidden": []
+    },
+    {
+      "name": "sections, with all that is met",
+      "document": {
+        "format": 1,
+        "layouts": [
+          {
+            "id": "l",
+            "name": "",
+            "tabs": [
+              {
+                "id": "t",
+                "name": "",
+                "main": [
+                  {
+                    "id": "Plan",
+                    "title": "Plan",
+                    "folded": false,
+                    "kind": "properties",
+                    "items": [
+                      { "propertyId": "budget", "show": "filled" },
+                      { "propertyId": "kind", "show": "always" }
+                    ]
+                  },
+                  {
+                    "id": "Bug",
+                    "title": "Bug",
+                    "folded": false,
+                    "when": { "propertyId": "kind", "isAnyOf": ["bug"] },
+                    "kind": "properties",
+                    "items": [{ "propertyId": "steps", "show": "always" }]
+                  }
+                ],
+                "side": [{ "id": "Side", "title": "Side", "folded": false, "kind": "properties", "items": [{ "propertyId": "done", "show": "never" }] }]
+              }
+            ]
+          }
+        ],
+        "properties": {}
+      },
+      "values": { "kind": "bug", "budget": 0 },
+      "shows": ["# Plan", "budget", "kind", "# Bug", "steps"],
+      "hidden": ["done"]
+    },
+    {
+      "name": "sections, with what isn't met or filled",
+      "document": {
+        "format": 1,
+        "layouts": [
+          {
+            "id": "l",
+            "name": "",
+            "tabs": [
+              {
+                "id": "t",
+                "name": "",
+                "main": [
+                  {
+                    "id": "Plan",
+                    "title": "Plan",
+                    "folded": false,
+                    "kind": "properties",
+                    "items": [
+                      { "propertyId": "budget", "show": "filled" },
+                      { "propertyId": "kind", "show": "always" }
+                    ]
+                  },
+                  {
+                    "id": "Bug",
+                    "title": "Bug",
+                    "folded": false,
+                    "when": { "propertyId": "kind", "isAnyOf": ["bug"] },
+                    "kind": "properties",
+                    "items": [{ "propertyId": "steps", "show": "always" }]
+                  }
+                ],
+                "side": [{ "id": "Side", "title": "Side", "folded": false, "kind": "properties", "items": [{ "propertyId": "done", "show": "never" }] }]
+              }
+            ]
+          }
+        ],
+        "properties": {}
+      },
+      "values": { "kind": "idea" },
+      "shows": ["# Plan", "kind"],
+      "hidden": ["steps", "budget", "done"]
+    },
+    {
+      "name": "a section without a title and one for the rest",
+      "document": {
+        "format": 1,
+        "layouts": [
+          {
+            "id": "l",
+            "name": "",
+            "tabs": [
+              {
+                "id": "t",
+                "name": "",
+                "main": [
+                  {
+                    "id": "s",
+                    "title": "",
+                    "folded": false,
+                    "kind": "properties",
+                    "items": [
+                      { "propertyId": "done", "show": "always" },
+                      { "propertyId": "kind", "show": "always" }
+                    ]
+                  }
+                ],
+                "side": []
+              }
+            ]
+          }
+        ],
+        "properties": {}
+      },
+      "values": {},
+      "shows": ["# Properties", "done", "kind", "# More", "steps", "budget"],
+      "hidden": []
+    },
+    {
+      "name": "one section without a title",
+      "document": {
+        "format": 1,
+        "layouts": [
+          {
+            "id": "l",
+            "name": "",
+            "tabs": [
+              {
+                "id": "t",
+                "name": "",
+                "main": [
+                  {
+                    "id": "s",
+                    "title": "",
+                    "folded": false,
+                    "kind": "properties",
+                    "items": [
+                      { "propertyId": "done", "show": "always" },
+                      { "propertyId": "budget", "show": "always" },
+                      { "propertyId": "steps", "show": "always" },
+                      { "propertyId": "kind", "show": "always" }
+                    ]
+                  }
+                ],
+                "side": []
+              }
+            ]
+          }
+        ],
+        "properties": {}
+      },
+      "values": {},
+      "shows": ["done", "budget", "steps", "kind"],
+      "hidden": []
+    },
+    {
+      "name": "a folded section",
+      "document": {
+        "format": 1,
+        "layouts": [
+          {
+            "id": "l",
+            "name": "",
+            "tabs": [
+              {
+                "id": "t",
+                "name": "",
+                "main": [
+                  {
+                    "id": "Plan",
+                    "title": "Plan",
+                    "folded": true,
+                    "kind": "properties",
+                    "items": [
+                      { "propertyId": "done", "show": "always" },
+                      { "propertyId": "kind", "show": "always" }
+                    ]
+                  },
+                  { "id": "Rest", "title": "Rest", "folded": false, "kind": "properties", "items": [{ "propertyId": "steps", "show": "always" }] }
+                ],
+                "side": []
+              }
+            ]
+          }
+        ],
+        "properties": {}
+      },
+      "values": {},
+      "shows": ["# Plan", "# Rest", "steps", "# More", "budget"],
+      "hidden": []
+    },
+    {
+      "name": "a property's own condition, in a section and in none",
+      "document": {
+        "format": 1,
+        "layouts": [
+          {
+            "id": "l",
+            "name": "",
+            "tabs": [
+              {
+                "id": "t",
+                "name": "",
+                "main": [
+                  {
+                    "id": "Plan",
+                    "title": "Plan",
+                    "folded": false,
+                    "kind": "properties",
+                    "items": [
+                      { "propertyId": "kind", "show": "always" },
+                      { "propertyId": "steps", "show": "always" }
+                    ]
+                  }
+                ],
+                "side": []
+              }
+            ]
+          }
+        ],
+        "properties": { "steps": { "propertyId": "kind", "isAnyOf": ["bug"] }, "done": { "propertyId": "kind", "isAnyOf": ["bug"] } }
+      },
+      "values": { "kind": "idea" },
+      "shows": ["# Plan", "kind", "# More", "budget"],
+      "hidden": ["steps", "done"]
+    },
+    {
+      "name": "another layout for a kind of row",
+      "document": {
+        "format": 1,
+        "layouts": [
+          {
+            "id": "rest",
+            "name": "",
+            "tabs": [
+              {
+                "id": "t",
+                "name": "",
+                "main": [{ "id": "Rest", "title": "Rest", "folded": false, "kind": "properties", "items": [{ "propertyId": "steps", "show": "always" }] }],
+                "side": []
+              }
+            ]
+          },
+          {
+            "id": "bug",
+            "name": "",
+            "when": { "propertyId": "kind", "isAnyOf": ["bug"] },
+            "tabs": [
+              {
+                "id": "t",
+                "name": "",
+                "main": [
+                  {
+                    "id": "Bug",
+                    "title": "Bug",
+                    "folded": false,
+                    "kind": "properties",
+                    "items": [
+                      { "propertyId": "steps", "show": "always" },
+                      { "propertyId": "budget", "show": "always" }
+                    ]
+                  }
+                ],
+                "side": []
+              }
+            ]
+          }
+        ],
+        "properties": {}
+      },
+      "values": { "kind": "bug" },
+      "shows": ["# Bug", "steps", "budget", "# More", "kind", "done"],
+      "hidden": []
+    },
+    {
+      "name": "the layout for the rest",
+      "document": {
+        "format": 1,
+        "layouts": [
+          {
+            "id": "rest",
+            "name": "",
+            "tabs": [
+              {
+                "id": "t",
+                "name": "",
+                "main": [{ "id": "Rest", "title": "Rest", "folded": false, "kind": "properties", "items": [{ "propertyId": "steps", "show": "always" }] }],
+                "side": []
+              }
+            ]
+          },
+          {
+            "id": "bug",
+            "name": "",
+            "when": { "propertyId": "kind", "isAnyOf": ["bug"] },
+            "tabs": [
+              {
+                "id": "t",
+                "name": "",
+                "main": [
+                  {
+                    "id": "Bug",
+                    "title": "Bug",
+                    "folded": false,
+                    "kind": "properties",
+                    "items": [
+                      { "propertyId": "steps", "show": "always" },
+                      { "propertyId": "budget", "show": "always" }
+                    ]
+                  }
+                ],
+                "side": []
+              }
+            ]
+          }
+        ],
+        "properties": {}
+      },
+      "values": { "kind": "idea" },
+      "shows": ["# Rest", "steps", "# More", "kind", "budget", "done"],
+      "hidden": []
+    },
+    {
+      "name": "a condition whose column is gone",
+      "document": {
+        "format": 1,
+        "layouts": [
+          {
+            "id": "l",
+            "name": "",
+            "tabs": [
+              {
+                "id": "t",
+                "name": "",
+                "main": [
+                  {
+                    "id": "Plan",
+                    "title": "Plan",
+                    "folded": false,
+                    "when": { "propertyId": "gone", "isAnyOf": ["x"] },
+                    "kind": "properties",
+                    "items": [{ "propertyId": "budget", "show": "always" }]
+                  }
+                ],
+                "side": []
+              }
+            ]
+          }
+        ],
+        "properties": { "steps": { "propertyId": "gone", "isAnyOf": ["x"] } }
+      },
+      "values": {},
+      "shows": ["# Plan", "budget", "# More", "kind", "steps", "done"],
+      "hidden": []
+    }
+  ],
+  "controlling": [
+    { "type": "select", "id": "bug", "met": { "by": "bug" }, "others": [{ "by": "idea" }, { "by": null }, {}] },
+    { "type": "status", "id": "open", "met": { "by": "open" }, "others": [{ "by": "closed" }, { "by": null }] },
+    { "type": "multi_select", "id": "web", "met": { "by": ["ios", "web"] }, "others": [{ "by": ["ios"] }, { "by": [] }, { "by": null }, {}] },
+    { "type": "relation", "id": "row-1", "met": { "by": ["row-2", "row-1"] }, "others": [{ "by": ["row-2"] }, { "by": [] }, {}] },
+    { "type": "person", "id": "ann", "met": { "by": ["ann"] }, "others": [{ "by": ["ben"] }, { "by": [] }, { "by": null }] },
+    { "type": "checkbox", "id": "true", "met": { "by": true }, "others": [{ "by": false }, { "by": null }, {}] },
+    { "type": "checkbox", "id": "false", "met": { "by": false }, "others": [{ "by": true }] },
+    { "type": "checkbox", "id": "false", "met": {}, "others": [{ "by": true }] }
+  ],
+  "filled": {
+    "text": "a",
+    "number": 0,
+    "currency": 0,
+    "percent": 0,
+    "date": { "start": "2026-12-28" },
+    "select": "a",
+    "multi_select": ["a"],
+    "status": "a",
+    "checkbox": true,
+    "url": "a",
+    "email": "a",
+    "phone": "a",
+    "person": ["a"],
+    "file": [{ "id": "a", "name": "a" }],
+    "created_time": "a",
+    "last_edited_time": "a",
+    "created_by": ["a"],
+    "last_edited_by": ["a"],
+    "unique_id": 0,
+    "relation": ["a"],
+    "rollup": { "kind": "list", "values": ["a"] },
+    "formula": { "kind": "number", "value": 0 },
+    "button": "a",
+    "plugin": "a"
+  },
+  "empty": { "checkbox": [false], "formula": [{ "kind": "text", "value": "" }], "rollup": [{ "kind": "list", "values": [] }], "text": [""] }
+}

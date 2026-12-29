@@ -312,11 +312,13 @@ export function collectPeople(
       }
     }
   }
-  const people: Record<string, string> = {};
-  if (personIds.size) {
-    for (const u of db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, [...personIds])).all()) people[u.id] = u.name;
-  }
-  return people;
+  return namesOf(db, [...personIds]);
+}
+
+export function namesOf(db: DbLike, userIds: string[]): Record<string, string> {
+  if (!userIds.length) return {};
+  const found = db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, userIds)).all();
+  return Object.fromEntries(found.map(({ id, name }) => [id, name]));
 }
 
 /**

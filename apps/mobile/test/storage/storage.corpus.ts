@@ -86,6 +86,7 @@ const expectedMigrationOrder = [
   403,
   506,
   507,
+  508,
   feature.id,
   other.id,
 ];

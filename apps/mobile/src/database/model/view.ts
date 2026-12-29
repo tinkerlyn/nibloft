@@ -1,4 +1,6 @@
 import { canConfigureViews, canProjectViewEdits, projectViews, storedViews, viewEntries, viewLocks } from "../view-config/projection";
+import { readPresentation } from "../presentation/document";
+import { readFolds, sectionFoldsTable } from "../presentation/folds";
 import { shownSchema } from "../schema/projection";
 import { filterKind, formulaCalcInput, rollupCalcInput } from "../../reuse/database";
 import type { CellValue, DatabaseProperty, DatabaseRow, DatabaseViewInfo, RelatedRow, ViewConfig, ViewContext } from "../../reuse/database";
@@ -238,7 +240,7 @@ export class DatabaseView {
     for (const { table, key } of changes) {
       if (
         rowPageId &&
-        ((table === "database_row_properties" && (!key || key === this.selection.databaseId)) ||
+        (((table === "database_row_properties" || table === sectionFoldsTable) && (!key || key === this.selection.databaseId)) ||
           (table === "sync_frames" && (!key || key === "page:" + rowPageId || key === "page:" + this.selection.databaseId)))
       ) {
         touched = true;
@@ -481,7 +483,11 @@ export class DatabaseView {
           function* (this: DatabaseView, tx: ReadTransaction) {
             const window = yield* this.readWindow(tx, pending, offset, limit, group, row);
             if (row && row.id === this.options.rowPageId && window?.rows.length) {
+              const { databaseId } = this.selection;
               window.rowProperties = yield* readRowProperties(tx, window.info.schema, row.id);
+              // The document of this very row: somebody with a part of the database has another one for each.
+              const document = (yield* readPresentation(tx, { databaseId, rowId: row.id }))?.document ?? null;
+              window.arrangement = { document, folds: document ? yield* readFolds(tx, databaseId) : {} };
             }
             return result(window);
           }.bind(this),

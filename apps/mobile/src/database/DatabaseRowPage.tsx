@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { usePageInset } from "../shell/GutterFrame";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { NativeMenuButton } from "../../modules/popover";
-import { cellHasValue, PROPERTIES_VIEWS, spokenKey, type CellValue, type DatabaseProperty } from "../reuse/database";
+import { PROPERTIES_VIEWS, spokenKey, type CellValue, type DatabaseProperty } from "../reuse/database";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
 import { InspectorHeader, InspectorMessage } from "../design/InspectorSection";
@@ -26,6 +26,8 @@ import type { DatabaseSelection, RelatedRowDraft } from "./model";
 import { ProjectionAction } from "./ProjectionAction";
 import { CopyNotice } from "./CopyNotice";
 import { useDatabase, useDatabaseRow } from "./useDatabase";
+import { HiddenPropertiesLine, SectionHeading } from "./PropertySections";
+import { rowSections, type EditedProperty } from "./rowSections";
 
 type Props = {
   identity: AccountIdentity;
@@ -69,7 +71,7 @@ export function DatabaseRowPage(props: Props) {
   const origin = state?.window?.rowOrigin;
   const fromSource = !!origin && !origin.individual;
   const selection: DatabaseSelection = fromSource ? parent : single;
-  const [editing, setEditing] = useState<{ propertyId: string }>();
+  const [editing, setEditing] = useState<EditedProperty>();
   const retainDraft = useCallback(() => model?.protectViewing(selection) ?? (() => undefined), [model, selection]);
   const editor = useRef<CellEditorHandle>(null);
   const scroller = useScroller();
@@ -81,6 +83,12 @@ export function DatabaseRowPage(props: Props) {
   const view = preference?.view ?? "all";
   const [reveal, setReveal] = useState(false);
   useEffect(() => setReveal(false), [model, databaseId, rowId, preference?.workspaceId, view]);
+  // For this visit of the page: another row starts without them.
+  const [opened, setOpened] = useState<string>();
+  // A field that writes with a tap has no editor: it stays where it is until something else is touched.
+  const [tapped, setTapped] = useState<EditedProperty>();
+  const touched = useRef<string>(undefined);
+  const arrangement = useRef(window?.arrangement);
   const foreground = { color: colors.labelPrimary[scheme] };
   const secondary = { color: colors.labelSecondary[scheme] };
   const bodyGranted = origin?.databaseHasRow || (!props.openFull && props.pages?.has(rowId));
@@ -148,24 +156,52 @@ export function DatabaseRowPage(props: Props) {
   const bodyEditor = !surface && editable && reader;
   const title = schema.properties.find((prop) => prop.type === "title");
   const properties = schema.properties.filter((prop) => prop.type !== "title");
-  // Keep the editor mounted while its value clears or a different pane changes the default.
-  const shown = properties.filter(
-    (prop) => reveal || view === "all" || editing?.propertyId === prop.id || (view === "filled" && cellHasValue(prop, cellValue(row, prop))),
-  );
+  const reasonOf = (prop: DatabaseProperty) => {
+    const limited = scopedCellReason(prop.type, !fromSource);
+    return (
+      cellWriteReason(window.info, canEdit, prop, cellValue(row, prop), row.marks[prop.id]) ?? (limited && !scoped ? "mobileDatabase.needsDatabase" : limited)
+    );
+  };
+  const editedProperty = editing && schema.properties.find(({ id }) => id === editing.propertyId);
+  const busy = !!editedProperty && !reasonOf(editedProperty);
+  // Sections that change places while somebody edits would take the field away: a new arrangement waits for the end of it.
+  if (!busy || !arrangement.current) arrangement.current = window.arrangement;
+  const { document = null, folds = {} } = arrangement.current ?? {};
+  // Keep the editor mounted while its value clears, a condition stops to hold or a different pane changes the default.
+  const { sections, hidden, leftOut } = rowSections({
+    document,
+    folds,
+    properties,
+    values: Object.fromEntries(properties.map((prop) => [prop.id, cellValue(row, prop)])),
+    view: reveal ? "all" : view,
+    edited: busy ? editing : tapped,
+  });
+  const sectionName = ({ key, title }: (typeof sections)[number]) => title || t(key === "more" ? "arrange.more" : "row.properties");
+  // Not twice, one below the other.
+  const repeated = sections[0]?.headed && sectionName(sections[0]) === t("row.properties");
+  const showing = opened === rowId;
+  // What is put away saves what was typed and closes its picker, as when another field is opened.
+  const leave = () => {
+    setEditing(undefined);
+    setTapped(undefined);
+  };
   const modes = PROPERTIES_VIEWS.map((id) => ({
     id,
     title: t(id === "all" ? "page.propertiesAll" : id === "filled" ? "page.propertiesFilled" : "page.propertiesHidden"),
     symbol: id === view ? "checkmark" : undefined,
     subtitle: id === view ? t("mobileDatabase.rowPropertiesScope") : undefined,
   }));
-  const renderField = (prop: DatabaseProperty) => {
+  const renderField = (prop: DatabaseProperty, isHidden = false) => {
     const value = cellValue(row, prop);
     const mark = row.marks[prop.id];
-    const limited = scopedCellReason(prop.type, !fromSource);
-    const reason = cellWriteReason(window.info, canEdit, prop, value, mark) ?? (limited && !scoped ? "mobileDatabase.needsDatabase" : limited);
+    const reason = reasonOf(prop);
     const commit = async (value: CellValue, expected?: CellValue, relatedRows?: readonly RelatedRowDraft[], live?: CellValue) => {
       await commitDatabaseCell(model, selection, window.info, canEdit, rowId, prop, value, cellValue(row, prop), expected, relatedRows, live);
       send();
+    };
+    const tap = (value: CellValue) => {
+      if (document) setTapped({ propertyId: prop.id, hidden: isHidden });
+      return commit(value);
     };
     const cell = (
       <Cell
@@ -177,14 +213,17 @@ export function DatabaseRowPage(props: Props) {
         mark={mark}
         reason={reason}
         writeReason={writeReason(window.info, canEdit)}
-        commit={commit}
+        commit={tap}
         rowTitle={row.row.title}
         onEdit={
           reason
             ? undefined
             : () => {
-                if (prop.type === "checkbox") void commit(value !== true).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
-                else setEditing({ propertyId: prop.id });
+                if (prop.type === "checkbox") void tap(value !== true).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
+                else {
+                  setTapped(undefined);
+                  setEditing({ propertyId: prop.id, hidden: isHidden });
+                }
               }
         }
       />
@@ -219,6 +258,26 @@ export function DatabaseRowPage(props: Props) {
   // The key goes before the title, on its line, as in every other place that names a row.
   const key = rowKey(row.row, schema.properties);
   const spokenTitle = [key && spokenKey(key), rowTitle].filter(Boolean).join(", ");
+  const line = (prop: DatabaseProperty, isHidden = false) => (
+    <View
+      key={prop.id}
+      onTouchEnd={
+        document
+          ? () => {
+              touched.current = prop.id;
+            }
+          : undefined
+      }
+      style={[styles.property, propertyInset, stackFields && styles.stacked, { borderColor: colors.separator[scheme] }]}
+    >
+      <Text dynamicTypeRamp={typography.propertyName.textStyle} style={[!stackFields && styles.label, openFull && styles.previewLabel, secondary]}>
+        {prop.name}
+      </Text>
+      <View style={stackFields ? { minHeight: Math.max(hitTarget.min, typography.propertyValue.lineHeight * fontScale + space[2]) } : styles.field}>
+        {renderField(prop, isHidden)}
+      </View>
+    </View>
+  );
   const heading = openFull ? (
     <InspectorHeader title={[key, rowTitle].filter(Boolean).join(" ")} label={spokenTitle} symbol="rectangle.split.3x1" />
   ) : (
@@ -239,6 +298,15 @@ export function DatabaseRowPage(props: Props) {
         scroller.height = nativeEvent.layout.height;
       }}
       onScrollBeginDrag={scroller.dragged}
+      onTouchEnd={
+        document
+          ? () => {
+              const at = touched.current;
+              touched.current = undefined;
+              setTapped((now) => (now?.propertyId === at ? now : undefined));
+            }
+          : undefined
+      }
       style={surface || bodyEditor ? styles.surfaceProperties : styles.flex}
       contentContainerStyle={openFull ? styles.preview : { ...styles.content, ...framed }}
       keyboardShouldPersistTaps="handled"
@@ -251,7 +319,7 @@ export function DatabaseRowPage(props: Props) {
             accessibilityRole="button"
             accessibilityHint={t("mobileDatabase.editing", { property: title.name })}
             style={styles.openButton}
-            onPress={() => setEditing({ propertyId: title.id })}
+            onPress={() => setEditing({ propertyId: title.id, hidden: false })}
           >
             {heading}
           </Pressable>
@@ -275,14 +343,16 @@ export function DatabaseRowPage(props: Props) {
       {needSourceBody && online && (scoped || origin?.databaseCached) && <Text style={secondary}>{t("mobileSidebar.notAvailable")}</Text>}
       {properties.length > 0 && (
         <View style={[styles.section, propertyInset]}>
-          {openFull ? (
+          {repeated ? (
+            <View style={styles.sectionTitle} />
+          ) : openFull ? (
             <InspectorHeader title={t("row.properties")} symbol="list.bullet.rectangle" />
           ) : (
             <Text accessibilityRole="header" dynamicTypeRamp={typography.inspectorSection.textStyle} style={[styles.sectionTitle, secondary]}>
               {t("row.properties")}
             </Text>
           )}
-          {(shown.length < properties.length || reveal) && (
+          {(leftOut > 0 || reveal) && (
             <Pressable accessibilityRole="button" accessibilityState={{ expanded: reveal }} style={styles.openButton} onPress={() => setReveal(!reveal)}>
               <Text style={{ color: colors.tint[scheme] }}>{t(reveal ? "toggle.collapse" : "mobileDatabase.showAllHere")}</Text>
             </Pressable>
@@ -304,16 +374,36 @@ export function DatabaseRowPage(props: Props) {
           )}
         </View>
       )}
-      {shown.map((prop) => (
-        <View key={prop.id} style={[styles.property, propertyInset, stackFields && styles.stacked, { borderColor: colors.separator[scheme] }]}>
-          <Text dynamicTypeRamp={typography.propertyName.textStyle} style={[!stackFields && styles.label, openFull && styles.previewLabel, secondary]}>
-            {prop.name}
-          </Text>
-          <View style={stackFields ? { minHeight: Math.max(hitTarget.min, typography.propertyValue.lineHeight * fontScale + space[2]) } : styles.field}>
-            {renderField(prop)}
+      {sections.flatMap((section) => [
+        section.headed && (
+          <View key={"section:" + section.key} style={propertyInset}>
+            <SectionHeading
+              title={sectionName(section)}
+              folded={section.folded}
+              inspector={!!openFull}
+              onPress={() => {
+                leave();
+                void model.foldSection(selection, section.key, !section.folded).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
+              }}
+            />
           </View>
+        ),
+        ...(section.folded ? [] : section.properties.map((prop) => line(prop))),
+      ])}
+      {hidden.length > 0 && (
+        <View style={propertyInset}>
+          <HiddenPropertiesLine
+            count={hidden.length}
+            open={showing}
+            inspector={!!openFull}
+            onPress={() => {
+              leave();
+              setOpened(showing ? undefined : rowId);
+            }}
+          />
         </View>
-      ))}
+      )}
+      {showing && hidden.map((prop) => line(prop, true))}
       {!props.openFull && (pluginType ? <PluginPage type={pluginType} pageId={rowId} /> : bodyEditor ? null : reader)}
     </ScrollView>
   );
