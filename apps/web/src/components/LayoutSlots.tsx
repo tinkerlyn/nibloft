@@ -1,10 +1,16 @@
 import { Fragment, type ReactNode } from "react";
 import type { KnownSection, PresentationLayout, PresentationSection } from "@nibloft/shared/presentation";
 
-/** Draws neighbouring sections of a column that have the same part: a row's properties and its links are one block. */
+/** Draws a section. A row's properties and its links come together where they are neighbours: they are one block. */
 export type LayoutPart = (sections: readonly KnownSection[]) => ReactNode;
 /** What a page can show, by the kind of section. The text isn't among them: it has a place of its own. */
 export type LayoutParts = Partial<Record<Exclude<KnownSection["kind"], "text">, LayoutPart>>;
+
+/**
+ * Stands for all sections with properties, as the database's rows are arranged: for a page whose own layout doesn't have them
+ * one by one.
+ */
+export const ALL_PROPERTIES: KnownSection = { id: "properties", kind: "properties", title: "", folded: false, items: [] };
 
 const standard = (...kinds: Exclude<KnownSection["kind"], "properties" | "view" | "plugin">[]): PresentationLayout => ({
   id: "standard",
@@ -13,10 +19,7 @@ const standard = (...kinds: Exclude<KnownSection["kind"], "properties" | "view" 
     {
       id: "standard",
       name: "",
-      main: [
-        { id: "properties", kind: "properties", title: "", folded: false, items: [] },
-        ...kinds.map((kind) => ({ id: kind, kind, title: "", folded: false })),
-      ],
+      main: [ALL_PROPERTIES, ...kinds.map((kind) => ({ id: kind, kind, title: "", folded: false }))],
       side: [],
     },
   ],
@@ -28,26 +31,36 @@ export const STANDARD_SURFACE = standard("links", "backlinks", "comments", "text
 
 const isText = ({ kind }: PresentationSection) => kind === "text";
 
-/** The sections of a column, each run of neighbours with the same part drawn once. Without a part for its kind, a section is skipped. */
+/** What a section stays the same by when the page gets another layout: what is open in it, or being typed, stays. Not its id: each layout has its own. */
+const sameAs = (section: KnownSection) =>
+  section.kind === "properties" || section.kind === "links"
+    ? "row"
+    : section.kind === "view"
+      ? `view ${section.databaseId} ${section.viewId}`
+      : section.kind === "plugin"
+        ? `plugin ${section.pluginId} ${section.name}`
+        : section.kind;
+
+/** The sections of a column. Without a part for its kind, a section is skipped. */
 function column(sections: readonly PresentationSection[], parts: LayoutParts, name: "main" | "side") {
-  const runs: { part: LayoutPart; sections: KnownSection[] }[] = [];
-  for (const section of sections) {
+  const runs: { part: LayoutPart; same: string; sections: KnownSection[] }[] = [];
+  for (const each of sections) {
     // Its own entries only: the kind may be one that this version doesn't know, with any name.
-    const part = Object.hasOwn(parts, section.kind) ? parts[section.kind as keyof LayoutParts] : undefined;
+    const part = Object.hasOwn(parts, each.kind) ? parts[each.kind as keyof LayoutParts] : undefined;
     if (!part) continue;
+    const section = each as KnownSection;
+    const same = sameAs(section);
     const last = runs.at(-1);
-    if (last?.part === part) last.sections.push(section as KnownSection);
-    else runs.push({ part, sections: [section as KnownSection] });
+    if (same === "row" && last?.same === same && last.part === part) last.sections.push(section);
+    else runs.push({ part, same, sections: [section] });
   }
   if (!runs.length) return null;
   const seen: Record<string, number> = {};
   return (
     <div data-layout-column={name}>
-      {runs.map(({ part, sections }) => {
-        const { kind } = sections[0]!;
-        // By kind, not by id: what is open in a section stays when the page gets another layout that has one too.
-        return <Fragment key={`${kind} ${(seen[kind] = (seen[kind] ?? 0) + 1)}`}>{part(sections)}</Fragment>;
-      })}
+      {runs.map(({ part, same, sections }) => (
+        <Fragment key={`${same} ${(seen[same] = (seen[same] ?? 0) + 1)}`}>{part(sections)}</Fragment>
+      ))}
     </div>
   );
 }

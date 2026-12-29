@@ -1,16 +1,19 @@
 import type { PageDetail } from "@nibloft/shared";
 import { presentationDocumentSchema, type PresentationLayout, type PresentationSection } from "@nibloft/shared/presentation";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type ReactNode } from "react";
+import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LayoutSlots, STANDARD_DOCUMENT, STANDARD_SURFACE, type LayoutParts } from "../src/components/LayoutSlots";
+import { useFoldedSections } from "../src/database/PropertySections";
 import { PageEditor } from "../src/editor/PageEditor";
 import { keys } from "../src/lib/queries";
 import { SurfaceFrame } from "../src/page-types/SurfaceFrame";
 import { PagePage } from "../src/pages/PagePage";
 import type { TinyNode } from "./tinyDom";
+
+type Kinds = readonly { kind: string }[];
 
 const { pool } = await vi.hoisted(async () => {
   const { tinyDom } = await import("./tinyDom");
@@ -39,7 +42,9 @@ vi.mock("../src/lib/open-resource", async (original) => ({ ...(await original<ob
 vi.mock("../src/lib/visit", () => ({ useVisit() {} }));
 vi.mock("../src/lib/prefetch", () => ({}));
 // The parts, by name.
-vi.mock("../src/database/RowProperties", () => ({ RowProperties: ({ kinds }: { kinds: string[] }) => <i data-part={kinds.join("+")} /> }));
+vi.mock("../src/database/RowProperties", () => ({
+  RowProperties: ({ sections }: { sections: Kinds }) => <i data-part={sections.map(({ kind }) => kind).join("+")} />,
+}));
 vi.mock("../src/components/Backlinks", () => ({ Backlinks: () => <i data-part="backlinks" /> }));
 vi.mock("../src/comments/CommentsPanel", () => ({ CommentsPanel: () => <i data-part="comments" /> }));
 vi.mock("../src/components/PageFrame", async (original) => ({ ...(await original<object>()), PageTrail: () => null }));
@@ -140,6 +145,43 @@ it("keeps the body of a page that fills the window where it is, with and without
   await frame(true, { kind: "page", parentId: null, title: "Renamed" });
   expect(order()).toEqual(["backlinks", "comments", "text"]);
   expect([place() === body, body.moves]).toEqual([true, 1]);
+});
+
+it("keeps what is open in a section when the layout around it changes, and gives it to no other section", async () => {
+  let mounted = 0;
+  const Part = ({ name }: { name: string }) => {
+    const [nth] = useState(() => ++mounted);
+    return <i data-part={`${name} ${nth}`} />;
+  };
+  const named = (sections: readonly PresentationSection[]) => <Part name={sections.map(({ id }) => id).join("+")} />;
+  const all: LayoutParts = { properties: named, links: named, view: named, plugin: named, comments: named };
+  const view = (id: string) => ({ ...section(id, "view"), databaseId: "db", viewId: id }) as PresentationSection;
+  const plugin = (id: string) => ({ ...section(id, "plugin"), pluginId: "jira", name: id, fallback: "" }) as PresentationSection;
+  const show = async (...main: PresentationSection[]) => {
+    mounted = 0;
+    await draw(<LayoutSlots layout={layout({ id: "t", name: "", main, side: [] })} parts={all} text={null} />);
+    return order().filter((name) => name !== "text");
+  };
+  const [properties, links, comments] = [section("properties"), section("links"), section("comments")];
+  // Properties and links are one block, whichever is first or missing. Views stand alone, though one part draws them all.
+  expect(await show(properties, links, view("A"), view("B"))).toEqual(["properties+links 1", "A 2", "B 3"]);
+  expect(await show(links, properties, view("B"), view("A"))).toEqual(["links+properties 1", "B 3", "A 2"]);
+  expect(await show(links, comments, view("B"))).toEqual(["links 1", "comments 1", "B 3"]);
+  expect(await show(view("B"))).toEqual(["B 3"]);
+  // Another view, or another section of a plugin, is another section.
+  expect(await show(view("C"), plugin("one"))).toEqual(["C 1", "one 2"]);
+  expect(await show(plugin("two"))).toEqual(["two 1"]);
+});
+
+it("remembers what was folded in each of two columns with properties", async () => {
+  let stored: string | null = JSON.stringify({ left: true });
+  vi.stubGlobal("localStorage", { getItem: () => stored, setItem: (_: string, value: string) => void (stored = value) });
+  const fold: ReturnType<typeof useFoldedSections>[1][] = [];
+  const Column = ({ nth }: { nth: number }) => ((fold[nth] = useFoldedSections("db")[1]), null);
+  await draw([<Column key="0" nth={0} />, <Column key="1" nth={1} />]);
+  act(() => fold[0]!("left", false));
+  act(() => fold[1]!("right", true));
+  expect(JSON.parse(stored)).toEqual({ left: false, right: true });
 });
 
 it("mounts the editor once and leaves it connected in one place, whatever the layout around it becomes", async () => {

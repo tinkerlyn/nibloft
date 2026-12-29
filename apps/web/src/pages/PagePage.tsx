@@ -304,7 +304,8 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
         <RowProperties
           databaseId={databaseId}
           rowId={page.id}
-          kinds={sections.map(({ kind }) => kind)}
+          layout={STANDARD_DOCUMENT}
+          sections={sections}
           locked={page.locked}
           view={page.propertiesView}
           template={page.template}

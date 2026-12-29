@@ -270,7 +270,8 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
           <RowProperties
             databaseId={databaseId}
             rowId={page.id}
-            kinds={sections.map(({ kind }) => kind)}
+            layout={STANDARD_SURFACE}
+            sections={sections}
             locked={page.locked}
             view={page.propertiesView}
             template={page.template}

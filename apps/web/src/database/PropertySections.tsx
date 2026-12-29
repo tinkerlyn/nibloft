@@ -17,11 +17,11 @@ function readFolds(databaseId: string): Record<string, boolean> {
 export function useFoldedSections(databaseId: string) {
   const [own, setOwn] = useState(() => readFolds(databaseId));
   const toggle = (id: string, folded: boolean) => {
-    // Another page of the database may have changed its own since.
-    const next = { ...readFolds(databaseId), ...own, [id]: folded };
-    setOwn(next);
+    setOwn({ ...own, [id]: folded });
+    // Others may have changed theirs since: another page of the database, or another column of this one.
+    const { [id]: _, ...next } = readFolds(databaseId);
     try {
-      localStorage.setItem(FOLD_KEY + databaseId, JSON.stringify(Object.fromEntries(Object.entries(next).slice(-200))));
+      localStorage.setItem(FOLD_KEY + databaseId, JSON.stringify(Object.fromEntries([...Object.entries(next), [id, folded]].slice(-200))));
     } catch {
       // Private browsing: kept until the page is left.
     }
