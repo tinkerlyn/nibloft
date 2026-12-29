@@ -1,8 +1,10 @@
 import { hitTarget } from "../../design/tokens";
 import { orderedColumns, type DatabaseProperty, type ViewColumn } from "../../reuse/database";
 
-// A nested title still needs room for disclosure, open and More, plus the column hairline.
-export const minimumTitleWidth = 3 * hitTarget.min + 1;
+/** The grip that a row is dragged by. */
+export const gripWidth = 24;
+// A nested title still needs room for the grip, disclosure, open and More, plus the column hairline.
+export const minimumTitleWidth = gripWidth + 3 * hitTarget.min + 1;
 
 export function tableColumns(properties: readonly DatabaseProperty[], saved: readonly ViewColumn[] = [], width: number, scale: number) {
   const ordered = orderedColumns(properties, saved).filter(({ prop, col }) => !col.hidden || prop.type === "title");

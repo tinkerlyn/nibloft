@@ -44,7 +44,9 @@ const RootStack = createNativeStackNavigator({
   screenOptions: { headerShown: false },
   screenLayout: ({ children }) => <ThemedStatusBar>{children}</ThemedStatusBar>,
   screens: {
-    Home: { screen: HomeScreen, linking: "" },
+    // iOS 26 goes back on a swipe that starts anywhere: a card dragged to the right would leave the workspace right after
+    // signing in. The swipe from the left edge still goes back.
+    Home: { screen: HomeScreen, linking: "", options: { fullScreenGestureEnabled: false } },
     OwnerSample: { screen: OwnerSampleScreen, linking: "owner-sample" },
     ...(__DEV__ ? { InkPrototype: { screen: InkPrototypeScreen, linking: "ink-prototype" } } : {}),
     DocumentInputPrototype: { screen: DocumentInputPrototypeScreen, if: useDocumentInputPrototype, linking: "debug/document-input" },

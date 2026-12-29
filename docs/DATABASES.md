@@ -299,7 +299,10 @@ side and projects below each other.
 - A **public page** shows the columns that have cards. If its link doesn't show the related database, all cards are in one
   column without a value, and a filter on the columns that can't be applied shows none.
 - Tables, lists and galleries grouped by a relation show the groups that have rows, ordered by title.
-- On the iPad, such a board shows the columns that have cards, for now without dragging.
+- **On the iPad** it is the same board: the empty columns, the choice of columns under **Group by** in the view's settings,
+  and dragging a card with touch and hold, also between columns without a connection. The iPad asks the server for the
+  empty columns and keeps the last answer. On a board it has never asked for, it shows the columns with cards while there
+  is no connection, and a line says that the others need one.
 
 ## Order by hand
 
@@ -319,6 +322,9 @@ of a grouped one. So a backlog can be ranked, with the most important card at th
 - **Who may**: people who can edit the whole database. A row that is locked on its own can be put in another place, but
   its cells, and so its column, stay.
 - The calendar and the timeline place rows by date, and the gallery shows the order without dragging.
+- **On the iPad**, touch and hold a card and drag it; in tables and lists, drag the row by the handle at its start. The ⋯
+  menu of a card or row has the four moves, and so do the actions of VoiceOver, which says the new place. In a table, **Alt**
+  with **↑** or **↓** on a hardware keyboard moves the row of the selected cell. In the gallery the menu has them too.
 
 **What a drop means.** A row is put directly beside one that you see: right after the one above the line, or right before
 the first one of the group if the line is at the top. "First" is therefore first among the rows of that group as you see

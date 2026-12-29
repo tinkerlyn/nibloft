@@ -7,7 +7,9 @@ import { isPresentationCommand, presentationCommandSql } from "../database/prese
 import { isPropertyCommand, propertyCommandSql, propertyDatabase } from "../database/schema/definition";
 import { mobileTimerLogReuseFieldsSchema } from "../reuse/timer";
 import { confirmTimerLogPrerequisite, hasTimerLogRun, releaseTimerRun } from "../plugins/timer/tracking/journal";
-import { isViewCommand, knownFilter, viewCommandSql, viewScopeKey, viewScopeSql, type ViewCommand } from "../database/view-config/command";
+import { isLinkChange, writtenCell, type ViewConfig } from "../reuse/database";
+import { withoutGoneGroups } from "../database/view-config/rebase";
+import { foreignFilter, isViewCommand, viewCommandSql, viewScopeKey, viewScopeSql, type ViewCommand } from "../database/view-config/command";
 import { hasUnsentTrashDocument } from "../page-actions/trashGuard";
 import { saveLifecycleReceipt } from "../page-actions/revisions";
 import { isPageActionCommand, isSidebarCommand, pageActionCapabilities } from "../page-actions/commands";
@@ -41,6 +43,7 @@ import { ConnectionError } from "../connection/errors";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../storage";
 import { frameKey, purgeConfirmedPermanentDelete, readCatalogState, readFrames } from "./catalog";
 import { compareEdit, editedValues, equalValue, fieldValues, matchesIntent, projectedFields, stillAsSeen, type FieldValues } from "./editValues";
+import { dropPlace, forgetsPlace, rowPlace, withoutBase, withoutPlace } from "./rowPlace";
 import type { CommandContext, CommandDraft, CommandResults, JournalCommand, LocalEffect, NotSent, PageFrame, RevisionObservation, SyncServices, SyncTransport } from "./types";
 
 export type Entry = {
@@ -86,7 +89,8 @@ function outboxChange(command: JournalCommand) {
   if (isPropertyCommand(command)) return { ...change, key: JSON.stringify(["database-schema", propertyDatabase(command)]) };
   if (command.type === "row.create" || command.type === "row.setCells") {
     const { databaseId, id, values } = command.payload;
-    return { ...change, key: JSON.stringify(["database-row", databaseId, id, command.type === "row.create" ? null : Object.keys(values)]) };
+    // A place counts for every view in the manual order, as a new row does.
+    return { ...change, key: JSON.stringify(["database-row", databaseId, id, command.type === "row.create" || rowPlace(command) ? null : Object.keys(values)]) };
   }
   return change;
 }
@@ -170,7 +174,7 @@ export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent
         command: isTaskCommand(entry.command) || entry.command.type === "timer.log" ? { ...entry.command, id: entry.id } : entry.command,
         reason: reason!,
         outcome: receipt,
-        values: compareEdit(entry.command, entry.base_values, current),
+        values: compareHeld(entry, current),
         ...(isTaskCommand(entry.command) && typeof current.taskText === "string" && { currentTaskText: current.taskText }),
         ...(taskDates && { taskDates }),
         ...(entry.effect.personal && { personal: entry.effect.personal }),
@@ -233,18 +237,31 @@ const batchBytes = (incarnation: string, commands: JournalCommand[]) => payloadB
 
 /**
  * A view keeps the conditions this app doesn't know, as a newer server or browser wrote them: the schema would drop what it
- * doesn't know of one, or refuse the whole edit. Those it knows are checked, and the lists go out as they were.
+ * doesn't know of one, or refuse the whole edit. Those it knows are checked, and the lists go out as they were. So do those
+ * that pick the columns of a board.
  */
 function parseViewEdit(command: Extract<ViewCommand, { type: "view.update" }>): JournalCommand | undefined {
   const { config } = command.payload;
-  const lists = (["filters", "simpleFilters"] as const).flatMap((setting) => {
-    const list = config?.[setting];
-    return list?.some((filter) => !knownFilter(filter)) ? [[setting, list] as const] : [];
-  });
-  if (!lists.length) return;
-  const known = Object.fromEntries(lists.map(([setting, list]) => [setting, list.filter(knownFilter)]));
-  const parsed = mobileDatabaseCommandSchema.parse({ ...command, payload: { ...command.payload, config: { ...config, ...known } } }) as typeof command;
-  return { ...parsed, payload: { ...parsed.payload, config: { ...parsed.payload.config, ...Object.fromEntries(lists) } } };
+  if (!config) return;
+  const checked: ViewConfig = { ...config };
+  const kept: ViewConfig = {};
+  for (const setting of ["filters", "simpleFilters"] as const) {
+    const list = config[setting];
+    if (!list?.some(foreignFilter)) continue;
+    kept[setting] = list;
+    checked[setting] = list.filter((filter) => !foreignFilter(filter));
+  }
+  for (const setting of ["relatedGroups", "relatedSubGroups"] as const) {
+    const chosen = config[setting];
+    if (typeof chosen !== "object" || !chosen.filters.some(foreignFilter)) continue;
+    kept[setting] = chosen;
+    const filters = chosen.filters.filter((filter) => !foreignFilter(filter));
+    if (filters.length) checked[setting] = { ...chosen, filters };
+    else delete checked[setting];
+  }
+  if (!Object.keys(kept).length) return;
+  const parsed = mobileDatabaseCommandSchema.parse({ ...command, payload: { ...command.payload, config: checked } }) as typeof command;
+  return { ...parsed, payload: { ...parsed.payload, config: { ...parsed.payload.config, ...kept } } };
 }
 
 function parseDatabaseEdit<T extends JournalCommand>(command: T, generation?: string): T {
@@ -327,6 +344,7 @@ export function* enqueueIn(
     twinFields: supersedes ? undefined : effect.twinFields,
     projectedTwinFields: supersedes ? undefined : effect.projectedTwinFields,
     skippedBaseFields: supersedes ? undefined : effect.skippedBaseFields,
+    sentAnew: undefined,
     adoptedRowBases: undefined,
     propertyBase: undefined,
     view: (effect.view?.created || effect.view?.named) && { created: effect.view.created, named: effect.view.named },
@@ -454,6 +472,7 @@ export function* supersedeHeldCells(tx: WriteTransaction, reviewed: Entry): Task
       delete entry.review_values[field];
       delete fields?.[field];
       delete effect.twinProperties?.[field];
+      delete effect.links?.[field];
     }
     const retained = (field: string) => Object.hasOwn(command.payload.values, field.slice(2));
     effect.twinFields = effect.twinFields?.filter(retained);
@@ -764,7 +783,10 @@ function backlinkConstraint(entries: Entry[], rejected: ReadonlyMap<string, stri
     const linked = Array.isArray(value) && value.includes(id);
     // A pre-upgrade draft can lack the property pair. Use the other end's
     // metadata if present, otherwise conservatively check possible link arrays.
-    const changesLink = (links: unknown) => (links === null || Array.isArray(links)) && linked !== (Array.isArray(links) && links.includes(target.id));
+    const changesLink = (links: unknown) =>
+      isLinkChange(links)
+        ? !!(linked ? links.remove : links.add)?.includes(target.id)
+        : (links === null || Array.isArray(links)) && linked !== (Array.isArray(links) && links.includes(target.id));
     if (twin) {
       if (!changesLink(values[twin.propertyId])) continue;
     } else {
@@ -779,6 +801,23 @@ function backlinkConstraint(entries: Entry[], rejected: ReadonlyMap<string, stri
 export function hasEarlierBacklink(entries: Entry[], current: Entry, target: RevisionObservation["target"], rejected: ReadonlyMap<string, string> = new Map()) {
   if (current.command.type !== "row.setCells") return false;
   return Object.keys(current.command.payload.values).some((key) => backlinkConstraint(entries, rejected, current, target, "p:" + key) === "earlier");
+}
+
+/** A held edit beside what the server has, as somebody reviews it: links are added to and removed from what is there now. */
+export function compareHeld({ command, effect, base_values }: Entry, current: FieldValues) {
+  const compared = compareEdit(command, base_values, current);
+  for (const [field, change] of Object.entries(effect.links ?? {})) {
+    const cell = compared[field];
+    if (cell && Object.hasOwn(cell, "current")) cell.intent = writtenCell(cell.current as string[] | null, change) as string[] | null;
+  }
+  return compared;
+}
+
+/** An edit beside what the server has. Links that are added and removed aren't compared: they go with whatever is there. */
+function compareBased({ command, effect, base_values }: Entry, current: FieldValues) {
+  const compared = compareEdit(command, base_values, current);
+  for (const field of Object.keys(effect.links ?? {})) delete compared[field];
+  return compared;
 }
 
 function* saveAdoptedRowBases(tx: WriteTransaction, id: string, bases?: Record<string, string>): Task<void> {
@@ -830,6 +869,11 @@ function resolveCommand(
   }
   const resolved = { ...command, dependsOn: [...ids.values()], base };
   if (resolved.type === "row.setCells") {
+    const values = { ...resolved.payload.values };
+    for (const [field, change] of Object.entries(entry.effect.links ?? {})) {
+      if (Object.hasOwn(values, field.slice(2))) values[field.slice(2)] = change;
+    }
+    resolved.payload = { ...resolved.payload, values };
     // Check final signed bases, including revisions reissued after sign-in
     // and dependencies satisfied by a skipped cell instead of a receipt.
     const requireExact = Object.entries(base).some(([field, ref]) => {
@@ -861,7 +905,8 @@ function resolveCommand(
     if (entry.receipt?.outcome !== "blocked") return undefined;
     return withCommandId(resolved, newId());
   }
-  return equivalent(command) ? resolved : withCommandId(resolved, newId());
+  // The server answered this ID as it was: what is sent now is another command.
+  return equivalent(command) && !entry.effect.sentAnew ? resolved : withCommandId(resolved, newId());
 }
 
 function withCommandId(command: JournalCommand, id: string): JournalCommand {
@@ -1004,8 +1049,23 @@ export async function planBatch(
   const spans = twinSpans(entries);
   const twinReceipts = twinProofs(entries, proofs, exactCellBases);
   let preparesFiles = false;
+  const displaced: Entry[] = [];
 
-  for (const entry of entries) {
+  for (const planned of entries) {
+    let entry = planned;
+    const { placeOn } = entry.effect;
+    if (placeOn && pending(entry) && !proofs.has(placeOn) && !(entry.state === "sent" && !entry.receipt && sameContext(entry, context))) {
+      const neighbour = byId.get(placeOn);
+      if (generationProofs.has(placeOn) || earlierProofs.has(placeOn)) {
+        // Made in an earlier session: it needs no waiting for, and the server knows whether it is still there.
+        entry = { ...entry, command: { ...entry.command, dependsOn: entry.command.dependsOn.filter((id) => id !== placeOn) } };
+      } else if (!neighbour || neighbour.state === "not_sent" || rejected.has(placeOn)) {
+        displaced.push(entry);
+        const kept = withoutPlace(entry);
+        if (!kept) continue;
+        entry = kept;
+      }
+    }
     const { command, id } = entry;
     const inbox = isInboxCommand(command);
     const savedSearch = isSavedSearchCommand(command);
@@ -1120,6 +1180,13 @@ export async function planBatch(
       waitingForReplay.add(id);
       continue;
     }
+    if (
+      (rowPlace(command) && services.transport?.supportsRowPlace?.() === false) ||
+      (rowEdit && entry.effect.links && services.transport?.supportsLinkChanges?.() === false)
+    ) {
+      waitingForReplay.add(id);
+      continue;
+    }
     const cellDependencies = rowEdit ? Object.values(command.base).flatMap((base) => (typeof base === "string" ? [] : [base.commandId])) : [];
     const previousWire = entry.wire_command;
     const projectedTwinFields = previousWire ? undefined : entry.effect.projectedTwinFields;
@@ -1214,6 +1281,9 @@ export async function planBatch(
       !entry.wire_command &&
       Object.keys(command.base).length === 0 &&
       (command.type === "favorite.add" || command.type === "favorite.remove" || command.type === "page.duplicate");
+    // A place holds for whoever sends it last, and links are added and removed whatever else is linked: neither has a base
+    // that another session could miss, and either can be sent twice.
+    const placeCanRebind = withoutBase(entry);
     // The new session cannot use old proof IDs. Applied prerequisites already took effect.
     const accountScopedSearch = savedSearch && entry.generation === context.generation;
     const dependencies =
@@ -1221,7 +1291,9 @@ export async function planBatch(
         ? []
         : lineageChanged && (timerCanRebind || sidebarCanRebind)
           ? command.dependsOn.filter((id) => generationProofs.get(id)?.session !== entry.session)
-          : command.dependsOn;
+          : lineageChanged && placeCanRebind
+            ? command.dependsOn.filter((id) => proofs.has(id) || !(generationProofs.has(id) || earlierProofs.has(id)))
+            : command.dependsOn;
     if (
       dependencies.some((dependency) => {
         const prerequisite = byId.get(dependency);
@@ -1326,6 +1398,7 @@ export async function planBatch(
         (rebindComment ||
           timerCanRebind ||
           sidebarCanRebind ||
+          placeCanRebind ||
           creation(command) ||
           command.type === "view.create" ||
           // An ID can be created once: the server refuses a second delivery without saying what became of the first.
@@ -1368,6 +1441,7 @@ export async function planBatch(
       usesTimerSync(command)
         ? entry.wire_command
         : null;
+    let sentAlready: Record<string, string> | undefined;
     let rebased = dependencies.length !== command.dependsOn.length ? { ...entry, command: { ...command, dependsOn: dependencies }, wire_command: null } : entry;
     if (entry.effect.personal?.replyId) continue; // The prerequisite receipt replaces the provisional ID in this queued command.
     if (command.type === "comment.edit" && entry.effect.personal?.awaitBody !== undefined) {
@@ -1407,7 +1481,7 @@ export async function planBatch(
       }
       rebased = { ...entry, command: { ...command, dependsOn: dependencies, base: { prefs: observedPrefs.revision } }, wire_command: null };
     } else if (lineageChanged && !safeToRebind && !recoverTimer) {
-      const comparison = compareEdit(command, entry.base_values, {});
+      const comparison = compareBased(entry, {});
       // A column's cells and the order are checked too, not only the values a person compares. An earlier edit of the
       // same column that goes out again first proves its own part.
       const fields = property ? Object.keys(command.base).filter((field) => typeof command.base[field] === "string") : Object.keys(comparison);
@@ -1423,13 +1497,17 @@ export async function planBatch(
       if (target) observed.set(id, values);
       const newSession = entry.generation === context.generation && entry.session !== context.session;
       const earlierBacklink = newSession && target && hasEarlierBacklink(entries, entry, target, rejected);
-      if (newSession && target && !earlierBacklink && !(property && dependencies.length) && matchesIntent(compareEdit(command, entry.base_values, values), [...frames.values()])) {
-        adopt(id, target);
-        continue;
+      if (newSession && target && !earlierBacklink && !(property && dependencies.length) && matchesIntent(compareBased(entry, values), [...frames.values()])) {
+        if (!rowPlace(command) && !entry.effect.links) {
+          adopt(id, target);
+          continue;
+        }
+        // The cells are there already. Only the place, and the links to add and remove, are still to be sent.
+        sentAlready = fieldRevisions(Object.fromEntries(fields.flatMap((field) => (target.fields[field] ? [[field, target.fields[field]]] : []))));
       }
       const previous = entry.wire_command ?? command;
       if (
-        !newSession ||
+        !sentAlready && (!newSession ||
         !target ||
         !fields.every((field) => {
           const before = previous.base[field];
@@ -1455,7 +1533,7 @@ export async function planBatch(
               Object.hasOwn(entry.base_values, field) &&
               stillAsSeen(entry.base_values[field], live))
           );
-        })
+        }))
       ) {
         rejected.set(id, knownUnapplied ? "edit_base_requires_review" : "delivery_unconfirmed_after_reset");
         continue;
@@ -1466,18 +1544,22 @@ export async function planBatch(
           ...command,
           base: {
             ...command.base,
-            ...Object.fromEntries(fields.map((field) => [field, target.fields[field]!.revision])),
+            ...Object.fromEntries(fields.map((field) => [field, target!.fields[field]!.revision])),
           },
         },
         wire_command: null,
       };
+      if (sentAlready && command.type === "row.setCells") {
+        const links = Object.fromEntries(Object.entries(command.payload.values).filter(([key]) => entry.effect.links?.["p:" + key]));
+        rebased.command = { ...command, payload: { ...command.payload, values: links }, base: {}, dependsOn: dependencies };
+      }
     }
-    let adoptedRowBases = rowEdit && !lineageChanged && previousWire ? entry.effect.adoptedRowBases : undefined;
+    let adoptedRowBases = rowEdit && !lineageChanged && previousWire ? entry.effect.adoptedRowBases : sentAlready;
     if (!lineageChanged && !uncertain && rowEdit) {
       const rowBase = entry.effect.rowBase;
       const base = { ...command.base };
       const rowDependencies = new Set(command.dependsOn);
-      const intent = editedValues(command, entry.base_values);
+      const intent = Object.fromEntries(Object.entries(compareBased(entry, {})).map(([field, edited]) => [field, edited.intent]));
       // An earlier write in this batch has no receipt yet, but cells it
       // skipped already have signed bases. Check those like any other edit.
       const observedBase = (field: string) => {
@@ -1574,7 +1656,8 @@ export async function planBatch(
         });
         const matched = Object.keys(matching);
         const matchingRelation = !exactCellBases && matched.some((field) => possibleRelation(entry, field, intent[field]));
-        if (matched.length === Object.keys(intent).length && (canNarrow || lost.length || matchingRelation)) {
+        // With a place or links to add and remove, the cells that match are left out and the rest goes on its own.
+        if (matched.length === Object.keys(command.payload.values).length && !(canNarrow && rowPlace(command)) && (canNarrow || lost.length || matchingRelation)) {
           if (dependencies.some((dependency) => !proofs.has(dependency))) continue;
           adopt(id, { ...target, fields: matching });
           continue;
@@ -1696,7 +1779,7 @@ export async function planBatch(
     yield* assertEditable(tx);
     // Planning can await network and SQLite reads. A fold that wins this
     // transaction must invalidate the entire stale plan, including its dependents.
-    const plannedIds = [...rejected.keys(), ...batch.map(({ entry }) => entry.id)];
+    const plannedIds = [...new Set([...rejected.keys(), ...batch.map(({ entry }) => entry.id), ...displaced.map(({ id }) => id)])];
     if (coverToPrepare) plannedIds.push(coverToPrepare.id);
     const permitted = yield* commandDeadlineChecks(tx, replica, context.session, plannedIds.map((id) => byId.get(id)!), true);
     for (const id of plannedIds) {
@@ -1722,6 +1805,7 @@ export async function planBatch(
       if (isDiscussionCommand(entry.command) && !rejected.has(id) && pageId && (yield* readCommentHead(tx, pageId))?.unavailable) return false;
     }
     yield* tx.run({ table: "sync_command_proofs" }, "DELETE FROM sync_command_proofs WHERE expires_at <= ?", [now]);
+    for (const entry of displaced) yield* dropPlace(tx, outboxChange(entry.command), entry);
     for (const [id, target] of delivered) {
       const proof = proofs.get(id)!;
       const command = byId.get(id)!.command;
@@ -1751,6 +1835,10 @@ export async function planBatch(
     }
     for (const [id, reason] of rejected) {
       const entry = byId.get(id)!;
+      if (forgetsPlace(entry.command, reason)) {
+        yield* dropPlace(tx, outboxChange(entry.command), entry);
+        continue;
+      }
       if (reason === "timer_log_generation_changed" || reason === "delivery_unconfirmed_after_reset") {
         if (entry.command.type === "timer.log" && entry.effect.timer?.log?.promptSession !== undefined) {
           yield* tx.run(change, "UPDATE sync_outbox SET effect = json_remove(effect, '$.timer.log.promptSession') WHERE id = ?", [id]);
@@ -1889,6 +1977,30 @@ export async function acknowledge(
           yield* tx.run(change, "UPDATE sync_outbox SET reason = ?, receipt = ? WHERE id = ?", [outcome.reason, JSON.stringify(outcome), id]);
           continue;
         }
+      }
+      const { entry } = dispatch;
+      const reasonGiven = "reason" in outcome ? outcome.reason : null;
+      if (!hold && rowPlace(entry.command)) {
+        // The row beside it was moved to the trash, or never made. The cells go out again without the place, and whatever
+        // was refused only because it follows them goes with them.
+        const neighbourFailed = outcome.outcome === "blocked" && reasonGiven === "dependency_failed" && !!entry.effect.placeOn &&
+          batch.some((prior) => prior.entry.id === entry.effect.placeOn && prior.command.id === outcome.dependencyId);
+        if (forgetsPlace(entry.command, reasonGiven) || neighbourFailed || (outcome.outcome === "refused" && reasonGiven === "unknown_place")) {
+          holds.set(outcome.id, "adopted");
+          yield* dropPlace(tx, outboxChange(entry.command), entry, true);
+          continue;
+        }
+      }
+      const regrouped = outcome.outcome === "conflicted" ? withoutGoneGroups(entry, outcome.current) : undefined;
+      if (regrouped) {
+        holds.set(outcome.id, "adopted");
+        yield* tx.run(
+          outboxChange(entry.command),
+          `UPDATE sync_outbox SET command = ?, effect = ?, base_values = ?, state = 'queued', wire_command = NULL, reason = NULL, receipt = NULL, receipt_visible = 0
+           WHERE id = ? AND state = 'sent'`,
+          [JSON.stringify(regrouped.command), JSON.stringify(regrouped.effect), JSON.stringify(regrouped.base_values), id],
+        );
+        continue;
       }
       if (hold) {
         holds.set(outcome.id, hold);

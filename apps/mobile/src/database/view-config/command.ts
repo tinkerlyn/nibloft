@@ -1,5 +1,5 @@
 import type { MobileDatabaseCommand } from "../../reuse/contracts";
-import { viewFilterSchema, type DatabaseViewInfo, type ViewConfig } from "../../reuse/database";
+import { FILTER_OPERATORS, viewFilterSchema, type DatabaseViewInfo, type ViewConfig } from "../../reuse/database";
 import { equalValue, type FieldValue, type FieldValues } from "../../sync/editValues";
 
 export const nativeViewTypes = ["table", "board", "list", "gallery", "calendar", "timeline"] as const;
@@ -56,8 +56,23 @@ export function viewField(view: DatabaseViewInfo, field: string): FieldValue {
   return Object.hasOwn(config, setting) ? ({ value: config[setting as keyof ViewConfig] } as FieldValue) : null;
 }
 
-/** Whether this app understands all of a saved condition. One it doesn't is kept as it is, and can only be taken out. */
+/** Whether this app can work out what a saved condition says. What a view shows with one it can't isn't guessed. */
 export function knownFilter(filter: unknown): boolean {
   const parsed = viewFilterSchema.safeParse(filter);
   return parsed.success && equalValue(parsed.data as unknown as FieldValue, filter as FieldValue);
+}
+
+/**
+ * A condition of a kind this app doesn't have, as a newer server or browser writes it: kept as it is, and can only be taken
+ * out. One of a kind it does have, with a value that can't be right, isn't foreign: it is refused like any wrong edit.
+ */
+export function foreignFilter(filter: unknown): boolean {
+  if (typeof filter !== "object" || !filter || Array.isArray(filter)) return true;
+  const { propertyId: _property, operator, value, rowIds, ...more } = filter as Record<string, unknown>;
+  return (
+    Object.values(more).some((extra) => extra !== undefined) ||
+    (typeof operator === "string" && !FILTER_OPERATORS.some((known) => known === operator)) ||
+    (value != null && typeof value !== "string" && typeof value !== "number") ||
+    (rowIds !== undefined && !Array.isArray(rowIds))
+  );
 }

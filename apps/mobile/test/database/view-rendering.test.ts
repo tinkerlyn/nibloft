@@ -137,7 +137,7 @@ it("permits rows of locked databases and gates read-only roles, row scope, advan
   expect(createReason(viewInfo({ canCreate: false }))).toBe("mobileDatabase.sharedRow");
   expect(reorderReason(info)).toBe("mobileDatabase.reorderUnavailable");
   expect(reorderReason(viewInfo({ ordering: "disabled" }))).toBe("mobileDatabase.orderingUncertain");
-  expect(reorderReason(viewInfo({ view: { ...info.view!, config: { sorts: [{ propertyId: amount.id, direction: "desc" }] } } }))).toBe("table.rowHandleSorted");
+  expect(reorderReason(viewInfo({ view: { ...info.view!, config: { sorts: [{ propertyId: amount.id, direction: "desc" }] } } }))).toBe("order.sortedBy");
 });
 
 it("keeps database row context actions and VoiceOver in sync with edit permissions", () => {

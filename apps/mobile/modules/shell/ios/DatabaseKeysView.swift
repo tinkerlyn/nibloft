@@ -19,7 +19,9 @@ final class DatabaseKeysView: ExpoView {
         ("down", UIKeyCommand.inputDownArrow, []),
         ("left", UIKeyCommand.inputLeftArrow, []),
         ("right", UIKeyCommand.inputRightArrow, []),
-        ("return", "\r", [])
+        ("return", "\r", []),
+        ("moveUp", UIKeyCommand.inputUpArrow, .alternate),
+        ("moveDown", UIKeyCommand.inputDownArrow, .alternate)
       ]
     }
     return keys.map { name, input, flags in

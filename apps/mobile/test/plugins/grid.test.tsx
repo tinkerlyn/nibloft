@@ -47,6 +47,8 @@ vi.mock("../../modules/shell", () => ({ NativeShellSymbol: "Symbol" }));
 vi.mock("../../src/shell/GutterFrame", () => ({ usePageInset: () => 0, usePageInsetStyle: () => undefined }));
 vi.mock("../../src/sync/native", () => ({ nativePageId: () => "page-id" }));
 vi.mock("../../src/database/table/RecyclingRows", () => ({ RecyclingRows: "RecyclingRows" }));
+// Dragging rows has its own tests: test/database/order-by-hand.test.ts.
+vi.mock("../../src/database/drag/useRowDrag", () => ({ useRowDrag: () => ({ handlers: {}, grip: () => null, overlay: null, dragging: false }) }));
 vi.mock("../../src/database/cells", () => ({ Cell: "Cell", CellEditor: "CellEditor" }));
 vi.mock("../../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: plugins }));
 vi.mock("../../src/database/useDatabase", () => ({
@@ -69,7 +71,7 @@ const props = {
   rows,
   scale: 1,
   range: { start: 0, end: 3 },
-  info: { schema: { properties: [title, rating] }, canEditCells: true, rollupTargets: {}, summaries: {} },
+  info: { schema: { properties: [title, rating] }, canEditCells: true, groups: [], rollupTargets: {}, summaries: {} },
   rowActions: { canEdit: () => true, commit },
 };
 
@@ -89,7 +91,7 @@ function grid(input = props) {
 }
 
 function press(key: GridKey, input = props) {
-  grid(input).props.onGridKey({ nativeEvent: { key } });
+  (find(grid(input), "DatabaseKeys")!.onGridKey as (event: unknown) => void)({ nativeEvent: { key } });
 }
 
 it("moves vertically in the rating column at both endpoints and steps only in Return adjustment mode", () => {

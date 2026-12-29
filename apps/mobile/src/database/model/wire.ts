@@ -1,5 +1,5 @@
 import { mobileCommandRevisionSchema } from "../../reuse/contracts";
-import { numberingPreviewSchema, mobileDatabaseMembershipSchema, mobileDatabaseMembershipTag, mobileDatabasePeopleSchema, mobileDatabaseRowsSchema } from "../../reuse/database";
+import { numberingPreviewSchema, mobileDatabaseGroupsSchema, mobileDatabaseMembershipSchema, mobileDatabaseMembershipTag, mobileDatabasePeopleSchema, mobileDatabaseRowsSchema } from "../../reuse/database";
 import type { PresentationPreview } from "../../reuse/presentation";
 import { presentationRevisionQuery } from "../presentation/command";
 import { viewRevisionQuery } from "../view-config/command";
@@ -85,6 +85,18 @@ export function databaseTransport(connection: ConnectionClient, identity: Accoun
       if (response.notModified) throw new ConnectionError("malformed");
       return mobileDatabaseRowsSchema.parse(response.data);
     },
+    supportsGroups: () => operations()?.database?.groups === true,
+    async groups({ databaseId, property, viewId, cursor }, session, signal) {
+      if (!pin || pin.session !== session) throw new ConnectionError("cancelled");
+      const query = new URLSearchParams({ databaseId, property, viewId, ...(cursor && { cursor }) });
+      // A hundred rows with their titles, and the ids of all others that a card links to.
+      const response = await pin.account.request(mobileApiPrefix + "/database/groups?" + query, { maxResponseBytes: 4 * 1024 * 1024, signal });
+      const groups = mobileDatabaseGroupsSchema.safeParse(response.notModified ? undefined : response.data);
+      if (!groups.success) throw new ConnectionError("malformed");
+      return groups.data;
+    },
+    supportsRowPlace: () => operations()?.commands?.rowPlace === true,
+    supportsLinkChanges: () => operations()?.commands?.linkChanges === true,
     supportsItemKeys: () => operations()?.database?.itemKeys === true,
     async numbering(databaseId, propertyId, numberBy, session, signal) {
       if (!pin || pin.session !== session) throw new ConnectionError("cancelled");

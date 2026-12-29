@@ -177,12 +177,27 @@ type Options = {
   /** The server's answers. Without it there is no connection. */
   rows?: (text: string) => MobileDatabaseRows;
   owner?: { pageId: string; blockId: string };
+  /** The columns of the related database. */
+  sprintProperties?: DatabaseProperty[];
+  type?: DatabaseViewInfo["type"];
+  /** The settings that are opened first. */
+  section?: "filter" | "group";
 };
-async function menu({ config = {}, properties = [relation], frames = [related("s1", "Sprint 1")], whole, rows, owner }: Options = {}) {
+async function menu({
+  config = {},
+  properties = [relation],
+  frames = [related("s1", "Sprint 1")],
+  whole,
+  rows,
+  owner,
+  sprintProperties = [],
+  type = "table",
+  section = "filter",
+}: Options = {}) {
   const linked = owner && { linked: { ...owner, canEditViews: true, inherited: false } };
   const projection = fakeProjection([
     { type: "schema", ...selection, database: opened, properties: [title, ...properties], role: "full", ...linked },
-    { type: "view", view: { id: "view", type: "table", name: "Table", position: 0, config } },
+    { type: "view", view: { id: "view", type, name: "Table", position: 0, config } },
     ...frames,
   ]);
   const asked: string[] = [];
@@ -201,7 +216,8 @@ async function menu({ config = {}, properties = [relation], frames = [related("s
   const scope: DatabaseSelection = owner ? { ...selection, owner } : selection;
   await follow(model, scope);
   if (whole) {
-    projection.snapshot(target.databaseId, sprints);
+    const [schema, ...rest] = sprints as [Extract<MobileDatabaseFrame, { type: "schema" }>, ...MobileDatabaseFrame[]];
+    projection.snapshot(target.databaseId, [{ ...schema, properties: [title, ...sprintProperties] }, ...rest]);
     await follow(model, target);
   }
   const view = model.openView(scope);
@@ -226,6 +242,7 @@ async function menu({ config = {}, properties = [relation], frames = [related("s
         newId={() => "new"}
         editorOptions={() => view.editorOptions()}
         relatedRows={relatedRows}
+        relatedColumns={(id) => model.relatedColumns(id, !!rows)}
         submit={async (action) => void (await model.changeView(scope, action))}
         open="menu"
         onClose={close}
@@ -233,9 +250,18 @@ async function menu({ config = {}, properties = [relation], frames = [related("s
     ),
   );
   cleanup.push(async () => act(async () => root.unmount()));
-  const count = (config.filters?.length ?? 0) + (config.simpleFilters?.length ?? 0);
-  await press(`${t("view.filter")}, ${count || t("calc.none")}`);
-  await element("text", t("filter.advanced"));
+  if (section === "group") {
+    await until(() =>
+      expect(
+        [...native.elements.values()].some(({ kind, props }) => kind === "pressable" && props.accessibilityLabel?.startsWith(t("view.groupBy") + ",")),
+      ).toBe(true),
+    );
+    await press([...native.elements.values()].find(({ props }) => props.accessibilityLabel?.startsWith(t("view.groupBy") + ","))!.props.accessibilityLabel!);
+  } else {
+    const count = (config.filters?.length ?? 0) + (config.simpleFilters?.length ?? 0);
+    await press(`${t("view.filter")}, ${count || t("calc.none")}`);
+    await element("text", t("filter.advanced"));
+  }
   const sent = async () => (await local.replica.readSnapshot((tx) => readOutbox(tx))).at(-1);
   /** Saves, and gives back the filters that are sent. */
   const save = async () => {
@@ -244,7 +270,13 @@ async function menu({ config = {}, properties = [relation], frames = [related("s
     const entry = await sent();
     return entry && (entry.command.payload as { config: DatabaseViewInfo["config"] }).config;
   };
-  return { ...local, asked, save, sent, close };
+  /** Saves, and gives back everything the edit sets and takes out. */
+  const saveView = async () => {
+    await save();
+    const { config: set, unsetConfig } = (await sent())!.command.payload as { config?: object; unsetConfig?: string[] };
+    return { ...(set && { set }), ...(unsetConfig && { unset: unsetConfig }) };
+  };
+  return { ...local, asked, save, saveView, sent, close };
 }
 /** What VoiceOver reads of the picker's rows, with the chosen ones marked. */
 const listed = () =>
@@ -466,4 +498,85 @@ it("offers 'is blocked' in a database with dependencies", async () => {
   expect(condition()).toBe("is blocked");
   await choose(t("filter.condition"), "is not blocked");
   expect(await s.save()).toEqual({ simpleFilters: [{ propertyId: "$blocked", operator: "unchecked", value: null }] });
+});
+
+/** Boards by relation: which rows of the related database are columns, as `RelatedGroupsSetting` on the web. */
+const status = property("state", "status", "State", {
+  options: [
+    { id: "open", name: "Open", color: "gray" },
+    { id: "closed", name: "Closed", color: "green" },
+  ],
+});
+const parent = property("parent", "relation", "Parent", { databaseId: selection.databaseId });
+const team = property("team", "select", "Team", { options: [{ id: "red", name: "Red", color: "red" }] });
+const columnsShown = t("view.relatedGroups.columns");
+const lanesShown = t("view.relatedGroups.lanes");
+const shown = (label: string) => find("pressable", label)?.accessibilityValue?.text;
+const board = (config: DatabaseViewInfo["config"], more: Options = {}) =>
+  menu({ type: "board", section: "group", properties: [relation, parent, team], whole: true, sprintProperties: [status, rollupOfSprint], config, ...more });
+const rollupOfSprint = property("sum", "rollup", "Sum");
+
+it("newly groups a board by another database with all its rows as columns, and takes the setting out for its own", async () => {
+  const s = await board({ groupBy: "team", collapsedGroups: ["red"] });
+  expect(has(columnsShown)).toBe(false);
+  await choose(t("view.columnPerValue"), "Related");
+  expect(shown(columnsShown)).toBe(t("view.relatedGroups.all"));
+  expect(await s.saveView()).toEqual({ set: { groupBy: "relation", collapsedGroups: [], groupOrder: [], relatedGroups: "all" } });
+});
+
+it("doesn't leave all rows as columns behind when a board goes from sprints to parents", async () => {
+  const s = await board({ groupBy: "relation", relatedGroups: "all", groupOrder: ["s1"] });
+  expect(shown(columnsShown)).toBe(t("view.relatedGroups.all"));
+  await choose(t("view.columnPerValue"), "Parent");
+  expect(shown(columnsShown)).toBe(t("view.relatedGroups.used"));
+  expect(await s.saveView()).toEqual({ set: { groupBy: "parent", collapsedGroups: [], groupOrder: [] }, unset: ["relatedGroups"] });
+});
+
+it("sets the groups of cards apart from the columns, and clears them when both would be the same", async () => {
+  const s = await board({ groupBy: "team", subGroupBy: "relation", relatedSubGroups: "all" });
+  expect([shown(lanesShown), has(columnsShown)]).toEqual([t("view.relatedGroups.all"), false]);
+  await choose(t("view.columnPerValue"), "Related");
+  expect([has(lanesShown), shown(columnsShown)]).toEqual([false, t("view.relatedGroups.all")]);
+  expect(await s.saveView()).toEqual({
+    set: { groupBy: "relation", collapsedGroups: [], groupOrder: [], relatedGroups: "all", subGroupBy: null, collapsedSubGroups: [], subGroupOrder: [] },
+    unset: ["relatedSubGroups"],
+  });
+});
+
+it("shows the columns that match a filter on the related database, and all again without a condition", async () => {
+  const s = await board({ groupBy: "relation", relatedGroups: "used" });
+  expect(shown(columnsShown)).toBe(t("view.relatedGroups.used"));
+  await choose(columnsShown, t("view.relatedGroups.filter"));
+  await element("text", t("view.relatedGroups.where", { name: "Projects" }));
+  // The first condition is on the status. What is worked out or linked can't be chosen.
+  expect(shown(t("filter.search"))).toBe("State");
+  await press(t("filter.search"));
+  expect([has("Name"), has("Sum")]).toEqual([true, false]);
+  await press(t("common.back"));
+  await choose(t("filter.value"), "Open");
+  await press(t("common.back"));
+  expect(shown(columnsShown)).toBe(t("view.relatedGroups.filter"));
+  await press(t("view.relatedGroups.editFilter"));
+  expect(shown(t("filter.value"))).toBe("Open");
+  await press(t("common.back"));
+  expect(await s.saveView()).toEqual({ set: { relatedGroups: { filters: [{ propertyId: "state", operator: "is", value: "open" }] } } });
+});
+
+it("goes back to all columns with the last condition", async () => {
+  const s = await board({ groupBy: "relation", relatedGroups: { filters: [{ propertyId: "state", operator: "is", value: "open" }] } });
+  await press(t("view.relatedGroups.editFilter"));
+  await press(t("filter.remove"));
+  expect(shown(columnsShown)).toBe(t("view.relatedGroups.all"));
+  expect(await s.saveView()).toEqual({ set: { relatedGroups: "all" } });
+});
+
+it("changes nothing when the filter was only looked at, and says when the related database can't be read", async () => {
+  const s = await board({ groupBy: "relation", relatedGroups: "used" }, { whole: false });
+  await choose(columnsShown, t("view.relatedGroups.filter"));
+  await until(() => expect(says(t("cell.relatedUnavailable"))).toBe(true));
+  await press(t("common.back"));
+  expect(shown(columnsShown)).toBe(t("view.relatedGroups.used"));
+  await press(t("common.save"));
+  await until(() => expect(s.close).toHaveBeenCalled());
+  expect(await s.sent()).toBeUndefined();
 });

@@ -238,7 +238,7 @@ export function reorderReason(info: ViewInfo): MessageKey | undefined {
     (info.ordering !== "local"
       ? "mobileDatabase.orderingUncertain"
       : info.view?.config.sorts?.length
-        ? "table.rowHandleSorted"
+        ? "order.sortedBy"
         : !info.canReorder
           ? "mobileDatabase.reorderUnavailable"
           : undefined)

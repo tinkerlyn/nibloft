@@ -202,3 +202,5 @@ Newest last. Keep this list up to date with each significant change.
   dragging or without, also offline, with both versions to choose from when somebody else changed them in between.
 - 2026-12-29: options of a select, multi-select or status column can be offered for some projects only, on the web, on
   boards, in filters and forms, on public pages, through the API and by AI assistants.
+- 2026-12-29: on the iPad, boards have the rows of a related database as columns, empty ones included, and cards, rows and
+  lines can be put in order by hand by dragging, with a menu, with VoiceOver or with the keyboard, also offline.

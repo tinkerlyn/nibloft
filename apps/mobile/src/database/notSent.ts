@@ -1,3 +1,4 @@
+import { placeOnly } from "../sync/rowPlace";
 import type { NotSent, SyncEngine } from "../sync";
 import type { Translate } from "../sidebar/model";
 import { cellFormat, formatCell, type CellLabels } from "./cells/core/value";
@@ -89,7 +90,9 @@ export function describeDatabaseFailure(failure: NotSent | DatabaseFailure, fall
     intent: compare("intent"),
     current: compare("current"),
     label:
-      command.type === "row.create" ? [t("table.newRow"), typeLabel].filter(Boolean).join(" · ") : [...new Set(properties)].join(", ") || t("row.properties"),
+      command.type === "row.create"
+        ? [t("table.newRow"), typeLabel].filter(Boolean).join(" · ")
+        : [...new Set(properties)].join(", ") || t(placeOnly(command) ? "order.title" : "row.properties"),
     message:
       refusedCell(failure, t) ??
       (reason === "locked"

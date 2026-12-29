@@ -126,7 +126,7 @@ export const matrix: Line[] = [
   {
     place: "Groups of a board",
     expected: { a: "A", b: "no", none: "no", moved: "no", ended: 404, counts: "readable only", writes: "to B: refused" },
-    routes: ["GET /api/databases/:id/groups"],
+    routes: ["GET /api/databases/:id/groups", "GET /api/mobile/v1/database/groups"],
   },
   {
     // On the web, in the device's copy, in the revisions it starts a change from and in the answers to its commands.

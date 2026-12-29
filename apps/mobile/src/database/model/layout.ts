@@ -10,6 +10,7 @@ import {
   groupRows,
   nestRows,
   prepareView,
+  relatedGroupsOf,
   rollupCalcInput,
   subItemProps,
   type CellValue,
@@ -17,9 +18,13 @@ import {
   type DatabaseRow,
   type DatabaseViewInfo,
   type FilterKind,
+  type GroupAxis,
+  type RowGroup,
   type ViewContext,
 } from "../../reuse/database";
 import { boardCellKey, boardSubGroupProperty, viewGroupProperty } from "./board";
+import { axisGroups, boardRelation, groupsPage, type AxisGroups, type GroupsState } from "./relatedGroups";
+import type { KeptGroups } from "./relatedGroupsStore";
 import { calendarDayKey, calendarDays, calendarProperty } from "./calendar";
 import { knownFilter } from "../view-config/command";
 import { sameCell } from "./overlay";
@@ -27,12 +32,16 @@ import type { ViewGroup, ViewSummary } from "./types";
 
 export type Fact = { row: DatabaseRow; partial: Set<string> };
 type Slot = { id: string; depth: number; context: boolean; childCount: number };
+/** Where a row is among those it is put in order with; `placedAs`: the row whose place it has, when it is only shown for its sub-items. */
+export type RowPosition = { index: number; count: number; placedAs?: string };
 type Keys = ReturnType<ReturnType<typeof prepareView>["keys"]>;
 export type Layout = {
   entries: Slot[] | null;
   count: number;
   groups: ViewGroup[];
   subGroups: ViewGroup[];
+  relatedGroups?: Partial<Record<GroupAxis, GroupsState>>;
+  leftOut?: number;
   /** Rows by group key, on a board with rows of columns by `boardCellKey`, and on a calendar by `calendarDayKey`. */
   groupRows: Map<string, Slot[]>;
   /** How many rows each board cell (`boardCellKey`) or calendar day (`calendarDayKey`) holds. */
@@ -56,6 +65,16 @@ const viewFilters = (view: DatabaseViewInfo | null) => [...(view?.config.simpleF
 const filterColumns = (view: DatabaseViewInfo | null, properties: readonly DatabaseProperty[]): string[] =>
   viewFilters(view).flatMap((f) => (f.propertyId === BLOCKED_FILTER_ID ? blockedInputs([...properties]) : [f.propertyId]));
 
+const axes = ["groupBy", "subGroupBy"] as const satisfies readonly GroupAxis[];
+
+/** The columns that say which rows of this same database a board has columns for ("Parent"). */
+const groupFilterColumns = (view: DatabaseViewInfo | null, properties: readonly DatabaseProperty[], databaseId?: string): string[] =>
+  axes.flatMap((axis) => {
+    const prop = boardRelation(view, properties, axis);
+    const chosen = view && prop && prop.config.databaseId === databaseId && relatedGroupsOf(view, axis);
+    return chosen && typeof chosen === "object" ? chosen.filters.flatMap((f) => (f.propertyId === BLOCKED_FILTER_ID ? blockedInputs([...properties]) : [f.propertyId])) : [];
+  });
+
 /** The columns that decide which rows a view shows and where: its filters, sorts and grouping. */
 export function orderingColumns(view: DatabaseViewInfo | null, properties: readonly DatabaseProperty[]): Set<string> {
   const config = view?.config ?? {};
@@ -72,7 +91,7 @@ export function orderingColumns(view: DatabaseViewInfo | null, properties: reado
  */
 export type ServerOrder = { rows: readonly string[]; created: readonly string[] };
 
-export function viewColumns(view: DatabaseViewInfo | null, properties: DatabaseProperty[]): Set<string> {
+export function viewColumns(view: DatabaseViewInfo | null, properties: DatabaseProperty[], databaseId?: string): Set<string> {
   const config = view?.config ?? {};
   const sub = subItemProps(properties);
   return new Set([
@@ -80,6 +99,7 @@ export function viewColumns(view: DatabaseViewInfo | null, properties: DatabaseP
     ...(config.sorts ?? []).map((s) => s.propertyId),
     ...Object.keys(config.calculations ?? {}),
     ...groupingColumns(view, properties),
+    ...groupFilterColumns(view, properties, databaseId),
     ...(sub ? [sub.parent.id] : []),
   ]);
 }
@@ -128,7 +148,11 @@ export class ViewLayout {
   /** A condition of a newer server: leaving it out would show other rows than the browser. */
   private readonly foreign: boolean;
 
-  constructor(private readonly view: DatabaseViewInfo | null) {
+  private kept: readonly KeptGroups[] = [];
+  /** How many rows of this same database a board shows as groups, by axis. */
+  private readonly offered: Partial<Record<GroupAxis, number>> = {};
+
+  constructor(private readonly view: DatabaseViewInfo | null, private readonly databaseId = "") {
     this.foreign = viewFilters(view).some((filter) => !knownFilter(filter));
   }
 
@@ -140,9 +164,28 @@ export class ViewLayout {
     this.serverChanged = true;
   }
 
+  /** The server's answers about the related rows that boards are grouped by. */
+  relate(kept: readonly KeptGroups[]) {
+    this.kept = kept;
+    this.current = undefined;
+  }
+
+  /** More of the rows of this same database as groups. False when they are another database's: the server is asked. */
+  showMore(axis: GroupAxis, properties: readonly DatabaseProperty[]) {
+    if (boardRelation(this.view, properties, axis)?.config.databaseId !== this.databaseId) return false;
+    this.offered[axis] = (this.offered[axis] ?? groupsPage) + groupsPage;
+    this.current = undefined;
+    return true;
+  }
+
   /** The view shows the server's list: membership and order as of the last sync. */
   get serverOrdered() {
     return this.disabled && !!this.server;
+  }
+
+  /** As it was last worked out. */
+  get shown() {
+    return this.current;
   }
 
   invalidateFolds() {
@@ -226,6 +269,59 @@ export class ViewLayout {
     return this.current?.entries?.find((slot) => slot.id === id) ?? { id, depth: 0, context: false, childCount: 0 };
   }
 
+  private trees?: { layout: Layout; places: Map<string, { among: { id: string }[]; index: number; placedAs?: string }> };
+
+  /** The rows of a tree by their parents. A row that is only shown for its sub-items has the place of the first of them. */
+  private treeOf(layout: Layout, facts: ReadonlyMap<string, Fact>, parent: string) {
+    if (this.trees?.layout === layout) return this.trees.places;
+    const places = new Map<string, { among: { id: string }[]; index: number; placedAs?: string }>();
+    const stands = new Map<string, string>();
+    if (layout.entries!.some(({ context }) => context)) {
+      for (const id of this.order) {
+        const seen = new Set([id]);
+        for (let at = facts.get(id); at; ) {
+          const above = (at.row.values[parent] as string[] | null | undefined)?.[0];
+          if (!above || seen.has(above)) break;
+          seen.add(above);
+          if (!stands.has(above)) stands.set(above, id);
+          at = facts.get(above);
+        }
+      }
+    }
+    const open: { id: string }[][] = [];
+    for (const { id, depth, context } of layout.entries!) {
+      open.length = Math.min(open.length, depth + 1);
+      const among = (open[depth] ??= []);
+      const placedAs = context ? stands.get(id) : undefined;
+      places.set(id, { among, index: among.length, placedAs });
+      among.push({ id: placedAs ?? id });
+    }
+    this.trees = { layout, places };
+    return places;
+  }
+
+  private inTree(layout: Layout, facts: ReadonlyMap<string, Fact>, properties: readonly DatabaseProperty[], group?: string) {
+    const parent = group === undefined && layout.entries && subItemProps([...properties])?.parent.id;
+    return parent ? this.treeOf(layout, facts, parent) : undefined;
+  }
+
+  /** The place of each row of a window that starts at `offset`. */
+  placesOf(layout: Layout, facts: ReadonlyMap<string, Fact>, properties: readonly DatabaseProperty[], group?: string): (id: string, index: number) => RowPosition {
+    const tree = this.inTree(layout, facts, properties, group);
+    const count = group === undefined ? this.order.length : (layout.groupRows.get(group)?.length ?? 0);
+    return (id, index) => {
+      const place = tree?.get(id);
+      return place ? { index: place.index, count: place.among.length, ...(place.placedAs && { placedAs: place.placedAs }) } : { index, count };
+    };
+  }
+
+  /** The rows that a row is put in order with, as they are shown. */
+  among(layout: Layout, facts: ReadonlyMap<string, Fact>, properties: readonly DatabaseProperty[], id: string, group?: string): readonly { id: string }[] {
+    const tree = this.inTree(layout, facts, properties, group);
+    if (tree) return tree.get(id)?.among ?? [];
+    return group === undefined ? this.order.map((id) => ({ id })) : (layout.groupRows.get(group) ?? []);
+  }
+
   window(layout: Layout, offset: number, limit: number, group?: string): Slot[] {
     if (group !== undefined) return (layout.groupRows.get(group) ?? []).slice(offset, offset + limit);
     return (
@@ -265,10 +361,19 @@ export class ViewLayout {
       return this.current;
     }
     const ordered = this.order.map((id) => facts.get(id)!.row);
-    const groups = group ? groupRows(group, ordered, ctx, config.groupOrder) : [];
+    const axis = (name: GroupAxis, on: unknown): AxisGroups | undefined =>
+      on ? axisGroups(this.view, this.databaseId, ctx, name, this.kept, this.offered[name]) : undefined;
+    const columns = axis("groupBy", board && group);
+    const lanes = axis("subGroupBy", subGroup);
+    const groups = group ? groupRows(group, ordered, ctx, config.groupOrder, columns?.related) : [];
     // Boards show their empty columns, so that cards can be dropped in them.
     const presentedGroups = board ? groups : groups.filter(({ rows }) => rows.length > 0);
-    const subGroups = subGroup ? groupRows(subGroup, ordered, ctx, config.subGroupOrder) : [];
+    const subGroups = subGroup ? groupRows(subGroup, ordered, ctx, config.subGroupOrder, lanes?.related) : [];
+    // Where the view leaves out related rows, their cards aren't in any column (or row of columns).
+    const inLanes = lanes?.related?.only && subGroups.length ? new Set(subGroups.flatMap(({ rows }) => rows)) : undefined;
+    const leaves = (columns?.related?.only || inLanes) && !columns?.state.more && !lanes?.state.more;
+    const inColumns = leaves ? new Set(groups.flatMap(({ rows }) => rows)) : undefined;
+    const leftOut = inColumns ? ordered.filter((row) => !inColumns.has(row) || (inLanes && !inLanes.has(row))).length : 0;
     const cellRows = new Map<string, Slot[]>();
     if (board && subGroups.length) {
       for (const lane of subGroups) {
@@ -303,12 +408,17 @@ export class ViewLayout {
           partial: (this.disabled && !this.serverOrdered) || rows.some((row) => facts.get(row.id)!.partial.has(id)),
         }];
       }));
-    const describe = ({ key, label, rows }: { key: string; label: string; rows: DatabaseRow[] }): ViewGroup => ({ key, label, count: rows.length });
+    const describe = ({ key, label, related, rows }: RowGroup): ViewGroup => ({ key, label, count: rows.length, ...(related && { related }) });
+    const inBoth = (rows: DatabaseRow[]) => (inLanes ? rows.filter((row) => inLanes.has(row)) : rows);
     this.current = {
       entries: nested ?? null,
       count: nested?.length ?? ordered.length,
-      groups: presentedGroups.map(describe),
+      groups: presentedGroups.map((entry) => describe({ ...entry, rows: inBoth(entry.rows) })),
       subGroups: subGroups.map(describe),
+      ...((columns || lanes) && {
+        relatedGroups: { ...(columns && { groupBy: columns.state }), ...(lanes && { subGroupBy: lanes.state }) },
+      }),
+      ...(leftOut && { leftOut }),
       groupRows: new Map([...presentedGroups.map(({ key, rows }) => [key, rows.map(flat)] as const), ...cellRows]),
       cells: cellRows.size ? Object.fromEntries([...cellRows].map(([key, slots]) => [key, slots.length])) : undefined,
       summaries: summarize(ordered),

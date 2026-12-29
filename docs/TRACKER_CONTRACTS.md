@@ -805,8 +805,8 @@ to another database writes `"all"` (`groupedBy`, in the app and for assistants).
 - A drag is one `PATCH` of the row with the cells of both groupings, from `moveInput`: of a relation only the link the
   card leaves and the one it gets (see [Writing links](#writing-links)). Its place among the cards (`after` or `before`,
   C8.3) goes in the same request, never a second one.
-- `canMoveBetweenGroups` still says no to relations: it is what the iPad and the other layouts go by.
-  `takesDroppedRows` says yes, for whoever asks for the groups.
+- `canMoveBetweenGroups` still says no to relations: it is what lists and tables go by. `takesDroppedRows` says yes, for
+  whoever asks for the groups: the boards of the web and of the iPad.
 - *Public pages fail closed*: a related database that isn't published names no column, and a filter that can't be
   evaluated as the author of the link gives none. Cards in no column shown aren't published.
 
@@ -840,6 +840,20 @@ menu uses (`packages/shared/src/relation-filter.ts`). The rows to choose come fr
 is when the others are changed, and the view shows the server's list. The titles of rows chosen on the device travel with
 the command in its queue (`effect.view.named`), never to the server.
 
+**The iPad's boards and order** (C8.6). The same shared functions as on the web split, order and place the rows. The rows
+of another database that are groups come from `GET /api/mobile/v1/database/groups`, which answers like the web's; the last
+answer is kept for each view and relation (`database_related_groups`) and goes with the access to the related database or
+row. It is asked for after a refresh of the copy, when the board opens and when its setting changes, never on a timer.
+- *A drag is one `row.setCells`*: the cells of both groupings and the place, from `cardMoveWrites` and `placeInGap`. On the
+  device `withRowPlaced` shows it until its receipt is part of the copy.
+- *A neighbour that is gone* (`unknown_place`, or a neighbour made here that was refused) never costs the cells: they go
+  out again without the place, under a new wire ID, and what depends on them after them. A place alone is forgotten.
+- *A list of groups that only lost some* (`groupOrder`, `collapsedGroups` and those of the rows of columns): when a view
+  edit conflicts and the server's list differs from the one it was made on only by groups that are missing, the device
+  sends it again without them (`withoutGoneGroups`). Any other difference is another person's change, and stays a conflict.
+- *Conditions*: one of a kind the app doesn't have goes out as it was (`foreignFilter`); one of a known kind with a value
+  that can't be right is refused on the device, also among those of `relatedGroups`.
+
 **Filled in by** C8.1 (`rowIds`, `@page`: done, in the lists of today), C8.5 (the iPad's menu: done), C2.3 (`$blocked`:
 done, in the lists of today), C8.2 (groups of a relation: done), C11 (`categories`), C14.1 (the tree, `any_of`, the
 migration), C14.3 and C14.5 (the editors).
@@ -853,7 +867,7 @@ the trash, and rows they may not read. **A write never removes those, and its an
 
 | Form | Who writes it | What it does |
 | --- | --- | --- |
-| Change: `{ add?, remove? }` (`LinkChange`, [`link-changes.ts`](../packages/shared/src/link-changes.ts)) | the web app everywhere, whoever knows what they add | Applies to the cell as it is stored. Two at once both land. |
+| Change: `{ add?, remove? }` (`LinkChange`, [`link-changes.ts`](../packages/shared/src/link-changes.ts)) | the web app everywhere, the iPad's boards when a card is dragged, whoever knows what they add | Applies to the cell as it is stored. Two at once both land. |
 | List: `[ids]` or `null` | the iPad's cell editor, API scripts, assistants, CSV, automations, templates | Replaces the entries the writer is sent. The others stay, each after the entry it followed. |
 
 **On the server** both go through `linkWrites` (`link-writes.ts`), in `prepareRowEdit`, so every way of writing an existing
@@ -879,7 +893,13 @@ offline, and take out of one what a later one decided. Never read a list, change
 trashed row can be edited, and what somebody else linked meanwhile makes the edit wait in "Changes not sent" instead of
 being lost. A row that goes to the trash is no such change: the server knows the base from before it, and the app is told
 of the trashed rows (`trashed`, asked for with `trashedLinks`). A command with `{ add, remove }` needs no base and never
-conflicts (`operations.commands.linkChanges`): C2.4 uses it.
+conflicts (`operations.commands.linkChanges`).
+
+A card dragged to another sprint on the iPad is such a command, with its place. In the queue `values` keep the whole list, as
+it looks on this iPad, and `effect.links` says by field what is added and removed: that goes out in place of the list, the
+cell has no base, and it isn't compared with the server's. It waits for an earlier edit of the same cell, so that two drags
+sent again stay in order. A list written over a change that still waits becomes a change itself (`linksAfter`). For the
+editors of links (C2.4): pass `links` to `DatabaseModel.setCells` beside the values.
 
 ## Device frames and commands
 

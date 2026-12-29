@@ -45,8 +45,17 @@ const add = async (databaseId: string, title: string, values = {}): Promise<stri
   ok(await owner.post(`/api/databases/${databaseId}/rows`, { title, values })).row.id;
 const read = async (client: Client = owner, id = tasks): Promise<DatabaseData> => ok(await client.get(`/api/databases/${id}`)).database;
 const save = async (config: ViewConfig, id = tasks) => ok(await owner.patch(`/api/databases/${id}/views/${view}`, { config, type: "board" }));
-const ask = (property: string, more: Record<string, string> = {}, client = owner, id = tasks) =>
-  client.get(`/api/databases/${id}/groups?${new URLSearchParams({ property, ...more })}`);
+let devices: Map<Client, Record<string, string>>;
+/** What the browser gets, and a device of the same account the same. */
+const ask = async (property: string, more: Record<string, string> = {}, client = owner, id = tasks) => {
+  const answer = await client.get(`/api/databases/${id}/groups?${new URLSearchParams({ property, ...more })}`);
+  let headers = devices.get(client);
+  if (!headers) devices.set(client, (headers = bearer((await signInDevice(new Client(app), client)).access_token)));
+  const query = new URLSearchParams({ databaseId: id, property, ...more });
+  const device = await new Client(app).request("GET", `/api/mobile/v1/database/groups?${query}`, undefined, headers);
+  expect([device.statusCode, device.body]).toEqual([answer.statusCode, answer.body]);
+  return answer;
+};
 const groups = async (property: string, more: Record<string, string> = {}, client = owner, id = tasks): Promise<RelatedGroupsPage> =>
   ok(await ask(property, more, client, id));
 const titles = ({ rows }: { rows: { title: string }[] }) => rows.map(({ title }) => title);
@@ -68,6 +77,7 @@ const guest = (name: string) => inviteUser(app, owner, { name, email: `${name.to
 
 beforeEach(async () => {
   app = await makeApp();
+  devices = new Map();
   owner = await setupAdmin(app);
   ws = ok(await owner.post("/api/workspaces", { name: "Team" })).workspace.id;
   sprints = (await database("Sprints")).id;

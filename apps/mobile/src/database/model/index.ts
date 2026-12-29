@@ -9,7 +9,7 @@ import { writeFold } from "../presentation/folds";
 import { ArrangementPreview } from "../presentation/preview";
 import { isViewCommand, viewField, viewIntent, type ViewCommand } from "../view-config/command";
 import { writeView, type ViewAction } from "../view-config/writes";
-import { COMPUTED_TYPES, hasOptions, holdsOne, SEVERAL_ENTRIES_MAX, valueSchema, type DatabaseProperty, type PropertiesView, type PropertyConfig, type RelatedRow, type SeveralEntries } from "../../reuse/database";
+import { type GroupAxis, type LinkChange, type RowPlace, COMPUTED_TYPES, hasOptions, holdsOne, SEVERAL_ENTRIES_MAX, valueSchema, type DatabaseProperty, type PropertiesView, type PropertyConfig, type RelatedRow, type SeveralEntries } from "../../reuse/database";
 import type { PresentationDocument } from "../../reuse/presentation";
 import { readRowProperties } from "./rowProperties";
 import { ConnectionError } from "../../connection/errors";
@@ -25,7 +25,7 @@ import { newOption, rebasedConfig } from "../schema/options";
 import { projectColumns, propertyEntries, shownSchema, type ProjectedProperty } from "../schema/projection";
 import { planPropertyChange, type PropertyAction, type SchemaSource } from "../schema/writes";
 import type { CellDraftSlot } from "../cells/core/drafts";
-import { overlayRow, pending, rowCommands, rowCreates, sameCell } from "./overlay";
+import { linksAfter, overlayRow, pending, rowCommands, rowCreates, sameCell } from "./overlay";
 import type { PluginCatalog } from "../../plugins/fallback/catalog";
 import { canWritePluginCell } from "../../plugins/registry";
 import { RatingConflict } from "../../plugins/rating/conflict";
@@ -33,12 +33,14 @@ import { applyReciprocal, reciprocalEdits } from "./reciprocal";
 import { DatabaseReplica, frameBodies, frameKey, manualRowIds, readableProjection, rowLinks, selectionFromKey, type RefreshGuard, type ProjectionState } from "./replica";
 import { copyStateTable, readCopyRow, type CopyState } from "./copyState";
 import { ViewMemberships } from "./membership";
+import { boardRelation, RelatedGroupAnswers } from "./relatedGroups";
+import { namedInGroups } from "./relatedGroupsStore";
 import { readFilterRows, RowSearch } from "./filterRows";
 import { Numbering } from "./numbering";
 import { PeopleDirectories } from "./people";
 import { readRelationChoices, type RelationQuery } from "./relationChoices";
 import { selectionKey } from "./selection";
-import type { CellEdits, DatabaseSchema, DatabaseSelection, DatabaseTransport, RelatedRowDraft, RowCreate, RowFrame } from "./types";
+import type { CellEdits, DatabaseSchema, DatabaseSelection, DatabaseTransport, RelatedColumns, RelatedRowDraft, RowCreate, RowFrame } from "./types";
 import { DatabaseView, type RowTitle, type ViewOptions } from "./view";
 
 export type { DatabaseSelection, DatabaseTransport, ViewChange, ViewInfo, ViewRow, ViewWindow, CellMark, RelatedRowDraft, RowArrangement, RowCreate, CellEdits } from "./types";
@@ -121,6 +123,8 @@ export class DatabaseModel {
   readonly people: PeopleDirectories;
   /** Rows and order of the saved views this iPad cannot evaluate itself, from the server (archive issue 246). */
   readonly memberships: ViewMemberships;
+  /** The columns of boards grouped by a related database, those without a card too, from the server. */
+  readonly relatedGroups: RelatedGroupAnswers;
   /** The server's rows of related databases that aren't all on this iPad, for the filter menu. */
   readonly rowSearch: RowSearch;
   /** "Number per project" of an ID column, which only the server can set up. */
@@ -148,6 +152,7 @@ export class DatabaseModel {
     this.numbering = new Numbering(dependencies.transport, this.canRead, async () => dependencies.sync.onlineWriteContext?.(), dependencies.newId);
     this.arrangementPreview = new ArrangementPreview(dependencies.transport, this.canRead);
     this.memberships = new ViewMemberships(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
+    this.relatedGroups = new RelatedGroupAnswers(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
   }
 
   /** The rows this iPad has to choose from for a filter on a relation. */
@@ -316,7 +321,11 @@ export class DatabaseModel {
       .then(async (outcome) => {
         // A current projection: read the lists of its saved views this iPad cannot order. Their failure leaves the
         // projection current; the views then say they are not exact.
-        if (outcome === "current" && !controller.signal.aborted) await this.memberships.refresh(selection, controller.signal).catch(() => undefined);
+        if (outcome === "current" && !controller.signal.aborted) {
+          await this.memberships.refresh(selection, controller.signal).catch(() => undefined);
+          // The empty columns of its boards. Nobody waits for them: the board shows them when they come.
+          void this.relatedGroups.refresh(selection, undefined, controller.signal).catch(() => undefined);
+        }
         return outcome;
       })
       .finally(() => {
@@ -349,6 +358,24 @@ export class DatabaseModel {
     }
   }
 
+  /** The columns of a related database: from the copy here, and without one from the server while there is a connection. */
+  async relatedColumns(databaseId: string, online: boolean): Promise<RelatedColumns | undefined> {
+    const selection = { databaseId };
+    const release = await this.retainForViewing(selection);
+    const view = this.openView(selection);
+    try {
+      let info = (await view.read(0, 0))?.info;
+      if (!info && online) {
+        await this.refreshForViewing(selection);
+        info = (await view.read(0, 0))?.info;
+      }
+      return info && { title: info.schema.database?.title ?? "", properties: info.schema.properties };
+    } finally {
+      view.close();
+      release();
+    }
+  }
+
   openView(selection: DatabaseSelection, options: ViewOptions = {}) {
     const view = new DatabaseView(
       this.replica,
@@ -358,6 +385,7 @@ export class DatabaseModel {
       this.dependencies.accountId,
       this.canRead,
       this.viewCommandsAvailable,
+      this.supportsRowPlace,
     );
     this.views.add(view);
     return {
@@ -367,6 +395,14 @@ export class DatabaseModel {
       readRowWindow: view.readRowWindow.bind(view),
       indexOf: view.indexOf.bind(view),
       setFolded: view.setFolded.bind(view),
+      stepOf: view.stepOf.bind(view),
+      /** The next columns, or rows of columns, of a board grouped by a relation. */
+      showMoreGroups: async (axis: GroupAxis) => {
+        if (view.showMoreGroups(axis)) return;
+        const info = (await view.read(0, 0))?.info;
+        const prop = info?.view && boardRelation(info.view, info.schema.properties, axis);
+        if (info?.view && prop) await this.relatedGroups.more(selection, info.view.id, prop.id);
+      },
       subscribe: view.subscribe.bind(view),
       get lastWork() {
         return view.lastWork;
@@ -677,6 +713,11 @@ export class DatabaseModel {
     }
   }
 
+  /** Whether the server takes a row's place in the manual order. Without a connection, as it said last. */
+  private supportsRowPlace = () => this.dependencies.transport.supportsRowPlace?.() === true;
+
+  private supportsLinkChanges = () => this.dependencies.transport.supportsLinkChanges?.() === true;
+
   private viewCommandsAvailable = () => this.canRead() && this.dependencies.transport.supportsViews?.() === true;
 
   changeView(selection: DatabaseSelection, action: ViewAction, supersedes?: string) {
@@ -836,6 +877,8 @@ export class DatabaseModel {
       live,
       project,
       fileUploadId,
+      place,
+      links: changes,
     }: {
       expected?: CellEdits;
       checkAdvancedChoices?: boolean;
@@ -845,28 +888,56 @@ export class DatabaseModel {
       /** Runs in the transaction that queues the edit, with its command ID. A throw queues nothing. */
       project?: (tx: WriteTransaction, id: string) => Task<void>;
       fileUploadId?: string;
+      /** Where the row goes in the manual order, with its cells or on its own: one edit, that is made whole or not at all. */
+      place?: RowPlace;
+      /** What changes in the relation cells among them, by column: sent in place of their lists, if the server takes it. */
+      links?: Record<string, LinkChange>;
     } = {},
   ): Promise<string> {
     if (selection.rowId && selection.rowId !== rowId) throw new Error("This row is outside the database selection.");
-    const { state, schema, frame, entries, optionCommands } = await this.writeInputs(selection, rowId);
+    if (place && (selection.rowId || !this.supportsRowPlace())) throw new Error("Rows can't be put in order here.");
+    const beside = place && ("before" in place ? place.before : place.after);
+    if (beside === rowId) throw new Error("A row can't be put beside itself.");
+    const { state, schema, frame, entries, optionCommands, besideCreate } = await this.writeInputs(selection, rowId, beside);
     if (!frame && !entries.some(({ command }) => command.type === "row.create")) throw new Error("The row is unavailable offline.");
     const values = cleanValues(schema.properties, input);
     const pluginProperties = schema.properties.filter((prop) => prop.type === "plugin" && Object.hasOwn(values, prop.id));
-    if (!Object.keys(values).length) throw new Error("Supply at least one cell to edit.");
+    if (!Object.keys(values).length && !place) throw new Error("Supply at least one cell to edit.");
     const base: CommandDraft["base"] = {};
     const dependsOn = new Set(optionCommands(values));
     const originals: NonNullable<NonNullable<LocalEffect["rowBase"]>["values"]> = {};
     const effect: LocalEffect = {};
+    if (place) {
+      // Both rows have to be there first: this one, and the one it goes beside. Without that one, its cells still go out.
+      const create = entries.find((entry) => pending(entry) && entry.command.type === "row.create");
+      if (create) dependsOn.add(create.id);
+      if (besideCreate) dependsOn.add((effect.placeOn = besideCreate));
+    }
     const birth = frame && Date.parse(frame.row.createdAt);
     const title = schema.properties.find((p) => p.type === "title");
+    const previous = overlayRow(schema.properties, frame, entries, this.dependencies.accountId);
+    const writesCell = ({ command }: Entry, id: string) =>
+      command.type === "row.create" || (command.type === "row.setCells" && Object.hasOwn(command.payload.values, id));
     for (const id of Object.keys(values)) {
       const field = "p:" + id;
+      const column = schema.properties.find((prop) => prop.id === id)!;
+      const seen = (previous?.row.values[id] ?? null) as string[] | null;
+      const change = this.supportsLinkChanges() ? (changes?.[id] ?? (holdsOne(column) ? undefined : linksAfter(entries, field, seen, values[id]))) : undefined;
+      if (change) {
+        // No base: it goes with whatever the cell holds by then. What was written here before it still goes first: a card
+        // dragged twice would otherwise end in both columns if the first drag has to be sent again.
+        (effect.links ??= {})[field] = change;
+        originals[field] = seen;
+        const earlier = entries.findLast((entry) => pending(entry) && writesCell(entry, id));
+        if (earlier) dependsOn.add(earlier.id);
+        continue;
+      }
       // Use the same latest visible value as the overlay. A ready receipt is
       // an observation, while a pending write is still a prerequisite.
       for (let index = entries.length - 1; index >= 0; index--) {
         const entry = entries[index]!;
         const { command } = entry;
-        if (pending(entry) && (command.type === "row.create" || (command.type === "row.setCells" && Object.hasOwn(command.payload.values, id)))) {
+        if (pending(entry) && writesCell(entry, id)) {
           base[field] = { commandId: entry.id };
           dependsOn.add(entry.id);
           break;
@@ -891,7 +962,6 @@ export class DatabaseModel {
         originals[field] = id === title?.id ? frame.row.title : ((frame.row.values[id] ?? null) as FieldValue);
       }
     }
-    const previous = overlayRow(schema.properties, frame, entries, this.dependencies.accountId);
     // A person picker offers the people of its directory (kept or read this session), or only this account without one.
     const writesPeople = schema.properties.some((property) => property.type === "person" && Array.isArray(values[property.id]));
     const directory = checkAdvancedChoices && writesPeople ? await this.people.read(selection) : undefined;
@@ -936,8 +1006,11 @@ export class DatabaseModel {
       for (const { property, ids } of additions) {
         if (!ids.length) continue;
         const choices = yield* readRelationChoices(tx, selection, property.id, { ids });
-        if (choices?.rows.length !== ids.length) throw new Error("The related row is unavailable.");
-        Object.assign(prerequisites, choices.prerequisites);
+        // An empty column of a board: the server named its row to this account, and nothing else here does.
+        const missing = ids.filter((id) => !choices?.rows.some((row) => row.id === id));
+        const named = yield* namedInGroups(tx, selectionKey(selection), property.config.databaseId ?? "", missing);
+        if (named.length !== missing.length) throw new Error("The related row is unavailable.");
+        Object.assign(prerequisites, choices?.prerequisites);
       }
       return prerequisites;
     };
@@ -951,8 +1024,9 @@ export class DatabaseModel {
     for (const { id, type, config } of schema.properties) {
       if (type !== "relation" || !config.twinPropertyId || !Object.hasOwn(values, id)) continue;
       const field = "p:" + id;
-      (effect.twinFields ??= []).push(field);
       if (config.databaseId) effect.twinProperties[field] = { databaseId: config.databaseId, propertyId: config.twinPropertyId };
+      if (effect.links?.[field]) continue;
+      (effect.twinFields ??= []).push(field);
       const revision = frame?.twinRevisions?.[field];
       if (revision && !base[field]) {
         base[field] = revision;
@@ -961,7 +1035,7 @@ export class DatabaseModel {
     }
     const draft: RowCommandWrite<"row.setCells">["draft"] = {
       type: "row.setCells",
-      payload: { id: rowId, databaseId: selection.databaseId, values, ...(fileUploadId && { fileUploadId, exactBases: true }) },
+      payload: { id: rowId, databaseId: selection.databaseId, values, ...place, ...(fileUploadId && { fileUploadId, exactBases: true }) },
       base,
       dependsOn: [...dependsOn],
     };
@@ -1016,7 +1090,7 @@ export class DatabaseModel {
     return { schema, row: overlayRow(schema.properties, frame, entries, this.dependencies.accountId)?.row };
   }
 
-  private writeInputs(selection: DatabaseSelection, id: string) {
+  private writeInputs(selection: DatabaseSelection, id: string, beside?: string | null) {
     const key = selectionKey(selection);
     const { replica } = this;
     if (!this.canRead() || replica.restoredFromBackup) throw new Error("The database is unavailable offline.");
@@ -1029,7 +1103,14 @@ export class DatabaseModel {
       const { schema, entries: definitions } = yield* shownSchema(tx, selection.databaseId, state, stored);
       const frame = bodies.find((frame): frame is RowFrame => frame.type === "row");
       const [overlay] = yield* rowCommands(tx, selection.databaseId, state, [id]);
-      return { state, schema, frame, entries: overlay?.entries ?? [], optionCommands: (values: CellEdits) => optionPrerequisites(stored, definitions, values) };
+      let besideCreate: string | undefined;
+      if (beside) {
+        const [other] = yield* rowCommands(tx, selection.databaseId, state, [beside]);
+        besideCreate = other?.entries.find((entry) => pending(entry) && entry.command.type === "row.create")?.id;
+        const [known] = yield* frameBodies(tx, key, [frameKey("row", beside)]);
+        if (!known && !other?.entries.some((entry) => entry.command.type === "row.create")) throw new Error("The row beside it is unavailable.");
+      }
+      return { state, schema, frame, entries: overlay?.entries ?? [], besideCreate, optionCommands: (values: CellEdits) => optionPrerequisites(stored, definitions, values) };
     });
   }
 
@@ -1047,7 +1128,8 @@ export class DatabaseModel {
         current.generation !== state.generation
       )
         throw new Error("The database access changed.");
-      if (draft.type === "row.setCells") {
+      // Its place isn't part of a locked row.
+      if (draft.type === "row.setCells" && Object.keys(draft.payload.values).length) {
         const [row] = yield* tx.all<{ locked: number | null }>("SELECT json_extract(frame, '$.locked') AS locked FROM sync_frames WHERE key = ?", [
           "page:" + draft.payload.id,
         ]);

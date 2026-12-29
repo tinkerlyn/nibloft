@@ -1,4 +1,4 @@
-import type { CellValue, DatabaseProperty } from "../reuse/database";
+import type { CellValue, DatabaseProperty, LinkChange, RowPlace } from "../reuse/database";
 import { advancedCells, scopedCellReason } from "./cells/advanced/registry";
 import { cellWriteReason, createReason, writeReason } from "./cells/core/value";
 import { rowDefaults } from "./defaults";
@@ -39,6 +39,45 @@ export async function commitDatabaseCell(
       });
     else if (expected !== undefined) await model.setCells(selection, rowId, values, { expected: { [prop.id]: expected } });
     else await model.setCells(selection, rowId, values);
+  } finally {
+    release?.();
+  }
+}
+
+export type RowMove = {
+  rowId: string;
+  /** The cells that take it to another column, another row of columns or another day. */
+  writes?: readonly { prop: DatabaseProperty; value: CellValue; previous: CellValue; links?: LinkChange }[];
+  /** Beside which row it goes in the manual order. */
+  place?: RowPlace;
+};
+
+/** Moves a row to other groups and to another place: one edit, that is made whole or not at all. */
+export async function commitRowMove(
+  model: Pick<DatabaseModel, "setCells"> & Partial<Pick<DatabaseModel, "protectViewing">>,
+  selection: DatabaseSelection,
+  info: ViewInfo,
+  canEdit: boolean,
+  { rowId, writes = [], place }: RowMove,
+) {
+  // The order belongs to the database: a row that is locked itself can still be put elsewhere in it.
+  if (place && writeReason(info)) throw new Error("Rows can't be put in order here.");
+  for (const { prop, previous } of writes) {
+    if (
+      prop.type === "plugin" ? writeReason(info, canEdit) : (scopedCellReason(prop.type, !!selection.rowId) ?? cellWriteReason(info, canEdit, prop, previous))
+    )
+      throw new Error("This cell cannot be edited.");
+  }
+  if (!writes.length && !place) return;
+  const plugins = writes.filter(({ prop }) => prop.type === "plugin");
+  const release = model.protectViewing?.(selection);
+  try {
+    await model.setCells(selection, rowId, Object.fromEntries(writes.map(({ prop, value }) => [prop.id, value])), {
+      ...(place && { place }),
+      ...(writes.some(({ links }) => links) && { links: Object.fromEntries(writes.flatMap(({ prop, links }) => (links ? [[prop.id, links]] : []))) }),
+      ...(writes.some(({ prop }) => advancedCells.has(prop.type)) && { checkAdvancedChoices: true }),
+      ...(plugins.length && { expected: Object.fromEntries(plugins.map(({ prop, previous }) => [prop.id, previous])) }),
+    });
   } finally {
     release?.();
   }

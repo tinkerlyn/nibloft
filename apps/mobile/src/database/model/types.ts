@@ -1,14 +1,18 @@
 import type { MobileCommandTarget } from "../../reuse/contracts";
-import type { FilterKind, MobileDatabaseMembership, MobileDatabasePeople, MobileDatabaseRows, PropertyType } from "../../reuse/database";
+import type { FilterKind, MobileDatabaseGroups, MobileDatabaseMembership, MobileDatabasePeople, MobileDatabaseRows, PropertyType } from "../../reuse/database";
 import type { PresentationDocument, PresentationPreview } from "../../reuse/presentation";
 import type { SectionFolds } from "../presentation/folds";
 import type { ViewTarget } from "../view-config/command";
+import type { RowPosition } from "./layout";
+import type { GroupsState } from "./relatedGroups";
 import type {
   CalcResult,
   CellValue,
   DatabaseRow,
   DatabaseProperty,
   DatabaseViewInfo,
+  GroupAxis,
+  RowGroup,
   MobileDatabaseCursor,
   NumberBy,
   NumberingPreview,
@@ -49,6 +53,13 @@ export type DatabaseTransport = {
   /** The server advertises `operations.database.rowSearch`: rows of a related database by their title or key. */
   supportsRowSearch?(): boolean;
   rows?(databaseId: string, text: string, session: string, signal?: AbortSignal): Promise<MobileDatabaseRows>;
+  /** The server advertises `operations.database.groups`: the rows of a related database a board has columns for. */
+  supportsGroups?(): boolean;
+  groups?(ask: { databaseId: string; property: string; viewId: string; cursor?: string }, session: string, signal?: AbortSignal): Promise<MobileDatabaseGroups>;
+  /** The server advertises `operations.commands.rowPlace`: `row.setCells` takes a row's place in the manual order. */
+  supportsRowPlace?(): boolean;
+  /** The server advertises `operations.commands.linkChanges`: a relation cell can be written as the links to add and to remove. */
+  supportsLinkChanges?(): boolean;
   /** The server advertises `operations.database.itemKeys`: keys by project are set up and looked up from the device. */
   supportsItemKeys?(): boolean;
   /** What numbering by project gives, as it is or with other settings. */
@@ -89,9 +100,12 @@ export type ViewRow = {
   depth: number;
   childCount: number;
   context: boolean;
+  /** Its place among the rows it is put in order with: those of its group or, in a tree, those under the same parent. */
+  position?: RowPosition;
 };
 
-export type ViewGroup = { key: string; label: string; count: number };
+/** `related`: the row of the related database that this group is. */
+export type ViewGroup = { key: string; label: string; count: number; related?: RowGroup["related"] };
 export type ViewSummary = { value: CalcResult | null; partial: boolean };
 export type ViewInfo = {
   schema: DatabaseSchema;
@@ -110,10 +124,15 @@ export type ViewInfo = {
   canCreate: boolean;
   canEditCells: boolean;
   canConfigureViews?: boolean;
-  canReorder: false;
+  /** Whether rows can be put in order by hand; a view with a sort shows its own order all the same. */
+  canReorder: boolean;
   count: number;
   groups: ViewGroup[];
   subGroups: ViewGroup[];
+  /** A board whose columns (`groupBy`) or rows of columns (`subGroupBy`) are the rows of a related database. */
+  relatedGroups?: Partial<Record<GroupAxis, GroupsState>>;
+  /** Cards that are in no column, because the board shows only some of the related rows. */
+  leftOut?: number;
   /** The number of rows in each board cell (`boardCellKey(lane, column)`) and calendar day (`calendarDayKey(day)`). */
   cells?: Record<string, number>;
   summaries: Record<string, ViewSummary>;
@@ -158,6 +177,9 @@ export type RowCreate = {
   pageType?: "document" | "notebook" | "whiteboard";
 };
 export type RelatedRowDraft = { id: string; title: string };
+
+/** A related database as the settings of a board need it: its name and what its rows can be filtered by. */
+export type RelatedColumns = { title: string; properties: DatabaseProperty[] };
 
 export type ViewEditorOptions = {
   people: Record<string, string>;

@@ -3,7 +3,7 @@ import type { RowCreate, ViewInfo } from "./model";
 import type { ProjectedProperty } from "./schema/projection";
 import type { PluginCatalog } from "../plugins/fallback/catalog";
 import { canWritePluginCell } from "../plugins/registry";
-import { boardSubGroupProperty, canMoveCards, viewGroupProperty } from "./model/board";
+import { boardSubGroupProperty, takesCards, viewGroupProperty } from "./model/board";
 
 /** The limits of `rowInput.links` in `@nibloft/shared`. */
 const MAX_LINKS = 20;
@@ -25,19 +25,21 @@ export function rowDefaults(
   const prop = type === "board" ? viewGroupProperty(type, properties, config) : properties.find(({ id }) => id === config.groupBy);
   const at = new Date(info.evaluatedAt);
   const now = info.timeZone ? dateFromString(dayIn(at, info.timeZone)) : at;
+  // As on the web, a card added to a row of columns takes its value when cards can move between those rows.
+  const sub = type === "board" && lane !== undefined && takesCards(info, "groupBy", prop) ? boardSubGroupProperty(properties, config) : undefined;
+  const groups = [
+    ...(prop && group !== undefined ? [{ prop, key: group }] : []),
+    ...(takesCards(info, "subGroupBy", sub) ? [{ prop: sub, key: lane! }] : []),
+  ];
   // The groups of a relation are its rows, named by their titles.
-  const related = prop?.type === "relation" ? Object.fromEntries(info.groups.map(({ key, label }) => [key, { title: label }])) : undefined;
+  const named = [prop?.type === "relation" ? info.groups : [], sub?.type === "relation" ? info.subGroups : []].flat();
+  const related = named.length ? Object.fromEntries(named.map(({ key, label }) => [key, { title: label }])) : undefined;
   const prefill = newRowValues(
     { properties, rows: [], me: accountId, page: info.schema.linked?.pageId, related, weekStartsOn, timeZone: info.timeZone },
     config,
-    prop && group !== undefined ? { prop, key: group } : undefined,
+    groups,
     now,
   );
-  // As on the web, a card added to a row of columns takes its value when cards can move between those rows.
-  const sub = type === "board" && lane !== undefined && canMoveCards(prop) ? boardSubGroupProperty(properties, config) : undefined;
-  if (sub && canMoveCards(sub)) {
-    Object.assign(prefill.values, newRowValues({ properties, rows: [], me: accountId, weekStartsOn, timeZone: info.timeZone }, {}, { prop: sub, key: lane! }, now).values);
-  }
   const values: Record<string, CellValue> = {};
   for (const [id, value] of Object.entries(prefill.values)) {
     const property = properties.find((item) => item.id === id);

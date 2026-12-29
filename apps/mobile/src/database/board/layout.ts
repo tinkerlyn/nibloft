@@ -24,11 +24,32 @@ export function columnAt(x: number, scrollX: number, width: number, count: numbe
   return Math.max(0, Math.min(count - 1, index));
 }
 
-/** The row of columns under a point, from the lanes' measured tops (in the order they are shown). */
-export function laneAt(y: number, tops: readonly number[]) {
-  let found = tops.length ? 0 : -1;
-  for (let i = 0; i < tops.length; i++) if (tops[i]! <= y) found = i;
-  return found;
+/** As `columnAt`, for a card: -1 beside the columns, where it can be let go to leave it where it was. */
+export function columnUnder(x: number, scrollX: number, width: number, count: number) {
+  const index = Math.floor((x + scrollX) / (width + columnGap));
+  return x + scrollX < 0 || index >= count ? -1 : index;
+}
+
+export type Edges = { top: number; bottom: number };
+
+/**
+ * The gap between the cards of a column that a point is nearest to, and where the line that marks it goes. `shown`: the
+ * places of the cards that are drawn, in order: one that is out of sight has no edges. Web: `dropSpot` in ordering.tsx.
+ */
+export function gapAt(y: number, shown: readonly number[], edges: (index: number) => Edges | undefined): { index: number; line: number } | undefined {
+  let low = 0;
+  let high = shown.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    const card = edges(shown[mid]!);
+    if (card && y < (card.top + card.bottom) / 2) high = mid;
+    else low = mid + 1;
+  }
+  const above = low > 0 ? edges(shown[low - 1]!) : undefined;
+  const below = low < shown.length ? edges(shown[low]!) : undefined;
+  if (!above && !below) return;
+  const index = below ? shown[low]! : shown[low - 1]! + 1;
+  return { index, line: above && below ? (above.bottom + below.top) / 2 : below ? below.top - 3 : above!.bottom + 3 };
 }
 
 /** The cards a column asks for: those visible, and as many again above and below, so that scrolling finds them read. */

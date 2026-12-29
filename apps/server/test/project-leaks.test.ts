@@ -1170,8 +1170,18 @@ describe.each([
   });
 
   describe(line("Groups of a board"), () => {
-    const ask = (account: Account, id: string, property: string) =>
-      searched(tracker, account).get(`/api/databases/${id}/groups?${new URLSearchParams({ property })}`);
+    /** What the browser gets, and the device the same. */
+    const ask = async (account: Account, id: string, property: string) => {
+      const answer = await searched(tracker, account).get(`/api/databases/${id}/groups?${new URLSearchParams({ property })}`);
+      const device = await app.inject({
+        method: "GET",
+        url: `/api/mobile/v1/database/groups?${new URLSearchParams({ databaseId: id, property })}`,
+        headers: await tracker.device(account),
+      });
+      withoutTrace(tracker, `${JSON.stringify(device.headers)}\n${device.body}`, `${account}: the device's groups`);
+      expect([device.statusCode, device.body], `${account}: the device's groups`).toEqual([answer.statusCode, answer.body]);
+      return answer;
+    };
     const columnOf = async (name: string) => byName(ok(await tracker.client.O.get(`/api/databases/${tracker.page.items}/properties`)).properties, name)!.id;
 
     it("are the readable projects, and the database is unknown to who doesn't have it", async () => {
