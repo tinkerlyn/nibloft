@@ -26,7 +26,7 @@ A person newly added to a person cell must be an active account that the editor'
 
 ## Keys
 
-A row frame has the row's keys in `keys`, by ID column, and those it had before in `formerKeys`, left out when there are none. `mayKnowFormerKey` decides about each of these as it does for the browser: whoever reads the whole database may know them all, others those of projects they may read. Frames have had them since stored format 7, for which devices load their copies once again.
+A row frame has the row's keys in `keys`, by ID column, and those it had before in `formerKeys`, left out when there are none. `mayKnowFormerKey` decides about each of these as it does for the browser: whoever reads the whole database may know them all, others those of projects they may read. The stored format (`FORMAT` in `store.ts`) was raised for them, so devices loaded their copies once again.
 
 Discovery advertises `operations.database.itemKeys`. With it, device sessions may use four routes of the browser, with its checks and answers: `GET /api/items/by-key/:key`, `GET /api/databases/:id/properties/:propId/numbering`, `PUT /api/databases/:id/properties/:propId/meaning` and `POST /api/databases/:id/import/keys`. They have the budgets of [content administration](../parity/content-admin/README.md); the write needs `X-Nibloft-Generation` and an `Idempotency-Key`.
 

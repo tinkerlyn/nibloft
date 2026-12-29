@@ -19,7 +19,7 @@ it("reads the advertised database projection instead of exporting rows", async (
     }),
   );
   const remote = { request } as unknown as ReturnType<ConnectionClient["forAccount"]>;
-  expect(await databaseSchema(remote, "database", true, signal)).toEqual({ limited: false, properties });
+  expect(await databaseSchema(remote, "database", true, signal)).toEqual({ limited: false, properties, role: "editor" });
   expect(request).toHaveBeenCalledWith("/api/mobile/v1/database/projection?databaseId=database&limit=1", { signal });
 });
 

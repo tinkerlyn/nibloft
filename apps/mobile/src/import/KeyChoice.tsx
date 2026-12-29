@@ -40,16 +40,14 @@ export function KeyChoice({
       <Copy header>{t("import.keys")}</Copy>
       <Copy>{t("import.keysFound", { count: kept, names: columns.join(", ") })}</Copy>
       {problems.length > 0 && <RefusedKeyList keys={{ total: problems.length, rows: problems.slice(0, refusedKeysShown) }} Copy={Copy} />}
-      <View accessibilityRole="radiogroup" accessibilityLabel={t("import.keys")} style={styles.list}>
-        <Option
-          label={t("import.keysKeep")}
-          detail={[without > 0 && t("import.keysWithout", { count: without }), t("import.keysKeepHelp")].filter(Boolean).join(" ")}
-          checked={keep === true}
-          disabled={problems.length > 0}
-          onPress={() => choose(true)}
-        />
-        <Option label={t("import.keysNew")} detail={t("import.keysNewHelp")} checked={keep === false} disabled={false} onPress={() => choose(false)} />
-      </View>
+      <Option
+        label={t("import.keysKeep")}
+        detail={[without > 0 && t("import.keysWithout", { count: without }), t("import.keysKeepHelp")].filter(Boolean).join(" ")}
+        checked={keep === true}
+        disabled={problems.length > 0}
+        onPress={() => choose(true)}
+      />
+      <Option label={t("import.keysNew")} detail={t("import.keysNewHelp")} checked={keep === false} disabled={false} onPress={() => choose(false)} />
     </View>
   );
 }
