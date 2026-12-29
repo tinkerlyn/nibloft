@@ -107,7 +107,9 @@ function viewState({ tx, actor, revisions }: StateContext, target: ViewTarget) {
           .map(({ field, version }) => [field, version]),
       )
     : new Map<string, number>();
-  const field = (name: string, value: unknown) => ({ value: asValue(value), version: versions.get(name) });
+  // A device whose copy has the present value isn't sent it again when somebody changed it and changed it back, nor when a
+  // part changed that is kept from its reader: it can't know of a new version, so its proof is of the value.
+  const field = (name: string, value: unknown) => ({ value: asValue(value), version: versions.get(name), byValue: true });
   const identity = versions.get("identity") ?? 0;
   const state = revisions.exact(target.id, viewScopeKey(target), identity, {
     view: field("view", view ? { name: view.name, type: view.type, position: view.position, config } : null),

@@ -238,16 +238,6 @@ it("uses the original creation proof when the creation is recovered in a differe
   expect(ok(await f.browser.get(f.db)).database.views.find((view) => view.id === id).name).toBe("Browser edit");
 });
 
-it("does not adopt a newer field revision when a browser setting changes and then returns to its original value", async () => {
-  const f = await fixture();
-  await f.configure({ groupBy: f.amount.id });
-  await f.browserPatch({ config: { groupBy: f.amount.id } });
-  await f.browserPatch({ config: {} });
-  expect(await f.engine.sync()).toEqual({ phase: "idle" });
-  expect((await f.serverView()).config).toEqual({});
-  expect(await f.engine.readNotSent()).toMatchObject([{ reason: "conflicted", values: { "config:groupBy": { current: null } } }]);
-});
-
 it("edits a linked placement while its source database is locked and its host remains unlocked", async () => {
   const f = await fixture();
   const owner = { pageId: await f.browser.createPage(f.space, "Placement"), blockId: "linked" };

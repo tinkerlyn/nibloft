@@ -208,3 +208,5 @@ Newest last. Keep this list up to date with each significant change.
   rows, their order, views, columns and the arrangement of its pages.
 - 2026-12-29: links between items in the iPad app: the section "Links" with "Link item" and "New item", also offline, the
   mark of blocked items, and "Organise rows".
+- 2026-12-29: on the iPad, a setting of a view that somebody changed and changed back can be changed again: it is no longer
+  answered as a conflict each time.

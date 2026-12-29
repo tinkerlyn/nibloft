@@ -422,7 +422,8 @@ export function createRevisions(actor: Actor, secret: string) {
           if (!cells.has(field)) return true;
           if (revision === state.fieldState(field).revision) return false;
           const [clock, created, hash] = revision.split(".") as [string, string, string];
-          const { counters, ownSince } = values[field]!;
+          const { counters, ownSince, byValue } = values[field]!;
+          if (byValue && Number(created) === identity && hash === cells.get(field)!.hash) return false;
           const seen = counters && readCounters(hash);
           // A digest instead of the counters says nothing about what was seen since.
           return Number(created) !== identity || (!!counters && !seen) || !ownSince?.({ version: Number(clock), counters: seen ?? [0, 0] });
@@ -473,6 +474,8 @@ type ExactValue = {
   version?: number;
   /** Two change counters, kept readable in the signed proof instead of a digest. */
   counters?: [number, number];
+  /** An older proof holds as long as it is of the value that is there now, however often that changed in between. */
+  byValue?: boolean;
   /** Whether every change since this older proof was made by the same session, so that it still knows the current state. */
   ownSince?: (proof: { version: number; counters: [number, number] }) => boolean;
 };

@@ -119,12 +119,15 @@ it("upgrade: data created before 0028 works with the new commands afterwards, an
       )[0],
     ).toMatchObject({ outcome: "applied" });
 
-    // pre-existing view: ABA rename by the browser after capture must conflict
+    // pre-existing view: its changes are counted; a name that was changed back is as it was seen, another one conflicts
     const v = await revise(viewId, { kind: "view", databaseId: db });
     const name = (await owner.get(`/api/databases/${db}`)).json().database.views[0].name;
     expect((await owner.patch(`/api/databases/${db}/views/${viewId}`, { name: "Tmp" })).statusCode).toBe(200);
     expect((await owner.patch(`/api/databases/${db}/views/${viewId}`, { name })).statusCode).toBe(200);
-    expect((await send([cmd("view.update", { id: viewId, databaseId: db, name: "Device" }, b(v, "name"))]))[0]).toMatchObject({ outcome: "conflicted" });
+    expect((await revise(viewId, { kind: "view", databaseId: db })).fields.name!.revision).not.toBe(v.fields.name!.revision);
+    const rename = async (to: string) => (await send([cmd("view.update", { id: viewId, databaseId: db, name: to }, b(v, "name"))]))[0];
+    expect(await rename("Device")).toMatchObject({ outcome: "applied" });
+    expect(await rename("Late")).toMatchObject({ outcome: "conflicted", current: { fields: { name: { value: "Device" } } } });
 
     // pre-existing row and property order
     const pos = await revise(r2, { kind: "rowPosition", databaseId: db });
