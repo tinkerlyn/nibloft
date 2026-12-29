@@ -7,6 +7,7 @@ import { readShownDocument, ShownCache, type ShownDocument } from "../document/e
 import { indexableDocument } from "../search/document";
 import { finishSearchPurges, indexStoredDocument } from "../search/indexing";
 import { ConnectionError } from "../connection/errors";
+import { MOBILE_ASSET_MANIFEST_BATCH_MAX, MOBILE_DOCUMENT_SNAPSHOTS_MAX } from "../reuse/contracts";
 import { finishFilePurges, purgeHeldDocumentCaches, readCatalogState, readFrames } from "../sync/catalog";
 import { ReplicaError, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../storage";
 import type { FileFingerprint } from "../storage/driver";
@@ -35,6 +36,7 @@ import { PdfChanged } from "./pdf";
 import { attachmentGrantKey, downloadOwner, removeAsset, removePage, removePages } from "./purge";
 import { coversDue, refreshCoverManifests } from "./covers";
 import { settingsSource } from "./settingsSource";
+import { Gathering, isPassing, LaneClosed, Lanes, type Lane } from "./lanes";
 import { ReaderScopes, type ReadFailure } from "./readers";
 import { dirtyPages, retentionTables, unsentDocuments } from "./retention";
 import {
@@ -53,7 +55,7 @@ import {
   seedVisits,
   type DownloadData,
 } from "./store";
-import { DownloadFailure, type BodyRequest, type DownloadWire } from "./wire";
+import { DownloadFailure, NotInBulk, type AssetIdentity, type Body, type BodyRequest, type DownloadWire } from "./wire";
 
 const dispatchTables = new Set(["download_pins", "sync_catalog", "sync_frames", "sync_recovery", "database_frames", "database_selections"]);
 const refreshTables = new Set([...dispatchTables, "download_pages"]);
@@ -116,6 +118,10 @@ const currentAsset = `NOT (${missingPdf})
 
 const concurrency = 3;
 const metadataBatchSize = 48;
+/** How long a page that somebody opens waits for a bulk request on its way, before that is given up. */
+const readerPatience = 3_000;
+/** The background jobs that go together in one request, and how many fit. */
+const together = { texts: MOBILE_DOCUMENT_SNAPSHOTS_MAX, lists: MOBILE_ASSET_MANIFEST_BATCH_MAX } as const;
 const chunkSize = 1024 * 1024;
 const retryBase = 1_000;
 const maxBackoff = 5 * 60_000;
@@ -168,6 +174,9 @@ function propertyTarget(job: FetchJob, data: DownloadData, live: DownloadData, p
     parent.workspaceId === data.catalog.get(databaseId)?.workspaceId
   );
 }
+
+/** What a bulk request brings for one page: a body or a list of files, by the lane. */
+type Bulk = { lane: keyof typeof together; gathering: Gathering<BodyRequest, Body | AssetIdentity[]> };
 
 const needsPin = (job: FetchJob) => job.kind === "body" && job.refresh;
 class MissingAdapter extends DownloadFailure {}
@@ -244,6 +253,7 @@ export class DownloadQueue {
     if (released && !this.plan?.pinned.has(released)) {
       for (const controller of this.pageJobs.get(released) ?? []) controller.abort();
     }
+    this.readersChanged?.();
     this.invalid = true;
     this.wake();
   });
@@ -282,6 +292,14 @@ export class DownloadQueue {
   private error?: Reason;
   private plan?: ReturnType<typeof planDownloads>;
   private lastProgress = -Infinity;
+  private readonly lanes: Lanes;
+  /** When the first of the jobs that wait for their lane can go on. */
+  private laneOpens = Infinity;
+  /** Pages a bulk answer can't carry: they are asked for by themselves. */
+  private readonly notInBulk = new Set<string>();
+  /** While a bulk request is on its way: somebody opened a page or closed one. */
+  private readersChanged?: () => void;
+  private reconnected = false;
   private statusListeners = new Set<() => void>();
   private documentAccessVersions = new Map<string, number>();
   /** How often a page's body was fetched again under the version it had (`readAgain`): its name alone does not tell them apart. */
@@ -300,6 +318,7 @@ export class DownloadQueue {
     private readonly replica: Replica,
     private readonly services: DownloadServices,
   ) {
+    this.lanes = new Lanes(services.now);
     this.drafts = cellDraftRetention(replica);
     this.canvases = pdfCanvases(replica);
     const retentionChanged = () => {
@@ -539,7 +558,7 @@ export class DownloadQueue {
           settings: this.data.settings,
           budget: this.budget ?? 0,
           paused: this.pause,
-          error: this.error,
+          error: this.error ?? (this.lanes.troubled ? "network" : undefined),
         },
         this.progress.values(),
         this.pendingAttachmentGrants,
@@ -548,6 +567,7 @@ export class DownloadQueue {
   }
 
   private schedule(at: number) {
+    at = Math.min(at, this.laneOpens);
     if (at >= noRetry || this.stopped) return;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.wake(), Math.max(50, Math.min(2_147_483_647, at - this.services.now())));
@@ -572,7 +592,12 @@ export class DownloadQueue {
   canReadProjection = (replica: Replica) => replica === this.replica && !this.foregroundPause();
 
   environmentChanged = () => {
+    const wasOffline = this.pause === "offline";
     this.pause = this.networkPause();
+    if (wasOffline && !this.pause) {
+      this.lanes.reopen();
+      this.reconnected = true;
+    }
     if (!this.pause) for (const [id, mode] of this.readers.current) if (mode === "auto") this.refreshDue.set(id, 0);
     if (this.pause) {
       this.inkInterruption++;
@@ -667,6 +692,12 @@ export class DownloadQueue {
       return;
     }
     const now = this.services.now();
+    this.laneOpens = Infinity;
+    if (this.reconnected && !this.networkPause()) {
+      this.reconnected = false;
+      await this.forgiveNetwork();
+      this.invalid = true;
+    }
     const supportedBodies = new Set<BodyKind>();
     for (const kind of this.services.wire.bodies.keys()) if (this.supportsBody(kind)) supportedBodies.add(kind);
     const previous = this.data?.supportedBodies;
@@ -789,6 +820,30 @@ export class DownloadQueue {
       (plan.fetch.length > 0 || waiting("free_space") || this.view.paused === "free_space") &&
       (await this.services.freeBytes()) <= freeSpaceFloor;
     const networkBlocked = !!this.pause;
+    // Work whose lane is closed waits for it: the rest goes on, and an open page has its own way.
+    const hashes = new Set<string>();
+    const tasks: FetchJob[] = [];
+    if (!networkBlocked) {
+      for (const job of plan.fetch) {
+        const { lane, paced } = this.laneOf(job, data);
+        const opens = lane && this.lanes.next(lane, paced);
+        if (opens) {
+          this.laneOpens = Math.min(this.laneOpens, opens);
+          continue;
+        }
+        if (job.kind === "asset" && job.asset.hash) {
+          if (hashes.has(job.asset.hash)) continue;
+          hashes.add(job.asset.hash);
+        }
+        tasks.push(job);
+      }
+      tasks.sort(
+        (a, b) =>
+          Number(data.readers?.get(b.page.id) === "auto") - Number(data.readers?.get(a.page.id) === "auto") ||
+          Number(plan.pinned.has(b.page.id)) - Number(plan.pinned.has(a.page.id)) ||
+          (data.visits.get(b.page.id)?.at ?? 0) - (data.visits.get(a.page.id)?.at ?? 0),
+      );
+    }
     if (!this.pause && (lowSpace || waiting("free_space"))) this.pause = "free_space";
     if (!this.pause && waiting("budget", true)) this.pause = "budget";
     this.error = undefined;
@@ -837,31 +892,30 @@ export class DownloadQueue {
     const controller = new AbortController();
     this.abort = controller;
     const signal = controller.signal;
-    if (plan.fetch.length) {
-      const hashes = new Set<string>();
-      const tasks = plan.fetch
-        .filter((job) => {
-          if (job.kind !== "asset" || !job.asset.hash) return true;
-          if (hashes.has(job.asset.hash)) return false;
-          hashes.add(job.asset.hash);
-          return true;
-        })
-        .sort(
-          (a, b) =>
-            Number(data.readers?.get(b.page.id) === "auto") - Number(data.readers?.get(a.page.id) === "auto") ||
-            Number(plan.pinned.has(b.page.id)) - Number(plan.pinned.has(a.page.id)) ||
-            (data.visits.get(b.page.id)?.at ?? 0) - (data.visits.get(a.page.id)?.at ?? 0),
-        );
+    if (tasks.length) {
       this.evicted.clear();
       this.consumed = this.view.account.used;
-      const metadata = tasks.filter((job) => job.kind !== "asset");
+      // Once for the pass: a page that got its text by itself could go in bulk again.
+      const bulk = { texts: [] as FetchJob[], lists: [] as FetchJob[] };
+      const metadata: FetchJob[] = [];
+      for (const job of tasks) {
+        const { lane } = this.laneOf(job, data);
+        if (lane === "texts" || lane === "lists") bulk[lane].push(job);
+        else if (job.kind !== "asset") metadata.push(job);
+      }
       const assets = tasks.filter((job) => job.kind === "asset");
-      for (let offset = 0; offset < metadata.length && !signal.aborted && !this.selectionChanged; offset += metadataBatchSize) {
+      const interrupted = () => signal.aborted || this.selectionChanged || this.readerWaits(data);
+      for (let offset = 0; offset < metadata.length && !interrupted(); offset += metadataBatchSize) {
         const batch: MetadataWrite[] = [];
-        await this.workers(metadata.slice(offset, offset + metadataBatchSize), signal, (job) => this.work(job, data, signal, batch));
+        await this.workers(metadata.slice(offset, offset + metadataBatchSize), data, signal, (job) => this.work(job, data, signal, batch));
         await this.saveMetadata(batch, data, signal);
       }
-      await this.workers(assets, signal, (job) => this.work(job, data, signal));
+      for (const kind of ["texts", "lists"] as const) {
+        const jobs = bulk[kind];
+        while (jobs.length && !interrupted() && !this.lanes.next(kind))
+          await this.together(kind, jobs.splice(0, this.lanes.batch(kind, together[kind])), data, signal);
+      }
+      if (!interrupted()) await this.workers(assets, data, signal, (job) => this.work(job, data, signal));
       this.invalid = true;
       if (!signal.aborted && this.accountAllowed()) this.pending = true;
     } else {
@@ -874,12 +928,96 @@ export class DownloadQueue {
     }
   }
 
-  private async workers<T>(tasks: T[], signal: AbortSignal, work: (job: T) => Promise<void>) {
+  /** The allowance a job's requests count in, if it is one that many pages share. `paced`: work of the background. */
+  private laneOf(job: FetchJob, data: DownloadData): { lane?: Lane; paced: boolean } {
+    const { id } = job.page;
+    const mode = data.readers?.get(id);
+    const paced = mode !== "auto" && mode !== "load";
+    if (job.kind === "asset") return { lane: "files", paced };
+    const bulk = paced && !!this.services.wire.bulk;
+    if (job.kind === "manifest") return { lane: bulk ? "lists" : "list", paced };
+    if (job.kind === "body" && job.kindOfBody === "document") return { lane: bulk && !this.notInBulk.has(id) ? "texts" : paced && this.services.wire.bulk ? "alone" : "text", paced };
+    return { paced };
+  }
+
+  /** Somebody opened a page after this pass was planned: it goes before what is left of the background's work. */
+  private readerWaits(data: DownloadData) {
+    if (data.readers === this.readers.current) return false;
+    for (const [id, mode] of this.readers.current) {
+      const before = data.readers?.get(id);
+      if ((mode === "auto" || mode === "load") && before !== "auto" && before !== "load") return true;
+    }
+    return false;
+  }
+
+  /** Asks for the bodies or the lists of files of several pages in one request, and stores them in one write. */
+  private async together(lane: keyof typeof together, jobs: FetchJob[], data: DownloadData, signal: AbortSignal) {
+    const bulk = this.services.wire.bulk!;
+    const batch: MetadataWrite[] = [];
+    // A slow connection can need most of a minute for one answer. A page that somebody opens doesn't wait for that long.
+    const request = new AbortController();
+    const stop = () => request.abort();
+    signal.addEventListener("abort", stop);
+    let patience: ReturnType<typeof setTimeout> | undefined;
+    this.readersChanged = () => {
+      if (this.readerWaits(data)) patience ??= setTimeout(stop, readerPatience);
+    };
+    const gathering: Bulk["gathering"] = new Gathering(jobs.length, async (requests) => {
+      const sent = this.services.now();
+      const checkAtDispatch = () => {
+        for (const { beforeSend } of requests) beforeSend?.checkAtDispatch?.();
+        this.lanes.take(lane);
+      };
+      // Not `beforeSend` of each: it would read the account's selection once for every page.
+      const beforeSend = Object.assign(() => undefined, { checkAtDispatch });
+      try {
+        const answers: Map<string, Body | AssetIdentity[] | Error> =
+          lane === "texts" ? await bulk.documents(requests, request.signal, beforeSend) : await bulk.manifests(requests, request.signal, beforeSend);
+        this.lanes.answered(lane);
+        this.lanes.delivered(lane, requests.length, this.services.now() - sent);
+        return answers;
+      } catch (error) {
+        if (signal.aborted) throw error;
+        if (request.signal.aborted) throw new LaneClosed();
+        // What is wrong with one page stands beside its ID in an answer, so a refusal here is about the request. A page
+        // must not take it for its own: a 403 or 404 there locks its unsent text.
+        const refused = error instanceof ConnectionError && [400, 403, 404, 405].includes(error.details.status ?? 0);
+        if (!refused && !isPassing(error)) throw error;
+        this.lanes.failed(lane, error);
+        if (error.code === "timeout") {
+          this.lanes.tooLong(lane, requests.length);
+          // One page alone takes too long: it waits as after any failure of its own, and the others go first.
+          if (requests.length === 1) throw error;
+        }
+        throw new LaneClosed();
+      }
+    });
+    const results = await Promise.allSettled(jobs.map((job) => this.work(job, data, signal, batch, { lane, gathering })));
+    clearTimeout(patience);
+    this.readersChanged = undefined;
+    signal.removeEventListener("abort", stop);
+    for (const result of results) if (result.status === "rejected") throw result.reason;
+    await this.saveMetadata(batch, data, signal);
+  }
+
+  /** The connection was away: what failed for that reason is asked for at once, not after the wait it had come to. */
+  private forgiveNetwork() {
+    return this.replica
+      .write(function* (tx) {
+        yield* fence(tx);
+        yield* forgetFailures(tx, "= 'network'");
+      })
+      .catch((error: unknown) => {
+        if (!(error instanceof DownloadFenced)) throw error;
+      });
+  }
+
+  private async workers<T>(tasks: T[], data: DownloadData, signal: AbortSignal, work: (job: T) => Promise<void>) {
     let next = 0;
     const worker = async () => {
       // Finish the active jobs and publish still-selected results. The next
       // pass rebuilds the remaining queue from the new roots and edges.
-      while (!signal.aborted && !this.selectionChanged && this.accountAllowed() && this.services.network() !== "offline" && next < tasks.length)
+      while (!signal.aborted && !this.selectionChanged && !this.readerWaits(data) && this.accountAllowed() && this.services.network() !== "offline" && next < tasks.length)
         await work(tasks[next++]!);
     };
     const workers = await Promise.allSettled(Array.from({ length: Math.min(concurrency, tasks.length) }, worker));
@@ -1123,9 +1261,9 @@ export class DownloadQueue {
     await this.collect();
   }
 
-  private async work(job: FetchJob, data: DownloadData, batchSignal: AbortSignal, batch?: MetadataWrite[]) {
+  private async work(job: FetchJob, data: DownloadData, batchSignal: AbortSignal, batch?: MetadataWrite[], bulk?: Bulk) {
     const id = job.page.id;
-    if (this.plan?.pinned.has(id)) return this.runJob(job, data, batchSignal, batch);
+    if (this.plan?.pinned.has(id)) return this.runJob(job, data, batchSignal, batch, bulk);
     const controller = new AbortController();
     const abort = () => controller.abort();
     batchSignal.addEventListener("abort", abort, { once: true });
@@ -1134,7 +1272,7 @@ export class DownloadQueue {
     this.pageJobs.set(id, pending);
     try {
       if (batchSignal.aborted) controller.abort();
-      await this.runJob(job, data, controller.signal, batch);
+      await this.runJob(job, data, controller.signal, batch, bulk);
     } finally {
       batchSignal.removeEventListener("abort", abort);
       pending.delete(controller);
@@ -1142,7 +1280,7 @@ export class DownloadQueue {
     }
   }
 
-  private async runJob(job: FetchJob, data: DownloadData, signal: AbortSignal, batch?: MetadataWrite[]) {
+  private async runJob(job: FetchJob, data: DownloadData, signal: AbortSignal, batch?: MetadataWrite[], bulk?: Bulk) {
     const pageId = job.page.id;
     const reader = data.readers?.get(pageId);
     // A pane close must be able to fence its own COMMIT without rolling back pinned metadata.
@@ -1164,7 +1302,12 @@ export class DownloadQueue {
       if (inkRetired || (job.kind === "properties" && projectionRevocation !== this.projectionRevocation)) throw new DownloadFenced();
       return undefined;
     };
-    const input = { ...request, beforeSend: this.requestGuard(job, data, guard) };
+    const send = this.requestGuard(job, data, guard);
+    // The pages of one request go together or not at all: a changed selection makes a new plan.
+    const input = { ...request, beforeSend: bulk ? Object.assign(() => send.checkAtDispatch(), { checkAtDispatch: send.checkAtDispatch }) : send };
+    let asked = false;
+    const ask = bulk && ((request: BodyRequest) => ((asked = true), bulk.gathering.ask(request)));
+    const { lane, paced } = this.laneOf(job, data);
     const progress: Progress = { pageId, assetId: job.kind === "asset" ? job.asset.id : undefined, bytes: 0 };
     let replacedPdf = false;
     this.progress.set(key, progress);
@@ -1172,11 +1315,18 @@ export class DownloadQueue {
     try {
       guard();
       if (this.evicted.has(pageId)) return;
+      if (lane && !bulk && job.kind !== "asset") {
+        // The lane may have filled or closed since the pass was planned.
+        if (this.lanes.next(lane, paced)) return;
+        this.lanes.take(lane);
+      }
       if (job.kind === "asset") {
-        await this.asset(key, input, job.asset, progress, guard, data);
+        await this.asset(key, input, job.asset, progress, guard, data, paced);
         this.consumed += this.held.get(key)?.delta ?? 0;
       } else if (job.kind === "body") {
-        const { write, staged, size, replacement, body } = await this.body(job.kindOfBody, state, input, guard);
+        const { write, staged, size, replacement, body } = await this.body(job.kindOfBody, state, input, guard, ask as ((request: BodyRequest) => Promise<Body>) | undefined);
+        this.notInBulk.delete(pageId);
+        if (lane && !bulk) this.lanes.answered(lane);
         replacedPdf = replacement;
         const entry = { key, job, write, signal, body };
         // Fetch concurrently, but keep the capacity slot through isolated
@@ -1221,16 +1371,29 @@ export class DownloadQueue {
           await this.saveMetadata([{ key, job, write, signal }], data, signal, true);
         });
       } else {
-        const entry = { key, job, signal, write: await this.manifest(input, state, guard) };
+        const entry = { key, job, signal, write: await this.manifest(input, state, guard, ask as ((request: BodyRequest) => Promise<AssetIdentity[]>) | undefined) };
+        if (lane && !bulk) this.lanes.answered(lane);
         if (isolated) await this.saveMetadata([entry], data, signal);
         else batch!.push(entry);
       }
     } catch (failure) {
       const error = failure instanceof PdfChanged ? failure.cause : failure;
       replacedPdf ||= failure instanceof PdfChanged;
-      if (signal.aborted || !this.accountAllowed() || this.revoked.has(pageId) || error instanceof DownloadFenced) return;
+      if (signal.aborted || !this.accountAllowed() || this.revoked.has(pageId) || error instanceof DownloadFenced || error instanceof LaneClosed) return;
+      if (error instanceof NotInBulk) return void this.notInBulk.add(pageId);
+      // Too many requests is nothing the page is to blame for. Its whole lane waits, so that no other asks meanwhile.
+      const wait = lane && !bulk && error instanceof ConnectionError && isPassing(error) && (error.code === "throttled" || error.details.status === 429);
+      if (wait) return this.lanes.failed(lane, error);
       if (job.kind === "body" && job.kindOfBody === "document" && refusedDocumentBody(error) &&
           await this.holdUnavailableDocuments(data, [pageId], signal, job.refresh === true)) return;
+      if (bulk && job.kind === "manifest" && error instanceof ConnectionError && error.details.status === 429) {
+        // The server still has to read this page's files, and says when to come back. No failure to show or to count.
+        const retryAt = this.services.now() + Math.max(retryBase, error.details.retryAfterMs ?? 0);
+        const write = function* (tx: WriteTransaction): Task<void> {
+          yield* tx.run({ table: "download_pages", key: pageId }, "UPDATE download_pages SET manifest_retry_at = ? WHERE page_id = ?", [retryAt, pageId]);
+        };
+        return void batch!.push({ key, job, write, signal });
+      }
       const reason = reasonFor(error, job.kind === "asset");
       const previousAttempts =
         job.kind === "asset"
@@ -1302,6 +1465,7 @@ export class DownloadQueue {
       } else if (isolated || invalidate || job.kind === "properties") await this.saveMetadata([{ key, job, write, signal }], data, signal, !!invalidate || job.kind === "properties");
       else batch!.push({ key, job, write, signal });
     } finally {
+      if (bulk && !asked) bulk.gathering.leave();
       detach?.();
       if (!batch?.some((entry) => entry.key === key)) this.held.delete(key);
       this.progress.delete(key);
@@ -1384,7 +1548,13 @@ export class DownloadQueue {
     return Object.assign(beforeSend, { checkAtDispatch });
   }
 
-  private async body(kind: DownloadPage["kind"], state: DownloadPage | undefined, input: BodyRequest, guard: () => void) {
+  private async body(
+    kind: DownloadPage["kind"],
+    state: DownloadPage | undefined,
+    input: BodyRequest,
+    guard: () => void,
+    ask?: (request: BodyRequest) => Promise<Body>,
+  ) {
     const adapter = this.services.wire.bodies.get(kind);
     if (!adapter || kind === "unsupported") throw new MissingAdapter("body_unavailable", true);
     const [existing] =
@@ -1395,7 +1565,7 @@ export class DownloadQueue {
     // A row of the page that leaves while the body is on its way may be on the server though the body lacks it (`followBody`).
     const left = kind === "document" && this.services.newId ? await this.replica.read<{ operation_id: string }>(dispatchedRows, [input.pageId]) : [];
     await input.beforeSend?.();
-    const result = await adapter.fetch({
+    const result = await (ask ?? ((request: BodyRequest) => adapter.fetch(request)))({
       ...input,
       previous: existing?.body ?? undefined,
       previousVersion: existing?.body ? (state?.version ?? undefined) : undefined,
@@ -1454,9 +1624,14 @@ export class DownloadQueue {
     return { write, staged: !!stage, size, replacement, body: kind === "document" ? { bytes: result.bytes, version: result.version } : undefined };
   }
 
-  private async manifest(input: BodyRequest, state: DownloadPage | undefined, guard: () => void) {
+  private async manifest(
+    input: BodyRequest,
+    state: DownloadPage | undefined,
+    guard: () => void,
+    ask?: (request: BodyRequest) => Promise<AssetIdentity[]>,
+  ) {
     await input.beforeSend?.();
-    const items = await this.services.wire.manifest(input);
+    const items = await (ask ?? this.services.wire.manifest)({ ...input, state: JSON.stringify([state?.version, state?.checkedAt]) });
     if (state && !matchesPdf(state, items)) throw new DownloadFailure("body_unavailable");
     if (state?.kind === "file" && !items.length) throw new DownloadFailure("object_unavailable");
     const previous = new Map(state?.assets.map((asset) => [asset.id, asset]));
@@ -1496,7 +1671,7 @@ export class DownloadQueue {
     };
   }
 
-  private async asset(key: string, input: BodyRequest, asset: DownloadPage["assets"][number], progress: Progress, guard: () => void, data: DownloadData) {
+  private async asset(key: string, input: BodyRequest, asset: DownloadPage["assets"][number], progress: Progress, guard: () => void, data: DownloadData, paced: boolean) {
     const { replica, services } = this;
     const { liveSelection, supportsBody } = this;
     const { id, hash, size } = asset;
@@ -1541,8 +1716,12 @@ export class DownloadQueue {
         guard();
         const length = Math.min(size - offset, chunkSize);
         if (freeSpaceFloor + length > (await services.freeBytes())) throw new DownloadFailure("free_space");
+        // The part that is here is kept: the next pass goes on after it.
+        if (this.lanes.next("files", paced) || (paced && this.readerWaits(data))) throw new LaneClosed();
         await input.beforeSend?.();
+        this.lanes.take("files");
         const result = await services.wire.chunk(input, asset, offset, length);
+        this.lanes.answered("files");
         await input.beforeSend?.();
 
         if (result.bytes.length !== (result.restart ? size : length)) throw new DownloadFailure("integrity");
@@ -1681,7 +1860,9 @@ export class DownloadQueue {
       else next = Math.min(next, at);
     }
     const updates: { id: string; version?: string; unavailable?: boolean; manifest?: boolean; attempts?: number; retry?: number }[] = [];
-    const documents = due.filter((page) => page.kind === "document");
+    // An open page's check does not wait behind those of a large space.
+    const open = (page: DownloadPage) => Number(this.readers.current.get(page.id) === "auto");
+    const documents = due.filter((page) => page.kind === "document").sort((a, b) => open(b) - open(a));
     // Only the original-only File fallback needs a manifest-only refresh.
     for (const page of due) {
       if (page.kind !== "document") updates.push({ id: page.id, manifest: true });
@@ -1694,8 +1875,18 @@ export class DownloadQueue {
       allowed();
       if (this.replica.isCommitting(refreshTables) || this.selectionChanged || this.plan!.next <= this.services.now()) throw new DownloadFenced();
     };
-    const beforeSend = Object.assign(() => checkAtDispatch(), { checkAtDispatch });
+    const beforeSend = Object.assign(() => checkAtDispatch(), {
+      checkAtDispatch: () => {
+        checkAtDispatch();
+        this.lanes.take("checks");
+      },
+    });
     for (let offset = 0; offset < documents.length && !signal.aborted; offset += 64) {
+      const opens = this.lanes.next("checks", !open(documents[offset]!));
+      if (opens) {
+        next = Math.min(next, opens);
+        break;
+      }
       const batch = documents.slice(offset, offset + 64);
       let unavailable: string[];
       try {
@@ -1707,6 +1898,7 @@ export class DownloadQueue {
           beforeSend,
         );
         if (signal.aborted) return;
+        this.lanes.answered("checks");
         for (const { id, sequence } of response.changed) updates.push({ id, version: sequence });
         const refused = new Set(response.unavailable);
         unavailable = batch.filter(({ id }) => refused.has(id)).map(({ id }) => id);
@@ -1722,6 +1914,11 @@ export class DownloadQueue {
         if (signal.aborted) return;
         if (error instanceof DownloadFenced) {
           this.invalid = this.pending = true;
+          break;
+        }
+        if (error instanceof ConnectionError && error.code === "throttled") {
+          this.lanes.failed("checks", error);
+          next = Math.min(next, this.lanes.next("checks"));
           break;
         }
         for (const page of batch) {
@@ -1954,8 +2151,23 @@ export class DownloadQueue {
     }
   };
 
+  /** The pages a copy of this one needs: the rows of a database, and what its text shows of others. */
+  private sourcesOf(pageId: string) {
+    const needed = new Set([pageId]);
+    for (const id of needed) {
+      for (const row of this.data?.databaseRows?.get(id)?.ids ?? []) needed.add(row);
+      for (const source of this.data?.stored.get(id)?.dependencies ?? []) needed.add(source);
+    }
+    needed.delete(pageId);
+    return [...needed];
+  }
+
   retry = async (pageId: string) => {
+    this.lanes.reopen();
+    const sources = this.sourcesOf(pageId);
     await this.mutate(function* (tx) {
+      // Of the rows and sources only what failed: the rest is here, or already waits for its turn.
+      if (sources.length) yield* forgetFailures(tx, "IS NOT NULL", sources);
       yield* tx.run(
         { table: "download_pages", key: pageId },
         `UPDATE download_pages SET manifest_due = 1, manifest_retry_at = 0, attempts = 0, retry_at = 0,
@@ -2256,6 +2468,19 @@ function* saveFingerprint(tx: WriteTransaction, hash: string, fingerprint: FileF
     ON CONFLICT(hash) DO UPDATE SET fingerprint = excluded.fingerprint`,
     [hash, fingerprintKey(fingerprint)],
   );
+}
+
+/** Makes failed downloads due now: all of them, or those of some pages. What the pages have stays as it is. */
+function* forgetFailures(tx: WriteTransaction, reason: "= 'network'" | "IS NOT NULL", pageIds?: readonly string[]): Task<void> {
+  const only = pageIds ? "AND page_id IN (SELECT value FROM json_each(?))" : "";
+  const values = pageIds ? [JSON.stringify(pageIds)] : [];
+  for (const kind of ["", "manifest_", "properties_"])
+    yield* tx.run(
+      { table: "download_pages" },
+      `UPDATE download_pages SET ${kind}attempts = 0, ${kind}retry_at = 0 WHERE ${kind}reason ${reason} ${only}`,
+      values,
+    );
+  yield* tx.run({ table: "download_assets" }, `UPDATE download_assets SET attempts = 0, retry_at = 0 WHERE verified = 0 AND reason ${reason} ${only}`, values);
 }
 
 function refusedDocumentBody(error: unknown) {

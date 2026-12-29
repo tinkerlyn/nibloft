@@ -7,7 +7,7 @@ route below uses a device bearer token and the fixed prefix `/api/mobile/v1/asse
 | Method | Route | Input |
 | --- | --- | --- |
 | GET | `/manifest` | Query has `incarnation`, `pageId` and optional `after`. |
-| POST | `/manifest` | JSON has `incarnation` and `pages`, an array of 1–8 objects with `pageId` and optional `after`. |
+| POST | `/manifest` | JSON has `incarnation` and `pages`, an array of 1–16 objects with `pageId` and optional `after`. |
 | GET, HEAD | `/download` | Query has `incarnation` and `id`. Accepts `Range` and `If-Range`. |
 | POST | `/uploads` | JSON declares the file and its destination. Returns 201 for an open stage or 200 for a completed replay. |
 | GET | `/uploads` | Query has `incarnation` and `stageId`. |
@@ -99,9 +99,9 @@ private local spools. Both storage backends use a local spool. The final file us
 the configured attachment backend. The spool is outside the set of backed-up
 attachment objects.
 
-Per-session budgets per minute are 30 requests per manifest route, 120 downloads, 30 starts,
-60 status requests, 180 chunks and 30 finalizations. Budget or capacity refusals
-return `429 too_many_requests` with `Retry-After`. The session's usual request
+Per-session budgets per minute are 30 manifests of one page (GET), 15 manifest batches of up to 16
+pages (POST), which is 240 pages, 120 downloads, 30 starts, 60 status requests, 180 chunks and
+30 finalizations. Budget or capacity refusals return `429 too_many_requests` with `Retry-After`. The session's usual request
 budget still applies. Upload requests and manifest batches have explicit body
 limits. A concurrent chunk or finalize may return `409 asset_upload_busy`. The app
 can retry the same request. An expired or foreign stage returns 404. If its local data is lost, the

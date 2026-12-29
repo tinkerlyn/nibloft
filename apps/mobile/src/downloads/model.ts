@@ -487,7 +487,7 @@ export function downloadView(
     if (selected.has(id) && readiness.status === "not_downloaded") readiness = { status: "queued", paused: rest.paused };
     if (running?.length && readiness.status !== "ready")
       readiness = { status: "downloading", bytes: Math.min(total, used + running.reduce((n, job) => n + job.bytes, 0)), total };
-    if (readiness.status === "queued" && rest.error === "storage") readiness = { status: "incomplete", reason: "storage" };
+    if (readiness.status === "queued" && (rest.error === "storage" || rest.error === "network")) readiness = { status: "incomplete", reason: rest.error };
     if (missing || (reason && !running?.length)) readiness = { status: "incomplete", reason: reason ?? "dependency_unavailable" };
     const current = state?.generation === input.generation && state.kind === bodyKind(input.catalog.get(id)!);
     if (state && !current) {

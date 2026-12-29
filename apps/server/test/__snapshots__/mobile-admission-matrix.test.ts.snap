@@ -206,6 +206,7 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "POST /api/mobile/v1/covers/photo",
     "POST /api/mobile/v1/covers/upload",
     "POST /api/mobile/v1/documents/changes",
+    "POST /api/mobile/v1/documents/snapshots",
     "POST /api/mobile/v1/documents/updates",
     "POST /api/mobile/v1/library/links",
     "POST /api/mobile/v1/personal/changes",
@@ -3513,6 +3514,19 @@ exports[`snapshots device admission and every registered declaration > declared 
     "minimum": "full",
     "target": "self",
   },
+  "POST /api/mobile/v1/documents/snapshots": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/databases/:id/query",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
   "POST /api/mobile/v1/documents/updates": {
     "credentials": "device",
     "guests": {
@@ -4942,6 +4956,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/mobile/v1/covers/photo",
     "POST /api/mobile/v1/covers/upload",
     "POST /api/mobile/v1/documents/changes",
+    "POST /api/mobile/v1/documents/snapshots",
     "POST /api/mobile/v1/documents/updates",
     "POST /api/mobile/v1/library/links",
     "POST /api/mobile/v1/personal/changes",

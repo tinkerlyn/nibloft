@@ -3,6 +3,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { MOBILE_ASSET_DOWNLOADS_PER_MINUTE } from "../../src/reuse/contracts";
 import { catalog, fixture, generation, hash, page, space } from "./fixtures";
 
 const workers: (() => Promise<unknown>)[] = [];
@@ -47,6 +48,11 @@ it("benchmarks a 200-file Document with at most three active transfers", async (
   await catalog(f.replica, [space(), page("file")]);
   const start = performance.now();
   await f.queue.pin({ kind: "page", id: "file" }, true);
+  await f.queue.settled();
+  // The queue stops short of the files the server allows in a minute, and goes on by itself in the next one.
+  expect(started).toBeGreaterThanOrEqual(100);
+  expect(started).toBeLessThan(MOBILE_ASSET_DOWNLOADS_PER_MINUTE);
+  f.tick(61_000);
   await f.queue.settled();
   const elapsed = (performance.now() - start) / 1000;
   expect(f.queue.getSnapshot().pages.get("file")?.readiness).toEqual({ status: "ready" });

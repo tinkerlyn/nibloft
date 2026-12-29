@@ -70,6 +70,7 @@ export const matrix: Line[] = [
       "GET /api/pages/:id/body",
       "GET /api/pages/:id/links",
       "GET /api/mobile/v1/documents/snapshot",
+      "POST /api/mobile/v1/documents/snapshots",
       "POST /api/mobile/v1/documents/changes",
       "POST /api/mobile/v1/documents/updates",
       "GET /api/synced-blocks",

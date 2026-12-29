@@ -53,7 +53,7 @@ const SLOW_FLOOR = 16 * 1024;
 const UNIT_BYTES = 512 * 1024;
 const MAX_UNITS = 32;
 const UNITS_PER_MINUTE = 24;
-/** The snapshot, updates and changes routes share 30 requests a minute per device session. */
+/** The snapshot and updates routes share 30 requests a minute per device session. */
 export const DOCUMENT_REQUESTS_PER_MINUTE = 30;
 /**
  * The sender makes a request only while fewer than 20 were made in the last minute by anyone but the editing session,
@@ -193,11 +193,11 @@ export type DraftPolicy = {
 };
 
 /**
- * The 30 requests a minute that the Document snapshot, updates and changes routes share per device session, recorded
- * as each request leaves. The sender records its updates and snapshots and waits for its share of the minute. The
- * download wire records its snapshots and change probes and waits only for the server's 429. The editing session
- * records its requests under `SESSION_REQUESTS` and waits while its share is full; they do not count against the
- * sender's share.
+ * The 30 requests a minute that the Document snapshot and updates routes share per device session, recorded as each
+ * request leaves. The sender records its updates and snapshots and waits for its share of the minute. The download wire
+ * records the snapshots of open pages and waits only for the server's 429; what it reads in bulk, and its change
+ * probes, have allowances of their own. The editing session records its requests under `SESSION_REQUESTS`, its change
+ * probes too, and waits while its share is full; they do not count against the sender's share.
  */
 export class DocumentRequestBudget {
   private made: { at: number; source?: string }[] = [];

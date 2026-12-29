@@ -22,9 +22,13 @@ export const mobileUnavailableAssetSchema = mobileAssetIdentitySchema.omit({ sha
   unavailable: z.literal(true),
   reason: z.literal("object_unavailable"),
 });
+/** The pages of one bulk manifest request, and the bulk requests a minute: 240 pages a minute. */
+export const MOBILE_ASSET_MANIFEST_BATCH_MAX = 16;
+export const MOBILE_ASSET_MANIFEST_BATCHES_PER_MINUTE = 15;
+export const MOBILE_ASSET_DOWNLOADS_PER_MINUTE = 120;
 const manifestPage = z.strictObject({ pageId, after: id.optional() });
 export const mobileAssetManifestQuery = mobileAssetGenerationQuery.extend({ after: id.optional() });
-export const mobileAssetManifestBatch = mobileAssetGenerationQuery.extend({ pages: z.array(manifestPage).min(1).max(8) });
+export const mobileAssetManifestBatch = mobileAssetGenerationQuery.extend({ pages: z.array(manifestPage).min(1).max(MOBILE_ASSET_MANIFEST_BATCH_MAX) });
 export const mobileAssetManifestPage = z.object({
   pageId,
   assets: z.array(z.union([mobileAssetSchema, mobileUnavailableAssetSchema])).max(32),
@@ -38,7 +42,7 @@ export const mobileAssetManifestResponse = mobileAssetGenerationQuery.extend({
         z.object({ pageId, error: z.string(), message: z.string(), status: z.int().min(400).max(499), retryAfter: z.int().optional() }),
       ]),
     )
-    .max(8),
+    .max(MOBILE_ASSET_MANIFEST_BATCH_MAX),
 });
 
 const target = z.discriminatedUnion("kind", [

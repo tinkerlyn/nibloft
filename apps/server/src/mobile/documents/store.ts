@@ -68,6 +68,11 @@ function storedSize(tx: DbLike, pageId: string) {
   );
 }
 
+/** The bytes of the state a read takes: the open room's, or the stored one's. */
+export function documentSize(tx: DbLike, collab: Pick<Collab, "documentRoomState">, pageId: string) {
+  return Math.max(collab.documentRoomState(pageId)?.size ?? 0, storedSize(tx, pageId));
+}
+
 function storedState(tx: DbLike, pageId: string, size = storedSize(tx, pageId)) {
   if (!size) return null;
   if (size > MAX_DOCUMENT_STATE) throw tooLarge();

@@ -4552,6 +4552,8 @@ export const it: Catalogue = {
   "mobilePageOffline.unsupported": "I contenuti di questo tipo di pagina non sono ancora disponibili offline.",
   "mobilePageOffline.downloading": "Download in corso…",
   "mobilePageOffline.progress": "Download in corso · {percent}",
+  "mobilePageOffline.showProblem": "Mostra il problema della copia offline",
+  "mobilePageOffline.problemHelp": "Quanto già scaricato resta su questo iPad e la conservazione offline rimane attiva.",
   "mobileDownloads.title": "Download offline",
   "mobileDownloads.storage": "Spazio di archiviazione",
   "mobileDownloads.usage": "{used} utilizzati su {budget}",

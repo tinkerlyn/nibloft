@@ -118,6 +118,10 @@ export async function fixture(
       connected = type;
       queue.environmentChanged();
     },
+    /** Lets time pass without waking the queue. */
+    advance: (ms: number) => {
+      time += ms;
+    },
     tick: (ms: number) => {
       time += ms;
       queue.wake();

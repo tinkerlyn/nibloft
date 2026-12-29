@@ -66,10 +66,19 @@ function statusText(readiness: Readiness, t: Translate, locale: Locale) {
   }
 }
 
-export function downloadButton({ exact, inherited, supported, readiness, outdated }: State, title: string, t: Translate, locale: Locale) {
+/** The mark is a "!": a tap says what is the matter instead of switching the download off. */
+export function hasProblem({ exact, inherited, supported, readiness }: State) {
+  return (exact || inherited) && (!supported || readiness.status === "incomplete");
+}
+
+export function downloadButton(state: State, title: string, t: Translate, locale: Locale) {
+  const { exact, inherited, supported, readiness, outdated } = state;
+  const problem = hasProblem(state);
   const kept = exact || inherited;
   const checked = kept && supported && !outdated && readiness.status === "ready";
-  const action = exact
+  const action = problem
+    ? t("mobilePageOffline.showProblem")
+    : exact
     ? t(inherited ? "mobilePageOffline.stop" : "mobileDownloads.unpin")
     : inherited
       ? t("mobilePageOffline.manage")
@@ -85,7 +94,7 @@ export function downloadButton({ exact, inherited, supported, readiness, outdate
   let symbol = "arrow.down.circle";
   if (checked) symbol = "checkmark.circle.fill";
   else if (kept) {
-    if (!supported || readiness.status === "incomplete") symbol = "exclamationmark.circle";
+    if (problem) symbol = "exclamationmark.circle";
     else if (readiness.status === "stale") symbol = "arrow.clockwise.circle";
     else if (readiness.status === "downloading") symbol = "arrow.down.circle.fill";
     else if (readiness.status === "queued" && readiness.paused) symbol = "pause.circle";
@@ -96,7 +105,7 @@ export function downloadButton({ exact, inherited, supported, readiness, outdate
     checked,
     label: t("mobileDownloads.rowAction", { action, title }),
     value: [source, outdated && readiness.status !== "stale" && t("mobileDownloads.outdated"), status].filter(Boolean).join(" · "),
-    hint: exact && !inherited ? t("mobileDownloads.unpinHelp") : undefined,
+    hint: problem ? (supported ? t("mobilePageOffline.problemHelp") : undefined) : exact && !inherited ? t("mobileDownloads.unpinHelp") : undefined,
     manage: t("mobilePageOffline.manage"),
   };
 }
