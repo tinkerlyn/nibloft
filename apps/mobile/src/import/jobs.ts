@@ -1,5 +1,6 @@
 import { ConnectionError, canRetry } from "../connection/errors";
 import type { FileImportJob } from "../reuse/fileImport";
+import type { RefusedKeys } from "../reuse/rowKeys";
 import type { StorageLimitReason } from "../reuse/storage";
 import { maxCsvBytes } from "./csv";
 import type { Destination } from "./destinations";
@@ -37,7 +38,7 @@ type Reason =
 
 export type Source = { name: string; size: number; hash?: string };
 export type UndoResult = { job: FileImportJob; trashed: number; leftInPlace?: number };
-export type CsvResult = { imported: number; createdColumns: string[]; ignoredColumns: string[] };
+export type CsvResult = { imported: number; createdColumns: string[]; ignoredColumns: string[]; /** Rows that kept the key the file has. */ keptKeys?: number };
 export type WriteContext = { generation: string; session: string };
 export type WriteAttempt = WriteContext & { key: string; startedAt: number };
 export type ImportRecord = {
@@ -47,6 +48,8 @@ export type ImportRecord = {
   files: Source[];
   startedAt: number;
   createColumns?: boolean;
+  /** A CSV: whether its rows keep the keys it has. Absent in jobs from before it was asked. */
+  keepKeys?: boolean;
   attempt?: WriteAttempt;
   pendingUndo?: WriteAttempt;
   state: State;
@@ -63,6 +66,8 @@ export type ImportRecord = {
   retryPaused?: boolean;
   limitMessage?: string;
   errorCode?: string;
+  /** The keys the server refused: nothing was imported. */
+  refusedKeys?: RefusedKeys;
   /** Which limit refused the upload itself. A job that failed later has its own `errorReason`. */
   errorReason?: StorageLimitReason;
 };
@@ -78,7 +83,8 @@ type Journal = {
 
 type Operations = {
   context(): Promise<WriteContext | undefined>;
-  refresh(): Promise<unknown>;
+  /** With the database a CSV went into: its rows too. */
+  refresh(databaseId?: string): Promise<unknown>;
   submit(
     record: ImportRecord,
     signal: AbortSignal,
@@ -190,7 +196,7 @@ export class ImportJobs {
     }
   }
 
-  start(id: string, destination: Destination, files: Source[], createColumns?: boolean) {
+  start(id: string, destination: Destination, files: Source[], createColumns?: boolean, keepKeys?: boolean) {
     return this.withJob(id, async (signal) => {
       await this.load();
       if (sourceLimit(files, !!destination.databaseId)) throw new Error("The files exceed the import limits.");
@@ -207,6 +213,7 @@ export class ImportJobs {
         files,
         startedAt: attempt.startedAt,
         createColumns,
+        keepKeys,
         attempt,
         state: "sending",
         possiblySent: false,
@@ -278,7 +285,7 @@ export class ImportJobs {
           const cleared = { ...record, reason: undefined, retryAt: undefined, retries: undefined, retryPaused: undefined };
           if ("csv" in answer) {
             await this.finish({ ...cleared, state: "done", csv: answer.csv });
-            this.refreshCatalog();
+            this.refreshCatalog(record.destination.databaseId);
           } else {
             await this.save({ ...cleared, state: "processing", job: answer.job, retryAt: this.api.now() + 1_500 });
           }
@@ -308,8 +315,8 @@ export class ImportJobs {
     }
   }
 
-  private refreshCatalog() {
-    void this.api.refresh().catch(() => undefined);
+  private refreshCatalog(databaseId?: string) {
+    void this.api.refresh(databaseId).catch(() => undefined);
   }
 
   private async refused(record: ImportRecord, error: unknown, signal: AbortSignal) {
@@ -378,7 +385,8 @@ export class ImportJobs {
       reason,
       errorCode: code,
       errorReason: fault?.details.storageReason,
-      limitMessage: fault?.details.importLimitMessage,
+      limitMessage: fault?.details.importLimitMessage ?? fault?.details.refusal,
+      ...(fault?.details.refusedKeys?.total && { refusedKeys: fault.details.refusedKeys }),
     });
   }
 

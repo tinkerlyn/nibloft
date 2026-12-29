@@ -40,7 +40,7 @@ import { CaptureQueue, type Capture, type Outcome } from "../capture/queue";
 import { mobileCaptureCommandSchema, mobileCommandIdSchema } from "../reuse/capture";
 import { resumeSearchIndex } from "../search/indexing";
 import { UnsentSearch } from "../search/unsent";
-import { querySearch, readSearchPassage, type SearchLocator, type SearchResponse } from "../search/query";
+import { findItemsByKey, querySearch, readSearchPassage, type SearchLocator, type SearchResponse } from "../search/query";
 import { differentTaskOccurrence, isTaskCommand, isTaskEdit, taskReviewValues, type TaskAssignees, type TaskEdit, type TaskRow } from "../tasks/model";
 import { needsTaskRefresh, queueTaskEditIn, queueTaskIn, readTasks, reconcileTaskChecks, taskToday, type TaskEditIntent } from "../tasks/replica";
 import { assigneeDirectories, deviceTimeZone, rebaseAssignees } from "../tasks/assignees";
@@ -322,6 +322,12 @@ export class SyncEngine {
       stop();
     }
   };
+  /** The rows with exactly this key, now or before, in the copies on this iPad. */
+  itemsByKey = async (key: string) => {
+    if (this.policies?.expired()) await this.checkPolicyDeadlines();
+    const found = this.frozen ? [] : await findItemsByKey(this.replica, key);
+    return this.frozen ? [] : found;
+  };
   search = async (input: string, signal?: AbortSignal) => (await this.querySearch(input, signal)).hits;
   searchPassage = async (locator: SearchLocator) => {
     if (this.frozen) return;
@@ -344,6 +350,8 @@ export class SyncEngine {
           ({ table, key }) =>
             table === "sync_recovery" ||
             (table === "sync_frames" && key === undefined) ||
+            // Every copy of a database was dropped, and with them the rows found by their keys.
+            (table === "database_frames" && key === undefined) ||
             (table === "replica_search_entries" && key === "linked-title") ||
             (table === "download_pages" && key === "unavailable"),
         )
@@ -360,7 +368,7 @@ export class SyncEngine {
       if (
         changes.some(
           ({ table, key }) =>
-            (table === "replica_search_entries" && key !== "retired") || ["sync_frames", "sync_catalog", "download_pages", "download_visits"].includes(table),
+            (table === "replica_search_entries" && key !== "retired") || ["sync_frames", "sync_catalog", "download_pages", "download_visits", "database_frames"].includes(table),
         )
       )
         listener();

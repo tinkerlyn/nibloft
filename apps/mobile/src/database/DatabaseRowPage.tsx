@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { usePageInset } from "../shell/GutterFrame";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { NativeMenuButton } from "../../modules/popover";
-import { cellHasValue, PROPERTIES_VIEWS, type CellValue, type DatabaseProperty } from "../reuse/database";
+import { cellHasValue, PROPERTIES_VIEWS, spokenKey, type CellValue, type DatabaseProperty } from "../reuse/database";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
 import { InspectorHeader, InspectorMessage } from "../design/InspectorSection";
@@ -11,7 +11,7 @@ import { colors, hitTarget, layout, space, typeScale, typography } from "../desi
 import { AdvancedCellContext } from "./cells/advanced/context";
 import { scopedCellReason } from "./cells/advanced/registry";
 import { Cell, CellEditor, type CellEditorHandle } from "./cells";
-import { cellFormat, cellValue, cellWriteReason, writeReason } from "./cells/core/value";
+import { cellFormat, cellKey, cellValue, cellWriteReason, rowKey, writeReason } from "./cells/core/value";
 import { usePageReader } from "../downloads/ReaderActions";
 import { DocumentReader, useDocumentEditable, type CatalogPages } from "../document/read/DocumentReader";
 import { PluginPage } from "../plugins/fallback/PluginPage";
@@ -172,6 +172,7 @@ export function DatabaseRowPage(props: Props) {
         rowId={rowId}
         prop={prop}
         value={value}
+        shownKey={cellKey(row, prop)}
         format={format}
         mark={mark}
         reason={reason}
@@ -214,11 +215,21 @@ export function DatabaseRowPage(props: Props) {
       cell
     );
   };
+  const rowTitle = row.row.title || t("common.untitled");
+  // The key goes before the title, on its line, as in every other place that names a row.
+  const key = rowKey(row.row, schema.properties);
+  const spokenTitle = [key && spokenKey(key), rowTitle].filter(Boolean).join(", ");
   const heading = openFull ? (
-    <InspectorHeader title={row.row.title || t("common.untitled")} symbol="rectangle.split.3x1" />
+    <InspectorHeader title={[key, rowTitle].filter(Boolean).join(" ")} label={spokenTitle} symbol="rectangle.split.3x1" />
   ) : (
-    <Text accessibilityRole="header" dynamicTypeRamp={typography.stateTitle.textStyle} style={[styles.pageTitle, propertyInset, foreground]}>
-      {row.row.title || t("common.untitled")}
+    <Text
+      accessibilityRole="header"
+      accessibilityLabel={spokenTitle}
+      dynamicTypeRamp={typography.stateTitle.textStyle}
+      style={[styles.pageTitle, propertyInset, foreground]}
+    >
+      {!!key && <Text style={[styles.key, secondary]}>{key + "  "}</Text>}
+      {rowTitle}
     </Text>
   );
   const content = (
@@ -334,6 +345,7 @@ const styles = StyleSheet.create({
   content: { ...layout.page, paddingVertical: space[3], gap: space[1] },
   inset: { paddingVertical: space[3], paddingHorizontal: space[3], gap: space[1] },
   pageTitle: { fontSize: typography.stateTitle.size, fontWeight: "600" },
+  key: { fontWeight: "400", fontVariant: ["tabular-nums"] },
   openButton: { minHeight: hitTarget.min, justifyContent: "center" },
   propertyInset: { paddingHorizontal: space[3] },
   section: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space[2] },

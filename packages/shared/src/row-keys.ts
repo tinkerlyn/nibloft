@@ -36,6 +36,9 @@ export function rowKeyText(config: { prefix?: string; numberBy?: unknown }, valu
   return config.prefix && !config.numberBy ? `${config.prefix}-${value}` : String(value);
 }
 
+/** A key to be read out: "WEB 12", where the hyphen would be spoken as "minus". Any other text as it is. */
+export const spokenKey = (text: string): string => text.replace(/^([\p{L}\p{N}_ ]+)-(\d+)$/u, "$1 $2");
+
 /**
  * Keys a new row is to have (WEB-7), by the id or the name of the ID column, for people with `full` on the whole database.
  * In a column that counts all its rows together, the number is enough. Not part of `createRowInput`: a device never sends one.
@@ -58,18 +61,26 @@ export interface RefusedKey {
   line?: number;
 }
 
-export function keyProblemText({ key, problem, column }: RefusedKey): string {
+export const refusedKeySchema = z.object({
+  key: z.string(),
+  problem: z.enum(["taken", "twice", "project", "paused", "format"]),
+  column: z.string(),
+  line: z.number().int().positive().optional(),
+}) satisfies z.ZodType<RefusedKey>;
+
+/** `say`: another catalogue than the one of the page, for the iPad app, where each account has its language. */
+export function keyProblemText({ key, problem, column }: RefusedKey, say: typeof t = t): string {
   switch (problem) {
     case "taken":
-      return t("error.keyTaken", { key });
+      return say("error.keyTaken", { key });
     case "twice":
-      return t("error.keyTwice", { key });
+      return say("error.keyTwice", { key });
     case "project":
-      return t("error.keyProject", { key });
+      return say("error.keyProject", { key });
     case "paused":
-      return t("numberPer.paused");
+      return say("numberPer.paused");
     case "format":
-      return t("error.keyFormat", { key, name: column });
+      return say("error.keyFormat", { key, name: column });
   }
 }
 
@@ -82,6 +93,12 @@ export interface KeyImportPreview {
   without: number;
   problems: RefusedKey[];
 }
+export const keyImportPreviewSchema = z.object({
+  columns: z.array(z.string()),
+  kept: z.number().int().nonnegative(),
+  without: z.number().int().nonnegative(),
+  problems: z.array(refusedKeySchema),
+}) satisfies z.ZodType<KeyImportPreview>;
 
 /**
  * A text that has the form of a key, whatever column it may be of: a project key, or the prefix of a column that counts
@@ -114,3 +131,21 @@ export interface KeyMatch {
   /** Whether the key asked for is the one the item has now. */
   current: boolean;
 }
+
+/** The answer of `GET /api/items/by-key/:key`, for a reader that checks what it gets. */
+export const keyMatchesSchema = z.object({
+  matches: z.array(
+    z.object({
+      id: z.string(),
+      databaseId: z.string(),
+      databaseTitle: z.string().nullable(),
+      workspaceId: z.string(),
+      title: z.string(),
+      icon: z.string().nullable(),
+      path: z.array(z.string()),
+      key: z.string(),
+      shown: z.string(),
+      current: z.boolean(),
+    }) satisfies z.ZodType<KeyMatch>,
+  ),
+});

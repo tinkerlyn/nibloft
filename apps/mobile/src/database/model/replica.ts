@@ -32,6 +32,7 @@ import { copyStop, noteCopyStopped, noteCopyUpdated } from "./copyState";
 import { forgetMemberships, heldRows, pruneMemberships } from "./membershipStore";
 import { clearDatabaseProjections, clearSelection, framesTable, purgeDatabasePage, receiptTable, revokeDatabaseGrants, suspendSourceAssets, unavailableSelectionKey } from "./purge";
 import { sameCell } from "./overlay";
+import { indexRowKeys } from "./rowKeys";
 import { compareDatabaseWatermark, invalidProjection, selectionKey } from "./selection";
 import type { BeforeSend, DatabaseSchema, DatabaseSelection, DatabaseTransport, RowFrame } from "./types";
 
@@ -543,8 +544,11 @@ function* putBatch(
     [key],
   );
   if (size!.local > maxProjectionBytes || size!.total > maxAccountBytes) throw new RangeError("Database storage limit exceeded.");
-  const [schema] = yield* tx.all("SELECT 1 FROM database_frames WHERE selection = ? AND key = 'schema'", [key]);
-  if (!schema) throw invalidProjection();
+  const [schema] = yield* frameBodies(tx, key, ["schema"]);
+  if (schema?.type !== "schema") throw invalidProjection();
+  // The columns say how a number is written: when they change, so may the key of every row.
+  const changedRows = frames.flatMap(({ kind, subject }) => (kind === "row" ? [subject] : []));
+  yield* indexRowKeys(tx, key, schema.properties, replaceFrames || frames.some(({ kind }) => kind === "schema") ? undefined : changedRows);
 }
 
 async function pullPages(

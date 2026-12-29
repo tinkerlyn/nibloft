@@ -65,6 +65,7 @@ import { TemplateGallery } from "../gallery/TemplateGallery";
 import { supportsGallery } from "../gallery/creation";
 import { useTemplateGallery } from "../gallery/useTemplateGallery";
 import { SearchSheet } from "../search/SearchSheet";
+import { useItemLinks } from "../search/useItemLinks";
 import { confirmDismissTimerNotice, SidebarTimer, TimerFeedback, TimerSheet } from "../plugins/timer/core/TimerPanel";
 import { canToggleTimer, trackedTimer } from "../plugins/timer/core/controller";
 import { hasTimerTracking } from "../plugins/timer/tracking/remote";
@@ -733,6 +734,16 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     setOverlay(false);
   }
 
+  const { openItem, sheet: itemChoice } = useItemLinks({
+    identity: account.identity,
+    engine: replica.engine,
+    offline: replica.offline,
+    supported: server?.descriptor.operations.database?.itemKeys === true,
+    spaces: useMemo(() => new Map(catalog.spaces.size > 1 ? [...catalog.spaces.values()].map(({ id, name }) => [id, name]) : []), [catalog.spaces]),
+    // Another page, tab or pane, the page list of a narrow window, or a screen over the shell.
+    place: JSON.stringify([isFocused, compact.page, focusedPane, history.id, selected.type, selected.id]),
+    open: ({ id, databaseId }) => go({ type: "page", id, databaseId }),
+  });
   const handlers = useRef({ go, openBeside, back, setSidebar, showInspector, swap, focusOther, pin });
   const notificationTarget = useNotificationTarget();
   const mainStatus = usePaneStatus(visiblePanes.includes("main") ? main : undefined);
@@ -761,8 +772,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       () => setSpaceSettings(undefined),
       (id) => handlers.current.go({ type: "page", id }),
       spaceTransition.current ?? undefined,
+      openItem,
     );
-  }, [account, catalogReady, isFocused, notificationTarget, restored, spaceTransition]);
+  }, [account, catalogReady, isFocused, notificationTarget, openItem, restored, spaceTransition]);
   useEffect(() => {
     if (!notifications || !isFocused) return;
     let active = true;
@@ -827,6 +839,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       layoutClass,
       target: selected,
       open: (target, options) => (options?.beside ? handlers.current.openBeside(target) : handlers.current.go(target)),
+      openItem,
       canBack,
       canForward,
       back: () => handlers.current.back(-1),
@@ -853,7 +866,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       focusedPane,
       pinnedPane: pinned,
     }),
-    [layoutClass, selected, canBack, canForward, sidebarVisible, inspectorVisible, tab, registerInspector, registerToolbar, focus, focusedPane, pinned],
+    [layoutClass, selected, openItem, canBack, canForward, sidebarVisible, inspectorVisible, tab, registerInspector, registerToolbar, focus, focusedPane, pinned],
   );
 
   function toggle(row: SidebarRow) {
@@ -2058,7 +2071,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
               : undefined}
             viewId={databaseViews[id]}
             selectView={(viewId) => setDatabaseViews((previous) => ({ ...previous, [id]: viewId }))}
-            openRow={(rowId) => openDatabaseRow(id, rowId)}
+            openRow={(rowId, databaseId = id) => openDatabaseRow(databaseId, rowId)}
             inspectRow={(rowId) => {
               setRowInspector({ databaseId: id, rowId });
               showInspector();
@@ -2343,12 +2356,13 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           // Dismissal must keep the original gallery access scope even if another member is now active.
           run={(id) => (id === "gallery" ? templates.open() : runCommand(id))}
           close={() => setSearch(false)}
-          open={({ id, locator }) => {
+          open={({ id, databaseId, locator }) => {
             setSearch(false);
-            go({ type: "page", id, locator });
+            go({ type: "page", id, databaseId, locator });
           }}
         />
       )}
+      {itemChoice}
       {capture && (
         <CaptureSheet
           queue={replica.engine?.capture}

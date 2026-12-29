@@ -4,6 +4,7 @@ import type { KeyMatch } from "@nibloft/shared/row-keys";
 import { eq } from "drizzle-orm";
 import { pages } from "../db/schema.js";
 import { notFound, requireUser } from "../http.js";
+import { contentBudget } from "../mobile/parity/content-admin/requests.js";
 import { findByKey } from "../key-lookup.js";
 import { databaseAccess, getPageChains, pageRolesFromChains } from "../permissions.js";
 
@@ -11,8 +12,9 @@ export const itemRoutes: FastifyPluginAsync = async (app) => {
   const { db } = app;
 
   // The items with a key, among those the person may read (key-lookup.ts). Several when two databases use the same key.
-  app.get<{ Params: { key: string } }>("/by-key/:key", async (req): Promise<{ matches: KeyMatch[] }> => {
+  app.get<{ Params: { key: string } }>("/by-key/:key", async (req, reply): Promise<{ matches: KeyMatch[] }> => {
     const user = requireUser(req);
+    contentBudget(req, reply);
     const found = findByKey(db, user.id, req.params.key);
     // No key, a key of nothing and a key of an item they can't read: one answer.
     if (!found.length) throw notFound();

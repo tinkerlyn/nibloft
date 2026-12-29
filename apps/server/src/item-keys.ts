@@ -525,6 +525,38 @@ export function addKeys(db: DbLike, properties: DatabaseProperty[], rows: Pick<D
   }
 }
 
+/**
+ * The keys that rows had before (WEB-1 of an item that is APP-3 now), for a copy that finds rows by them without the
+ * server: exactly those by which `findByKey` finds the row for this reader (`mayKnowFormerKey`). Only for the columns given:
+ * whoever isn't sent a column isn't told its keys. Nobody is shown them as the row's own.
+ */
+export function formerKeys(db: DbLike, databaseId: string, columns: DatabaseProperty[], rowIds: string[], canRead: CanRead): Map<string, string[]> {
+  const former = new Map<string, string[]>();
+  if (!rowIds.length) return former;
+  let whole: boolean | undefined;
+  const alone = rowIds.length <= LOOKED_UP_ALONE;
+  const wanted = new Set(rowIds);
+  for (const { id, type } of columns) {
+    if (type !== "unique_id") continue;
+    const found = db.all<{ pageId: string; key: string; projectId: string | null }>(
+      alone
+        ? sql`SELECT page_id AS pageId, key, project_id AS projectId FROM item_keys INDEXED BY item_keys_page_idx
+              WHERE page_id IN ${among(rowIds)} AND property_id = ${id} AND current = 0 AND instr(key, '-') ORDER BY key`
+        : sql`SELECT page_id AS pageId, key, project_id AS projectId FROM item_keys
+              WHERE property_id = ${id} AND current = 0 AND page_id IS NOT NULL AND instr(key, '-') ORDER BY key`,
+    );
+    for (const { pageId, key, projectId } of found) {
+      if (!wanted.has(pageId)) continue;
+      whole ??= canRead.grants(databaseId) === true && !canRead.visitor;
+      if (!mayKnowFormerKey(canRead, whole, projectId)) continue;
+      const keys = former.get(pageId);
+      if (keys) keys.push(key);
+      else former.set(pageId, [key]);
+    }
+  }
+  return former;
+}
+
 /** The keys of a row in the columns that are sent; none rather than an empty list. */
 export function onlyKeys(keys: DatabaseRow["keys"], columns: (id: string) => boolean): DatabaseRow["keys"] {
   const shown = Object.entries(keys ?? {}).filter(([id]) => columns(id));

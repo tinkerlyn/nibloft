@@ -6,7 +6,7 @@ import { PageMenu } from "../../design/PageAction";
 import { NativePopoverAnchor } from "../../../modules/popover";
 import { colors, hitTarget, space, typography } from "../../design/tokens";
 import { Cell, CellEditor, type CellEditorHandle } from "../cells";
-import { cellFormat, cellValue, cellWriteReason, writeReason } from "../cells/core/value";
+import { cellFormat, cellKey, cellValue, cellWriteReason, writeReason } from "../cells/core/value";
 import { rowMenu } from "../rowActions";
 import { tableColumns } from "../table/columns";
 import { RecyclingRows } from "../table/RecyclingRows";
@@ -154,6 +154,7 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
                         lines={scale >= 1.6 ? 2 : 1}
                         prop={prop}
                         value={value}
+                        shownKey={cellKey(row, prop)}
                         format={format}
                         mark={mark}
                         reason={reason}

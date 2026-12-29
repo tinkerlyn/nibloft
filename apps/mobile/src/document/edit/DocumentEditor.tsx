@@ -399,6 +399,7 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
       case "openLink": {
         const target = linkTarget(event.href);
         if (target?.kind === "page") openPage?.(target.pageId, target.block);
+        else if (target?.kind === "item" && (shell || target.href.startsWith("/"))) shell?.openItem?.(target.href);
         else if (target) void Linking.openURL(target.href).catch(() => Alert.alert(t("mobileSidebar.loadFailed")));
         return;
       }
@@ -482,7 +483,7 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
           </ScrollView>
         </ScrollerContext.Provider>
       )}
-      {sheet && <CardSheet pageId={pageId} card={sheet} pageTitle={pageTitle} openPage={openPage} showBlock={(key) => showPlace({ block: key })} onClose={() => setSheet(undefined)} />}
+      {sheet && <CardSheet pageId={pageId} card={sheet} pageTitle={pageTitle} openPage={openPage} openItem={shell?.openItem} showBlock={(key) => showPlace({ block: key })} onClose={() => setSheet(undefined)} />}
     </View>
   );
 }
@@ -492,13 +493,14 @@ type CardSheetProps = {
   pageId: string;
   card: { block: ReadBlock; label: string };
   openPage: Reader["openPage"];
+  openItem: Reader["openItem"];
   /** Shows a block of the page under the sheet, by the ref a contents entry has as its key (`readCard`). */
   showBlock: (key: string) => void;
   onClose: () => void;
 };
 
 /** A card's block, drawn by the read view in a sheet. What leads out of it, a link or a contents entry, closes it first. */
-function CardSheet({ pageId, card, pageTitle, openPage, showBlock, onClose }: CardSheetProps) {
+function CardSheet({ pageId, card, pageTitle, openPage, openItem, showBlock, onClose }: CardSheetProps) {
   const presentation = useAccountPresentation();
   const plugins = usePluginCatalog();
   const queue = useDownloadQueue();
@@ -521,11 +523,12 @@ function CardSheet({ pageId, card, pageTitle, openPage, showBlock, onClose }: Ca
       pageId,
       pageTitle,
       openPage: openPage && ((id, block) => leave(() => openPage(id, block))),
+      openItem: openItem && ((href) => leave(() => openItem(href))),
       showBlock: (key) => leave(() => showBlock(key)),
       images,
       plugins,
     }),
-    [presentation, pageId, pageTitle, openPage, leave, showBlock, images, plugins],
+    [presentation, pageId, pageTitle, openPage, openItem, leave, showBlock, images, plugins],
   );
   return (
     <Sheet

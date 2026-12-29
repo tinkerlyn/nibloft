@@ -9,7 +9,8 @@ import {
   type SearchFilters,
   type SearchResult,
 } from "../reuse/search";
-import { savedSearchConditions } from "../library/searchFilters";
+import { findRowKeys } from "../database/model/keyLookup";
+import { keyMatchFits, savedSearchConditions } from "../library/searchFilters";
 import { hasDocumentBody, resolvePageType } from "../reuse/sidebar";
 import type { ReadTransaction, Replica, Task } from "../storage";
 import type { PageFrame } from "../sync/types";
@@ -17,10 +18,13 @@ import type { IndexEntry } from "./indexing";
 import { fold, markedText, type MatchRange } from "./text";
 
 export const maxResults = 50;
+/** Of the rows whose key only begins with what was typed, at most so many go before the matches of the words, as on the server. */
+const longerKeys = 10;
 
 /** `task`: a to-do without a block ID of its own, by its rank in the page (`Tasks` keys, packages/shared/src/tasks.ts). */
 export type SearchLocator = { pageId: string; block?: string; find?: string; task?: number; file?: string; annotation?: string };
-export type SearchHit = SearchResult & { locator: SearchLocator; titleMatches: MatchRange[]; excerpt: string; excerptMatches: MatchRange[] };
+/** `databaseId`: of a row found by its key, which opens in its database. */
+export type SearchHit = SearchResult & { databaseId?: string; locator: SearchLocator; titleMatches: MatchRange[]; excerpt: string; excerptMatches: MatchRange[] };
 
 type Found = { page_id: string; rowid: number; frame: string; title_snippet?: string; title_marked?: string; body: string; cells: string };
 
@@ -86,7 +90,14 @@ export async function querySearch(
         // The web finds files by their name, the text read from them and their annotations (attachments_fts and
         // annotations_fts). None of these is on the device: a Files search with words finds nothing here, and says why.
         const files = searchFilters.kind === "file";
-        const ready = (hits: SearchHit[]): SearchResponse => ({ status: "ready", hits, rebuilding, ...(files && { filesNotOnDevice: true as const }) });
+        const keyed = files ? [] : yield* keyHits(tx, input, searchFilters);
+        if (signal?.aborted) return unavailable;
+        const ready = (hits: SearchHit[]): SearchResponse => ({
+          status: "ready",
+          hits: keyed.length ? [...keyed, ...hits.filter(({ id }) => !keyed.some((hit) => hit.id === id))].slice(0, count) : hits,
+          rebuilding,
+          ...(files && { filesNotOnDevice: true as const }),
+        });
         if (files && match) return ready([]);
 
         let found: Found[];
@@ -172,23 +183,7 @@ export async function querySearch(
         if (signal?.aborted) return unavailable;
         if (!found.length) return ready([]);
 
-        const ancestors = yield* tx.all<{ id: string; title: string }>(
-          `WITH RECURSIVE lineage(id, depth, frame) AS (
-         SELECT j.key, 1, p.frame FROM json_each(?) j
-         JOIN sync_frames p ON p.key = 'page:' || j.value
-         UNION ALL
-         SELECT a.id, a.depth + 1, p.frame FROM lineage a
-         JOIN sync_frames p ON p.key = 'page:' || (a.frame ->> 'parentId')
-         WHERE a.depth < 64
-       ) SELECT id, frame ->> 'title' AS title FROM lineage ORDER BY depth DESC`,
-          [JSON.stringify(Object.fromEntries(found.map(({ page_id, frame }) => [page_id, (JSON.parse(frame) as PageFrame).parentId])))],
-        );
-        const paths = new Map<string, string[]>();
-        for (const { id, title } of ancestors) {
-          const path = paths.get(id) ?? [];
-          path.push(title);
-          paths.set(id, path);
-        }
+        const paths = yield* pathsAbove(tx, Object.fromEntries(found.map(({ page_id, frame }) => [page_id, (JSON.parse(frame) as PageFrame).parentId])));
 
         const hits: SearchHit[] = [];
         for (const { frame, title_snippet, title_marked, body, cells } of found) {
@@ -225,6 +220,70 @@ export async function querySearch(
       return unavailable;
     });
   return signal?.aborted || replica.restoredFromBackup ? unavailable : response;
+}
+
+/** The rows that have or had exactly this key, in the copies on this iPad. */
+export async function findItemsByKey(replica: Replica, key: string): Promise<SearchHit[]> {
+  if (replica.restoredFromBackup) return [];
+  return replica.readSnapshot(function* (tx) {
+    const [scope] = yield* tx.all("SELECT 1 FROM sync_catalog WHERE reset IS NULL AND NOT EXISTS (SELECT 1 FROM sync_recovery)");
+    return scope ? yield* keyHits(tx, key, {}, 0) : [];
+  });
+}
+
+/** The titles of the pages above each page, from the top down, starting at the parent given for it. */
+function* pathsAbove(tx: ReadTransaction, parents: Record<string, string | null | undefined>): Task<Map<string, string[]>> {
+  const ancestors = yield* tx.all<{ id: string; title: string }>(
+    `WITH RECURSIVE lineage(id, depth, frame) AS (
+         SELECT j.key, 1, p.frame FROM json_each(?) j
+         JOIN sync_frames p ON p.key = 'page:' || j.value
+         UNION ALL
+         SELECT a.id, a.depth + 1, p.frame FROM lineage a
+         JOIN sync_frames p ON p.key = 'page:' || (a.frame ->> 'parentId')
+         WHERE a.depth < 64
+       ) SELECT id, frame ->> 'title' AS title FROM lineage ORDER BY depth DESC`,
+    [JSON.stringify(parents)],
+  );
+  const paths = new Map<string, string[]>();
+  for (const { id, title } of ancestors) {
+    const path = paths.get(id) ?? [];
+    path.push(title);
+    paths.set(id, path);
+  }
+  return paths;
+}
+
+/**
+ * The rows that the input names by their key (WEB-12), as the server puts them before the matches of the words. Only an
+ * input that has the form of a key is looked up: any other search does none of this.
+ */
+function* keyHits(tx: ReadTransaction, input: string, filters: SearchFilters, longer = longerKeys): Task<SearchHit[]> {
+  const found = yield* findRowKeys(tx, input, "", { longer });
+  if (!found.length) return [];
+  const spaces = new Map(
+    (yield* tx.all<{ id: string; space: string }>(
+      "SELECT f.frame ->> 'id' AS id, f.frame ->> 'workspaceId' AS space FROM json_each(?) j JOIN sync_frames f ON f.key = 'page:' || j.value",
+      [JSON.stringify([...new Set(found.flatMap(({ databaseId, row }) => [databaseId, row.id]))])],
+    )).map(({ id, space }) => [id, space]),
+  );
+  const kept = found.filter(({ databaseId, row }) => keyMatchFits(filters, { databaseId, row, workspaceId: spaces.get(databaseId) ?? spaces.get(row.id) }));
+  const paths = yield* pathsAbove(tx, Object.fromEntries(kept.map(({ databaseId, row }) => [row.id, databaseId])));
+  // No extract: none of the words were matched. What the row was found by is its key, which the result shows.
+  return kept.map(({ databaseId, row, shown }) => ({
+    id: row.id,
+    databaseId,
+    title: row.title,
+    icon: row.icon,
+    kind: "row" as const,
+    pageType: resolvePageType("row", row.pageType),
+    path: paths.get(row.id) ?? [],
+    key: shown,
+    titleMatches: [],
+    snippet: "",
+    excerpt: "",
+    excerptMatches: [],
+    locator: { pageId: row.id },
+  }));
 }
 
 /**

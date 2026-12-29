@@ -313,9 +313,9 @@ it("finds rows on the server that aren't here, and keeps their titles with the e
   await lists("Sprint 1", t("common.untitled"));
   expect(says(t("filter.moreRows"))).toBe(true);
   await type(search, "web-4", false);
-  await lists("WEB-4, Empty sprint");
+  await lists("WEB 4, Empty sprint");
   expect(s.asked).toEqual(["", "web-4"]);
-  await press("WEB-4, Empty sprint");
+  await press("WEB 4, Empty sprint");
   await press(t("common.back"));
   expect(value()).toBe("Empty sprint");
   expect(await s.save()).toEqual({ simpleFilters: [is("far")] });
@@ -330,14 +330,14 @@ it("shows a row taken by a search as chosen, also when it isn't among the first 
   const others = first.slice(1).map(([, title]) => title);
   await lists("Row 0", ...others);
   await type(search, "empty", false);
-  await lists("WEB-4, Empty sprint");
+  await lists("WEB 4, Empty sprint");
   await act(async () => find("input", search)!.onSubmitEditing!());
-  await lists("✓ WEB-4, Empty sprint", "Row 0", ...others);
+  await lists("✓ WEB 4, Empty sprint", "Row 0", ...others);
   // One of the first rows is listed once, and the row taken by the search can be taken out again.
   await press("Row 0");
-  await lists("✓ WEB-4, Empty sprint", "✓ Row 0", ...others);
-  await press("WEB-4, Empty sprint");
-  await lists("WEB-4, Empty sprint", "✓ Row 0", ...others);
+  await lists("✓ WEB 4, Empty sprint", "✓ Row 0", ...others);
+  await press("WEB 4, Empty sprint");
+  await lists("WEB 4, Empty sprint", "✓ Row 0", ...others);
   await press(t("common.back"));
   expect(await s.save()).toEqual({ simpleFilters: [is("r0")] });
 });

@@ -204,13 +204,16 @@ export function Heading({ children }: { children: string }) {
   );
 }
 
-export function Field({ label, ...input }: TextInputProps & { label: string }) {
+/** `bare`: the label is only read out, where what stands beside the field shows it. */
+export function Field({ label, bare, ...input }: TextInputProps & { label: string; bare?: boolean }) {
   const { scheme } = useAccountPresentation();
   return (
-    <View style={styles.field}>
-      <Text accessible={false} style={{ color: colors.labelSecondary[scheme] }}>
-        {label}
-      </Text>
+    <View style={bare ? styles.bareField : styles.field}>
+      {!bare && (
+        <Text accessible={false} style={{ color: colors.labelSecondary[scheme] }}>
+          {label}
+        </Text>
+      )}
       <TextInput
         {...input}
         accessibilityLabel={label}
@@ -228,6 +231,7 @@ export function ChoiceField({
   open,
   change,
   missing,
+  disabled,
 }: {
   label: string;
   value: string;
@@ -236,16 +240,17 @@ export function ChoiceField({
   change: (value: string) => void;
   /** Shown for a value that is none of the options. */
   missing?: string;
+  disabled?: boolean;
 }) {
   const { t } = useAccountPresentation();
   const selected = options.find((option) => option.id === value)?.label ?? ((value && missing) || value || t("common.choose"));
   return (
-    <ValueButton label={label} value={selected} press={() => open(label, value, options, change)} />
+    <ValueButton label={label} value={selected} disabled={disabled} press={() => open(label, value, options, change)} />
   );
 }
 
 /** A setting with its present value, which opens something to change it. */
-export function ValueButton({ label, value, press }: { label: string; value?: string; press: () => void }) {
+export function ValueButton({ label, value, press, disabled }: { label: string; value?: string; press: () => void; disabled?: boolean }) {
   const { scheme, t } = useAccountPresentation();
   const shown = value || t("common.choose");
   return (
@@ -257,10 +262,12 @@ export function ValueButton({ label, value, press }: { label: string; value?: st
         accessibilityRole="button"
         accessibilityLabel={label}
         accessibilityValue={{ text: shown }}
+        accessibilityState={disabled ? { disabled } : undefined}
+        disabled={disabled}
         onPress={press}
         style={[styles.control, { backgroundColor: colors.fillSecondary[scheme] }]}
       >
-        <Text style={{ color: colors.tint[scheme] }}>{shown}</Text>
+        <Text style={{ color: disabled ? colors.labelSecondary[scheme] : colors.tint[scheme] }}>{shown}</Text>
       </Pressable>
     </View>
   );
@@ -315,6 +322,7 @@ export const styles = StyleSheet.create({
   block: { paddingVertical: space[2], borderBottomWidth: StyleSheet.hairlineWidth, gap: space[2] },
   row: { flexDirection: "row", flexWrap: "wrap", gap: space[2] },
   field: { gap: space[1] },
+  bareField: { flexGrow: 1, minWidth: 72 },
   control: { minHeight: hitTarget.min, paddingHorizontal: space[3], paddingVertical: space[2], borderRadius: radius.control, justifyContent: "center" },
   groupBlock: { gap: space[1.5] },
   groupTitle: { paddingHorizontal: space[3], fontSize: 13 },

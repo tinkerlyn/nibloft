@@ -85,6 +85,7 @@ export {
   THIS_PAGE,
   FILTER_MAX_ROWS,
   VIEW_FILTER_MAX_ROWS,
+  filterText,
   firstOperator,
   isExactFilter,
   madeExact,
@@ -203,10 +204,17 @@ export {
   canHoldOne,
   featuresUsing,
   holdsOne,
+  NEXT_NUMBER_MAX,
+  numberingPreviewSchema,
   setMeaning,
   SEVERAL_ENTRIES_MAX,
+  unfitKeysSchema,
   withStoredMeaning,
+  type KeyProblem,
+  type NumberBy,
+  type NumberingPreview,
   type SetPropertyMeaning,
   type SeveralEntries,
+  type UnfitKeys,
 } from "@nibloft/shared/property-meanings";
-export { rowKeyText, type RowKeys } from "@nibloft/shared/row-keys";
+export { keyMatchesSchema, parseItemKey, projectKeySchema, rowKeyText, spokenKey, type KeyMatch, type RowKeys } from "@nibloft/shared/row-keys";

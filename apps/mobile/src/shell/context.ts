@@ -15,6 +15,8 @@ export type Shell = {
   layoutClass: LayoutClass;
   target: Target;
   open(target: Target, options?: { beside?: boolean }): void;
+  /** Opens the item an address names by its key (/item/WEB-12), or says that there is none. */
+  openItem?(href: string): void;
   canBack: boolean;
   canForward: boolean;
   back(): void;

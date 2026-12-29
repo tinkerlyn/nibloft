@@ -95,12 +95,12 @@ function HomeBlocks(props: HomeViewProps & { homePageId: string | undefined }) {
   const images = usePageImages(reader.queue, reader.pageId, reader.readiness, cards);
   const previews = useCardPreviews(reader.queue, reader.pageId, version);
   const presentation = useAccountPresentation();
-  const { open } = useShell();
+  const { open, openItem } = useShell();
   return (
     <ReaderContext.Provider
       value={
         props.homePageId
-          ? { ...presentation, pageId: props.homePageId, images, previews: props.online ? previews : undefined, openPage: (id, block) => open(pageAt(id, block)) }
+          ? { ...presentation, pageId: props.homePageId, images, previews: props.online ? previews : undefined, openPage: (id, block) => open(pageAt(id, block)), openItem }
           : null
       }
     >

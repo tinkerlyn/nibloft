@@ -7,7 +7,7 @@ import { NativePopoverAnchor } from "../../../modules/popover";
 import { NativeShellSymbol } from "../../../modules/shell";
 import { colors, hitTarget, optionChip, radius, space, typography } from "../../design/tokens";
 import { Cell, CellEditor, type CellEditorHandle } from "../cells";
-import { cellFormat, cellValue, cellWriteReason, writeReason, type CellFormat } from "../cells/core/value";
+import { cellFormat, cellKey, cellValue, cellWriteReason, writeReason, type CellFormat } from "../cells/core/value";
 import { propertyPlugin } from "../../plugins/registry";
 import { ratingGridAction } from "../../plugins/rating/keyboard";
 import { ratingEdits } from "../../plugins/rating/save";
@@ -514,6 +514,7 @@ const TableCell = memo(function TableCell({
       rowId={row.row.id}
       prop={prop}
       value={cellValue(row, prop)}
+      shownKey={cellKey(row, prop)}
       rowTitle={row.row.title}
       format={format}
       mark={row.marks[prop.id]}

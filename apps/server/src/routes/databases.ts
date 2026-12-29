@@ -102,7 +102,7 @@ import {
   updateDatabaseProperty,
   updateDatabaseView,
 } from "../database-mutations.js";
-import { contentWrite } from "../mobile/parity/content-admin/requests.js";
+import { contentBudget, contentWrite } from "../mobile/parity/content-admin/requests.js";
 import { checkDatabaseExport, mobileExport } from "../mobile/parity/content-admin/interchange.js";
 import { requestChange } from "../change-context.js";
 import { recordChanges } from "../row-changes.js";
@@ -302,15 +302,22 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // What a column means for Nibloft and "one entry only": the rows there are get checked first.
-  app.put<{ Params: { id: string; propId: string } }>("/:id/properties/:propId/meaning", async (req) => {
+  app.put<{ Params: { id: string; propId: string } }>("/:id/properties/:propId/meaning", async (req, reply) => {
     const user = requireUser(req);
     const input = parseBody(setPropertyMeaningInput, req.body);
-    return recordChanges(db, requestChange(req), () => setPropertyMeaning(db, user.id, req.params.id, req.params.propId, input));
+    // The iPad app sends here what needs the server's answer at once, "Number per project": with a key, as a write of its content.
+    return contentWrite(
+      req,
+      reply,
+      (tx) => recordChanges(tx, requestChange(req), () => setPropertyMeaning(tx, user.id, req.params.id, req.params.propId, input)),
+      (tx) => void requireDatabase(tx, user.id, req.params.id, "editor", { structure: true }),
+    );
   });
 
   // "Number per project" of an ID column: what it gives, or would give with other settings.
-  app.get<{ Params: { id: string; propId: string } }>("/:id/properties/:propId/numbering", async (req) => {
+  app.get<{ Params: { id: string; propId: string } }>("/:id/properties/:propId/numbering", async (req, reply) => {
     const user = requireUser(req);
+    contentBudget(req, reply);
     const { asked } = parseBody(z.object({ asked: numberBySchema.optional() }), { asked: Object.keys(req.query as object).length ? req.query : undefined });
     return previewNumbering(db, user.id, req.params.id, req.params.propId, asked);
   });
@@ -663,8 +670,9 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // What the keys in a CSV file would give: said before the import, which changes nothing if one of them can't be had.
-  app.post<{ Params: { id: string } }>("/:id/import/keys", async (req): Promise<KeyImportPreview> => {
+  app.post<{ Params: { id: string } }>("/:id/import/keys", async (req, reply): Promise<KeyImportPreview> => {
     const user = requireUser(req);
+    contentBudget(req, reply, true);
     const input = parseBody(importInput, req.body);
     const { page: database } = requireDatabase(db, user.id, req.params.id, "editor", { structure: true });
     requireKeyWishes(db, user.id, database.id);

@@ -7,7 +7,8 @@ import { storageChanged } from "../policy/member-storage";
 import { expoReplicaFiles } from "../storage/expo";
 import { child } from "../storage/layout";
 import type { SyncEngine } from "../sync";
-import { importApi } from "./api";
+import type { KeyImportPreview } from "../reuse/rowKeys";
+import { checkKeys, importApi } from "./api";
 import { maxCsvBytes, readCsv } from "./csv";
 import { ImportJournal } from "./journal";
 import { ImportJobs, maxUploadBytes, maxUploadFiles, uuid7, type Source } from "./jobs";
@@ -34,11 +35,15 @@ const active = new Map<string, Promise<ImportRuntime>>();
 type ImportRuntime = {
   jobs: ImportJobs;
   pick(csv: boolean): Promise<Picked | { error: PickError; name?: string } | null>;
+  checkKeys(databaseId: string, picked: Picked, signal: AbortSignal): Promise<KeyImportPreview>;
   discard(id: string): Promise<void>;
   countUnfinished(): Promise<number>;
 };
 
-async function open(identity: AccountIdentity, engine: SyncEngine): Promise<ImportRuntime> {
+/** Loads the rows of a database again, for the tables that show it. */
+type RefreshDatabase = (databaseId: string) => Promise<unknown>;
+
+async function open(identity: AccountIdentity, engine: SyncEngine, refreshDatabase?: RefreshDatabase): Promise<ImportRuntime> {
   const journal = new ImportJournal(expoReplicaFiles, await directory(identity), accountKey(identity));
   const read = async (id: string, file: Source) => {
     const result = await connectionKeychain.readImportCsv(journal.directory(id), maxCsvBytes, file.size, file.hash ?? "");
@@ -52,9 +57,10 @@ async function open(identity: AccountIdentity, engine: SyncEngine): Promise<Impo
     submit: (...upload) => api.submit(...upload).finally(() => storageChanged(identity)),
     context: engine.onlineWriteContext,
     // Also called once a job or its undo has finished.
-    refresh: () => {
+    refresh: async (databaseId) => {
       storageChanged(identity);
-      return engine.sync();
+      const { phase } = await engine.sync();
+      if (databaseId && phase === "idle") await refreshDatabase?.(databaseId);
     },
     now: Date.now,
     key: (time) => uuid7(randomUUID(), time),
@@ -95,18 +101,19 @@ async function open(identity: AccountIdentity, engine: SyncEngine): Promise<Impo
         if (!keep) await journal.removeFiles(id);
       }
     },
+    checkKeys: async (databaseId, { id, files }, signal) => checkKeys(connection.forAccount(identity), databaseId, await read(id, files[0]!), signal),
     discard: (id) => journal.removeFiles(id),
     countUnfinished: () => journal.countUnfinished(),
   };
 }
 
-export function openImports(identity: AccountIdentity, engine: SyncEngine) {
+export function openImports(identity: AccountIdentity, engine: SyncEngine, refreshDatabase?: RefreshDatabase) {
   const key = accountKey(identity);
   const state = engine.getSnapshot();
   if (state.phase === "paused" && state.reason === "account_recovery") return Promise.reject(new Error("The import account has ended."));
   let runtime = active.get(key);
   if (!runtime) {
-    runtime = open(identity, engine).catch((error: unknown) => {
+    runtime = open(identity, engine, refreshDatabase).catch((error: unknown) => {
       active.delete(key);
       throw error;
     });

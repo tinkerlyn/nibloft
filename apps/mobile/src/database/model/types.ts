@@ -8,6 +8,9 @@ import type {
   DatabaseProperty,
   DatabaseViewInfo,
   MobileDatabaseCursor,
+  NumberBy,
+  NumberingPreview,
+  SetPropertyMeaning,
   MobileDatabaseFrame,
   MobileDatabasePage,
   PropertiesView,
@@ -44,6 +47,12 @@ export type DatabaseTransport = {
   /** The server advertises `operations.database.rowSearch`: rows of a related database by their title or key. */
   supportsRowSearch?(): boolean;
   rows?(databaseId: string, text: string, session: string, signal?: AbortSignal): Promise<MobileDatabaseRows>;
+  /** The server advertises `operations.database.itemKeys`: keys by project are set up and looked up from the device. */
+  supportsItemKeys?(): boolean;
+  /** What numbering by project gives, as it is or with other settings. */
+  numbering?(databaseId: string, propertyId: string, numberBy: NumberBy | undefined, session: string, signal?: AbortSignal): Promise<NumberingPreview>;
+  /** Sent at once and never queued. `write` names it: the same again is answered and not done twice. */
+  setMeaning?(databaseId: string, propertyId: string, change: SetPropertyMeaning, write: { generation: string; id: string }, session: string): Promise<void>;
   presentationRevision?(databaseId: string, session: string, signal?: AbortSignal, beforeSend?: BeforeSend): Promise<MobileCommandTarget & { incarnation: string }>;
   viewRevisions?(view: ViewTarget, session: string, signal: AbortSignal, beforeSend?: BeforeSend): Promise<MobileCommandTarget & { incarnation: string }>;
   page(

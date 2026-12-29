@@ -3,7 +3,7 @@ import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import { NativeShellSymbol } from "../../../modules/shell";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { colors, hitTarget, space } from "../../design/tokens";
-import { onlyTitled, THIS_PAGE, type FoundRow, type ViewFilter } from "../../reuse/database";
+import { onlyTitled, spokenKey, THIS_PAGE, type FoundRow, type ViewFilter } from "../../reuse/database";
 import { Action, Field, Note, styles } from "./controls";
 import { useRelatedRows, type RelatedRows } from "./relatedRows";
 
@@ -126,7 +126,7 @@ function RowChoice({ label, keyText, chosen, disabled, press }: { label: string;
   return (
     <Pressable
       accessibilityRole="checkbox"
-      accessibilityLabel={keyText ? keyText + ", " + label : label}
+      accessibilityLabel={keyText ? spokenKey(keyText) + ", " + label : label}
       accessibilityState={{ checked: chosen, disabled }}
       disabled={disabled}
       onPress={press}

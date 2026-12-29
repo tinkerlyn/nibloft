@@ -1,5 +1,5 @@
 import { mobileCommandRevisionSchema } from "../../reuse/contracts";
-import { mobileDatabaseMembershipSchema, mobileDatabaseMembershipTag, mobileDatabasePeopleSchema, mobileDatabaseRowsSchema } from "../../reuse/database";
+import { numberingPreviewSchema, mobileDatabaseMembershipSchema, mobileDatabaseMembershipTag, mobileDatabasePeopleSchema, mobileDatabaseRowsSchema } from "../../reuse/database";
 import { presentationRevisionQuery } from "../presentation/command";
 import { viewRevisionQuery } from "../view-config/command";
 import { mobileApiPrefix, type ConnectionClient } from "../../connection/client";
@@ -7,6 +7,8 @@ import { ConnectionError, record } from "../../connection/errors";
 import type { AccountIdentity } from "../../connection/types";
 import { readDatabasePage } from "./selection";
 import type { DatabaseTransport } from "./types";
+
+const propertyRoute = (databaseId: string, propertyId: string) => `/api/databases/${encodeURIComponent(databaseId)}/properties/${encodeURIComponent(propertyId)}`;
 
 export function databaseTransport(connection: ConnectionClient, identity: AccountIdentity): DatabaseTransport {
   let pin: { session: string; account: Awaited<ReturnType<ConnectionClient["pinAccount"]>> } | undefined;
@@ -69,6 +71,22 @@ export function databaseTransport(connection: ConnectionClient, identity: Accoun
       });
       if (response.notModified) throw new ConnectionError("malformed");
       return mobileDatabaseRowsSchema.parse(response.data);
+    },
+    supportsItemKeys: () => operations()?.database?.itemKeys === true,
+    async numbering(databaseId, propertyId, numberBy, session, signal) {
+      if (!pin || pin.session !== session) throw new ConnectionError("cancelled");
+      const response = await pin.account.request(propertyRoute(databaseId, propertyId) + "/numbering" + (numberBy ? "?" + new URLSearchParams(numberBy) : ""), {
+        maxResponseBytes: 1024 * 1024,
+        signal,
+      });
+      const preview = numberingPreviewSchema.safeParse(response.notModified ? undefined : response.data);
+      if (!preview.success) throw new ConnectionError("malformed");
+      return preview.data;
+    },
+    async setMeaning(databaseId, propertyId, change, contentWrite, session) {
+      if (!pin || pin.session !== session) throw new ConnectionError("cancelled", { delivery: "unsent" });
+      // All rows get their keys in one transaction.
+      await pin.account.request(propertyRoute(databaseId, propertyId) + "/meaning", { method: "PUT", body: change, contentWrite, timeoutMs: 120_000 });
     },
     async viewRevisions(target, session, signal, beforeSend) {
       if (!pin || pin.session !== session) throw new ConnectionError("cancelled");

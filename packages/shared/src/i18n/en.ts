@@ -621,6 +621,8 @@ export const en = {
   "mobileImport.interrupted": "The connection dropped. The iPad will retry when it reconnects.",
   "mobileImport.jobListFailed": "Couldn’t refresh recent imports. Showing the jobs saved on this iPad.",
   "mobileImport.jobUnavailable": "The server no longer has this job’s progress. Check the destination for imported items.",
+  "mobileImport.keptKeys": { one: "{count} row kept its key.", other: "{count} rows kept their keys." },
+  "mobileImport.keysUnchecked": "The keys in the file couldn’t be checked. Try again.",
   "mobileImport.mapping": "Column mapping",
   "mobileImport.mappingIgnore": "Skip this column",
   "mobileImport.mappingMatch": "Use {name} ({type})",
@@ -3312,6 +3314,9 @@ export const en = {
   "mobileForm.newerButton": "This button has settings this version cannot edit. Edit it in the browser.",
   "mobileForm.unavailable": "Form editing is unavailable for this database.",
   "mobileForm.tooLarge": "This form is too large to sync from iPad.",
+  "mobileProperty.numberPerOffline": "“Number per” can only be changed with a connection: the server counts the rows and gives them their keys.",
+  "mobileProperty.numberPerFailed": "The setting couldn’t be loaded or saved. Try again.",
+  "mobileProperty.numberPerUnsure": "The server didn’t answer, so it isn’t certain that this was saved. Save again: nothing is done twice.",
   "mobileProperty.position": "Position in the database",
   "mobileProperty.reorder": "Order of columns",
   "mobileProperty.unavailable": "The columns of this database can’t be changed here at the moment.",
@@ -4303,6 +4308,9 @@ export const en = {
   "automation.creationInterrupted": "The server restarted before this automation finished. Some actions may already have run.",
 
   // iPad sidebar
+  "mobileItem.looking": "Looking for {key}…",
+  "mobileItem.notOnDevice": "No item with this key is on this iPad. Connect to look on the server too.",
+  "mobileItem.otherServer": "This link belongs to a server you have no account of on this iPad.",
   "mobileSearch.offline": "Offline. Full-text results are limited to content downloaded to this iPad.",
   "mobileSearch.downloadedOnly": "Text is searched only in pages downloaded to this iPad.",
   "mobileSearch.failed": "Couldn’t search this iPad.",

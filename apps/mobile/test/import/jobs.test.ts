@@ -59,7 +59,7 @@ async function fixture() {
       job: { ...finished, undone: true },
       trashed: 2,
     })),
-    refresh: vi.fn(async () => {}),
+    refresh: vi.fn(async (_databaseId?: string) => {}),
     context: vi.fn(async () => context),
     now: () => now,
     key: vi.fn((time: number) => uuid7(randomUUID(), time)),
@@ -592,4 +592,33 @@ it("ignores a save that completes after the runtime ends", async () => {
   await started;
   expect(jobs.getSnapshot()).toEqual([]);
   expect(f.api.submit).not.toHaveBeenCalled();
+});
+
+it("keeps the choice about keys through an interruption, and ends with the list of keys that are refused", async () => {
+  const f = await fixture();
+  f.api.submit.mockRejectedValueOnce(new ConnectionError("offline"));
+  await f.jobs.start(f.id, { ...destination, databaseId: "tasks" }, sources, true, true);
+  expect(f.current()).toMatchObject({ state: "sending", keepKeys: true });
+  const restarted = f.open();
+  await restarted.load();
+  const refusedKeys = { total: 1, rows: [{ key: "WEB-1", problem: "taken" as const, column: "ID", line: 2 }] };
+  f.api.submit.mockRejectedValueOnce(
+    new ConnectionError("api_error", { status: 409, serverCode: "keys_refused", refusal: "1 key can't be kept:", refusedKeys }),
+  );
+  f.turn();
+  await restarted.tick();
+  expect(f.api.submit.mock.calls.map(([row]) => row.keepKeys)).toEqual([true, true]);
+  expect(f.current(restarted)).toMatchObject({ state: "failed", errorCode: "keys_refused", refusedKeys });
+  // And it says so after the next start of the app.
+  const later = f.open();
+  await later.load();
+  expect(f.current(later)).toMatchObject({ state: "failed", refusedKeys });
+});
+
+it("loads the rows of the database again after a CSV went into it", async () => {
+  const f = await fixture();
+  f.api.submit.mockResolvedValueOnce({ csv: { imported: 2, createdColumns: [], ignoredColumns: [] } } as never);
+  await f.jobs.start(f.id, { ...destination, databaseId: "tasks" }, sources, true);
+  expect(f.current()).toMatchObject({ state: "done", csv: { imported: 2 } });
+  expect(f.api.refresh.mock.calls).toEqual([["tasks"]]);
 });

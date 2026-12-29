@@ -189,3 +189,5 @@ Newest last. Keep this list up to date with each significant change.
   cards can be dragged between them, or moved with a menu.
 - 2026-12-29: an item's page has a section with its links on the web, by kind, with a search by key or title and new items
   that are linked at once. The list of a relation cell no longer loads the whole linked database.
+- 2026-12-29: the iPad app shows, sorts and finds items by their keys, also by former ones and offline, opens links to
+  items, switches on numbering by project, and keeps the keys of a CSV file.

@@ -211,10 +211,12 @@ final class ListPopoverController: PopoverContentController, UITableViewDataSour
     cell.accessoryType = .none
     cell.selectionStyle = .default
     cell.accessibilityTraits = .button
+    cell.accessibilityLabel = nil
     switch row {
     case .item(let item):
       content.text = item.title
       content.secondaryText = item.hint
+      if let spoken = item.spoken { cell.accessibilityLabel = [spoken, item.hint].compactMap { $0 }.joined(separator: ", ") }
       if let initials = item.initials {
         content.image = Self.avatar(initials)
       } else if let symbol = item.symbol {

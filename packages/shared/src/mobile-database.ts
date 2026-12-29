@@ -121,6 +121,11 @@ export type MobileDatabaseFrame =
       after: string | null;
       row: DatabaseRow;
       computed: Record<string, { value: CellValue; clock?: true; partial?: "unavailable" | "plugin-function" | "different-result" }>;
+      /**
+       * Keys the row had before (WEB-1), by which its reader may still find it; `row.keys` has those it has now. To look up
+       * and never to show as the row's own.
+       */
+      formerKeys?: string[];
     }
   | { type: "relatedSchema"; databaseId: string; properties: DatabaseProperty[] }
   | {

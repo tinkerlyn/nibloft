@@ -160,7 +160,10 @@ readable row uses it. The prefixes and "next number" of an ID column only for re
 
 **iPad.** Part of the schema frame. Changed offline by the command `property.setMeaning` (C20), based on the column's
 revision, in the column editor (C20.2). A refusal of "one entry only" carries the rows that have more
-(`severalEntries`), as the route's answer does. Switching on `numberBy` needs a connection, because its preview comes from the server.
+(`severalEntries`), as the route's answer does. `numberBy` and `next` are changed with a connection only, through the
+browser's own routes, which devices have since C1.7 (`operations.database.itemKeys`): the server counts the rows for the
+preview and numbers them all in one transaction. There is no command for them. Without a connection the app shows the
+settings and says why they can't be changed.
 
 **State.** In use since C20: `single`, `meaning`, the route, the command, `rolesOf` (on the server `databaseRoles`), and
 the device contract's version 3 for them; since C2.1: `role`, by the structure route; since C1.2: `numberBy` with its
@@ -404,12 +407,15 @@ On the web, `/item/:key` opens the one match, or offers the choice.
 **iPad.** `keys` is a field of the row frame. A related row (`relatedRow`) comes with the number of its first ID column in
 `raw.values`, and that column in `relatedSchema`, as far as the reader gets the column (C8.5): the app finds and shows such
 a row by its key without a connection. The app never makes a key: a row made offline shows an empty ID until it
-is synced. For C1.7: the app looks keys up in its own copy, which holds readable rows and their present keys only, so
-search offline, the pickers and `/item/WEB-12` in the app need no request. Old keys aren't in the copy. The filter menu's
-picker finds a row by one while there is a connection: `GET /api/mobile/v1/database/rows` and the web's `rows/search` give
-the same answer (`findRows`, which asks `findByKey`), with the row's present key. Elsewhere in the app an old key needs the
-route above, which device credentials don't reach yet. While access to a part is off, a device may not notice
-through a left-behind key that a share of its project ended.
+is synced. A row that had other keys has them in `formerKeys`, a field of the row frame that is left out when there are
+none, and that `mayKnowFormerKey` decides like the web's lookup; about 30 bytes for each such row. When somebody gains
+access to a former project, its key comes with the row's next change.
+The app looks keys up in its own copy: `database_row_keys` (`apps/mobile/src/database/model/rowKeys.ts`), written in the
+transaction that writes the row's frame and removed with it. It holds nothing that the frames don't, so search, the pickers
+and `/item/WEB-12` work without a connection. A row whose frame comes with fewer keys loses the others. Rows that are
+there as related rows only are found by the pickers, not by search. While the server answers, it has the last word on a link
+to an item: devices have the route above, with the browser's answer for the same person. When a share of a
+project ends, the device loses its keys at the next refresh, with access to a part on or off.
 
 **Filled in by** C1.1 (tables, `settleKeys`), C1.2 (`numberBy`, `keys`, all places that show an ID), C1.3 (find by key,
 in use),

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { mapCsv, maxCsvBytes, maxCsvRows, readCsv } from "../../src/import/csv";
+import { csvBody, hasKeyColumn, mapCsv, maxCsvBytes, maxCsvRows, readCsv } from "../../src/import/csv";
 import { importOptions } from "../../src/import/destinations";
 import { importActions } from "../../src/import/entries";
 import type { PageTree } from "../../src/sync";
@@ -107,4 +107,39 @@ it("offers only eligible catalog destinations to members and administrators with
   expect(entry.spaces.get("read-only")?.[0]?.reason).toBe(t("mobileImport.online"));
   expect(entry.pages.has("viewer")).toBe(false);
   expect(entry.pages.get("database")?.map(({ id }) => id)).toEqual(["importFiles", "importCsv"]);
+});
+
+it("a file that starts with its ID column takes the title and the keys as the server does once it is asked about them", () => {
+  const properties = [
+    { name: "Name", type: "title" },
+    { name: "ID", type: "unique_id" },
+    { name: "Status", type: "select" },
+  ];
+  const map = (header: string[], keepKeys?: boolean, createColumns = true) =>
+    mapCsv([header, header.map(() => "x")], properties, createColumns, keepKeys).map(({ action, target }) => [action, target?.name]);
+  const file = ["id", "Status", "Summary"];
+  expect(map(file, true)).toEqual([
+    ["match", "ID"],
+    ["match", "Status"],
+    ["match", "Name"],
+  ]);
+  expect(map(file, false)[0]).toEqual(["ignore", undefined]);
+  expect(map(file, false)[2]).toEqual(["match", "Name"]);
+  // A job from before the question: the first column is the title, whatever it is called.
+  expect(map(file)[0]).toEqual(["match", "Name"]);
+  // Nothing but columns of the database: the first that holds no keys.
+  expect(map(["ID", "Status"], true)).toEqual([
+    ["match", "ID"],
+    ["match", "Name"],
+  ]);
+  expect(map(["ID", "Name", "Summary", "ID"], true)).toEqual([
+    ["match", "ID"],
+    ["match", "Name"],
+    ["create", "Summary"],
+    ["ignore", undefined],
+  ]);
+  expect(hasKeyColumn([file], properties)).toBe(true);
+  expect(hasKeyColumn([["Status"]], properties)).toBe(false);
+  expect(csvBody("a", true)).toEqual({ csv: "a", createColumns: true });
+  expect(csvBody("a", true, false)).toEqual({ csv: "a", createColumns: true, keepKeys: false });
 });

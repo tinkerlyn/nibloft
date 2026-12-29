@@ -31,6 +31,7 @@ import { DatabaseReplica, frameBodies, frameKey, manualRowIds, readableProjectio
 import { copyStateTable, readCopyRow, type CopyState } from "./copyState";
 import { ViewMemberships } from "./membership";
 import { readFilterRows, RowSearch } from "./filterRows";
+import { Numbering } from "./numbering";
 import { PeopleDirectories } from "./people";
 import { readRelationChoices, type RelationQuery } from "./relationChoices";
 import { selectionKey } from "./selection";
@@ -45,7 +46,7 @@ type Dependencies = {
   accountId: string;
   sync: Pick<SyncEngine, "enqueue" | "readNotSent"> &
     Partial<
-      Pick<SyncEngine, "supportsPropertyCommands" | "enqueueViews" | "enqueuePresentation" | "discardNotSent" | "enqueueRelatedRows">
+      Pick<SyncEngine, "supportsPropertyCommands" | "enqueueViews" | "enqueuePresentation" | "discardNotSent" | "enqueueRelatedRows" | "onlineWriteContext">
     >;
   transport: DatabaseTransport;
   now?: () => number;
@@ -54,6 +55,8 @@ type Dependencies = {
   refreshWhileOnline?: () => boolean;
   cellDraft?: (databaseId: string, rowId: string, propertyId: string) => CellDraftSlot;
   plugins?: () => PluginCatalog | undefined;
+  /** UUIDv7, for what is sent at once instead of queued. */
+  newId?: () => string;
 };
 type WriteCheck = (tx: WriteTransaction, current: ProjectionState) => Task<void> | void;
 
@@ -117,6 +120,8 @@ export class DatabaseModel {
   readonly memberships: ViewMemberships;
   /** The server's rows of related databases that aren't all on this iPad, for the filter menu. */
   readonly rowSearch: RowSearch;
+  /** "Number per project" of an ID column, which only the server can set up. */
+  readonly numbering: Numbering;
   private readonly views = new Set<DatabaseView>();
   private readonly running = new Map<string, {
     controller: AbortController;
@@ -135,6 +140,7 @@ export class DatabaseModel {
     this.canRead = () => dependencies.canRead?.() ?? true;
     this.people = new PeopleDirectories(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
     this.rowSearch = new RowSearch(dependencies.transport, this.canRead);
+    this.numbering = new Numbering(dependencies.transport, this.canRead, async () => dependencies.sync.onlineWriteContext?.(), dependencies.newId);
     this.memberships = new ViewMemberships(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
   }
 
@@ -410,7 +416,7 @@ export class DatabaseModel {
 
   async readRelationChoices(selection: DatabaseSelection, propertyId: string, query: RelationQuery = {}) {
     if (!this.canRead() || this.replica.restoredFromBackup) return;
-    const result = await this.replica.readSnapshot((tx) => readRelationChoices(tx, selection, propertyId, query));
+    const result = await this.replica.readSnapshot((tx) => readRelationChoices(tx, selection, propertyId, query, this.dependencies.accountId));
     if (this.canRead()) return result;
   }
 
@@ -525,11 +531,15 @@ export class DatabaseModel {
     const result = await this.replica.readSnapshot(function* (tx) {
       const source = yield* readSource(tx);
       if (!source) return;
-      const { schema, columns, state } = source;
+      const { schema, columns, state, entries } = source;
       return {
         properties: schema.properties,
         /** Those whose settings wait until the server has converted their cells. */
         retyped: new Set(columns.retyped.keys()) as ReadonlySet<string>,
+        /** Those with a change the server doesn't have yet. */
+        unsent: new Set(
+          entries.flatMap(({ state, command }) => (state !== "applied" && isPropertyCommand(command) && "id" in command.payload ? [command.payload.id] : [])),
+        ) as ReadonlySet<string>,
         choices: yield* readPropertyChoices(tx, state, schema),
         canCreate: schema.properties.length < maxProperties,
       };

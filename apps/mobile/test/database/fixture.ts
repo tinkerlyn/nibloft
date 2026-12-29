@@ -1,5 +1,5 @@
 import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -237,6 +237,7 @@ export async function device(
     transport: options.viewCommands ? { supportsViews: () => true, ...transport } : transport,
     now: () => now,
     cellDraft: options.cellDraft,
+    newId: randomUUID,
     canRead: options.canRead,
   });
   return {

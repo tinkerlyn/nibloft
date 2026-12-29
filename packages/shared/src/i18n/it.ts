@@ -627,6 +627,8 @@ export const it: Catalogue = {
   "mobileImport.interrupted": "La connessione si è interrotta. L’iPad riproverà quando sarà di nuovo online.",
   "mobileImport.jobListFailed": "Impossibile aggiornare le importazioni recenti. Sono mostrate quelle salvate su questo iPad.",
   "mobileImport.jobUnavailable": "Il server non conserva più lo stato di questa importazione. Controlla gli elementi importati nella destinazione.",
+  "mobileImport.keptKeys": { one: "{count} riga ha mantenuto la sua chiave.", other: "{count} righe hanno mantenuto le loro chiavi." },
+  "mobileImport.keysUnchecked": "Impossibile controllare le chiavi nel file. Riprova.",
   "mobileImport.mapping": "Corrispondenza delle colonne",
   "mobileImport.mappingIgnore": "Salta questa colonna",
   "mobileImport.mappingMatch": "Usa {name} ({type})",
@@ -3343,6 +3345,9 @@ export const it: Catalogue = {
   "mobileForm.newerButton": "Questo pulsante ha impostazioni che questa versione non può modificare. Modificalo nel browser.",
   "mobileForm.unavailable": "La modifica dei moduli non è disponibile per questo database.",
   "mobileForm.tooLarge": "Questo modulo è troppo grande per la sincronizzazione da iPad.",
+  "mobileProperty.numberPerOffline": "Questa numerazione si può cambiare solo con una connessione: il server conta le righe e assegna le chiavi.",
+  "mobileProperty.numberPerFailed": "Impossibile caricare o salvare questa impostazione. Riprova.",
+  "mobileProperty.numberPerUnsure": "Il server non ha risposto, quindi non è certo che sia stata salvata. Salva di nuovo: nulla verrà fatto due volte.",
   "mobileProperty.position": "Posizione nel database",
   "mobileProperty.reorder": "Ordine delle colonne",
   "mobileProperty.unavailable": "Al momento le colonne di questo database non possono essere modificate qui.",
@@ -4338,6 +4343,9 @@ export const it: Catalogue = {
   "automation.creationInterrupted": "Il server è stato riavviato prima del termine di questa automazione. Alcune azioni potrebbero essere già state eseguite.",
 
   // iPad sidebar
+  "mobileItem.looking": "Ricerca di {key}…",
+  "mobileItem.notOnDevice": "Su questo iPad non c’è alcun elemento con questa chiave. Connettiti per cercare anche sul server.",
+  "mobileItem.otherServer": "Questo link appartiene a un server per cui non hai un account su questo iPad.",
   "mobileSearch.offline": "Offline. La ricerca nel testo è limitata ai contenuti scaricati su questo iPad.",
   "mobileSearch.downloadedOnly": "Il testo viene cercato solo nelle pagine scaricate su questo iPad.",
   "mobileSearch.failed": "Impossibile eseguire la ricerca su questo iPad.",

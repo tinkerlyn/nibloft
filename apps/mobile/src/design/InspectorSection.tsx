@@ -6,12 +6,18 @@ import { colors, layout, space, typography } from "./tokens";
 const row = layout.sidebarRow;
 
 /** Use inside the panel's scroll content so long localized headings never displace the list. */
-export function InspectorHeader({ title, symbol }: { title: string; symbol: string }) {
+/** `label`: what VoiceOver says instead of the title. */
+export function InspectorHeader({ title, label, symbol }: { title: string; label?: string; symbol: string }) {
   const { scheme } = useAccountPresentation();
   return (
     <View style={styles.heading}>
       <NativeShellSymbol name={symbol} color={colors.labelSecondary[scheme]} style={styles.icon} />
-      <Text accessibilityRole="header" dynamicTypeRamp={typography.treeHeader.textStyle} style={[styles.title, { color: colors.labelPrimary[scheme] }]}>
+      <Text
+        accessibilityRole="header"
+        accessibilityLabel={label}
+        dynamicTypeRamp={typography.treeHeader.textStyle}
+        style={[styles.title, { color: colors.labelPrimary[scheme] }]}
+      >
         {title}
       </Text>
     </View>

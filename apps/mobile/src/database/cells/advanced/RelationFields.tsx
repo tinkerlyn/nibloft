@@ -3,7 +3,7 @@ import { useAccountPresentation } from "../../../account/preferences/AccountProv
 import type { DatabaseProperty } from "../../../reuse/database";
 import { nativePageId } from "../../../sync/native";
 import { ShellContext } from "../../../shell/context";
-import { normalizeChoice, relationWindowSize, type RelationChoices, type RelationQuery } from "../../model/relationChoices";
+import { choiceNames, normalizeChoice, relationWindowSize, type RelationChoices, type RelationQuery } from "../../model/relationChoices";
 import { AdvancedCellContext } from "./context";
 import { ChoiceRow, EditorButton, EditorInput, EditorText } from "./controls";
 import { linkChoice, linkLimit } from "./registry";
@@ -110,13 +110,14 @@ export function RelationFields({
           <EditorButton label={t("common.remove")} action={t("mobileDatabase.removeItem", { name: title })} onPress={() => choose(id)} />
         </ChoiceRow>
       ))}
-      {existing?.rows.map(({ id, title }) => {
-        const name = title.trim() || untitled;
+      {existing?.rows.map((row) => {
+        const { id } = row;
+        const { title: name, spoken = name } = choiceNames(row, untitled);
         return (
           <ChoiceRow key={id}>
             <EditorButton
               label={name}
-              action={t("table.openRow", { title: name })}
+              action={t("table.openRow", { title: spoken })}
               disabled={!canOpen}
               onPress={() => {
                 if (!context?.model || !shell) return;
@@ -130,7 +131,7 @@ export function RelationFields({
                   .catch(() => undefined);
               }}
             />
-            <EditorButton label={t("common.remove")} action={t("mobileDatabase.removeItem", { name })} onPress={() => choose(id)} />
+            <EditorButton label={t("common.remove")} action={t("mobileDatabase.removeItem", { name: spoken })} onPress={() => choose(id)} />
           </ChoiceRow>
         );
       })}
@@ -139,13 +140,14 @@ export function RelationFields({
       {choices?.rows.length === 0 && <EditorText tone="secondary">{t("cell.noRows")}</EditorText>}
       {choices?.rows
         .filter(({ id }) => !ids.includes(id))
-        .map(({ id, title }) => {
-          const name = title.trim() || untitled;
+        .map((row) => {
+          const { id } = row;
+          const { title: name, spoken = name } = choiceNames(row, untitled);
           return (
             <EditorButton
               key={id}
               label={name}
-              action={t("mobileDatabase.addItem", { name })}
+              action={t("mobileDatabase.addItem", { name: spoken })}
               disabled={full}
               hint={full ? t("mobileDatabase.choiceLimit") : undefined}
               onPress={() => choose(id)}

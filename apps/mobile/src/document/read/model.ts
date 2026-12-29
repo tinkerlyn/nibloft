@@ -3,6 +3,7 @@ import { documentAttachmentId } from "../../downloads/attachment";
 import type { ProseMirrorNode } from "../../reuse/discovery";
 import { emojiIcon } from "../../icons/display";
 import { linkCards, safeHref } from "../../reuse/content";
+import { itemKeyOf } from "../../search/itemLinks";
 
 /**
  * The read-only view model of a Document body: what the reader draws, mapped from the web's TipTap JSON.
@@ -15,8 +16,8 @@ export const blockColors = ["gray", "brown", "orange", "yellow", "green", "blue"
 export type BlockColor = (typeof blockColors)[number];
 export type Align = "left" | "center" | "right" | "justify";
 
-/** Where a link leads: a page of this server, at a block of it if the link names one, or an address the system opens. */
-export type LinkTarget = { kind: "page"; pageId: string; block?: string } | { kind: "web"; href: string };
+/** Where a link leads: a page of this server, at a block of it if the link names one, an item by its key, or an address the system opens. */
+export type LinkTarget = { kind: "page"; pageId: string; block?: string } | { kind: "item"; href: string } | { kind: "web"; href: string };
 
 export type Span =
   | {
@@ -147,6 +148,7 @@ export function linkTarget(href: unknown): LinkTarget | null {
     const block = BLOCK_HASH.exec(safe)?.[1];
     return { kind: "page", pageId: page[1]!.toLowerCase(), ...(block && { block }) };
   }
+  if (itemKeyOf(safe) !== undefined) return { kind: "item", href: safe };
   return /^(?:https?:|mailto:|tel:)/i.test(safe) ? { kind: "web", href: safe } : null;
 }
 

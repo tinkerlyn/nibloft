@@ -8,6 +8,8 @@ import {
   numberFormatOf,
   parseNaturalDate,
   parseNumberInput,
+  rowKeyText,
+  spokenKey,
   tIn,
   valueSchema,
   type CellValue,
@@ -31,7 +33,8 @@ export type CellLabels = {
   related: Record<string, RelatedRow>;
   rollupTargets: Record<string, DatabaseProperty | null>;
 };
-export type CellFormat = CellLabels & Required<DatabaseFormat>;
+/** `spoken`: for VoiceOver, which reads "WEB-12" as "WEB minus 12". */
+export type CellFormat = CellLabels & Required<DatabaseFormat> & { spoken?: boolean };
 
 export function cellFormat(locale: Locale, dateOrder: DateOrder, labels: CellLabels): CellFormat {
   return { ...labels, locale, numberLocale: intlLocale(locale, null), dateLocale: intlLocale(locale, dateOrder) };
@@ -39,6 +42,17 @@ export function cellFormat(locale: Locale, dateOrder: DateOrder, labels: CellLab
 
 export function cellValue(row: ViewRow, prop: DatabaseProperty): CellValue {
   return prop.type === "title" ? row.row.title : (row.row.values[prop.id] ?? null);
+}
+
+export const cellKey = (row: ViewRow, prop: DatabaseProperty) => row.row.keys?.[prop.id];
+
+/** The text of a row's first ID column that has one: WEB-12, TASK-12. */
+export function rowKey(row: ViewRow["row"], properties: readonly DatabaseProperty[]): string {
+  for (const { id, type, config } of properties) {
+    const text = type === "unique_id" && rowKeyText(config, row.values[id], row.keys?.[id]);
+    if (text) return text;
+  }
+  return "";
 }
 
 export function isDateRange(value: CellValue): boolean {
@@ -120,6 +134,8 @@ export function formatCell(
   value: CellValue,
   format: CellFormat,
   account?: Pick<AccountConnection, "identity" | "displayName">,
+  /** The row's key in an ID column (`cellKey`). */
+  key?: string,
 ): string {
   if (value == null) return "";
   switch (prop.type) {
@@ -130,7 +146,17 @@ export function formatCell(
     case "checkbox":
       return value ? "☑" : "☐";
     case "relation":
-      return (value as string[]).map((id) => format.related[id]?.title?.trim() || tIn(format.locale, "common.untitled")).join(", ");
+      return (value as string[])
+        .map((id) => {
+          const row = format.related[id];
+          const rowKey = Object.values(row?.keys ?? {})[0];
+          return [rowKey && (format.spoken ? spokenKey(rowKey) : rowKey), row?.title?.trim() || tIn(format.locale, "common.untitled")].filter(Boolean).join(" ");
+        })
+        .join(", ");
+    case "unique_id": {
+      const text = formatValue(prop, value, format.people, format, key);
+      return format.spoken ? spokenKey(text) : text;
+    }
     case "formula": {
       const result = value as FormulaResult;
       switch (result.kind) {

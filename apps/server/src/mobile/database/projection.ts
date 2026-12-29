@@ -19,6 +19,7 @@ import type { PresentationState } from "@nibloft/shared/presentation";
 import { sql } from "drizzle-orm";
 import {
   canReadAs,
+  type CanRead,
   collectPeople,
   enrichRows,
   listProperties,
@@ -35,14 +36,14 @@ import { computedCells, stampOf } from "../../formula-turns.js";
 import type { DbLike } from "../../db/index.js";
 import { pages } from "../../db/schema.js";
 import { notFound } from "../../http.js";
-import { onlyKeys } from "../../item-keys.js";
+import { formerKeys, onlyKeys } from "../../item-keys.js";
 import { keysFor, namedTargets, narrowedToRow } from "../../narrowing.js";
 import { requirePageRole } from "../../permissions.js";
 import { readsWhole } from "../../presentations.js";
 import { requireDatabase, requireRow } from "../../row-creation.js";
 import { storedPresentation } from "../../stored-presentation.js";
 import { clockProperties } from "./formula-clock.js";
-import { MAX_BYTES, MAX_DATABASES, MAX_PROPERTIES, MAX_RELATION_VALUES, MAX_ROWS, MAX_VIEWS, tooLarge } from "./limits.js";
+import { MAX_BYTES, MAX_DATABASES, MAX_FORMER_PROJECTS, MAX_PROPERTIES, MAX_RELATION_VALUES, MAX_ROWS, MAX_VIEWS, tooLarge } from "./limits.js";
 
 export interface DatabaseSelection {
   databaseId: string;
@@ -227,7 +228,20 @@ export function projectDatabase(
     sourceDetails.set(row.id, references ? { references } : {});
   }
 
-  const canRead = canReadAs(db, userId);
+  const reader = canReadAs(db, userId);
+  // The former projects whose keys this copy gets because its reader may read them. The store checks them again, so that a
+  // key goes when the project does; for more of them than it can keep, no key is sent.
+  const projects = new Set<string>();
+  const canRead: CanRead = Object.assign((id: string) => reader(id), {
+    row: reader.row,
+    grants: reader.grants,
+    page(id: string) {
+      if (projects.has(id)) return true;
+      if (projects.size >= MAX_FORMER_PROJECTS || !reader.page(id)) return false;
+      projects.add(id);
+      return true;
+    },
+  });
   const permissions = new Map(dependencies.map((id) => [id, canRead.grants(id)]));
   const names = new Map(Object.entries(peopleFor(properties, rows)));
   const targets = new Map<string, Target>();
@@ -425,6 +439,13 @@ export function projectDatabase(
     timeZone,
     functions: () => undefined,
   });
+  const former = formerKeys(
+    db,
+    databaseId,
+    published,
+    rows.map(({ id }) => id),
+    canRead,
+  );
   for (const [order, row] of rawRows.entries()) {
     const cached = rows[order]!.values;
     const evaluated = local.rows.get(row.id);
@@ -456,11 +477,13 @@ export function projectDatabase(
       relations.flatMap((p) => ((cached[p.id] as string[] | null) ?? []).map((id) => JSON.stringify(["relatedRow", p.config.databaseId, id]))),
     );
     if (links.size) details.links = [...links].sort();
-    collected.push({ type: "row", after, row, computed });
+    const old = former.get(row.id);
+    collected.push({ type: "row", after, row, computed, ...(old && { formerKeys: old }) });
   }
   return {
     frames: collected,
     permissions,
+    projects,
     locale,
     timeZone,
     evaluatedAt,

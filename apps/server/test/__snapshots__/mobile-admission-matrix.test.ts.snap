@@ -1628,6 +1628,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "GET /api/databases/:id/properties/:propId/numbering": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/databases/:id/properties/:propId/numbering",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+      "target": "self",
+    },
+  },
   "GET /api/forms/:token": {
     "credentials": "legacy",
     "ignoreDeviceBearer": true,
@@ -1655,6 +1671,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "guests": {
         "method": "GET",
         "route": "/api/import/files",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+      "target": "self",
+    },
+  },
+  "GET /api/items/by-key/:key": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/items/by-key/:key",
       },
       "kind": "account",
       "methods": [
@@ -3067,6 +3099,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "POST /api/databases/:id/import/keys": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "POST",
+        "route": "/api/databases/:id/import/keys",
+      },
+      "kind": "account",
+      "methods": [
+        "POST",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
   "POST /api/databases/:id/templates": {
     "credentials": "legacy",
     "device": {
@@ -3999,6 +4047,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "PUT /api/databases/:id/properties/:propId/meaning": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "PUT",
+        "route": "/api/databases/:id/properties/:propId/meaning",
+      },
+      "kind": "account",
+      "methods": [
+        "PUT",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
   "PUT /api/mobile/v1/account/capture-target": {
     "credentials": "device",
     "guests": {
@@ -4384,7 +4448,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/databases/:id/groups",
     "GET /api/databases/:id/presentation",
     "GET /api/databases/:id/properties",
-    "GET /api/databases/:id/properties/:propId/numbering",
     "GET /api/databases/:id/rows/:rowId",
     "GET /api/databases/:id/rows/search",
     "GET /api/events",
@@ -4400,7 +4463,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/inbox",
     "GET /api/inbox/target",
     "GET /api/invitations/:token",
-    "GET /api/items/by-key/:key",
     "GET /api/link-preview",
     "GET /api/machine/v1/accounts",
     "GET /api/machine/v1/accounts/:accountId",
@@ -4527,7 +4589,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/comments/threads/:threadId/resolve",
     "POST /api/databases",
     "POST /api/databases/:id/automations",
-    "POST /api/databases/:id/import/keys",
     "POST /api/databases/:id/presentation/preview",
     "POST /api/databases/:id/properties",
     "POST /api/databases/:id/query",
@@ -4604,7 +4665,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "PUT /api/automations/:id",
     "PUT /api/capture/target",
     "PUT /api/databases/:id/presentation",
-    "PUT /api/databases/:id/properties/:propId/meaning",
     "PUT /api/databases/:id/structure",
     "PUT /api/favorites/:pageId",
     "PUT /api/inbox/target",
@@ -4731,8 +4791,10 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/buttons/public-link",
     "GET /api/capabilities",
     "GET /api/databases/:id/export",
+    "GET /api/databases/:id/properties/:propId/numbering",
     "GET /api/groups",
     "GET /api/import/files",
+    "GET /api/items/by-key/:key",
     "GET /api/mobile/v1/account/browser-sessions",
     "GET /api/mobile/v1/account/capture-target",
     "GET /api/mobile/v1/account/policy",
@@ -4797,6 +4859,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/admin/setup/done",
     "POST /api/auth/me/avatar",
     "POST /api/databases/:id/import",
+    "POST /api/databases/:id/import/keys",
     "POST /api/databases/:id/templates",
     "POST /api/file-pages",
     "POST /api/import/files",
@@ -4852,6 +4915,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "PUT /api/auth/me/sidebar",
     "PUT /api/buttons/public-link",
     "PUT /api/databases/:id/default-template",
+    "PUT /api/databases/:id/properties/:propId/meaning",
     "PUT /api/mobile/v1/account/capture-target",
     "PUT /api/mobile/v1/personal/timer/trackers/:id",
     "PUT /api/pages/:id/group-shares",

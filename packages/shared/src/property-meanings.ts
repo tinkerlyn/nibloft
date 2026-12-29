@@ -134,6 +134,15 @@ export interface UnfitKeys {
   rows: { id: string; title: string; key: string; problem: KeyProblem; trashed?: true }[];
 }
 
+const unfitKeySchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  key: z.string(),
+  problem: z.enum(["format", "taken", "missing"]),
+  trashed: z.literal(true).optional(),
+});
+export const unfitKeysSchema = z.object({ total: z.number().int().positive(), rows: z.array(unfitKeySchema).max(UNFIT_KEYS_MAX) }) satisfies z.ZodType<UnfitKeys>;
+
 /** What "number per project" gives, before it is switched on or as it is. */
 export interface NumberingPreview {
   /** The relation or the key column is gone or no longer fits: the keys there are stay, and new rows get none. */
@@ -150,6 +159,29 @@ export interface NumberingPreview {
   /** Projects in the trash whose keys can't be used. */
   trashed?: UnfitKeys["rows"];
 }
+const count = z.number().int().nonnegative();
+/** The same, for a reader that checks what it gets. */
+export const numberingPreviewSchema = z.object({
+  paused: z.enum(["relation", "key"]).optional(),
+  several: count,
+  total: count,
+  projects: z
+    .array(
+      z.object({
+        id: z.string(),
+        title: z.string(),
+        key: z.string(),
+        items: count,
+        given: count,
+        next: count.optional(),
+        problem: unfitKeySchema.shape.problem.optional(),
+      }),
+    )
+    .max(UNFIT_KEYS_MAX),
+  without: z.object({ items: count, given: count, next: count.optional() }),
+  replacing: z.string().optional(),
+  trashed: z.array(unfitKeySchema).max(UNFIT_KEYS_MAX).optional(),
+}) satisfies z.ZodType<NumberingPreview>;
 
 /** The settings changed in that way only. A package that adds one adds it here. */
 const MEANING_SETTINGS = ["single", "meaning", "numberBy"] as const satisfies readonly (keyof PropertyMeaningSettings)[];

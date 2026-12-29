@@ -3,6 +3,8 @@ import { openBlockers, type DatabaseData, type DatabaseProperty, type DatabaseRo
 import { arrangePage } from "@nibloft/shared/page-arrangement";
 import fastify, { type FastifyInstance, type LightMyRequestResponse } from "fastify";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { timeOrderedId } from "../src/audit.js";
+import { mobileGeneration } from "../src/mobile/commands/generation.js";
 import { getPageRole } from "../src/permissions.js";
 import { Client, makeApp, usePartialDatabases } from "./helpers.js";
 import { collect, deviceDatabase, responsePage } from "./mobile-database-fixture.js";
@@ -783,7 +785,15 @@ describe.each([
         .prepare("SELECT key FROM item_keys WHERE property_id = ? AND page_id = ? AND current = ?")
         .pluck()
         .get(tracker.column.id, id, current) as string;
-    const byKey = (account: Account, key: string) => searched(tracker, account).get(`/api/items/by-key/${key}`);
+    /** By key, in the browser and on the device, which must answer the same. */
+    const byKey = async (account: Account, key: string) => {
+      const url = `/api/items/by-key/${key}`;
+      const answer = await searched(tracker, account).get(url);
+      const device = await app.inject({ method: "GET", url, headers: await tracker.device(account) });
+      withoutTrace(tracker, `${JSON.stringify(device.headers)}\n${device.body}`, `${account}: the device's items by key`);
+      expect([device.statusCode, device.body], `${account}: the device's items by key`).toEqual([answer.statusCode, answer.body]);
+      return answer;
+    };
     /** The answer as it is, to compare with that of a key that never existed. */
     const asked = async (account: Account, key: string) => {
       const { statusCode, body } = await byKey(account, key);
@@ -1109,6 +1119,14 @@ describe.each([
       };
     };
 
+    /** Those the iPad app asks as they are (mobile/parity/content-admin). */
+    const onDevices = new Set([
+      "POST /api/databases/:id/import",
+      "POST /api/databases/:id/import/keys",
+      "GET /api/databases/:id/properties/:propId/numbering",
+      "PUT /api/databases/:id/properties/:propId/meaning",
+    ]);
+
     it("answers every route about the database like one that doesn't exist", async () => {
       // Those about single rows ask for the rights on each row.
       const single = [
@@ -1126,6 +1144,11 @@ describe.each([
           const answer = await searched(tracker, account).request(method, url, body);
           const invented = await tracker.client[account].request(method, unknown[i]![0], unknown[i]![1]);
           expect([answer.statusCode, answer.body], `${account}: ${route}`).toEqual([404, invented.body]);
+          if (!onDevices.has(route)) continue;
+          const payload = body === undefined ? {} : { payload: body as object };
+          const headers = { ...(await tracker.device(account)), "idempotency-key": timeOrderedId(), "x-nibloft-generation": mobileGeneration(app.db) };
+          const device = await app.inject({ method: method as "GET", url, headers, ...payload });
+          expect([device.statusCode, device.body], `${account}'s device: ${route}`).toEqual([404, invented.body]);
         }
     });
 

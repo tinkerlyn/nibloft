@@ -243,6 +243,7 @@ async function accountEngine(identity: AccountIdentity, slot: Slot): Promise<Syn
       },
       plugins: () => pluginsForProfile(connection.getSnapshot().profiles.find(({ profile }) => profileKey(profile) === profileKey(identity))),
       cellDraft: nativeCellDrafts(replica, canRead),
+      newId: newUuid,
     });
   }
   return slot.engine;

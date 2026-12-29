@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { TimerProvider } from "../plugins/timer/core/TimerProvider";
 import { RecoveryPresenter } from "../account/recovery/RecoveryPresenter";
 import { resolveAlias } from "./aliases";
+import { Alert } from "react-native";
+import { accountKey } from "../connection/types";
 import { ThemedStatusBar } from "./ThemedStatusBar";
 import { AccountProvider, useAccountPreferences, useAccountPresentation } from "../account/preferences/AccountProvider";
 import { AccountScreen } from "../account/preferences/AccountScreen";
@@ -31,6 +33,8 @@ import { authLinking, authSimulatorMode, SignInRoute } from "../auth/mobileAuth"
 import { connection } from "../connection/runtime";
 import { NotificationInbox } from "../notifications/NotificationInbox";
 import { acceptsNotificationLink, queueNotificationTarget, setNotificationNotice } from "../notifications/navigation";
+import { itemAddress } from "../search/itemLinks";
+import { dispatchLink } from "../connection/links";
 import { startNotifications, subscribeNotificationTaps } from "../notifications/runtime";
 import { BrowserAuthCheckScreen } from "../auth/BrowserAuthCheckScreen";
 import "../scenes/accounts";
@@ -61,9 +65,28 @@ const withAliases = <Linking extends object>(linking: Linking) => ({
   getStateFromPath: (path: string, options: Parameters<typeof getStateFromPath>[1]) => getStateFromPath(resolveAlias(path), options),
 });
 
+/** Takes the addresses of items (nibloft://item/WEB-12) out of what the router reads. */
+const withItems = <Linking extends Pick<typeof authLinking, "getInitialURL" | "subscribe">>(linking: Linking, open: (address: string) => void) => ({
+  ...linking,
+  async getInitialURL() {
+    const url = await linking.getInitialURL();
+    const address = url && itemAddress(url);
+    if (!address) return url;
+    open(address);
+    return undefined;
+  },
+  subscribe: (listener: (url: string) => void) =>
+    linking.subscribe((url) => {
+      const address = itemAddress(url);
+      if (address) open(address);
+      else listener(url);
+    }),
+});
+
 function AccountNavigation({ fixtureScheme }: { fixtureScheme?: string }) {
   const { scheme } = useAccountPresentation();
-  const { select } = useAccountPreferences();
+  const { select, account } = useAccountPreferences();
+  const { t } = useAccountPresentation();
   const navigation = useNavigationContainerRef<StaticParamList<typeof RootStack>>();
   const [ready, setReady] = useState(false);
   useEffect(startNotifications, []);
@@ -83,12 +106,34 @@ function AccountNavigation({ fixtureScheme }: { fixtureScheme?: string }) {
       }
     });
   }, [ready, select, navigation]);
+  // An address with the key of an item isn't a screen: the window of its account opens it, as it opens a notification's page.
+  const [item, setItem] = useState<string>();
+  const [linking] = useState(() => withItems(withAliases(fixtureScheme ? { ...authLinking, prefixes: [fixtureScheme] } : authLinking), setItem));
+  const current = account?.identity;
+  useEffect(() => {
+    if (!ready || !item) return;
+    let to = current;
+    if (!item.startsWith("/")) {
+      const { profiles, accounts } = connection.getSnapshot();
+      const found = dispatchLink(item, profiles, accounts);
+      const candidates = found.kind === "account" ? [found.account] : found.kind === "ambiguous" ? found.accounts : [];
+      to = candidates.find((candidate) => current && accountKey(candidate) === accountKey(current)) ?? candidates[0];
+      if (!to && accounts.length) Alert.alert(t("page.notFound"), t("mobileItem.otherServer"));
+    }
+    // Signed out: it waits for the account that signs in.
+    if (!to && item.startsWith("/")) return;
+    setItem(undefined);
+    if (!to) return;
+    select(to);
+    queueNotificationTarget({ account: to, destination: { item } });
+    navigation.navigate("Home");
+  }, [ready, item, current, select, navigation, t]);
   const base = scheme === "dark" ? DarkTheme : DefaultTheme;
   return (
     <Navigation
       ref={navigation}
       onReady={() => setReady(true)}
-      linking={withAliases(fixtureScheme ? { ...authLinking, prefixes: [fixtureScheme] } : authLinking)}
+      linking={linking}
       theme={{
         ...base,
         colors: {
