@@ -3,7 +3,7 @@
 **Work in progress: filled in as the packages land.** Nibloft is getting what a tracker for projects needs: keys such as
 `WEB-12`, page layouts, links between items, an activity list, projects shared on their own. That is built in many
 packages, several of which change the same format. This page fixes those formats before anything is built on them.
-**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C1.3, C1.6, C2.1, C2.2, C18.7, C21, C28.1, C28.2.
+**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C1.3, C1.6, C2.1, C2.2, C9.1, C18.7, C21, C22, C28.1, C28.2.
 
 Codes such as C20 are the names of packages in the plan for this work, which isn't part of the repository. A
 **Decision** is a point the plan left open, or where the code or a limit speaks against the plan; the reason stands
@@ -15,6 +15,7 @@ with it. A package that has to deviate changes this page in the same pull reques
 - [The presentation document](#the-presentation-document)
 - [Row keys](#row-keys)
 - [The change record and events](#the-change-record-and-events)
+- [Writing a handler](#writing-a-handler)
 - [The filter tree](#the-filter-tree)
 - [Device frames and commands](#device-frames-and-commands)
 - [Access to rows](#access-to-rows)
@@ -28,7 +29,7 @@ with it. A package that has to deviate changes this page in the same pull reques
 | Options for some rows only | `packages/shared/src/when-schema.ts`, `offered-options.ts` | the option, in the column's settings |
 | Presentation document | `@nibloft/shared/presentation` | table `database_presentations` |
 | Row keys | `@nibloft/shared/row-keys` | tables `id_counters` and `item_keys` (C1.1) |
-| Change record and events | `@nibloft/shared/row-events` | tables `row_changes` (C9.1) and `events` (C22) |
+| Change record and events | `@nibloft/shared/row-events` | tables `row_changes` (C9.1), `events` and `event_deliveries` (C22) |
 | Filter tree | `@nibloft/shared/filter-tree` | the view's settings, `database_views.config` |
 
 - **An unknown field is refused, not dropped.** A field that is silently dropped is lost at the next save. The one
@@ -659,18 +660,22 @@ relation the other database. **Never the title of a row or the name of a person.
   transaction: a short look at the change and its own tables, nothing outside, no code of third-party plugins.
 - `snapshot` holds the columns that handlers named, only for the row changed directly and never for the other side of
   a link.
-- `event_deliveries` has one line per event and interested handler: waiting, taken until, attempts, next try, done,
-  given up, and `decision`: what the handler decided when the change was written, for example the automations that
-  apply, with their versions (C16.1). A worker takes a line for a limited time. If the server stops, the line is taken
-  again.
+- `event_deliveries` has one line per event and interested handler: `state` (waiting, done, given up), `attempts`,
+  `next_at` (from when on it may be taken: at once, after a failure, or when the time of the attempt under way is over),
+  `effects`, `error`, and `decision`: what the handler decided when the change was written, for example the automations
+  that apply, with their versions (C16.1). A worker takes a line for a limited time. If the server stops, the line is
+  taken again.
 - So a handler runs **at least once**. One that changes Nibloft stores its effect key in the same transaction and
-  does nothing the second time. The key is the event's `id`, the handler's name and, where one event starts several
-  things, the name of each: every automation has a key of its own. A handler that calls something outside must bear a
-  repetition.
-- Ten attempts, then the line is given up and listed for administrators. A failing handler delays no other.
-- Events of one row arrive in their order; different rows don't wait for each other.
-- What a handler writes is an operation of its own, with the depth of its event plus one and `causeId` = `changeId`.
-- Finished events are deleted after 14 days, given-up ones after 90. The history limit doesn't touch them.
+  does nothing the second time. The keys are in `effects` of its line, so each is the event, the handler, and a name for
+  what was done: every automation has a name of its own. A handler that calls something outside must bear a repetition.
+- Ten attempts within a day (after 10 s, 1, 5 and 30 minutes, 1, 2, 4, 8 and 8 hours), then the line is given up and
+  listed for administrators. A failing handler delays no other.
+- Events of one row arrive in their order; different rows don't wait for each other. So while one attempt waits for the
+  next, the later events of the same row wait too, for that handler only.
+- What a handler writes is an operation of its own, with the depth of its event plus one and `causeId` = `changeId`. A
+  change with a depth of 5 is offered to nobody (`MAX_EVENT_DEPTH`).
+- Finished events are deleted after 14 days, given-up ones after 90. The history limit doesn't touch them. A row that is
+  deleted for good takes its events with it, waiting ones too.
 - **The two tables hold other events too**, with content of their own and not this shape: comments (C10.1), also those on
   plain pages, and work from outside (GitHub, P6.2). So the tables don't require a database, a row or a line of the
   record.
@@ -702,14 +707,17 @@ relation the other database. **Never the title of a row or the name of a person.
 the record, which is kept for years; waiting events are converted or read in both forms.
 
 **Copies and files.** Never copied or exported: a copy starts with `row.created`, source `copy`. A backup of an account
-or a team (SCOPED-BACKUPS.md) doesn't have the record either. A backup of the instance contains both tables. What happens to waiting events after it is restored is left to C22: inside Nibloft the
-effect keys are restored with them, but an e-mail or a web request would go out a second time. Proposal: a restore gives
-up all waiting deliveries that go outside and lists them for administrators.
+or a team (SCOPED-BACKUPS.md) doesn't have the record or the events either. A backup of the instance contains all of it.
+After it is restored, waiting deliveries inside Nibloft go on: what they had done came back with them. Those that go
+outside may have gone out since, so they are given up and listed for administrators, in the transaction that gives the
+sync a new incarnation at the first start (`mobile/changes/generation.ts`). That is also when the server knows of a restore:
+from a mark in the backup, or because the database is older than the file beside it says. It can't know if the whole
+data folder was rolled back; then `NIBLOFT_ROTATE_SYNC_INCARNATION=1` tells it (DEPLOYMENT.md).
 
 **Partial readers.** Nobody gets a line or an event as it is. An activity list is made for its reader: the role on the
 row; nothing before `historyStart`; each related row checked by itself. What they can't read is left out, an entry with
 nothing left isn't sent, and the line of a move doesn't name the former project. A target that no longer exists is
-shown to whole readers only. For events, rights are checked at delivery, on the row as it is then. An earlier state is
+shown to whole readers only. For events, rights are checked at delivery, on the row as it is then (`forPerson`). An earlier state is
 calculated on the server only and never sent.
 
 **iPad.** Gets neither. Its commands are recorded like changes on the web, with the source `ipad`. It loads the
@@ -719,11 +727,105 @@ activity list online.
 `change-context.ts` (who and by what) on the server. Announced so far are changes of cells and titles, new rows, CSV
 imports and "one entry only" on every way, automations, buttons, forms, recurring templates, plugins, the timer and every command of the
 iPad. The rest, for example trash, restore, copies, moves, changed columns and other imports on the web, is still left
-to the net (C9.4).
+to the net (C9.4), **and so makes no event**. The delivery of events, since C22: `event-handlers.ts` (the question),
+`event-delivery.ts` (the worker, cleaning, the list of what was given up), `event-readers.ts` (what a person may know). No
+handler is registered yet.
 
 **Filled in by** C9.1 (table, `recordChanges`, everyday ways of writing, the net), C22 (events, delivery), C9.2 (the
 list), C9.3 (time in status), C10.1 (watching), C9.4 (all other ways of writing), E3.1 (space features), C16.1
 (automations).
+
+## Writing a handler
+
+A handler is what reacts to changes: notices, automations, web requests. It is code of this repository, registered once
+when the server is built (`app.ts`):
+
+```ts
+app.eventDelivery.register<{ watchers: string[] }>({
+  name: "notices", // stored with each line: never rename it, never reuse it
+  label: () => t("notices.title"), // what administrators read when a delivery was given up
+  reach: "inside", // "outside": an e-mail, a web request
+  rows: (tx) => {
+    // Once for each operation: what all its rows have in common.
+    const watched = watchersByRow(tx);
+    // Once for each changed row. null: no.
+    return (change) => {
+      const watchers = watched(change.rowId);
+      return watchers.length ? { decision: { watchers }, snapshot: [] } : null;
+    };
+  },
+  deliver: ({ event, decision, once, forPerson }) => {
+    for (const userId of decision.watchers)
+      once(`notice ${userId}`, (tx) => {
+        const theirs = forPerson(userId);
+        if (theirs) insertNotice(tx, theirs);
+      });
+  },
+});
+```
+
+**The question** (`rows`) runs in the transaction of the person's change, for every change of every database.
+
+- Short: a look at the change and at tables of its own. It calls nothing outside and changes no row. If it throws, that is
+  logged, the change goes through, and the handler gets no event.
+- `change` has the fields of the record, with `cells` in full, and `before` and `after`: all stored cells of the row, the
+  title too. Those two are read when they are asked for, so look at `kind`, `source`, `depth`, `databaseId` and `cells`
+  first. A new row has no `cells` and no `before`: look at `after`.
+- An operation can have thousands of rows. What is the same for all of them belongs in the outer function.
+- `decision` is JSON and comes back at the delivery, perhaps after an update of the server: read it as something an
+  earlier version may have written. What needs a value of now belongs in it. Conditions are checked here, with
+  `before` and `after`, not later.
+- `snapshot` names columns whose value is kept with the event. The handler gets the columns it named, not those of others.
+  A row with the source `other_side` never has one.
+- *What isn't a change of a row* is announced by whoever writes it, in its transaction:
+  `announceEvent(tx, { kind: "comment.created", pageId, actorId, content: { commentId } })`, and asked about through
+  `others` instead of `rows`. `content` holds ids, no texts of others and no titles. `order` puts events in a row that belong
+  together without a page. Pass `depth` on if a handler announces it.
+
+**The delivery** (`deliver`) runs later, outside the request, with nobody signed in and no language set.
+
+- *Inside Nibloft*, every change goes through `once(effect, (tx) => …)`. The change and the name of the effect are one
+  transaction, so it is made once however often the handler runs. `write` can't wait for anything. Where the transaction is
+  somebody else's, `claim(tx, effect)` does the same: false means it was done before.
+- *Changes of rows* also say where they come from: `recordChanges(tx, delivery.context("automation", actorId, executor),
+  () => …)` inside `once`. That sets depth and cause. For requests to the server's own API give `depth` and `causeId` of that
+  context to `withChangeOrigin`.
+- *Outside*: say `reach: "outside"`, and give the receiver `key`. It is the same at each attempt and never that of another
+  delivery. A handler does one or the other: one that changes Nibloft **and** calls something outside would repeat the call
+  whenever a later step fails. Let it announce an event of its own inside `once`, and let a second handler, outside, send it.
+  Then each request has its own ten attempts, and a target that is down holds up neither the automation nor other targets.
+- *A failure* is thrown. The next attempt comes by itself. `signal` ends when the time of the attempt is over (`seconds`, 60 if
+  not said): give it to `fetch`. An error is kept for administrators as its kind only (`TypeError`), because its text may
+  quote a cell. To tell them more, throw a `DeliveryError`, whose text is shown as it is and must hold nothing of a cell, a
+  title or an address. What can never succeed isn't a failure: return.
+- *Several rows at once* (`parallel`, 4 if not said), so a slow answer for one row doesn't hold up another.
+
+**Rights.** `event` says only which page, when, by whom. What the event holds comes in two ways:
+
+- `forPerson(userId)` gives what this person may know **now**, or null: no role on the item any more, account disabled, item in
+  the trash, from before `historyStart`, or nothing left that they may see. Hidden columns, related rows they can't read and
+  names of options they aren't sent are gone. Whatever writes to a person (notice, e-mail, push) takes its result, the type
+  `PersonalEvent`, and never the event. Of something that isn't a change of a row it says that it happened, without the
+  content: read what the ids name with that person's rights. Call it as late as possible, inside `once`.
+- `unfiltered()` gives everything, whoever may read it. It is for work that nobody is shown and whose rights are checked
+  elsewhere, such as an automation, which asks for the role of its owner.
+
+The tables are never sent to a client. The one exception is the list for administrators (`/api/admin/event-deliveries`, in
+Administration › Activity log while there is something in it): the handler's label, times, attempts and the reason, without the
+row and without anything of a cell.
+
+**Tests.** `await app.eventDelivery.idle()` looks for work and resolves when none is due. To be past a wait:
+`UPDATE event_deliveries SET next_at = 0 WHERE state = 'waiting'`. `test/event-delivery.test.ts` has examples of each rule here.
+
+**Decisions**
+
+- *One time for "taken until" and "next try"* (`next_at`): both say from when on the line may be taken.
+- *Effect keys are on the line, not in a table of their own*: they are needed exactly as long as it is.
+- *A given-up line lets the next events of its row through.* An administrator who tries it again later accepts that it comes
+  after them.
+- *Outside work caused by inside work after a restore isn't caught*: an automation that was waiting when the backup was made
+  runs again and announces its web request again. Its `key` is a new one. A receiver that must not see that twice needs an
+  identification made from the first event, in `content`.
 
 ## The filter tree
 

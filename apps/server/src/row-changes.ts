@@ -11,6 +11,7 @@ import {
 import type Database from "better-sqlite3";
 import { sql } from "drizzle-orm";
 import type { DbLike } from "./db/index.js";
+import { eventHandlers } from "./event-handlers.js";
 
 /**
  * The change record of database rows: who changed what, by which way, one line per changed row and operation. The rules
@@ -21,6 +22,8 @@ import type { DbLike } from "./db/index.js";
  * row is then. So several writes to a cell are one entry, and what was rolled back in between leaves nothing.
  *
  * What is written outside an operation is caught by the net: triggers in SQL alone, which know no person and no source.
+ *
+ * Then each changed row is offered to the event handlers (event-handlers.ts).
  *
  * Reading the record: row-change-log.ts. The context of a request: change-context.ts.
  */
@@ -38,6 +41,7 @@ interface Recorder {
 }
 interface Operation {
   recorder: Recorder;
+  tx: DbLike;
   context: ChangeContext;
   /** That of the context, or of what the server is tidying up at the moment. */
   source: ChangeSource;
@@ -71,7 +75,7 @@ export function recordChanges<T>(tx: DbLike, context: ChangeContext, run: () => 
   if (current?.recorder === recorder) return run();
   return recorder.client.transaction(() => {
     const outer = current;
-    const operation: Operation = { recorder, context, source: context.source, rows: new Map() };
+    const operation: Operation = { recorder, tx, context, source: context.source, rows: new Map() };
     current = operation;
     try {
       const result = run();
@@ -108,8 +112,8 @@ const shortened = (value: unknown) => {
 const idsIn = (list: unknown[]) => [...new Set(list.map((entry) => (typeof entry === "string" ? entry : String((entry as { id?: unknown } | null)?.id))))];
 const isListOrEmpty = (value: unknown): value is unknown[] | null => value === null || Array.isArray(value);
 
-/** `[before, after]` as the record keeps it: of lists the ids removed and added. Null: nothing changed. */
-export function cellChange(before: unknown = null, after: unknown = null): [unknown, unknown] | null {
+/** `[before, after]` with texts in full: of lists the ids removed and added. Null: nothing changed. */
+function fullChange(before: unknown = null, after: unknown = null): [unknown, unknown] | null {
   if (isListOrEmpty(before) && isListOrEmpty(after)) {
     const [was, is] = [idsIn(before ?? []), idsIn(after ?? [])];
     const [wasSet, isSet] = [new Set(was), new Set(is)];
@@ -117,7 +121,13 @@ export function cellChange(before: unknown = null, after: unknown = null): [unkn
     return removed.length || added.length ? [removed, added] : null;
   }
   if (before === after || JSON.stringify(before) === JSON.stringify(after)) return null;
-  return [shortened(before), shortened(after)];
+  return [before, after];
+}
+
+/** The same as the record keeps it: of a long text its length. */
+export function cellChange(before?: unknown, after?: unknown): [unknown, unknown] | null {
+  const change = fullChange(before, after);
+  return change && [shortened(change[0]), shortened(change[1])];
 }
 
 function prepareWriter(client: Database.Database) {
@@ -133,8 +143,11 @@ function prepareWriter(client: Database.Database) {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
-  return ({ context, rows }: Operation) => {
+  const handlers = eventHandlers(client);
+
+  return ({ tx, context, rows }: Operation) => {
     if (!rows.size) return;
+    const offer = handlers.askAboutRows(tx, context.depth);
     const { operationId, depth, causeId, actorId, executor } = context;
     const at = Date.now();
     const operation = operationBytes(operationId);
@@ -157,7 +170,7 @@ function prepareWriter(client: Database.Database) {
     };
     /** With what the ids meant at this moment, so that the entry still reads well when a column or an option is gone. */
     const labelled = (id: string, before: unknown, after: unknown): CellChange | null => {
-      const change = cellChange(before, after);
+      const change = fullChange(before, after);
       const column = change && columnOf(id);
       if (!column) return change as CellChange | null;
       const names: Record<string, string> = {};
@@ -182,6 +195,14 @@ function prepareWriter(client: Database.Database) {
       ] as CellChange;
     };
 
+    const titles = new Map<string | null, string>();
+    const titleOf = (databaseId: string | null) => {
+      let id = titles.get(databaseId);
+      if (id === undefined) titles.set(databaseId, (id = readTitleColumn.get(databaseId) ?? "title"));
+      return id;
+    };
+    const cellsOf = ({ title, props, databaseId }: RowState): Cells => ({ ...(JSON.parse(props ?? "{}") as Cells), [titleOf(databaseId)]: title });
+
     for (const [rowId, { before, source }] of rows) {
       const after = readRow.get(rowId);
       // Deleted for good, or rolled back.
@@ -194,7 +215,7 @@ function prepareWriter(client: Database.Database) {
         else if ((before.deletedAt === null) !== (after.deletedAt === null)) kind = after.deletedAt === null ? "row.restored" : "row.trashed";
         const changed: [string, CellChange][] = [];
         if (before.title !== after.title) {
-          const id = readTitleColumn.get(after.databaseId) ?? "title";
+          const id = titleOf(after.databaseId);
           changed.push([id, labelled(id, before.title, after.title)!]);
         }
         if (before.props !== after.props) {
@@ -207,7 +228,26 @@ function prepareWriter(client: Database.Database) {
         if (changed.length) cells = Object.fromEntries(changed);
         else if (kind === "row.changed") continue;
       }
-      insert.run(at, operation, kindNumber(kind), sourceNumber(source), depth, causeId, actorId, by, after.databaseId, rowId, cells && JSON.stringify(cells));
+      const kept = cells && Object.fromEntries(Object.entries(cells).map(([id, [was, is, ...labels]]) => [id, [shortened(was), shortened(is), ...labels]]));
+      const line = insert.run(at, operation, kindNumber(kind), sourceNumber(source), depth, causeId, actorId, by, after.databaseId, rowId, kept && JSON.stringify(kept));
+      if (!offer) continue;
+      let [all, earlier]: [Cells | undefined, Cells | undefined] = [undefined, undefined];
+      offer({
+        ...context,
+        source,
+        changeId: Number(line.lastInsertRowid),
+        at,
+        kind,
+        databaseId: after.databaseId,
+        rowId,
+        cells,
+        get before() {
+          return before && (earlier ??= cellsOf(before));
+        },
+        get after() {
+          return (all ??= cellsOf(after));
+        },
+      });
     }
   };
 }

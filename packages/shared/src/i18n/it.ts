@@ -1078,6 +1078,17 @@ export const it: Catalogue = {
   "lock.unlockDatabase": "Sblocca il database",
   "lock.unlockHint": "Bloccata contro modifiche accidentali. Fai clic per sbloccare.",
   "lock.unlockPage": "Sblocca la pagina",
+  "deliveries.attempts": { one: "{count} tentativo", other: "{count} tentativi" },
+  "deliveries.change": "modifica del {time}",
+  "deliveries.dismiss": "Ignora",
+  "deliveries.help":
+    "Queste reazioni a una modifica, come avvisi o richieste web, non sono avvenute: Nibloft ha provato più volte e poi ha rinunciato. Si possono riprovare una volta risolta la causa, oppure ignorare. Dopo 90 giorni vengono eliminate.",
+  "deliveries.reason.interrupted": "Il server si è fermato durante ogni tentativo.",
+  "deliveries.reason.no_handler": "Questa versione di Nibloft non ha più la parte che doveva occuparsene.",
+  "deliveries.reason.restored":
+    "Era ancora in attesa quando è stato creato il backup ripristinato. Potrebbe essere stata inviata nel frattempo, quindi non è stata inviata di nuovo.",
+  "deliveries.reason.timeout": "Ci è voluto troppo tempo.",
+  "deliveries.title": "Non consegnato",
   "dependencies.blocked": "Bloccata da {names}",
   "dependencies.blockedByColumn": "Bloccata da",
   "dependencies.blocksColumn": "Blocca",

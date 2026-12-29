@@ -1080,6 +1080,17 @@ export const fr: Messages = {
   "lock.unlockDatabase": "Déverrouiller la base",
   "lock.unlockHint": "Verrouillée contre les modifications par erreur. Cliquer pour déverrouiller.",
   "lock.unlockPage": "Déverrouiller la page",
+  "deliveries.attempts": { one: "{count} tentative", other: "{count} tentatives" },
+  "deliveries.change": "modification du {time}",
+  "deliveries.dismiss": "Ignorer",
+  "deliveries.help":
+    "Ces réactions à une modification, par exemple des notifications ou des requêtes web, n'ont pas eu lieu : Nibloft a essayé plusieurs fois, puis a abandonné. Relancez-les une fois la cause corrigée, ou ignorez-les. Elles sont supprimées après 90 jours.",
+  "deliveries.reason.interrupted": "Le serveur s'est arrêté pendant chaque tentative.",
+  "deliveries.reason.no_handler": "Cette version de Nibloft n'a plus l'élément qui devait s'en charger.",
+  "deliveries.reason.restored":
+    "Elle attendait encore quand la sauvegarde restaurée a été faite. Elle a pu être envoyée depuis : elle n'a donc pas été renvoyée.",
+  "deliveries.reason.timeout": "Cela a pris trop de temps.",
+  "deliveries.title": "Non transmis",
   "dependencies.blocked": "Bloquée par {names}",
   "dependencies.blockedByColumn": "Bloqué par",
   "dependencies.blocksColumn": "Bloque",

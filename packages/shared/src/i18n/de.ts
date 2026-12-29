@@ -1084,6 +1084,17 @@ export const de: Catalogue = {
   "lock.unlockDatabase": "Datenbank entsperren",
   "lock.unlockHint": "Gegen versehentliche Änderungen gesperrt. Zum Entsperren klicken.",
   "lock.unlockPage": "Seite entsperren",
+  "deliveries.attempts": { one: "{count} Versuch", other: "{count} Versuche" },
+  "deliveries.change": "Änderung vom {time}",
+  "deliveries.dismiss": "Verwerfen",
+  "deliveries.help":
+    "Diese Reaktionen auf eine Änderung, zum Beispiel Benachrichtigungen oder Web-Anfragen, sind ausgeblieben: Nibloft hat es mehrmals versucht und dann aufgegeben. Sie lassen sich erneut versuchen, sobald die Ursache behoben ist, oder verwerfen. Nach 90 Tagen werden sie gelöscht.",
+  "deliveries.reason.interrupted": "Der Server wurde bei jedem Versuch angehalten.",
+  "deliveries.reason.no_handler": "Diese Version von Nibloft hat den Teil nicht mehr, der das erledigen sollte.",
+  "deliveries.reason.restored":
+    "Sie wartete noch, als die wiederhergestellte Sicherung erstellt wurde. Vielleicht wurde sie seitdem gesendet, deshalb wurde sie nicht noch einmal gesendet.",
+  "deliveries.reason.timeout": "Es hat zu lange gedauert.",
+  "deliveries.title": "Nicht zugestellt",
   "dependencies.blocked": "Blockiert durch {names}",
   "dependencies.blockedByColumn": "Blockiert durch",
   "dependencies.blocksColumn": "Blockiert andere",

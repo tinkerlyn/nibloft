@@ -920,6 +920,70 @@ export const rowChangeStarts = sqliteTable("row_change_starts", {
   since: integer("since").notNull(),
 });
 
+/**
+ * What happened, for the handlers that wanted to know of it when it was written (event-handlers.ts). Not every change has
+ * one, and it goes soon after. It holds values of cells, long texts in full: nobody is sent it as it is.
+ */
+export const events = sqliteTable(
+  "events",
+  {
+    /** Never given again: with the handler's name it is the key of what the handler did. */
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    at: integer("at").notNull(),
+    /** `row.changed` and the like (row-events.ts), or a name of its own for what isn't a change of a row. */
+    kind: text("kind").notNull(),
+    /** The row or page it is about, if there is one. Deleted for good, it takes its events with it. */
+    pageId: text("page_id").references(() => pages.id, { onDelete: "cascade" }),
+    actorId: text("actor_id").references(() => users.id, { onDelete: "set null" }),
+    /** 0: a person's action. What a handler writes has one more. */
+    depth: integer("depth").notNull(),
+    /** The line of the change record, if there is one. It may be gone before the event is. */
+    changeId: integer("change_id"),
+    /** JSON: the rest of a change of a row, or what the kind says. */
+    content: text("content").notNull(),
+  },
+  (t) => [index("events_page").on(t.pageId)],
+);
+
+/** One line for each event and handler that wanted it (event-delivery.ts). */
+export const eventDeliveries = sqliteTable(
+  "event_deliveries",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    eventId: integer("event_id")
+      .notNull()
+      .references(() => events.id, { onDelete: "cascade" }),
+    handler: text("handler").notNull(),
+    /** Lines of one handler with the same text here are delivered one after the other: the id of the row. */
+    stream: text("stream").notNull(),
+    /** Whether the handler reaches outside Nibloft, where nothing prevents a second time. */
+    outside: integer("outside", { mode: "boolean" }).notNull(),
+    state: text("state", { enum: ["waiting", "done", "given_up"] })
+      .notNull()
+      .default("waiting"),
+    /** While it waits, from when on it may be taken: at once, after a failure, or when the time of the attempt under way is over. */
+    nextAt: integer("next_at").notNull(),
+    /** How often it was taken. */
+    attempts: integer("attempts").notNull().default(0),
+    /** JSON: what the handler decided when the event was written. */
+    decision: text("decision").notNull(),
+    /** JSON: the columns it asked for, of those in the event's snapshot. */
+    columns: text("columns"),
+    /** JSON: the names of what it has already done in Nibloft, each stored together with the change itself. */
+    effects: text("effects").notNull().default("[]"),
+    /** Why the last attempt failed, in words that hold nothing of a cell. */
+    error: text("error"),
+    /** When it was done or given up. */
+    finishedAt: integer("finished_at"),
+  },
+  (t) => [
+    uniqueIndex("event_deliveries_event").on(t.eventId, t.handler),
+    index("event_deliveries_due").on(t.handler, t.nextAt).where(sql`${t.state} = 'waiting'`),
+    index("event_deliveries_stream").on(t.handler, t.stream, t.eventId).where(sql`${t.state} = 'waiting'`),
+    index("event_deliveries_finished").on(t.state, t.finishedAt).where(sql`${t.state} <> 'waiting'`),
+  ],
+);
+
 export const databaseViews = sqliteTable(
   "database_views",
   {

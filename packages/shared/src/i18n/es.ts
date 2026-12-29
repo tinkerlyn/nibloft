@@ -1079,6 +1079,17 @@ export const es: Catalogue = {
   "lock.unlockDatabase": "Desbloquear la base de datos",
   "lock.unlockHint": "Bloqueada contra cambios accidentales. Haz clic para desbloquear.",
   "lock.unlockPage": "Desbloquear la página",
+  "deliveries.attempts": { one: "{count} intento", other: "{count} intentos" },
+  "deliveries.change": "cambio del {time}",
+  "deliveries.dismiss": "Descartar",
+  "deliveries.help":
+    "Estas reacciones a un cambio, como avisos o solicitudes web, no se produjeron: Nibloft lo intentó varias veces y luego desistió. Se pueden volver a intentar cuando se haya corregido la causa, o descartar. Se eliminan a los 90 días.",
+  "deliveries.reason.interrupted": "El servidor se detuvo durante cada intento.",
+  "deliveries.reason.no_handler": "Esta versión de Nibloft ya no tiene la parte que debía encargarse de esto.",
+  "deliveries.reason.restored":
+    "Seguía en espera cuando se hizo la copia de seguridad restaurada. Es posible que se haya enviado desde entonces, así que no se volvió a enviar.",
+  "deliveries.reason.timeout": "Tardó demasiado.",
+  "deliveries.title": "Sin entregar",
   "dependencies.blocked": "Bloqueada por {names}",
   "dependencies.blockedByColumn": "Bloqueada por",
   "dependencies.blocksColumn": "Bloquea a",

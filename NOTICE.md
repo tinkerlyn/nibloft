@@ -212,3 +212,5 @@ Newest last. Keep this list up to date with each significant change.
   answered as a conflict each time.
 - 2026-12-29: the iPad app offers the options of an item's project, also offline: in pickers, filters, boards and new items; and
   sets in a column's settings what an option is offered for.
+- 2026-12-29: the server can deliver changes to what reacts to them, once and in order, also after a restart. What it gave up
+  is listed for administrators. Nothing uses it yet.
