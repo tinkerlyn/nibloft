@@ -1,4 +1,4 @@
-import { subItemProps, type OrderStep, type CellValue, type DatabaseProperty, type DatabaseRow } from "../reuse/database";
+import { subItemProps, type LinkChange, type OrderStep, type CellValue, type DatabaseProperty, type DatabaseRow } from "../reuse/database";
 import type { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { pageTypeGlyph } from "../design/tokens";
 import type { NativeMenuItem } from "../../modules/popover";
@@ -25,6 +25,7 @@ export type RowActions = {
     expected?: CellValue,
     relatedRows?: readonly RelatedRowDraft[],
     live?: CellValue,
+    links?: LinkChange,
   ): Promise<void>;
   canEdit(rowId: string): boolean;
   duplicate?: (row: DatabaseRow) => (() => void) | undefined;

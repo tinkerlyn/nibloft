@@ -2,7 +2,7 @@ import { canConfigureViews, canProjectViewEdits, projectViews, storedViews, view
 import { readPresentation } from "../presentation/document";
 import { readFolds, sectionFoldsTable } from "../presentation/folds";
 import { shownSchema } from "../schema/projection";
-import { filterKind, formulaCalcInput, rollupCalcInput, placeAfterStep, withRowPlaced, type GroupAxis, type OrderStep, type RowPlace } from "../../reuse/database";
+import { dependencyProps, filterKind, formulaCalcInput, holdsUp, rollupCalcInput, placeAfterStep, withRowPlaced, type GroupAxis, type OrderStep, type RowPlace } from "../../reuse/database";
 import type { CellValue, DatabaseProperty, DatabaseRow, DatabaseViewInfo, RelatedRow, ViewConfig, ViewContext } from "../../reuse/database";
 import type { Commit, ReadTransaction, Replica, Task } from "../../storage";
 import { Queue } from "../../storage/transaction";
@@ -10,9 +10,11 @@ import { pendingAccessChange } from "../../policy/pending";
 import { readCatalogState } from "../../sync/catalog";
 import { recoveryLocked, targetId, type Entry } from "../../sync/outbox";
 import { rowPlace } from "../../sync/rowPlace";
+import { linkedRowOf } from "../../reuse/links";
 import { evaluateRows, readEvaluationContext, relatedLabel, relationRef, type Evaluated, type EvaluationContext } from "./evaluate";
 import { readFilterNames } from "./filterRows";
 import { changedFact, hasDateFilter, layoutInputs, ViewLayout, viewColumns, type Fact } from "./layout";
+import { readLinkGroups } from "./links";
 import { membershipBasis } from "./membership";
 import { membershipTable, readMemberships, type KeptMembership } from "./membershipStore";
 import { overlayRow, pending, rowCommands, sameCell, type RowOverlay } from "./overlay";
@@ -34,7 +36,7 @@ import { directoryTable } from "../../people/store";
 import { framesTable, unavailableSelectionKey } from "./purge";
 import { compareDatabaseWatermark, selectionKey } from "./selection";
 import { readRowProperties } from "./rowProperties";
-import type { CellMark, DatabaseSchema, DatabaseSelection, ViewChange, ViewRow, ViewWindow } from "./types";
+import type { CellMark, DatabaseSchema, DatabaseSelection, RowBlockers, ViewChange, ViewRow, ViewWindow } from "./types";
 
 // null allows the catalog fallback. undefined means the title must be concealed.
 export type RowTitle = string | null | undefined;
@@ -42,11 +44,13 @@ export type RowTitle = string | null | undefined;
 type Notice = { rows: Set<string>; related: Set<string>; reset: boolean; overlays: boolean; viewList: boolean; membership: boolean; groups: boolean };
 type RowLookup = { id: string; allowCold?: true };
 const notice = (): Notice => ({ rows: new Set(), related: new Set(), reset: false, overlays: false, viewList: false, membership: false, groups: false });
-type RowFact = Fact & { derived: Record<string, CellValue>; marks: Record<string, CellMark>; references: string[]; clock: boolean };
+type RowFact = Fact & { derived: Record<string, CellValue>; marks: Record<string, CellMark>; references: string[]; clock: boolean; /** The rows it blocks wait for it. */ holdsUp: boolean };
 export type ViewWork = { evaluatedRows: number; filterRows: number; windowRows: number };
 export type ViewOptions = { rowPageId?: string; viewId?: string; folded?: ReadonlySet<string>; weekStartsOn?: 0 | 1; fallbackToFirst?: boolean };
 
 const MAX_WINDOW = 250;
+/** As many as the mark of a blocked row names; of more it only says that there are. */
+const namedBlockers = 5;
 const layoutSettings = [
   "columns",
   "calculations",
@@ -161,7 +165,7 @@ export class DatabaseView {
   private readonly listeners = new Set<(notice: ViewChange) => void>();
   private readonly unsubscribe: () => void;
   private folded: ReadonlySet<string>;
-  private single?: { id: string; clock: boolean; references: Set<string> };
+  private single?: { id: string; clock: boolean; references: Set<string>; twins: { databaseId: string; propertyId: string }[] };
   private readonly options: ViewOptions;
   private pending = notice();
   private state?: ViewState;
@@ -378,7 +382,11 @@ export class DatabaseView {
                 )),
             );
         }
-        if (this.single?.references.has(relationRef(database, row))) {
+        if (
+          this.single?.references.has(relationRef(database, row)) ||
+          // A row that was just linked with this one, or made with a link to it.
+          this.single?.twins.some((twin) => twin.databaseId === database && (!fields || fields.includes(twin.propertyId)))
+        ) {
           touched = true;
           eventRows.add(this.single.id);
         }
@@ -759,13 +767,14 @@ export class DatabaseView {
       )).flatMap((f) => (f.type === "row" ? [[f.row.id, f] as const] : [])),
     );
     this.work.windowRows = slots.length;
+    const blockersOf = yield* this.blockers(tx, active, slots.map(({ id }) => id));
     const editable = canEditCells(context.schema);
     const canReorder = editable && !this.selection.rowId && this.supportsRowPlace();
     const placeOf = canReorder && !lookup ? active.layout.placesOf(layout, active.facts, ctx.properties, group) : undefined;
     const rows = slots.map(({ id, depth, childCount, context: ancestor }, index): ViewRow => {
       const frame = overlayRow(ctx.properties, raw.get(id), active.overlay.get(id)?.entries ?? [], this.account)!;
       const current = active.facts.get(id)!;
-      return { row: { ...frame.row, values: { ...frame.row.values, ...current.derived } }, marks: current.marks, depth, childCount, context: ancestor, ...(placeOf && { position: placeOf(id, offset + index) }) };
+      return { row: { ...frame.row, values: { ...frame.row.values, ...current.derived } }, marks: current.marks, depth, childCount, context: ancestor, ...(blockersOf.has(id) && { blockers: blockersOf.get(id) }), ...(placeOf && { position: placeOf(id, offset + index) }) };
     });
     const locks = this.supportsViewCommands() ? yield* viewLocks(tx, this.selection) : undefined;
     const related: Record<string, RelatedRow> = Object.create(null);
@@ -813,6 +822,34 @@ export class DatabaseView {
       related,
     };
   }
+
+  /** What these rows wait for, as `openBlockers` has it, from all the rows of the database that are on this iPad. */
+  private *blockers(tx: ReadTransaction, { context, facts, overlay }: ViewState, ids: readonly string[]): Task<Map<string, RowBlockers>> {
+    const { properties } = context.schema;
+    const blockedBy = dependencyProps(properties)?.blockedBy.id;
+    const open = new Map<string, string[]>();
+    if (blockedBy) {
+      for (const id of ids) {
+        const named = facts.get(id)?.derived[blockedBy];
+        const waiting = Array.isArray(named) ? (named as string[]).filter((blocker) => blocker !== id && facts.get(blocker)?.holdsUp) : [];
+        if (waiting.length) open.set(id, waiting);
+      }
+    }
+    if (!open.size) return new Map();
+    const wanted = [...new Set([...open.values()].flatMap((waiting) => waiting.slice(0, namedBlockers)))];
+    const frames = yield* frameBodies(tx, this.key, wanted.map((id) => frameKey("row", id)));
+    const raw = new Map(frames.flatMap((frame) => (frame.type === "row" ? [[frame.row.id, frame] as const] : [])));
+    const named = new Map(
+      wanted.flatMap((id) => {
+        const row = overlayRow(properties, raw.get(id), overlay.get(id)?.entries ?? [], this.account)?.row;
+        if (!row) return [];
+        const { title, key } = linkedRowOf(properties, row);
+        return [[id, { title, ...(key && { key }) }] as const];
+      }),
+    );
+    return new Map([...open].map(([id, waiting]) => [id, { count: waiting.length, named: waiting.slice(0, namedBlockers).flatMap((blocker) => named.get(blocker) ?? []) }]));
+  }
+
   private *readSingle(tx: ReadTransaction, projection: ProjectionState, id: string, at: number): Task<ViewWindow | undefined> {
     const selection = projection.key === this.key ? this.selection : selectionFromKey(projection.key);
     if (selection.rowId && selection.rowId !== id) return;
@@ -825,7 +862,27 @@ export class DatabaseView {
     const found = result.rows[0];
     this.work.evaluatedRows = result.rows.length;
     this.work.windowRows = result.rows.length;
-    this.single = found && { id, clock: found.clock, references: new Set(found.references) };
+    const { properties } = context.schema;
+    this.single = found && {
+      id,
+      clock: found.clock,
+      references: new Set(found.references),
+      twins: properties.flatMap(({ type, config }) =>
+        type === "relation" && config.databaseId && config.twinPropertyId ? [{ databaseId: config.databaseId, propertyId: config.twinPropertyId }] : [],
+      ),
+    };
+    const { account } = this;
+    const links =
+      found &&
+      (yield* readLinkGroups(
+        tx,
+        { projection, selection, properties, account },
+        found.frame.row,
+        function* () {
+          const all = (yield* rowCommands(tx, selection.databaseId, projection)).map((overlay) => [overlay.target, overlay] as const);
+          return withOrderEdits(manualRowIds(yield* rowLinks(tx, projection.key)), orderEdits(new Map(all)));
+        },
+      ));
     const editable = canEditCells(context.schema);
     return {
       info: {
@@ -849,6 +906,7 @@ export class DatabaseView {
       rows: found ? [{ row: found.frame.row, marks: found.marks, depth: 0, childCount: 0, context: false }] : [],
       people: context.people,
       related: result.labels,
+      ...(links && { links }),
     };
   }
 }
@@ -861,5 +919,5 @@ function factOf({ frame, marks, references, clock }: Evaluated, columns: Readonl
     if (columns.has(prop.id)) values[prop.id] = value;
     if (prop.type === "formula" || prop.type === "rollup" || prop.type === "relation" || marks[prop.id]) derived[prop.id] = value;
   }
-  return { row: { ...frame.row, values }, derived, marks, partial: new Set(Object.keys(marks)), references, clock };
+  return { row: { ...frame.row, values }, derived, marks, partial: new Set(Object.keys(marks)), references, clock, holdsUp: holdsUp(properties, frame.row) };
 }

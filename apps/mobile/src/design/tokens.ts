@@ -209,6 +209,9 @@ export const colors = {
   /** Loading placeholder bars. Web: apps/web/src/index.css `.nt-skeleton-bar { bg-neutral-200/70 dark:bg-neutral-800 }`. */
   skeleton: { light: withAlpha(tw.neutral200, 0.7), dark: tw.neutral800 },
 
+  /** The mark of a row that waits for another one. Web: apps/web/src/database/blocked.tsx `text-amber-600 dark:text-amber-400`. */
+  blocked: { light: tw.amber600, dark: tw.amber300 },
+
   /** Dimming behind a sheet or an overlaid sidebar. iPad: the system dimming view; listed for custom overlays only. */
   scrim: { light: "rgba(0, 0, 0, 0.18)", dark: "rgba(0, 0, 0, 0.45)" },
 } as const satisfies Record<string, Themed>;
@@ -222,6 +225,12 @@ export const syncStatus = {
   offline: { background: { light: tw.amber50, dark: tw.amber950 }, label: { light: tw.amber800, dark: tw.amber300 } },
   syncing: { background: { light: tw.neutral100, dark: tw.neutral800 }, label: { light: tw.neutral600, dark: tw.neutral300 } },
 } as const satisfies Record<string, { background: Themed; label: Themed }>;
+
+/** "Waiting on 2 rows": apps/web/src/database/RowLinks.tsx `bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200`. */
+export const waitingNotice = {
+  background: { light: tw.amber50, dark: withAlpha(tw.amber950, 0.6) },
+  label: { light: tw.amber800, dark: tw.amber200 },
+} as const satisfies { background: Themed; label: Themed };
 
 /** The lock badge. Web: apps/web/src/page-types/SurfaceFrame.tsx `bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300`. */
 export const lockBadge = {

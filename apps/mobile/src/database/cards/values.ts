@@ -32,6 +32,6 @@ export function cardValues(
 }
 
 /** What VoiceOver reads for a card: how to open it, then each value with its property's name. */
-export function cardLabel(opening: string, values: readonly CardValue[]) {
-  return [opening, ...values.map(({ prop, text, spoken, mark }) => [prop.name, spoken ?? text, mark].filter(Boolean).join(", "))].join(", ");
+export function cardLabel(opening: string, values: readonly CardValue[], /** Beside its title: that the row is blocked. */ note?: string) {
+  return [opening, ...(note ? [note] : []), ...values.map(({ prop, text, spoken, mark }) => [prop.name, spoken ?? text, mark].filter(Boolean).join(", "))].join(", ");
 }

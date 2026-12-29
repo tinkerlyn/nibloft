@@ -24,6 +24,8 @@ export async function commitDatabaseCell(
   relatedRows?: readonly RelatedRowDraft[],
   /** A file cell's merged draft: the value the cell must still hold, local edits included, or `CellChanged` is thrown. */
   live?: CellValue,
+  /** What it changes in a relation, sent in place of the list. */
+  links?: LinkChange,
 ) {
   const reason =
     prop.type === "plugin" ? writeReason(info, canEdit) : (scopedCellReason(prop.type, !!selection.rowId) ?? cellWriteReason(info, canEdit, prop, previous));
@@ -35,6 +37,7 @@ export async function commitDatabaseCell(
       await model.setCells(selection, rowId, values, {
         checkAdvancedChoices: true,
         ...(relatedRows?.length && { relatedRows: { propertyId: prop.id, rows: relatedRows } }),
+        ...(links && { links: { [prop.id]: links } }),
         ...(prop.type === "file" && live !== undefined && { live: { [prop.id]: live } }),
       });
     else if (expected !== undefined) await model.setCells(selection, rowId, values, { expected: { [prop.id]: expected } });

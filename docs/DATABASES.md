@@ -22,14 +22,19 @@ themselves aren't listed among the properties; tables show them as before.
   title always makes a new item; to move an existing one, go to it with the arrow keys or click it.
 - **New item** makes a row with the title you typed and links it at once. It gets the project of the row you are on, if
   the ID column numbers by project, and so its key. If the link is refused, no row is made. In a database whose IDs aren't
-  numbered by a project, the new row has only its title, the link and what the default template gives. It needs the
-  connection to the server, and isn't offered on the page of a row template. Existing rows can be linked in both cases;
-  a link made offline is sent later.
+  numbered by a project, the new row has only its title, the link and what the default template gives. In the browser it
+  needs the connection to the server, and isn't offered on the page of a row template. Existing rows can be linked in both
+  cases; a link made offline is sent later.
 - For **Duplicates**, you can set the status of the row you are on as well, to one of the category "done". Unless you
   choose one, it stays as it is.
 - People who can only read the database see the links without a way to change them. Links to rows that you can't open
   aren't shown, and nothing says that there are any.
-- On the iPad, the links are in their columns for now.
+- **On the iPad** the section is the same, at the end of the properties, and all of it works without a connection: links
+  are added and removed, new items are made with their link, and both rows show it at once. A new item gets its key when it
+  is sent. Without a connection, **Link item** finds the rows that are on the iPad and says so if there may be others. If the
+  server refuses a change later, it is under "Changes not sent" with the reason.
+- "Organise rows" is in the **⋯** menu of the database there too. It needs the connection, because the server reads and
+  writes the links of all rows, also of those in the trash.
 
 ## Sub-items
 
@@ -57,7 +62,7 @@ without a status column, when its first checkbox is checked.
 each row's bar to the start of every row waiting on it; it turns red when a row starts before the row it waits on
 ends. A row that waits for another one which isn't done carries a **mark** beside its title, on cards, in tables and in
 lists; pointing at it names those rows. The row opened as a page names them too, with links. The mark goes when the last of
-them is done.
+them is done. On the iPad it is the same, also without a connection.
 
 - "Done" is what the progress of sub-items goes by: the first status column has an option of the category "done", or, in a
   database without a status column, the first checkbox is ticked. With neither, no row is marked.
@@ -66,8 +71,7 @@ them is done.
   blocked"). It is there while dependencies are on; switched off, the filter is skipped, and a public page that has it
   shows no rows.
 - On a public page, a row has the mark when visitors are shown the link, the other row and its status.
-- On the iPad, such views show the same rows, also offline, and the filter can be set there. The mark comes later.
-
+- On the iPad, such views show the same rows, also offline, and the filter can be set there.
 - Dependencies can't go round in a loop: a row can't end up waiting for itself, directly or through other rows.
 - **When a row's dates move, move the rows it blocks too**: with this box ticked (under the option), moving the end
   of a row's date by some days moves the rows it blocks by as many days, then the rows they block, and so on, so the

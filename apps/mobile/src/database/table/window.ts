@@ -79,6 +79,10 @@ export type WindowRow = {
   people: ViewWindow["people"];
   related: ViewWindow["related"];
 };
+/** A row read again on its own, while the layout stays: it keeps its place, which that answer doesn't have. */
+export function readAgain({ row: { position } }: WindowRow, { rows: [row], people, related }: ViewWindow): WindowRow | undefined {
+  return row && { row: { ...row, ...(position && { position }) }, people, related };
+}
 type Snapshot = {
   info?: ViewInfo;
   layout?: ReturnType<typeof makeLayout>;
@@ -250,8 +254,8 @@ export class Viewport {
         if (!dirty.has(item.row.row.id) || item !== before.rows.get(index)) continue;
         const window = await view.readRowWindow(item.row.row.id);
         if (this.closed || revision !== this.revision) return;
-        const row = window?.rows[0];
-        if (window && row) rows.set(index, { row, people: window.people, related: window.related });
+        const again = window && readAgain(item, window);
+        if (again) rows.set(index, again);
         else {
           this.reload();
           return;

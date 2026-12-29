@@ -4,7 +4,7 @@ import { canConfigureForms } from "../forms/admin/projection";
 import { viewField } from "./view-config/command";
 import { relatedRowsOf } from "./view-config/relatedRows";
 import { ViewControls } from "./view-config/ViewControls";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AccessibilityInfo, ActionSheetIOS, Alert, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { orderedColumns, subItemProps, type CellValue, type DatabaseRow, type ViewConfig } from "../reuse/database";
 import { usePluginCatalog } from "../plugins/usePluginCatalog";
@@ -35,7 +35,9 @@ import { TableView } from "./table/TableView";
 import { useDatabase, useViewport } from "./useDatabase";
 import type { Range } from "./table/window";
 
-type Panel = "settings" | "create" | "properties" | "forms";
+const LinkKindsSheet = lazy(async () => ({ default: (await import("./links/LinkKindsSheet")).LinkKindsSheet }));
+
+type Panel = "settings" | "create" | "properties" | "forms" | "structure";
 
 export type DatabasePageProps = {
   identity: AccountIdentity;
@@ -210,9 +212,9 @@ function DatabaseView({
     create: createDisabled ? undefined : (group, lane) => chooseRow(undefined, group, lane),
     createBelow: chooseRow,
     addSubItem: createDisabled ? undefined : addSubItem,
-    async commit(rowId, prop, value, expected, relatedRows, live) {
+    async commit(rowId, prop, value, expected, relatedRows, live, links) {
       if (!model) return;
-      await commitDatabaseCell(model, selection, info!, canEditRow(rowId), rowId, prop, value, undefined, expected, relatedRows, live);
+      await commitDatabaseCell(model, selection, info!, canEditRow(rowId), rowId, prop, value, undefined, expected, relatedRows, live, links);
       send();
     },
   };
@@ -293,6 +295,7 @@ function DatabaseView({
       canChangeViews && info.view && { id: "settings", title: t("mobileView.settings"), symbol: "slider.horizontal.3", group: "view" },
       canChangeViews && { id: "create", title: t("view.add"), symbol: "plus.rectangle.on.rectangle", group: "view", disabled: info.views.length >= 64 },
       canEditColumns && { id: "properties", title: t("row.properties"), symbol: "list.bullet.rectangle", group: "database" },
+      canEditColumns && model.linkKinds.supported() && { id: "structure", title: t("subItems.section"), symbol: "list.bullet.indent", group: "database" },
       canEditForms && { id: "forms", title: t("mobileForm.title"), symbol: "doc.text", group: "database" },
     ].filter(Boolean) satisfies (NativeMenuItem | false | undefined | null)[],
   );
@@ -321,6 +324,11 @@ function DatabaseView({
       />
       {model && (
         <PropertySettings {...{ model, selection, info, online, send, visibility, openRow }} column={editedColumn} open={panel === "properties"} onClose={closePanel} />
+      )}
+      {canEditColumns && panel === "structure" && (
+        <Suspense fallback={null}>
+          <LinkKindsSheet {...{ model, selection, online, send, openRow }} close={closePanel} />
+        </Suspense>
       )}
       {canChangeViews && model && relatedRows && (
         <ViewControls

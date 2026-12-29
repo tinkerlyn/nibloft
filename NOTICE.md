@@ -206,3 +206,5 @@ Newest last. Keep this list up to date with each significant change.
   lines can be put in order by hand by dragging, with a menu, with VoiceOver or with the keyboard, also offline.
 - 2026-12-29: a database that is open in the iPad app follows what others change, by itself and within a few seconds: cells,
   rows, their order, views, columns and the arrangement of its pages.
+- 2026-12-29: links between items in the iPad app: the section "Links" with "Link item" and "New item", also offline, the
+  mark of blocked items, and "Organise rows".

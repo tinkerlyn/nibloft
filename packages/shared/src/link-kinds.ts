@@ -61,6 +61,22 @@ export interface LinkConflicts {
   rows: { id: string; title: string; problem: LinkProblem; template?: true; trashed?: true }[];
 }
 
+/** The same as another program reads it from the answer. */
+export const linkConflictsSchema: z.ZodType<LinkConflicts> = z.object({
+  total: z.number().int().nonnegative(),
+  rows: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(64),
+        title: z.string(),
+        problem: z.enum(["self", "several", "loop", "full"]),
+        template: z.literal(true).optional(),
+        trashed: z.literal(true).optional(),
+      }),
+    )
+    .max(LINK_CONFLICTS_MAX),
+});
+
 // --- The section "Links" of an item's page ---
 
 /** The order in which the section shows the links of an item, and "Link item" offers their kinds. */

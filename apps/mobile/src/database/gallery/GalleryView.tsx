@@ -7,6 +7,8 @@ import { colors, hitTarget, optionChip, radius, space, typography } from "../../
 import { canMoveBetweenGroups, formatCalc, type DatabaseProperty } from "../../reuse/database";
 import { cardLabel, cardValues } from "../cards/values";
 import { cellFormat } from "../cells/core/value";
+import { BlockedMark } from "../links/BlockedMark";
+import { blockedNote } from "../links/kinds";
 import { rowMenu } from "../rowActions";
 import type { RendererProps } from "../table/TableView";
 import type { WindowRow } from "../table/window";
@@ -221,7 +223,7 @@ function GalleryCard({
   const menu = rowMenu(t, info, item.row, rowActions, group);
   const format = cellFormat(locale, dateOrder, { people: item.people, related: item.related, rollupTargets: info.rollupTargets });
   const values = cardValues(item, properties, format, account, t);
-  const label = cardLabel(t("table.openRow", { title }), values);
+  const label = cardLabel(t("table.openRow", { title }), values, blockedNote(item.row, t));
   return (
     <NativePopoverAnchor
       open={false}
@@ -240,6 +242,7 @@ function GalleryCard({
         {grid.previewHeight > 0 && <GalleryPreview visible={visible} row={row} width={grid.cardWidth - 2 * StyleSheet.hairlineWidth} />}
         <View style={[styles.body, { paddingHorizontal: info.view?.config.cardSize === "small" ? space[2] : space[3] }]}>
           <View style={styles.heading}>
+            <BlockedMark row={item.row} />
             {(!!row.icon || (!!row.pageType && row.pageType !== "document")) && <GalleryIcon row={row} size={16} />}
             <Text numberOfLines={2} style={[styles.title, { color: colors.labelPrimary[scheme] }]}>
               {title}

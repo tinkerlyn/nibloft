@@ -49,7 +49,7 @@ const query = z
   .refine(({ rowId, pageId, blockId, generation, position }) => !!pageId === !!blockId && !(rowId && pageId) && !!generation === !!position);
 
 export const mobileArea: MobileArea = {
-  describe: () => ({ operations: { database: { projection: true, deltas: true, people: true, membership: true, rowSearch: true, itemKeys: true, groups: true } } }),
+  describe: () => ({ operations: { database: { projection: true, deltas: true, people: true, membership: true, rowSearch: true, itemKeys: true, groups: true, structure: true } } }),
   routes: async (app) => {
     const store = createDatabaseStore(app.db, app.config.appSecret);
     const cleanup = setInterval(() => {

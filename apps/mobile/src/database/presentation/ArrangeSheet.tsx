@@ -343,7 +343,7 @@ function Editor({ model, databaseId, online, send, close, heldId, arrangement }:
               {links.length > 0 && (
                 <SettingsGroup title={t("links.title")}>
                   <View style={own.links}>
-                    <Note>{t("mobileArrange.links", { names: links.join(", "), more: t("arrange.more") })}</Note>
+                    <Note>{t("links.arranged", { names: links.join(", ") })}</Note>
                   </View>
                 </SettingsGroup>
               )}

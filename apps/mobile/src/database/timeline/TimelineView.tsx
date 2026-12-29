@@ -297,7 +297,7 @@ function Timeline({
         format={format}
         rowId={id}
         rowTitle={item.row.row.title}
-        commit={(next, relatedRows, live) => rowActions.commit(id, property, next, undefined, relatedRows, live)}
+        commit={(next, ...rest) => rowActions.commit(id, property, next, undefined, ...rest)}
         retainDraft={rowActions.retainDraft}
         draftSlot={rowActions.draft?.(id, property.id)}
         display={display}

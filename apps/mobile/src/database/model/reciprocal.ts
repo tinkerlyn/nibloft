@@ -1,24 +1,54 @@
-import { holdsOne, type CellValue, type DatabaseProperty } from "../../reuse/database";
+import { holdsOne, type DatabaseProperty } from "../../reuse/database";
 import type { ReadTransaction, Task } from "../../storage";
-import { overlayRow, rowCommands } from "./overlay";
-import { frameBodies, frameKey, type ProjectionState } from "./replica";
+import type { Entry } from "../../sync/outbox";
+import { linkEdits, linkEntries, overlayRow, rowCommands, type LinkEdit, type RowOverlay } from "./overlay";
+import { frameBodies, frameKey, selectionFromKey, type ProjectionState } from "./replica";
 import type { RowFrame } from "./types";
 
-type Links = { add: string[]; remove: string[]; /** The column takes one entry: an added link replaces the one there. */ one?: true };
+type Links = { edits: Record<string, LinkEdit>; /** The column takes one entry: an added link replaces the one there. */ one?: true };
+/** By row and column, what edits of the rows on the other side of a relation change in its cell. */
 export type Reciprocal = Map<string, Record<string, Links>>;
+/** The edits of the row itself, and its cells without them. */
+type Own = { entries: readonly Entry[]; raw?: RowFrame };
 
-const ids = (v: CellValue | undefined): string[] => (Array.isArray(v) ? v.filter((id): id is string => typeof id === "string") : []);
-
-export function applyReciprocal(frame: RowFrame | undefined, changes?: Record<string, Links>): RowFrame | undefined {
+/**
+ * A row, with its own edits in it, once the edits on the other sides of its links are in it too. A link can be made on one
+ * row and taken away on the other before either is sent: whatever was done last holds.
+ */
+export function applyReciprocal(frame: RowFrame | undefined, changes: Record<string, Links> | undefined, { entries, raw }: Own): RowFrame | undefined {
   if (!frame || !changes) return frame;
   const values = { ...frame.row.values };
-  for (const [property, { add, remove, one }] of Object.entries(changes)) {
-    const all = [...new Set([...ids(values[property]).filter((id) => !remove.includes(id)), ...add])];
-    const linked = one && add.length ? all.slice(-1) : all;
+  for (const [property, { edits, one }] of Object.entries(changes)) {
+    const own = linkEdits(entries, property, raw?.row.values);
+    const written = Math.max(-1, ...[...own.values()].map(({ at }) => at));
+    // One entry: any later choice here replaces what was linked from the other side.
+    const holds = ([id, { at }]: [string, LinkEdit]) => at > (one ? written : (own.get(id)?.at ?? -1));
+    const later = Object.entries(edits).filter(holds).sort(([, a], [, b]) => a.at - b.at);
+    const [added, removed] = [true, false].map((linked) => later.flatMap(([id, edit]) => (edit.linked === linked ? [id] : [])));
+    const all = [...new Set([...linkEntries(values[property]).filter((id) => !removed!.includes(id)), ...added!])];
+    const linked = one && added!.length ? added!.slice(-1) : all;
     values[property] = linked.length ? linked : null;
   }
   return { ...frame, row: { ...frame.row, values } };
 }
+
+const rowsOf = function* (tx: ReadTransaction, key: string, ids: readonly string[]): Task<Map<string, RowFrame>> {
+  const frames = yield* frameBodies(tx, key, ids.map((id) => frameKey("row", id)));
+  return new Map(frames.flatMap((f) => (f.type === "row" ? [[f.row.id, f] as const] : [])));
+};
+
+/** The rows whose unsent edits write one of these columns. */
+const writing = (overlays: readonly RowOverlay[], columns: ReadonlySet<string>) =>
+  overlays.filter(({ entries }) =>
+    entries.some(
+      ({ command, state }) =>
+        (state === "queued" || state === "sent" || state === "applied") &&
+        (command.type === "row.create" || command.type === "row.setCells") &&
+        [command.payload.values, command.type === "row.create" ? command.payload.links : undefined].some(
+          (cells) => cells && Object.keys(cells).some((id) => columns.has(id)),
+        ),
+    ),
+  );
 
 /** Mirror local twin links from source rows with a current projection grant. */
 export function* reciprocalEdits(tx: ReadTransaction, state: ProjectionState, properties: DatabaseProperty[], account: string): Task<Reciprocal> {
@@ -30,6 +60,15 @@ export function* reciprocalEdits(tx: ReadTransaction, state: ProjectionState, pr
     else sources.set(prop.config.databaseId, [prop]);
   }
   const changes: Reciprocal = new Map();
+  const change = (row: string, prop: DatabaseProperty, target: string, edit: LinkEdit) => {
+    let patch = changes.get(row);
+    if (!patch) changes.set(row, (patch = Object.create(null) as Record<string, Links>));
+    const { edits } = (patch[prop.id] ??= { edits: {}, ...(holdsOne(prop) && { one: true as const }) });
+    if (!edits[target] || edits[target].at <= edit.at) edits[target] = edit;
+  };
+  if (!sources.size) return changes;
+  const databaseId = selectionFromKey(state.key).databaseId;
+  const here = yield* rowCommands(tx, databaseId, state);
   for (const [source, peers] of sources) {
     const [scope] = yield* tx.all<{ key: string }>(
       `SELECT key FROM database_selections WHERE database_id = ? AND session = ? AND generation = ?
@@ -37,35 +76,46 @@ export function* reciprocalEdits(tx: ReadTransaction, state: ProjectionState, pr
       [source, state.session, state.generation],
     );
     if (!scope) continue;
-    const overlays = yield* rowCommands(tx, source, { ...state, key: scope.key });
-    const edits = overlays.filter(({ entries }) =>
-      entries.some(
-        ({ command, state }) =>
-          (state === "queued" || state === "sent" || state === "applied") &&
-          (command.type === "row.create" || command.type === "row.setCells") &&
-          peers.some(({ config }) => Object.hasOwn(command.payload.values ?? {}, config.twinPropertyId!)),
-      ),
-    );
-    if (!edits.length) continue;
-    const frames = yield* frameBodies(tx, scope.key, ["schema", ...edits.map(({ target }) => frameKey("row", target))]);
-    const schema = frames.find((entry) => entry.type === "schema");
-    if (!schema) continue;
-    const rows = new Map(frames.flatMap((f) => (f.type === "row" ? [[f.row.id, f] as const] : [])));
-    for (const { target, entries } of edits) {
+    const overlays = scope.key === state.key ? here : yield* rowCommands(tx, source, { ...state, key: scope.key });
+    const there = writing(overlays, new Set(peers.map(({ config }) => config.twinPropertyId!)));
+    const own = writing(here, new Set(peers.flatMap((prop) => (holdsOne(prop) ? [] : [prop.id]))));
+    if (!there.length && !own.length) continue;
+    const [schema] = yield* frameBodies(tx, scope.key, ["schema"]);
+    if (schema?.type !== "schema") continue;
+    const rows = yield* rowsOf(tx, scope.key, there.map(({ target }) => target));
+    for (const { target, entries } of there) {
       const prior = rows.get(target);
       const current = overlayRow(schema.properties, prior, entries, account);
       if (!current) continue;
       for (const prop of peers) {
         const name = prop.config.twinPropertyId!;
-        const old = ids(prior?.row.values[name]);
-        const next = ids(current.row.values[name]);
-        for (const id of new Set([...old, ...next])) {
-          const action = next.includes(id) ? (old.includes(id) ? undefined : "add") : "remove";
-          if (!action) continue;
-          let patch = changes.get(id);
-          if (!patch) changes.set(id, (patch = Object.create(null) as Record<string, Links>));
-          (patch[prop.id] ??= { add: [], remove: [], ...(holdsOne(prop) && { one: true as const }) })[action].push(target);
-        }
+        const now = linkEntries(current.row.values[name]);
+        // Also what is again as the server has it: the other row can have an edit from before that says otherwise.
+        for (const [id, { at }] of linkEdits(entries, name, prior?.row.values)) change(id, prop, target, { linked: now.includes(id), at });
+      }
+    }
+    for (const prop of peers) {
+      const single = schema.properties.find(({ id }) => id === prop.config.twinPropertyId);
+      if (single && holdsOne(single) && !holdsOne(prop)) yield* moves(prop, single, { there, own });
+    }
+
+    /** A row that takes one entry leaves the one it was linked with: that one's cell loses it, whichever side was written. */
+    function* moves(prop: DatabaseProperty, single: DatabaseProperty, edited: { there: RowOverlay[]; own: RowOverlay[] }): Task<void> {
+      const claims = new Map<string, { holder: string; at: number }[]>();
+      const claim = (row: string, holder: string, at: number) => claims.set(row, [...(claims.get(row) ?? []), { holder, at }]);
+      const raw = yield* rowsOf(tx, state.key, edited.own.map(({ target }) => target));
+      for (const { target, entries } of edited.own) {
+        for (const [id, { linked, at }] of linkEdits(entries, prop.id, raw.get(target)?.row.values)) if (linked) claim(id, target, at);
+      }
+      for (const { target, entries } of edited.there) {
+        for (const [id, { linked, at }] of linkEdits(entries, single.id, rows.get(target)?.row.values)) if (linked) claim(target, id, at);
+      }
+      if (!claims.size) return;
+      const stored = yield* rowsOf(tx, scope!.key, [...claims.keys()]);
+      for (const [row, holders] of claims) {
+        const last = holders.reduce((a, b) => (b.at >= a.at ? b : a));
+        const former = [...linkEntries(stored.get(row)?.row.values[single.id]), ...holders.map(({ holder }) => holder)];
+        for (const holder of new Set(former)) if (holder !== last.holder) change(holder, prop, row, { linked: false, at: last.at });
       }
     }
   }

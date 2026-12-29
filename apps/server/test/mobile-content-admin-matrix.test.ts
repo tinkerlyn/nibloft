@@ -21,6 +21,7 @@ const sameAnswer = new Set([
   "POST /api/databases/:id/presentation/preview",
   "GET /api/databases/:id/properties/:propId/numbering",
   "PUT /api/databases/:id/properties/:propId/meaning",
+  "PUT /api/databases/:id/structure",
   "GET /api/items/by-key/:key",
 ]);
 let app: FastifyInstance;
@@ -33,8 +34,8 @@ afterEach(async () => {
 it("matches the route inventory to the registry and records each online policy", async () => {
   app = await makeApp();
   await app.ready();
-  expect(contentInventory).toHaveLength(31);
-  expect(admittedContent.size).toBe(26);
+  expect(contentInventory).toHaveLength(32);
+  expect(admittedContent.size).toBe(27);
   expect(contentInventory.filter(({ deviceBehavior }) => deviceBehavior !== "—").map(({ browser }) => browser)).toEqual([
     "POST /api/databases/:id/rows",
     "GET /api/databases/:id/export",
@@ -267,6 +268,9 @@ it.each(roles)(
           break;
         case "PUT /api/databases/:id/properties/:propId/meaning":
           legacyBody = deviceBody = { numberBy };
+          break;
+        case "PUT /api/databases/:id/structure":
+          legacyBody = deviceBody = { related: true };
           break;
         case "GET /api/import/files":
           suffix = "?workspaceId=" + workspaceId;
