@@ -4343,6 +4343,7 @@ export const it: Catalogue = {
   "automation.creationInterrupted": "Il server è stato riavviato prima del termine di questa automazione. Alcune azioni potrebbero essere già state eseguite.",
 
   // iPad sidebar
+  "mobileItem.looking": "Ricerca di {key}…",
   "mobileItem.notOnDevice": "Su questo iPad non c’è alcun elemento con questa chiave. Connettiti per cercare anche sul server.",
   "mobileItem.otherServer": "Questo link appartiene a un server per cui non hai un account su questo iPad.",
   "mobileSearch.offline": "Offline. La ricerca nel testo è limitata ai contenuti scaricati su questo iPad.",

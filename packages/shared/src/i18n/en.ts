@@ -4308,6 +4308,7 @@ export const en = {
   "automation.creationInterrupted": "The server restarted before this automation finished. Some actions may already have run.",
 
   // iPad sidebar
+  "mobileItem.looking": "Looking for {key}…",
   "mobileItem.notOnDevice": "No item with this key is on this iPad. Connect to look on the server too.",
   "mobileItem.otherServer": "This link belongs to a server you have no account of on this iPad.",
   "mobileSearch.offline": "Offline. Full-text results are limited to content downloaded to this iPad.",

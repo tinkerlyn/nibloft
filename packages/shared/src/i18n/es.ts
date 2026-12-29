@@ -4347,6 +4347,7 @@ export const es: Catalogue = {
     "El servidor se reinició antes de que terminara esta automatización. Es posible que algunas acciones ya se hayan ejecutado.",
 
   // iPad sidebar
+  "mobileItem.looking": "Buscando {key}…",
   "mobileItem.notOnDevice": "No hay ningún elemento con esta clave en este iPad. Conéctate para buscar también en el servidor.",
   "mobileItem.otherServer": "Este enlace es de un servidor del que no tienes ninguna cuenta en este iPad.",
   "mobileSearch.offline": "Sin conexión. La búsqueda de texto completo se limita al contenido descargado en este iPad.",

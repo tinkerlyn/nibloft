@@ -740,6 +740,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     offline: replica.offline,
     supported: server?.descriptor.operations.database?.itemKeys === true,
     spaces: useMemo(() => new Map(catalog.spaces.size > 1 ? [...catalog.spaces.values()].map(({ id, name }) => [id, name]) : []), [catalog.spaces]),
+    // Another page, tab or pane, the page list of a narrow window, or a screen over the shell.
+    place: JSON.stringify([isFocused, compact.page, focusedPane, history.id, selected.type, selected.id]),
     open: ({ id, databaseId }) => go({ type: "page", id, databaseId }),
   });
   const handlers = useRef({ go, openBeside, back, setSidebar, showInspector, swap, focusOther, pin });

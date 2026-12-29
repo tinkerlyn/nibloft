@@ -4354,6 +4354,7 @@ export const de: Catalogue = {
     "Der Server wurde neu gestartet, bevor diese Automatisierung abgeschlossen war. Einige Aktionen wurden möglicherweise bereits ausgeführt.",
 
   // iPad sidebar
+  "mobileItem.looking": "{key} wird gesucht…",
   "mobileItem.notOnDevice": "Auf diesem iPad ist kein Eintrag mit diesem Schlüssel. Stelle eine Verbindung her, um auch auf dem Server zu suchen.",
   "mobileItem.otherServer": "Dieser Link gehört zu einem Server, für den es auf diesem iPad kein Konto gibt.",
   "mobileSearch.offline": "Offline. Die Volltextsuche ist auf Inhalte beschränkt, die auf dieses iPad geladen wurden.",

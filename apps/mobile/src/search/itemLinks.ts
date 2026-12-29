@@ -72,16 +72,26 @@ export const serverPause = 1_500;
 
 /**
  * The items with a key. The server has the last word while it answers; without it, the copies on this iPad say what they
- * have. A text that isn't a key finds nothing, like the key of an item that doesn't exist or can't be read.
+ * have. A text that isn't a key finds nothing, like the key of an item that doesn't exist or can't be read. Aborting the
+ * `controller` ends the request.
  */
 export async function findItems(
   key: string,
-  { here, ask, pause = serverPause }: { here: (key: string) => Promise<ItemMatch[]>; ask?: (key: string, signal: AbortSignal) => Promise<ItemMatch[]>; pause?: number },
+  {
+    here,
+    ask,
+    pause = serverPause,
+    controller = new AbortController(),
+  }: {
+    here: (key: string) => Promise<ItemMatch[]>;
+    ask?: (key: string, signal: AbortSignal) => Promise<ItemMatch[]>;
+    pause?: number;
+    controller?: AbortController;
+  },
 ): Promise<FoundItems> {
   const wanted = parseItemKey(key)?.key;
   if (!wanted) return { matches: [] };
   if (!ask) return { matches: await here(wanted), partial: true };
-  const controller = new AbortController();
   let timer: Parameters<typeof clearTimeout>[0];
   const answer = ask(wanted, controller.signal).then(
     (matches): FoundItems => ({ matches }),

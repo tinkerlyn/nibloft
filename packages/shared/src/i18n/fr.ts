@@ -4350,6 +4350,7 @@ export const fr: Messages = {
   "automation.creationInterrupted": "Le serveur a redémarré avant la fin de cette automatisation. Certaines actions ont peut-être déjà été exécutées.",
 
   // iPad sidebar
+  "mobileItem.looking": "Recherche de {key}…",
   "mobileItem.notOnDevice": "Aucun élément avec cette clé n’est sur cet iPad. Connectez-vous à Internet pour chercher aussi sur le serveur.",
   "mobileItem.otherServer": "Ce lien appartient à un serveur dont vous n’avez aucun compte sur cet iPad.",
   "mobileSearch.offline": "Hors ligne. La recherche plein texte se limite au contenu téléchargé sur cet iPad.",
