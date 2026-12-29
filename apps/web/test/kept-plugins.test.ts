@@ -13,6 +13,7 @@ import {
   blockRenderer,
   embedProviders,
   loadPlugins,
+  pluginFormulas,
   pluginAvailableInWorkspace,
   setEnabledPlugins,
   startFromKept,
@@ -102,6 +103,23 @@ describe("the list of plugins kept on the device", () => {
     expect(startFromKept()).toEqual(server.plugins);
     await expect(loadPlugins()).resolves.toEqual(server.plugins);
     expect(server.asked).toEqual([null, 'W/"1"']);
+  });
+
+  it("says which formula functions the plugins add, for the formula editor", async () => {
+    const [first, second] = [plugin("sketch"), plugin("other")];
+    const formula = (name: string) => ({ name, min: 1, max: 1, help: `${name}(x)` });
+    server.plugins = [
+      { ...first!, formulaFunctions: [formula("area")] },
+      { ...second!, formulaFunctions: [formula("Area"), formula("edge")] },
+    ];
+    await signIn("alice");
+    await loadPlugins();
+    expect(pluginFormulas().map((f) => [f.name, f.pluginId])).toEqual([
+      ["area", "sketch"],
+      ["edge", "other"],
+    ]);
+    leave();
+    expect(pluginFormulas()).toEqual([]);
   });
 
   it("never reaches the next account of the browser, and goes at sign-out", async () => {

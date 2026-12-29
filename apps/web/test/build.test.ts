@@ -104,7 +104,11 @@ describe("the built app", () => {
   });
 
   it("opens a page without what only a few menus need: the reading of formulas, a column's settings, the editors of buttons and automations", () => {
-    const late = [/\/shared\/src\/formula(-pattern(-syntax)?)?\.ts$/, /\/database\/(PropertyMenu|OptionConditions|Automations)\.tsx$/, /\/buttons\/ButtonEditor\.tsx$/];
+    const late = [
+      /\/shared\/src\/formula(-pattern(-syntax)?)?\.ts$/,
+      /\/database\/(PropertyMenu|OptionConditions|Automations)\.tsx$/,
+      /\/buttons\/ButtonEditor\.tsx$/,
+    ];
     const dialogs = chunks.find((chunk) => has([chunk], /\/components\/SearchDialog\.tsx$/))!;
     for (const part of ["places.ts", "pages/PublicPage.tsx"]) {
       const needed = withImports(chunks.find(({ moduleIds }) => moduleIds.some((id) => id.endsWith(`/apps/web/src/${part}`)))!);
