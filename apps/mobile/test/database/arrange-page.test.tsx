@@ -559,7 +559,7 @@ it("keeps link columns out of the list and of what is saved, and says where they
   await f.page();
   await f.open();
   expect(f.outline()).not.toContain("blocks");
-  expect(f.says(t("mobileArrange.links", { names: "Blocks", more: t("arrange.more") }))).toBe(true);
+  expect(f.says(t("links.arranged", { names: "Blocks" }))).toBe(true);
   expect(f.bar().canSubmit).toBe(false);
   await f.show("budget", "never");
   await f.submit();
@@ -571,8 +571,8 @@ it("keeps link columns out of the list and of what is saved, and says where they
       "never",
     ),
   );
-  // They still are on the iPad's page, where it has always listed them.
-  await f.until(() => expect(f.behind()).toContain("blocks"));
+  // On the page they stand in the section "Links".
+  await f.until(() => expect(f.behind()).not.toContain("blocks"));
 });
 
 describe("who is offered it", () => {

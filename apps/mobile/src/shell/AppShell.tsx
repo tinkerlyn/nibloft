@@ -2112,6 +2112,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           pages={catalog.pages}
           offline={replica.offline}
           place={placeOf(target.locator, scrollVersion[paneId])}
+          openRow={(rowId) => openDatabaseRow(databaseId, rowId)}
           renderSurface={(pageId, type) => renderSurface(pageId, type, paneId)}
           send={replica.send}
         />
@@ -2307,6 +2308,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
               weekStartsOn={weekStartsOn}
               canEdit={canEditRow(inspectedRow.rowId)}
               send={replica.send}
+              openRow={(rowId) => openDatabaseRow(inspectedRow.databaseId, rowId)}
               openFull={() => openDatabaseRow(inspectedRow.databaseId, inspectedRow.rowId)}
             />
           ) : page && canShowBacklinks(page) && tab === "backlinks" ? (

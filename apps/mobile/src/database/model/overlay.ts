@@ -1,5 +1,5 @@
 import { visibleCommand } from "../../policy/pending";
-import { holdsOne, writtenCell, type CellValue, type DatabaseProperty, type DatabaseRow, type LinkChange } from "../../reuse/database";
+import { changedLinks, holdsOne, writtenCell, type CellValue, type DatabaseProperty, type DatabaseRow, type LinkChange } from "../../reuse/database";
 import type { ReadTransaction, Task } from "../../storage";
 import { decodeOutbox, type Entry } from "../../sync/outbox";
 import { pendingFields, receiptFields } from "../../sync/view";
@@ -44,6 +44,31 @@ export function linksAfter(entries: readonly Entry[], field: string, seen: reado
   const [old, next] = [seen ?? [], (value ?? []) as string[]];
   return { add: next.filter((id) => !old.includes(id)), remove: old.filter((id) => !next.includes(id)) };
 }
+
+const rowId = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+export const linkEntries = (value: unknown): string[] => (Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : []);
+/** What was last done here to one entry of a relation cell. `at`: the place of that edit in the queue. */
+export type LinkEdit = { linked: boolean; at: number };
+/** The entries of a relation cell that edits of its row have added or taken out. `before`: the row's cells without them. */
+export function linkEdits(entries: readonly Entry[], propertyId: string, before: DatabaseRow["values"] | undefined): Map<string, LinkEdit> {
+  const field = "p:" + propertyId;
+  const edits = new Map<string, LinkEdit>();
+  let cell = linkEntries(before?.[propertyId]);
+  for (const entry of entries) {
+    const { command, sequence: at } = entry;
+    const patch = { ...receiptFields(entry), ...pendingFields(entry) };
+    const change = pending(entry) ? entry.effect.links?.[field] : undefined;
+    if (command.type === "row.create" && !before && (pending(entry) || entry.state === "applied")) patch[field] ??= newLinks(command, propertyId);
+    if (!Object.hasOwn(patch, field)) continue;
+    const next = change ? changedLinks(cell, change) : linkEntries(patch[field]);
+    for (const id of [...(change?.remove ?? []), ...cell]) if (!next.includes(id)) edits.set(id, { linked: false, at });
+    for (const id of next) if (change ? change.add?.includes(id) : !cell.includes(id)) edits.set(id, { linked: true, at });
+    cell = next;
+  }
+  return edits;
+}
+const newLinks = ({ payload: { values, links } }: Extract<Entry["command"], { type: "row.create" }>, id: string) =>
+  linkEntries(values?.[id] ?? links?.[id]?.filter((name) => rowId.test(name)));
 const timestamp = (id: string) => new Date(Number.parseInt(id.slice(0, 8) + id.slice(9, 13), 16)).toISOString();
 export const rowCreates = (overlays: readonly RowOverlay[]) =>
   overlays.flatMap(({ entries }) => entries.filter((entry) => entry.command.type === "row.create" && (pending(entry) || entry.state === "applied")));
@@ -55,7 +80,6 @@ function allCells(properties: readonly DatabaseProperty[], sent: DatabaseRow["va
   return values;
 }
 
-const rowId = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 /**
  * The links of a new row that name rows by their ids, as one added to the column of a sprint has. The server also finds
  * rows by a title: those show once it did.

@@ -33,6 +33,8 @@ type CellProps = {
   lines?: 1 | 2;
   /** A tap opens the row instead of editing (the title in a table). */
   opens?: boolean;
+  /** Said after the value: that the row is blocked. */
+  note?: string;
 };
 
 export const Cell = memo(function Cell({
@@ -51,6 +53,7 @@ export const Cell = memo(function Cell({
   style,
   lines = 1,
   opens,
+  note,
 }: CellProps) {
   const { scheme, t } = useAccountPresentation();
   const { account } = useAccountPreferences();
@@ -68,7 +71,7 @@ export const Cell = memo(function Cell({
       accessible
       accessibilityRole={checked ? "checkbox" : onEdit ? "button" : "text"}
       accessibilityState={{ selected, checked: checked ? value === true : undefined, disabled: !!reason }}
-      accessibilityLabel={[prop.name, rowTitle || t("common.untitled"), spoken, markText].filter(Boolean).join(", ")}
+      accessibilityLabel={[prop.name, rowTitle || t("common.untitled"), spoken, note, markText].filter(Boolean).join(", ")}
       accessibilityHint={opens ? t("common.open") : reason ? t(reason) : undefined}
       accessibilityActions={rowActions?.map(({ label }, index) => ({ name: String(index), label }))}
       onAccessibilityAction={rowActions && (({ nativeEvent }) => rowActions[Number(nativeEvent.actionName)]?.run())}

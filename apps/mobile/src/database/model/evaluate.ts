@@ -97,11 +97,21 @@ function* keptPeopleNames(tx: ReadTransaction, key: string): Task<Record<string,
 export const relationRef = (databaseId: string, rowId: string) => JSON.stringify([databaseId, rowId]);
 export const relationIds = (value: CellValue | undefined): string[] => (Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : []);
 
+/** Each one once, though a row can be linked in several columns: blocked by its own sub-item. */
 function linkedRows(properties: DatabaseProperty[], row: RowFrame["row"]): string[] {
-  return properties.flatMap(({ id, type, config }) =>
+  const refs = properties.flatMap(({ id, type, config }) =>
     type === "relation" && config.databaseId ? relationIds(row.values[id]).map((target) => relationRef(config.databaseId!, target)) : [],
   );
+  return [...new Set(refs)];
 }
+
+type FollowedInput = {
+  state: ProjectionState;
+  properties: DatabaseProperty[];
+  /** Undefined: made here, and not sent yet. */
+  frame: RowFrame | undefined;
+  seq: string;
+};
 
 /** Inputs from a separately followed source are available when the same account has a
  * current database-scoped grant. Row-only and linked placements don't enlarge a projection. */
@@ -109,17 +119,7 @@ function* followedInputs(
   tx: ReadTransaction,
   refs: readonly string[],
   state: ProjectionState,
-): Task<
-  Map<
-    string,
-    {
-      state: ProjectionState;
-      properties: DatabaseProperty[];
-      frame: RowFrame;
-      seq: string;
-    }
-  >
-> {
+): Task<Map<string, FollowedInput>> {
   if (!refs.length) return new Map();
   const inputs = yield* tx.all<{ source: string; subject: string; body: string; schema: string; key: string; seq: string }>(
     `SELECT f.source, f.subject, f.body, schema.body AS schema, s.key, s.state->>'$.watermark.seq' AS seq
@@ -130,12 +130,28 @@ function* followedInputs(
      JOIN database_frames AS schema ON schema.selection = s.key AND schema.key = 'schema'`,
     [JSON.stringify(refs.map((ref) => JSON.parse(ref))), state.generation, state.session],
   );
-  return new Map(
+  const found = new Map<string, FollowedInput>(
     inputs.map(({ source, subject, body, schema, key, seq }) => [
       relationRef(source, subject),
       { state: { ...state, key }, properties: (JSON.parse(schema) as DatabaseSchema).properties, frame: JSON.parse(body) as RowFrame, seq },
     ]),
   );
+  // Rows that were made here and aren't sent yet, in the same databases.
+  const made = yield* tx.all<{ source: string; subject: string; schema: string; key: string; seq: string }>(
+    `SELECT targets.value->>0 AS source, targets.value->>1 AS subject, schema.body AS schema, s.key, s.state->>'$.watermark.seq' AS seq
+     FROM json_each(?) AS targets
+     JOIN database_selections AS s ON s.database_id = targets.value->>0 AND s.owner_page IS NULL AND s.row_scope IS NULL
+          AND s.generation = ? AND s.session = ? AND s.state IS NOT NULL
+     JOIN database_frames AS schema ON schema.selection = s.key AND schema.key = 'schema'
+     WHERE targets.value->>1 IN (SELECT command->>'$.payload.id' FROM sync_outbox
+       WHERE command->>'$.type' = 'row.create' AND state IN ('queued', 'sent', 'applied') AND generation = s.generation AND session = s.session)`,
+    [JSON.stringify(refs.filter((ref) => !found.has(ref)).map((ref) => JSON.parse(ref))), state.generation, state.session],
+  );
+  for (const { source, subject, schema, key, seq } of made) {
+    const { properties } = JSON.parse(schema) as DatabaseSchema;
+    found.set(relationRef(source, subject), { state: { ...state, key }, properties, frame: undefined, seq });
+  }
+  return found;
 }
 
 export function* evaluateRows(
@@ -157,7 +173,10 @@ export function* evaluateRows(
     )).flatMap((f) => (f.type === "row" ? [[f.row.id, f] as const] : [])),
   );
   const properties = context.schema.properties;
-  const frames = ids.flatMap((id) => applyReciprocal(overlayRow(properties, raw.get(id), overlays.get(id)?.entries ?? [], account), reciprocal.get(id)) ?? []);
+  const frames = ids.flatMap((id) => {
+    const own = { raw: raw.get(id), entries: overlays.get(id)?.entries ?? [] };
+    return applyReciprocal(overlayRow(properties, own.raw, own.entries, account), reciprocal.get(id), own) ?? [];
+  });
   const refs = new Set(frames.flatMap(({ row }) => linkedRows(properties, row)));
   const newlyLinked = new Set(
     frames.flatMap(({ row }) => {
@@ -204,8 +223,9 @@ export function* evaluateRows(
     // computed output. Use another followed copy for local edits or a newly linked row.
     const twin = targetTwins.get(databaseId)?.get(id);
     const useFollowed = input && (own ? targetEdits.has(ref) || twin || BigInt(input.seq) > BigInt(state.environment!.watermark.seq) : newlyLinked.has(ref));
-    if (useFollowed) {
-      const updated = applyReciprocal(overlayRow(input.properties, input.frame, targetEdits.get(ref)?.entries ?? [], account), twin)!;
+    const edited = { raw: input?.frame, entries: targetEdits.get(ref)?.entries ?? [] };
+    const updated = useFollowed ? applyReciprocal(overlayRow(input.properties, edited.raw, edited.entries, account), twin, edited) : undefined;
+    if (input && updated) {
       byRow.set(id, updated);
       relatedProperties.set(databaseId, input.properties);
       if (!context.relatedSchemas.has(databaseId)) complete.add(databaseId);

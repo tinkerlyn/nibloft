@@ -500,7 +500,7 @@ function Board({
       }
       const format = cellFormat(locale, dateOrder, { people: drag.item.people, related: drag.item.related, rollupTargets: info.rollupTargets });
       return (
-        <CardFace title={drag.title} row={drag.item.row.row} values={cardValues(drag.item, cardProperties.slice(0, 3), format, account, t)} scale={scale} />
+        <CardFace title={drag.title} item={drag.item} values={cardValues(drag.item, cardProperties.slice(0, 3), format, account, t)} scale={scale} />
       );
     })();
 

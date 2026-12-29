@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { usePageInset } from "../shell/GutterFrame";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { NativeMenuButton } from "../../modules/popover";
-import { PROPERTIES_VIEWS, spokenKey, type CellValue, type DatabaseProperty } from "../reuse/database";
+import { PROPERTIES_VIEWS, spokenKey, type CellValue, type DatabaseProperty, type LinkChange } from "../reuse/database";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
 import { InspectorHeader, InspectorMessage } from "../design/InspectorSection";
@@ -28,6 +28,8 @@ import { CopyNotice } from "./CopyNotice";
 import { useDatabase, useDatabaseRow } from "./useDatabase";
 import { canConfigureProperties } from "./schema/choices";
 import { HiddenPropertiesLine, SectionHeading } from "./PropertySections";
+import { LinksSection } from "./links/LinksSection";
+import { isLinkColumn } from "../reuse/links";
 import { rowSections, type EditedProperty } from "./rowSections";
 
 const ArrangeSheet = lazy(async () => ({ default: (await import("./presentation/ArrangeSheet")).ArrangeSheet }));
@@ -44,6 +46,8 @@ type Props = {
   canEdit: boolean;
   scoped?: boolean;
   send: () => void;
+  /** Opens another row of the database, from the links of this one. */
+  openRow?: (rowId: string) => void;
 } & (
   | { openFull: () => void }
   | {
@@ -58,7 +62,7 @@ type Props = {
 );
 
 export function DatabaseRowPage(props: Props) {
-  const { identity, databaseId, rowId, online, outdated, weekStartsOn, canEdit, scoped, openFull, send } = props;
+  const { identity, databaseId, rowId, online, outdated, weekStartsOn, canEdit, scoped, openFull, send, openRow } = props;
   const inset = usePageInset();
   // In a page frame the frame's gutter replaces the properties' own inset, and the scrolling content applies it.
   const framed = inset ? { paddingHorizontal: inset } : undefined;
@@ -161,7 +165,10 @@ export function DatabaseRowPage(props: Props) {
   // The editor is the page's one scroller of its text, so the properties scroll on their own above it, as above a canvas.
   const bodyEditor = !surface && editable && reader;
   const title = schema.properties.find((prop) => prop.type === "title");
+  // The links to other items have a section of their own.
+  const { links } = window;
   const properties = schema.properties.filter((prop) => prop.type !== "title");
+  const elsewhere = (id: string) => !!links && properties.some((prop) => prop.id === id && isLinkColumn(prop));
   const reasonOf = (prop: DatabaseProperty) => {
     const limited = scopedCellReason(prop.type, !fromSource);
     return (
@@ -181,6 +188,7 @@ export function DatabaseRowPage(props: Props) {
     values: Object.fromEntries(properties.map((prop) => [prop.id, cellValue(row, prop)])),
     view: reveal ? "all" : view,
     edited: busy ? editing : tapped,
+    elsewhere,
   });
   const sectionName = ({ key, title }: (typeof sections)[number]) => title || t(key === "more" ? "arrange.more" : "row.properties");
   // Not twice, one below the other.
@@ -207,8 +215,8 @@ export function DatabaseRowPage(props: Props) {
     const value = cellValue(row, prop);
     const mark = row.marks[prop.id];
     const reason = reasonOf(prop);
-    const commit = async (value: CellValue, expected?: CellValue, relatedRows?: readonly RelatedRowDraft[], live?: CellValue) => {
-      await commitDatabaseCell(model, selection, window.info, canEdit, rowId, prop, value, cellValue(row, prop), expected, relatedRows, live);
+    const commit = async (value: CellValue, expected?: CellValue, relatedRows?: readonly RelatedRowDraft[], live?: CellValue, links?: LinkChange) => {
+      await commitDatabaseCell(model, selection, window.info, canEdit, rowId, prop, value, cellValue(row, prop), expected, relatedRows, live, links);
       send();
     };
     const tap = (value: CellValue) => {
@@ -251,7 +259,7 @@ export function DatabaseRowPage(props: Props) {
           editorRef={editor}
           retainDraft={retainDraft}
           draftSlot={model.cellDraft(selection, rowId, prop.id)}
-          commit={(next, rows, live) => commit(next, undefined, rows, live)}
+          commit={(next, ...rest) => commit(next, undefined, ...rest)}
           cancel={() => setEditing((current) => (current === editing ? undefined : current))}
           returnKey={() => {
             void editor.current?.submit().then((ok) => {
@@ -353,7 +361,7 @@ export function DatabaseRowPage(props: Props) {
       <CopyNotice {...{ model, online, outdated }} shown={selection} database={scoped ? undefined : parent} style={propertyInset} />
       {openFull && <ViewedRow pageId={rowId} />}
       {needSourceBody && online && (scoped || origin?.databaseCached) && <Text style={secondary}>{t("mobileSidebar.notAvailable")}</Text>}
-      {properties.length > 0 && (
+      {properties.some(({ id }) => !elsewhere(id)) && (
         <View style={[styles.section, propertyInset]}>
           {repeated ? (
             <View style={styles.sectionTitle} />
@@ -420,6 +428,18 @@ export function DatabaseRowPage(props: Props) {
         </View>
       )}
       {showing && hidden.map((prop) => line(prop, true))}
+      {links && (
+        <View style={propertyInset}>
+          <LinksSection
+            item={{ model, selection, properties: schema.properties, row: row.row, groups: links }}
+            editable={fromSource && !scoped && !writeReason(window.info, canEdit)}
+            online={online}
+            inspector={!!openFull}
+            openRow={openRow}
+            send={send}
+          />
+        </View>
+      )}
       {!props.openFull && (pluginType ? <PluginPage type={pluginType} pageId={rowId} /> : bodyEditor ? null : reader)}
       {arranging && (
         <Suspense fallback={null}>

@@ -103,9 +103,12 @@ the rule table of link kinds:
   from the columns the reader is sent. The answer that opens a row has them beside it (`links`, a `RowLinks`), and
   `rows/search` gives the same shape when it is asked for a cell (`row`, `column`). `linkGroups` puts them in the order of
   the section. Rows that the reader can't read are in neither, and no number tells of them. The device's answers have
-  neither; the iPad makes the same from its copy.
+  neither; the iPad makes the same from its copy (C2.4: `readLinkGroups` in `database/model/links.ts`).
 - **"New item" is an ordinary new row** (C2.2) with the link written from its own side (`newLinkedValues`): one operation,
   so a refused link leaves no row. It takes over the project that an ID column counts by (`numberBy`), and no other cell.
+  On the iPad it is one `row.create` with the same cells, also offline.
+- **Kinds are switched on and off by the route only** (C2.4), which devices have too (`operations.database.structure`). It
+  isn't a command: it writes the links of all rows, also of templates and of rows in the trash, which no device has.
 - **Every write asks one function**, `checkRoleLinks`, which follows the rule table. It looks for a circle in the links
   as they will be once both sides are written.
 - They are read in one way: `rolesOf(database)` (C20) checks type, database, space and the ids inside at each use. A
@@ -338,9 +341,8 @@ columns and the cells of the row give the sections to show and the hidden column
 `@nibloft/shared/show-when`). It is given the cells that the reader gets, so that a row they can't read counts for
 nothing. Columns that have another place on the page are left out with `elsewhere`; conditions still ask about them. Since C2.2
 those are the columns of links (`isLinkColumn`): the web's section "Links" shows them, the editor doesn't list them, and
-`withoutColumns` takes them out of a document that had placed or limited one. The iPad lists them as properties until C2.4,
-under "More" where the document doesn't name them; its `rowSections` takes the same `elsewhere`. The
-steps of an editor (move, add a section, limit) are in `@nibloft/shared/arrange-page`. They leave alone what the editor
+`withoutColumns` takes them out of a document that had placed or limited one. The iPad does the same since C2.4
+(`rowSections`). The steps of an editor (move, add a section, limit) are in `@nibloft/shared/arrange-page`. They leave alone what the editor
 doesn't show.
 
 **Tables.** When a column gets a condition and had none, `settleViews` (`apps/server/src/conditional-columns.ts`) hides it
@@ -867,8 +869,8 @@ the trash, and rows they may not read. **A write never removes those, and its an
 
 | Form | Who writes it | What it does |
 | --- | --- | --- |
-| Change: `{ add?, remove? }` (`LinkChange`, [`link-changes.ts`](../packages/shared/src/link-changes.ts)) | the web app everywhere, the iPad's boards when a card is dragged, whoever knows what they add | Applies to the cell as it is stored. Two at once both land. |
-| List: `[ids]` or `null` | the iPad's cell editor, API scripts, assistants, CSV, automations, templates | Replaces the entries the writer is sent. The others stay, each after the entry it followed. |
+| Change: `{ add?, remove? }` (`LinkChange`, [`link-changes.ts`](../packages/shared/src/link-changes.ts)) | the web app everywhere, the iPad everywhere since C2.4, whoever knows what they add | Applies to the cell as it is stored. Two at once both land. |
+| List: `[ids]` or `null` | API scripts, assistants, CSV, automations, templates, the iPad with a server that takes no changes | Replaces the entries the writer is sent. The others stay, each after the entry it followed. |
 
 **On the server** both go through `linkWrites` (`link-writes.ts`), in `prepareRowEdit`, so every way of writing an existing
 row has them. It reads the cell in the turn that writes it. `cellEntries` says what somebody is sent of a cell, by
@@ -889,17 +891,18 @@ row has them. It reads the cell in the turn that writes it. `cellEntries` says w
 **On the web** `writtenCell`, `joinedInput` and `changeWithout` lay a change over the cell shown, join two that wait
 offline, and take out of one what a later one decided. Never read a list, change it and write it back.
 
-**On the iPad** the cell editor writes lists, on a signed base that is the cell *as its copy has it*. So a cell with a
-trashed row can be edited, and what somebody else linked meanwhile makes the edit wait in "Changes not sent" instead of
-being lost. A row that goes to the trash is no such change: the server knows the base from before it, and the app is told
-of the trashed rows (`trashed`, asked for with `trashedLinks`). A command with `{ add, remove }` needs no base and never
-conflicts (`operations.commands.linkChanges`).
+**On the iPad** a command with `{ add, remove }` needs no base and never conflicts (`operations.commands.linkChanges`). The
+section "Links", the cell editor (`linkChange` in `cells/advanced/registry.ts`) and a card dragged to another sprint write
+such commands. A list has a signed base, the cell *as the iPad's copy has it*: what somebody else linked meanwhile makes it
+wait in "Changes not sent" instead of being lost. A row that goes to the trash is no such change: the server knows the base
+from before it, and the app is told of the trashed rows (`trashed`, asked for with `trashedLinks`).
 
-A card dragged to another sprint on the iPad is such a command, with its place. In the queue `values` keep the whole list, as
+In the queue `values` keep the whole list, as
 it looks on this iPad, and `effect.links` says by field what is added and removed: that goes out in place of the list, the
 cell has no base, and it isn't compared with the server's. It waits for an earlier edit of the same cell, so that two drags
-sent again stay in order. A list written over a change that still waits becomes a change itself (`linksAfter`). For the
-editors of links (C2.4): pass `links` to `DatabaseModel.setCells` beside the values.
+sent again stay in order. A list written over a change that still waits becomes a change itself (`linksAfter`). An editor
+passes `links` to `DatabaseModel.setCells` beside the values. The other row shows a link at once: `reciprocalEdits` lays what
+the queue adds and removes over the rows named, by the same changes.
 
 ## Device frames and commands
 

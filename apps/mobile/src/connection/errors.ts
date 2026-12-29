@@ -4,6 +4,7 @@ import { mobileSharingConflictSchema, type PageRole } from "../reuse/sharing";
 import { WORKSPACE_ROLES, type WorkspaceRole } from "../reuse/spaces";
 import type { StorageLimitReason } from "../reuse/storage";
 import { unfitKeysSchema, type UnfitKeys } from "../reuse/database";
+import { linkConflictsSchema, type LinkConflicts } from "../reuse/links";
 import { refusedKeysOf, type RefusedKeys } from "../reuse/rowKeys";
 
 const messages = {
@@ -84,6 +85,8 @@ export class ConnectionError extends Error {
       refusal?: string;
       /** With `project_keys_unfit`: the projects whose keys can't be used. */
       unfitKeys?: UnfitKeys;
+      /** With `links_conflict`: the rows whose links keep a column from becoming a kind of link. */
+      linkConflicts?: LinkConflicts;
       /** With `keys_refused`: the keys of a file that can't be kept. */
       refusedKeys?: RefusedKeys;
       maxBytes?: number;
@@ -133,8 +136,8 @@ const apiCodes: Record<string, ConnectionErrorCode> = {
   invalid_contract_version: "upgrade_required",
 };
 
-/** The refusals about row keys, and about the settings that give them, name columns, projects and keys: their own words are shown. */
-const keyRefusals = new Set([
+/** The refusals about row keys, about the settings that give them and about kinds of links name columns, projects and keys: their own words are shown. */
+const settingRefusals = new Set([
   "project_keys_unfit",
   "project_key_used",
   "project_key_format",
@@ -142,6 +145,8 @@ const keyRefusals = new Set([
   "meaning_taken",
   "meaning_unfit",
   "link_unfit",
+  "link_kind_taken",
+  "links_conflict",
   "several_entries",
   "keys_refused",
   "keys_need_full",
@@ -170,8 +175,9 @@ export function apiError(status: number, body: unknown, retryAfterMs?: number, o
     status,
     ...(status === 413 && (error === "too_large" || error === "file_too_large") && { importLimitMessage: displayText(message, 512) }),
     ...(status === 409 && error === "team_member_limit" && { memberLimitMessage: displayText(message, 500) }),
-    ...(status >= 400 && status < 500 && typeof error === "string" && keyRefusals.has(error) && { refusal: displayText(message, 500) }),
+    ...(status >= 400 && status < 500 && typeof error === "string" && settingRefusals.has(error) && { refusal: displayText(message, 500) }),
     ...(status === 409 && error === "project_keys_unfit" && { unfitKeys: unfitKeysSchema.safeParse(body).data }),
+    ...(status === 409 && error === "links_conflict" && { linkConflicts: linkConflictsSchema.safeParse(body).data }),
     ...(status === 409 && error === "keys_refused" && { refusedKeys: refusedKeysOf(record(body).problems) }),
     ...(status === 413 && Number.isSafeInteger(maxBytes) && typeof maxBytes === "number" && maxBytes > 0 && { maxBytes }),
     ...(storageReason && { storageReason }),
@@ -213,7 +219,7 @@ export function apiError(status: number, body: unknown, retryAfterMs?: number, o
   });
 }
 
-function displayText(value: unknown, limit: number) {
+export function displayText(value: unknown, limit: number) {
   return typeof value === "string"
     ? value
         .slice(0, limit)

@@ -365,8 +365,7 @@ it("leaves out what has another place on the page, for the parts that take link 
   ]);
 });
 
-it("lists link columns as properties, also when the web's editor took them out of the arrangement", async () => {
-  // On the web they stand in the section "Links": from the next save there, the arrangement no longer names them.
+it("leaves link columns to the section “Links”, wherever an arrangement has them", async () => {
   const links = (["blockedBy", "blocks"] as const).map((role) =>
     property(role, "relation", role, { databaseId: selection.databaseId, role, twinPropertyId: role === "blocks" ? "blockedBy" : "blocks" }),
   );
@@ -375,17 +374,8 @@ it("lists link columns as properties, also when the web's editor took them out o
   const saved = doc([section("Plan", ["kind", "steps", "budget", "done"])]);
   const f = await mount(before, { item: { values: { kind: "idea" } } }, [...columns, ...links]);
   await f.open("item");
-  await f.until(() => expect(f.outline()).toEqual(["# Plan", "kind", "steps", "budget", "done", line(2)]));
+  // Neither listed nor counted as hidden.
+  await f.until(() => expect(f.outline()).toEqual(["# Plan", "kind", "steps", "budget", "done"]));
   await f.arrange(saved, 2);
-  await f.until(() => expect(f.outline()).toEqual(["# Plan", "kind", "steps", "budget", "done", "# More", "blockedBy", "blocks"]));
-  // For when the iPad has the section too.
-  const { sections, hidden } = rowSections({
-    document: before,
-    folds: {},
-    properties: [...columns.slice(1), ...links],
-    values: {},
-    view: "all",
-    elsewhere: (id) => links.some((p) => p.id === id),
-  });
-  expect([sections.flatMap(({ properties }) => properties.map(({ id }) => id)), hidden]).toEqual([["kind", "steps", "budget", "done"], []]);
+  await f.until(() => expect(f.outline()).toEqual(["# Plan", "kind", "steps", "budget", "done"]));
 });

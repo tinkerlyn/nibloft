@@ -8,6 +8,8 @@ import { cardLabel, cardValues, type CardValue } from "../cards/values";
 import { cellFormat } from "../cells/core/value";
 import { GalleryIcon } from "../gallery/GalleryPreview";
 import { Lifted } from "../drag/useDrag";
+import { BlockedMark } from "../links/BlockedMark";
+import { blockedNote } from "../links/kinds";
 import type { ViewInfo } from "../model";
 import { rowMenu, type RowActions, type RowMenuItem } from "../rowActions";
 import type { WindowRow } from "../table/window";
@@ -26,12 +28,14 @@ export type CardMove = {
 };
 
 /** A card's title, icon and values: on the board and on the card being dragged. */
-export function CardFace({ title, row, values, scale }: { title: string; row: WindowRow["row"]["row"]; values: readonly CardValue[]; scale: number }) {
+export function CardFace({ title, item, values, scale }: { title: string; item: WindowRow; values: readonly CardValue[]; scale: number }) {
   const { scheme } = useAccountPresentation();
   const lines = scale >= 1.6 ? 2 : 1;
+  const { row } = item.row;
   return (
     <View style={styles.body}>
       <View style={styles.heading}>
+        <BlockedMark row={item.row} />
         {(!!row.icon || (!!row.pageType && row.pageType !== "document")) && <GalleryIcon row={row} size={16} />}
         <Text numberOfLines={3} style={[styles.title, { color: colors.labelPrimary[scheme] }]}>
           {title}
@@ -99,7 +103,7 @@ export const BoardCard = memo(function BoardCard({
       {lifted && <Lifted release={move.release} />}
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={cardLabel(t("table.openRow", { title }), values)}
+        accessibilityLabel={cardLabel(t("table.openRow", { title }), values, blockedNote(item.row, t))}
         accessibilityHint={move.disabled ? undefined : t("mobileBoard.moveHint")}
         accessibilityActions={actions.map(({ label }, index) => ({ name: String(index), label }))}
         onAccessibilityAction={({ nativeEvent }) => actions[Number(nativeEvent.actionName)]?.run()}
@@ -109,7 +113,7 @@ export const BoardCard = memo(function BoardCard({
         delayLongPress={350}
         style={({ pressed }) => [styles.face, { backgroundColor: (pressed ? colors.fillPressed : colors.background)[scheme] }]}
       >
-        <CardFace title={title} row={row} values={values} scale={scale} />
+        <CardFace title={title} item={item} values={values} scale={scale} />
       </Pressable>
       <NativeMenuButton
         menu={menu.menu}

@@ -1,6 +1,7 @@
 import { ConnectionError } from "../../connection/errors";
 import {
   filterText,
+  FOUND_ROWS,
   parseItemKey,
   rowKeyText,
   searchableRow,
@@ -220,12 +221,20 @@ export type OfferedRows = {
  * The rows offered for a text: at once those of the copy, and with `seen` those the server found before while the menu was
  * open. Once it answers for the text, its answer, with the rows it doesn't know as they are here.
  */
-export function offeredRows(source: FilterRows | undefined, text: string, seen: readonly SearchableRow[] = [], answer?: FoundRows): OfferedRows {
+export function offeredRows(
+  source: FilterRows | undefined,
+  text: string,
+  seen: readonly SearchableRow[] = [],
+  answer?: FoundRows,
+  /** Rows that aren't a choice: the ones linked already. */
+  without: ReadonlySet<string> = new Set(),
+): OfferedRows {
   // As on the server (`findRows`): the row that had this very key is as good as the one that has it.
   const wanted = parseItemKey(text)?.key;
+  const choices = source?.rows.filter(({ id }) => !without.has(id)) ?? [];
   const local = !wanted || !source?.former.size
-    ? (source?.rows ?? [])
-    : source.rows.map((row) => (source.former.get(row.id)?.includes(wanted) ? { ...row, keyText: filterText(text) } : row));
+    ? choices
+    : choices.map((row) => (source.former.get(row.id)?.includes(wanted) ? { ...row, keyText: filterText(text) } : row));
   const strip = ({ titleText: _title, keyText: _key, ...row }: SearchableRow): FoundRow => row;
   if (answer?.text === text) {
     const edited = source
@@ -234,10 +243,17 @@ export function offeredRows(source: FilterRows | undefined, text: string, seen: 
           text,
         ).rows
       : [];
-    return { rows: [...answer.rows.filter(({ id }) => !source?.edited.has(id)), ...edited.map(strip)], more: answer.more, sure: true };
+    const rows = [...answer.rows.filter(({ id }) => !source?.edited.has(id) && !without.has(id)), ...edited.map(strip)];
+    if (answer.more && answer.rows.some(({ id }) => without.has(id))) {
+      // The server sends a number of rows and doesn't know which of them are no choice: the ones here take their places.
+      const found = new Set(rows.map(({ id }) => id));
+      const others = searchRows(local.filter(({ id }) => !found.has(id)), text, Math.max(0, FOUND_ROWS - rows.length));
+      return { rows: [...rows, ...others.rows.map(strip)], more: true, sure: true };
+    }
+    return { rows, more: answer.more, sure: true };
   }
   const here = new Set(source?.rows.map(({ id }) => id));
-  const known = seen.length ? [...local, ...seen.filter(({ id }) => !here.has(id))] : local;
+  const known = seen.length ? [...local, ...seen.filter(({ id }) => !here.has(id) && !without.has(id))] : local;
   const { rows, more } = searchRows(known, text);
   return { rows: rows.map(strip), more, sure: !!source?.complete };
 }

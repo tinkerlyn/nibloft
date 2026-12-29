@@ -29,7 +29,7 @@ export type RowOffer = OfferedRows & {
 const typingPause = 200;
 
 /** The rows to offer for a text: those here with every key, the server's once the typing pauses. */
-export function useRelatedRows(source: RelatedRows, propertyId: string, databaseId: string, query: string): RowOffer {
+export function useRelatedRows(source: RelatedRows, propertyId: string, databaseId: string, query: string, /** Rows that aren't a choice. */ without?: ReadonlySet<string>): RowOffer {
   const text = query.trim();
   const [here, setHere] = useState<{ rows?: FilterRows }>();
   const [seen, setSeen] = useState<ReadonlyMap<string, SearchableRow>>(() => new Map());
@@ -87,7 +87,7 @@ export function useRelatedRows(source: RelatedRows, propertyId: string, database
     const failed = failure?.text === text ? failure.short : undefined;
     // The server says this account can't open that database: the copy is behind, and offers nothing of it either.
     if (failed === "unavailable") return { rows: [], more: false, sure: false, loading: false, short: failed };
-    const offered = offeredRows(here?.rows, text, [...seen.values()], find ? answer : undefined);
+    const offered = offeredRows(here?.rows, text, [...seen.values()], find ? answer : undefined, without);
     const answered = !!find && answer?.text === text;
     const asking = !!find && !answered && !failed;
     return {
@@ -97,5 +97,5 @@ export function useRelatedRows(source: RelatedRows, propertyId: string, database
       loading: !here || (asking && !offered.rows.length),
       short: answered || asking || here?.rows?.complete ? undefined : (failed ?? "offline"),
     };
-  }, [answer, failure, find, here, seen, text]);
+  }, [answer, failure, find, here, seen, text, without]);
 }

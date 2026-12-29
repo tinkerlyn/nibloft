@@ -113,6 +113,12 @@ export function databaseTransport(connection: ConnectionClient, identity: Accoun
       // All rows get their keys in one transaction.
       await pin.account.request(propertyRoute(databaseId, propertyId) + "/meaning", { method: "PUT", body: change, contentWrite, timeoutMs: 120_000 });
     },
+    supportsStructure: () => operations()?.database?.structure === true,
+    async setStructure(databaseId, change, contentWrite, session) {
+      if (!pin || pin.session !== session) throw new ConnectionError("cancelled", { delivery: "unsent" });
+      // The links of all rows are checked and written in one transaction.
+      await pin.account.request(`/api/databases/${encodeURIComponent(databaseId)}/structure`, { method: "PUT", body: change, contentWrite, timeoutMs: 120_000 });
+    },
     async viewRevisions(target, session, signal, beforeSend) {
       if (!pin || pin.session !== session) throw new ConnectionError("cancelled");
       const response = await pin.account.request(mobileApiPrefix + viewRevisionQuery(target), { maxResponseBytes: 256 * 1024, signal, beforeSend });

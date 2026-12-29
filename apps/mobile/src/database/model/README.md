@@ -42,6 +42,16 @@ A row's key (`WEB-12`) comes from the server in `row.keys`, its earlier ones in 
 
 `model.numbering` (`numbering.ts`) reads the preview of "Number per" (`preview`) and saves it (`save`), through the browser's routes and with a connection only: the server numbers all rows in one transaction. A save whose answer was lost is sent again under the same ID.
 
+## Links between items
+
+`readRowWindow(id)` of a view opened with `rowPageId` returns `links`: the groups of the section "Links", made by the shared `linkGroups` from the copy with the queue laid over it (`links.ts`), as no answer to a device carries them. Undefined means that the database has no kind of link. A row that isn't in the copy is neither shown nor counted. Somebody with one shared row sees what the server sent beside it; where a cell of such a row wasn't sent, whether it is done isn't said.
+
+`setCells(selection, rowId, values, { links })` changes links one by one. `values` say how the cell looks here, `links` what goes out. `reciprocal.ts` lays the same over the rows on the other side, so both items show a link, or lose it, at once. With `checkAdvancedChoices` a link to the row itself and one that closes a circle throw `LinkRefused` before anything is queued; the server checks again. A new item is one `createRow` with the link among its values. It depends on the unsent commands that make the rows it names. `dependsOn` lets an edit go only after another command, and not at all without it.
+
+A window's rows carry `blockers`: the rows they wait for, by the shared `holdsUp` over all rows of the copy, not only those of the window. They are the mark on cards and in tables; the filter "Blocked" asks the same function.
+
+`model.linkKinds` (`structure.ts`) switches kinds of links on and off and adopts a column, through the browser's route and with a connection only: the server reads and writes the links of all rows in one transaction, also of templates and of rows in the trash, which aren't on the iPad. A change whose answer was lost is sent again under the same ID.
+
 ## What the device computes
 
 The model uses the shared evaluator for formulas and rollups, including authorized related rows from the projection and local edits to separately followed databases. Projected relation IDs already omit unreadable targets. It applies the shared browser filter, sort, group, sub-item and calculation functions with the projection's locale and time zone. Direct and reciprocal local relation edits are reflected where the needed rows are present. The device retains only view columns, derived cells, IDs and dependency references in the open view index. It reads complete row bodies from SQLite in chunks for evaluation and only materializes full rows for the requested window.

@@ -4093,6 +4093,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "PUT /api/databases/:id/structure": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "PUT",
+        "route": "/api/databases/:id/structure",
+      },
+      "kind": "account",
+      "methods": [
+        "PUT",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
   "PUT /api/mobile/v1/account/capture-target": {
     "credentials": "device",
     "guests": {
@@ -4694,7 +4710,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "PUT /api/automations/:id",
     "PUT /api/capture/target",
     "PUT /api/databases/:id/presentation",
-    "PUT /api/databases/:id/structure",
     "PUT /api/favorites/:pageId",
     "PUT /api/inbox/target",
     "PUT /api/machine/v1/teams/:teamId/groups/:groupId/members/:accountId",
@@ -4947,6 +4962,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "PUT /api/buttons/public-link",
     "PUT /api/databases/:id/default-template",
     "PUT /api/databases/:id/properties/:propId/meaning",
+    "PUT /api/databases/:id/structure",
     "PUT /api/mobile/v1/account/capture-target",
     "PUT /api/mobile/v1/personal/timer/trackers/:id",
     "PUT /api/pages/:id/group-shares",

@@ -1,0 +1,258 @@
+import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { AccessibilityInfo, Alert, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { NativeShellSymbol } from "../../../modules/shell";
+import { useAccountPresentation } from "../../account/preferences/AccountProvider";
+import { InspectorHeader } from "../../design/InspectorSection";
+import { colors, hitTarget, optionChip, radius, space, typeScale, typography, waitingNotice } from "../../design/tokens";
+import type { DatabaseRow } from "../../reuse/database";
+import type { LinkedRow, LinkGroup, LinkRole } from "../../reuse/links";
+import { GalleryIcon } from "../gallery/GalleryPreview";
+import { unlinkItem, type LinkedItem } from "./actions";
+import { groupName, itemName, refusalText } from "./kinds";
+
+const LinkItemSheet = lazy(async () => ({ default: (await import("./LinkItemSheet")).LinkItemSheet }));
+
+/** Drawn with the page. A longer list has the rest right after it, so that the page itself never waits for them. */
+const drawnAtOnce = 40;
+
+/** Named in the notice above the section, each on a line that can be tapped. All of them stand under "Blocked by". */
+const waitingNamed = 5;
+
+/**
+ * The section "Links" of an item, as on the web (`RowLinks` there): what it waits for, then a group for each kind of link
+ * that has some, and "Link item". Everything in it comes from the copy on this iPad and is changed in the account's queue.
+ */
+export function LinksSection({
+  item,
+  editable,
+  online,
+  inspector,
+  openRow,
+  send,
+}: {
+  item: LinkedItem;
+  editable: boolean;
+  online: boolean;
+  /** Beside the page instead of on it: the headings are those of the inspector. */
+  inspector: boolean;
+  openRow?: (id: string) => void;
+  send: () => void;
+}) {
+  const { t, scheme } = useAccountPresentation();
+  /** "Link item", with the kind it begins with or, with null, the choice of one. */
+  const [linking, setLinking] = useState<{ role: LinkRole | null }>();
+  const { groups } = item;
+  const shown = groups.filter(({ rows }) => rows.length);
+  const total = shown.reduce((count, { rows }) => count + rows.length, 0);
+  const [limit, setLimit] = useState(drawnAtOnce);
+  useEffect(() => {
+    if (total > limit) startTransition(() => setLimit(Infinity));
+  }, [limit, total]);
+  // The same function as long as the section stands: a long list is not drawn again for each change of one entry.
+  const latest = useRef({ item, send, openRow });
+  useEffect(() => {
+    latest.current = { item, send, openRow };
+  });
+  const openLatest = useCallback((id: string) => latest.current.openRow?.(id), []);
+  const open = openRow && openLatest;
+  const remove = useCallback(
+    (role: LinkRole, target: LinkedRow) => {
+      const { item, send } = latest.current;
+      void unlinkItem(item, role, target.id).then(
+        () => {
+          AccessibilityInfo.announceForAccessibility(t("links.removed", { name: itemName(target, t).spoken, kind: t(`links.${role}`) }));
+          send();
+        },
+        (error: unknown) => Alert.alert(refusalText(error, t)),
+      );
+    },
+    [t],
+  );
+  if (!shown.length && !editable) return null;
+  const waiting = groups.find(({ role }) => role === "blockedBy")?.rows.filter(({ holdsUp }) => holdsUp) ?? [];
+  let left = limit;
+  return (
+    <View style={own.section}>
+      {waiting.length > 0 && <Waiting rows={waiting} openRow={open} />}
+      <View style={own.header}>
+        {inspector ? (
+          <InspectorHeader title={t("links.title")} symbol="link" />
+        ) : (
+          <Text accessibilityRole="header" dynamicTypeRamp={typography.inspectorSection.textStyle} style={[own.title, { color: colors.labelSecondary[scheme] }]}>
+            {t("links.title")}
+          </Text>
+        )}
+        {editable && <TextButton label={t("links.add")} symbol="plus" press={() => setLinking({ role: null })} />}
+      </View>
+      {shown.map((group) => {
+        const rows = group.rows.slice(0, Math.max(0, left));
+        left -= rows.length;
+        return (
+          <View key={group.role} style={own.group}>
+            <GroupHeading group={group} />
+            {rows.map((row) => (
+              <LinkedEntry
+                key={row.id}
+                row={row}
+                role={group.role}
+                open={open}
+                remove={editable ? remove : undefined}
+              />
+            ))}
+            {group.role === "children" && editable && <TextButton label={t("subItems.add")} symbol="plus" press={() => setLinking({ role: "children" })} />}
+          </View>
+        );
+      })}
+      {linking && (
+        <Suspense fallback={null}>
+          <LinkItemSheet item={item} first={linking.role} online={online} send={send} close={() => setLinking(undefined)} />
+        </Suspense>
+      )}
+    </View>
+  );
+}
+
+/** What the item waits for, above everything else in the section. Each one named can be opened. */
+function Waiting({ rows, openRow }: { rows: readonly LinkedRow[]; openRow?: (id: string) => void }) {
+  const { t, scheme } = useAccountPresentation();
+  const color = waitingNotice.label[scheme];
+  return (
+    <View style={[own.waiting, { backgroundColor: waitingNotice.background[scheme] }]}>
+      <NativeShellSymbol name="nosign" color={color} style={own.symbol} />
+      <View style={own.waitingRows}>
+        <Text style={{ color }}>{t("dependencies.waiting", { count: rows.length })}</Text>
+        {rows.slice(0, waitingNamed).map((row) => {
+          const { text, spoken } = itemName(row, t);
+          return (
+            <Pressable
+              key={row.id}
+              accessibilityRole="link"
+              accessibilityLabel={spoken}
+              disabled={!openRow}
+              onPress={() => openRow?.(row.id)}
+              style={own.blocker}
+            >
+              <Text style={[own.link, { color }]}>{text}</Text>
+            </Pressable>
+          );
+        })}
+        {rows.length > waitingNamed && <Text style={{ color }}>{t("property.oneEntryMore", { count: rows.length - waitingNamed })}</Text>}
+      </View>
+    </View>
+  );
+}
+
+function GroupHeading({ group: { role, rows } }: { group: LinkGroup }) {
+  const { t, scheme } = useAccountPresentation();
+  const name = groupName(role, t);
+  const done = rows.filter((row) => row.done).length;
+  // How far the sub-items are, where something tells.
+  const progress = role === "children" && rows.every((row) => row.done !== null);
+  const count = progress ? t("subItems.progress", { done, count: rows.length }) : String(rows.length);
+  return (
+    <View accessible accessibilityRole="header" accessibilityLabel={`${name}, ${count}`} style={own.groupHeading}>
+      <Text dynamicTypeRamp={typography.propertyName.textStyle} style={[own.groupName, { color: colors.labelSecondary[scheme] }]}>
+        {name}
+      </Text>
+      {progress && (
+        <View style={[own.bar, { backgroundColor: colors.fillSecondary[scheme] }]}>
+          <View style={[own.bar, { width: `${(done / rows.length) * 100}%`, backgroundColor: optionChip.green.label[scheme] }]} />
+        </View>
+      )}
+      <Text dynamicTypeRamp={typography.propertyName.textStyle} style={[own.count, { color: colors.labelSecondary[scheme] }]}>
+        {count}
+      </Text>
+    </View>
+  );
+}
+
+const LinkedEntry = memo(
+  function LinkedEntry({ row, role, open, remove }: { row: LinkedRow; role: LinkRole; open?: (id: string) => void; remove?: (role: LinkRole, row: LinkedRow) => void }) {
+    const { t, scheme } = useAccountPresentation();
+    const { fontScale } = useWindowDimensions();
+    const { spoken } = itemName(row, t);
+    const kind = groupName(role, t);
+    const chip = row.status && optionChip[row.status.color ?? "gray"];
+    const state = row.done === null ? undefined : t(row.done ? "links.done" : "links.notDone");
+    const icon = !!row.icon || row.pageType !== "document";
+    return (
+      <View style={own.entry}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={[kind, spoken, row.status?.name, state !== row.status?.name && state].filter(Boolean).join(", ")}
+          accessibilityActions={[...(open ? [{ name: "open", label: t("common.open") }] : []), ...(remove ? [{ name: "remove", label: t("links.removeShort") }] : [])]}
+          onAccessibilityAction={({ nativeEvent }) => (nativeEvent.actionName === "remove" ? remove?.(role, row) : open?.(row.id))}
+          disabled={!open}
+          onPress={() => open?.(row.id)}
+          style={({ pressed }) => [own.target, fontScale >= typeScale.accessibility && own.wrapped, pressed && { backgroundColor: colors.fillPressed[scheme] }]}
+        >
+          {row.done !== null && (
+            <NativeShellSymbol
+              name={row.done ? "checkmark.circle.fill" : "circle"}
+              color={row.done ? optionChip.green.label[scheme] : colors.labelTertiary[scheme]}
+              style={own.symbol}
+            />
+          )}
+          {icon && <GalleryIcon row={row as unknown as DatabaseRow} size={16} />}
+          {!!row.key && <Text style={[own.key, { color: colors.labelSecondary[scheme] }]}>{row.key}</Text>}
+          <Text style={[own.name, { color: row.done ? colors.labelSecondary[scheme] : colors.labelPrimary[scheme] }, row.done && own.done]}>
+            {row.title.trim() || t("common.untitled")}
+          </Text>
+          {chip && <Text numberOfLines={1} style={[own.chip, { color: chip.label[scheme], backgroundColor: chip.fill[scheme] }]}>{row.status!.name}</Text>}
+        </Pressable>
+        {remove && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("links.remove", { name: spoken, kind })}
+            onPress={() => remove(role, row)}
+            style={({ pressed }) => [own.remove, pressed && { backgroundColor: colors.fillPressed[scheme] }]}
+          >
+            <NativeShellSymbol name="xmark" color={colors.labelTertiary[scheme]} style={own.cross} />
+          </Pressable>
+        )}
+      </View>
+    );
+  },
+  (a, b) => a.role === b.role && a.open === b.open && a.remove === b.remove && JSON.stringify(a.row) === JSON.stringify(b.row),
+);
+
+function TextButton({ label, symbol, press }: { label: string; symbol: string; press: () => void }) {
+  const { scheme } = useAccountPresentation();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={press}
+      style={({ pressed }) => [own.button, pressed && { backgroundColor: colors.fillPressed[scheme] }]}
+    >
+      <NativeShellSymbol name={symbol} color={colors.tint[scheme]} style={own.cross} />
+      <Text style={{ color: colors.tint[scheme] }}>{label}</Text>
+    </Pressable>
+  );
+}
+
+const own = StyleSheet.create({
+  section: { paddingTop: space[3], gap: space[1] },
+  header: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", justifyContent: "space-between", minHeight: hitTarget.min, gap: space[2] },
+  title: { flexGrow: 1, fontSize: typography.inspectorSection.size, fontWeight: typography.inspectorSection.weight },
+  group: { paddingBottom: space[1] },
+  groupHeading: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space[2], paddingVertical: space[1] },
+  groupName: { fontSize: typography.propertyName.size, fontWeight: "600" },
+  count: { fontSize: typography.propertyName.size, fontVariant: ["tabular-nums"] },
+  bar: { width: 96, height: 6, borderRadius: 3, overflow: "hidden" },
+  entry: { flexDirection: "row", alignItems: "stretch", minHeight: hitTarget.min },
+  target: { flex: 1, flexDirection: "row", alignItems: "center", gap: space[2], paddingHorizontal: space[1], paddingVertical: space[1], borderRadius: radius.row },
+  wrapped: { flexWrap: "wrap" },
+  symbol: { width: 18, height: 18 },
+  key: { fontVariant: ["tabular-nums"] },
+  name: { flexShrink: 1, flexGrow: 1 },
+  done: { textDecorationLine: "line-through" },
+  chip: { maxWidth: "40%", fontSize: typography.cardMeta.size, paddingHorizontal: space[1], borderRadius: radius.chip, overflow: "hidden" },
+  remove: { width: hitTarget.min, alignItems: "center", justifyContent: "center", borderRadius: radius.row },
+  cross: { width: 14, height: 14 },
+  button: { minHeight: hitTarget.min, flexDirection: "row", alignItems: "center", gap: space[1], paddingHorizontal: space[1], borderRadius: radius.row, alignSelf: "flex-start" },
+  waiting: { flexDirection: "row", gap: space[2], padding: space[2], borderRadius: radius.row },
+  waitingRows: { flex: 1 },
+  blocker: { minHeight: hitTarget.min, justifyContent: "center" },
+  link: { textDecorationLine: "underline" },
+});

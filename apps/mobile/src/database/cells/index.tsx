@@ -5,11 +5,11 @@ import { RatingCell } from "../../plugins/rating/RatingCell";
 import type { RatingCommit } from "../../plugins/rating/save";
 import { propertyPlugin } from "../../plugins/registry";
 import { usePluginCatalog } from "../../plugins/usePluginCatalog";
-import type { CellValue, DatabaseProperty, MessageKey } from "../../reuse/database";
+import type { CellValue, DatabaseProperty, LinkChange, MessageKey } from "../../reuse/database";
 import { AdvancedCellEditor } from "./advanced/AdvancedCellEditor";
 import { AdvancedCellContext } from "./advanced/context";
 import { encodeAdvancedDraft, mergeFileDraft, parseAdvancedDraft, readDateDraft, readRelationDraft } from "./advanced/draft";
-import { advancedCells } from "./advanced/registry";
+import { advancedCells, linkChange } from "./advanced/registry";
 import { popoverCells } from "./popover/content";
 import { PopoverCellEditor } from "./popover/PopoverCellEditor";
 import { Cell as CoreCell, CoreCellEditor } from "./core/Cell";
@@ -72,7 +72,7 @@ type EditorProps = {
   tabKey?: (key: "tab" | "backtab") => void;
   rowTitle?: string;
   /** `live`: for a file cell, the value the cell must still hold when `value` is written (see `commitDatabaseCell`). */
-  commit: (value: CellValue, relatedRows?: readonly RelatedRowDraft[], live?: CellValue) => Promise<void>;
+  commit: (value: CellValue, relatedRows?: readonly RelatedRowDraft[], live?: CellValue, links?: LinkChange) => Promise<void>;
   cancel: () => void;
   returnKey: () => void;
   retainDraft?: () => () => void;
@@ -162,7 +162,8 @@ export function DraftCellEditor({ prop, value, format, editorRef, rowId, rowTitl
           if (choices?.rows.length !== additions.length) throw new DraftRefusal("cell.relatedUnavailable");
         }
       }
-      if (relatedRows.length) await commit(next, relatedRows);
+      const links = linkChange(prop, value, next);
+      if (relatedRows.length || links) await commit(next, relatedRows, undefined, links);
       else if (live !== undefined) {
         try {
           await commit(next, undefined, live);

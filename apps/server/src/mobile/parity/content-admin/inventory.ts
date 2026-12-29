@@ -14,6 +14,7 @@ const browserAdmission = [
   ["POST", "/api/databases/:id/presentation/preview"],
   ["GET", "/api/databases/:id/properties/:propId/numbering"],
   ["PUT", "/api/databases/:id/properties/:propId/meaning"],
+  ["PUT", "/api/databases/:id/structure"],
   ["GET", "/api/items/by-key/:key"],
   ["POST", "/api/file-pages"],
   ["GET", "/api/import/files"],

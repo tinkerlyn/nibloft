@@ -521,7 +521,7 @@ it.each(
     }
 
     await vi.waitFor(async () => expect((await view.readRow("row-0"))?.row.values[prop.id]).toEqual(expected));
-    expect(commit).toHaveBeenCalledExactlyOnceWith(expected, ...(prop.type === "file" ? [undefined, initial] : []));
+    expect(commit).toHaveBeenCalledExactlyOnceWith(expected, ...(prop.type === "file" ? [undefined, initial] : prop.type === "relation" ? [[], undefined, { add: ["target-a"] }] : []));
     await vi.waitFor(() => expect(existsSync(path)).toBe(false));
   } finally {
     if (!unmounted) await act(async () => root.unmount());

@@ -17,6 +17,8 @@ import type { ViewInfo } from "../model";
 import { useRowDrag } from "../drag/useRowDrag";
 import { sortedBy, stepsFor } from "../ordering";
 import { OrderNote } from "../OrderNote";
+import { BlockedMark } from "../links/BlockedMark";
+import { blockedNote } from "../links/kinds";
 import { rowMenu, type RowActions } from "../rowActions";
 import { minimumTitleWidth, tableColumns } from "./columns";
 import { DatabaseKeys, type GridKeysHandle } from "./DatabaseKeys";
@@ -346,6 +348,11 @@ export function TableView({
             </Pressable>
           )}
           {isEditing && <HoldLive />}
+          {prop.type === "title" && row.blockers && (
+            <View accessibilityElementsHidden style={styles.mark}>
+              <BlockedMark row={row} />
+            </View>
+          )}
           {isEditing ? (
             <CellEditor
               key={id + ":" + prop.id}
@@ -357,7 +364,7 @@ export function TableView({
               editorRef={editor}
               retainDraft={rowActions.retainDraft}
               draftSlot={rowActions.draft?.(id, prop.id)}
-              commit={(next, relatedRows, live) => rowActions.commit(id, prop, next, undefined, relatedRows, live)}
+              commit={(next, ...rest) => rowActions.commit(id, prop, next, undefined, ...rest)}
               cancel={() => setEditing((current) => (current === editing ? undefined : current))}
               returnKey={() => onKey("return")}
               tabKey={onKey}
@@ -585,6 +592,7 @@ const TableCell = memo(function TableCell({
       onFocus={press}
       onEdit={reason && !opens ? undefined : press}
       opens={opens}
+      note={opens ? blockedNote(row, t) : undefined}
       rowActions={menu.actions}
     />
   );
@@ -606,6 +614,7 @@ const styles = StyleSheet.create({
   header: { paddingHorizontal: space[2], fontSize: typography.contentBody.size, fontWeight: "600" },
   rowContent: { flex: 1, flexDirection: "row", alignItems: "stretch" },
   disclosure: { width: hitTarget.min, alignItems: "center", justifyContent: "center" },
+  mark: { justifyContent: "center", paddingLeft: space[2] },
   anchor: { flex: 1, flexDirection: "row", alignItems: "stretch", minWidth: 0 },
   group: { flexDirection: "row", alignItems: "stretch", borderBottomWidth: StyleSheet.hairlineWidth },
   groupButton: { flex: 1, flexDirection: "row", alignItems: "center", gap: space[2], paddingHorizontal: space[2] },

@@ -1,6 +1,7 @@
 import type { MobileCommandTarget } from "../../reuse/contracts";
 import type { FilterKind, MobileDatabaseGroups, MobileDatabaseMembership, MobileDatabasePeople, MobileDatabaseRows, PropertyType } from "../../reuse/database";
 import type { PresentationDocument, PresentationPreview } from "../../reuse/presentation";
+import type { LinkGroup, SetStructure } from "../../reuse/links";
 import type { SectionFolds } from "../presentation/folds";
 import type { ViewTarget } from "../view-config/command";
 import type { RowPosition } from "./layout";
@@ -68,6 +69,10 @@ export type DatabaseTransport = {
   numbering?(databaseId: string, propertyId: string, numberBy: NumberBy | undefined, session: string, signal?: AbortSignal): Promise<NumberingPreview>;
   /** Sent at once and never queued. `write` names it: the same again is answered and not done twice. */
   setMeaning?(databaseId: string, propertyId: string, change: SetPropertyMeaning, write: { generation: string; id: string }, session: string): Promise<void>;
+  /** The server advertises `operations.database.structure`: kinds of links are switched on and off from the device. */
+  supportsStructure?(): boolean;
+  /** Sent at once and never queued, as `setMeaning` is. */
+  setStructure?(databaseId: string, change: SetStructure, write: { generation: string; id: string }, session: string): Promise<void>;
   presentationRevision?(databaseId: string, session: string, signal?: AbortSignal, beforeSend?: BeforeSend): Promise<MobileCommandTarget & { incarnation: string }>;
   /** In how many views the columns with new conditions go away. Changes nothing. */
   presentationPreview?(databaseId: string, document: PresentationDocument, session: string, signal?: AbortSignal): Promise<PresentationPreview>;
@@ -96,6 +101,9 @@ export type CellMark = {
   stale: boolean;
 };
 
+/** What a row waits for: how many rows, and what the first of them are called. */
+export type RowBlockers = { count: number; named: { title: string; key?: string }[] };
+
 export type ViewRow = {
   row: DatabaseRow;
   marks: Record<string, CellMark>;
@@ -104,6 +112,8 @@ export type ViewRow = {
   context: boolean;
   /** Its place among the rows it is put in order with: those of its group or, in a tree, those under the same parent. */
   position?: RowPosition;
+  /** Set while the row is blocked. */
+  blockers?: RowBlockers;
 };
 
 /** `related`: the row of the related database that this group is. */
@@ -155,6 +165,8 @@ export type ViewWindow = {
   rowProperties?: RowProperties;
   /** Of a row's page. */
   arrangement?: RowArrangement;
+  /** Of a row's page, in a database with a kind of link: one group for each kind, also without links. */
+  links?: LinkGroup[];
   info: ViewInfo;
   rows: ViewRow[];
   people: Record<string, string>;

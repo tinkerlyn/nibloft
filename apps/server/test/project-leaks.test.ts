@@ -1445,6 +1445,7 @@ describe.each([
       "POST /api/databases/:id/presentation/preview",
       "GET /api/databases/:id/properties/:propId/numbering",
       "PUT /api/databases/:id/properties/:propId/meaning",
+      "PUT /api/databases/:id/structure",
     ]);
 
     it("answers every route about the database like one that doesn't exist", async () => {

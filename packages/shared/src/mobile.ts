@@ -37,7 +37,7 @@ export const mobileOperationsSchema = z.object({
     })
     .optional(),
   annotations: z.object({ reconcile: flag }).optional(),
-  database: z.object({ projection: flag, deltas: flag, people: flag, membership: flag, rowSearch: flag, itemKeys: flag, groups: flag }).optional(),
+  database: z.object({ projection: flag, deltas: flag, people: flag, membership: flag, rowSearch: flag, itemKeys: flag, groups: flag, structure: flag }).optional(),
   surfaces: z.object({ read: flag, commands: flag }).optional(),
   personal: z
     .object({

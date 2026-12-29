@@ -3,6 +3,8 @@ import type { NotSent, SyncEngine } from "../sync";
 import type { Translate } from "../sidebar/model";
 import { cellFormat, formatCell, type CellLabels } from "./cells/core/value";
 import { holdsOne, valueSchema, type DatabaseProperty, type DateOrder, type Locale } from "../reuse/database";
+import { isLinkColumn } from "../reuse/links";
+import { displayText } from "../connection/errors";
 import type { DatabaseModel } from "./model";
 
 export type DatabaseFailure = NotSent & {
@@ -42,10 +44,14 @@ export function relatedRowDiscardMessage(failure: NotSent, t: Translate) {
  * entry since, or someone in a person cell can no longer be chosen (disabled, removed, or the account deleted).
  */
 function refusedCell({ reason, outcome, command, ...rest }: NotSent | DatabaseFailure, t: Translate) {
-  const cell = outcome?.outcome === "refused" && "cell" in outcome ? outcome.cell : undefined;
-  if (reason !== "validation" || !cell) return;
+  if (reason !== "validation" || outcome?.outcome !== "refused") return;
   if (command.type !== "row.create" && command.type !== "row.setCells") return;
-  const property = "properties" in rest ? rest.properties?.["p:" + cell.propertyId] : undefined;
+  const properties = "properties" in rest ? rest.properties : undefined;
+  const cell = "cell" in outcome ? outcome.cell : undefined;
+  const property = cell && properties?.["p:" + cell.propertyId];
+  // A link that its kind doesn't allow, as a circle that somebody else's link closed first: the server says which rule.
+  const written = property ? [property] : Object.keys(command.payload.values ?? {}).flatMap((id) => properties?.["p:" + id] ?? []);
+  if (outcome.message && !(property && holdsOne(property)) && written.some(isLinkColumn)) return displayText(outcome.message, 500);
   if (!property) return;
   const value = command.payload.values?.[property.id];
   if (holdsOne(property) && Array.isArray(value) && value.length > 1) return t("error.oneEntry", { name: property.name });

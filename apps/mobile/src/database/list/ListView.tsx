@@ -12,6 +12,8 @@ import { groupMenu } from "../groupMenu";
 import { HoldLive } from "../HoldLive";
 import { sortedBy } from "../ordering";
 import { OrderNote } from "../OrderNote";
+import { BlockedMark } from "../links/BlockedMark";
+import { blockedNote } from "../links/kinds";
 import { rowMenu } from "../rowActions";
 import { tableColumns } from "../table/columns";
 import { RecyclingRows } from "../table/RecyclingRows";
@@ -145,13 +147,14 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
                 <NativePopoverAnchor style={styles.title} open={false} menu={menu.menu} onMenuAction={({ nativeEvent }) => menu.run(nativeEvent.id)}>
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={t("table.openRow", { title })}
+                    accessibilityLabel={[t("table.openRow", { title }), blockedNote(row, t)].filter(Boolean).join(", ")}
                     accessibilityActions={menu.actions.map(({ label }, index) => ({ name: String(index), label }))}
                     onAccessibilityAction={({ nativeEvent }) => menu.actions[Number(nativeEvent.actionName)]?.run()}
                     onPress={() => rowActions.open(id)}
                     style={styles.titleButton}
                   >
-                    <Text numberOfLines={scale >= 1.6 ? 2 : 1} style={[styles.caption, ink]}>
+                    <BlockedMark row={row} />
+                    <Text numberOfLines={scale >= 1.6 ? 2 : 1} style={[styles.caption, styles.name, ink]}>
                       {title}
                     </Text>
                   </Pressable>
@@ -203,7 +206,7 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
                             format={format}
                             rowId={id}
                             rowTitle={row.row.title}
-                            commit={(next, relatedRows, live) => rowActions.commit(id, prop, next, undefined, relatedRows, live)}
+                            commit={(next, ...rest) => rowActions.commit(id, prop, next, undefined, ...rest)}
                             retainDraft={rowActions.retainDraft}
                             draftSlot={rowActions.draft?.(id, prop.id)}
                             createOption={rowActions.createOption?.(prop)}
@@ -260,7 +263,8 @@ const styles = StyleSheet.create({
   row: { flex: 1, flexDirection: "row", alignItems: "stretch", borderBottomWidth: StyleSheet.hairlineWidth },
   group: { alignItems: "center", paddingHorizontal: space[3] },
   title: { flex: 1, minWidth: 80 },
-  titleButton: { flex: 1, justifyContent: "center" },
+  titleButton: { flex: 1, flexDirection: "row", alignItems: "center", gap: space[1] },
+  name: { flexShrink: 1 },
   caption: { fontSize: typography.contentBody.size },
   properties: { flex: 1 },
   property: { minHeight: "100%" },

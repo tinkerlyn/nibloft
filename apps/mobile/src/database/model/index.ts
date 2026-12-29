@@ -10,10 +10,11 @@ import { ArrangementPreview } from "../presentation/preview";
 import { isViewCommand, viewField, viewIntent, type ViewCommand } from "../view-config/command";
 import { writeView, type ViewAction } from "../view-config/writes";
 import { type GroupAxis, type LinkChange, type RowPlace, COMPUTED_TYPES, hasOptions, holdsOne, SEVERAL_ENTRIES_MAX, valueSchema, type DatabaseProperty, type PropertiesView, type PropertyConfig, type RelatedRow, type SeveralEntries } from "../../reuse/database";
+import { isLinkColumn, type LinkedRow } from "../../reuse/links";
 import type { PresentationDocument } from "../../reuse/presentation";
 import { readRowProperties } from "./rowProperties";
 import { ConnectionError } from "../../connection/errors";
-import type { Replica, Task, WriteTransaction } from "../../storage";
+import type { ReadTransaction, Replica, Task, WriteTransaction } from "../../storage";
 import type { SyncEngine } from "../../sync/engine";
 import { equalValue, type FieldValue } from "../../sync/editValues";
 import type { Entry } from "../../sync/outbox";
@@ -25,7 +26,7 @@ import { newOption, rebasedConfig } from "../schema/options";
 import { projectColumns, propertyEntries, shownSchema, type ProjectedProperty } from "../schema/projection";
 import { planPropertyChange, type PropertyAction, type SchemaSource } from "../schema/writes";
 import type { CellDraftSlot } from "../cells/core/drafts";
-import { linksAfter, overlayRow, pending, rowCommands, rowCreates, sameCell } from "./overlay";
+import { linkEntries, linksAfter, overlayRow, pending, rowCommands, rowCreates, sameCell } from "./overlay";
 import type { PluginCatalog } from "../../plugins/fallback/catalog";
 import { canWritePluginCell } from "../../plugins/registry";
 import { RatingConflict } from "../../plugins/rating/conflict";
@@ -33,6 +34,8 @@ import { applyReciprocal, reciprocalEdits } from "./reciprocal";
 import { DatabaseReplica, frameBodies, frameKey, manualRowIds, readableProjection, rowLinks, selectionFromKey, type RefreshGuard, type ProjectionState } from "./replica";
 import { copyStateTable, readCopyRow, type CopyState } from "./copyState";
 import { LiveCopies, type LiveViewer } from "./live";
+import { countLinkedRows, LinkRefused, readLinkedRows, readLinkProblem, type Copy, type LinkAddition } from "./links";
+import { LinkKindsWriter } from "./structure";
 import { ViewMemberships } from "./membership";
 import { boardRelation, RelatedGroupAnswers } from "./relatedGroups";
 import { namedInGroups } from "./relatedGroupsStore";
@@ -44,9 +47,10 @@ import { selectionKey } from "./selection";
 import type { CellEdits, DatabaseSchema, DatabaseSelection, DatabaseTransport, RelatedColumns, RelatedRowDraft, RowCreate, RowFrame } from "./types";
 import { DatabaseView, type RowTitle, type ViewOptions } from "./view";
 
-export type { DatabaseSelection, DatabaseTransport, ViewChange, ViewInfo, ViewRow, ViewWindow, CellMark, RelatedRowDraft, RowArrangement, RowCreate, CellEdits } from "./types";
+export type { DatabaseSelection, DatabaseTransport, ViewChange, ViewInfo, ViewRow, ViewWindow, CellMark, RelatedRowDraft, RowBlockers, RowArrangement, RowCreate, CellEdits } from "./types";
 export type { ViewOptions, ViewWork } from "./view";
 export type { CopyState, CopyStop } from "./copyState";
+export { LinkRefused } from "./links";
 
 type Dependencies = {
   accountId: string;
@@ -78,12 +82,13 @@ function writable(schema: DatabaseSchema) {
   return schema.role === "full" || schema.role === "editor";
 }
 
-function cleanValues(properties: DatabaseProperty[], input: CellEdits): CellEdits {
+/** `changes`: relation cells that are sent as links to add and remove. Such a cell can have grown past what a list may hold. */
+function cleanValues(properties: DatabaseProperty[], input: CellEdits, changes: Record<string, LinkChange> = {}): CellEdits {
   const values: CellEdits = {};
   for (const [id, value] of Object.entries(input)) {
     const prop: ProjectedProperty | undefined = properties.find((p) => p.id === id);
     if (!prop || prop.pending || COMPUTED_TYPES.includes(prop.type)) throw new Error("This property cannot be edited.");
-    const parsed = valueSchema(prop.type).parse(value);
+    const parsed = changes[id] && prop.type === "relation" ? linkEntries(value) : valueSchema(prop.type).parse(value);
     if ((prop.type === "select" || prop.type === "status") && parsed !== null && !prop.config.options?.some((option) => option.id === parsed)) {
       throw new Error("This option is no longer available.");
     }
@@ -114,6 +119,31 @@ function optionPrerequisites({ properties }: DatabaseSchema, definitions: readon
   return [...commands];
 }
 
+/** The unsent commands that make the rows a new one is linked with or put after: it can only follow them. */
+function* rowsToWaitFor(
+  tx: Parameters<typeof readableProjection>[0],
+  state: ProjectionState,
+  properties: readonly DatabaseProperty[],
+  cells: CellEdits,
+  after: { databaseId: string; id?: string | null },
+): Task<string[]> {
+  const rows = new Map<string, string[]>(after.id ? [[after.databaseId, [after.id]]] : []);
+  for (const { id, type, config } of properties) {
+    const linked = type === "relation" ? linkEntries(cells[id]) : [];
+    if (config.databaseId && linked.length) rows.set(config.databaseId, [...(rows.get(config.databaseId) ?? []), ...linked]);
+  }
+  const commands: string[] = [];
+  for (const [databaseId, ids] of rows) {
+    for (const entry of rowCreates(yield* rowCommands(tx, databaseId, state, ids))) if (pending(entry)) commands.push(entry.id);
+  }
+  return commands;
+}
+
+function* shownProjection(tx: Parameters<typeof readableProjection>[0], { databaseId }: DatabaseSelection, projection: ProjectionState): Task<DatabaseSchema | undefined> {
+  const [schema] = yield* frameBodies(tx, projection.key, ["schema"]);
+  return schema?.type === "schema" ? (yield* shownSchema(tx, databaseId, projection, schema)).schema : undefined;
+}
+
 /** One model per signed-in account. Consumers close the view handles they open. */
 export class DatabaseModel {
   private readonly replica: Replica;
@@ -130,6 +160,8 @@ export class DatabaseModel {
   readonly rowSearch: RowSearch;
   /** "Number per project" of an ID column, which only the server can set up. */
   readonly numbering: Numbering;
+  /** Kinds of links switched on and off, which only the server can do. */
+  readonly linkKinds: LinkKindsWriter;
   /** What new conditions of "Customise page" would do to the views. */
   readonly arrangementPreview: ArrangementPreview;
   private readonly views = new Set<DatabaseView>();
@@ -152,6 +184,7 @@ export class DatabaseModel {
     this.people = new PeopleDirectories(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
     this.rowSearch = new RowSearch(dependencies.transport, this.canRead);
     this.numbering = new Numbering(dependencies.transport, this.canRead, async () => dependencies.sync.onlineWriteContext?.(), dependencies.newId);
+    this.linkKinds = new LinkKindsWriter(dependencies.transport, this.canRead, async () => dependencies.sync.onlineWriteContext?.(), dependencies.newId);
     this.arrangementPreview = new ArrangementPreview(dependencies.transport, this.canRead);
     this.memberships = new ViewMemberships(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
     this.relatedGroups = new RelatedGroupAnswers(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
@@ -652,7 +685,8 @@ export class DatabaseModel {
       const reciprocal = yield* reciprocalEdits(tx, state, schema.properties, accountId);
       const order = new Set([...manualRowIds(yield* rowLinks(tx, state.key)), ...edits.keys()]);
       const rows = [...order].flatMap((id) => {
-        const row = applyReciprocal(overlayRow(schema.properties, raw.get(id), edits.get(id) ?? [], accountId), reciprocal.get(id))?.row;
+        const own = { raw: raw.get(id), entries: edits.get(id) ?? [] };
+        const row = applyReciprocal(overlayRow(schema.properties, own.raw, own.entries, accountId), reciprocal.get(id), own)?.row;
         const value = row?.values[propertyId];
         return row && Array.isArray(value) && value.length > 1 ? [{ id, title: row.title, entries: value.length }] : [];
       });
@@ -880,6 +914,7 @@ export class DatabaseModel {
     if (selection.rowId) throw new Error("Open the database to create a row.");
     const { state, schema, optionCommands } = await this.writeInputs(selection, input.id);
     const { id, title, pageType, after } = input;
+    const { databaseId } = selection;
     const values = input.values ?? {};
     const pluginProperties = schema.properties.filter((prop) => prop.type === "plugin" && Object.hasOwn(values, prop.id));
     const plugins = this.dependencies.plugins;
@@ -897,7 +932,7 @@ export class DatabaseModel {
         ...(pageType === "notebook" && this.dependencies.offlineNotebook?.() && { initialSheetId: id }),
       },
       base: {},
-      dependsOn: optionCommands(cells),
+      dependsOn: [...new Set([...optionCommands(cells), ...(await this.replica.readSnapshot((tx) => rowsToWaitFor(tx, state, schema.properties, cells, { databaseId, id: after })))])],
     };
     return {
       draft,
@@ -919,6 +954,7 @@ export class DatabaseModel {
       fileUploadId,
       place,
       links: changes,
+      dependsOn: after,
     }: {
       expected?: CellEdits;
       checkAdvancedChoices?: boolean;
@@ -932,6 +968,8 @@ export class DatabaseModel {
       place?: RowPlace;
       /** What changes in the relation cells among them, by column: sent in place of their lists, if the server takes it. */
       links?: Record<string, LinkChange>;
+      /** Commands that have to succeed first: the edit goes with them, or not at all. */
+      dependsOn?: readonly string[];
     } = {},
   ): Promise<string> {
     if (selection.rowId && selection.rowId !== rowId) throw new Error("This row is outside the database selection.");
@@ -940,11 +978,11 @@ export class DatabaseModel {
     if (beside === rowId) throw new Error("A row can't be put beside itself.");
     const { state, schema, frame, entries, optionCommands, besideCreate } = await this.writeInputs(selection, rowId, beside);
     if (!frame && !entries.some(({ command }) => command.type === "row.create")) throw new Error("The row is unavailable offline.");
-    const values = cleanValues(schema.properties, input);
+    const values = cleanValues(schema.properties, input, this.supportsLinkChanges() ? changes : undefined);
     const pluginProperties = schema.properties.filter((prop) => prop.type === "plugin" && Object.hasOwn(values, prop.id));
     if (!Object.keys(values).length && !place) throw new Error("Supply at least one cell to edit.");
     const base: CommandDraft["base"] = {};
-    const dependsOn = new Set(optionCommands(values));
+    const dependsOn = new Set([...optionCommands(values), ...(after ?? [])]);
     const originals: NonNullable<NonNullable<LocalEffect["rowBase"]>["values"]> = {};
     const effect: LocalEffect = {};
     if (place) {
@@ -1054,6 +1092,7 @@ export class DatabaseModel {
       }
       return prerequisites;
     };
+    if (checkAdvancedChoices) await this.checkLinks(selection, rowId, additions);
     if (additions.length) {
       const targets = await this.replica.readSnapshot(verifyChoices);
       for (const id of Object.keys(targets)) dependsOn.add(id);
@@ -1122,6 +1161,35 @@ export class DatabaseModel {
       return sync.enqueueRelatedRows({ draft, context, guard }, effect, creates);
     }
     return sync.enqueue(draft, effect, context, project, guard);
+  }
+
+  /** Refuses links that the server would refuse, where the copy can tell: to the row itself, or going round in a circle. */
+  private async checkLinks(selection: DatabaseSelection, rowId: string, additions: readonly LinkAddition[]) {
+    if (!additions.some(({ property }) => isLinkColumn(property))) return;
+    const { accountId } = this.dependencies;
+    const problem = await this.replica.readSnapshot((tx) => readLinkProblem(tx, selection, rowId, additions, accountId));
+    if (problem) throw new LinkRefused(problem.label, problem.column);
+  }
+
+  /** These rows of the database as links show them, without those that aren't on this iPad. */
+  async readLinkedRows(selection: DatabaseSelection, ids: readonly string[]): Promise<Map<string, LinkedRow>> {
+    return (await this.readCopy(selection, (tx, copy) => readLinkedRows(tx, copy, ids))) ?? new Map();
+  }
+
+  /** How many rows here lose an entry when these columns go. */
+  async countLinkedRows(selection: DatabaseSelection, columns: readonly string[]): Promise<number> {
+    return (await this.readCopy(selection, (tx, copy) => countLinkedRows(tx, copy, columns))) ?? 0;
+  }
+
+  private async readCopy<T>(selection: DatabaseSelection, read: (tx: ReadTransaction, copy: Copy) => Task<T>): Promise<T | undefined> {
+    const account = this.dependencies.accountId;
+    if (!this.canRead() || this.replica.restoredFromBackup) return;
+    const result = await this.replica.readSnapshot(function* (tx) {
+      const projection = yield* readableProjection(tx, selectionKey(selection));
+      const schema = projection && (yield* shownProjection(tx, selection, projection));
+      return projection && schema ? yield* read(tx, { projection, selection, properties: schema.properties, account }) : undefined;
+    });
+    return this.canRead() ? result : undefined;
   }
 
   /** A row's cells as the next edit would see them: the cached row with its queued local edits. */

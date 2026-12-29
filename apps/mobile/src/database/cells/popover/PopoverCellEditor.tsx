@@ -2,14 +2,15 @@ import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, u
 import { AccessibilityInfo, Alert, StyleSheet } from "react-native";
 import { NativePopoverAnchor, type PopoverConfiguration, type PopoverEvent, type PopoverListItem } from "../../../../modules/popover";
 import { useAccountPreferences, useAccountPresentation } from "../../../account/preferences/AccountProvider";
-import { intlLocale, type CellValue, type DatabaseProperty, type DateValue } from "../../../reuse/database";
+import { intlLocale, type CellValue, type DatabaseProperty, type DateValue, type LinkChange } from "../../../reuse/database";
 import { nativePageId } from "../../../sync/native";
 import type { RelatedRowDraft } from "../../model";
 import { choiceNames, normalizeChoice, relationWindowSize } from "../../model/relationChoices";
+import { refusalText } from "../../links/kinds";
 import { AdvancedCellContext } from "../advanced/context";
 import { dateDraft, dateValue } from "../advanced/date";
 import { personChoices, personName, usePersonDirectory } from "../advanced/people";
-import { linkChoice, linkLimit } from "../advanced/registry";
+import { linkChange, linkChoice, linkLimit } from "../advanced/registry";
 import { useRelationChoices } from "../advanced/RelationFields";
 import type { CellFormat } from "../core/value";
 import { DraftRefusal } from "../core/useCellDraftEditor";
@@ -23,7 +24,7 @@ type Props = {
   format: CellFormat;
   rowTitle?: string;
   editorRef?: Ref<PopoverEditorHandle>;
-  commit: (value: CellValue, relatedRows?: readonly RelatedRowDraft[]) => Promise<void>;
+  commit: (value: CellValue, relatedRows?: readonly RelatedRowDraft[], live?: undefined, links?: LinkChange) => Promise<void>;
   cancel: () => void;
   retainDraft?: () => () => void;
   /** Adds a select option and returns its id. Absent where the schema can't change (as on the web). */
@@ -66,16 +67,17 @@ export function PopoverCellEditor({ prop, value, format, rowTitle, editorRef, co
   }, [label, rowTitle]);
 
   function write(next: CellValue, relatedRows?: readonly RelatedRowDraft[]) {
+    const links = linkChange(prop, current, next);
     written.current = next;
     setCurrent(next);
     // Keep writes in order: quick taps in a multi-select must not overtake each other.
     queue.current = queue.current
-      .then(() => commit(next, relatedRows))
+      .then(() => commit(next, relatedRows, undefined, links))
       .then(
         () => AccessibilityInfo.announceForAccessibility(t("common.saved")),
         (error: unknown) => {
           written.current = undefined;
-          Alert.alert(t(error instanceof DraftRefusal ? error.label : "mobileSidebar.editFailed"));
+          Alert.alert(error instanceof DraftRefusal ? t(error.label) : refusalText(error, t));
         },
       );
     return queue.current;

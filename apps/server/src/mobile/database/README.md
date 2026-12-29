@@ -35,6 +35,12 @@ A row frame has the row's keys in `keys`, by ID column, and those it had before 
 
 Discovery advertises `operations.database.itemKeys`. With it, device sessions may use four routes of the browser, with its checks and answers: `GET /api/items/by-key/:key`, `GET /api/databases/:id/properties/:propId/numbering`, `PUT /api/databases/:id/properties/:propId/meaning` and `POST /api/databases/:id/import/keys`. They have the budgets of [content administration](../parity/content-admin/README.md); the write needs `X-Nibloft-Generation` and an `Idempotency-Key`.
 
+## Kinds of links
+
+Discovery advertises `operations.database.structure`. With it, device sessions may use `PUT /api/databases/:id/structure` of the browser, with its checks and answers, to switch sub-items, dependencies and the other kinds of links on and off and to make a kind of an existing relation column. It has the budgets of [content administration](../parity/content-admin/README.md) and needs `X-Nibloft-Generation` and an `Idempotency-Key`. It is no command of the queue: it reads and writes the links of all rows in one transaction, also of row templates and of rows in the trash, which no device has, so a device without a connection can't tell what comes of it.
+
+The links themselves are cells of the rows, in the frames and in `row.create` and `row.setCells`. No answer to a device has the section "Links" of an item: the iPad works it out from its copy.
+
 ## Saved-view membership
 
 `GET /api/mobile/v1/database/membership?databaseId=<id>[&pageId=<id>&blockId=<id>]&views=<id>,<id>…` tells, for up to
