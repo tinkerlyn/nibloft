@@ -1,6 +1,7 @@
-import { sql, type SQL } from "drizzle-orm";
+import { eq, placeholder, sql, type SQL } from "drizzle-orm";
 import { t, type RowPlace } from "@nibloft/shared";
 import type { DbLike } from "./db/index.js";
+import { pages } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
 import { catalogReorder } from "./mobile/catalog/reorder.js";
 
@@ -57,7 +58,13 @@ export function placeRow(tx: DbLike, databaseId: string, rowId: string, place: R
   catalogReorder(tx, (batch) => {
     // Only the row that was moved gets a new proof of its place on devices, not those that made room for it.
     batch.run(sql`INSERT INTO mobile_database_row_reorder VALUES (1)`);
-    for (const [id, position] of positions) batch.run(sql`UPDATE pages SET position = ${position} WHERE id = ${id}`);
+    // Prepared once: making room can write thousands of rows.
+    const setPosition = batch
+      .update(pages)
+      .set({ position: sql`${placeholder("position")}` })
+      .where(eq(pages.id, placeholder("id")))
+      .prepare();
+    for (const [id, position] of positions) setPosition.run({ id, position });
     batch.run(sql`DELETE FROM mobile_database_row_reorder WHERE id = 1`);
     batch.run(sql`
       INSERT INTO mobile_database_row_order_fields VALUES (${rowId}, 1)

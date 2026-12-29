@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  applyView,
   mobileCommandSchema,
   nestRows,
   ORDER_STEPS,
@@ -9,7 +10,9 @@ import {
   placeRowInput,
   updateRowInput,
   withRowPlaced,
+  type DatabaseProperty,
   type DatabaseRow,
+  type ViewContext,
 } from "../src/index.ts";
 
 const rows = [..."ABCD"].map((id) => ({ id }));
@@ -71,6 +74,21 @@ describe("the order by hand", () => {
     assert.deepEqual(shown(all), ["0B", "0A", "1a1", "0C"]);
     // Only there for its sub-item: where that one is.
     assert.deepEqual(shown(all.filter(({ id }) => id !== "A")), ["0A", "1a1", "0B", "0C"]);
+  });
+
+  it("is that of the sort where there is one: of the parents among themselves, and of the sub-items within each", () => {
+    const row = (id: string, rank: number, parent?: string) => ({ id, title: id, values: { rank, parent: parent ? [parent] : [] } }) as unknown as DatabaseRow;
+    const all = [row("A", 3), row("a1", 9, "A"), row("a2", 1, "A"), row("a3", 5, "A"), row("B", 2), row("b1", 8, "B"), row("b2", 4, "B"), row("C", 7)];
+    const properties = [
+      { id: "rank", name: "Rank", type: "number", config: {} },
+      { id: "parent", name: "Parent", type: "relation", config: {} },
+    ] as unknown as DatabaseProperty[];
+    const context = { properties, rows: all, related: {}, users: [], me: null } as unknown as ViewContext;
+    const tree = (direction: "asc" | "desc") =>
+      nestRows(applyView(context, { sorts: [{ propertyId: "rank", direction }] }), all, "parent").map(({ row, depth }) => `${depth}${row.id}`);
+    // a2 comes first of all by itself, and doesn't take A along.
+    assert.deepEqual(tree("asc"), ["0B", "1b2", "1b1", "0A", "1a2", "1a3", "1a1", "0C"]);
+    assert.deepEqual(tree("desc"), ["0C", "0A", "1a1", "1a3", "1a2", "0B", "1b1", "1b2"]);
   });
 });
 

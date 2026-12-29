@@ -44,7 +44,8 @@ without a status column, when its first checkbox is checked.
 - A row has one parent at most: given as the sub-item of another row, it leaves its previous parent. A row can't be
   placed inside its own sub-items.
 - With filters, a matching sub-item keeps its parents visible, greyed out, so you see where it belongs. Sorts apply
-  among the sub-items of each parent.
+  among the sub-items of each parent, and a parent that matches stands where its own values put it, whatever its
+  sub-items hold: sorted by priority, a low parent with an urgent sub-item is among the low ones.
 - A row opened as a page lists its sub-items under "Links", with a progress bar and a button to add one.
 - Grouped tables, boards, lists, galleries and calendars show the rows flat. The two columns are ordinary
   relations: filters, rollups (for instance the share of sub-items done), formulas, exports and the API use them as
