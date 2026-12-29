@@ -25,7 +25,8 @@ export const itemRoutes: FastifyPluginAsync = async (app) => {
   const keysLimit = app.rateLimit({
     max: 120,
     timeWindow: "1 minute",
-    keyGenerator: (req) => requireUser(req).id,
+    // Only counts: the route itself refuses whoever isn't signed in.
+    keyGenerator: (req) => req.user?.id ?? req.ip,
     errorResponseBuilder: () => new HttpError(429, "too_many_requests", t("error.tooManyRequests")),
   });
 
