@@ -1,10 +1,8 @@
-import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Check } from "lucide-react";
+import { Check } from "lucide-react";
 import { ORDER_STEPS, t, type DatabaseProperty, type RowGroup } from "@nibloft/shared";
 import { GroupTitle } from "./grouping";
-import { stepLabel, type OrderSteps } from "./ordering";
+import { STEP_ICONS, stepLabel, type OrderSteps } from "./ordering";
 import { Popover } from "./Popover";
-
-export const STEP_ICONS = { top: ArrowUpToLine, up: ArrowUp, down: ArrowDown, bottom: ArrowDownToLine };
 
 export interface MoveChoice {
   prop: DatabaseProperty;
@@ -19,7 +17,7 @@ export interface MoveChoice {
  * Where a card or line can go, for a finger or the keyboard, where it can't be dragged: up and down in its group
  * (`order`), to other columns, and to other rows of columns.
  */
-export default function MoveCard({ anchor, choices, order, onClose }: { anchor: HTMLElement; choices: MoveChoice[]; order?: OrderSteps; onClose: () => void }) {
+export function MoveCard({ anchor, choices, order, onClose }: { anchor: HTMLElement; choices: MoveChoice[]; order?: OrderSteps; onClose: () => void }) {
   const steps = order ? ORDER_STEPS.filter((step) => order[step]) : [];
   return (
     <Popover anchor={anchor} onClose={onClose} width={260} align="end">

@@ -1,11 +1,12 @@
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PrintDialog, preloadDialogs, SearchDialog } from "../src/components/LateDialogs";
+import { MoveCard, PrintDialog, preloadDialogs, SearchDialog } from "../src/components/LateDialogs";
 import { dialogs } from "../src/lib/screens";
 
 vi.mock("../src/lib/i18n", () => ({ setLocale: () => {} }));
 vi.mock("../src/lib/branding", () => ({ BrandLogo: () => null, useBranding: () => ({ name: "Nibloft", customName: false, logoUrl: null }) }));
 vi.mock("../src/dialogs", () => ({
+  MoveCard: () => <p>move</p>,
   PrintDialog: () => <p>print</p>,
   SearchDialog: ({ initial }: { initial?: { query?: string } }) => <p>search for "{initial?.query}"</p>,
 }));
@@ -27,6 +28,8 @@ describe("dialogs loaded apart", () => {
     expect(renderToString(<SearchDialog onClose={() => {}} />)).toMatch(/^<input[^>]*class="sr-only"/);
     await dialogs.preload();
     expect(renderToString(print)).toBe("<p>print</p>");
+    // Offline as well, a card can be moved without dragging it.
+    expect(renderToString(<MoveCard anchor={{} as HTMLElement} choices={[]} onClose={() => {}} />)).toBe("<p>move</p>");
     expect(renderToString(<SearchDialog onClose={() => {}} />)).not.toContain("<input");
   });
 

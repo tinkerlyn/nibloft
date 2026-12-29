@@ -1,7 +1,8 @@
-import { lazy, Suspense, useState } from "react";
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowDownUp, Plus } from "lucide-react";
 import { canMoveBetweenGroups, moveToGroup, newRowValues, t, type RowGroup, type DatabaseData, type DatabaseProperty, type DatabaseRow, type DatabaseViewInfo, type ViewColumn, type ViewContext } from "@nibloft/shared";
+import { MoveCard } from "../components/LateDialogs";
 import { ReadOnlyCell } from "./Cell";
 import { BlockedMark } from "./blocked";
 import { OptionChip } from "./OptionPicker";
@@ -13,7 +14,6 @@ import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progr
 import { toastError } from "../components/Toasts";
 import { orderSteps, sortedBy, SortedNote } from "./ordering";
 
-const MoveCard = lazy(() => import("./MoveCard"));
 
 /**
  * Table view on phones: one card per row with its filled-in properties. A tap opens the row,
@@ -158,18 +158,16 @@ export function RowCards({
         {rows.length !== data.rows.length ? t("table.countOf", { count: rows.length, total: data.rows.length }) : t("table.count", { count: rows.length })}
       </div>
       {moving && (
-        <Suspense>
-          <MoveCard
-            anchor={moving.anchor}
-            order={
-              canOrder
-                ? orderSteps(moving.group?.rows ?? rows, moving.row, (place) => actions!.updateCell.mutate({ rowId: moving.row.id, values: {}, place }))
-                : undefined
-            }
-            choices={canRegroup && moving.group ? [{ prop: groupProp!, groups: groups!, from: moving.group.key, onMove: (to) => regroup(moving.row, moving.group!.key, to) }] : []}
-            onClose={() => setMoving(null)}
-          />
-        </Suspense>
+        <MoveCard
+          anchor={moving.anchor}
+          order={
+            canOrder
+              ? orderSteps(moving.group?.rows ?? rows, moving.row, (place) => actions!.updateCell.mutate({ rowId: moving.row.id, values: {}, place }))
+              : undefined
+          }
+          choices={canRegroup && moving.group ? [{ prop: groupProp!, groups: groups!, from: moving.group.key, onMove: (to) => regroup(moving.row, moving.group!.key, to) }] : []}
+          onClose={() => setMoving(null)}
+        />
       )}
     </div>
   );

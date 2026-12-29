@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState, type ComponentProps } from "react";
+import { useMemo, useState, type ComponentProps } from "react";
 import { useNavigate } from "react-router-dom";
 import { MoveRight, Plus } from "lucide-react";
 import {
@@ -18,6 +18,7 @@ import {
   placeAt,
   type RowPlace,
 } from "@nibloft/shared";
+import { MoveCard } from "../components/LateDialogs";
 import { ReadOnlyCell } from "./Cell";
 import { BlockedMark } from "./blocked";
 import type { useDatabaseActions } from "./hooks";
@@ -31,7 +32,6 @@ import { useRelatedGroups } from "./relatedGroups";
 import type { MoveChoice } from "./MoveCard";
 import { DROP_ITEM, DropLine, dropSpot, markDrop, orderSteps, saySorted, scrollWhileDragging, sortedBy, SortedNote, stepByKey } from "./ordering";
 
-const MoveCard = lazy(() => import("./MoveCard"));
 
 /** Cards shown at first in each column, and added each time it is scrolled to the bottom. */
 const CARDS_BATCH = 50;
@@ -329,14 +329,12 @@ export function BoardView({
         </p>
       )}
       {moving && (
-        <Suspense>
-          <MoveCard
-            anchor={moving.anchor}
-            choices={moveChoices(moving)}
-            order={canOrder ? orderSteps(moving.cards, moving.row, place(moving.row.id)) : undefined}
-            onClose={() => setMoving(null)}
-          />
-        </Suspense>
+        <MoveCard
+          anchor={moving.anchor}
+          choices={moveChoices(moving)}
+          order={canOrder ? orderSteps(moving.cards, moving.row, place(moving.row.id)) : undefined}
+          onClose={() => setMoving(null)}
+        />
       )}
     </>
   );

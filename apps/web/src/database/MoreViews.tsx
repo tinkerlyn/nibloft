@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, type DragEvent, type ReactNode } from "react";
+import { useState, type DragEvent, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowDownUp, FileText, Plus } from "lucide-react";
 import {
@@ -16,6 +16,7 @@ import {
   type ViewContext,
   orderedColumns,
 } from "@nibloft/shared";
+import { MoveCard } from "../components/LateDialogs";
 import { ReadOnlyCell } from "./Cell";
 import { BlockedMark } from "./blocked";
 import { isEmpty } from "./BoardView";
@@ -28,7 +29,6 @@ import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progr
 import { GroupDropLine, GroupHeader, groupValues, useGroupDrag, useRowGroups } from "./grouping";
 import { DROP_ITEM, DropLine, dropSpot, markDrop, orderSteps, saySorted, scrollWhileDragging, sortedBy, SortedNote, stepByKey } from "./ordering";
 
-const MoveCard = lazy(() => import("./MoveCard"));
 
 export interface MoreViewProps {
   data: DatabaseData;
@@ -264,14 +264,12 @@ export function ListView(props: MoreViewProps) {
         />
       )}
       {moving && (
-        <Suspense>
-          <MoveCard
-            anchor={moving.anchor}
-            order={canOrder ? steps(moving.row, moving.group?.rows ?? rows) : undefined}
-            choices={canRegroup && moving.group ? [{ prop: prop!, groups: groups!, from: moving.group.key, onMove: (to) => moveRow(moving.row.id, moving.group!.key, to) }] : []}
-            onClose={() => setMoving(null)}
-          />
-        </Suspense>
+        <MoveCard
+          anchor={moving.anchor}
+          order={canOrder ? steps(moving.row, moving.group?.rows ?? rows) : undefined}
+          choices={canRegroup && moving.group ? [{ prop: prop!, groups: groups!, from: moving.group.key, onMove: (to) => moveRow(moving.row.id, moving.group!.key, to) }] : []}
+          onClose={() => setMoving(null)}
+        />
       )}
     </div>
   );

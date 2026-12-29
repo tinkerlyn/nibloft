@@ -1,4 +1,4 @@
-import { ArrowDownUp } from "lucide-react";
+import { ArrowDown, ArrowDownToLine, ArrowDownUp, ArrowUp, ArrowUpToLine } from "lucide-react";
 import {
   ORDER_STEPS,
   placeAfterStep,
@@ -112,6 +112,8 @@ function announce(text: string) {
   }
   status.textContent = text;
 }
+
+export const STEP_ICONS = { top: ArrowUpToLine, up: ArrowUp, down: ArrowDown, bottom: ArrowDownToLine };
 
 /** Marks the cards and lines a row can be dropped between. */
 export const DROP_ITEM = { "data-drop-item": true } as const;

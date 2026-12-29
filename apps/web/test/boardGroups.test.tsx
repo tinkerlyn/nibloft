@@ -2,7 +2,7 @@ import type { CellValue, DatabaseData, DatabaseProperty, DatabaseRow, DatabaseVi
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BoardCard, BoardView } from "../src/database/BoardView";
-import MoveCard, { type MoveChoice } from "../src/database/MoveCard";
+import { MoveCard, type MoveChoice } from "../src/database/MoveCard";
 import { SortedNote } from "../src/database/ordering";
 import RelatedGroupsSetting from "../src/database/RelatedGroupsSetting";
 
