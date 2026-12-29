@@ -56,12 +56,13 @@ afterEach(async () => {
 async function popover(prop: DatabaseProperty, value: CellValue, of: string) {
   const commit = vi.fn(async (_value: CellValue) => {});
   const createOption = vi.fn(async () => "made");
-  const render = (of: string) =>
+  const cancel = vi.fn();
+  const render = (of: string, now = prop, cell = value) =>
     tree.render(
       <PopoverCellEditor
-        {...{ prop, value, commit, createOption, cancel: vi.fn() }}
+        {...{ prop: now, value: cell, commit, createOption, cancel }}
         format={names as never}
-        offers={{ properties: [project, prop], values: { project: [of], [prop.id]: value } }}
+        offers={{ properties: [project, now], values: { project: [of], [prop.id]: cell } }}
       />,
     );
   await render(of);
@@ -70,6 +71,8 @@ async function popover(prop: DatabaseProperty, value: CellValue, of: string) {
   return {
     commit,
     createOption,
+    cancel,
+    anchor,
     render,
     list,
     ids: () => list().sections.flatMap(({ items }) => items.map(({ id, hint }) => (hint ? `${id}: ${hint}` : id))),
@@ -106,6 +109,29 @@ it("makes a typed option for the project, or for all, and takes one of another p
   const made = p.createOption.mock.calls.length;
   await p.send({ type: "action", id: "createFor", text: "ios" });
   expect(p.createOption).toHaveBeenCalledTimes(made);
+});
+
+it("stays open with the typed text and a choice that is being saved when changes of others arrive", async () => {
+  const p = await popover(labels, ["bug"], "app");
+  await p.send({ type: "query", text: "new" });
+  let saved = () => {};
+  p.commit.mockImplementationOnce(() => new Promise<void>((done) => (saved = done)));
+  await p.send({ type: "select", id: "ios", selected: true });
+  const typed = p.list().actions;
+  const opened = p.anchor();
+  const later = { ...labels, config: { options: [...options, option("crash"), option("shop", by("web"))] } };
+  await p.render("app", later, ["bug"]);
+  expect(p.anchor()).toBe(opened);
+  expect(p.list().actions).toEqual(typed);
+  const chosen = () => p.list().sections.flatMap(({ items }) => items.filter(({ selected }) => selected).map(({ id }) => id));
+  await p.send({ type: "query", text: "" });
+  expect(p.ids()).toEqual(["bug", "ios", "crash"]);
+  expect(chosen()).toEqual(["bug", "ios"]);
+  await act(async () => saved());
+  await p.render("app", later, ["bug", "ios"]);
+  expect(chosen()).toEqual(["bug", "ios"]);
+  expect(p.commit).toHaveBeenCalledTimes(1);
+  expect(p.cancel).not.toHaveBeenCalled();
 });
 
 it("is given the same as ever in a column without conditions", async () => {

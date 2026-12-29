@@ -100,18 +100,18 @@ export function OptionOffers({
   change: ChangeColumn;
 }) {
   const { t } = useAccountPresentation();
-  // As tapped, ahead of what is stored: people tap faster than that.
-  const now = option.when ?? { propertyId: by, isAnyOf: [] };
-  const stored = useRef<ShowWhen>(now);
-  stored.current = now;
-  const [when, setWhen] = useState(now);
+  // As tapped until that is stored: people tap faster. Otherwise what is stored, with what others change meanwhile.
+  const [tapped, setTapped] = useState<ShowWhen>();
+  const saving = useRef(0);
+  const when = tapped ?? option.when ?? { propertyId: by, isAnyOf: [] };
   // The rows chosen here, by their titles: the copy names them only once the server has this.
   const titles = useRef<Record<string, RelatedRow>>({});
   // One set by a tool may depend on another column than the rest.
   const column = properties.find(({ id }) => id === when.propertyId);
 
   const save = async (edit: (now: readonly string[]) => string[]) => {
-    const saved = await editOptions(
+    saving.current++;
+    await editOptions(
       change,
       (options) =>
         options.map((entry) => {
@@ -121,13 +121,12 @@ export function OptionOffers({
         }),
       titles.current,
     );
-    // What stands here is what is stored, not what was tapped.
-    if (!saved) setWhen(stored.current);
+    if (!--saving.current) setTapped(undefined);
   };
   const choose = (isAnyOf: string[]) => {
     const added = isAnyOf.filter((id) => !when.isAnyOf.includes(id));
     const removed = when.isAnyOf.filter((id) => !isAnyOf.includes(id));
-    setWhen({ ...when, isAnyOf });
+    setTapped({ ...when, isAnyOf });
     // On top of what is stored by then: only what was tapped is changed.
     void save((now) => [...now.filter((id) => !removed.includes(id)), ...added.filter((id) => !now.includes(id))]);
   };

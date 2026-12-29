@@ -192,6 +192,41 @@ describe("an item", () => {
     expect(await Promise.all(all.map(async (id) => (await w.onTheWeb(id)).values[w.status]))).toEqual(expected);
   }, 60_000);
 
+  it("goes to its new project though somebody deleted the status that followed it, which nobody chose", async () => {
+    const w = await world();
+    const { model } = await w.open();
+    w.offline();
+    const create = async () => {
+      const id = randomUUID();
+      await model.createRow(w.selection, { id, title: "New", values: { [w.project]: [w.app] } });
+      await model.setCells(w.selection, id, { [w.project]: [w.web], [w.labels]: ["bug"] });
+      expect((await w.item(id)).values[w.status]).toBe("idea");
+      return id;
+    };
+    // Left as it is; a status chosen over the one that followed; moved on to App again, where the first one is back.
+    const [left, chosen, back] = [await create(), await create(), await create()];
+    await model.setCells(w.selection, chosen, { [w.status]: "both" });
+    await model.setCells(w.selection, back, { [w.project]: [w.app] });
+    await w.save(w.status, (await w.stored()).filter(({ id }) => id !== "idea"));
+    await w.online();
+    expect(await w.notSent()).toEqual([]);
+    for (const [id, project, status] of [
+      [left, w.web, "draft"],
+      [chosen, w.web, "both"],
+      [back, w.app, "draft"],
+    ]) {
+      const expected = { [w.project]: [project], [w.status]: status, [w.labels]: ["bug"] };
+      expect((await w.onTheWeb(id)).values).toMatchObject(expected);
+      expect((await w.item(id)).values).toMatchObject(expected);
+    }
+    // One that a person chose is still asked about.
+    w.offline();
+    await model.setCells(w.selection, left, { [w.status]: "live", [w.labels]: null });
+    await w.save(w.status, (await w.stored()).filter(({ id }) => id !== "live"));
+    await w.online();
+    expect((await w.notSent()).map(({ record }) => record.reason)).toEqual(["validation"]);
+  }, 60_000);
+
   it("keeps a status that is set while the server is making the row", async () => {
     const w = await world();
     const { model, engine } = await w.open();

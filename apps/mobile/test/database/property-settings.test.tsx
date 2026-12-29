@@ -17,6 +17,7 @@ vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second o
 type NativeProps = {
   children?: ReactNode;
   accessibilityLabel?: string;
+  accessibilityState?: { checked?: boolean };
   accessibilityRole?: string;
   accessibilityValue?: { text: string };
   disabled?: boolean;
@@ -741,6 +742,45 @@ describe("what options are offered for", () => {
     await s.queues({
       payload: { config: { options: [{ id: "ui", name: "Screens", when: null }, { id: "api", when: by("relation", "app", "hidden", "web") }, { id: "css" }] } },
     });
+    expect(await s.commands()).toHaveLength(1);
+  });
+
+  it("keeps the search, a tap and what others add when their changes arrive while the values are open", async () => {
+    const before = [relation, area(option("ui", by("relation", "app")), option("css"))];
+    const found = (id: string, title: string) => ({ id, title, icon: null, pageType: "document" as const });
+    const rows = async () => ({ rows: [found("web", "Web"), found("shop", "Shop")], more: false });
+    const s = await sheet(before, projects, "area", { online: true, server: { ...search, rows } });
+    await press(`ui: ${t("option.offeredFor", { names: "App" })}`);
+    await press(t("option.offeredFor", { names: "App" }));
+    await checkbox("Web");
+    await type(t("filter.searchRows"), "We", false);
+    const arrives = (...options: ReturnType<typeof option>[]) =>
+      act(async () => {
+        s.projection.nextFrames([
+          { type: "schema", ...selection, database: opened, properties: [title, relation, area(...options)].map((p, position) => ({ ...p, position })), role: "full" },
+          project("shop", "Shop"),
+        ]);
+        expect(await s.model.refresh(selection)).toBe("current");
+      });
+    // Drawn as each `act` ends, and the columns are read in their own time.
+    const chosen = async (...names: string[]) => {
+      const now = () =>
+        [...native.elements.values()]
+          .flatMap(({ props }) => (props.accessibilityRole === "checkbox" && props.accessibilityState?.checked ? [props.accessibilityLabel] : []))
+          .sort();
+      for (const start = Date.now(); now().join() !== names.join() && Date.now() - start < 5_000; )
+        await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(now()).toEqual(names);
+    };
+    await arrives(option("ui", by("relation", "app", "shop")), option("css"));
+    expect(find("input", t("filter.searchRows"))?.value).toBe("We");
+    await type(t("filter.searchRows"), "", false);
+    await chosen("App", "Shop");
+    await press("Web");
+    await s.queues({ payload: { config: { options: [{ id: "ui", when: by("relation", "app", "shop", "web") }, { id: "css" }] } } });
+    // The tap isn't sent yet, and stands over what comes next.
+    await arrives(option("ui", by("relation", "app", "shop")), option("css"), option("new"));
+    await chosen("App", "Shop", "Web");
     expect(await s.commands()).toHaveLength(1);
   });
 

@@ -391,6 +391,9 @@ describe("somebody who edits the items, and can't read one of the projects", () 
     const one = await collect(deviceDatabase(app, bearer((await signInDevice(new Client(app), pat)).access_token)), { databaseId: items, rowId: own });
     expect(named(one.frames)).not.toContain("App");
     expect(JSON.stringify([...one.frames])).not.toMatch(/"when"|Website/);
+    // Nor does the copy of one item for somebody who may read all of them: only what the item itself names.
+    const single = await collect(deviceDatabase(app, bearer((await signInDevice(new Client(app), owner)).access_token)), { databaseId: items, rowId: own });
+    expect(named(single.frames)).toEqual([]);
   });
 
   it("wipes nothing with a command of an iPad", async () => {

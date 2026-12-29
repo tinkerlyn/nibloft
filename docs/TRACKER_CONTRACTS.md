@@ -288,7 +288,8 @@ functions above on the copy, so they answer as the web does, also offline.
   the person can read. An id without a name is shown as "No project". A copy of one row or a part has no conditions.
 - *Starting status.* The iPad works out the same one as the server (`withStartingStatus`) and shows it until the server's row is
   there. It isn't sent: the server decides. While the row isn't sent, a change of its project brings the status along, unless
-  somebody chose one.
+  somebody chose one. That status is sent with the change; if the server refuses it, because the option was deleted meanwhile,
+  the change goes out again without it (`sync/followedStatus.ts`).
 - *Editing.* An option is sent with its condition, `when: null` ends it, and leaving it out keeps it. Of several edits that wait,
   a condition that one of them ended stays ended.
 
