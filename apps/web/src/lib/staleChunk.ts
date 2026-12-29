@@ -22,14 +22,17 @@ export interface StaleChunkDeps {
   reload: () => void;
 }
 
+/** Whether the server answers now. */
+export const serverReachable = () =>
+  fetch("/api/health", { cache: "no-store" }).then(
+    (response) => response.ok,
+    () => false,
+  );
+
 const defaults: StaleChunkDeps = {
   now: () => Date.now(),
   online: () => navigator.onLine,
-  reachable: () =>
-    fetch("/api/health", { cache: "no-store" }).then(
-      (response) => response.ok,
-      () => false,
-    ),
+  reachable: serverReachable,
   storage: () => {
     try {
       return window.sessionStorage;

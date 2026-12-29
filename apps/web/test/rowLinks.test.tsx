@@ -66,7 +66,14 @@ vi.mock("../src/dialogs", async () => ({ LinkItem: (await import("../src/databas
 vi.mock("../src/lib/i18n", () => ({ setLocale: () => {} }));
 vi.mock("../src/lib/branding", () => ({}));
 vi.mock("../src/lib/session", () => ({ getSessionUser: () => null }));
-vi.mock("../src/components/ui", () => ({ Select: "select" }));
+vi.mock("../src/components/ui", () => ({
+  Select: "select",
+  Button: "button",
+  CancelButton: ({ onClose, label }: { onClose: () => void; label: string }) => <button onClick={onClose}>{label}</button>,
+  Modal: ({ title, children }: { title: string; children: unknown }) => (
+    <section aria-label={title}>{children as string}</section>
+  ),
+}));
 vi.mock("../src/database/Popover", () => ({ Popover: ({ children }: { children: unknown }) => <aside>{children as string}</aside> }));
 vi.mock("../src/lib/icons", () => ({ RowGlyph: () => null, isTypedBody: () => false }));
 
@@ -414,22 +421,25 @@ it("offers no new item without a connection, and says one thing when the rows ar
   expect(rows.size).toBe(3);
 });
 
-it("leaves the page as it is when the dialog can't be loaded, and loads it at the next click", async () => {
+it("leaves the page as it is when the dialog can't be loaded, says so, and loads it when tried again", async () => {
   write(rows.get("me")!, { children: ["other"] });
   await visit("me");
   const before = groups();
   const loaded = vi.spyOn(dialogs, "loaded").mockReturnValue(undefined);
   const get = vi.spyOn(dialogs, "get").mockRejectedValue(new TypeError("Failed to fetch dynamically imported module"));
+  const notice = () => find(items, having("data-load-failed"));
   for (const button of ["Link item", "Add a sub-item"]) {
-    world.toasts = [];
     await press(labelled(button));
-    expect([world.toasts, groups(), dialog()]).toEqual([["This screen couldn't be loaded. Check your connection and reload."], before, undefined]);
+    expect([notice() && text(notice()!), groups(), dialog()]).toEqual(["Check the connection and try again.CloseTry again", before, undefined]);
+    await press(labelled("Close"));
+    expect(notice()).toBeUndefined();
     expect(labelled("Link item").props["aria-expanded"]).toBe(false);
   }
+  await press(labelled("Link item"));
   loaded.mockRestore();
   get.mockRestore();
-  await press(labelled("Link item"));
-  expect(dialog()).toBeDefined();
+  await press(labelled("Try again"));
+  expect([notice(), dialog()]).toEqual([undefined, expect.anything()]);
 });
 
 it("says why the server refuses a choice, and leaves the links and the dialog as they were", async () => {

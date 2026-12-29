@@ -1,4 +1,4 @@
-import { lazy, Suspense, useContext, useRef, useState } from "react";
+import { useContext, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRightLeft, EyeOff, Plus, Trash2, X } from "lucide-react";
 import {
@@ -42,8 +42,7 @@ import { newOption, statusGroupLabel } from "./OptionPicker";
 import { sideBySide } from "./offers";
 import { capturePluginAccess, formulaPluginId, pluginAvailableInWorkspace, useAppPluginsVersion } from "../plugins/registry";
 import { DatabasePluginWorkspace } from "../plugins/resourceScope";
-
-const NumberPer = lazy(() => import("./NumberPer"));
+import { NumberPer } from "../components/LateDialogs";
 
 /** Settings of a column: name, type, type options, hide, delete. */
 export function PropertyMenu({
@@ -188,9 +187,7 @@ export function PropertyMenu({
         </button>
       )}
       {numberPer && (
-        <Suspense fallback={null}>
-          <NumberPer prop={prop} properties={properties} databaseId={databaseId} onSetMeaning={onSetMeaning} onClose={() => setNumberPer(false)} />
-        </Suspense>
+        <NumberPer prop={prop} properties={properties} databaseId={databaseId} onSetMeaning={onSetMeaning} onClose={() => setNumberPer(false)} />
       )}
       {prop.type === "unique_id" && !numbered && (
         <label className="block">

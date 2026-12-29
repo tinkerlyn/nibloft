@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import type { ReactNode } from "react";
 import { Link, Navigate, useLocation, useParams } from "react-router-dom";
 import { Download, ExternalLink, FileText } from "lucide-react";
 import { intlLocale, t, type FileInfo } from "@nibloft/shared";
@@ -12,9 +12,15 @@ import { MenuButton } from "../components/SidebarLayout";
 import { PageGlyph } from "../lib/icons";
 import { pageTitle } from "../lib/tree";
 import { formatSize } from "../editor/nodes";
+import { lazyPart } from "../components/LazyPart";
+import { code } from "../lib/screens";
 
 // The reader and PDF.js load only when a PDF is opened.
-const Reader = lazy(() => import("../reader/Reader"));
+const Reader = lazyPart(
+  code(() => import("../reader/Reader")),
+  (m) => m.default,
+  { fallback: <ReaderFallback />, frame: (notice) => <NoReader>{notice}</NoReader> },
+);
 
 /** /file/:attachmentId — a file attached to a page: PDFs open in the reader, other files show a card to download them. */
 export function FilePage() {
@@ -26,24 +32,29 @@ export function FilePage() {
   if (info.isError) {
     const missing = info.error instanceof ApiError && (info.error.status === 404 || info.error.status === 403);
     return (
-      <div className="flex h-full flex-col">
-        <header className="flex h-11 items-center px-(--nt-bar-gutter)">
-          <MenuButton />
-        </header>
+      <NoReader>
         <p className="m-auto p-6 text-center text-sm text-neutral-500" data-file-missing>
           {missing ? t("reader.notFound") : info.error.message}
         </p>
-      </div>
+      </NoReader>
     );
   }
   if (!info.data) return <ReaderFallback />;
   if (!isPdfFile(info.data.file)) return <FileCard info={info.data} />;
   // A File page is its PDF: links to the PDF (search results, quotes) open the page, at the same place.
   if (info.data.page.pageType === "file") return <Navigate replace to={`/page/${info.data.page.id}${location.search}${location.hash}`} />;
+  return <Reader info={info.data} />;
+}
+
+/** The place of the reader when it shows no document: the button of the menu stays, for a phone. */
+function NoReader({ children }: { children: ReactNode }) {
   return (
-    <Suspense fallback={<ReaderFallback />}>
-      <Reader info={info.data} />
-    </Suspense>
+    <div className="flex h-full flex-col">
+      <header className="flex h-11 items-center px-(--nt-bar-gutter)">
+        <MenuButton />
+      </header>
+      <div className="m-auto">{children}</div>
+    </div>
   );
 }
 

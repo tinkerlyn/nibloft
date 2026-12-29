@@ -6,6 +6,8 @@
  * can't make a link or carry HTML of its own.
  */
 
+import { t } from "@nibloft/shared";
+
 type Katex = (typeof import("katex"))["default"];
 export type Rendered = { html: string } | { error: string };
 
@@ -68,8 +70,9 @@ export async function renderMath(latex: string, display: boolean): Promise<Rende
   let katex: Katex;
   try {
     katex = await loadKatex();
-  } catch (e) {
-    return { error: errorMessage(e) };
+  } catch {
+    // Not kept either: the equation is drawn once the library can be loaded.
+    return { error: `${t("common.loadFailed")} ${t("common.loadFailedHint")}` };
   }
   const result = renderWith(katex, latex, display);
   cache.set(key, result);

@@ -38,6 +38,18 @@ describe("Mermaid diagrams", () => {
     expect(removed.some((id) => id.startsWith("dmermaid-"))).toBe(true);
   });
 
+  it("says in plain words that the library didn't load, and draws once it does", async () => {
+    vi.resetModules();
+    vi.doMock("mermaid", () => {
+      throw new TypeError("Failed to fetch dynamically imported module");
+    });
+    const fresh = await import("../src/editor/mermaid");
+    expect(await fresh.drawMermaid("graph TD\n offline", false)).toEqual({ error: "This could not be loaded. Check the connection and try again." });
+    vi.doMock("mermaid", () => ({ default: { render, initialize } }));
+    render.mockResolvedValue({ svg: "<svg/>" });
+    expect(await fresh.drawMermaid("graph TD\n offline", false)).toEqual({ svg: "<svg/>" });
+  });
+
   it("draws one diagram at a time", async () => {
     let running = 0;
     let most = 0;

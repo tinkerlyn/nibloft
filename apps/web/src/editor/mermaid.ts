@@ -6,6 +6,8 @@
  * `%%{init}%%` line (Mermaid keeps `securityLevel` out of what diagrams may change).
  */
 
+import { t } from "@nibloft/shared";
+
 type Mermaid = (typeof import("mermaid"))["default"];
 export type Drawn = { svg: string } | { error: string; line?: number };
 
@@ -61,9 +63,15 @@ export function drawMermaid(source: string, dark: boolean): Promise<Drawn> {
   return serial(async () => {
     const again = cache.get(key);
     if (again) return again;
+    let mermaid: Mermaid;
+    try {
+      mermaid = await load();
+    } catch {
+      // Not kept: the diagram is drawn once the library can be loaded.
+      return { error: `${t("common.loadFailed")} ${t("common.loadFailedHint")}` };
+    }
     let result: Drawn;
     try {
-      const mermaid = await load();
       mermaid.initialize({
         startOnLoad: false,
         securityLevel: "strict",

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { Sparkles } from "lucide-react";
 import { t, type PageDetail } from "@nibloft/shared";
@@ -11,8 +11,10 @@ import { getSessionUser, useSession } from "../lib/session";
 import { sessionChanging, sessionStamp, stableSession, subscribeToSessionChange } from "../lib/session-change";
 import { inferenceClient, InferenceError } from "./client";
 import { createInferenceController } from "./controller";
+import { code } from "../lib/screens";
+import { lazyPart } from "../components/LazyPart";
 
-const InferenceDialog = lazy(() => import("./InferenceDialog").then((m) => ({ default: m.InferenceDialog })));
+const InferenceDialog = lazyPart(code(() => import("./InferenceDialog")), (m) => m.InferenceDialog, { closes: (props) => props.controller.close });
 let absentForSession: string | undefined;
 
 function sessionFetch(account: string, current: () => boolean): typeof fetch {
@@ -170,12 +172,7 @@ export function usePageInference(page: PageDetail, menu: HTMLElement | null, clo
       ) : null,
     dialog:
       account && state.open
-        ? createPortal(
-            <Suspense fallback={null}>
-              <InferenceDialog state={state} controller={controller} />
-            </Suspense>,
-            document.body,
-          )
+        ? createPortal(<InferenceDialog state={state} controller={controller} />, document.body)
         : null,
   };
 }

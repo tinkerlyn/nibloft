@@ -18,29 +18,29 @@ import {
 import { api } from "../lib/api";
 import { uploadCustomIcon } from "../lib/custom-icons";
 import { pageIcon } from "../lib/icons";
+import { code } from "../lib/screens";
 import { Popover } from "../database/Popover";
 import { ImageUploadError, useImageUpload } from "./ImageUpload";
+import { LoadFailed, usePart } from "./LazyPart";
 import { ErrorText } from "./ui";
 
 const RECENT_KEY = "nibloft-recent-icons";
 
 /** Names and keywords of emojis in each language (loaded on demand, one file per language). */
-const EMOJI_DATA: Record<Locale, () => Promise<{ default: EmojiEntry[] }>> = {
-  en: () => import("emojibase-data/en/compact.json"),
-  fr: () => import("emojibase-data/fr/compact.json"),
-  de: () => import("emojibase-data/de/compact.json"),
-  es: () => import("emojibase-data/es/compact.json"),
-  it: () => import("emojibase-data/it/compact.json"),
+const emojiData = (load: () => Promise<{ default: EmojiEntry[] }>) => code(load);
+const EMOJI_DATA: Record<Locale, ReturnType<typeof emojiData>> = {
+  en: emojiData(() => import("emojibase-data/en/compact.json")),
+  fr: emojiData(() => import("emojibase-data/fr/compact.json")),
+  de: emojiData(() => import("emojibase-data/de/compact.json")),
+  es: emojiData(() => import("emojibase-data/es/compact.json")),
+  it: emojiData(() => import("emojibase-data/it/compact.json")),
 };
 
 /** Every emoji with its name and keywords in the interface language, loaded the first time the picker opens. */
 function useEmojis() {
-  const locale = currentLocale();
-  return useQuery({
-    queryKey: ["emojis", locale],
-    queryFn: async () => emojiList((await EMOJI_DATA[locale]()).default),
-    staleTime: Infinity,
-  });
+  const { module, ...load } = usePart(EMOJI_DATA[currentLocale()]);
+  const data = useMemo(() => module && emojiList(module.default), [module]);
+  return { data, ...load };
 }
 
 function readRecent(): string[] {
@@ -204,7 +204,9 @@ function EmojiTab({ onPick }: { onPick: (icon: string) => void }) {
         </button>
       </div>
       <div className="mt-1 h-72 overflow-y-auto px-1" data-emoji-grid>
-        {!emojis.data ? (
+        {emojis.failure ? (
+          <LoadFailed failure={emojis.failure} trying={emojis.trying} onRetry={emojis.retry} />
+        ) : !emojis.data ? (
           <p className="p-2 text-sm text-neutral-500">{t("common.loading")}</p>
         ) : found ? (
           found.length ? (

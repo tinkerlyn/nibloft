@@ -6,50 +6,39 @@ import { api } from "../lib/api";
 import { useOnboarding, useTourRequests } from "../lib/onboarding";
 import { dialogs } from "../lib/screens";
 import { useSession } from "../lib/session";
-import { toast } from "./Toasts";
+import { lazyPart, LoadFailed, usePart } from "./LazyPart";
 
 type Dialogs = typeof import("../dialogs");
 
 /**
  * Dialogs whose code isn't part of what the app starts with (dialogs.ts). By the time someone opens one, that code is
  * normally there (`preloadDialogs`, `preloadRest`) and it is drawn at once. If not, nothing is drawn until all of it
- * can be, and Escape gives it up. When its file can't be loaded a message says so, unless nobody asked for the dialog
- * (`quiet`), and the next click asks for it again. The tab is never reloaded for one: the page behind it may be in the
- * middle of an edit.
+ * can be, and Escape gives it up. When its file can't be loaded a dialog says so (LazyPart), unless nobody asked for
+ * the one that failed (`quiet`).
  */
 function useDialogs(onClose: () => void, quiet = false) {
-  const [loaded, setLoaded] = useState(dialogs.loaded);
-  const failed = useEffectEvent(() => {
-    if (quiet) return;
-    toast({ text: t("offline.screenFailed"), tone: "error" });
-    onClose();
-  });
+  // What failed quietly is asked for again once somebody asks for it.
+  const part = usePart(dialogs, quiet);
+  const waiting = !part.module && !part.failure;
   const cancel = useEffectEvent((event: KeyboardEvent) => {
     if (quiet || event.key !== "Escape" || event.defaultPrevented) return;
     event.preventDefault();
     onClose();
   });
   useEffect(() => {
-    if (loaded) return;
-    let open = true;
-    dialogs.get().then(
-      (module) => open && setLoaded(module),
-      () => open && failed(),
-    );
+    if (!waiting) return;
     // Before the page behind: there, Escape leaves the focus mode of a drawing.
     window.addEventListener("keydown", cancel, true);
-    return () => {
-      open = false;
-      window.removeEventListener("keydown", cancel, true);
-    };
-  }, [loaded, quiet]);
-  return loaded;
+    return () => window.removeEventListener("keydown", cancel, true);
+  }, [waiting]);
+  return part;
 }
 
 function late<P extends { onClose: () => void }>(pick: (module: Dialogs) => ComponentType<P>) {
   return function LateDialog({ quiet, ...props }: P & { quiet?: boolean }) {
-    const loaded = useDialogs(props.onClose, quiet);
-    return loaded ? createElement(pick(loaded), props as unknown as P) : null;
+    const { module, failure, trying, retry } = useDialogs(props.onClose, quiet);
+    if (module) return createElement(pick(module), props as unknown as P);
+    return failure && !quiet ? <LoadFailed failure={failure} trying={trying} onRetry={retry} onClose={props.onClose} /> : null;
   };
 }
 
@@ -58,17 +47,22 @@ export const FileImportDialog = late((m) => m.FileImportDialog);
 export const HistoryDialog = late((m) => m.HistoryDialog);
 export const LinkItem = late((m) => m.LinkItem);
 export const MoveCard = late((m) => m.MoveCard);
+export const NumberPer = late((m) => m.NumberPer);
 export const PrintDialog = late((m) => m.PrintDialog);
+export const RelatedGroupsFilter = late((m) => m.RelatedGroupsFilter);
 export const ShareDialog = late((m) => m.ShareDialog);
 export const TemplateGallery = late((m) => m.TemplateGallery);
 const TourDialog = late((m) => m.TourDialog);
 const WhatsNewDialog = late((m) => m.WhatsNewDialog);
+/** A part of a menu, not a dialog: it says in its place that it couldn't be loaded. */
+export const RelatedGroupsSetting = lazyPart(dialogs, (m) => m.RelatedGroupsSetting);
 
 /** Until its code is there, a field nobody sees takes what is typed, and the palette starts with it. */
 export function SearchDialog({ onClose }: { onClose: () => void }) {
-  const loaded = useDialogs(onClose);
+  const { module, failure, trying, retry } = useDialogs(onClose);
   const [typed, setTyped] = useState("");
-  if (loaded) return <loaded.SearchDialog onClose={onClose} initial={{ query: typed }} />;
+  if (module) return <module.SearchDialog onClose={onClose} initial={{ query: typed }} />;
+  if (failure) return <LoadFailed failure={failure} trying={trying} onRetry={retry} onClose={onClose} />;
   return <input autoFocus className="sr-only" aria-label={t("palette.label")} value={typed} onChange={(e) => setTyped(e.target.value)} />;
 }
 
