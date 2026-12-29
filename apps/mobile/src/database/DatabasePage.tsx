@@ -219,11 +219,20 @@ function DatabaseView({
     },
   };
   const editable = !writeReason(info);
-  /** One edit through the account's offline queue: its groups and its place change together, or not at all. */
+  /**
+   * One edit through the account's offline queue: its groups and its place change together, or not at all. Done once the
+   * view has been read again: until then the row is drawn where it was let go.
+   */
   async function moveRow(move: RowMove) {
     if (!model) return;
-    await commitRowMove(model, selection, info!, canEditRow(move.rowId), move);
-    send();
+    const moved = viewport?.still();
+    try {
+      await commitRowMove(model, selection, info!, canEditRow(move.rowId), move);
+      send();
+      await Promise.all([viewport?.settled(), board.windows?.settled()]);
+    } finally {
+      moved?.();
+    }
   }
   if (editable) actions.move = moveRow;
   if (canOrder(info)) {
@@ -232,6 +241,7 @@ function DatabaseView({
         const to = await viewport?.reader().stepOf?.(row.id, step, group);
         if (!to) return;
         await moveRow({ rowId: row.id, place: to.place });
+        if (!keyed) await viewport?.show(row.id, group);
         AccessibilityInfo.announceForAccessibility(t("order.now", { name: row.title || t("common.untitled"), place: to.index + 1, count: to.count }));
       };
       void run().catch(() => Alert.alert(t("mobileSidebar.editFailed")));

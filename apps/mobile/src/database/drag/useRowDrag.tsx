@@ -14,7 +14,8 @@ import { useSortedDrop } from "../OrderNote";
 import type { RowActions } from "../rowActions";
 import { gripWidth } from "../table/columns";
 import type { makeLayout, WindowRow } from "../table/window";
-import { groupLines, rowDropPlace, rowSpotAt, type RowSpot } from "./rowDrop";
+import { useMoved } from "./moved";
+import { groupLines, movedTo, rowDropPlace, rowSpotAt, withRow, type RowSpot } from "./rowDrop";
 import { Lifted, useDrag } from "./useDrag";
 
 const ghostWidth = 280;
@@ -69,9 +70,11 @@ export type RowDragOptions = {
  * Rows of a table or a list, put in order by hand and moved to other groups with the grip at their start: held for a moment,
  * so that a finger that scrolls past it takes nothing along.
  */
-export function useRowDrag({ info, source, rows, rowActions, rowHeight, top, size, offset, scroll, table }: RowDragOptions) {
+export function useRowDrag({ info: readInfo, source: readSource, rows: readRows, rowActions, rowHeight, top, size, offset, scroll, table }: RowDragOptions) {
   const { scheme, t } = useAccountPresentation();
   const { move } = rowActions;
+  const [moves, showMoved] = useMoved<string | undefined>();
+  const { info, source, rows } = moves.reduce(withRow, { info: readInfo, source: readSource, rows: readRows });
   const sorts = sortedBy(info);
   const ordered = canOrder(info) && !!move;
   const group = info.schema.properties.find(({ id }) => id === info.view?.config.groupBy);
@@ -126,10 +129,11 @@ export function useRowDrag({ info, source, rows, rowActions, rowHeight, top, siz
     const place = found === "missing" ? undefined : found?.place;
     if (!writes.length && !place) return;
     const to = taken.moves && info.groups.find(({ key }) => key === spot.group);
-    void move({ rowId: row.row.id, writes, place }).then(
-      () => to && AccessibilityInfo.announceForAccessibility(t("mobileBoard.moved", { name: to.label })),
-      failed,
-    );
+    const moved = movedTo(source, rows, spot, current, tree);
+    const landed = moved && showMoved({ ...moved, values: Object.fromEntries(writes.map(({ prop, value }) => [prop.id, value])) });
+    void move({ rowId: row.row.id, writes, place })
+      .then(() => to && AccessibilityInfo.announceForAccessibility(t("mobileBoard.moved", { name: to.label })), failed)
+      .finally(landed);
   }
   function edge(_x: number, y: number) {
     const step = edgeScroll(y - top, size.height);
@@ -194,6 +198,9 @@ export function useRowDrag({ info, source, rows, rowActions, rowHeight, top, siz
     </>
   );
   return {
+    /** The lines to draw: with a row that was let go where it went. */
+    source,
+    rows,
     handlers,
     grip,
     overlay,

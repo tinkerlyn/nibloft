@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, type ComponentRef, type ReactNode, type Ref } from "react";
 import { ScrollView, StyleSheet, View } from "react-native";
-import { recycledRowKey, viewportRange, type Range, type WindowRow, type Slot, type makeLayout } from "./window";
+import { recycledRowKey, viewportRange, type Anchor, type Range, type WindowRow, type Slot, type makeLayout } from "./window";
 
 type Props = {
   source: ReturnType<typeof makeLayout>;
@@ -9,7 +9,7 @@ type Props = {
   rowHeight: number;
   width: number;
   onRange: (range: Range, anchorIndex?: number) => void;
-  anchor?: { from: number; to: number };
+  anchor?: Anchor;
   editingRowId?: string;
   scrollRef?: Ref<ComponentRef<typeof ScrollView>>;
   onOffset?: (offset: number) => void;
@@ -43,7 +43,11 @@ export function RecyclingRows({
   useLayoutEffect(() => {
     if (!anchor || appliedAnchor.current === anchor) return;
     appliedAnchor.current = anchor;
-    const y = Math.max(0, offset.current + (anchor.to - anchor.from) * rowHeight);
+    const [top, bottom] = [anchor.to * rowHeight, (anchor.to + 1) * rowHeight];
+    const y = anchor.show
+      ? Math.max(Math.min(offset.current, top), height.current && bottom - height.current)
+      : Math.max(0, offset.current + (anchor.to - anchor.from) * rowHeight);
+    if (anchor.show && y === offset.current) return;
     offset.current = y;
     onOffset?.(y);
     localScroll.current?.scrollTo({ y, animated: false });

@@ -52,7 +52,8 @@ function GalleryList({ width, info, source, rows, onRange, anchor, rowActions, g
 
   useLayoutEffect(() => {
     const current = position.current;
-    const moved = anchor && anchor !== appliedAnchor.current;
+    const inSight = anchor?.show && lines.slice(current.first, current.last + 1).some((line) => line.start <= anchor.to && line.end > anchor.to);
+    const moved = anchor && anchor !== appliedAnchor.current && !inSight;
     appliedAnchor.current = anchor;
     if (!info.count) {
       target.current = undefined;

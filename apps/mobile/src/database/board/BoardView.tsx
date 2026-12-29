@@ -34,6 +34,7 @@ import { optionName } from "../schema/options";
 import type { WindowRow } from "../table/window";
 import { BoardCard, CardFace, CardPlaceholder, cardStyles, type CardMove } from "./BoardCard";
 import { boardColumnWidth, columnAt, columnGap, columnRange, columnUnder, edgeScroll, gapAt, laneBatch, neighbour } from "./layout";
+import { placeAmong, recount, useMoved, withMoved, type Moved } from "../drag/moved";
 import { frameOf, Lifted, useDrag } from "../drag/useDrag";
 import { ALL_ROWS, type KeyedSnapshot, type KeyedWindows } from "../windows/keyed";
 
@@ -56,7 +57,7 @@ export type BoardProps = {
 type Spot = {
   column: string;
   lane?: string;
-  /** Where in the column a card goes, when its place counts: before the card that is there now, with a line on the screen. */
+  /** Where in the column a card is let go: before the card that is there now. A line on the screen marks it when it counts. */
   index?: number;
   line?: { x: number; y: number };
 };
@@ -105,6 +106,27 @@ function OverMark({ over, column, lane, from }: { over: Over; column: string; la
   return shown && <View pointerEvents="none" style={[StyleSheet.absoluteFill, { borderRadius: radius.card, backgroundColor: colors.dropInside[scheme] }]} />;
 }
 
+/** The card with the board's cells it leaves and goes to, by their window keys. */
+type MovedCard = Moved<string> & { spots: { from: Spot; to: Spot } };
+
+/** The board with a card where it was let go, before the copy on this iPad has it there. */
+function withCard(snapshot: KeyedSnapshot, moved: MovedCard): KeyedSnapshot {
+  const { info } = snapshot;
+  const next = info && withMoved(snapshot.rows, moved);
+  if (!next) return snapshot;
+  if (moved.from === moved.to) return { ...snapshot, rows: next.lists };
+  const { from, to } = moved.spots;
+  const joined = next.joins ? 1 : 0;
+  const cells = info.cells && {
+    ...info.cells,
+    [moved.from]: Math.max(0, (info.cells[moved.from] ?? 0) - 1),
+    [moved.to]: (info.cells[moved.to] ?? 0) + joined,
+  };
+  const groups = from.column === to.column ? info.groups : recount(info.groups, from.column, joined ? to.column : undefined);
+  const subGroups = from.lane === to.lane ? info.subGroups : recount(info.subGroups, from.lane, joined ? to.lane : undefined);
+  return { ...snapshot, info: { ...info, groups, subGroups, ...(cells && { cells }) }, rows: next.lists };
+}
+
 const NO_KEYS: string[] = [];
 /** The width of "Show more columns". */
 const moreWidth = 200;
@@ -129,7 +151,7 @@ function Board({
   rowActions,
   scale,
   windows,
-  snapshot,
+  snapshot: read,
   showMore,
   online,
   configure,
@@ -138,6 +160,8 @@ function Board({
 }: BoardProps & { size: { width: number; height: number } }) {
   const { scheme, t, locale, dateOrder } = useAccountPresentation();
   const { account } = useAccountPreferences();
+  const [moves, showMoved] = useMoved<string>();
+  const snapshot = (moves as readonly MovedCard[]).reduce(withCard, read);
   const info = snapshot.info ?? pageInfo;
   const config = info.view?.config ?? {};
   const properties = info.schema.properties;
@@ -227,14 +251,18 @@ function Board({
       group.type === "plugin" ? writeReason(info, canEdit) : cellWriteReason(info, canEdit, group, cellValue(item.row, group), item.row.marks[group.id]);
     return reason && t(reason);
   }
+  const writesFor = (item: WindowRow, from: Spot, to: Spot) =>
+    group
+      ? cardMoveWrites(
+          item.row.row,
+          { prop: group, from: from.column, to: to.column },
+          sub && laneMovable && from.lane !== undefined && to.lane !== undefined ? { prop: sub, from: from.lane, to: to.lane } : undefined,
+        )
+      : [];
   /** To another column, another row of columns and another place: one change. `spoken`: its place there, for VoiceOver. */
   function moveCard(item: WindowRow, from: Spot, to: Spot, place?: RowPlace, spoken?: { index: number; count: number }) {
     if (!group) return;
-    const writes = cardMoveWrites(
-      item.row.row,
-      { prop: group, from: from.column, to: to.column },
-      sub && laneMovable && from.lane !== undefined && to.lane !== undefined ? { prop: sub, from: from.lane, to: to.lane } : undefined,
-    );
+    const writes = writesFor(item, from, to);
     if ((!writes.length && !place) || !rowActions.move) return;
     const column = to.column !== from.column && columns.find(({ key }) => key === to.column);
     const lane = to.lane !== from.lane && lanes?.find(({ key }) => key === to.lane);
@@ -244,7 +272,7 @@ function Board({
       name && t("mobileBoard.moved", { name }),
       place && spoken && t("order.now", { name: title, place: spoken.index + 1, count: spoken.count }),
     ].filter(Boolean);
-    void rowActions.move({ rowId: item.row.row.id, writes, place }).then(() => announce(said.join(". ")), failed);
+    return rowActions.move({ rowId: item.row.row.id, writes, place }).then(() => announce(said.join(". ")), failed);
   }
   /** Which row is at a place of a column: from those on the screen, or from the device's database. */
   async function placeOnDrop(current: Extract<Drag, { kind: "card" }>, spot: Spot, moves: boolean) {
@@ -329,7 +357,6 @@ function Board({
     const spot: Spot = { column: column.key, lane: lane?.key };
     const taken = takes(current, spot);
     if (!taken) return;
-    if (!taken.places) return spot;
     const cell = cells.get(cellKey(spot));
     const frame = frameOf(cell?.view);
     if (!cell || !frame) return spot;
@@ -340,7 +367,7 @@ function Board({
     });
     // In an empty column there is nothing to go beside.
     if (!gap) return { ...spot, index: 0 };
-    return { ...spot, index: gap.index, line: { x: frame.x - board.x, y: gap.line - board.y } };
+    return { ...spot, index: gap.index, ...(taken.places && { line: { x: frame.x - board.x, y: gap.line - board.y } }) };
   }
   function edge(x: number, y: number) {
     let scrolled = false;
@@ -385,9 +412,25 @@ function Board({
     const taken = takes(current, spot);
     if (!taken) return;
     if (sorts.length) saySorted();
-    const place = taken.places ? await placeOnDrop(current, spot, taken.moves) : undefined;
     const count = info.cells?.[cellKey(spot)] ?? columns.find(({ key }) => key === spot.column)?.count ?? 0;
-    moveCard(current.item, current.from, spot, place?.place, place && { index: place.to, count: count + (taken.moves ? 1 : 0) });
+    const landed = showCard(current, spot, taken);
+    try {
+      const place = taken.places ? await placeOnDrop(current, spot, taken.moves) : undefined;
+      await moveCard(current.item, current.from, spot, place?.place, place && { index: place.to, count: count + (taken.moves ? 1 : 0) });
+    } finally {
+      landed?.();
+    }
+  }
+  /** Draws a card where it was let go, until the board has been read with it there. Where a sort decides, that then says where. */
+  function showCard({ item, from }: Extract<Drag, { kind: "card" }>, to: Spot, { moves, places }: { moves: boolean; places: boolean }) {
+    if (!moves && !places) return;
+    const key = cellKey(to);
+    const own = moves ? undefined : { at: from.index, length: 1 };
+    const place = placeAmong(snapshot.rows.get(key), to.index ?? 0, item.row.row.id, own);
+    if (!place) return;
+    const values = Object.fromEntries(writesFor(item, from, to).map(({ prop, value }) => [prop.id, value]));
+    const moved: MovedCard = { item, values, from: cellKey(from), to: key, at: from.index, ...place, length: 1, spots: { from, to } };
+    return showMoved(moved);
   }
   const dragged = useRef<Drag | undefined>(undefined);
   const { drag, lift, release, ghost, handlers, root } = useDrag<Drag, Spot>({
@@ -830,7 +873,8 @@ function BoardColumn({
   const { scheme } = useAccountPresentation();
   const { key, count } = column;
   const shown = useRef({ first: 0, last: 12 });
-  const request = useCallback(() => windows?.setRange(key, columnRange(shown.current.first, shown.current.last, count)), [windows, key, count]);
+  // Not cut off at the count, which is one less already where a card was just taken away: the windows know how many there are.
+  const request = useCallback(() => windows?.setRange(key, columnRange(shown.current.first, shown.current.last, Infinity)), [windows, key]);
   useEffect(() => {
     request();
   }, [request]);
@@ -954,8 +998,9 @@ function LaneCell({
   const [limit, setLimit] = useState<number>(laneBatch.first);
   const end = Math.min(limit, count);
   useEffect(() => {
-    windows?.setRange(cellKey, { start: 0, end });
-  }, [windows, cellKey, end]);
+    // As a column's: not cut off at the count.
+    windows?.setRange(cellKey, { start: 0, end: limit });
+  }, [windows, cellKey, limit]);
   useEffect(() => () => windows?.setRange(cellKey, { start: 0, end: 0 }), [windows, cellKey]);
   const more = Math.min(laneBatch.more, count - end);
   const cell = useCell(cells, cellKey);
