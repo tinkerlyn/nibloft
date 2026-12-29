@@ -38,7 +38,7 @@ export function withoutGoneGroups(edit: Edit, current: MobileCommandTarget): Edi
   for (const [field, { value, revision }] of lost) {
     // The answer is about another state of the view than one of these lists.
     if (!Object.hasOwn(base, field) || !Object.hasOwn(original, field) || base[field] === revision) return;
-    // A setting changed and changed back is another person's doing too.
+    // The same as before to this person: what changed is kept from them. That is somebody's doing too.
     const ordered = orders.includes(field);
     if (!ordered && !folds.includes(field)) return;
     const setting = field.slice("config:".length);

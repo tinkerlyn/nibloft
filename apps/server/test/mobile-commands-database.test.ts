@@ -298,7 +298,7 @@ it.each([false, true])("replays the property, view and reorder dependency chain 
   expect(app.db.select().from(databaseViews).where(eq(databaseViews.id, id)).get()?.config).toEqual({ columns: [{ propertyId: field, width: 300 }] });
 });
 
-it("conflicts on the same view setting even after an ABA edit, merges independent settings, and reports a deleted view as null", async () => {
+it("conflicts on the same view setting unless it was changed back, merges independent settings, and reports a deleted view as null", async () => {
   const db = await database();
   const id = await view(db, { name: "Original" });
   const p = { id, databaseId: db };
@@ -308,8 +308,10 @@ it("conflicts on the same view setting even after an ABA edit, merges independen
   expect(conflict).toMatchObject({ outcome: "conflicted", current: { fields: { name: { value: "Browser" } } } });
   await applied(command("view.update", { ...p, config: { showPreview: true } }, bases(original, "config:showPreview")));
   ok(await owner.patch(web(db, `/views/${id}`), { config: { showPreview: true } }));
-  const [aba] = await outcomes([command("view.update", { ...p, config: { cardSize: "large" } }, bases(original, "config:cardSize"))]);
-  expect(aba).toMatchObject({ outcome: "conflicted", current: { fields: { "config:cardSize": { value: null } } } });
+  // The browser took the card size away again: the device saw what is there now.
+  await applied(command("view.update", { ...p, config: { cardSize: "large" } }, bases(original, "config:cardSize")));
+  const [late] = await outcomes([command("view.update", { ...p, config: { cardSize: "medium" } }, bases(original, "config:cardSize"))]);
+  expect(late).toMatchObject({ outcome: "conflicted", current: { fields: { "config:cardSize": { value: { value: "large" } } } } });
   const fresh = await viewRevision(id, db);
   await applied(command("view.update", { ...p, unsetConfig: ["showPreview"] }, bases(fresh, "config:showPreview")));
   const beforeDelete = await viewRevision(id, db);
@@ -1236,16 +1238,34 @@ it("keeps the kinds of links whatever a device sends for their columns, and dele
   expect(rows).toHaveLength(2);
 });
 
-it("tracks ABA edits to a view setting across removal and reinsertion", async () => {
+it("takes a view setting that was removed and put back as unchanged, and a view that is again as it was for its deletion", async () => {
   const db = await database();
   const id = await view(db, { name: "Second" });
   ok(await owner.patch(web(db, `/views/${id}`), { config: { showPreview: true } }));
   const v = await viewRevision(id, db);
   ok(await owner.patch(web(db, `/views/${id}`), { config: {} }));
   ok(await owner.patch(web(db, `/views/${id}`), { config: { showPreview: true } }));
-  expect(await outcomes([command("view.update", { id, databaseId: db, config: { showPreview: false } }, bases(v, "config:showPreview"))])).toMatchObject([
-    { outcome: "conflicted", current: { fields: { "config:showPreview": { value: { value: true } } } } },
-  ]);
+  await applied(command("view.update", { id, databaseId: db, config: { showPreview: false } }, bases(v, "config:showPreview")));
+  const remove = () => outcomes([command("view.delete", { id, databaseId: db }, bases(v, "view"))]);
+  expect(await remove()).toMatchObject([{ outcome: "conflicted", current: { fields: { view: { value: { config: { showPreview: false } } } } } }]);
+  ok(await owner.patch(web(db, `/views/${id}`), { config: { showPreview: true } }));
+  expect(await remove()).toMatchObject([{ outcome: "applied" }]);
+});
+
+it("doesn't take what was seen of a deleted view for a new one with the same id and the same settings", async () => {
+  const db = await database();
+  const id = randomUUID();
+  const create = () => applied(command("view.create", { id, databaseId: db, name: "Board", type: "board" }));
+  await create();
+  const old = await viewRevision(id, db);
+  ok(await owner.delete(web(db, `/views/${id}`)));
+  await create();
+  const now = await viewRevision(id, db);
+  expect(now.fields.view!.value).toEqual(old.fields.view!.value);
+  const rename = (state: MobileCommandTarget) => outcomes([command("view.update", { id, databaseId: db, name: "Mine" }, bases(state, "name"))]);
+  expect(await rename(old)).toMatchObject([{ outcome: "conflicted", current: { fields: { name: { value: "Board" } } } }]);
+  expect(await outcomes([command("view.delete", { id, databaseId: db }, bases(old, "view"))])).toMatchObject([{ outcome: "conflicted" }]);
+  expect(await rename(now)).toMatchObject([{ outcome: "applied" }]);
 });
 
 it("returns a property conflict before selecting base fields for a retyped option edit", async () => {

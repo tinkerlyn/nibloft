@@ -2,6 +2,7 @@ import {
   hasConditions,
   hasOptions,
   buttonConfigSchema,
+  GROUP_SETTINGS,
   mergeButtonForm,
   namedRowCount,
   preservingButtonUpdateInput,
@@ -41,6 +42,7 @@ import {
   getRowPage,
   listProperties,
   liveRowOf,
+  narrowedGroups,
   readableColumns,
   readableGroups,
   toProperty,
@@ -95,11 +97,14 @@ const viewRow = (tx: DbLike, { id, databaseId, owner }: ViewTarget) =>
     .get();
 const viewScopeKey = ({ databaseId, owner }: ViewTarget) => ["view", databaseId, owner?.pageId ?? null, owner?.blockId ?? null];
 
-function viewState({ tx, actor, revisions }: StateContext, target: ViewTarget) {
+/** `written`: the settings that a command writes. */
+function viewState({ tx, actor, revisions }: StateContext, target: ViewTarget, written: readonly string[] = []) {
   const view = viewRow(tx, target);
+  const stored = view && toViewInfo(view);
+  const properties = stored ? listProperties(tx, target.databaseId) : [];
+  const canRead = canReadAs(tx, actor.userId);
   // As the device's copy has it. The revisions are of that too: their hashes would let a guess at the rest be checked.
-  const config =
-    view && readableGroups(tx, target.databaseId, listProperties(tx, target.databaseId), [toViewInfo(view)], canReadAs(tx, actor.userId))[0]!.config;
+  const config = stored && readableGroups(tx, target.databaseId, properties, [stored], canRead)[0]!.config;
   const versions = view
     ? new Map(
         tx
@@ -107,7 +112,22 @@ function viewState({ tx, actor, revisions }: StateContext, target: ViewTarget) {
           .map(({ field, version }) => [field, version]),
       )
     : new Map<string, number>();
-  const field = (name: string, value: unknown) => ({ value: asValue(value), version: versions.get(name) });
+  // A device whose copy has the present value isn't sent it again when somebody changed it and changed it back: it can't
+  // know of a new version, so its proof is of the value. Not where the write would take away what is kept from this person:
+  // that may have changed, and they are asked. Hidden groups in an order, or folded, are put back (`keepUnreadGroups`),
+  // unless the view is grouped anew.
+  const kept = stored && config ? narrowedGroups(properties, stored.config, config, canRead) : new Set<string>();
+  const lost = new Set(kept);
+  for (const [axis, { order, collapsed, related }] of Object.entries(GROUP_SETTINGS)) {
+    if (!written.includes(axis)) for (const list of [order, collapsed]) lost.delete(list);
+    // A new grouping can come alone, from somebody who sees nothing in the settings that go with the old one.
+    if ([order, collapsed, related].some((setting) => kept.has(setting))) lost.add(axis);
+  }
+  const field = (name: string, value: unknown) => ({
+    value: asValue(value),
+    version: versions.get(name),
+    byValue: name === "view" ? !kept.size : !lost.has(name.slice("config:".length)),
+  });
   const identity = versions.get("identity") ?? 0;
   const state = revisions.exact(target.id, viewScopeKey(target), identity, {
     view: field("view", view ? { name: view.name, type: view.type, position: view.position, config } : null),
@@ -431,9 +451,9 @@ export const databaseHandlers: DatabaseHandlers = {
     const { tx, actor, revisions, dependency } = ctx;
     const { id, databaseId, owner, name, type, position, config, unsetConfig } = command.payload;
     requireViewEditor(tx, actor.userId, databaseId, owner ?? null);
-    const state = viewState(ctx, command.payload);
     const unset = unsetConfig ?? [];
     const settings = [...Object.keys(config ?? {}), ...unset];
+    const state = viewState(ctx, command.payload, settings);
     if (new Set(settings).size !== settings.length) throw invalidCommand("Each view setting can be changed once.");
     const fields = [
       ...Object.keys({ ...(name !== undefined && { name }), ...(type !== undefined && { type }), ...(position !== undefined && { position }) }),

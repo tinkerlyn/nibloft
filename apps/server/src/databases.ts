@@ -498,6 +498,22 @@ export function keepUnreadGroups(db: DbLike, databaseId: string, properties: Dat
   return config;
 }
 
+/** The settings of which `readableGroups` kept something from this reader. What is only in the trash isn't kept from them. */
+export function narrowedGroups(properties: DatabaseProperty[], stored: ViewConfig, sent: ViewConfig, canRead: CanRead): Set<string> {
+  const narrowed = new Set<string>();
+  for (const axis of ["groupBy", "subGroupBy"] as const) {
+    const { order, collapsed, related } = GROUP_SETTINGS[axis];
+    const prop = properties.find(({ id }) => id === stored[axis]);
+    const rowsOf = prop?.type === "relation" ? prop.config.databaseId : undefined;
+    if (stored[related] && !sent[related]) narrowed.add(related);
+    for (const list of [order, collapsed] as const) {
+      const shown = new Set(sent[list]);
+      if (stored[list]?.some((id) => !shown.has(id) && !(rowsOf && canRead.row(rowsOf, id)))) narrowed.add(list);
+    }
+  }
+  return narrowed;
+}
+
 /**
  * The present keys of rows for this reader, who may read them, and `key`: the text of the first ID column they get
  * (WEB-12, TASK-12). `ids`: only these rows; all of them is for somebody who reads the whole database.

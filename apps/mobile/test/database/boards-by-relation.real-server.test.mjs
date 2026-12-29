@@ -518,6 +518,102 @@ it("sends a new order of the columns again by itself when one of them went to th
   expect((await s.stored()).groupOrder).toEqual(["", s.ids["Sprint 3"], s.ids["Sprint 2"]]);
 });
 
+it("lets somebody order and fold the columns they may read, whatever others do with the ones they may not", async () => {
+  const s = await setup({ partial: true });
+  const [one, two, hidden] = ["Sprint 1", "Sprint 2", "Sprint 3"].map((title) => s.ids[title]);
+  const save = (groupOrder, collapsedGroups) => s.save({ config: { groupBy: s.sprint.id, relatedGroups: "all", groupOrder, collapsedGroups } });
+  const saved = async () => {
+    const { groupOrder, collapsedGroups } = await s.stored();
+    return [groupOrder, collapsedGroups];
+  };
+  await save([hidden, two, one, ""], [hidden, two]);
+  const ada = await inviteUser(s.app, s.admin, { name: "Ada", email: "ada@example.test", password: "boards-passphrase" });
+  ok(await s.admin.put(`/api/pages/${s.tasks}/shares`, { userId: await ada.id(), role: "editor" }));
+  for (const id of [one, two]) ok(await s.admin.put(`/api/pages/${id}/shares`, { userId: await ada.id(), role: "viewer" }));
+  const device = await s.ipad(ada, "ada");
+  const change = async (config) => {
+    await device.change(config);
+    await device.sync();
+  };
+  await change({ groupOrder: [one, two, ""], collapsedGroups: [one] });
+  await isEmpty(device);
+  expect(await saved()).toEqual([
+    [hidden, one, two, ""],
+    [hidden, one],
+  ]);
+
+  // Everything changed and changed back, the hidden column too.
+  await save([two, "", hidden, one], []);
+  await save([hidden, one, two, ""], [hidden, one]);
+  await device.sync();
+  await change({ groupOrder: [two, one, ""], collapsedGroups: [two] });
+  await isEmpty(device);
+  expect(await saved()).toEqual([
+    [hidden, two, one, ""],
+    [hidden, two],
+  ]);
+
+  // Only the hidden column was moved and unfolded. That stays, and nothing tells them of it.
+  await save([two, one, hidden, ""], [two]);
+  await device.sync();
+  await change({ groupOrder: [one, two, ""], collapsedGroups: [one] });
+  await isEmpty(device);
+  expect(await saved()).toEqual([[one, hidden, two, ""], [one]]);
+
+  // A real conflict says nothing of it either, and "apply mine" leaves it where it is.
+  s.offline();
+  await device.change({ groupOrder: ["", one, two] });
+  await save([hidden, two, one, ""], [hidden, one]);
+  await s.online(device);
+  const [held] = await device.engine.readNotSent();
+  expect([held.reason, held.values["config:groupOrder"].current]).toEqual(["conflicted", { value: [two, one, ""] }]);
+  expect(JSON.stringify(await device.replica.read("SELECT * FROM sync_outbox"))).not.toContain(hidden);
+  await device.model.reapplyView(held.command.id);
+  await device.sync();
+  await isEmpty(device);
+  expect(await saved()).toEqual([
+    [hidden, "", one, two],
+    [hidden, one],
+  ]);
+});
+
+it.each([false, true])("asks before a filter on the columns goes that somebody isn't sent and others changed (a part shared: %s)", async (partial) => {
+  const s = await setup({ partial });
+  const where = (value) => ({ filters: [{ propertyId: s.state.id, operator: "is", value }] });
+  const save = (value) => s.save({ config: { groupBy: s.sprint.id, relatedGroups: where(value) } });
+  ok(await s.admin.post(`/api/databases/${s.tasks}/views`, { name: "Another", type: "table" }));
+  await save("open");
+  const ada = await inviteUser(s.app, s.admin, { name: "Ada", email: "ada@example.test", password: "boards-passphrase" });
+  ok(await s.admin.put(`/api/pages/${s.tasks}/shares`, { userId: await ada.id(), role: "editor" }));
+  if (partial) ok(await s.admin.put(`/api/pages/${s.ids["Sprint 1"]}/shares`, { userId: await ada.id(), role: "viewer" }));
+  const device = await s.ipad(ada, "ada");
+  s.offline();
+  await device.change({ relatedGroups: "all" });
+  await save("closed");
+  await s.online(device);
+  const [held] = await device.engine.readNotSent();
+  expect([held.reason, (await s.stored()).relatedGroups]).toEqual(["conflicted", where("closed")]);
+  expect(JSON.stringify(await device.replica.read("SELECT * FROM sync_outbox"))).not.toContain(s.state.id);
+  await device.model.reapplyView(held.command.id);
+  await device.sync();
+  await isEmpty(device);
+  expect((await s.stored()).relatedGroups).toBe("all");
+
+  // The same before the whole view goes.
+  await save("open");
+  await device.sync();
+  s.offline();
+  await device.model.changeView(s.selection, { kind: "delete", id: s.view });
+  await save("closed");
+  await s.online(device);
+  const [removal] = await device.engine.readNotSent();
+  expect([removal.reason, (await s.stored()).relatedGroups]).toEqual(["conflicted", where("closed")]);
+  await device.model.reapplyView(removal.command.id);
+  await device.sync();
+  await isEmpty(device);
+  expect(ok(await s.admin.get(`/api/databases/${s.tasks}`)).database.views.map(({ name }) => name)).toEqual(["Another"]);
+});
+
 it("shows somebody only the columns they may read, and none of a database they have no role in", async () => {
   const s = await setup({ partial: true });
   await s.save({
