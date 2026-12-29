@@ -6,14 +6,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { rowKey, type RowData } from "../src/database/hooks";
 import { keepPresentation } from "../src/database/presentation";
 import { keys } from "../src/lib/queries";
 import { PagePage } from "../src/pages/PagePage";
 import type { TinyNode } from "./tinyDom";
 
-const { pool, listeners } = await vi.hoisted(async () => {
+const { pool, listeners, server } = await vi.hoisted(async () => {
   const { tinyDom } = await import("./tinyDom");
   const listeners = new Set<[string, (event: object) => void]>();
   Object.assign(tinyDom(), {
@@ -24,7 +24,12 @@ const { pool, listeners } = await vi.hoisted(async () => {
   });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("location", { origin: "https://nibloft.test", host: "nibloft.test", protocol: "https:", pathname: "/", search: "", hash: "" });
-  return { pool: { opened: 0, closed: 0 }, listeners };
+  return { pool: { opened: 0, closed: 0 }, listeners, server: { asked: [] as string[], answers: new Map<string, (data: unknown) => void>() } };
+});
+// The server answers what a test tells it to, when it tells it to.
+vi.mock("../src/lib/api", async (original) => {
+  const ask = (path: string) => (server.asked.push(path), new Promise((answer) => server.answers.set(path, answer)));
+  return { ...(await original<object>()), api: ask, apiWithSource: async (path: string) => ({ data: await ask(path), fromOffline: false }) };
 });
 vi.mock("../src/editor/document-pool", () => ({
   acquire: () => (pool.opened++, { doc: {}, provider: {} }),
@@ -88,6 +93,8 @@ let client: QueryClient;
 const page = document as unknown as { activeElement: unknown };
 beforeEach(() => {
   pool.opened = pool.closed = 0;
+  server.asked.length = 0;
+  server.answers.clear();
   page.activeElement = null;
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, queryFn: () => new Promise(() => {}) } } });
   shown = document.createElement("div") as unknown as TinyNode;
@@ -104,22 +111,27 @@ const save = (arranged: PresentationDocument | null) =>
     keepPresentation(client, "db", { version: ++version, document: arranged });
     await drawn();
   });
-async function open(arranged: PresentationDocument | null, more: Partial<PageDetail> = {}) {
-  client.setQueryData(keys.page("p"), {
-    ...{ id: "p", workspaceId: "w", parentId: "db", kind: "row", pageType: "document", title: "Item", role: "editor", breadcrumb: [] },
-    ...{ icon: "🐛", cover: "color:blue", locked: false },
-    ...more,
-  } as unknown as PageDetail);
-  client.setQueryData(rowKey("p"), {
-    row: { id: "p", title: "Item", icon: null, values: {} },
+const detail = {
+  ...{ id: "p", workspaceId: "w", parentId: "db", kind: "row", pageType: "document", title: "Item", role: "editor", breadcrumb: [] },
+  ...{ icon: "🐛", cover: "color:blue", locked: false },
+} as unknown as PageDetail;
+const cells = (values = {}) =>
+  ({
+    row: { id: "p", title: "Item", icon: null, values },
     properties,
     role: "editor",
     people: {},
     related: {},
     rollupTargets: {},
-  } as unknown as RowData);
+  }) as unknown as RowData;
+async function open(arranged: PresentationDocument | null, more: Partial<PageDetail> = {}) {
+  client.setQueryData(keys.page("p"), { ...detail, ...more });
+  client.setQueryData(rowKey("p"), cells());
   await save(arranged);
-  await act(async () =>
+  await visit();
+}
+const visit = () =>
+  act(async () =>
     root.render(
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={["/page/p"]}>
@@ -130,7 +142,11 @@ async function open(arranged: PresentationDocument | null, more: Partial<PageDet
       </QueryClientProvider>,
     ),
   );
-}
+const answer = (path: string, data: unknown) =>
+  act(async () => {
+    server.answers.get(path)!(data);
+    await drawn();
+  });
 const inside = (node: TinyNode, attribute: string) => {
   for (let at = node.parentNode; at; at = at.parentNode) if (attribute in at.attributes) return at.attributes[attribute]!;
   return undefined;
@@ -215,4 +231,70 @@ it.each([
 it("leaves pages that are no rows alone", async () => {
   await open(arrange([list("Main", "state")], [list("Beside", "due")], { icon: "none", cover: false, pinned: ["notes"] }), { kind: "page", parentId: null });
   expect(order()).toEqual(["cover", "icon", "TITLE", "TEXT", "backlinks"]);
+});
+
+/** What can be seen: what is still on its way is transparent, or not there. */
+const seen = () => {
+  const nodes = shown.all();
+  const isVeiled = (node: TinyNode) => {
+    for (let at: TinyNode | null = node; at; at = at.parentNode as TinyNode | null) if (/\bopacity-0\b/.test(at.attributes.class ?? "")) return true;
+    return false;
+  };
+  const veiled = nodes.filter(
+    (node) => isVeiled(node) && (node.nodeName === "TEXTAREA" || "data-text-place" in node.attributes || "data-part" in node.attributes),
+  );
+  return order().slice(0, order().length - veiled.length);
+};
+
+describe("opened by its address, with nothing known", () => {
+  const arranged = (when?: object) => {
+    const document = arrange([list("Main", "state")], [list("Beside", "due", "notes")], { icon: "beside", pinned: ["notes"] });
+    if (when) Object.assign(document.layouts[0]!, { when });
+    return document;
+  };
+  const whole = ["cover", "icon beside", "TITLE", "title notes", "main state", "TEXT", "backlinks", "side due", "side notes"];
+  const row = "/databases/db/rows/p";
+
+  it.each([
+    ["the whole", 4],
+    ["the part of somebody who may read the row alone", null],
+  ])("has its own header at once, and nothing on it moves when the cells come: %s", async (_, version) => {
+    await visit();
+    await answer("/pages/p", { page: detail, presentation: { version, document: arranged() } });
+    expect(seen()).toEqual(["cover", "icon beside", "TITLE"]);
+    const [title, text] = lasting();
+    await answer(row, cells());
+    expect(seen()).toEqual(whole);
+    // The text was on its way meanwhile, and is the same one.
+    expect(lasting()).toEqual([title, text]);
+    expect(pool).toEqual({ opened: 1, closed: 0 });
+    // It came with the page.
+    expect(server.asked.filter((path) => path.includes("presentation"))).toEqual([]);
+  });
+
+  it("shows nothing before the cells where they decide which layout it has", async () => {
+    await visit();
+    await answer("/pages/p", { page: detail, presentation: { version: 4, document: arranged({ propertyId: "kind", isAnyOf: ["bug"] }) } });
+    expect(seen()).toEqual([]);
+    // No layout is for this row.
+    const kind = { id: "kind", name: "kind", type: "select", config: {}, position: 9 } as DatabaseProperty;
+    await answer(row, { ...cells({ kind: "task" }), properties: [...properties, kind] });
+    expect(seen()).toEqual(["cover", "icon", "TITLE", ...[...ids, "kind"].map((id) => `main ${id}`), "TEXT", "backlinks"]);
+  });
+
+  it("waits for nothing without an arrangement", async () => {
+    await visit();
+    await answer("/pages/p", { page: detail, presentation: { version: 0, document: null } });
+    expect(seen()).toEqual(["cover", "icon", "TITLE", "TEXT", "backlinks"]);
+  });
+
+  it("shows the text when the cells can't be read", async () => {
+    await visit();
+    await answer("/pages/p", { page: detail, presentation: { version: 4, document: arranged() } });
+    await act(async () => {
+      server.answers.get(row)!(Promise.reject(new Error("busy")));
+      await drawn();
+    });
+    expect(seen()).toEqual(["cover", "icon beside", "TITLE", "TEXT", "backlinks"]);
+  });
 });

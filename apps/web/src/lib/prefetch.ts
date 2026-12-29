@@ -10,7 +10,6 @@ import { tasksQuery } from "../tasks/queries";
 import { ApiError, isOnline, readAhead } from "./api";
 import { hasPageAccessLoss } from "./offline-authorization";
 import { isPlacePath } from "./panes";
-import { presentationKey, presentationQuery } from "../database/presentation";
 import { backlinksQuery, graphQuery, isPageView, keys, knownPage, libraryQuery, pageQuery } from "./queries";
 import { fileInfoQuery } from "./reader";
 import { preloadPlace } from "./screens";
@@ -192,7 +191,6 @@ export function createWarmer(qc: QueryClient): Warm {
       kind === "database" ? database(id) : read(commentsQuery(id)),
       // From a view of its database, a row already has its properties.
       kind === "row" && parentId && !rowFromDatabase(qc, parentId, id) && read(rowQuery(parentId, id)),
-      kind === "row" && parentId && !qc.getQueryData(presentationKey(parentId)) && read(presentationQuery(parentId, id)),
     ]);
   };
 

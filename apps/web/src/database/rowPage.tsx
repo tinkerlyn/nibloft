@@ -49,7 +49,11 @@ export function useRowPage(databaseId: string | null, rowId: string, { locked = 
   const kept = databaseId && read.error && !isLost(read.error) ? rowFromDatabase(qc, id, rowId) : undefined;
   const data = read.data ?? (kept && laid ? laid(kept) : kept);
 
-  const layout = data ? resolveLayout(document, data.properties, data.row.values) : null;
+  // The row is still on its way, and the database has an arrangement for it.
+  const waiting = !!document && !data && !read.failureReason && !read.isError;
+  // Without conditions, the layout is the same for all rows.
+  const depends = !!document?.layouts.some(({ when }) => when);
+  const layout = data ? resolveLayout(document, data.properties, data.row.values) : depends ? null : resolveLayout(document, [], {});
   const [held, setHeld] = useState<{ document: PresentationDocument | null | undefined; layout: PresentationLayout | null }>({ document, layout });
   if ((held.document !== document || held.layout !== layout) && !(busy && held.document !== undefined)) setHeld({ document, layout });
   // For this visit of the page: another row starts without the hidden ones.
@@ -97,6 +101,11 @@ export function useRowPage(databaseId: string | null, rowId: string, { locked = 
     data: off ? undefined : data,
     /** Undefined while the arrangement isn't known. It is asked for along with the row, so that what it hides isn't shown first. */
     known: held.document !== undefined,
+    /**
+     * What an arranged page doesn't show yet, so that nothing on it moves: what stands under the title while its cells are on
+     * their way, or all of the page while they also decide which layout it has.
+     */
+    waits: !waiting ? null : depends ? ("page" as const) : view === "hidden" ? null : ("properties" as const),
     /** The layout in use. Null: the standard page. */
     layout: held.layout,
     /** Null: no arrangement, one list. */

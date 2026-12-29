@@ -314,11 +314,11 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
     print: openPrint,
   });
 
-  // How the database arranges the pages of its rows. Until that is known, and for other pages, as the standard page.
+  // How the database arranges the pages of its rows. For other pages, and where that can't be known, as the standard page.
   const row = useRowPage(databaseId, page.id, { locked: page.locked, view: page.propertiesView });
   const header = headerOf(row.layout);
   const layout = documentLayout(row.layout);
-  const cover = header.cover ? page.cover : null;
+  const cover = header.cover && row.waits !== "page" ? page.cover : null;
   const iconBeside = header.icon === "beside" && !!page.icon;
   const properties: LayoutPart | undefined = databaseId
     ? (sections) => <RowPropertyList row={row} layout={layout} sections={sections} locked={page.locked} template={page.template} />
@@ -398,7 +398,8 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
       </header>
 
       {cover && <PageCover pageId={page.id} cover={cover} position={page.coverPosition} credit={page.coverCredit} editable={canEdit} onChange={save} />}
-      <div className={pageColumnClass({ ...page, cover, side: hasSideColumn(layout) })}>
+      {/* Transparent and not hidden: an untitled row takes the focus meanwhile. */}
+      <div className={`${pageColumnClass({ ...page, cover, side: hasSideColumn(layout) })}${row.waits === "page" ? " opacity-0" : ""}`}>
         <div className="flex flex-wrap items-end gap-1">
           {!page.home && header.icon !== "none" && !iconBeside && <IconPicker icon={page.icon} editable={canEdit} onChange={(icon) => save({ icon })} />}
           {canEdit && !page.cover && header.cover && <AddCoverButton pageId={page.id} onChange={save} />}
@@ -433,9 +434,10 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
         )}
         {page.kind === "database" && <DatabaseIntro page={page} canEdit={canEdit} onSave={(description) => save({ description })} />}
         {databaseId && <PinnedProperties row={row} />}
-        {page.template && <TemplateBanner page={page} canEdit={canEdit} />}
+        {page.template && !row.waits && <TemplateBanner page={page} canEdit={canEdit} />}
         <LayoutSlots
           layout={layout}
+          className={row.waits ? "opacity-0" : undefined}
           parts={{ properties, links: properties, backlinks: page.home ? undefined : () => <Backlinks pageId={page.id} /> }}
           text={
             <>

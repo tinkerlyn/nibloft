@@ -13,6 +13,8 @@ import type {
   UserDirectoryEntry,
   WorkspaceSummary,
 } from "@nibloft/shared";
+import type { PresentationState } from "@nibloft/shared/presentation";
+import { keepWithPage } from "../database/presentation";
 import { api, ApiError, apiWithSource, isOfflineError } from "./api";
 import { liveStream } from "./live-stream";
 import { canCacheSavedPage, isQueuedAccessRefusal, observeQueuedPageAccess, useOfflineQueue, withQueuedPage, withQueuedPages } from "./offline";
@@ -197,12 +199,14 @@ export const isPageView = (meta: Record<string, unknown> | undefined) => meta?.p
 export const pageQuery = (id: string) =>
   queryOptions({
     queryKey: keys.page(id),
-    queryFn: async () => {
+    queryFn: async ({ client }) => {
       const hold = observeQueuedPageAccess(id);
       try {
-        const { data, fromOffline } = await apiWithSource<{ page: PageDetail }>(`/pages/${id}`);
+        const { data, fromOffline } = await apiWithSource<{ page: PageDetail; presentation?: PresentationState }>(`/pages/${id}`);
         if (!fromOffline && !atLeast(data.page.role, "editor")) hold();
         noteRead(keys.page(id));
+        // There before the page is, whose first drawing needs it.
+        if (data.presentation && data.page.parentId) keepWithPage(client, data.page.parentId, id, data.presentation);
         return data.page;
       } catch (error) {
         if (isQueuedAccessRefusal(error)) hold();

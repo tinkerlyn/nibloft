@@ -25,6 +25,19 @@ export function keepPresentation(qc: QueryClient, databaseId: string, answer: Pr
   if ((answer.version ?? 0) >= (known?.version ?? 0)) qc.setQueryData(presentationKey(databaseId), answer);
 }
 
+/**
+ * Keeps what came with the page of a row, where nothing is known yet or the document is newer. What is known already is
+ * read again by its own requests: this answer may be older than the event that asked for one.
+ */
+export function keepWithPage(qc: QueryClient, databaseId: string, rowId: string, answer: PresentationState) {
+  const key = answer.version === null ? partKey(databaseId, rowId) : presentationKey(databaseId);
+  const known = qc.getQueryData<PresentationState>(key);
+  if (known && (answer.version ?? 0) <= (known.version ?? 0)) return;
+  if (answer.version !== null) return keepPresentation(qc, databaseId, answer);
+  qc.setQueryDefaults(["presentation"], kept);
+  qc.setQueryData(key, answer);
+}
+
 /** The whole document. Null once the person no longer reads the whole database: nothing of it stays. Asked for only again, not first. */
 export const wholePresentation = (databaseId: string) =>
   queryOptions({
