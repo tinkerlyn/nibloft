@@ -28,6 +28,7 @@ import { useComments } from "../comments/queries";
 import { Backlinks } from "../components/Backlinks";
 import { FavoriteButton } from "../components/FavoriteButton";
 import { IconPicker } from "../components/IconPicker";
+import { LayoutSlots, STANDARD_SURFACE, type LayoutPart } from "../components/LayoutSlots";
 import { MoveDialog, PageMenuItem } from "../components/PageMenu";
 import { ShareDialog } from "../components/LateDialogs";
 import { MenuButton } from "../components/SidebarLayout";
@@ -61,6 +62,9 @@ export interface SurfaceFrameProps {
   original?: { url: string; filename: string };
   defaultExpanded?: boolean;
 }
+
+/** The width of what is in the details. The comments take all of it. */
+const detailsColumn = "mx-auto max-w-3xl px-3 sm:px-5";
 
 const focusKey = (id: string) => `nibloft-surface-focus:${id}`;
 
@@ -259,6 +263,22 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
     }));
   });
 
+  const databaseId = page.kind === "row" ? page.parentId : null;
+  const row: LayoutPart | undefined = databaseId
+    ? (sections) => (
+        <div className={detailsColumn}>
+          <RowProperties
+            databaseId={databaseId}
+            rowId={page.id}
+            kinds={sections.map(({ kind }) => kind)}
+            locked={page.locked}
+            view={page.propertiesView}
+            template={page.template}
+          />
+        </div>
+      )
+    : undefined;
+
   const actionClass = "size-8 !p-0";
   const focusLabel = t(focus ? "pageType.exitFocus" : "pageType.enterFocus");
   const focusControl = pane === "main" && (
@@ -282,138 +302,124 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
         // come first in focus mode (a Notebook's tools, a reader's) keep this corner free.
         <div className="absolute top-1.5 right-1.5 z-30 sm:right-2">{focusControl}</div>
       ) : (
-        <>
-          <header
-            className="flex min-h-11 shrink-0 items-center gap-0.5 border-b border-neutral-200 bg-white px-(--nt-bar-gutter) text-sm sm:gap-1 dark:border-neutral-800 dark:bg-neutral-900"
-            data-surface-bar
+        <header
+          className="flex min-h-11 shrink-0 items-center gap-0.5 border-b border-neutral-200 bg-white px-(--nt-bar-gutter) text-sm sm:gap-1 dark:border-neutral-800 dark:bg-neutral-900"
+          data-surface-bar
+        >
+          <MenuButton />
+          <IconPicker
+            icon={page.icon}
+            compact={<PageTypeIcon type={page.pageType} className="size-4 text-neutral-500" />}
+            editable={canEdit}
+            onChange={(icon) => void save({ icon })}
+          />
+          <input
+            ref={titleInput}
+            aria-label={t("page.titleLabel")}
+            value={canEdit ? title : pageTitle(title)}
+            readOnly={!canEdit}
+            tabIndex={canEdit ? 0 : -1}
+            maxLength={500}
+            placeholder={t("common.untitled")}
+            title={pageTitle(title)}
+            onChange={(e) => changeTitle(e.target.value)}
+            onBlur={() => flushTitle()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+            }}
+            className="min-w-0 flex-1 truncate rounded bg-transparent px-1 py-1 font-medium outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          />
+          <span className="hidden shrink-0 rounded bg-neutral-100 px-1.5 py-0.5 text-xs text-neutral-600 @min-[390px]:inline dark:bg-neutral-800 dark:text-neutral-300">
+            {typeLabel}
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            className={actionClass}
+            onClick={() => setExpanded(!expanded)}
+            aria-expanded={expanded}
+            aria-controls={detailsId}
+            title={t("pageType.details")}
+            aria-label={t("pageType.details")}
           >
-            <MenuButton />
-            <IconPicker
-              icon={page.icon}
-              compact={<PageTypeIcon type={page.pageType} className="size-4 text-neutral-500" />}
-              editable={canEdit}
-              onChange={(icon) => void save({ icon })}
-            />
-            <input
-              ref={titleInput}
-              aria-label={t("page.titleLabel")}
-              value={canEdit ? title : pageTitle(title)}
-              readOnly={!canEdit}
-              tabIndex={canEdit ? 0 : -1}
-              maxLength={500}
-              placeholder={t("common.untitled")}
-              title={pageTitle(title)}
-              onChange={(e) => changeTitle(e.target.value)}
-              onBlur={() => flushTitle()}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") e.currentTarget.blur();
-              }}
-              className="min-w-0 flex-1 truncate rounded bg-transparent px-1 py-1 font-medium outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-            />
-            <span className="hidden shrink-0 rounded bg-neutral-100 px-1.5 py-0.5 text-xs text-neutral-600 @min-[390px]:inline dark:bg-neutral-800 dark:text-neutral-300">
-              {typeLabel}
+            <ChevronRight className={expanded ? "rotate-90" : ""} size={15} />
+          </Button>
+          <SyncStatus className="hidden @min-[620px]:flex" />
+          {page.locked && (
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={!canWrite}
+              onClick={toggleLock}
+              title={t(canWrite ? "lock.unlockHint" : "lock.pageHint")}
+              aria-label={t(canWrite ? "lock.unlockPage" : "lock.badge")}
+              data-page-locked
+              className={`${actionClass} bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300`}
+            >
+              <Lock size={14} />
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            className={actionClass}
+            onClick={() => setExpanded(!expanded)}
+            title={t("comments.title")}
+            aria-label={t("comments.title")}
+            aria-expanded={expanded}
+            aria-controls={detailsId}
+            data-comments-toggle
+          >
+            <MessageSquare size={16} />
+            {openThreads > 0 && <span className="hidden text-xs text-neutral-500 @min-[520px]:inline">{openThreads}</span>}
+          </Button>
+          <div className="[&>button]:size-8 [&>button]:p-0">
+            <FavoriteButton page={page} />
+          </div>
+          {canManage && (
+            <Button
+              type="button"
+              variant="ghost"
+              className={actionClass}
+              onClick={() => setSharing(true)}
+              title={t("share.button")}
+              aria-label={t("share.button")}
+            >
+              <Share2 size={16} />
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            className={actionClass}
+            title={t("page.options")}
+            aria-label={t("page.options")}
+            aria-haspopup="menu"
+            onClick={(e) => setMenu(e.currentTarget)}
+          >
+            <MoreHorizontal size={16} />
+          </Button>
+          {!canManage && (
+            <span className="hidden shrink-0 rounded bg-neutral-100 px-1.5 py-0.5 text-xs text-neutral-500 @min-[570px]:inline dark:bg-neutral-800">
+              {pageRoleLabel(page.role)}
             </span>
-            <Button
-              type="button"
-              variant="ghost"
-              className={actionClass}
-              onClick={() => setExpanded(!expanded)}
-              aria-expanded={expanded}
-              aria-controls={detailsId}
-              title={t("pageType.details")}
-              aria-label={t("pageType.details")}
-            >
-              <ChevronRight className={expanded ? "rotate-90" : ""} size={15} />
-            </Button>
-            <SyncStatus className="hidden @min-[620px]:flex" />
-            {page.locked && (
-              <Button
-                type="button"
-                variant="ghost"
-                disabled={!canWrite}
-                onClick={toggleLock}
-                title={t(canWrite ? "lock.unlockHint" : "lock.pageHint")}
-                aria-label={t(canWrite ? "lock.unlockPage" : "lock.badge")}
-                data-page-locked
-                className={`${actionClass} bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300`}
-              >
-                <Lock size={14} />
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="ghost"
-              className={actionClass}
-              onClick={() => setExpanded(!expanded)}
-              title={t("comments.title")}
-              aria-label={t("comments.title")}
-              aria-expanded={expanded}
-              aria-controls={detailsId}
-              data-comments-toggle
-            >
-              <MessageSquare size={16} />
-              {openThreads > 0 && <span className="hidden text-xs text-neutral-500 @min-[520px]:inline">{openThreads}</span>}
-            </Button>
-            <div className="[&>button]:size-8 [&>button]:p-0">
-              <FavoriteButton page={page} />
+          )}
+          {focusControl}
+        </header>
+      )}
+      <LayoutSlots
+        className="contents"
+        layout={STANDARD_SURFACE}
+        parts={{
+          properties: row,
+          links: row,
+          backlinks: () => (
+            <div className={detailsColumn}>
+              <Backlinks pageId={page.id} compact />
             </div>
-            {canManage && (
-              <Button
-                type="button"
-                variant="ghost"
-                className={actionClass}
-                onClick={() => setSharing(true)}
-                title={t("share.button")}
-                aria-label={t("share.button")}
-              >
-                <Share2 size={16} />
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="ghost"
-              className={actionClass}
-              title={t("page.options")}
-              aria-label={t("page.options")}
-              aria-haspopup="menu"
-              onClick={(e) => setMenu(e.currentTarget)}
-            >
-              <MoreHorizontal size={16} />
-            </Button>
-            {!canManage && (
-              <span className="hidden shrink-0 rounded bg-neutral-100 px-1.5 py-0.5 text-xs text-neutral-500 @min-[570px]:inline dark:bg-neutral-800">
-                {pageRoleLabel(page.role)}
-              </span>
-            )}
-            {focusControl}
-          </header>
-          {expanded && (
-            <section
-              id={detailsId}
-              aria-label={t("pageType.details")}
-              className="max-h-[42%] shrink-0 overflow-y-auto border-b border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900"
-              data-surface-details
-            >
-              <div className="mx-auto max-w-3xl px-3 py-2 sm:px-5">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-500">
-                  <span>{typeLabel}</span>
-                  {!canManage && <span className="rounded bg-neutral-100 px-1.5 py-0.5 dark:bg-neutral-800">{pageRoleLabel(page.role)}</span>}
-                  {page.breadcrumb.map((b) => (
-                    <Link
-                      key={b.id}
-                      to={`/page/${b.id}`}
-                      className="flex min-w-0 items-center gap-1 rounded px-1 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-                    >
-                      <ChevronRight size={12} /> <PageGlyph icon={b.icon} kind={b.kind} generic={false} />{" "}
-                      <span className="truncate">{pageTitle(b.title)}</span>
-                    </Link>
-                  ))}
-                </div>
-                {page.kind === "row" && page.parentId && (
-                  <RowProperties databaseId={page.parentId} rowId={page.id} locked={page.locked} view={page.propertiesView} template={page.template} />
-                )}
-                <Backlinks pageId={page.id} compact />
-              </div>
+          ),
+          comments: () => (
+            <div className="pt-2">
               <CommentsPanel
                 inline
                 pageId={page.id}
@@ -424,17 +430,48 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
                 onDraftDone={() => {}}
                 onClose={() => setExpanded(false)}
               />
-            </section>
-          )}
-        </>
-      )}
-      {toolbar}
-      {error != null && (
-        <div role="alert" className="shrink-0 px-3 py-1">
-          <ErrorText error={error} />
-        </div>
-      )}
-      <div className="min-h-0 min-w-0 flex-1">{children}</div>
+            </div>
+          ),
+        }}
+        frame={(sections) => (
+          <>
+            {!focus && expanded && (
+              <section
+                id={detailsId}
+                aria-label={t("pageType.details")}
+                className="max-h-[42%] shrink-0 overflow-y-auto border-b border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900"
+                data-surface-details
+              >
+                <div className={`${detailsColumn} pt-2`}>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-500">
+                    <span>{typeLabel}</span>
+                    {!canManage && <span className="rounded bg-neutral-100 px-1.5 py-0.5 dark:bg-neutral-800">{pageRoleLabel(page.role)}</span>}
+                    {page.breadcrumb.map((b) => (
+                      <Link
+                        key={b.id}
+                        to={`/page/${b.id}`}
+                        className="flex min-w-0 items-center gap-1 rounded px-1 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                      >
+                        <ChevronRight size={12} /> <PageGlyph icon={b.icon} kind={b.kind} generic={false} />{" "}
+                        <span className="truncate">{pageTitle(b.title)}</span>
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+                {sections}
+              </section>
+            )}
+            {toolbar}
+            {error != null && (
+              <div role="alert" className="shrink-0 px-3 py-1">
+                <ErrorText error={error} />
+              </div>
+            )}
+          </>
+        )}
+        textClass="min-h-0 min-w-0 flex-1"
+        text={children}
+      />
 
       {inference.dialog}
       {arrange.dialog}

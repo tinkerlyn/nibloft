@@ -1,0 +1,175 @@
+import type { PageDetail } from "@nibloft/shared";
+import { presentationDocumentSchema, type PresentationLayout, type PresentationSection } from "@nibloft/shared/presentation";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { LayoutSlots, STANDARD_DOCUMENT, STANDARD_SURFACE, type LayoutParts } from "../src/components/LayoutSlots";
+import { PageEditor } from "../src/editor/PageEditor";
+import { keys } from "../src/lib/queries";
+import { SurfaceFrame } from "../src/page-types/SurfaceFrame";
+import { PagePage } from "../src/pages/PagePage";
+import type { TinyNode } from "./tinyDom";
+
+const { pool } = await vi.hoisted(async () => {
+  const { tinyDom } = await import("./tinyDom");
+  tinyDom();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("location", { origin: "https://nibloft.test", host: "nibloft.test", protocol: "https:", pathname: "/", search: "", hash: "" });
+  return { pool: { opened: 0, closed: 0 } };
+});
+
+// The connection of the text: the real editor asks for it when it is mounted, and gives it back when it is taken away.
+vi.mock("../src/editor/document-pool", () => ({
+  acquire: () => (pool.opened++, { doc: {}, provider: {} }),
+  release: () => void pool.closed++,
+}));
+vi.mock("../src/editor/collabStatus", async (original) => ({ ...(await original<object>()), watchCollab: () => ({ stop() {} }) }));
+vi.mock("../src/editor/authorized-collab", () => ({ useDocumentEditing: () => ({ editing: true, local: null }) }));
+// Its lines stand for the text until the plugins are known, which they never are here.
+vi.mock("../src/plugins/registry", async (original) => ({ ...(await original<object>()), usePlugins: () => ({}) }));
+vi.mock("../src/lib/session", async (original) => {
+  const user = { id: "me", name: "Me" };
+  return { ...(await original<object>()), useSession: () => ({ user }), getSessionUser: () => user };
+});
+vi.mock("../src/lib/branding", () => ({}));
+vi.mock("../src/lib/client-policy", async (original) => ({ ...(await original<object>()), useWorkspacePolicy() {} }));
+vi.mock("../src/lib/open-resource", async (original) => ({ ...(await original<object>()), useOpenResource() {} }));
+vi.mock("../src/lib/visit", () => ({ useVisit() {} }));
+vi.mock("../src/lib/prefetch", () => ({}));
+// The parts, by name.
+vi.mock("../src/database/RowProperties", () => ({ RowProperties: ({ kinds }: { kinds: string[] }) => <i data-part={kinds.join("+")} /> }));
+vi.mock("../src/components/Backlinks", () => ({ Backlinks: () => <i data-part="backlinks" /> }));
+vi.mock("../src/comments/CommentsPanel", () => ({ CommentsPanel: () => <i data-part="comments" /> }));
+vi.mock("../src/components/PageFrame", async (original) => ({ ...(await original<object>()), PageTrail: () => null }));
+vi.mock("../src/components/IconPicker", () => ({ IconPicker: () => null }));
+vi.mock("../src/components/PageCover", () => ({ PageCover: () => null, AddCoverButton: () => null }));
+vi.mock("../src/components/FavoriteButton", () => ({ FavoriteButton: () => null }));
+vi.mock("../src/components/SyncStatus", () => ({ SyncStatus: () => null }));
+vi.mock("../src/components/EditedAt", () => ({ EditedAt: () => null }));
+vi.mock("../src/components/SidebarLayout", () => ({ MenuButton: () => null }));
+
+let root: Root;
+let shown: TinyNode;
+let client: QueryClient;
+beforeEach(() => {
+  pool.opened = pool.closed = 0;
+  client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, queryFn: () => new Promise(() => {}) } } });
+  shown = document.createElement("div") as unknown as TinyNode;
+  root = createRoot(shown as unknown as Element);
+});
+afterEach(() => act(() => root.unmount()));
+const draw = (node: ReactNode, path = "/page/p") =>
+  act(async () =>
+    root.render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={[path]}>{node}</MemoryRouter>
+      </QueryClientProvider>,
+    ),
+  );
+/** The parts and the text's place, in the order of the page. */
+const order = () => shown.all().flatMap(({ attributes: a }) => a["data-part"] ?? ("data-text-place" in a ? ("hidden" in a ? "(text)" : "text") : []));
+const place = () => shown.having("data-text-place")[0]!;
+
+const page = (more: Partial<PageDetail> = {}) =>
+  ({
+    id: "p",
+    workspaceId: "w",
+    parentId: "db",
+    kind: "row",
+    pageType: "document",
+    title: "Item",
+    role: "editor",
+    breadcrumb: [],
+    icon: null,
+    cover: null,
+    locked: false,
+    ...more,
+  }) as PageDetail;
+const section = (id: string, kind = id) => ({ id, kind, title: "", folded: false, ...(kind === "properties" && { items: [] }) }) as PresentationSection;
+const tab = (id: string, main: string[], side: string[] = []) => ({
+  id,
+  name: id,
+  main: main.map((name) => section(name)),
+  side: side.map((name) => section(name)),
+});
+const layout = (...tabs: PresentationLayout["tabs"]): PresentationLayout => ({ id: "own", name: "", tabs });
+
+const row = (sections: readonly PresentationSection[]) => <i data-part={sections.map(({ kind }) => kind).join("+")} />;
+const parts: LayoutParts = {
+  properties: row,
+  links: row,
+  backlinks: () => <i data-part="backlinks" />,
+  comments: () => <i data-part="comments" />,
+};
+
+it("has standard layouts that could be stored as they are", () => {
+  for (const standard of [STANDARD_DOCUMENT, STANDARD_SURFACE])
+    expect(presentationDocumentSchema.safeParse({ format: 1, layouts: [standard], properties: {} }).success).toBe(true);
+});
+
+it("arranges a document and a page that fills the window as they always were", async () => {
+  const open = async (more: Partial<PageDetail>) => {
+    client.setQueryData(keys.page("p"), page(more));
+    await draw(
+      <Routes>
+        <Route path="/page/:id" element={<PagePage />} />
+      </Routes>,
+    );
+    return order();
+  };
+  expect(await open({})).toEqual(["properties+links", "text", "backlinks"]);
+  expect(await open({ kind: "page", parentId: null })).toEqual(["text", "backlinks"]);
+  expect(await open({ kind: "page", parentId: null, home: true })).toEqual(["text"]);
+});
+
+it("keeps the body of a page that fills the window where it is, with and without the details", async () => {
+  const frame = (expanded: boolean, more: Partial<PageDetail> = {}) =>
+    draw(
+      <SurfaceFrame page={page({ pageType: "whiteboard", ...more })} defaultExpanded={expanded} toolbar={<b />}>
+        board
+      </SurfaceFrame>,
+    );
+  await frame(false);
+  // Nothing of the details is asked for before they are opened.
+  expect(order()).toEqual(["text"]);
+  const body = place();
+  await frame(true);
+  expect(order()).toEqual(["properties+links", "backlinks", "comments", "text"]);
+  await frame(true, { kind: "page", parentId: null, title: "Renamed" });
+  expect(order()).toEqual(["backlinks", "comments", "text"]);
+  expect([place() === body, body.moves]).toEqual([true, 1]);
+});
+
+it("mounts the editor once and leaves it connected in one place, whatever the layout around it becomes", async () => {
+  const text = <PageEditor page={page()} opened={0} canEdit />;
+  const show = (now: PresentationLayout, open?: string) => draw(<LayoutSlots layout={now} tab={open} parts={parts} text={text} />);
+  await show(STANDARD_DOCUMENT);
+  const [first, parent] = [place(), place().parentNode];
+  const [bug, work] = [tab("bug", ["properties", "text", "comments"], ["links"]), tab("work", ["backlinks"], ["links"])];
+  const steps: [PresentationLayout, string | undefined, string[]][] = [
+    // Sections change sides, come and go.
+    [layout(tab("a", ["backlinks", "properties", "links", "text"])), undefined, ["backlinks", "properties+links", "text"]],
+    [layout(tab("a", ["text", "links", "properties", "backlinks"])), undefined, ["text", "links+properties", "backlinks"]],
+    [layout(tab("a", ["text"])), undefined, ["text"]],
+    // A side column, below the main one; then tabs.
+    [layout(bug, work), "bug", ["properties", "text", "comments", "links"]],
+    [layout(bug, work), "work", ["backlinks", "(text)", "links"]],
+    [layout(bug, work), "gone", ["properties", "text", "comments", "links"]],
+    // The text in the side column.
+    [layout(tab("a", ["properties"], ["links", "text", "comments"])), undefined, ["properties", "links", "text", "comments"]],
+    // A layout that doesn't name the text, as those saved for properties alone; one with a kind that isn't known.
+    [layout(tab("a", ["properties"]), work), undefined, ["properties", "text"]],
+    [layout(tab("a", ["constructor", "text", "files"])), undefined, ["text"]],
+    [STANDARD_DOCUMENT, undefined, ["properties+links", "text", "backlinks"]],
+  ];
+  for (const [now, open, expected] of steps) {
+    await show(now, open);
+    expect(order()).toEqual(expected);
+    expect([place() === first, first.parentNode === parent, first.moves]).toEqual([true, true, 1]);
+  }
+  expect(pool).toEqual({ opened: 1, closed: 0 });
+  await draw(null);
+  expect(pool).toEqual({ opened: 1, closed: 1 });
+});

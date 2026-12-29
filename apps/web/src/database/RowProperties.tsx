@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { atLeast, cellHasValue, type DatabaseData, type DatabaseProperty, type PropertiesView } from "@nibloft/shared";
 import { isLinkColumn, linkedIds } from "@nibloft/shared/link-kinds";
 import { arrangePage } from "@nibloft/shared/page-arrangement";
+import type { SectionKind } from "@nibloft/shared/presentation";
 import { api } from "../lib/api";
 import { isLost } from "../lib/busy-read";
 import { isQueuedPageHeld, useOfflineQueue, withQueuedRow } from "../lib/offline";
@@ -34,6 +35,8 @@ export function PropertyLabel({ prop }: { prop: DatabaseProperty }) {
   );
 }
 
+const PROPERTIES_AND_LINKS = ["properties", "links"] as const;
+
 /**
  * Property list shown above the content of a database row opened as a page. `view` (chosen per row in its page menu)
  * shows them all, only those with a value, or none, of what the arrangement of the database's rows leaves
@@ -45,6 +48,7 @@ export function RowProperties({
   locked = false,
   view = "all",
   template = false,
+  kinds = PROPERTIES_AND_LINKS,
 }: {
   databaseId: string;
   rowId: string;
@@ -52,6 +56,8 @@ export function RowProperties({
   view?: PropertiesView;
   /** A row template of the database, not one of its rows. */
   template?: boolean;
+  /** Which of its sections the page's layout has here, in their order. */
+  kinds?: readonly SectionKind[];
 }) {
   const qc = useQueryClient();
   const workspaceId = usePluginResourceWorkspace(databaseId, true);
@@ -112,7 +118,8 @@ export function RowProperties({
   const listed = properties.filter(wanted);
   // A row locked on its own keeps its cells too.
   const editable = atLeast(role, "editor") && !locked;
-  const showsLinks = !!data.links && ((data.links.editable && !locked) || linkedIds(properties, row.values).length > 0);
+  const showsProperties = kinds.includes("properties");
+  const showsLinks = kinds.includes("links") && !!data.links && ((data.links.editable && !locked) || linkedIds(properties, row.values).length > 0);
 
   const changeOptions =
     (prop: DatabaseProperty): ChangeOptions =>
@@ -153,28 +160,33 @@ export function RowProperties({
       </div>
     </div>
   );
+  const list = showsProperties && (
+    <Fragment key="properties">
+      {sections ? (
+        <PropertySections databaseId={databaseId} sections={sections}>
+          {(id) => line(byId.get(id)!)}
+        </PropertySections>
+      ) : (
+        listed.map((p) => line(p))
+      )}
+      <HiddenProperties count={hidden.length} open={opened === rowId} onToggle={() => setOpened(opened === rowId ? null : rowId)}>
+        {hidden.map((p) => line(p, true))}
+      </HiddenProperties>
+    </Fragment>
+  );
+  const links = showsLinks && <RowLinks key={`links ${rowId}`} databaseId={databaseId} data={data} locked={locked} template={template} />;
   // With every property empty and "only those with a value", no line is left under the title.
   return (
     <DatabasePluginWorkspace.Provider value={workspaceId ?? null}>
       <div
         className={
-          showsLinks || (sections ? sections.length + hidden.length : listed.length)
+          showsLinks || (showsProperties && (sections ? sections.length + hidden.length : listed.length))
             ? "mt-4 space-y-0.5 border-b border-neutral-200 pb-4 text-sm dark:border-neutral-800"
             : ""
         }
         aria-label={t("row.properties")}
       >
-        {sections ? (
-          <PropertySections databaseId={databaseId} sections={sections}>
-            {(id) => line(byId.get(id)!)}
-          </PropertySections>
-        ) : (
-          listed.map((p) => line(p))
-        )}
-        <HiddenProperties count={hidden.length} open={opened === rowId} onToggle={() => setOpened(opened === rowId ? null : rowId)}>
-          {hidden.map((p) => line(p, true))}
-        </HiddenProperties>
-        {showsLinks && <RowLinks key={rowId} databaseId={databaseId} data={data} locked={locked} template={template} />}
+        {[...new Set(kinds)].map((kind) => (kind === "properties" ? list : kind === "links" ? links : null))}
       </div>
     </DatabasePluginWorkspace.Provider>
   );

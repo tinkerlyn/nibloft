@@ -59,6 +59,7 @@ import { EditedAt } from "../components/EditedAt";
 import { HistoryDialog, PrintDialog, ShareDialog, TemplateGallery } from "../components/LateDialogs";
 import { Backlinks } from "../components/Backlinks";
 import { IconPicker } from "../components/IconPicker";
+import { LayoutSlots, STANDARD_DOCUMENT, type LayoutPart } from "../components/LayoutSlots";
 import { AddCoverButton, PageCover } from "../components/PageCover";
 import { PageEditor } from "../editor/PageEditor";
 import { DatabaseTable } from "../database/DatabaseTable";
@@ -297,6 +298,20 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
     print: openPrint,
   });
 
+  const databaseId = page.kind === "row" ? page.parentId : null;
+  const row: LayoutPart | undefined = databaseId
+    ? (sections) => (
+        <RowProperties
+          databaseId={databaseId}
+          rowId={page.id}
+          kinds={sections.map(({ kind }) => kind)}
+          locked={page.locked}
+          view={page.propertiesView}
+          template={page.template}
+        />
+      )
+    : undefined;
+
   return (
     <div ref={root} onCopyCapture={guard} onCutCapture={guard} onDragStartCapture={guard} onContextMenuCapture={guard}>
       {creationDialog}
@@ -404,55 +419,59 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
         )}
         {page.kind === "database" && <DatabaseIntro page={page} canEdit={canEdit} onSave={(description) => save({ description })} />}
         {page.template && <TemplateBanner page={page} canEdit={canEdit} />}
-        {page.kind === "row" && page.parentId && (
-          <RowProperties databaseId={page.parentId} rowId={page.id} locked={page.locked} view={page.propertiesView} template={page.template} />
-        )}
-        {((offerTemplates && (empty || blank)) || galleryAccount) && (
-          <TemplatePicker
-            page={page}
-            showChips={offerTemplates && empty}
-            blank={offerTemplates && blank}
-            galleryAccount={galleryAccount}
-            setGalleryAccount={setGalleryAccount}
-          />
-        )}
-        <div className="mt-4">
-          {page.kind === "database" ? (
-            <DatabaseTable id={page.id} />
-          ) : documentBody ? (
-            <PageEditor
-              page={page}
-              opened={opened}
-              canEdit={canEdit}
-              onEmpty={offerTemplates || galleryAccount ? reportEmpty : undefined}
-              comments={{
-                // The passage of a comment being written shows as the open one.
-                threads:
-                  draft && commentsOpen
-                    ? [
-                        ...(threads.data ?? []),
-                        { id: "draft", pageId: page.id, anchor: draft.anchor, quote: draft.quote, resolvedAt: null, resolvedByName: null, comments: [] },
-                      ]
-                    : (threads.data ?? []),
-                active: commentsOpen ? (draft ? "draft" : activeThread) : null,
-                again: threadAgain,
-                canComment,
-                onOpen: (id) => {
-                  setCommentsOpen(true);
-                  setActiveThread(id);
-                },
-                onComment: (d) => {
-                  setDraft(d);
-                  setActiveThread(null);
-                  setCommentsOpen(true);
-                },
-              }}
-            />
-          ) : (
-            <p className="text-sm text-neutral-500">{t("page.typeUnavailable")}</p>
-          )}
-        </div>
-        {!page.home && <Backlinks pageId={page.id} />}
+        <LayoutSlots
+          layout={STANDARD_DOCUMENT}
+          parts={{ properties: row, links: row, backlinks: page.home ? undefined : () => <Backlinks pageId={page.id} /> }}
+          text={
+            <>
+              {((offerTemplates && (empty || blank)) || galleryAccount) && (
+                <TemplatePicker
+                  page={page}
+                  showChips={offerTemplates && empty}
+                  blank={offerTemplates && blank}
+                  galleryAccount={galleryAccount}
+                  setGalleryAccount={setGalleryAccount}
+                />
+              )}
+              <div className="mt-4">
+                {page.kind === "database" ? (
+                  <DatabaseTable id={page.id} />
+                ) : documentBody ? (
+                  <PageEditor
+                    page={page}
+                    opened={opened}
+                    canEdit={canEdit}
+                    onEmpty={offerTemplates || galleryAccount ? reportEmpty : undefined}
+                    comments={{
+                      // The passage of a comment being written shows as the open one.
+                      threads:
+                        draft && commentsOpen
+                          ? [
+                              ...(threads.data ?? []),
+                              { id: "draft", pageId: page.id, anchor: draft.anchor, quote: draft.quote, resolvedAt: null, resolvedByName: null, comments: [] },
+                            ]
+                          : (threads.data ?? []),
+                      active: commentsOpen ? (draft ? "draft" : activeThread) : null,
+                      again: threadAgain,
+                      canComment,
+                      onOpen: (id) => {
+                        setCommentsOpen(true);
+                        setActiveThread(id);
+                      },
+                      onComment: (d) => {
+                        setDraft(d);
+                        setActiveThread(null);
+                        setCommentsOpen(true);
+                      },
+                    }}
+                  />
+                ) : (
+                  <p className="text-sm text-neutral-500">{t("page.typeUnavailable")}</p>
+                )}
+              </div>
+            </>
+          }
+        />
       </div>
 
       {menu && (
