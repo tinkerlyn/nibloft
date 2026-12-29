@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
 import golden from "../../../packages/shared/test/fixtures/page-arrangement.json";
-import { ColumnValues } from "../src/buttons/ButtonEditor";
+import { ColumnValues } from "../src/buttons/ColumnValues";
 import { useArrangePage } from "../src/database/ArrangeItem";
 import { rowKey, type RowData } from "../src/database/hooks";
 import { keepPresentation, presentationQuery } from "../src/database/presentation";

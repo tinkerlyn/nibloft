@@ -49,7 +49,6 @@ import {
 import type { KeyImportPreview } from "@nibloft/shared/row-keys";
 import { Popover } from "./Popover";
 import { TemplatesMenu } from "./TemplatesMenu";
-import { AutomationsDialog } from "./Automations";
 import { LinkKinds } from "./LinkKinds";
 import { PropertyIcon } from "./icons";
 import { AddFilterMenu, FilterBar, newFilter, type FilterFocus } from "./Filters";
@@ -59,7 +58,7 @@ import { toast, toastError } from "../components/Toasts";
 import { useIsMobile } from "../lib/mobile";
 import { code } from "../lib/screens";
 import { lazyPart } from "../components/LazyPart";
-import { NumberPer, RelatedGroupsFilter, RelatedGroupsSetting } from "../components/LateDialogs";
+import { AutomationsDialog, NumberPer, RelatedGroupsFilter, RelatedGroupsSetting } from "../components/LateDialogs";
 
 type Actions = ReturnType<typeof useDatabaseActions>;
 

@@ -103,6 +103,23 @@ describe("the built app", () => {
     }
   });
 
+  it("opens a page without what only a few menus need: the reading of formulas, a column's settings, the editors of buttons and automations", () => {
+    const late = [/\/shared\/src\/formula(-pattern(-syntax)?)?\.ts$/, /\/database\/(PropertyMenu|OptionConditions|Automations)\.tsx$/, /\/buttons\/ButtonEditor\.tsx$/];
+    const dialogs = chunks.find((chunk) => has([chunk], /\/components\/SearchDialog\.tsx$/))!;
+    for (const part of ["places.ts", "pages/PublicPage.tsx"]) {
+      const needed = withImports(chunks.find(({ moduleIds }) => moduleIds.some((id) => id.endsWith(`/apps/web/src/${part}`)))!);
+      for (const module of late) expect(has(needed, module), `${part} ${module}`).toBe(false);
+    }
+    for (const module of late) expect(has([dialogs], module), String(module)).toBe(true);
+  });
+
+  it("takes of the shared package only what is used, where it is used", () => {
+    // For the server and the iPad alone.
+    expect(has(chunks, /\/shared\/src\/mobile-(commands|database|personal)\.ts$/)).toBe(false);
+    // For the editor, and for administration.
+    expect(has(start, /\/shared\/src\/(drawing|palette|annotations|video|backups|mail)\.ts$/)).toBe(false);
+  });
+
   it("starts without the editor, and gets it and the signed-in app in a few files", () => {
     const editor = /prosemirror|@tiptap/;
     expect(has(start, editor)).toBe(false);

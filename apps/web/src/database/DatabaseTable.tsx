@@ -34,7 +34,7 @@ import {
   type ViewColumn,
   type ViewOwner,
 } from "@nibloft/shared";
-import { PropertyMenu } from "./PropertyMenu";
+import { ColumnMenu } from "../components/LateDialogs";
 import { PropertyIcon } from "./icons";
 import { Popover } from "./Popover";
 import { formatCalc, numberFormatOf, typeLabel } from "./format";
@@ -628,30 +628,29 @@ export function TableView({
       )}
 
       {menu && menuProp && actions && (
-        <Popover anchor={menu.anchor} onClose={() => setMenu(null)} width={menuProp.type === "formula" ? 420 : 260}>
-          <PropertyMenu
-            key={menuProp.id}
-            prop={menuProp}
-            properties={data.properties}
-            data={data}
-            onRename={(name) => actions.updateProperty.mutate({ propId: menuProp.id, name })}
-            onChangeType={(type) => actions.updateProperty.mutate({ propId: menuProp.id, type })}
-            onChangeConfig={(config) => actions.updateProperty.mutate({ propId: menuProp.id, ...changeOf(menuProp, config) })}
-            onSetMeaning={(change) => actions.setMeaning.mutateAsync({ propId: menuProp.id, ...change })}
-            onHide={
-              menuProp.type === "title"
-                ? undefined
-                : () => {
-                    setColumn(menuProp.id, { hidden: true });
-                    setMenu(null);
-                  }
-            }
-            onDelete={() => {
-              actions.deleteProperty.mutate(menuProp.id);
-              setMenu(null);
-            }}
-          />
-        </Popover>
+        <ColumnMenu
+          anchor={menu.anchor}
+          onClose={() => setMenu(null)}
+          prop={menuProp}
+          properties={data.properties}
+          data={data}
+          onRename={(name) => actions.updateProperty.mutate({ propId: menuProp.id, name })}
+          onChangeType={(type) => actions.updateProperty.mutate({ propId: menuProp.id, type })}
+          onChangeConfig={(config) => actions.updateProperty.mutate({ propId: menuProp.id, ...changeOf(menuProp, config) })}
+          onSetMeaning={(change) => actions.setMeaning.mutateAsync({ propId: menuProp.id, ...change })}
+          onHide={
+            menuProp.type === "title"
+              ? undefined
+              : () => {
+                  setColumn(menuProp.id, { hidden: true });
+                  setMenu(null);
+                }
+          }
+          onDelete={() => {
+            actions.deleteProperty.mutate(menuProp.id);
+            setMenu(null);
+          }}
+        />
       )}
 
       {calcMenu && view && actions && (
