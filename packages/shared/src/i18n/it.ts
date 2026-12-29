@@ -3477,6 +3477,7 @@ export const it: Catalogue = {
   "mobileArrange.changeMine": "Modifica prima la mia",
   "mobileArrange.repair": "La tua disposizione ha una condizione su una colonna o un’opzione eliminata. Modificala, poi applicala di nuovo.",
   "mobileArrange.conflict": "Qualcun altro ha cambiato la disposizione di queste pagine prima che la tua fosse inviata.",
+  "mobileArrange.noAccess": "Non hai più il permesso di modificare la disposizione di queste pagine.",
   "mobileArrange.refused": "La tua disposizione non è stata accettata. Resta qui finché non decidi.",
   "mobileBoard.column": { one: "Colonna {name}, {count} scheda", other: "Colonna {name}, {count} schede" },
   "mobileBoard.lane": { one: "{name}, {count} scheda", other: "{name}, {count} schede" },

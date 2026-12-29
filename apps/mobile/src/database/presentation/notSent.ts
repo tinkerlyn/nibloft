@@ -8,6 +8,7 @@ export function arrangementReason({ reason, message }: { reason: string; message
   if (message) return message;
   if (isArrangementConflict(reason)) return t("mobileArrange.conflict");
   if (reason === "locked" || (reason === "access_changed" && locked)) return t("error.pageLocked");
+  if (reason === "access_changed" || reason === "no_permission") return t("mobileArrange.noAccess");
   if (reason === "clock_skew") return t("mobileAccount.checkClock");
   return t(reason === "dependency_failed" ? "mobileView.dependencyFailed" : "mobileSidebar.editFailed");
 }

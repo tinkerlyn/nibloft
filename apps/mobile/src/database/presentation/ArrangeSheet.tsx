@@ -107,7 +107,8 @@ function Editor({ model, databaseId, online, send, close, heldId, arrangement }:
   const { width } = useWindowDimensions();
   const { properties, document: present, held, editable } = arrangement;
   /** The person's version as it was not sent, or what is there. */
-  const start = (from: PresentationDocument | null) => (held?.document ? onTopOf(draftOf(held.document, properties, nativePageId), from, properties) : draftOf(from, properties, nativePageId));
+  const start = (from: PresentationDocument | null) =>
+    held?.document ? onTopOf(draftOf(held.document, properties, nativePageId), from, properties) : draftOf(from, properties, nativePageId);
   // The version this was made from, and what it said then.
   const [base, setBase] = useState(present);
   const [first, setFirst] = useState(() => start(present));
@@ -206,11 +207,15 @@ function Editor({ model, databaseId, online, send, close, heldId, arrangement }:
   };
   const stepped = (entry: Moved, by: -1 | 1) => (entry.kind === "section" ? stepSection(draft, entry.id, by) : stepProperty(draft, listed, entry.id, by));
 
-  const whenOf = ({ kind, id }: Moved): ShowWhen | undefined => (kind === "property" ? conditionOf(draft, id) : sections.find((section) => section.id === id)?.when);
-  const setWhen = ({ kind, id }: Moved, when: ShowWhen | null) => setDraft((now) => (kind === "property" ? limitProperty(now, id, when) : limitSection(now, id, when)));
+  const whenOf = ({ kind, id }: Moved): ShowWhen | undefined =>
+    kind === "property" ? conditionOf(draft, id) : sections.find((section) => section.id === id)?.when;
+  const setWhen = ({ kind, id }: Moved, when: ShowWhen | null) =>
+    setDraft((now) => (kind === "property" ? limitProperty(now, id, when) : limitSection(now, id, when)));
 
   const nameOf = ({ kind, id }: Moved) =>
-    kind === "section" ? sectionTitle(sections.find((section) => section.id === id) ?? null, t) : (properties.find((property) => property.id === id)?.name ?? "");
+    kind === "section"
+      ? sectionTitle(sections.find((section) => section.id === id) ?? null, t)
+      : (properties.find((property) => property.id === id)?.name ?? "");
   // What is open can be deleted elsewhere.
   const entry = screen.kind === "property" || screen.kind === "section" ? screen : "entry" in screen ? screen.entry : undefined;
   const gone = !!entry && !(entry.kind === "section" ? sections : listed).some(({ id }) => id === entry.id);
@@ -363,10 +368,14 @@ function Editor({ model, databaseId, online, send, close, heldId, arrangement }:
           options={
             shown.entry.kind === "property"
               ? [...sections.map((section) => ({ id: section.id, label: sectionTitle(section, t) })), { id: "", label: t("arrange.more") }]
-              : sections.flatMap((section, index) => (section.id === shown.entry.id ? [] : [{ id: section.id, label: `${index + 1}. ${sectionTitle(section, t)}` }]))
+              : sections.flatMap((section, index) =>
+                  section.id === shown.entry.id ? [] : [{ id: section.id, label: `${index + 1}. ${sectionTitle(section, t)}` }],
+                )
           }
           value={
-            shown.entry.kind === "property" ? (sections.find(({ items }) => items.some(({ propertyId }) => propertyId === shown.entry.id))?.id ?? "") : undefined
+            shown.entry.kind === "property"
+              ? (sections.find(({ items }) => items.some(({ propertyId }) => propertyId === shown.entry.id))?.id ?? "")
+              : undefined
           }
           choose={(id) => {
             const { entry } = shown;
@@ -406,7 +415,7 @@ function Editor({ model, databaseId, online, send, close, heldId, arrangement }:
               mine={held.document}
               present={present}
               names={names}
-              reason={arrangementReason(held, !editable, t)}
+              reason={arrangementReason(held, arrangement.locked, t)}
               conflict={isArrangementConflict(held.reason)}
               repair={!!held.document && needsRepair(first, present, properties)}
               busy={busy}
@@ -548,11 +557,7 @@ function Condition({
   if (!columns.length && !when) return <Note>{t("arrange.noColumn")}</Note>;
   return (
     <View style={own.group}>
-      <ValueButton
-        label={t("arrange.condition")}
-        value={when ? (property?.name ?? t("arrange.goneColumn")) : t("arrange.noCondition")}
-        press={openColumn}
-      />
+      <ValueButton label={t("arrange.condition")} value={when ? (property?.name ?? t("arrange.goneColumn")) : t("arrange.noCondition")} press={openColumn} />
       {when && property && canControl(property.type) ? (
         <ValueButton
           label={t("arrange.isAnyOf")}
@@ -583,7 +588,10 @@ function ColumnChoice({
 }) {
   const { t } = useAccountPresentation();
   // A column that no longer fits stays until another one is chosen.
-  const former = when && !columns.some(({ id }) => id === when.propertyId) ? [{ id: when.propertyId, label: names.properties.find(({ id }) => id === when.propertyId)?.name ?? t("arrange.goneColumn") }] : [];
+  const former =
+    when && !columns.some(({ id }) => id === when.propertyId)
+      ? [{ id: when.propertyId, label: names.properties.find(({ id }) => id === when.propertyId)?.name ?? t("arrange.goneColumn") }]
+      : [];
   return (
     <Options
       options={[{ id: "", label: t("arrange.noCondition") }, ...former, ...columns.map(({ id, name }) => ({ id, label: name || t("common.untitled") }))]}

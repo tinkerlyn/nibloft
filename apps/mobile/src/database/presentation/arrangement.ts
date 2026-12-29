@@ -33,6 +33,7 @@ export type Arrangement = {
   count: number;
   /** Whether this person may change it. */
   editable: boolean;
+  locked: boolean;
   /** Those the server knows: it refuses an arrangement that names another one. */
   properties: DatabaseProperty[];
   document: PresentationDocument | null;
@@ -64,7 +65,9 @@ function heldArrangement(entries: readonly Entry[], id: string): HeldArrangement
 }
 
 function* rowCount(tx: ReadTransaction, state: ProjectionState, databaseId: string): Task<number> {
-  const rows = new Set((yield* tx.all<{ id: string }>("SELECT subject AS id FROM database_frames WHERE selection = ? AND kind = 'row'", [state.key])).map(({ id }) => id));
+  const rows = new Set(
+    (yield* tx.all<{ id: string }>("SELECT subject AS id FROM database_frames WHERE selection = ? AND kind = 'row'", [state.key])).map(({ id }) => id),
+  );
   for (const { command } of rowCreates(yield* rowCommands(tx, databaseId, state))) if (command.type === "row.create") rows.add(command.payload.id);
   return rows.size;
 }
@@ -80,7 +83,9 @@ export function* readArrangement(tx: ReadTransaction, databaseId: string, accoun
   const page = catalog && (JSON.parse(catalog.frame) as PageFrame);
   const columns = projectColumns(schema.properties, yield* propertyEntries(tx, databaseId, state));
   const known = new Set(schema.properties.map(({ id }) => id));
-  const properties = columns.properties.flatMap((property): DatabaseProperty[] => (known.has(property.id) ? [columns.retyped.get(property.id) ?? property] : []));
+  const properties = columns.properties.flatMap((property): DatabaseProperty[] =>
+    known.has(property.id) ? [columns.retyped.get(property.id) ?? property] : [],
+  );
 
   const entries = yield* heldEntries(tx, databaseId);
   const held = heldId === undefined ? undefined : heldArrangement(entries, heldId);
@@ -109,6 +114,7 @@ export function* readArrangement(tx: ReadTransaction, databaseId: string, accoun
     title: page?.title ?? schema.database?.title ?? "",
     count: yield* rowCount(tx, state, databaseId),
     editable: presentation.version !== null && canConfigureProperties({ databaseId }, schema) && canWriteProperties(page),
+    locked: !!(page?.locked || schema.database?.locked),
     properties,
     document: presentation.document,
     related: { ...related, ...(yield* namesOf(tx, state, wanted, related, chosen, account)) },

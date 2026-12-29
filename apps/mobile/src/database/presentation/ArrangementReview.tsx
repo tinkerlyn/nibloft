@@ -29,7 +29,9 @@ function Outline({ title, document, names }: { title: string; document: Presenta
               {!ids.length && <Text style={[own.small, secondary]}>{t("arrange.empty")}</Text>}
               {ids.map((id) => {
                 const show = section?.items.find(({ propertyId }) => propertyId === id)?.show;
-                const more = [show && show !== "always" && t(`arrange.${show}`), conditionText(conditionOf(document, id), names, t)].filter(Boolean).join(" · ");
+                const more = [show && show !== "always" && t(`arrange.${show}`), conditionText(conditionOf(document, id), names, t)]
+                  .filter(Boolean)
+                  .join(" · ");
                 return (
                   <Text key={id} style={primary}>
                     {names.properties.find((property) => property.id === id)!.name || t("common.untitled")}
@@ -101,7 +103,16 @@ export function ArrangementReview({
 const own = StyleSheet.create({
   both: { gap: space[3] },
   beside: { flexDirection: "row", alignItems: "flex-start" },
-  outline: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, gap: space[2], padding: space[3], borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.card },
+  outline: {
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 0,
+    minWidth: 0,
+    gap: space[2],
+    padding: space[3],
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.card,
+  },
   title: { fontWeight: "600", fontSize: 17 },
   section: { gap: space[1], paddingTop: space[1] },
   name: { fontWeight: "600" },

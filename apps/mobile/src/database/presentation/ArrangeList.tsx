@@ -200,10 +200,7 @@ export function ArrangeList({
 function Frame({ id, place, mark, children }: { id: string; place: RowActions["place"]; mark?: Mark; children: ReactNode }) {
   const { scheme } = useAccountPresentation();
   return (
-    <View
-      onLayout={({ nativeEvent }) => place(id, nativeEvent.layout)}
-      style={[own.frame, mark === "into" && { backgroundColor: colors.dropInside[scheme] }]}
-    >
+    <View onLayout={({ nativeEvent }) => place(id, nativeEvent.layout)} style={[own.frame, mark === "into" && { backgroundColor: colors.dropInside[scheme] }]}>
       <DropLine mark={mark} />
       {children}
     </View>
@@ -318,7 +315,17 @@ const own = StyleSheet.create({
   symbol: { width: 18, height: 18 },
   main: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center" },
   stacked: { flexDirection: "column", alignItems: "stretch" },
-  name: { flex: 1, minWidth: 0, minHeight: hitTarget.min, flexDirection: "row", alignItems: "center", gap: space[2], paddingVertical: space[1.5], borderWidth: 2, borderRadius: radius.row },
+  name: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: hitTarget.min,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space[2],
+    paddingVertical: space[1.5],
+    borderWidth: 2,
+    borderRadius: radius.row,
+  },
   texts: { flex: 1, minWidth: 0, gap: space[0.5] },
   title: { fontWeight: "600" },
   moreTitle: { marginTop: space[3] },

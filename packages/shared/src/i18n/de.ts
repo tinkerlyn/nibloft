@@ -3485,6 +3485,7 @@ export const de: Catalogue = {
   "mobileArrange.changeMine": "Meine erst ändern",
   "mobileArrange.repair": "Deine Anordnung hat eine Bedingung zu einer gelöschten Spalte oder Option. Ändere sie und wende sie dann erneut an.",
   "mobileArrange.conflict": "Jemand anderes hat die Anordnung dieser Seiten geändert, bevor deine gesendet war.",
+  "mobileArrange.noAccess": "Du darfst die Anordnung dieser Seiten nicht mehr ändern.",
   "mobileArrange.refused": "Deine Anordnung wurde nicht übernommen. Sie bleibt hier, bis du dich entscheidest.",
   "mobileBoard.column": { one: "Spalte {name}, {count} Karte", other: "Spalte {name}, {count} Karten" },
   "mobileBoard.lane": { one: "{name}, {count} Karte", other: "{name}, {count} Karten" },

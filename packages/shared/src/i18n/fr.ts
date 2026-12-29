@@ -3481,6 +3481,7 @@ export const fr: Messages = {
   "mobileArrange.changeMine": "Modifier d’abord la mienne",
   "mobileArrange.repair": "Votre disposition a une condition sur une colonne ou une option supprimée. Modifiez-la, puis appliquez-la de nouveau.",
   "mobileArrange.conflict": "Quelqu’un d’autre a modifié la disposition de ces pages avant l’envoi de la vôtre.",
+  "mobileArrange.noAccess": "Vous n’avez plus l’autorisation de modifier la disposition de ces pages.",
   "mobileArrange.refused": "Votre disposition n’a pas été acceptée. Elle reste ici jusqu’à votre décision.",
   "mobileBoard.column": { one: "Colonne {name}, {count} carte", other: "Colonne {name}, {count} cartes" },
   "mobileBoard.lane": { one: "{name}, {count} carte", other: "{name}, {count} cartes" },

@@ -54,7 +54,12 @@ export function editorLines(lists: readonly EditorList[]): Line[] {
   return lists.flatMap(({ section, ids }): Line[] => {
     const own = section?.id ?? "more";
     return [
-      ...(section ? [{ kind: "section" as const, key: "section:" + own, section }] : [{ kind: "add" as const, key: "add" }, { kind: "more" as const, key: "more" }]),
+      ...(section
+        ? [{ kind: "section" as const, key: "section:" + own, section }]
+        : [
+            { kind: "add" as const, key: "add" },
+            { kind: "more" as const, key: "more" },
+          ]),
       ...ids.map((id) => ({ kind: "property" as const, key: "property:" + id, id, section })),
       ...(ids.length ? [] : [{ kind: "empty" as const, key: "empty:" + own, section }]),
     ];
@@ -82,7 +87,10 @@ export function spotAt(lines: readonly Line[], places: ReadonlyMap<string, Place
     return { section: null, before: next?.id ?? null };
   }
   const sections = lines.flatMap((line) => (line.kind === "section" ? [line.section] : []));
-  const at = Math.max(0, placed.findLastIndex((entry) => entry.y <= y));
+  const at = Math.max(
+    0,
+    placed.findLastIndex((entry) => entry.y <= y),
+  );
   const { line, y: top, height } = placed[at]!;
   const idOf = (entry: (typeof placed)[number] | undefined) => (entry?.line.kind === "property" ? entry.line.id : null);
   if (line.kind === "section") return { section: line.section.id, before: idOf(placed[at + 1]) };
@@ -137,7 +145,13 @@ export function conditionText(when: ShowWhen | undefined, names: Names, t: Trans
   if (!when?.isAnyOf.length) return;
   const property = names.properties.find(({ id }) => id === when.propertyId);
   if (!property || !canControl(property.type)) return t("arrange.whenGone");
-  return t("arrange.when", { name: property.name, values: anyOf(when.isAnyOf.map((value) => valueName(property, value, names, t)), t) });
+  return t("arrange.when", {
+    name: property.name,
+    values: anyOf(
+      when.isAnyOf.map((value) => valueName(property, value, names, t)),
+      t,
+    ),
+  });
 }
 
 /** Columns whose condition is new or another one. */
@@ -154,7 +168,12 @@ export function draftProblem(draft: PresentationDocument): "arrange.chooseValue"
 function namedNow(current: PresentationDocument | null) {
   const placed = new Set(current ? arrangedSections(current).flatMap(({ items }) => items.map(({ propertyId }) => propertyId)) : []);
   const values = new Set(conditionsOf(current).flatMap(({ propertyId, isAnyOf }) => isAnyOf.map((value) => propertyId + ":" + value)));
-  return { placed, limited: new Set(Object.keys(current?.properties ?? {})), values, asked: new Set(conditionsOf(current).map(({ propertyId }) => propertyId)) };
+  return {
+    placed,
+    limited: new Set(Object.keys(current?.properties ?? {})),
+    values,
+    asked: new Set(conditionsOf(current).map(({ propertyId }) => propertyId)),
+  };
 }
 
 /**
@@ -165,7 +184,9 @@ export function onTopOf(document: PresentationDocument, current: PresentationDoc
   const known = new Set(properties.map(({ id }) => id));
   const now = namedNow(current);
   const placed = arrangedSections(document).flatMap(({ items }) => items.map(({ propertyId }) => propertyId));
-  const gone = new Set([...placed.filter((id) => !now.placed.has(id)), ...Object.keys(document.properties).filter((id) => !now.limited.has(id))].filter((id) => !known.has(id)));
+  const gone = new Set(
+    [...placed.filter((id) => !now.placed.has(id)), ...Object.keys(document.properties).filter((id) => !now.limited.has(id))].filter((id) => !known.has(id)),
+  );
   return withoutColumns(document, (id) => gone.has(id));
 }
 

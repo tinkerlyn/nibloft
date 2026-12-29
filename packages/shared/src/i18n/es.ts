@@ -3479,6 +3479,7 @@ export const es: Catalogue = {
   "mobileArrange.changeMine": "Cambiar antes la mía",
   "mobileArrange.repair": "Tu disposición tiene una condición sobre una columna o una opción eliminada. Cámbiala y aplícala de nuevo.",
   "mobileArrange.conflict": "Otra persona cambió la disposición de estas páginas antes de que se enviara la tuya.",
+  "mobileArrange.noAccess": "Ya no tienes permiso para cambiar la disposición de estas páginas.",
   "mobileArrange.refused": "Tu disposición no se aceptó. Se conserva aquí hasta que decidas.",
   "mobileBoard.column": { one: "Columna {name}, {count} tarjeta", other: "Columna {name}, {count} tarjetas" },
   "mobileBoard.lane": { one: "{name}, {count} tarjeta", other: "{name}, {count} tarjetas" },

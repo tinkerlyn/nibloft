@@ -3446,6 +3446,7 @@ export const en = {
   "mobileArrange.changeMine": "Change mine first",
   "mobileArrange.repair": "Your arrangement has a condition on a column or an option that was deleted. Change it, then apply it again.",
   "mobileArrange.conflict": "Somebody else changed the arrangement of these pages before yours was sent.",
+  "mobileArrange.noAccess": "You no longer have permission to change how these pages are arranged.",
   "mobileArrange.refused": "Your arrangement wasn’t taken. It is kept here until you decide.",
   "mobileBoard.column": { one: "Column {name}, {count} card", other: "Column {name}, {count} cards" },
   "mobileBoard.lane": { one: "{name}, {count} card", other: "{name}, {count} cards" },

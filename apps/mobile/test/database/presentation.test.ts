@@ -201,7 +201,7 @@ it("keeps a change that somebody else overtook in Not sent, with the reason, unt
   const shown = describeNotSent(held!, { pages: new Map([[source.id, source]]) } as unknown as Parameters<typeof describeNotSent>[1], (key, args) =>
     tIn("en", key, args),
   );
-  expect(shown).toMatchObject({ title: "Source", message: tIn("en", "error.presentationChanged"), canRetry: false });
+  expect(shown).toMatchObject({ title: "Source", message: tIn("en", "mobileArrange.conflict"), canRetry: false });
   expect(await f.sync.discardNotSent(id)).toBe(true);
   expect(await f.sync.readNotSent()).toEqual([]);
 });
@@ -216,7 +216,12 @@ it("sends a chain after signing in again when the document is still the one it w
     const batch = await f.plan();
     if (changed) {
       expect(batch).toEqual([]);
-      expect((await f.sync.readNotSent()).map(({ reason }) => reason)).toEqual(["edit_base_requires_review", "dependency_failed"]);
+      // The second has everything of the first: it stands for both, with the reason of the first, and they go together.
+      const [held, ...others] = await f.sync.readNotSent();
+      expect(held).toMatchObject({ reason: "edit_base_requires_review", command: { payload: { document: named("second") } } });
+      expect([others, await f.sync.readNotSentCount(), await f.outbox()]).toMatchObject([[], 1, { length: 2 }]);
+      expect(await f.sync.discardNotSent(held!.command.id)).toBe(true);
+      expect(await f.outbox()).toEqual([]);
     } else {
       expect(batch.map(({ command }) => command.base)).toEqual([{ presentation: revision(3) }, { presentation: { commandId: batch[0]!.command.id } }]);
       expect(batch[0]!.entry.id).toBe(first);
