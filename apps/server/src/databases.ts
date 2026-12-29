@@ -436,6 +436,21 @@ export function readableGroups(db: DbLike, properties: DatabaseProperty[], views
 }
 
 /**
+ * A list as somebody saved it, with the groups they don't know of: each comes after the nearest one that stood before it and
+ * is still there, or first. So a list they didn't change is what it was.
+ */
+function withKept(before: string[], saved: string[], known: ReadonlySet<string>): string[] {
+  const list = [...saved];
+  let next = 0;
+  for (const id of before) {
+    const at = list.indexOf(id);
+    if (at >= 0) next = at + 1;
+    else if (!known.has(id)) list.splice(next++, 0, id);
+  }
+  return list;
+}
+
+/**
  * Settings saved by somebody, with what `readableGroups` kept from them: they didn't take it out. Conditions on the rows of
  * one database go when the view is grouped by another: a device sends the grouping alone, and doesn't know of them.
  */
@@ -452,8 +467,8 @@ export function keepUnreadGroups(db: DbLike, properties: DatabaseProperty[], sto
     if (stored.config[related] && !sent[related] && !config[related]) Object.assign(config, { [related]: stored.config[related] });
     for (const list of [order, collapsed] as const) {
       const shown = new Set([...(sent[list] ?? []), ...(config[list] ?? [])]);
-      const kept = (stored.config[list] ?? []).filter((id) => !shown.has(id));
-      if (kept.length) config[list] = [...(config[list] ?? []), ...kept].slice(0, 500);
+      const before = stored.config[list] ?? [];
+      if (before.some((id) => !shown.has(id))) config[list] = withKept(before, config[list] ?? [], shown).slice(0, 500);
     }
   }
   return config;

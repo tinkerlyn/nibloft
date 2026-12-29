@@ -259,7 +259,7 @@ describe("the groups a view puts in order and folds", () => {
 
     ok(await ada.patch(`/api/databases/${tasks}/views/${view}`, { config: { ...(await theirs()), collapsedGroups: [], showPreview: true } }));
     const after = (await read()).views[0]!.config;
-    expect(after).toMatchObject({ groupOrder: ["", s.three, s.one, s.two], collapsedGroups: [s.one], relatedGroups: open, showPreview: true });
+    expect(after).toMatchObject({ groupOrder: config.groupOrder, collapsedGroups: [s.one], relatedGroups: open, showPreview: true });
     // Grouped by something else, nothing of the former groups stays.
     ok(await ada.patch(`/api/databases/${tasks}/views/${view}`, { config: { groupBy: project.id } }));
     expect((await read()).views[0]!.config).toEqual({ groupBy: project.id });
@@ -318,7 +318,7 @@ describe("the groups a view puts in order and folds", () => {
         withoutTrace([folded, refused]);
         // What they don't know of is as it was.
         const { collapsedGroups, ...rest } = (await read()).views[0]!.config;
-        expect(collapsedGroups).toEqual([...own, ...config.collapsedGroups.filter((id) => id && !own.includes(id))]);
+        expect([...collapsedGroups!].sort()).toEqual([...new Set([...own, ...config.collapsedGroups.filter(Boolean)])].sort());
         expect(rest).toEqual({ groupBy: sprint.id, groupOrder: config.groupOrder, relatedGroups: open });
         await save(config);
       }
@@ -332,7 +332,40 @@ describe("the groups a view puts in order and folds", () => {
     expect(config.groupOrder).toEqual([s.one]);
     await save(config);
     ok(await owner.post(`/api/pages/${s.three}/restore`));
-    expect((await read()).views[0]!.config.groupOrder).toEqual([s.one, s.three]);
+    expect((await read()).views[0]!.config.groupOrder).toEqual([s.three, s.one]);
+  });
+
+  it("stay in their order when somebody who can't read them all saves the view, and next to their neighbours when they move one", async () => {
+    const area = await column(sprints, "Project", "relation", { databaseId: projects });
+    const [four, five] = [await add(sprints, "Sprint 4"), await add(sprints, "Sprint 5")];
+    for (const id of [s.one, s.three, five]) ok(await owner.patch(`/api/databases/${sprints}/rows/${id}`, { values: { [area.id]: [p.web] } }));
+    usePartialDatabases();
+    ok(await owner.put(`/api/databases/${sprints}/properties/${area.id}/meaning`, { single: true }));
+    setAccessColumn(app.db, await owner.id(), sprints, area.id);
+    const [ada, ben] = [await guest("Ada"), await guest("Ben")];
+    for (const person of [ada, ben]) await give(person, tasks, "editor");
+    await give(ben, p.web, "viewer");
+
+    const groupOrder = [four, five, s.two, "", s.one, s.three];
+    await save({ groupBy: sprint.id, groupOrder, collapsedGroups: [s.two, s.one, ""] });
+    // As the app does: all settings with each save, those that are the same too.
+    const change = async (person: Client, config: ViewConfig) =>
+      ok(await person.patch(`/api/databases/${tasks}/views/${view}`, { config: { ...(await read(person)).views[0]!.config, ...config } }));
+    const now = async () => (await read()).views[0]!.config;
+    const title = (await read()).properties.find(({ type }) => type === "title")!.id;
+    for (const [person, seen] of [[ada, [""]], [ben, [five, "", s.one, s.three]]] as [Client, string[]][]) {
+      expect((await read(person)).views[0]!.config.groupOrder).toEqual(seen);
+      for (const direction of ["asc", "desc"] as const) {
+        await change(person, { sorts: [{ propertyId: title, direction }] });
+        expect(await now()).toMatchObject({ groupOrder, collapsedGroups: [s.two, s.one, ""], sorts: [{ direction }] });
+      }
+    }
+    // Sprint 3 goes before "No sprint". Sprint 2 stays behind Sprint 5, and Sprint 4 first.
+    await change(ben, { groupOrder: [five, s.three, "", s.one] });
+    expect((await now()).groupOrder).toEqual([four, five, s.two, s.three, "", s.one]);
+    // One that is moved takes the hidden ones behind it along.
+    await change(ben, { groupOrder: [s.three, "", s.one, five] });
+    expect((await now()).groupOrder).toEqual([four, s.three, "", s.one, five, s.two]);
   });
 });
 
