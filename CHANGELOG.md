@@ -8,6 +8,18 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
+- **Keys for items**: An ID column can number by project, so items are called WEB-12 or APP-3. Search finds an item by its key, `/item/WEB-12` in the address bar opens it, and an item that moved to another project is still found by its old key.
+- **Links between items**: Besides sub-items and dependencies, items can now be linked as duplicates or as related. An item's page lists all its links under "Links", where you add an existing item or make a new one, and a mark shows which items are still blocked. Switch on the kinds you need under "Organise rows" in the database's menu.
+- **Pages and options that fit each project**: "Customise page" puts an item's properties in your order and into sections, and shows some of them only for certain projects or types. A select or status column can offer some of its options for certain projects only.
+- **Boards by sprint, and your own order**: Group a board by a relation, such as sprints or projects, and drag cards between the columns. Empty sprints can be columns too; on a board you already have, choose "All, empty ones too" in its "Group" menu. In views without a sort, you put cards and rows in order by hand, and everybody sees that order.
+- **All of this on the iPad** (iPad): Keys, links, customised pages, boards and columns work in the app, also offline. A few settings, such as "Organise rows" and numbering by project, need a connection. A database you have open now follows what others change within seconds.
+- **Typing is kept in more cases**: Your last words stay when you close a page at once, and are sent when you open it again in the same browser. Your cursor stays in place when somebody else types before it, and synced blocks take typing without a connection.
+- **Sharing gives away less**: Somebody with one shared page now sees only the people of that page, no longer everybody in the space. Links hide the titles of pages the reader may not see, and public pages and buttons leave out what the person behind them can't read.
+
+[All changes in 0.5.0](https://github.com/tinkerlyn/nibloft/releases/tag/v0.5.0)
+
 ## [0.4.0] - 2026-12-27
 
 - **Pages open faster**: The app downloads much less when it starts. Rest the pointer on a link and the page starts loading before you click, and going back to a Document you just left shows it at once. PDFs, Notebooks and Whiteboards open without a loading flash.
