@@ -17,6 +17,14 @@ export function equalValue(a: FieldValue | undefined, b: FieldValue | undefined)
   return Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((key) => equalValue(a[key], b[key]));
 }
 
+const live = (value: FieldValue | undefined, gone: readonly string[]) =>
+  value === null || Array.isArray(value) ? (value ?? []).filter((entry) => !gone.includes(entry as string)) : value;
+
+/** Whether a cell is still as an edit saw it. Linked rows that went to the trash since stay linked, and change nothing. */
+export function stillAsSeen(seen: FieldValue | undefined, { value, trashed }: MobileCommandTarget["fields"][string]): boolean {
+  return equalValue(seen, value) || (!!trashed?.length && equalValue(live(seen, trashed), live(value, trashed)));
+}
+
 export function projectedFields(frames: MobileCatalogEntry[], id: string): FieldValues {
   const page = frames.find((entry) => entry.type === "page" && entry.id === id);
   if (page?.type !== "page") return {};

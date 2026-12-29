@@ -1,10 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { openBlockers, type DatabaseData, type DatabaseProperty, type DatabaseRow, type MobileDatabaseFrame, type PageRole } from "@nibloft/shared";
 import { arrangePage } from "@nibloft/shared/page-arrangement";
+import { eq } from "drizzle-orm";
 import fastify, { type FastifyInstance, type LightMyRequestResponse } from "fastify";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { timeOrderedId } from "../src/audit.js";
 import { mobileGeneration } from "../src/mobile/commands/generation.js";
+import { listProperties } from "../src/databases.js";
+import { pages } from "../src/db/schema.js";
+import { linkWrites } from "../src/link-writes.js";
 import { getPageRole } from "../src/permissions.js";
 import { Client, makeApp, usePartialDatabases } from "./helpers.js";
 import { collect, deviceDatabase, responsePage } from "./mobile-database-fixture.js";
@@ -776,6 +780,77 @@ describe.each([
       }
       if (on) expect(await found("S", page.alone)).toEqual([[], false]);
       expect((await toLink("S", page.inA)).statusCode).toBe(on ? 200 : 404);
+    });
+
+    it("are refused alike when written, as lists and one by one, whether the item named is hidden, linked or invented", async () => {
+      const { page, column } = tracker;
+      for (const [account, row] of [
+        ["E", page.inA],
+        ["H", page.inA],
+        ["S", page.alone],
+      ] as const) {
+        const before = app.db.select({ props: pages.props }).from(pages).where(eq(pages.id, row)).get();
+        const answers = [];
+        for (const id of [page.plain, page.inB, page.none, randomUUID()])
+          for (const input of [[id], { add: [id] }, { remove: [id] }, { add: [id], remove: [page.inB] }]) {
+            const { statusCode, body } = await searched(tracker, account).patch(`/api/databases/${page.items}/rows/${row}`, { values: { [column.blockedBy]: input } });
+            answers.push(`${statusCode} ${body}`);
+          }
+        expect(new Set(answers).size, account).toBe(1);
+        expect(answers[0]).toMatch(/^404 /);
+        expect(app.db.select({ props: pages.props }).from(pages).where(eq(pages.id, row)).get()).toEqual(before);
+      }
+    });
+
+    it("keep the hidden ones whatever somebody who isn't sent them writes, and a refusal says nothing of them", async () => {
+      const { page, column, ids } = tracker;
+      if (!on) return;
+      const properties = listProperties(app.db, page.items);
+      const prop = properties.find(({ id }) => id === column.blockedBy)!;
+      const stored = app.db.select({ props: pages.props }).from(pages).where(eq(pages.id, page.inA)).get()!.props as Record<string, string[]>;
+      const cell = stored[prop.id]!;
+      const hidden = cell.filter((id) => id !== page.plain);
+      expect(hidden.length).toBeGreaterThan(0);
+      const written = (input: unknown, value = cell) => {
+        const { check, settle } = linkWrites(app.db, ids.E, [prop], { [prop.id]: value }, { [prop.id]: input });
+        const values: Record<string, unknown> = {};
+        settle(values as never);
+        return { check: check[prop.id], cell: values[prop.id] };
+      };
+      for (const input of [null, [], { remove: [page.plain] }]) expect(written(input)).toEqual({ check: [], cell: hidden });
+      // One they weren't sent isn't taken out by naming it, and is checked like an unknown one when added.
+      expect(written({ remove: hidden })).toEqual({ check: [], cell });
+      expect(written({ add: [hidden[0]] })).toEqual({ check: [hidden[0]], cell });
+      expect(written([page.moved])).toEqual({ check: [page.moved], cell: expect.arrayContaining([...hidden, page.moved]) });
+      expect(written({ add: [page.moved] }).cell).toEqual([...cell, page.moved]);
+    });
+
+    it("are in the iPad's signed bases as in its copy", async () => {
+      const { page, column } = tracker;
+      const relations = [column.sprint, column.parent, column.children, column.blockedBy];
+      for (const [account, row] of [
+        ["E", page.inA],
+        ["S", page.alone],
+      ] as const) {
+        const headers = await tracker.device(account);
+        const { values } = ok(await tracker.rowOf(account, row)).row;
+        const path = "/api/mobile/v1/commands/revisions";
+        const answers = [
+          await app.inject({ method: "GET", url: `${path}?id=${row}`, headers }),
+          await app.inject({ method: "GET", url: `${path}?id=${row}&trashedLinks=1`, headers }),
+          await app.inject({ method: "POST", url: `${path}/batch`, headers, payload: { items: [{ id: row }], trashedLinks: true } }),
+        ];
+        for (const answer of answers) {
+          const { fields, results } = ok(answer);
+          for (const id of relations) {
+            // Which columns there are is the line of all of the device's commands.
+            const field = (fields ?? results[0].target.fields)[`p:${id}`];
+            withoutTrace(tracker, JSON.stringify(field), `${account}: bases`);
+            expect(field.value).toEqual(values[id] ?? null);
+            expect(field).not.toHaveProperty("trashed");
+          }
+        }
+      }
     });
   });
 

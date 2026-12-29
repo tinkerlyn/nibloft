@@ -59,6 +59,7 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     const current = operations();
     return current !== unverified && current?.commands?.exactCellBases === true;
   };
+  const trashedLinks = () => operations()?.commands?.linkChanges === true;
   const supportsFileCellUpload = () => {
     const current = operations();
     return current !== unverified && current?.assets?.fileCellUpload === true;
@@ -266,7 +267,7 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     async revisionsBatch(ids, session) {
       const reply = await request(pinned(session), "/commands/revisions/batch", {
         method: "POST",
-        body: { items: ids.map((id) => ({ id })) },
+        body: { items: ids.map((id) => ({ id })), ...(trashedLinks() && { trashedLinks: true }) },
         maxResponseBytes: MOBILE_COMMAND_REVISIONS_BATCH_MAX_BYTES + 1024,
       });
       const parsed = mobileCommandRevisionsBatchSchema.safeParse(reply);
@@ -274,7 +275,7 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
       return parsed.data;
     },
     async revisions(id, session, field) {
-      const route = id === "preferences" ? "/account/preferences" : "/commands/revisions?id=" + encodeURIComponent(id) + (field ? "&field=" + field : "");
+      const route = id === "preferences" ? "/account/preferences" : "/commands/revisions?id=" + encodeURIComponent(id) + (field ? "&field=" + field : trashedLinks() ? "&trashedLinks=1" : "");
       const target = mobileCommandRevisionSchema.safeParse(await request(pinned(session), route));
       if (!target.success || target.data.id !== id) throw new ConnectionError("malformed");
       return target.data;

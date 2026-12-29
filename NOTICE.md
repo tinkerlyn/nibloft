@@ -195,3 +195,6 @@ Newest last. Keep this list up to date with each significant change.
   menu or with the keyboard; all views without a sort show the same order, and sorted ones say what they are sorted by.
 - 2026-12-29: the iPad app shows the pages of a database's rows as they are customised on the web, also offline: the order of
   properties, sections that fold, conditions, and how many properties are hidden.
+- 2026-12-29: links between rows are added and removed one by one, so that two people linking at once don't undo each other,
+  and links to rows in the trash are kept when the cell is changed, on the web, in the iPad app, through the API and by AI
+  assistants.

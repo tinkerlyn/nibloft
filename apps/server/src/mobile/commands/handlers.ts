@@ -1,4 +1,5 @@
 import {
+  isLinkChange,
   t,
   type MobileCaptureResult,
   type MobileActionCommand,
@@ -212,8 +213,11 @@ const handlers: Handlers = {
     const base = retypedCellBases(ctx, command);
     revisions.assertIdentity(tx, id, base);
     revisions.compareCellTypes(tx, databaseId, id, base, fields);
-    const reciprocalFields = resolveRelationBases(ctx, command, edit, base);
-    const stamp = revisions.compare(tx, command, base, fields, reciprocalFields);
+    resolveRelationBases(ctx, command, edit, base);
+    // A whole list of links takes the place of the one the device has seen, and of no other. A change of links goes with any.
+    const linked = edit.properties.flatMap(({ id, type }) => (type === "relation" && Object.hasOwn(edit.values, id) ? [id] : []));
+    const [changes, exact] = [true, false].map((change) => new Set(linked.filter((id) => isLinkChange(values[id]) === change).map((id) => `p:${id}`)));
+    const stamp = revisions.compare(tx, command, base, fields, { exact, changes });
     const record = trackRelationBases(ctx, edit, before);
     writeRowEdit(tx, actor.userId, databaseId, id, edit);
     stamp();

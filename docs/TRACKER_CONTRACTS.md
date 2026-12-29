@@ -687,8 +687,9 @@ to another database writes `"all"` (`groupedBy`, in the app and for assistants).
 - The filter is evaluated on the server only, and said of the whole related database: who reads a part of it gets the
   view without the setting, and all the rows they may read.
 - A change of the grouping column takes order, folding and this setting with it (`groupedBy`).
-- A drag is one `PATCH` of the row with the cells of both groupings, from `moveToGroup`, and with its place among the
-  cards (`after` or `before`, C8.3), never a second request.
+- A drag is one `PATCH` of the row with the cells of both groupings, from `moveInput`: of a relation only the link the
+  card leaves and the one it gets (see [Writing links](#writing-links)). Its place among the cards (`after` or `before`,
+  C8.3) goes in the same request, never a second one.
 - `canMoveBetweenGroups` still says no to relations: it is what the iPad and the other layouts go by.
   `takesDroppedRows` says yes, for whoever asks for the groups.
 - *Public pages fail closed*: a related database that isn't published names no column, and a filter that can't be
@@ -727,6 +728,43 @@ the command in its queue (`effect.view.named`), never to the server.
 **Filled in by** C8.1 (`rowIds`, `@page`: done, in the lists of today), C8.5 (the iPad's menu: done), C2.3 (`$blocked`:
 done, in the lists of today), C8.2 (groups of a relation: done), C11 (`categories`), C14.1 (the tree, `any_of`, the
 migration), C14.3 and C14.5 (the editors).
+
+## Writing links
+
+**For.** Every write of a relation cell. A cell is a list of row ids, and can hold entries that its writer isn't sent: rows in
+the trash, and rows they may not read. **A write never removes those, and its answer never tells of them.**
+
+**Two forms**, for the same cell in the same place (`values` of a row):
+
+| Form | Who writes it | What it does |
+| --- | --- | --- |
+| Change: `{ add?, remove? }` (`LinkChange`, [`link-changes.ts`](../packages/shared/src/link-changes.ts)) | the web app everywhere, whoever knows what they add | Applies to the cell as it is stored. Two at once both land. |
+| List: `[ids]` or `null` | the iPad's cell editor, API scripts, assistants, CSV, automations, templates | Replaces the entries the writer is sent. The others stay, each after the entry it followed. |
+
+**On the server** both go through `linkWrites` (`link-writes.ts`), in `prepareRowEdit`, so every way of writing an existing
+row has them. It reads the cell in the turn that writes it. `cellEntries` says what somebody is sent of a cell, by
+`canReadAs`; C28.4 changes nothing here once it lets partial readers write links.
+
+- The limits and rules (500, one entry only, circles, the other side) are checked on the result. The 500 count what the
+  writer can see, and only when something is added, so that a refusal doesn't tell of the others and an overfull cell can
+  still be cut down.
+- Only rows that are newly linked are checked. A hidden or trashed one under `add` is refused like an unknown id. Under
+  `remove`, what the writer can't know of is passed over in silence, like a row that isn't linked.
+- *Trashed entries.* Who has a role on the whole related database may name one under `remove`: it goes, on both sides. In a
+  list it may still be named, since the list may be from before; leaving it out keeps it.
+- *One entry only* is the exception: a new entry takes the place of a hidden one. Refusing it would tell of the hidden
+  one, and two would break the rule. Emptying the cell keeps the hidden one.
+- Ids of rows deleted for good are dropped at the next write.
+- One write is one operation in the change record, with what was added and removed.
+
+**On the web** `writtenCell`, `joinedInput` and `changeWithout` lay a change over the cell shown, join two that wait
+offline, and take out of one what a later one decided. Never read a list, change it and write it back.
+
+**On the iPad** the cell editor writes lists, on a signed base that is the cell *as its copy has it*. So a cell with a
+trashed row can be edited, and what somebody else linked meanwhile makes the edit wait in "Changes not sent" instead of
+being lost. A row that goes to the trash is no such change: the server knows the base from before it, and the app is told
+of the trashed rows (`trashed`, asked for with `trashedLinks`). A command with `{ add, remove }` needs no base and never
+conflicts (`operations.commands.linkChanges`): C2.4 uses it.
 
 ## Device frames and commands
 

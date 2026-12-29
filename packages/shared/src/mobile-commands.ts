@@ -319,13 +319,18 @@ export const mobileDeviceCommandBatchSchema = mobileCommandBatchSchema.extend({
 });
 
 export const mobileCommandRevisionQuery = z.union([
-  z.strictObject({ id, field: z.enum(["location", "lifecycle", "icon", "cover"]).optional() }),
+  z.strictObject({ id, field: z.enum(["location", "lifecycle", "icon", "cover"]).optional(), trashedLinks: z.literal("1").optional() }),
   z.strictObject({ id, kind: z.literal("view"), databaseId: id, ...viewOwnerSchema.partial().shape }).refine(({ pageId, blockId }) => !!pageId === !!blockId),
   z.strictObject({ ...propertyTarget, kind: z.enum(["property", "rowPosition"]) }),
   z.strictObject({ id, kind: z.enum(["propertyOrder", "presentation"]) }),
 ]);
 export type MobileCommandRevisionQuery = z.infer<typeof mobileCommandRevisionQuery>;
-const fieldState = z.strictObject({ revision, value: z.json() });
+const fieldState = z.strictObject({
+  revision,
+  value: z.json(),
+  /** Of a relation cell, for a device that asks for them: linked rows in the trash. `value` leaves them out. */
+  trashed: z.array(id).optional(),
+});
 export const mobileCommandTargetSchema = z.strictObject({
   id,
   revision,
@@ -355,6 +360,8 @@ export const mobileCommandRevisionsBatchInput = z.strictObject({
     .min(1)
     .max(MOBILE_COMMAND_REVISIONS_BATCH_MAX)
     .refine((items) => new Set(items.map(({ id, field }) => JSON.stringify([id, field ?? null]))).size === items.length, "Name each selector once."),
+  /** Adds `trashed` to the relation cells that link rows in the trash (discovery `commands.linkChanges`). */
+  trashedLinks: z.literal(true).optional(),
 });
 /** What the single request would have answered for this selector: its target, or its error status, code and message. */
 export const mobileCommandRevisionsBatchResult = z.union([

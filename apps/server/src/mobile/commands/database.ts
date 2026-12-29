@@ -36,6 +36,7 @@ import { canReadAs, getRowPage, listProperties, liveRowOf, readableGroups, toPro
 import type { DbLike } from "../../db/index.js";
 import { databaseProperties, databaseViews, pages } from "../../db/schema.js";
 import { HttpError, notFound } from "../../http.js";
+import { cellEntries } from "../../link-writes.js";
 import { assertUnlocked } from "../../locks.js";
 import { savePresentation } from "../../presentations.js";
 import { storedPresentation } from "../../stored-presentation.js";
@@ -203,7 +204,7 @@ export function propertyRevisions(ctx: StateContext, databaseId: string): Mobile
   };
 }
 
-function positionState({ tx, revisions }: StateContext, { id, databaseId }: Scoped) {
+function positionState({ tx, actor, revisions }: StateContext, { id, databaseId }: Scoped) {
   const row = tx
     .select({ position: pages.position, props: pages.props, createdAt: pages.createdAt })
     .from(pages)
@@ -211,12 +212,14 @@ function positionState({ tx, revisions }: StateContext, { id, databaseId }: Scop
     .get();
   const sub = subItemProps(listProperties(tx, databaseId, MAX_PROPERTIES + 1));
   const links = sub && row?.props?.[sub.parent.id];
+  const shown = sub && links ? cellEntries(tx, sub.parent, links, canReadAs(tx, actor.userId)).shown : [];
   const version = tx.get<{ version: number }>(sql`SELECT version FROM mobile_database_row_order_fields WHERE row_id = ${id}`)?.version;
   const parent = row ? { parentId: Array.isArray(links) ? (links[0] ?? null) : null, parentPropertyId: sub?.parent.id ?? null } : null;
   return {
     sub,
     ...revisions.exact(id, ["rowPosition", databaseId], row?.createdAt.getTime() ?? 0, {
-      position: { value: row ? { position: row.position, ...parent } : null, basis: parent, version },
+      // A parent in the trash isn't on the device.
+      position: { value: row ? { position: row.position, ...parent, parentId: shown[0] ?? null } : null, basis: parent, version },
     }),
   };
 }

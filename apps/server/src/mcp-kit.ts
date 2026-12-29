@@ -47,7 +47,7 @@ export const markdown = z.string().max(2_000_000).describe("Content in Markdown:
 export const cellValues = z
   .record(z.string(), z.unknown())
   .describe(
-    'Cell values by column name: text, number, true/false, a date as {"start": "2026-11-15"} or {"start": "2026-11-15T09:00"}, an option name for a select or a status, a list of names for a multi-select, user ids for a person (see list_people), row ids for a relation; null empties a cell.',
+    'Cell values by column name: text, number, true/false, a date as {"start": "2026-11-15"} or {"start": "2026-11-15T09:00"}, an option name for a select or a status, a list of names for a multi-select, user ids for a person (see list_people), row ids for a relation; null empties a cell. In a change of a row, a relation also takes {"add": [row ids], "remove": [row ids]}, which leaves its other links as they are: prefer it to a whole list, which replaces the links you can see.',
   );
 /** Strict: a part of a condition that isn't understood would let every row through. */
 export const filterSchema = z.strictObject({

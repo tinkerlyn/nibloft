@@ -54,6 +54,33 @@ beforeEach(() => {
   vi.stubGlobal("caches", { delete: deleteCache, open: async () => ({ put }) });
 });
 
+it("keeps links changed offline as changes: two of a cell both apply, over what the server has by then", async () => {
+  stored.delete(queueKey);
+  const { claimOfflineData, flush, sendOrQueue, withQueuedRow } = await import("../src/lib/offline");
+  await claimOfflineData("alice");
+  const row = { id: "row", title: "Item", values: { links: ["a", "b"], one: ["p"] } } as unknown as DatabaseRow;
+  const path = "/databases/db/rows/row";
+  vi.stubGlobal("navigator", { onLine: false });
+  await sendOrQueue(path, { values: { links: { add: ["c"] }, one: ["q"] } });
+  await sendOrQueue(path, { values: { links: { add: ["d"], remove: ["a", "c"] }, one: { remove: ["q"] } } });
+  expect(withQueuedRow("db", row).values).toEqual({ links: ["b", "d"], one: null });
+  // Two that aren't joined, since another page was changed in between, are laid over each other in their order.
+  await sendOrQueue("/pages/other", { title: "Other" });
+  await sendOrQueue(path, { values: { links: { add: ["a"], remove: ["d"] } } });
+  expect(withQueuedRow("db", row).values.links).toEqual(["b", "a"]);
+  // Somebody else linked "z" meanwhile.
+  expect(withQueuedRow("db", { ...row, values: { ...row.values, links: ["a", "b", "z"] } }).values.links).toEqual(["b", "z", "a"]);
+
+  vi.stubGlobal("navigator", { onLine: true });
+  vi.mocked(api).mockResolvedValue(null);
+  await flush();
+  expect(vi.mocked(api).mock.calls.filter(([to]) => to === path).map(([, options]) => (options as { body: object }).body)).toEqual([
+    { values: { links: { add: ["d"], remove: ["a", "c"] }, one: null } },
+    { values: { links: { add: ["a"], remove: ["d"] } } },
+  ]);
+  expect(changes()).toEqual([]);
+});
+
 describe("an edit made right before the page is closed", () => {
   it("is in this browser at once, and sent when the app is opened again", async () => {
     const lib = await import("../src/lib/offline");

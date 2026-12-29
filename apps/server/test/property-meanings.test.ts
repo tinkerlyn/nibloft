@@ -1,7 +1,7 @@
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { DatabaseData, DatabaseProperty } from "@nibloft/shared";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { databaseProperties, pages } from "../src/db/schema.js";
@@ -397,20 +397,29 @@ describe("switching one entry only on", () => {
     expectOneProjectEach();
   });
 
-  it("takes an item out of a project that was in the trash when the item left it", async () => {
-    const [moved, dropped] = [await addRow(tasks, "Planter", { [project]: [garden] }), await addRow(tasks, "Semer", { [project]: [garden] })];
+  it("takes an item out of a project that was in the trash when the item got another one", async () => {
+    const [moved, emptied, left] = [
+      await addRow(tasks, "Planter", { [project]: [garden] }),
+      await addRow(tasks, "Semer", { [project]: [garden] }),
+      await addRow(tasks, "Arroser", { [project]: [garden] }),
+    ];
     ok(await boris.delete(`/api/pages/${garden}`));
-    // Without the limit, the list of a project in the trash stays as it is.
+    // Without the limit, the links to a project in the trash stay as they are.
     ok(await patchRow(tasks, moved, { [project]: [house] }));
-    ok(await patchRow(tasks, dropped, { [project]: null }));
-    expect(itemsOf(garden)).toEqual(expect.arrayContaining([moved, dropped]));
+    ok(await patchRow(tasks, emptied, { [project]: null }));
+    // Up to 0.4.0 the item lost its side of the link, and the project in the trash kept the other.
+    app.db.update(pages).set({ props: sql`json_remove(${pages.props}, ${`$."${project}"`})` }).where(eq(pages.id, left)).run();
+    expect(itemsOf(garden)).toEqual(expect.arrayContaining([moved, emptied, left]));
     // Each has one project at most that is not in the trash, so there is nothing to ask.
     ok(await setMeaning(tasks, project, { single: true }));
     ok(await boris.post(`/api/pages/${garden}/restore`));
     expect(projectOf(moved)).toEqual([house]);
     expect(itemsOf(house)).toContain(moved);
-    expect(projectOf(dropped)).toEqual([]);
-    for (const id of [moved, dropped]) expect(itemsOf(garden)).not.toContain(id);
+    expect(projectOf(left)).toEqual([]);
+    for (const id of [moved, left]) expect(itemsOf(garden)).not.toContain(id);
+    // Nobody took this one out of the project: it wasn't there to be seen when the cell was emptied.
+    expect(projectOf(emptied)).toEqual([garden]);
+    expect(itemsOf(garden)).toContain(emptied);
     expectOneProjectEach();
   });
 

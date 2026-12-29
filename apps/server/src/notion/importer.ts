@@ -30,10 +30,11 @@ import { imageExtension } from "../images.js";
 import { iconsDir, saveCustomIcon } from "../routes/icons.js";
 import { fileStore } from "../files.js";
 import { writeContent, type Collab, type ProseMirrorNode } from "../collab.js";
-import { checkFormula, listProperties, syncTwin } from "../databases.js";
+import { canReadAs, checkFormula, listProperties, syncTwin } from "../databases.js";
 import { HttpError, notFound } from "../http.js";
 import { rowKeyText } from "@nibloft/shared/row-keys";
 import { fitLinks } from "../link-kinds.js";
+import { keepUnseen } from "../link-writes.js";
 import { dropTakenNumbers, dropUnfitKeys, reserveKeyNumbers, reserveNumbers, settleKeys } from "../item-keys.js";
 import { mayWishKeys, takeKey } from "../wished-keys.js";
 import { spaceMoveRefusal } from "../page-editing.js";
@@ -734,10 +735,17 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
           const taken = dropTakenNumbers(tx, dbId, row.id, kept);
           // Kinds of links have two complete sides, and Notion may know only one of them, or none.
           const kinds = linkColumns(tx, dbId);
-          const before = kinds.length ? cellsOf(tx, row.id) : {};
+          const before = cellsOf(tx, row.id);
           const imported = new Set([...cols.values()].map((p) => p.id));
           for (const { id } of kinds) if (!imported.has(id) && before[id]) kept[id] = before[id];
           for (const { prop, target } of fitLinks(tx, dbId, row.id, kinds, before, kept)) refusedLinks.push({ id, dbId, prop, to: target });
+          // Rows linked here that are in the trash stay linked: Notion can't know of them.
+          const canRead = canReadAs(tx, o.userId);
+          for (const prop of cols.values()) {
+            if (prop.type !== "relation" || !before[prop.id]) continue;
+            const cell = keepUnseen(tx, prop, before[prop.id], (kept[prop.id] as string[] | undefined) ?? [], canRead);
+            if (cell.length) kept[prop.id] = cell;
+          }
           const unfit = dropUnfitKeys(tx, dbId, row.id, kept);
           tx.update(pages).set({ props: kept }).where(eq(pages.id, row.id)).run();
           if (keys.length && mayWishKeys(tx, o.userId, dbId))

@@ -6,6 +6,7 @@ import type { FormulaResult } from "./formula.js";
 import { relatedGroupsSchema, VIEW_FILTER_MAX_ROWS, VIEW_TYPES, viewFilters, viewFilterSchema, viewSortSchema, type GroupAxis, type RelatedGroups, type ViewFilter, type ViewSort, type ViewType } from "./views.js";
 import { t } from "./i18n/index.js";
 import { buttonConfigSchema } from "./buttons.js";
+import { MAX_LINKED_ROWS } from "./link-changes.js";
 import { propertyMeaningSettingsSchema, statusGroupOf } from "./property-meanings.js";
 import type { RowKeys } from "./row-keys.js";
 export { statusGroupOf };
@@ -167,9 +168,6 @@ export function defaultPropertyConfig(type: PropertyType): PropertyConfig {
       return {};
   }
 }
-
-/** The most rows a relation cell takes when it is written. */
-export const MAX_LINKED_ROWS = 500;
 
 export interface DatabaseProperty {
   id: string;

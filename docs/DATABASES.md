@@ -140,6 +140,14 @@ the person in charge of a task or the project it belongs to.
   `PUT /api/databases/:id/properties/:propertyId/meaning` with `{ "single": true }`, and `"keep": "first"` to keep the
   first entries; an ordinary change of the column leaves it as it is.
 
+## Links and the trash
+
+A row in the trash isn't shown in the cells that link it, and its links stay as they are: once it is restored, both sides
+have them again, whatever else was changed in those cells meanwhile. Two people can link rows in the same cell at the same
+moment, and both links are kept.
+
+In a column with one entry only, choosing another row replaces one in the trash too.
+
 ## Bringing keys from another tracker
 
 New rows can keep the keys they had elsewhere, such as `WEB-7`, if you have full rights on the whole database.

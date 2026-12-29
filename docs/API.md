@@ -241,12 +241,38 @@ permission to write are omitted from the new row.
 | `select`, `status` | `"Done"` (option name or id) |
 | `multi_select` | `["Urgent", "Home"]` |
 | `person` | `["<user id>"]` |
-| `relation` | `["<row id>"]` |
+| `relation` | `["<row id>"]`, or in a change of a row `{ "add": ["<row id>"], "remove": ["<row id>"] }`: see [Links](#links) |
 | `file` | `[{ "id": "<attachment id>", "name": "bill.pdf" }]` |
 | `created_time`, `last_edited_time`, `created_by`, `last_edited_by`, `unique_id`, `rollup`, `formula` | Read only. |
 
 Rows read back have `values` keyed by column **id**, with option ids: `GET /api/databases/:id` (or the query's
 `properties`) gives the names.
+
+#### Links
+
+A change of an existing row can say which links to add and which to take out, instead of naming the whole list:
+
+```json
+{ "values": { "Sprint": { "add": ["<row id>"], "remove": ["<row id>"] } } }
+```
+
+Prefer it when somebody else, or another script, may link rows at the same time: two such changes both apply, while a list
+replaces the links as they were when you read them.
+
+- The other links stay, in their order, and new ones come last. `add` or `remove` can be left out.
+- Adding a row that is linked already, or taking out one that isn't, changes nothing and is no error. A row under both is
+  linked, as the last one.
+- `add` takes 500 rows at most and `remove` 5,000. The rules hold for the result: at most 500 links once you add one, one
+  entry only, no circles, both sides.
+- A new row takes a list only.
+
+A list (`["<row id>"]`, `[]` or `null`) replaces the links **you can see**. A cell can have others: to rows in the trash,
+which come back with their links, and to rows you can't read. Those stay whatever list you write, and no answer mentions
+them. Two consequences:
+
+- To take out a link whose row went to the trash since you read it, name it under `remove`. A list that still names such a
+  row is accepted, and the link stays. A row in the trash can't be newly linked: it is refused like one that doesn't exist.
+- Where a column takes one entry only, the row you choose takes the place of whatever was there.
 
 An ID column holds a number. Where it counts by project ("Number per"), a row has its key as well, in `keys` by column
 id: `"keys": { "<column id>": "WEB-12" }`. Rows in `related` have theirs too. A row that exists keeps its key: only a new
