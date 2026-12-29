@@ -118,7 +118,11 @@ function viewState({ tx, actor, revisions }: StateContext, target: ViewTarget, w
   // unless the view is grouped anew.
   const kept = stored && config ? narrowedGroups(properties, stored.config, config, canRead) : new Set<string>();
   const lost = new Set(kept);
-  for (const [axis, { order, collapsed }] of Object.entries(GROUP_SETTINGS)) if (!written.includes(axis)) for (const list of [order, collapsed]) lost.delete(list);
+  for (const [axis, { order, collapsed, related }] of Object.entries(GROUP_SETTINGS)) {
+    if (!written.includes(axis)) for (const list of [order, collapsed]) lost.delete(list);
+    // A new grouping can come alone, from somebody who sees nothing in the settings that go with the old one.
+    if ([order, collapsed, related].some((setting) => kept.has(setting))) lost.add(axis);
+  }
   const field = (name: string, value: unknown) => ({
     value: asValue(value),
     version: versions.get(name),

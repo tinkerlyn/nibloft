@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  GROUP_SETTINGS,
   groupRows,
   moveToGroup,
   subItemProps,
@@ -419,6 +420,53 @@ describe("the groups a view puts in order and folds", () => {
     await save(board);
     expect(await device.remove(await device.seen())).toMatchObject({ outcome: "applied" });
     expect(await storedConfig()).toBeUndefined();
+  });
+
+  it.each(["groupBy", "subGroupBy"] as const)("ask before a new grouping that comes alone, when others grouped by something else and back and changed a hidden part (%s)", async (axis) => {
+    const device = await partReader(false);
+    const { order, collapsed, related } = GROUP_SETTINGS[axis];
+    const rest = axis === "groupBy" ? {} : { groupBy: project.id };
+    const amount = await column(tasks, "Amount", "number");
+    for (const [before, after] of [
+      [{ [order]: [s.two, s.three] }, { [order]: [s.three, s.two] }],
+      [{ [collapsed]: [s.two] }, { [collapsed]: [s.three] }],
+      [{ [related]: where("open") }, { [related]: where("closed") }],
+    ]) {
+      const board = { ...rest, [axis]: sprint.id };
+      await save({ ...board, ...before });
+      const seen = await device.seen();
+      await save({ ...rest, [axis]: amount.id });
+      await save({ ...board, ...after });
+      expect((await device.seen()).fields.view!.value).toEqual(seen.fields.view!.value);
+      expect(await device.change(seen, { [axis]: amount.id })).toMatchObject({ outcome: "conflicted" });
+      expect(await storedConfig()).toEqual({ ...board, ...after });
+      expect(await device.change(await device.seen(), { [axis]: amount.id })).toMatchObject({ outcome: "applied" });
+      // Nothing of it is hidden: grouped by something else and back is as it was.
+      await save(board);
+      const plain = await device.seen();
+      await save({ ...rest, [axis]: amount.id });
+      await save(board);
+      expect(await device.change(plain, { [axis]: amount.id })).toMatchObject({ outcome: "applied" });
+    }
+  });
+
+  it("ask before a view goes, or its order with a new grouping, when others changed options that are only for projects somebody can't read", async () => {
+    const forApp = { propertyId: project.id, isAnyOf: [p.app] };
+    const stage = await column(tasks, "Stage", "select", {
+      options: [{ id: "all", name: "For all" }, ...["one", "two"].map((id) => ({ id, name: `Secret ${id}`, when: forApp }))],
+    });
+    const device = await partReader(false);
+    const board = { groupBy: stage.id, groupOrder: ["one", "two", "all"], collapsedGroups: ["one"] };
+    for (const change of [{ groupOrder: ["two", "one", "all"] }, { collapsedGroups: ["two"] }]) {
+      await save(board);
+      const seen = await device.seen();
+      expect([seen.fields["config:groupOrder"]!.value, seen.fields["config:collapsedGroups"]!.value]).toEqual([{ value: ["all"] }, { value: [] }]);
+      await save({ ...board, ...change });
+      expect(await device.remove(seen)).toMatchObject({ outcome: "conflicted" });
+      expect(await device.change(seen, { groupBy: sprint.id, groupOrder: [], collapsedGroups: [] })).toMatchObject({ outcome: "conflicted" });
+      expect(await storedConfig()).toEqual({ ...board, ...change });
+    }
+    expect(await device.remove(await device.seen())).toMatchObject({ outcome: "applied" });
   });
 
   it("ask nobody who reads them all about a view that is again as it was, also with a row in the trash", async () => {
