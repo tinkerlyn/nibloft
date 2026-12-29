@@ -64,7 +64,7 @@ A field in `base` takes the revision string from the last observed value or `{ c
 | `page.rename` | `id`, `title` | `title` |
 | `page.move` | `id`, `parentId`, optional `workspaceId`, optional sibling `index` | `location` |
 | `row.create` | `id`, `databaseId`, optional `title`, `pageType`, initial `values`, `links` and `after` | `{}` |
-| `row.setCells` | `id`, `databaseId`, `values` by column ID, optional `exactBases: true`, optional place `after` (a row ID, or null for before all rows) or `before` (a row ID). `values` is nonempty unless there is a place | One `p:<columnId>` for each supplied value, none for the place |
+| `row.setCells` | `id`, `databaseId`, `values` by column ID, optional `exactBases: true`, optional place `after` (a row ID, or null for before all rows) or `before` (a row ID). `values` is nonempty unless there is a place | One `p:<columnId>` for each supplied value, none for the place or for a [change of links](#links) |
 | `inbox.capture` | New `id` and the browser capture fields `text`, `title`, `url`, `now` | `{}` |
 
 | Sidebar command | Payload | Base | Browser route |
@@ -186,7 +186,7 @@ A rename or move requires the exact current title or location revision, whether 
 
 For `row.setCells`, a `{ commandId }` base must resolve to the current field revision. A stale dependency conflicts on that field regardless of the UUID timestamp. A prerequisite applied earlier in the same batch can supply a current revision. A replay returns the original terminal receipt. Discovery advertises this behavior as `operations.commands.exactCellDependencies`.
 
-On first delivery, a two-way relation edit requires the exact revision even when an older client omitted `exactBases`. The server identifies reciprocal properties from the live schema after checking for a saved receipt. A lost reply can therefore replay its original receipt without changing a newer browser value. Other directly signed cells use the timestamp comparison by default.
+On first delivery, an edit of a relation requires the exact revision even when an older client omitted `exactBases`. The server identifies relations from the live schema after checking for a saved receipt. A lost reply can therefore replay its original receipt without changing a newer browser value. Other directly signed cells use the timestamp comparison by default.
 
 When discovery advertises `operations.commands.exactCellBases`, a `row.setCells` command can set `payload.exactBases` to true to require an exact comparison for every supplied cell. The iPad requests this check for signed bases left after skipping matching cells, for edits that depend on a skipped cell’s signed revision, and for direct signed edits to a two-way relation. A concurrent change then conflicts even if the device clock is ahead.
 
@@ -199,6 +199,15 @@ A target that is in Trash, in another database, unreadable, unknown or the row i
 cells are not applied either: send them again in a new command without the place, or with another row to go beside.
 Once a device's copy of the database has the new order, `settledCommands` names the command. Until then, lay the place over the
 copy with `withRowPlaced` from `@nibloft/shared`.
+
+### Links
+
+The value and the revision of a relation cell are those of the cell as the device's copy has it, without linked rows that are in the trash or that the account can't read. A list written on that base replaces the entries the device has seen, and the server keeps the others. If a linked row goes to the trash after the base was read, the base is still good; if one comes back, or somebody links or unlinks a row, the edit conflicts.
+
+When discovery advertises `operations.commands.linkChanges`:
+
+- A value of a relation in `row.setCells` can be `{ "add": […], "remove": […] }`, the [same as in the API](../../../../../docs/API.md#links). It applies to the cell as it is on arrival, needs no base and never conflicts. Supply none for it.
+- `GET /commands/revisions?id=<row-id>&trashedLinks=1`, and `"trashedLinks": true` in the batched request, add `trashed` to the relation fields that link rows in the trash: their ids, for an account that can read the whole related database. The iPad compares its base without them, so that an edit made offline before a linked row went to the trash is still sent.
 
 With `operations.assets.fileCellUpload`, a `row.setCells` command for one Files cell can also supply
 `payload.fileUploadId` from a [private device preparation](../assets/README.md#files-cells). Include the

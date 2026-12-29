@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { placeOf, t, withRowPlaced, type CellValue, type DatabaseData, type DatabaseRow, type PageDetail } from "@nibloft/shared";
+import { joinedInput, placeOf, t, withRowPlaced, writtenCell, type CellInput, type DatabaseData, type DatabaseRow, type PageDetail } from "@nibloft/shared";
 import { api, ApiError, apiWithSource, clearApiCooldowns, isOfflineError, isOnline } from "./api";
 import { randomId } from "./browser";
 import {
@@ -37,7 +37,8 @@ import {
 /**
  * Changes made while the server can't be reached: database cells and page settings (title, icon, width).
  * They are kept in this browser, shown at once, and sent in order when the connection comes back.
- * Each one overwrites the value on the server: the last change of a cell wins.
+ * Each one overwrites the value on the server: the last change of a cell wins. Links are added and removed one by one, so
+ * that those somebody else made meanwhile stay.
  * Page content doesn't go through here: it is a Yjs document, kept on the device and merged by the editor.
  */
 const USER_KEY = "nibloft-offline-user";
@@ -240,6 +241,12 @@ function withoutPlace({ after: _after, before: _before, ...body }: Record<string
   return Object.keys((body.values as object | undefined) ?? {}).length ? body : null;
 }
 
+type Cells = Record<string, CellInput>;
+const joined = (first: Cells, second: Cells): Cells => ({
+  ...first,
+  ...Object.fromEntries(Object.entries(second).map(([propId, input]) => [propId, joinedInput(first[propId], input)])),
+});
+
 function enqueue(owner: string, change: Omit<QueuedChange, "id">) {
   const journal = readJournal(owner);
   if (isHeld(journal, change.path)) throw accessDenied();
@@ -247,7 +254,7 @@ function enqueue(owner: string, change: Omit<QueuedChange, "id">) {
   const last = changes.at(-1);
   // Keep the entry stable while it may be in flight.
   if (last && !flushing && !last.refusal && !change.refusal && last.path === change.path && last.pluginId === change.pluginId) {
-    const values = last.body.values && change.body.values ? { values: { ...(last.body.values as object), ...(change.body.values as object) } } : {};
+    const values = last.body.values && change.body.values ? { values: joined(last.body.values as Cells, change.body.values as Cells) } : {};
     // A row has one place: a later one takes that of the earlier one, whichever row either of them names.
     const { after, before, ...rest } = last.body;
     const earlier = placeOf(change.body) ? {} : placeOf({ after, before } as Body);
@@ -544,12 +551,12 @@ export function startOfflineSync() {
   void flush();
 }
 
-/** Queued values of a row, by property. */
-function queuedValues(changes: QueuedChange[], databaseId: string, rowId: string): Record<string, CellValue> | null {
-  let out: Record<string, CellValue> | null = null;
+/** What is queued for the cells of a row, by property. */
+function queuedValues(changes: QueuedChange[], databaseId: string, rowId: string): Cells | null {
+  let out: Cells | null = null;
   for (const c of changes) {
     const m = ROW_PATH.exec(c.path);
-    if (m && m[1] === databaseId && m[2] === rowId) out = { ...(out ?? {}), ...(c.body.values as Record<string, CellValue>) };
+    if (m && m[1] === databaseId && m[2] === rowId) out = joined(out ?? {}, c.body.values as Cells);
   }
   return out;
 }
@@ -563,7 +570,8 @@ function overlayRow(changes: QueuedChange[], databaseId: string, row: DatabaseRo
   const values = queuedValues(changes, databaseId, row.id);
   if (!values) return row;
   const title = titleProp && titleProp in values ? String(values[titleProp] ?? "") : row.title;
-  return { ...row, title, values: { ...row.values, ...values } };
+  const cells = Object.fromEntries(Object.entries(values).map(([propId, input]) => [propId, writtenCell(row.values[propId], input)]));
+  return { ...row, title, values: { ...row.values, ...cells } };
 }
 
 /** A database with the cell changes still waiting for the server. */

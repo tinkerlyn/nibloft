@@ -28,7 +28,7 @@ import { createCommandStore } from "./store.js";
 export const mobileArea: MobileArea = {
   describe: () => ({ operations: { commands: {
     pages: true, rows: true, offlineNotebook: true, offlineFile: true, sidebar: true, inboxCapture: true, views: true, properties: true, rowOrder: true,
-    deletePermanently: true, setIcon: true, setCover: true, duplicateRow: true, exactCellDependencies: true, exactCellBases: true, revisionsBatch: true, rowPlace: true,
+    deletePermanently: true, setIcon: true, setCover: true, duplicateRow: true, exactCellDependencies: true, exactCellBases: true, revisionsBatch: true, rowPlace: true, linkChanges: true,
     galleryCreate: true, galleryPlacement: true, galleryBlueprintVersion: GALLERY_BLUEPRINT_VERSION,
   } } }),
   routes: async (app) => {
@@ -86,7 +86,7 @@ export const mobileArea: MobileArea = {
           const actor = { userId: user.id, sessionId, incarnation };
           const revisions = createRevisions(actor, app.config.appSecret);
           if ("kind" in query) return { incarnation, ...databaseCommandRevision({ tx, actor, revisions }, query) };
-          return { incarnation, ...pageRevision(tx, user.id, revisions, query) };
+          return { incarnation, ...pageRevision(tx, user.id, revisions, query, !!query.trashedLinks) };
         });
       },
     );
@@ -115,7 +115,7 @@ export const mobileArea: MobileArea = {
       },
       async (req, reply) => {
         reply.header("cache-control", "no-store");
-        const { items } = parseBody(mobileCommandRevisionsBatchInput, req.body);
+        const { items, trashedLinks } = parseBody(mobileCommandRevisionsBatchInput, req.body);
         const sessionId = req.mobilePrincipal!.sessionId;
         const retryAfter = itemBudget.wait(sessionId, items.length);
         if (retryAfter) {
@@ -133,7 +133,7 @@ export const mobileArea: MobileArea = {
           let size = Buffer.byteLength(head) + 2;
           const results: string[] = [];
           for (const item of items) {
-            const result = JSON.stringify(batchResult(() => pageRevision(tx, user.id, revisions, item)));
+            const result = JSON.stringify(batchResult(() => pageRevision(tx, user.id, revisions, item, trashedLinks)));
             size += Buffer.byteLength(result) + (results.length ? 1 : 0);
             if (size > MOBILE_COMMAND_REVISIONS_BATCH_MAX_BYTES) throw new HttpError(400, "batch_too_large", t("error.requestTooLarge"));
             results.push(result);

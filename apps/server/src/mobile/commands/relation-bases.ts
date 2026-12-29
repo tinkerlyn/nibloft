@@ -86,7 +86,6 @@ export function resolveRelationBases(ctx: CommandContext, command: Extract<Mobil
     const draft = links(command.payload.values[field.slice(2)]);
     if (cell.backlinks.every(([row, present]) => draft.includes(row) === present)) base[field] = cell.revision;
   }
-  return new Set(refs.map(({ field }) => field));
 }
 
 /** Check both ends of each revision transition around the actual twin write.

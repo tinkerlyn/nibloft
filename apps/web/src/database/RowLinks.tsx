@@ -56,9 +56,9 @@ export function RowLinks({ databaseId, data, locked, template = false }: { datab
   };
   const actions: LinkActions = {
     link: async (role, target, status) => {
-      const { column, linked } = ids(role);
+      const { column } = ids(role);
       nameChosen(qc, databaseId, row.id, databaseId, target);
-      await write({ rowId: row.id, propId: column.id, value: holdsOne(column) ? [target.id] : [...linked.filter((id) => id !== target.id), target.id] });
+      await write({ rowId: row.id, propId: column.id, value: holdsOne(column) ? [target.id] : { add: [target.id] } });
       setSaid(t("links.linked", { name: keyedTitle(target), kind: t(`links.${role}`) }));
       await setStatus(status);
     },
@@ -87,9 +87,8 @@ export function RowLinks({ databaseId, data, locked, template = false }: { datab
     const buttons = [...(section.current?.querySelectorAll<HTMLElement>("[data-unlink]") ?? [])];
     const at = buttons.findIndex((el) => el.dataset.unlink === `${group.role}-${target.id}`);
     (buttons[at + 1] ?? buttons[at - 1] ?? linkButton.current)?.focus();
-    const { linked } = ids(group.role);
     setSaid(t("links.removed", { name: keyedTitle(target), kind: t(`links.${group.role}`) }));
-    void write({ rowId: row.id, propId: group.column.id, value: linked.filter((id) => id !== target.id) }).catch(() => setSaid(""));
+    void write({ rowId: row.id, propId: group.column.id, value: { remove: [target.id] } }).catch(() => setSaid(""));
   };
   const close = () => {
     open?.from.focus();

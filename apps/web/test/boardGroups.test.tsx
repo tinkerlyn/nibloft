@@ -186,10 +186,11 @@ describe("a board by a relation", () => {
   });
 
   it("changes the sprint of a card dragged to another column, and empties it", () => {
+    // One sprint only: the new one takes the place of the old. Of several, only the links that change are written.
     drag("A", ["s12"], ["s13"]);
     expect(updateCell).toHaveBeenLastCalledWith({ rowId: "A", values: { sprint: ["s13"] } });
     drag("A", ["s12"], [""]);
-    expect(updateCell).toHaveBeenLastCalledWith({ rowId: "A", values: { sprint: [] }, place: { after: "C" } });
+    expect(updateCell).toHaveBeenLastCalledWith({ rowId: "A", values: { sprint: { remove: ["s12"] } }, place: { after: "C" } });
     drag("C", [""], ["s13"]);
     expect(updateCell).toHaveBeenLastCalledWith({ rowId: "C", values: { sprint: ["s13"] } });
     updateCell.mockClear();
@@ -207,10 +208,10 @@ describe("a board by a relation", () => {
       ["", []],
     ]);
     drag("A", ["s12", "web"], ["s13", "api"]);
-    expect(updateCell.mock.calls).toEqual([[{ rowId: "A", values: { sprint: ["s13"], areas: ["app", "api"] } }]]);
+    expect(updateCell.mock.calls).toEqual([[{ rowId: "A", values: { sprint: ["s13"], areas: { add: ["api"], remove: ["web"] } } }]]);
     updateCell.mockClear();
     drag("A", ["s12", "web"], ["s12", "api"]);
-    expect(updateCell.mock.calls).toEqual([[{ rowId: "A", values: { areas: ["app", "api"] } }]]);
+    expect(updateCell.mock.calls).toEqual([[{ rowId: "A", values: { areas: { add: ["api"], remove: ["web"] } } }]]);
   });
 
   it("gives a new card its column and its row of columns", () => {
@@ -468,7 +469,7 @@ describe("without dragging", () => {
     items[1]!.props.onClick();
     expect(updateCell).toHaveBeenLastCalledWith({ rowId: "A", values: { sprint: ["s13"] } });
     menu("A", "s12", "web")[5]!.props.onClick();
-    expect(updateCell).toHaveBeenLastCalledWith({ rowId: "A", values: { areas: ["app", "api"] } });
+    expect(updateCell).toHaveBeenLastCalledWith({ rowId: "A", values: { areas: { add: ["api"], remove: ["web"] } } });
     // Closed once something is chosen.
     expect(draw().some(({ props }) => "choices" in props)).toBe(false);
   });

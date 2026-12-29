@@ -6,6 +6,7 @@ import { pages } from "./db/schema.js";
 import { listProperties, listRowPages, optionValueById, syncTwin, validateValues } from "./databases.js";
 import { HttpError, notFound } from "./http.js";
 import { settleKeys } from "./item-keys.js";
+import { linkWrites } from "./link-writes.js";
 import { assertUnlocked } from "./locks.js";
 import { columnsToWrite } from "./narrowing.js";
 import { assertChoosablePeople } from "./person-cells.js";
@@ -189,12 +190,17 @@ export function prepareRowEdit(
   idsOnly = false,
 ) {
   const properties = listProperties(db, databaseId);
-  const theirs = columnsToWrite(db, userId, databaseId, rowId, properties, valuesByIds(properties, input.values, idsOnly));
+  // As they stand now: nothing else is written between this and the write, which is in the same turn.
+  const current = db.select({ props: pages.props }).from(pages).where(eq(pages.id, rowId)).get();
+  const stored = (current?.props ?? null) as Record<string, CellValue> | null;
+  const linksOf = (columns: DatabaseProperty[], given: Record<string, unknown>) => linkWrites(db, userId, columns, stored ?? {}, given);
+  const theirs = columnsToWrite(db, userId, databaseId, rowId, properties, () => linksOf(properties, valuesByIds(properties, input.values, idsOnly)).result());
   const byId = valuesByIds(theirs, input.values, idsOnly);
   checkRelationAccess(db, userId, theirs, byId);
-  const current = db.select({ props: pages.props }).from(pages).where(eq(pages.id, rowId)).get();
-  assertChoosablePeople(db, userId, databaseId, theirs, byId, (current?.props ?? null) as Record<string, CellValue> | null);
-  const { values, title } = validateValues(db, theirs, rowId, byId);
+  const links = linksOf(theirs, byId);
+  assertChoosablePeople(db, userId, databaseId, theirs, byId, stored);
+  const { values, title } = validateValues(db, theirs, rowId, links.check());
+  links.settle(values);
   checkRoleLinks(db, databaseId, properties, rowId, values);
   return { properties, values, title: title ?? input.title };
 }

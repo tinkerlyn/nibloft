@@ -1,5 +1,5 @@
 import { MutationObserver, QueryClient, QueryObserver } from "@tanstack/react-query";
-import type { CellValue, DatabaseData, DatabaseRow } from "@nibloft/shared";
+import { writtenCell, type CellInput, type CellValue, type DatabaseData, type DatabaseRow } from "@nibloft/shared";
 import { beforeEach, expect, it, vi } from "vitest";
 import { toastError } from "../src/components/Toasts";
 import { cellMutation, databaseQuery, dbKey, pendingCells, rowFromDatabase, rowKey, type RowData } from "../src/database/hooks";
@@ -35,7 +35,7 @@ let hold: Promise<void> | undefined;
 let offline: boolean;
 let qc: QueryClient;
 let patches: { values: Record<string, CellValue>; answer: (row: DatabaseRow | null) => void; refuse: (error: Error) => void }[];
-let edits: MutationObserver<unknown, Error, { rowId: string; propId: string; value: CellValue }>;
+let edits: MutationObserver<unknown, Error, { rowId: string; propId: string; value: CellInput }>;
 
 const change = (id: string, values: Record<string, CellValue>) => {
   const version = server.version + 1;
@@ -50,8 +50,8 @@ const settled = () => new Promise((resolve) => setTimeout(resolve, 5));
 const shown = (id: string, propId = "state") =>
   pendingCells(qc, "db")
     .map((m) => m.state.variables!)
-    .reduce((value, edit) => (edit.rowId === id && edit.propId === propId ? edit.value : value), kept().rows.find((r) => r.id === id)!.values[propId]);
-const edit = (value: CellValue, propId = "state") => void edits.mutate({ rowId: "a", propId, value }).catch(() => {});
+    .reduce((value, edit) => (edit.rowId === id && edit.propId === propId ? writtenCell(value, edit.value) : value), kept().rows.find((r) => r.id === id)!.values[propId]);
+const edit = (value: CellInput, propId = "state") => void edits.mutate({ rowId: "a", propId, value }).catch(() => {});
 
 beforeEach(async () => {
   server = { rows: [row("a", "todo"), row("b", "todo")], version: 1 };
@@ -202,6 +202,31 @@ it("keeps the last of two edits of a cell, in whatever order they are answered",
   patches[0]!.answer(first);
   await settled();
   expect(shown("a")).toBe("done");
+});
+
+it("shows both of two links added at once, in whatever order they are answered", async () => {
+  // The server takes them one after the other, in either order, and answers them in either order.
+  for (const [first, second] of [[0, 1], [1, 0]] as const)
+    for (const answered of [[0, 1], [1, 0]] as const) {
+      patches = [];
+      change("a", { note: ["x"] });
+      await poll();
+      edit({ add: ["one"] }, "note");
+      edit({ add: ["two"], remove: ["x"] }, "note");
+      await settled();
+      const both = () => [...((shown("a", "note") as string[] | null) ?? [])].sort();
+      expect(both()).toEqual(["one", "two"]);
+      const rows: DatabaseRow[] = [];
+      for (const at of [first, second]) {
+        const now = server.rows.find((r) => r.id === "a")!.values.note;
+        rows[at] = change("a", { note: writtenCell(now, patches[at]!.values.note as CellInput) });
+      }
+      for (const at of answered) {
+        patches[at]!.answer(rows[at]!);
+        await settled();
+        expect(both()).toEqual(["one", "two"]);
+      }
+    }
 });
 
 it("keeps two cells of a row edited together, in whatever order they are answered", async () => {

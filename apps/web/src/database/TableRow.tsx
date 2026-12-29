@@ -1,7 +1,7 @@
 import { memo, type DragEvent, type MouseEvent, type RefObject } from "react";
 import { Link } from "react-router-dom";
 import { ChevronDown, ChevronRight, GripVertical, Maximize2, Plus } from "lucide-react";
-import { t, type CellValue, type DatabaseData, type DatabaseProperty, type DatabaseRow, type SelectOption, type ViewColumn } from "@nibloft/shared";
+import { t, type CellInput, type DatabaseData, type DatabaseProperty, type DatabaseRow, type SelectOption, type ViewColumn } from "@nibloft/shared";
 import { isTypedBody, pageIcon, TypeGlyph } from "../lib/icons";
 import { Cell, type CellProps } from "./Cell";
 import { BlockedMark } from "./blocked";
@@ -30,7 +30,7 @@ export interface RowHandlers {
   drag: (rowId: string | null, group?: string, handle?: HTMLElement) => void;
   dragOver: (e: DragEvent, row: DatabaseRow, group?: string) => void;
   drop: (e: DragEvent, row: DatabaseRow, group?: string) => void;
-  change: (rowId: string, propId: string, value: CellValue, pluginId?: string) => void;
+  change: (rowId: string, propId: string, value: CellInput, pluginId?: string) => void;
   createOption: (prop: DatabaseProperty, name: string) => Promise<SelectOption>;
 }
 

@@ -11,8 +11,9 @@ import {
 import { eq, sql } from "drizzle-orm";
 import type { DbLike } from "../../db/index.js";
 import { pages } from "../../db/schema.js";
-import { getRowPage, listProperties, toRow } from "../../databases.js";
+import { canReadAs, getRowPage, listProperties, toRow } from "../../databases.js";
 import { HttpError, notFound } from "../../http.js";
+import { cellEntries } from "../../link-writes.js";
 import { isTrashed, requirePageRole } from "../../permissions.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
 
@@ -23,6 +24,9 @@ export type Actor = { userId: string; sessionId: string; incarnation: string };
 type Write = Pick<MobileStructuredCommand, "id" | "base"> & { type: string; payload: { id: string; exactBases?: true } };
 type Applied = Extract<MobileCommandOutcome, { outcome: "applied" }>;
 type FieldState = MobileCommandTarget["fields"][string];
+/** `exact`: cells written as whole lists of links, which only the current state may be replaced by. `changes`: cells
+ * written by the links that change, which need no base. */
+type CellRules = { exact?: ReadonlySet<string>; changes?: ReadonlySet<string> };
 type ReadDependency = (id: string) => Applied | undefined;
 
 export class CommandConflict extends Error {
@@ -73,6 +77,11 @@ export function createRevisions(actor: Actor, secret: string) {
     return `${body}.${sign(id, field, body)}`;
   }
 
+  function cellHash(value: unknown, epoch?: string) {
+    const digest = canonicalPayloadHash(value);
+    return epoch ? epoch + digest.slice(epoch.length) : digest;
+  }
+
   function fieldVersion(
     clocks: Record<string, number>,
     value: unknown,
@@ -81,8 +90,7 @@ export function createRevisions(actor: Actor, secret: string) {
     epoch?: string,
   ) {
     const fieldClock = Math.max(0, ...clockKeys.map((key) => clocks[key] ?? 0));
-    const digest = canonicalPayloadHash(value);
-    const hash = epoch ? epoch + digest.slice(epoch.length) : digest;
+    const hash = cellHash(value, epoch);
     const state = canonicalPayloadHash([fieldClock, hash]);
     // A newer write from the web app or another device changes the observed field's value or clock.
     const clock = order?.state === state ? Math.max(order.clock, fieldClock) : fieldClock;
@@ -132,7 +140,7 @@ export function createRevisions(actor: Actor, secret: string) {
     id: string,
     created: number,
     clock: number,
-    cells: ReadonlyMap<string, { clock: number; hash: string; value: FieldState["value"] }>,
+    cells: ReadonlyMap<string, { clock: number; hash: string; value: FieldState["value"]; trashed?: string[]; earlier?: () => string[] }>,
     binding = id,
   ) {
     function fieldState(field: string): FieldState {
@@ -140,13 +148,18 @@ export function createRevisions(actor: Actor, secret: string) {
       return { revision: revisionFor(binding, field, created, clock, hash), value };
     }
 
-    function snapshot(fields?: Iterable<string>): MobileCommandTarget {
+    function snapshot(fields?: Iterable<string>, trashedLinks = false): MobileCommandTarget {
       const hash = canonicalPayloadHash([...cells].map(([field, cell]) => [field, cell.clock, cell.hash]));
       const body = `${clock}.${created}.${hash}`;
       return {
         id,
         revision: `${body}.${sign(binding, null, body)}`,
-        fields: Object.fromEntries([...(fields ?? cells.keys())].map((field) => [field, fieldState(field)])),
+        fields: Object.fromEntries(
+          [...(fields ?? cells.keys())].map((field) => {
+            const trashed = trashedLinks ? cells.get(field)!.trashed : undefined;
+            return [field, { ...fieldState(field), ...(trashed?.length && { trashed }) }];
+          }),
+        ),
       };
     }
     return { cells, created, fieldState, snapshot };
@@ -196,6 +209,9 @@ export function createRevisions(actor: Actor, secret: string) {
         clockKeys: string[];
         state: string;
         clock: number;
+        trashed?: string[];
+        /** The hashes of the cell before each of these went to the trash: a device that saw it then still knows it. */
+        earlier?: () => string[];
       }
     >();
 
@@ -220,10 +236,18 @@ export function createRevisions(actor: Actor, secret: string) {
         const properties = listProperties(db, row.parentId);
         const { values } = toRow(stored, properties);
         const epochs = cellEpochs(db, row.parentId);
+        const canRead = canReadAs(db, actor.userId);
         for (const property of properties) {
           const field = `p:${property.id}`;
           const clockKey = property.type === "title" ? "title" : field;
-          add(field, clockKey, values[property.id] ?? null, [clockKey], epochs.get(property.id));
+          const value = values[property.id] ?? null;
+          add(field, clockKey, value, [clockKey], epochs.get(property.id));
+          if (property.type !== "relation" || value === null) continue;
+          // As the device's copy has the cell. Its clock is still that of the whole cell, which moves with each write.
+          const { shown, trashed, earlier } = cellEntries(db, property, value, canRead);
+          const seen = shown.length ? shown : null;
+          const hash = (entries: string[] | null) => cellHash(entries, epochs.get(property.id));
+          Object.assign(cells.get(field)!, { value: seen, hash: hash(seen), trashed, earlier: () => earlier().map(hash) });
         }
       }
     }
@@ -231,8 +255,8 @@ export function createRevisions(actor: Actor, secret: string) {
     return { ...project(id, created, syncClock, cells), cells, clocks, syncClock };
   }
 
-  function snapshot(db: DbLike, id: string, fields?: string[]): MobileCommandTarget {
-    return target(db, id).snapshot(fields);
+  function snapshot(db: DbLike, id: string, fields?: string[], trashedLinks?: boolean): MobileCommandTarget {
+    return target(db, id).snapshot(fields, trashedLinks);
   }
 
   function frameSnapshot(db: DbLike, id: string, fields: ("location" | "lifecycle" | "icon" | "cover")[]): MobileCommandTarget {
@@ -296,30 +320,33 @@ export function createRevisions(actor: Actor, secret: string) {
 
   function compareFields(
     state: ReturnType<typeof project>, command: Write, base: Record<string, string>, fields: string[], workspaceMoveClock?: number,
-    reciprocalFields?: ReadonlySet<string>,
+    { exact, changes }: CellRules = {},
   ) {
-    if (Object.keys(base).length !== fields.length) throw invalidCommand("Supply a base revision for each field being edited.");
+    const compared = fields.filter((field) => !changes?.has(field));
+    if (Object.keys(base).length !== compared.length) throw invalidCommand("Supply a base revision for each field being edited.");
     const id = command.payload.id;
     const changed = new Map<string, number>();
     const lost: string[] = [];
     const editedAt = commandTime(command.id);
-    for (const field of fields) {
+    for (const field of changes ?? []) changed.set(field, Math.max(editedAt, state.cells.get(field)!.clock + 1));
+    for (const field of compared) {
       const cell = state.cells.get(field);
       const revision = base[field];
       if (!cell || !revision || !verified(id, field, revision)) throw invalidCommand("The base revision is invalid for this field.");
       const fresh =
         revision === state.fieldState(field).revision ||
+        !!cell.earlier?.().some((hash) => revision === revisionFor(id, field, state.created, cell.clock, hash)) ||
         (field === "location" && revision === revisionFor(id, field, state.created, cell.clock, catalogLocationHash(id, cell.hash)));
       // A page's field_clock has no workspaceId entry. Use the page clock for a workspace-only change.
       const current =
         field === "location" && !fresh && cell.clock === Number(revision.split(".", 1)[0]) ? Math.max(cell.clock, workspaceMoveClock ?? 0) : cell.clock;
       const incoming = fresh ? Math.max(editedAt, current + 1) : editedAt;
       // Receipt replay has already run. Even an old, frozen envelope can be a
-      // first delivery, so identify reciprocal edits from the live schema.
+      // first delivery, so identify edits of relations from the live schema.
       const needsExactBase =
         command.type === "page.rename" ||
         command.type === "page.move" ||
-        (command.type === "row.setCells" && (command.payload.exactBases || reciprocalFields?.has(field) || typeof command.base[field] === "object")) ||
+        (command.type === "row.setCells" && (command.payload.exactBases || exact?.has(field) || typeof command.base[field] === "object")) ||
         // An iPad carrying over settings it kept on its own fills only values the account never chose.
         (command.type === "preferences.set" && command.payload.exactBases === true);
       if ((!fresh && needsExactBase) || !newerSyncClock(incoming, current)) lost.push(field);
@@ -329,10 +356,10 @@ export function createRevisions(actor: Actor, secret: string) {
     return changed;
   }
 
-  function compare(db: DbLike, command: Write, base: Record<string, string>, fields: string[], reciprocalFields?: ReadonlySet<string>) {
+  function compare(db: DbLike, command: Write, base: Record<string, string>, fields: string[], rules?: CellRules) {
     const id = command.payload.id;
     const state = target(db, id);
-    const changed = compareFields(state, command, base, fields, state.syncClock, reciprocalFields);
+    const changed = compareFields(state, command, base, fields, state.syncClock, rules);
     return () => {
       const { clocks } = db.select({ clocks: pages.fieldClock }).from(pages).where(eq(pages.id, id)).get()!;
       const { now } = db.get<{ now: number }>(sql`SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER) AS now`)!;

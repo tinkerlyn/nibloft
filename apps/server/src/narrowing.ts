@@ -70,13 +70,13 @@ export function narrowedToRow(db: DbLike, userId: string, databaseId: string, ro
  * The columns a change to a row is judged by: whoever has no role on the database chooses among what they are sent. An option
  * that isn't offered to them, or a column they don't get, is refused like one that doesn't exist.
  */
-export function columnsToWrite(db: DbLike, userId: string, databaseId: string, rowId: string, properties: DatabaseProperty[], change: Record<string, unknown>) {
+export function columnsToWrite(db: DbLike, userId: string, databaseId: string, rowId: string, properties: DatabaseProperty[], change: () => Record<string, unknown>) {
   if (atLeast(getPageRole(db, userId, databaseId), "viewer")) return properties;
   const row = db.select().from(pages).where(eq(pages.id, rowId)).get();
   if (!row) throw notFound();
   const { values } = toRow(row, properties);
   // Not checked yet: what isn't a value of its column offers nothing, and is refused afterwards.
-  const next = { ...values, ...(change as DatabaseRow["values"]) };
+  const next = { ...values, ...(change() as DatabaseRow["values"]) };
   return narrowedTo(db, userId, databaseId, [{ values, next, role: "editor" }], { properties }).properties;
 }
 

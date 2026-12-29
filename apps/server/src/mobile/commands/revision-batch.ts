@@ -13,12 +13,13 @@ export function pageRevision(
   userId: string,
   revisions: ReturnType<typeof createRevisions>,
   { id, field }: MobileCommandRevisionBatchItem,
+  trashedLinks = false,
 ): MobileCommandTarget {
   if (field === "lifecycle") requireLifecyclePage(tx, userId, id);
   else if (field === "location") revisions.currentPage(tx, id, "full");
   else if (field === "cover" || field === "icon") revisions.currentPage(tx, id, "viewer");
   else revisions.currentPage(tx, id, "editor");
-  return field ? revisions.frameSnapshot(tx, id, [field]) : revisions.snapshot(tx, id);
+  return field ? revisions.frameSnapshot(tx, id, [field]) : revisions.snapshot(tx, id, undefined, trashedLinks);
 }
 
 /**

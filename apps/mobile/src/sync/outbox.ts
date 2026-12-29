@@ -40,7 +40,7 @@ import {
 import { ConnectionError } from "../connection/errors";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../storage";
 import { frameKey, purgeConfirmedPermanentDelete, readCatalogState, readFrames } from "./catalog";
-import { compareEdit, editedValues, equalValue, fieldValues, matchesIntent, projectedFields, type FieldValues } from "./editValues";
+import { compareEdit, editedValues, equalValue, fieldValues, matchesIntent, projectedFields, stillAsSeen, type FieldValues } from "./editValues";
 import type { CommandContext, CommandDraft, CommandResults, JournalCommand, LocalEffect, NotSent, PageFrame, RevisionObservation, SyncServices, SyncTransport } from "./types";
 
 export type Entry = {
@@ -1424,7 +1424,7 @@ export async function planBatch(
           // the entire edit against that revision and the intervening backlink.
           if (!before && earlierBacklink && exactCellBases && knownUnapplied && !entry.wire_command) {
             return Number(live.revision.split(".")[1]) === entry.effect.rowBase?.createdAt &&
-              Object.hasOwn(entry.base_values, field) && equalValue(entry.base_values[field], live.value);
+              Object.hasOwn(entry.base_values, field) && stillAsSeen(entry.base_values[field], live);
           }
           if (typeof before !== "string") return false;
           // The signed body includes the field clock, target birth stamp and value hash.
@@ -1437,7 +1437,7 @@ export async function planBatch(
               (!rowEdit || !mayBeTwin(entry.effect, field) || projectedTwinFields?.includes(field)) &&
               before.split(".")[1] === live.revision.split(".")[1] &&
               Object.hasOwn(entry.base_values, field) &&
-              equalValue(entry.base_values[field], live.value))
+              stillAsSeen(entry.base_values[field], live))
           );
         })
       ) {
@@ -1491,9 +1491,21 @@ export async function planBatch(
             value &&
             Number(value.revision.split(".")[1]) === rowBase?.createdAt &&
             Object.hasOwn(entry.base_values, field) &&
-            equalValue(entry.base_values[field], value.value)
+            stillAsSeen(entry.base_values[field], value)
           )
             delete base[field];
+        }
+        // A linked row that went to the trash changes the signature and not the cell. Its clock moves with every write.
+        for (const field of fields) {
+          const [seen, value] = [base[field], target.fields[field]];
+          const written = (revision: string) => revision.split(".", 2).join(".");
+          if (
+            typeof seen === "string" &&
+            value?.trashed?.length &&
+            written(seen) === written(value.revision) &&
+            stillAsSeen(entry.base_values[field], value)
+          )
+            base[field] = value.revision;
         }
         let missingLegacyProof = false;
         const canNarrow = exactCellBases && entry.effect.twinProperties !== undefined;
@@ -1508,7 +1520,7 @@ export async function planBatch(
             // A projection carries a value and row identity. The field clock
             // can be ahead of the server timestamp in the frame.
             if (birth !== rowBase!.createdAt || !Object.hasOwn(entry.base_values, field)) return true;
-            unchanged = equalValue(entry.base_values[field], value.value);
+            unchanged = stillAsSeen(entry.base_values[field], value);
           } else {
             let revision: string | undefined;
             if (typeof reference === "string") revision = reference;

@@ -12,7 +12,7 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 import type {
-  CellValue,
+  CellInput,
   DatabaseData,
   DatabaseProperty,
   DatabaseRow,
@@ -28,7 +28,7 @@ import type {
   DatabaseViewInfo,
   ViewOwner,
 } from "@nibloft/shared";
-import { atLeast, withRowPlaced } from "@nibloft/shared";
+import { atLeast, changeWithout, isLinkChange, withRowPlaced, writtenCell } from "@nibloft/shared";
 import { isLinkColumn, linkedIds, linkedRowOf, type LinkedRow, type RowLinks, type SetStructure } from "@nibloft/shared/link-kinds";
 import type { SetPropertyMeaning } from "@nibloft/shared/property-meanings";
 import type { PresentationState } from "@nibloft/shared/presentation";
@@ -181,12 +181,19 @@ export function useDatabaseList() {
 }
 
 /** One cell, or several cells of a row that are changed together or not at all, and with them its place in the manual order (`values` may be empty then). */
-type CellEdit = { rowId: string; pluginId?: string; place?: RowPlace } & ({ propId: string; value: CellValue; values?: undefined } | { values: Cells; propId?: undefined; value?: undefined });
-type Cells = Record<string, CellValue>;
+type CellEdit = { rowId: string; pluginId?: string; place?: RowPlace } & ({ propId: string; value: CellInput; values?: undefined } | { values: Cells; propId?: undefined; value?: undefined });
+type Cells = Record<string, CellInput>;
 const cellsOf = (edit: CellEdit): Cells => edit.values ?? { [edit.propId]: edit.value };
+/** Less what the edits wrote: of links that were added or removed one by one, only those that they name as well. */
 const without = (cells: Cells, edits: CellEdit[]): Cells => {
-  const others = new Set(edits.flatMap((edit) => Object.keys(cellsOf(edit))));
-  return Object.fromEntries(Object.entries(cells).filter(([propId]) => !others.has(propId)));
+  const left = { ...cells };
+  for (const [propId, later] of edits.flatMap((edit) => Object.entries(cellsOf(edit)))) {
+    const cell = left[propId];
+    const rest = isLinkChange(cell) ? changeWithout(cell, later) : null;
+    if (rest) left[propId] = rest;
+    else delete left[propId];
+  }
+  return left;
 };
 type CellMutation = Mutation<RowResponse | null, Error, CellEdit>;
 
@@ -202,7 +209,9 @@ const answeredLater = (all: CellMutation[], edit: CellEdit) =>
 
 function withCells(row: DatabaseRow, cells: Cells, properties: DatabaseProperty[]): DatabaseRow {
   const title = properties.find((p) => p.type === "title" && p.id in cells);
-  return { ...row, title: title ? String(cells[title.id] ?? "") : row.title, values: { ...row.values, ...cells } };
+  const values = { ...row.values };
+  for (const [propId, cell] of Object.entries(cells)) values[propId] = writtenCell(values[propId], cell);
+  return { ...row, title: title ? String(cells[title.id] ?? "") : row.title, values };
 }
 
 /**
@@ -231,7 +240,7 @@ export function useCellEdits(databaseId: string) {
   const qc = useQueryClient();
   const ids = useSyncExternalStore(qc.getMutationCache().subscribe, () =>
     pendingEdits(qc, databaseId)
-      .map(({ mutation, cells, place }) => [mutation.mutationId, !!place, ...Object.keys(cells)].join(" "))
+      .map(({ mutation, cells, place }) => [mutation.mutationId, !!place, ...Object.entries(cells).map(([propId, cell]) => (isLinkChange(cell) ? propId + JSON.stringify(cell) : propId))].join(" "))
       .join(),
   );
   return useMemo(() => {
@@ -268,7 +277,7 @@ export const cellMutation = (qc: QueryClient, id: string) =>
       const cells = cellsOf(edit);
       const sameCell = meanwhile.some((e) => e.propId in cells);
       const place = later.some((e) => e.place) ? undefined : edit.place;
-      const lacksOne = meanwhile.some(({ propId, saved }) => !(propId in cells) && replaceEqualDeep(saved[propId], row.values[propId]) !== saved[propId]);
+      const lacksOne = meanwhile.some(({ propId, saved }) => (!(propId in cells) || isLinkChange(cells[propId])) && replaceEqualDeep(saved[propId], row.values[propId]) !== saved[propId]);
       const shownIn = (key: QueryKey) => {
         const copy = qc.getQueryData<DatabaseData | RowData>(key);
         return copy && ("rows" in copy ? copy.rows.find((r) => r.id === row.id) : copy.row);

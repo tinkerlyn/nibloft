@@ -429,6 +429,27 @@ describe("Notion import", () => {
     expect(listed("Garden")).toEqual([]);
   });
 
+  it("keeps links to rows in the trash when it imports again", async () => {
+    await runImport();
+    const id = async (title: string) => (await tree()).find((p) => p.title === title)!.id;
+    const [tasksId, projectsId] = [await id("Tasks"), await id("Projects")];
+    const read = async () => {
+      const [tasks, projects] = [await getDb(tasksId), await getDb(projectsId)];
+      const paint = tasks.rows.find((r) => r.title === "Buy paint")!;
+      const local = projects.rows.find((r) => r.title === "Local");
+      return { paint, project: prop(tasks, "Project").id, local, listed: local?.values[prop(projects, "Tasks").id] };
+    };
+    const { paint, project } = await read();
+    const local = (await boris.post(`/api/databases/${projectsId}/rows`, { title: "Local" })).json().row.id as string;
+    expect((await boris.patch(`/api/databases/${tasksId}/rows/${paint.id}`, { values: { [project]: { add: [local] } } })).statusCode).toBe(200);
+    expect((await boris.delete(`/api/pages/${local}`)).statusCode).toBe(200);
+    await runImport({ refresh: true });
+    expect((await boris.post(`/api/pages/${local}/restore`)).statusCode).toBe(200);
+    const after = await read();
+    expect(after.paint.values[project]).toEqual([...(paint.values[project] as string[]), local]);
+    expect(after.listed).toEqual([paint.id]);
+  });
+
   it("imports again into columns that became kinds of links: both sides stay complete", async () => {
     await runImport();
     const id = (await tree()).find((p) => p.title === "Tasks")!.id;

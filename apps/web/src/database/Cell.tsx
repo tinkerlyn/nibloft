@@ -6,6 +6,7 @@ import {
   buttonConfigSchema,
   emptyButtonConfig,
   COMPUTED_TYPES,
+  type CellInput,
   type CellValue,
   type DatabaseProperty,
   type DateValue,
@@ -51,7 +52,7 @@ export interface CellProps {
   databaseId?: string;
   people: Record<string, string>;
   editable: boolean;
-  onChange: (value: CellValue, pluginId?: string) => void;
+  onChange: (value: CellInput, pluginId?: string) => void;
   /** Absent: new options can't be added (a locked database). */
   onCreateOption?: (name: string) => Promise<SelectOption>;
   /** "table": compact, one line. "panel": property list of an opened row. */

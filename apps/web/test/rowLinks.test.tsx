@@ -1,4 +1,4 @@
-import type { CellValue, DatabaseProperty, DatabaseRow } from "@nibloft/shared";
+import { writtenCell, type CellInput, type CellValue, type DatabaseProperty, type DatabaseRow } from "@nibloft/shared";
 import { linkedIds, linkedRowOf, LINK_SECTION } from "@nibloft/shared/link-kinds";
 import { LINK_ROLES, type LinkRole } from "@nibloft/shared/property-meanings";
 import { MutationObserver, QueryClient } from "@tanstack/react-query";
@@ -99,11 +99,11 @@ const put = (id: string, title: string, values: Record<string, CellValue> = {}) 
   write(row, { key: rows.size, status: "open", ...values });
   return row;
 };
-function write(row: DatabaseRow, values: Record<string, CellValue>) {
+function write(row: DatabaseRow, values: Record<string, CellInput>) {
   for (const [id, value] of Object.entries(values)) {
     const role = properties.find((p) => p.id === id)?.config.role;
     const before = role ? ids(row, id) : [];
-    row.values = { ...row.values, [id]: value };
+    row.values = { ...row.values, [id]: writtenCell(row.values[id], value) };
     if (!role) continue;
     const after = ids(row, id);
     const { twin } = LINK_ROLES[role];
@@ -206,7 +206,7 @@ beforeEach(() => {
   };
   world.patch = (path, { values }) => {
     const id = path.split("/").at(-1)!;
-    if (Object.values(values as Record<string, unknown>).some((value) => Array.isArray(value) && value.includes(refuses))) throw refusal();
+    if (Object.values(values as Record<string, unknown>).some((value) => JSON.stringify(value).includes(`"${refuses}"`))) throw refusal();
     write(rows.get(id)!, values);
     return answer(id);
   };
@@ -562,7 +562,7 @@ it("offers the kinds that are switched on, and stays away where there is none", 
 });
 
 it("looks for the rows of a relation cell with the same search, and lists those it has first", async () => {
-  const changed: CellValue[] = [];
+  const changed: CellInput[] = [];
   let value: string[] = ["other"];
   const related = { other: { title: "Search is slow", icon: null, databaseId: "db", keys: { key: "WEB-2" } } };
   world.qc = new QueryClient();
@@ -570,15 +570,18 @@ it("looks for the rows of a relation cell with the same search, and lists those 
   const cell = async () => {
     for (let i = 0; i < 6; i++) {
       const props = { prop: column("items", "relation", { databaseId: "db" }), value, rowId: "r", databaseId: "notes", related, people: {}, editable: true };
-      items = draw(<RelationPicker {...(props as unknown as CellProps)} onChange={(next) => void (changed.push(next), (value = next as string[]))} />);
+      items = draw(<RelationPicker {...(props as unknown as CellProps)} onChange={(next) => void (changed.push(next), (value = writtenCell(value, next) as string[]))} />);
       await vi.advanceTimersByTimeAsync(100);
     }
     return findAll(items, having("role", "option")).map((el) => `${el.props["aria-selected"] ? "✓ " : ""}${text(el)}`);
   };
   expect(await cell()).toEqual(["✓ WEB-2Search is slow", "WEB-1Login fails", "WEB-3Dark theme"]);
   click(must(items, (el) => el.props.role === "option" && text(el).includes("Dark"), "Dark"));
-  expect(changed).toEqual([["other", "third"]]);
+  expect(changed).toEqual([{ add: ["third"] }]);
   expect(await cell()).toEqual(["✓ WEB-2Search is slow", "WEB-1Login fails", "✓ WEB-3Dark theme"]);
+  click(must(items, (el) => el.props.role === "option" && text(el).includes("Dark"), "Dark"));
+  expect(changed.at(-1)).toEqual({ remove: ["third"] });
+  expect(await cell()).toEqual(["✓ WEB-2Search is slow", "WEB-1Login fails", "WEB-3Dark theme"]);
   change(
     must(items, (el) => el.tag === "input", "search"),
     "web-1",

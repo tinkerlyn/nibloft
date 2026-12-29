@@ -5,6 +5,7 @@ import type { FormulaResult } from "./formula.js";
 import { dateTimeFormat, intlLocale, t, tIn, type Locale } from "./i18n/index.js";
 import { daysIntoWeek } from "./dates.js";
 import { BLOCKED_FILTER_ID, FILTER_OPERATORS, THIS_PAGE, type FilterOperator } from "./filter-operators.js";
+import type { CellInput } from "./link-changes.js";
 import { holdsOne } from "./property-meanings.js";
 import { rowKeyText } from "./row-keys.js";
 import { dependencyProps, openBlockers } from "./subitems.js";
@@ -906,6 +907,15 @@ export function moveToGroup(prop: DatabaseProperty, value: CellValue, from: stri
     default:
       return to === "" ? null : to;
   }
+}
+
+/**
+ * What to write when a row moves from one group to another. Of a relation only the two links that change, so that entries
+ * the board can't show, such as a sprint in the trash, stay. A cell that takes one entry gets the new one.
+ */
+export function moveInput(prop: DatabaseProperty, value: CellValue, from: string, to: string): CellInput {
+  if (prop.type !== "relation" || (to && holdsOne(prop))) return moveToGroup(prop, value, from, to);
+  return { ...(to && { add: [to] }), ...(from && { remove: [from] }) };
 }
 
 /**

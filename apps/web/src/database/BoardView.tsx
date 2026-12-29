@@ -5,7 +5,8 @@ import {
   canGroupBy,
   groupRows,
   newRowValues,
-  moveToGroup,
+  moveInput,
+  type CellInput,
   type CellValue,
   type DatabaseData,
   type DatabaseRow,
@@ -164,10 +165,10 @@ export function BoardView({
   const moveCard = (rowId: string, from: { column: string; lane: string | null }, to: { column: string; lane: string | null }, place?: RowPlace) => {
     const row = data.rows.find((r) => r.id === rowId);
     if (!row || !actions) return;
-    const values: Record<string, CellValue> = {};
-    if (from.column !== to.column) values[prop.id] = moveToGroup(prop, row.values[prop.id] ?? null, from.column, to.column);
+    const values: Record<string, CellInput> = {};
+    if (from.column !== to.column) values[prop.id] = moveInput(prop, row.values[prop.id] ?? null, from.column, to.column);
     if (sub && laneMovable && to.lane !== null && from.lane !== null && from.lane !== to.lane)
-      values[sub.id] = moveToGroup(sub, row.values[sub.id] ?? null, from.lane, to.lane);
+      values[sub.id] = moveInput(sub, row.values[sub.id] ?? null, from.lane, to.lane);
     if (place || Object.keys(values).length) actions.updateCell.mutate({ rowId, values, ...(place && { place }) });
   };
   /** Whether the dragged card can go to this column, and there to another place: not one it would then not show in. */

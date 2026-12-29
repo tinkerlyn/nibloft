@@ -1339,7 +1339,11 @@ function writeTwin(db: DbLike, prop: DatabaseProperty, rowId: string, before: st
   const written: string[] = [];
   for (const id of [...added, ...removed]) {
     const r = getRowPage(db, databaseId, id);
-    if (!r) continue;
+    if (!r) {
+      // In the trash, and it may come back: it must not list this row then.
+      if (!added.includes(id)) takeOutOfLists(db, databaseId, twin, [id], rowId);
+      continue;
+    }
     const props = { ...(r.props ?? {}) } as Record<string, CellValue>;
     const current = (props[twin] as string[] | null) ?? [];
     const adds = added.includes(id);
@@ -1353,8 +1357,6 @@ function writeTwin(db: DbLike, prop: DatabaseProperty, rowId: string, before: st
       takeOutOfLists(db, own.databaseId, prop.id, former, id);
     }
   }
-  // The row it belonged to until now may be in the trash, and must not list it when it comes back.
-  if (holdsOne(prop)) takeOutOfLists(db, databaseId, twin, removed, rowId);
   settleKeys(db, databaseId, written);
 }
 

@@ -39,10 +39,10 @@ export default function RelationPicker({ prop, value, rowId, databaseId, related
   const rows = [...early, ...(found.data?.rows ?? []).filter(({ id }) => !early.some((row) => row.id === id))];
 
   const choose = (row: FoundRow) => {
-    if (selected.includes(row.id)) return onChange(selected.filter((id) => id !== row.id));
+    if (selected.includes(row.id)) return onChange({ remove: [row.id] });
     setChosen((now) => ({ ...now, [row.id]: row }));
     if (databaseId) nameChosen(qc, databaseId, rowId, target, row);
-    onChange(holdsOne(prop) ? [row.id] : [...selected, row.id]);
+    onChange(holdsOne(prop) ? [row.id] : { add: [row.id] });
   };
   return (
     <div>

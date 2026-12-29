@@ -9,6 +9,7 @@ export * from "./covers.js";
 export * from "./images.js";
 export * from "./users.js";
 export * from "./databases.js";
+export * from "./link-changes.js";
 export * from "./calculations.js";
 export {
   FormulaError,
