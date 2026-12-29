@@ -310,11 +310,15 @@ export function useLinkedPage(id: string, source: string | undefined): Pick<Link
     staleTime: 10_000,
   });
   if (!id) return null;
-  const found = linked ?? added.data;
+  let found: LinkedPage | null | undefined = linked === undefined ? added.data : linked;
+  if (found === undefined && added.isError && !isOfflineError(added.error)) found = null;
+  if (found === undefined) {
+    // Until the answer is there: a page made or opened a moment ago is known already.
+    const opened = qc.getQueryState<PageDetail>(keys.page(id));
+    if (opened?.status === "success") found = opened.data;
+  }
   if (found) return pending ? withQueuedPages([found])[0]! : found;
-  if (listed) return listed;
-  if (linked === null || added.data === null) return null;
-  return added.isError && !isOfflineError(added.error) ? null : undefined;
+  return listed ?? found;
 }
 
 /** The pages that link to or mention this one. */
