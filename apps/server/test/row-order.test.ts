@@ -42,7 +42,7 @@ const titles = async () => (await read()).rows.map(({ title }) => title).join(""
 const patch = (row: string, body: object, client = owner) => client.patch(`/api/databases/${items}/rows/${row}`, body);
 const db = () => app.db.$client;
 /** The record of changes, oldest first. */
-const records = () => changesOfDatabase(app.db, ownerId, items, { since: 0 }).toSorted((a, b) => a.id - b.id);
+const records = () => [...changesOfDatabase(app.db, ownerId, items, { since: 0 })].sort((a, b) => a.id - b.id);
 /** How many rows of the table of pages `write` changes. */
 async function written(write: () => unknown) {
   db().exec("CREATE TEMP TABLE IF NOT EXISTS moved (id TEXT); DELETE FROM moved");
@@ -158,7 +158,8 @@ describe("a change of a row", () => {
     expect((await patch(r.D, { after: r.A }, viewer)).statusCode).toBe(404);
 
     const projects = await newDatabase("Projects");
-    const link = ok(await owner.post(`/api/databases/${items}/properties`, { name: "Project", type: "relation", config: { databaseId: projects } })).property.id;
+    const link = ok(await owner.post(`/api/databases/${items}/properties`, { name: "Project", type: "relation", config: { databaseId: projects } })).property
+      .id;
     const project = await add("P", {}, projects);
     ok(await owner.put(`/api/databases/${items}/properties/${link}/meaning`, { single: true }));
     usePartialDatabases();
@@ -250,7 +251,7 @@ describe("from the iPad", () => {
     expect(await titles()).toBe("DCAB");
 
     const reply = responsePage(await device("changes", { databaseId: items, pendingCommands: `${place.id},${both.id}` }, page.cursor));
-    expect(reply.settledCommands?.toSorted()).toEqual([place.id, both.id].toSorted());
+    expect([...(reply.settledCommands ?? [])].sort()).toEqual([place.id, both.id].sort());
     applyPage(frames, reply);
     const fresh = await collect(device, { databaseId: items });
     expect(frames).toEqual(fresh.frames);

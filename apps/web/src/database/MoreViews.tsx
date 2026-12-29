@@ -158,56 +158,56 @@ export function ListView(props: MoreViewProps) {
     const inGroup = group?.rows ?? rows;
     const menu = (canOrder && inGroup.length > 1) || canRegroup;
     return (
-    <ul className="divide-y divide-neutral-100 dark:divide-neutral-800">
-      {shown.map((row) => (
-        <li
-          key={row.id}
-          {...DROP_ITEM}
-          onClick={(e) => !(e.target as HTMLElement).closest("a, button") && navigate(rowHref(row))}
-          aria-label={row.title || t("common.untitled")}
-          data-prefetch={rowHref(row)}
-          tabIndex={menu ? 0 : undefined}
-          onKeyDown={(e) => {
-            if (canOrder && stepByKey(e, () => steps(row, inGroup))) return;
-            if (menu && e.key === "Enter" && e.target === e.currentTarget) navigate(rowHref(row));
-          }}
-          draggable={menu}
-          onDragStart={(e) => {
-            // The group's title is dragged by its own handler, which this must not reach.
-            e.stopPropagation();
-            e.dataTransfer.effectAllowed = "move";
-            scrollWhileDragging(e.currentTarget);
-            setDragging({ rowId: row.id, group: group?.key ?? null });
-          }}
-          onDragEnd={() => {
-            setDragging(null);
-            setOver(null);
-          }}
-          className={`group/line flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-0.5 rounded px-2 py-1.5 hover:bg-neutral-50 dark:hover:bg-neutral-800/60 ${dragging?.rowId === row.id ? "opacity-50" : ""}`}
-        >
-          <span className="min-w-0 flex-1 truncate font-medium">
-            <BlockedMark rowId={row.id} className="mr-1 align-[-2px]" />
-            <RowTitle row={row} />
-          </span>
-          <span className="flex max-w-full flex-wrap items-center justify-end gap-x-3 text-neutral-500">
-            <RowValues {...props} row={row} className="max-w-56 truncate" />
-          </span>
-          {menu && (
-            <button
-              type="button"
-              data-print-hide
-              aria-label={t("board.moveCard", { name: row.title || t("common.untitled") })}
-              title={t("board.moveTo")}
-              aria-haspopup="menu"
-              onClick={(e) => setMoving({ row, group, anchor: e.currentTarget })}
-              className="shrink-0 rounded p-1 text-neutral-500 opacity-0 group-hover/line:opacity-100 hover:bg-neutral-200/60 focus-visible:opacity-100 pointer-coarse:p-2 pointer-coarse:opacity-100 dark:hover:bg-neutral-700"
-            >
-              <ArrowDownUp size={14} />
-            </button>
-          )}
-        </li>
-      ))}
-    </ul>
+      <ul className="divide-y divide-neutral-100 dark:divide-neutral-800">
+        {shown.map((row) => (
+          <li
+            key={row.id}
+            {...DROP_ITEM}
+            onClick={(e) => !(e.target as HTMLElement).closest("a, button") && navigate(rowHref(row))}
+            aria-label={row.title || t("common.untitled")}
+            data-prefetch={rowHref(row)}
+            tabIndex={menu ? 0 : undefined}
+            onKeyDown={(e) => {
+              if (canOrder && stepByKey(e, () => steps(row, inGroup))) return;
+              if (menu && e.key === "Enter" && e.target === e.currentTarget) navigate(rowHref(row));
+            }}
+            draggable={menu}
+            onDragStart={(e) => {
+              // The group's title is dragged by its own handler, which this must not reach.
+              e.stopPropagation();
+              e.dataTransfer.effectAllowed = "move";
+              scrollWhileDragging(e.currentTarget);
+              setDragging({ rowId: row.id, group: group?.key ?? null });
+            }}
+            onDragEnd={() => {
+              setDragging(null);
+              setOver(null);
+            }}
+            className={`group/line flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-0.5 rounded px-2 py-1.5 hover:bg-neutral-50 dark:hover:bg-neutral-800/60 ${dragging?.rowId === row.id ? "opacity-50" : ""}`}
+          >
+            <span className="min-w-0 flex-1 truncate font-medium">
+              <BlockedMark rowId={row.id} className="mr-1 align-[-2px]" />
+              <RowTitle row={row} />
+            </span>
+            <span className="flex max-w-full flex-wrap items-center justify-end gap-x-3 text-neutral-500">
+              <RowValues {...props} row={row} className="max-w-56 truncate" />
+            </span>
+            {menu && (
+              <button
+                type="button"
+                data-print-hide
+                aria-label={t("board.moveCard", { name: row.title || t("common.untitled") })}
+                title={t("board.moveTo")}
+                aria-haspopup="menu"
+                onClick={(e) => setMoving({ row, group, anchor: e.currentTarget })}
+                className="shrink-0 rounded p-1 text-neutral-500 opacity-0 group-hover/line:opacity-100 hover:bg-neutral-200/60 focus-visible:opacity-100 pointer-coarse:p-2 pointer-coarse:opacity-100 dark:hover:bg-neutral-700"
+              >
+                <ArrowDownUp size={14} />
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
     );
   };
   const total = groups ? countGroupRows(groups, isOpen) : rows.length;

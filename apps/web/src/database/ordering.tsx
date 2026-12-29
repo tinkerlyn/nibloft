@@ -147,6 +147,8 @@ export function markDrop(list: Element | null, top = 0) {
 
 const EDGE = 56;
 const SPEED = 16;
+/** Browsers repeat `dragover` several times a second, also while the pointer rests. Without it the place of the pointer isn't known. */
+const KNOWN_FOR = 500;
 /**
  * While a card is dragged, what it lies in scrolls as the pointer comes near an edge: the page down a long column, the
  * board sideways. Browsers do so by themselves only at the very edge, and not all of them.
@@ -164,7 +166,8 @@ export function scrollWhileDragging(card: HTMLElement) {
   }
   if (page) areas.push({ box: page, axes: ["x", "y"] });
 
-  let at: { x: number; y: number } | null = null;
+  let at = { x: 0, y: 0, time: -Infinity };
+  const started = performance.now();
   let frame = 0;
   /** -1 to 1: how close to one of two edges, and which. */
   const pull = (value: number, start: number, end: number) => {
@@ -173,24 +176,31 @@ export function scrollWhileDragging(card: HTMLElement) {
   };
   const tick = () => {
     frame = requestAnimationFrame(tick);
-    if (!at) return;
+    if (performance.now() - at.time > KNOWN_FOR) return;
     for (const { box, axes } of areas) {
       const { left, top, right, bottom } = box.getBoundingClientRect();
       // Only the part of it that is on the screen has edges to come near to.
-      if (axes.includes("y")) box.scrollTop += Math.round(SPEED * pull(at.y, Math.max(0, box === page ? 0 : top), Math.min(innerHeight, box === page ? innerHeight : bottom)));
-      if (axes.includes("x")) box.scrollLeft += Math.round(SPEED * pull(at.x, Math.max(0, box === page ? 0 : left), Math.min(innerWidth, box === page ? innerWidth : right)));
+      if (axes.includes("y"))
+        box.scrollTop += Math.round(SPEED * pull(at.y, Math.max(0, box === page ? 0 : top), Math.min(innerHeight, box === page ? innerHeight : bottom)));
+      if (axes.includes("x"))
+        box.scrollLeft += Math.round(SPEED * pull(at.x, Math.max(0, box === page ? 0 : left), Math.min(innerWidth, box === page ? innerWidth : right)));
     }
   };
-  const over = (e: DragEvent) => (at = { x: e.clientX, y: e.clientY });
-  // Without `dragend`, which a card that was taken off the page doesn't get, the first move of the mouse ends it.
-  const ends = ["dragend", "drop", "mousemove"] as const;
+  const over = (e: DragEvent) => (at = { x: e.clientX, y: e.clientY, time: performance.now() });
+  const ends = ["dragend", "drop"] as const;
   const stop = () => {
     cancelAnimationFrame(frame);
     window.removeEventListener("dragover", over, true);
+    window.removeEventListener("mousemove", moved, true);
     for (const type of ends) window.removeEventListener(type, stop, true);
     markDrop(null);
   };
+  // A card that was taken off the page meanwhile gets no `dragend`: then it is over once the mouse moves by itself again.
+  const moved = () => {
+    if (performance.now() - Math.max(started, at.time) > 2 * KNOWN_FOR) stop();
+  };
   window.addEventListener("dragover", over, true);
+  window.addEventListener("mousemove", moved, true);
   for (const type of ends) window.addEventListener(type, stop, true);
   frame = requestAnimationFrame(tick);
 }

@@ -17,7 +17,10 @@ const text = (list: { id: string }[]) => list.map(({ id }) => id).join("");
 
 describe("the order by hand", () => {
   it("names a place by the row above it, or by the first one", () => {
-    assert.deepEqual([0, 1, 4].map((index) => placeAt(rows, index)), [{ before: "A" }, { after: "A" }, { after: "D" }]);
+    assert.deepEqual(
+      [0, 1, 4].map((index) => placeAt(rows, index)),
+      [{ before: "A" }, { after: "A" }, { after: "D" }],
+    );
     assert.equal(placeAt([], 0), undefined);
   });
 
@@ -25,12 +28,23 @@ describe("the order by hand", () => {
     assert.equal(text(withRowPlaced(rows, "D", { after: "A" })), "ADBC");
     assert.equal(text(withRowPlaced(rows, "A", { before: "D" })), "BCAD");
     assert.equal(text(withRowPlaced(rows, "C", { after: null })), "CABD");
-    for (const [id, target] of [["A", "X"], ["X", "A"], ["A", "A"]] as const) assert.equal(withRowPlaced(rows, id, { after: target }), rows);
+    for (const [id, target] of [
+      ["A", "X"],
+      ["X", "A"],
+      ["A", "A"],
+    ] as const)
+      assert.equal(withRowPlaced(rows, id, { after: target }), rows);
   });
 
   it("steps up and down, as far as there is somewhere to go", () => {
-    const stepped = (id: string) => ORDER_STEPS.map((step) => placeAfterStep(rows, id, step)).map((to) => to && [text(withRowPlaced(rows, id, to.place)), to.index]);
-    assert.deepEqual(stepped("B"), [["BACD", 0], ["BACD", 0], ["ACBD", 2], ["ACDB", 3]]);
+    const stepped = (id: string) =>
+      ORDER_STEPS.map((step) => placeAfterStep(rows, id, step)).map((to) => to && [text(withRowPlaced(rows, id, to.place)), to.index]);
+    assert.deepEqual(stepped("B"), [
+      ["BACD", 0],
+      ["BACD", 0],
+      ["ACBD", 2],
+      ["ACDB", 3],
+    ]);
     assert.deepEqual(stepped("A"), [undefined, undefined, ["BACD", 1], ["BCDA", 3]]);
     assert.deepEqual(stepped("D").slice(2), [undefined, undefined]);
   });
@@ -40,11 +54,14 @@ describe("the order by hand", () => {
     const group = (list: { id: string }[]) => list.filter(({ id }) => "BDX".includes(id));
     const mixed = [...rows, { id: "X" }];
     const at = (index: number) => withRowPlaced(mixed, "X", placeAt([{ id: "B" }, { id: "D" }], index)!);
-    assert.deepEqual([0, 1, 2].map((index) => [text(at(index)), text(group(at(index)))]), [
-      ["AXBCD", "XBD"],
-      ["ABXCD", "BXD"],
-      ["ABCDX", "BDX"],
-    ]);
+    assert.deepEqual(
+      [0, 1, 2].map((index) => [text(at(index)), text(group(at(index)))]),
+      [
+        ["AXBCD", "XBD"],
+        ["ABXCD", "BXD"],
+        ["ABCDX", "BDX"],
+      ],
+    );
   });
 
   it("holds for a row with sub-items that come before it, too", () => {
