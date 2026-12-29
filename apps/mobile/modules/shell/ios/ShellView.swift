@@ -451,6 +451,9 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
   }
 
   func splitViewControllerDidCollapse(_ svc: UISplitViewController) {
+    // Collapsed, the page shares the navigation bar of the headerless sidebar. A page that stayed on screen while the
+    // window narrowed gets no `viewWillAppear`, so it takes the bar back here.
+    if config?.compactPage == true { page.navigationController?.setNavigationBarHidden(false, animated: false) }
     reportBounds()
   }
 
