@@ -3115,6 +3115,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "POST /api/databases/:id/presentation/preview": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "POST",
+        "route": "/api/databases/:id/presentation/preview",
+      },
+      "kind": "account",
+      "methods": [
+        "POST",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
   "POST /api/databases/:id/templates": {
     "credentials": "legacy",
     "device": {
@@ -4589,7 +4605,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/comments/threads/:threadId/resolve",
     "POST /api/databases",
     "POST /api/databases/:id/automations",
-    "POST /api/databases/:id/presentation/preview",
     "POST /api/databases/:id/properties",
     "POST /api/databases/:id/query",
     "POST /api/databases/:id/rows",
@@ -4860,6 +4875,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/auth/me/avatar",
     "POST /api/databases/:id/import",
     "POST /api/databases/:id/import/keys",
+    "POST /api/databases/:id/presentation/preview",
     "POST /api/databases/:id/templates",
     "POST /api/file-pages",
     "POST /api/import/files",

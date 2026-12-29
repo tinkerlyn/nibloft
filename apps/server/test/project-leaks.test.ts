@@ -1358,6 +1358,7 @@ describe.each([
     const onDevices = new Set([
       "POST /api/databases/:id/import",
       "POST /api/databases/:id/import/keys",
+      "POST /api/databases/:id/presentation/preview",
       "GET /api/databases/:id/properties/:propId/numbering",
       "PUT /api/databases/:id/properties/:propId/meaning",
     ]);

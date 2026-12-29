@@ -419,9 +419,11 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // What saving it would do to the views: changes nothing.
-  app.post<{ Params: { id: string } }>("/:id/presentation/preview", async (req) =>
-    previewPresentation(db, requireUser(req).id, req.params.id, parseBody(presentationPreviewInput, req.body).document),
-  );
+  app.post<{ Params: { id: string } }>("/:id/presentation/preview", async (req, reply) => {
+    const user = requireUser(req);
+    contentBudget(req, reply);
+    return previewPresentation(db, user.id, req.params.id, parseBody(presentationPreviewInput, req.body).document);
+  });
 
   app.get<{ Params: { id: string; rowId: string } }>("/:id/rows/:rowId", async (req) =>
     app.reads.member(
