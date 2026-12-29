@@ -29,6 +29,7 @@ import type { ViewGroup } from "../model/types";
 import { canOrder, placeInGap, sortedBy } from "../ordering";
 import { OrderNote, useSortedDrop } from "../OrderNote";
 import type { RowActions } from "../rowActions";
+import { toldApart } from "../offers";
 import { optionName } from "../schema/options";
 import type { WindowRow } from "../table/window";
 import { BoardCard, CardFace, CardPlaceholder, cardStyles, type CardMove } from "./BoardCard";
@@ -175,12 +176,15 @@ function Board({
   const moreLanes = !!lanes && !!showMore && !!info.relatedGroups?.subGroupBy?.more;
   const contentWidth = columns.length * (width + columnGap) + (more ? moreWidth : 0) + 2 * inset;
 
+  // Two projects can each have a "Done": side by side here, they say whose they are.
+  const apart = useMemo(() => toldApart(group?.config.options ?? [], properties, info.offerNames, t), [group, properties, info.offerNames, t]);
   const nameOf = useCallback(
     (prop: DatabaseProperty | undefined, entry: ViewGroup) => {
       const option = prop?.config.options?.find(({ id }) => id === entry.key);
-      return option ? optionName(option, t) : entry.label || t("common.untitled");
+      const whose = prop?.id === group?.id && apart.get(entry.key);
+      return option ? optionName(option, t) + (whose ? ` (${whose})` : "") : entry.label || t("common.untitled");
     },
-    [t],
+    [t, apart, group?.id],
   );
   /** With the key of a related row, which its title doesn't have. */
   const spokenName = (prop: DatabaseProperty | undefined, entry: ViewGroup) =>

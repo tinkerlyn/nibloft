@@ -9,6 +9,7 @@ import { colors, hitTarget, optionChip, radius, space, typography } from "../../
 import type { useCellDraftEditor } from "./useCellDraftEditor";
 import { formatCell, markLabel, type CellFormat, type editKind } from "./value";
 import type { CellMark } from "../../model";
+import { notOffered, optionsToChoose, type OfferRow } from "../../offers";
 import { optionName } from "../../schema/options";
 
 /** Whose text can hold the key of a row. */
@@ -130,6 +131,8 @@ type CoreEditorProps = Omit<ReturnType<typeof useCellDraftEditor>, "dismissEdit"
   kind: ReturnType<typeof editKind>;
   label: string;
   spokenLabel: string;
+  /** Where some options are offered for some rows only. */
+  row?: OfferRow;
   close: () => void;
   returnKey: () => void;
 };
@@ -139,6 +142,7 @@ export function CoreCellEditor({
   kind,
   label,
   spokenLabel,
+  row,
   input,
   change,
   error,
@@ -179,8 +183,9 @@ export function CoreCellEditor({
             <Pressable accessibilityRole="button" style={styles.option} onPress={() => saveOption([])}>
               <Text style={accent}>{t("cell.empty")}</Text>
             </Pressable>
-            {prop.config.options?.map((option) => {
+            {(row ? optionsToChoose(prop, choices, row) : (prop.config.options ?? [])).map((option) => {
               const selected = choices.includes(option.id);
+              const mark = notOffered(option, row, t);
               return (
                 <Pressable
                   key={option.id}
@@ -196,6 +201,7 @@ export function CoreCellEditor({
                     {selected ? "✓  " : ""}
                     {optionName(option, t)}
                   </Text>
+                  {mark && <Text style={{ color: colors.labelSecondary[scheme] }}>{mark}</Text>}
                 </Pressable>
               );
             })}

@@ -14,9 +14,13 @@ import { linkChange, linkChoice, linkLimit } from "../advanced/registry";
 import { useRelationChoices } from "../advanced/RelationFields";
 import type { CellFormat } from "../core/value";
 import { DraftRefusal } from "../core/useCellDraftEditor";
+import { offersIn, optionActions, type NewOption, type OfferRow } from "../../offers";
 import { dateContent, initials, optionContent, searchThreshold } from "./content";
 
 export type PopoverEditorHandle = { submit: () => Promise<boolean>; cancel: () => void };
+
+/** Adds an option of this name, or offers one that is there for other rows in this one too. */
+export type CreateOption = (name: string, option?: NewOption) => Promise<string | undefined>;
 
 type Props = {
   prop: DatabaseProperty;
@@ -28,7 +32,9 @@ type Props = {
   cancel: () => void;
   retainDraft?: () => () => void;
   /** Adds a select option and returns its id. Absent where the schema can't change (as on the web). */
-  createOption?: (name: string) => Promise<string | undefined>;
+  createOption?: CreateOption;
+  /** The cells of the row and the columns, by which options are offered. */
+  offers?: Pick<OfferRow, "properties" | "values">;
   /** The cell as displayed, kept under the popover so its arrow points at it. */
   children?: ReactNode;
 };
@@ -41,7 +47,7 @@ const ids = (value: CellValue) =>
  * Date, select, status, multi-select, person and relation cells. Like the web, every change is written
  * at once and closing the popover is the only way to finish; there is no Save or Cancel.
  */
-export function PopoverCellEditor({ prop, value, format, rowTitle, editorRef, commit, cancel, retainDraft, createOption, children }: Props) {
+export function PopoverCellEditor({ prop, value, format, rowTitle, editorRef, commit, cancel, retainDraft, createOption, offers, children }: Props) {
   const { scheme, t, locale } = useAccountPresentation();
   const { account } = useAccountPreferences();
   const context = useContext(AdvancedCellContext);
@@ -93,6 +99,8 @@ export function PopoverCellEditor({ prop, value, format, rowTitle, editorRef, co
 
   const selected = ids(current);
   const relation = prop.type === "relation";
+  // With what this cell holds now: a column's options can depend on it too, but never on themselves.
+  const offered = offers && offersIn(prop, offers.properties, offers.values, format);
   const limit = linkLimit(prop);
   const full = limit > 1 && selected.length >= limit;
   const untitled = t("common.untitled");
@@ -177,7 +185,7 @@ export function PopoverCellEditor({ prop, value, format, rowTitle, editorRef, co
         ...(choices?.more && { more: t("mobileDatabase.moreChoices") }),
       };
     }
-    return optionContent(prop, selected, scheme, t, !!createOption);
+    return optionContent(prop, selected, scheme, t, !!createOption, offered, query);
   }
 
   const configuration: PopoverConfiguration =
@@ -190,6 +198,17 @@ export function PopoverCellEditor({ prop, value, format, rowTitle, editorRef, co
           date: dateContent(initialDraft, intlLocale(locale, null), context?.weekStartsOn === 1, t),
         }
       : { kind: "list", scheme, title: label, done: t("common.close"), list: listContent() };
+
+  const take = (id: string) => write(prop.type === "multi_select" ? [...new Set([...selected, id])] : id);
+  async function add(name: string, option?: NewOption) {
+    if (!createOption) return;
+    try {
+      const id = await createOption(name, option);
+      if (id) await take(id);
+    } catch {
+      Alert.alert(t("mobileSidebar.editFailed"));
+    }
+  }
 
   async function onEvent(event: PopoverEvent) {
     switch (event.type) {
@@ -223,14 +242,16 @@ export function PopoverCellEditor({ prop, value, format, rowTitle, editorRef, co
           setOffset(0);
           return;
         }
-        if (!createOption) return;
-        try {
-          const id = await createOption(event.text);
-          if (!id) return;
-          await write(prop.type === "multi_select" ? [...selected, id] : id);
-        } catch {
-          Alert.alert(t("mobileSidebar.editFailed"));
-        }
+        await add(event.text);
+        return;
+      }
+      case "action": {
+        if (!offered) return;
+        // The text can be ahead of the list that was shown for it.
+        const { exact, actions } = optionActions(prop, selected, offered, event.text, t);
+        setQuery("");
+        if (exact) await take(exact.id);
+        else await add(event.text, (actions.find(({ id }) => id === event.id) ?? actions[0])?.option);
         return;
       }
       case "query":

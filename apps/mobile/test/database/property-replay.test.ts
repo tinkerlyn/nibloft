@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { commitDatabaseCell } from "../../src/database/writes";
 import type { PropertyAction } from "../../src/database/schema/writes";
 import { propertyDefinition, parsePropertyInput } from "../../src/database/schema/definition";
@@ -437,4 +437,77 @@ it("adds an option typed into a cell, and the cell waits for it", async () => {
   // An option with the same name is reused, not added again.
   const [shown] = (await model.readColumns(selection))!.properties;
   await expect(model.addOption(selection, shown!, " biology ", () => "unused")).resolves.toBe("bio");
+});
+
+describe("what options are offered for, in changes that wait", () => {
+  const when = (...isAnyOf: string[]) => ({ propertyId: relation.id, isAnyOf });
+  const option = (id: string, on?: ReturnType<typeof when>) => ({ id, name: id, color: "gray" as const, ...(on && { when: on }) });
+  const stage = property("stage", "select", "Stage", { options: [option("a", when("target-a")), option("b", when("target-a")), option("c")] });
+  const change = async (w: Awaited<ReturnType<typeof local>>, options: object[], named?: object) => {
+    const expected = (await w.model.readColumns(selection))!.properties.find(({ id }) => id === stage.id)!;
+    return w.model.changeProperty(selection, { kind: "update", expected, config: { options } as never, ...(named && { named: named as never }) });
+  };
+  const sent = async (w: Awaited<ReturnType<typeof local>>) =>
+    (await queued(w.replica)).map(({ command }) =>
+      (command.payload as { config?: { options?: { id: string; when?: unknown }[] } }).config?.options?.map(({ id, when }) => [id, when]),
+    );
+
+  it("takes a limit away with null, and keeps it away in what is changed before that is sent", async () => {
+    const w = await local(undefined, true, [stage]);
+    await change(w, [{ ...option("a"), when: null }, option("b", when("target-a")), option("c")]);
+    expect(await sent(w)).toEqual([
+      [
+        ["a", null],
+        ["b", when("target-a")],
+        ["c", undefined],
+      ],
+    ]);
+    // As the editor has them now: no word on "a", which would keep a limit the server still has.
+    await change(w, [option("c"), option("a"), option("b", when("target-a"))]);
+    expect(await sent(w)).toEqual([
+      [
+        ["c", undefined],
+        ["a", null],
+        ["b", when("target-a")],
+      ],
+    ]);
+    await change(w, [option("c"), option("a", when("target-b")), option("b", when("target-a"))]);
+    expect(await sent(w)).toEqual([
+      [
+        ["c", undefined],
+        ["a", when("target-b")],
+        ["b", when("target-a")],
+      ],
+    ]);
+  });
+
+  it("sends nothing where there was no limit to take away", async () => {
+    const w = await local(undefined, true, [stage]);
+    await change(w, [option("a", when("target-a")), option("b", when("target-a")), { ...option("c"), when: null }]);
+    expect(await queued(w.replica)).toEqual([]);
+  });
+
+  it("puts no null into a column that isn't made yet", async () => {
+    const w = await local();
+    const id = randomUUID();
+    await w.model.createProperty(selection, id, { type: "select", name: "Area", config: { options: [option("a", when("target-a"))] } });
+    const expected = (await w.model.readColumns(selection))!.properties.find((entry) => entry.id === id)!;
+    await w.model.changeProperty(selection, { kind: "update", expected, config: { options: [{ ...option("a"), when: null }] } as never });
+    const [made, ...rest] = await queued(w.replica);
+    expect(rest).toEqual([]);
+    expect(made!.command).toMatchObject({ type: "property.create", payload: { config: { options: [option("a")] } } });
+    expect(JSON.stringify(made!.command)).not.toContain('"when"');
+  });
+
+  it("knows a row chosen here by its title until the server names it, also after another change", async () => {
+    const w = await local(undefined, true, [stage]);
+    const chosen = { "target-z": { title: "Zed", databaseId: target.databaseId, icon: null } };
+    const names = async () => Object.values((await w.model.readColumns(selection))!.names.related).map(({ title }) => title);
+    expect(await names()).toEqual(["Target A"]);
+    await change(w, [option("a", when("target-a", "target-z")), option("b", when("target-a")), option("c")], chosen);
+    expect((await names()).sort()).toEqual(["Target A", "Zed"]);
+    await change(w, [option("a", when("target-a", "target-z")), option("b", when("target-a"))]);
+    expect((await names()).sort()).toEqual(["Target A", "Zed"]);
+    expect(JSON.stringify((await queued(w.replica)).map(({ command }) => command))).not.toContain("Zed");
+  });
 });

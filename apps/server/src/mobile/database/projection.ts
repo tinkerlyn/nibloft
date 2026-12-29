@@ -29,6 +29,7 @@ import {
   liveRowOf,
   liveRowsNamed,
   namedInFilters,
+  optionConditions,
   namesOf,
   readableColumns,
   readableGroups,
@@ -360,8 +361,9 @@ export function projectDatabase(
   for (const view of readableGroups(db, databaseId, properties, views, canRead)) collected.push({ type: "view", view });
   if (layout) collected.push({ type: "presentation", databaseId, ...layout.presentation });
 
-  // For the names in the editor of the arrangement. One row's page needs only the ids, and its copy doesn't hold the names.
-  const conditions = rowId || !layout ? [] : conditionsOf(layout.presentation.document);
+  // For the names in the editors of the arrangement and of options, and beside options that a row isn't offered. One row's
+  // page needs only the ids, and its copy doesn't hold the names.
+  const conditions = rowId || !layout ? [] : [...conditionsOf(layout.presentation.document), ...optionConditions(published)];
   const publishedPeople = new Map(
     Object.entries({ ...conditionPeople(db, userId, properties, conditions), ...collectPeople(db, published, rows, result.rollupTargets) }),
   );

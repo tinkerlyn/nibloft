@@ -6,6 +6,7 @@ import {
   type DatabaseProperty,
   type PropertyConfig,
   type PropertyType,
+  type RelatedRow,
   type SetPropertyMeaning,
 } from "../../reuse/database";
 import type { ReadTransaction, Task } from "../../storage";
@@ -20,17 +21,20 @@ import {
   isPropertyCommand,
   maxProperties,
   propertyChoicesPermit,
+  limitsTaken,
   propertyDefinition,
   PropertyEditError,
   sentConfig,
+  withLimitsTaken,
   type PropertyInput,
 } from "./definition";
-import { retypedConfig, type projectColumns } from "./projection";
+import { retypedConfig, storedConfig, type projectColumns } from "./projection";
 
 /** One change of a database's columns. `expected` is the column as the person saw it. */
 export type PropertyAction =
   | { kind: "create"; id: string; input: PropertyInput }
-  | { kind: "update"; expected: DatabaseProperty; name?: string; type?: PropertyType; config?: PropertyConfig }
+  /** In `config`, an option with `when: null` is offered everywhere from now on. `named`: the rows chosen here that options are offered for. */
+  | { kind: "update"; expected: DatabaseProperty; name?: string; type?: PropertyType; config?: PropertyConfig; named?: Record<string, RelatedRow> }
   | { kind: "meaning"; expected: DatabaseProperty; change: Pick<SetPropertyMeaning, "single" | "keep"> }
   | { kind: "delete"; expected: DatabaseProperty }
   | { kind: "move"; order: readonly string[] };
@@ -169,7 +173,8 @@ export function* planPropertyChange(
 
   const name = action.name === current.name ? undefined : action.name;
   const type = action.type === current.type ? undefined : action.type;
-  const config = action.config && equalValue(action.config as FieldValue, current.config as FieldValue) ? undefined : action.config;
+  const wanted = action.config && limitsTaken(action.config, current.config);
+  const config = wanted && equalValue(wanted as FieldValue, current.config as FieldValue) ? undefined : wanted;
   if (!name && !type && !config) return;
   if (type && [current.type, type].some((entry) => entry === "title" || STRUCTURAL_TYPES.includes(entry))) throw unavailable();
   // What the server makes of the old values (a select's options, say) is known only once it has done so.
@@ -182,15 +187,27 @@ export function* planPropertyChange(
     if (relation) after(relation);
     effect.rollupTarget = rollupTarget(config);
   }
+  // Until the server's copy names them.
+  const named = { ...absorbs?.effect.view?.named, ...action.named };
+  if (Object.keys(named).length) effect.view = { named };
   const payload = { ...(name && { name }), ...(type && { type }), ...(config && { config: sentConfig(config) }) };
   if (absorbs?.command.type === "property.create") {
     const { command } = absorbs;
     for (const entry of command.dependsOn) dependsOn.add(entry);
     Object.assign(base, command.base);
-    const made = { ...command.payload, ...payload, ...(type && { config: retypedConfig(current, type, config) }) };
+    const made = {
+      ...command.payload,
+      ...payload,
+      ...((type || config) && { config: type ? retypedConfig(current, type, config) : storedConfig(config!, current.type, current) }),
+    };
     return finish(
       { type: "property.create", payload: made },
-      { ...absorbs.effect, ...(effect.rollupTarget && { rollupTarget: effect.rollupTarget }), propertyName: made.name },
+      {
+        ...absorbs.effect,
+        ...(effect.rollupTarget && { rollupTarget: effect.rollupTarget }),
+        ...(effect.view && { view: effect.view }),
+        propertyName: made.name,
+      },
       absorbs.id,
     );
   }
@@ -204,7 +221,14 @@ export function* planPropertyChange(
     Object.assign(base, command.base);
     if (destructive) base.cells ??= cellsBase();
     return finish(
-      { type: "property.update", payload: { ...command.payload, ...payload } },
+      {
+        type: "property.update",
+        payload: {
+          ...command.payload,
+          ...payload,
+          ...(config && { config: withLimitsTaken(payload.config!, command.payload.config as PropertyConfig | undefined) }),
+        },
+      },
       { ...absorbs.effect, ...effect, propertyBase: absorbs.base_values.property },
       absorbs.id,
     );

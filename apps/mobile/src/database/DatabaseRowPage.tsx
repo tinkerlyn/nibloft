@@ -25,6 +25,7 @@ import { nativePageId } from "../sync/native";
 import type { DatabaseSelection, RelatedRowDraft } from "./model";
 import { ProjectionAction } from "./ProjectionAction";
 import { CopyNotice } from "./CopyNotice";
+import { offerMark, offersIn } from "./offers";
 import { useDatabase, useDatabaseRow } from "./useDatabase";
 import { canConfigureProperties } from "./schema/choices";
 import { HiddenPropertiesLine, SectionHeading } from "./PropertySections";
@@ -267,6 +268,7 @@ export function DatabaseRowPage(props: Props) {
             });
           }}
           createOption={fromSource ? createOption(prop) : undefined}
+          offers={{ properties: schema.properties, values: row.row.values }}
           display={cell}
         />
       </AdvancedCellContext.Provider>
@@ -278,26 +280,30 @@ export function DatabaseRowPage(props: Props) {
   // The key goes before the title, on its line, as in every other place that names a row.
   const key = rowKey(row.row, schema.properties);
   const spokenTitle = [key && spokenKey(key), rowTitle].filter(Boolean).join(", ");
-  const line = (prop: DatabaseProperty, isHidden = false) => (
-    <View
-      key={prop.id}
-      onTouchEnd={
-        document
-          ? () => {
-              touched.current = prop.id;
-            }
-          : undefined
-      }
-      style={[styles.property, propertyInset, stackFields && styles.stacked, { borderColor: colors.separator[scheme] }]}
-    >
-      <Text dynamicTypeRamp={typography.propertyName.textStyle} style={[!stackFields && styles.label, openFull && styles.previewLabel, secondary]}>
-        {prop.name}
-      </Text>
-      <View style={stackFields ? { minHeight: Math.max(hitTarget.min, typography.propertyValue.lineHeight * fontScale + space[2]) } : styles.field}>
-        {renderField(prop, isHidden)}
+  const line = (prop: DatabaseProperty, isHidden = false) => {
+    const mark = offerMark(prop, offersIn(prop, schema.properties, row.row.values, window), t);
+    return (
+      <View
+        key={prop.id}
+        onTouchEnd={
+          document
+            ? () => {
+                touched.current = prop.id;
+              }
+            : undefined
+        }
+        style={[styles.property, propertyInset, stackFields && styles.stacked, { borderColor: colors.separator[scheme] }]}
+      >
+        <Text dynamicTypeRamp={typography.propertyName.textStyle} style={[!stackFields && styles.label, openFull && styles.previewLabel, secondary]}>
+          {prop.name}
+        </Text>
+        <View style={stackFields ? { minHeight: Math.max(hitTarget.min, typography.propertyValue.lineHeight * fontScale + space[2]) } : styles.field}>
+          {renderField(prop, isHidden)}
+          {mark && <Text style={[styles.offerMark, secondary]}>{mark}</Text>}
+        </View>
       </View>
-    </View>
-  );
+    );
+  };
   const heading = openFull ? (
     <InspectorHeader title={[key, rowTitle].filter(Boolean).join(" ")} label={spokenTitle} symbol="rectangle.split.3x1" />
   ) : (
@@ -487,4 +493,5 @@ const styles = StyleSheet.create({
   previewLabel: { fontSize: typography.propertyName.size, paddingHorizontal: layout.sidebarRow.horizontalPadding },
   label: { fontSize: typography.propertyName.size, width: "40%", alignSelf: "center" },
   field: { flex: 1, minWidth: 0 },
+  offerMark: { paddingHorizontal: space[2], paddingBottom: space[1] },
 });

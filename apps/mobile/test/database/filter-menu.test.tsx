@@ -580,3 +580,48 @@ it("changes nothing when the filter was only looked at, and says when the relate
   await until(() => expect(s.close).toHaveBeenCalled());
   expect(await s.sent()).toBeUndefined();
 });
+
+it("offers as values the options that the view can have in its rows, and names those of one name by their projects", async () => {
+  const option = (id: string, name: string, ...isAnyOf: string[]) => ({
+    id,
+    name,
+    color: "gray" as const,
+    ...(isAnyOf.length && { when: { propertyId: relation.id, isAnyOf } }),
+  });
+  const stage = property("stage", "select", "Stage", {
+    options: [option("a", "Done", "s1"), option("b", "Done", "s3"), option("c", "Open"), option("d", "Idea", "s3")],
+  });
+  const setup = { properties: [relation, stage], frames: [related("s1", "Sprint 1"), related("s3", "Autumn")] };
+  const stageIs = (value: string): ViewFilter => ({ propertyId: stage.id, operator: "eq", value });
+  const values = () => [...native.elements.values()].flatMap(({ props }) => (props.accessibilityRole === "radio" ? [childText(props.children)] : []));
+  const list = async () => {
+    await press(t("filter.value"));
+    await until(() => expect(values().length).toBeGreaterThan(0));
+    return values();
+  };
+  // Over all sprints, everything.
+  await menu({ ...setup, config: { filters: [stageIs("c")] } });
+  expect(await list()).toEqual([t("common.choose"), "Done (Sprint 1)", "Done (Autumn)", "Open", "Idea"]);
+});
+
+it("narrows the values to the rows the view is filtered to, and keeps the one that is set", async () => {
+  const when = { propertyId: relation.id, isAnyOf: ["s1"] };
+  const stage = property("stage", "select", "Stage", {
+    options: [
+      { id: "a", name: "First", color: "gray", when },
+      { id: "b", name: "Second", color: "gray", when: { ...when, isAnyOf: ["s3"] } },
+      { id: "c", name: "Third", color: "gray", when: { ...when, isAnyOf: ["s3"] } },
+    ],
+  });
+  const field = () =>
+    [...native.elements.values()].find(({ props }) => props.accessibilityLabel === t("filter.value") && props.accessibilityValue?.text === "Second");
+  await menu({
+    properties: [relation, stage],
+    frames: [related("s1", "Sprint 1"), related("s3", "Autumn")],
+    config: { filters: [{ propertyId: stage.id, operator: "eq", value: "b" }], simpleFilters: [is("s1")] },
+  });
+  await until(() => expect(field()).toBeDefined());
+  await act(async () => field()!.props.onPress!());
+  await until(() => expect(has("First")).toBe(true));
+  expect([has("Second"), has("Third")]).toEqual([true, false]);
+});

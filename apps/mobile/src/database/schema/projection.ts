@@ -43,7 +43,7 @@ type SentOptions = readonly { id: string; name?: string; color?: string; group?:
  * Settings as the server stores them: an option sent without a name keeps the one it has, and one without `when` what it is
  * offered for (null: everywhere from now on). The meaning stays.
  */
-function storedConfig(sent: PropertyConfig, type: PropertyType, current: DatabaseProperty): PropertyConfig {
+export function storedConfig(sent: PropertyConfig, type: PropertyType, current: DatabaseProperty): PropertyConfig {
   const known = new Map((current.config.options ?? []).map((option) => [option.id, option]));
   const options = (sent.options as SentOptions | undefined)?.map((option) => {
     const { when, ...stored } = { ...known.get(option.id), ...option };

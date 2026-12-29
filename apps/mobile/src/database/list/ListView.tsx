@@ -210,6 +210,7 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
                             retainDraft={rowActions.retainDraft}
                             draftSlot={rowActions.draft?.(id, prop.id)}
                             createOption={rowActions.createOption?.(prop)}
+                            offers={{ properties: info.schema.properties, values: row.row.values }}
                             display={cell}
                             done={() => setEditing((current) => (current === editing ? undefined : current))}
                           />

@@ -5,6 +5,7 @@ import {
   CREATABLE_TYPES,
   STRUCTURAL_TYPES,
   type DatabaseProperty,
+  type OptionInput,
   type PropertyConfig,
   type PropertyType,
   type SeveralEntries,
@@ -56,14 +57,44 @@ export function parsePropertyInput(value: unknown): PropertyInput | undefined {
 
 export const completeRollup = (config: PropertyConfig) => !!config.relationPropertyId && !!config.targetPropertyId && !!config.rollupFunction;
 
-/** Settings as sent: an option whose name this iPad wasn't given goes without one, and the server keeps what it has. */
+/**
+ * Settings as sent: an option whose name this iPad wasn't given goes without one, and the server keeps what it has. The same
+ * goes for what an option is offered for: only null takes that away.
+ */
 export function sentConfig(config: PropertyConfig): PropertyConfig {
   if (!config.options) return config;
   return {
     ...config,
-    options: config.options.map((option) =>
-      option.name ? option : { id: option.id, ...(option.group && { group: option.group }) },
+    options: (config.options as OptionInput[]).map((option) =>
+      option.name ? option : { id: option.id, ...(option.group && { group: option.group }), ...(option.when === null && { when: null }) },
     ) as PropertyConfig["options"],
+  };
+}
+
+/**
+ * Settings with null only for options that are limited in `shown`: a limit that isn't there needs no taking away. Without
+ * it nothing would seem changed where nothing is.
+ */
+export function limitsTaken(config: PropertyConfig, shown: PropertyConfig): PropertyConfig {
+  const options = config.options as OptionInput[] | undefined;
+  if (!options?.some(({ when }) => when === null)) return config;
+  const limited = new Set(shown.options?.flatMap(({ id, when }) => (when ? [id] : [])));
+  return {
+    ...config,
+    options: options.map(({ when, ...option }) => ({
+      ...option,
+      ...((when || (when === null && limited.has(option.id))) && { when }),
+    })) as PropertyConfig["options"],
+  };
+}
+
+/** Settings that take the place of ones not sent yet: a limit taken away by those stays taken away. */
+export function withLimitsTaken(config: PropertyConfig, earlier: PropertyConfig | undefined): PropertyConfig {
+  const taken = new Set((earlier?.options as OptionInput[] | undefined)?.flatMap(({ id, when }) => (when === null ? [id] : [])));
+  if (!taken.size || !config.options) return config;
+  return {
+    ...config,
+    options: config.options.map((option) => (!option.when && taken.has(option.id) ? { ...option, when: null } : option)) as PropertyConfig["options"],
   };
 }
 

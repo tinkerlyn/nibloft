@@ -1,6 +1,6 @@
 import { currentLocale, viewFilters } from "@nibloft/shared";
 import { conditionsOf } from "@nibloft/shared/narrow-database";
-import { listViews } from "../../databases.js";
+import { listProperties, listViews, optionConditions } from "../../databases.js";
 import type { Db, DbLike } from "../../db/index.js";
 import { HttpError } from "../../http.js";
 import { storedPresentation } from "../../stored-presentation.js";
@@ -72,7 +72,8 @@ export function databaseDeltaProjection(sqlite: Db["$client"], journal: ReturnTy
     // As in the projection: a placement whose views were never saved shows the first one of the database.
     if (databases.length && selection.owner && !views.length) views = listViews(tx, source, null, 1);
     const named = new Set(views.flatMap((view) => viewFilters(view.config).flatMap((f) => f.rowIds ?? [])));
-    for (const { isAnyOf } of databases.length ? conditionsOf(storedPresentation(tx, source).document) : []) for (const id of isAnyOf) named.add(id);
+    const conditions = databases.length ? [...conditionsOf(storedPresentation(tx, source).document), ...optionConditions(listProperties(tx, source))] : [];
+    for (const { isAnyOf } of conditions) for (const id of isAnyOf) named.add(id);
     // The page the views lie on, for "this page".
     if (selection.owner) named.add(selection.owner.pageId);
     if (named.size && events.some((event) => named.has(event.rowId))) return;

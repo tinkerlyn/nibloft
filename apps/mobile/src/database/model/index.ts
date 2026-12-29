@@ -9,7 +9,7 @@ import { writeFold } from "../presentation/folds";
 import { ArrangementPreview } from "../presentation/preview";
 import { isViewCommand, viewField, viewIntent, type ViewCommand } from "../view-config/command";
 import { writeView, type ViewAction } from "../view-config/writes";
-import { type GroupAxis, type LinkChange, type RowPlace, COMPUTED_TYPES, hasOptions, holdsOne, SEVERAL_ENTRIES_MAX, valueSchema, type DatabaseProperty, type PropertiesView, type PropertyConfig, type RelatedRow, type SeveralEntries } from "../../reuse/database";
+import { type GroupAxis, type LinkChange, type RowPlace, COMPUTED_TYPES, hasOptions, holdsOne, SEVERAL_ENTRIES_MAX, valueSchema, type DatabaseProperty, type OptionInput, type PropertiesView, type PropertyConfig, type RelatedRow, type SelectOption, type SeveralEntries } from "../../reuse/database";
 import { isLinkColumn, type LinkedRow } from "../../reuse/links";
 import type { PresentationDocument } from "../../reuse/presentation";
 import { readRowProperties } from "./rowProperties";
@@ -24,7 +24,9 @@ import { canConfigureProperties, canWriteProperties, readPropertyChoices } from 
 import { isPropertyCommand, maxProperties, parsePropertyInput, propertyDefinition, PropertyEditError, refusedProperty, severalEntries } from "../schema/definition";
 import { newOption, rebasedConfig } from "../schema/options";
 import { projectColumns, propertyEntries, shownSchema, type ProjectedProperty } from "../schema/projection";
+import { readOfferNames } from "../schema/offerNames";
 import { planPropertyChange, type PropertyAction, type SchemaSource } from "../schema/writes";
+import type { NewOption } from "../offers";
 import type { CellDraftSlot } from "../cells/core/drafts";
 import { linkEntries, linksAfter, overlayRow, pending, rowCommands, rowCreates, sameCell } from "./overlay";
 import type { PluginCatalog } from "../../plugins/fallback/catalog";
@@ -44,6 +46,7 @@ import { Numbering } from "./numbering";
 import { PeopleDirectories } from "./people";
 import { readRelationChoices, type RelationQuery } from "./relationChoices";
 import { selectionKey } from "./selection";
+import { followingStatus, startingStatus } from "./startingStatus";
 import type { CellEdits, DatabaseSchema, DatabaseSelection, DatabaseTransport, RelatedColumns, RelatedRowDraft, RowCreate, RowFrame } from "./types";
 import { DatabaseView, type RowTitle, type ViewOptions } from "./view";
 
@@ -651,6 +654,7 @@ export class DatabaseModel {
 
   /** The columns as the editor shows them, with what new ones can point to. */
   async readColumns(selection: DatabaseSelection) {
+    const { accountId } = this.dependencies;
     const readSource = (tx: Parameters<typeof readableProjection>[0]) => this.schemaSource(tx, selection);
     const result = await this.replica.readSnapshot(function* (tx) {
       const source = yield* readSource(tx);
@@ -658,6 +662,8 @@ export class DatabaseModel {
       const { schema, columns, state, entries } = source;
       return {
         properties: schema.properties,
+        /** What the rows and people are called that options are offered for. */
+        names: yield* readOfferNames(tx, state, selection.databaseId, schema.properties, accountId),
         /** Those whose settings wait until the server has converted their cells. */
         retyped: new Set(columns.retyped.keys()) as ReadonlySet<string>,
         /** Those with a change the server doesn't have yet. */
@@ -730,15 +736,31 @@ export class DatabaseModel {
     await this.replica.write(replace);
   }
 
-  /** Adds an option typed into a select, status or multi-select cell to the property's settings. */
-  async addOption(selection: DatabaseSelection, property: DatabaseProperty, name: string, makeId: () => string): Promise<string> {
+  /**
+   * Adds an option typed into a select, status or multi-select cell to the property's settings, or offers one that is there
+   * for other rows in this one too.
+   */
+  async addOption(selection: DatabaseSelection, property: DatabaseProperty, name: string, makeId: () => string, chosen: NewOption = { kind: "create" }): Promise<string> {
     const title = name.trim().slice(0, 100);
     if (!hasOptions(property.type) || !title || (property as ProjectedProperty).pending) throw new PropertyEditError("unavailable", "This property has no options.");
     const options = property.config.options ?? [];
-    const same = options.find((option) => option.name?.trim().toLocaleLowerCase() === title.toLocaleLowerCase());
+    const save = (next: OptionInput[]) =>
+      this.changeProperty(selection, { kind: "update", expected: property, config: { ...property.config, options: next as SelectOption[] } });
+    if (chosen.kind === "offer") {
+      const option = options.find(({ id }) => id === chosen.id);
+      if (!option) throw new PropertyEditError("changed", "The option is gone.");
+      const { id, when: now } = option;
+      const when = chosen.when && { ...chosen.when, isAnyOf: [...new Set([...(now?.propertyId === chosen.when.propertyId ? now.isAnyOf : []), ...chosen.when.isAnyOf])] };
+      // Offered everywhere meanwhile: nothing is left to do.
+      if (now) await save(options.map((entry) => (entry.id === id ? { ...entry, when } : entry)));
+      return id;
+    }
+    const { when } = chosen;
+    // Made for what a row is of: one of the same name is for others, and the person was offered that one first.
+    const same = !when && options.find((option) => option.name?.trim().toLocaleLowerCase() === title.toLocaleLowerCase());
     if (same) return same.id;
     const option = newOption(title, options, makeId(), property.type === "status" ? "todo" : undefined);
-    await this.changeProperty(selection, { kind: "update", expected: property, config: { ...property.config, options: [...options, option] } });
+    await save([...options, { ...option, ...(when && { when }) }]);
     return option.id;
   }
 
@@ -776,7 +798,7 @@ export class DatabaseModel {
         const mine = command.payload.config as PropertyConfig | undefined;
         const before = values.property?.base as { config?: PropertyConfig } | undefined;
         const config = mine?.button && expected.type === "button" ? changeButtonForm(expected, mine.button.form) : mine && rebasedConfig(before?.config, mine, expected.config);
-        action = { kind: "update", expected, name, type, config };
+        action = { kind: "update", expected, name, type, config, named: record.offers?.related };
       }
       const queued = await this.changeProperty(selection, action, command.id);
       // The column already is what the person wanted.
@@ -886,8 +908,8 @@ export class DatabaseModel {
   }
 
   async createRelatedRow(selection: DatabaseSelection, propertyId: string, id: string, title: string) {
-    const { draft, context, guard } = await this.prepareRelatedRow(selection, propertyId, { id, title });
-    return this.dependencies.sync.enqueue(draft, {}, context, undefined, guard);
+    const { draft, effect, context, guard } = await this.prepareRelatedRow(selection, propertyId, { id, title });
+    return this.dependencies.sync.enqueue(draft, effect ?? {}, context, undefined, guard);
   }
 
   private async prepareRelatedRow(selection: DatabaseSelection, propertyId: string, row: RelatedRowDraft) {
@@ -902,8 +924,8 @@ export class DatabaseModel {
   }
 
   async createRow(selection: DatabaseSelection, input: RowCreate, checks: readonly WriteCheck[] = []): Promise<string> {
-    const { draft, context, guard } = await this.prepareRowCreate(selection, input, checks);
-    return this.dependencies.sync.enqueue(draft, {}, context, function* (tx, command) {
+    const { draft, effect, context, guard } = await this.prepareRowCreate(selection, input, checks);
+    return this.dependencies.sync.enqueue(draft, effect ?? {}, context, function* (tx, command) {
       const { id, pageType, databaseId, initialSheetId } = draft.payload;
       if (!pageType || pageType === "document") yield* seedDocument(tx, id, command, databaseId);
       if (pageType === "whiteboard" || (pageType === "notebook" && initialSheetId === id)) yield* seedSurface(tx, id, pageType);
@@ -934,8 +956,10 @@ export class DatabaseModel {
       base: {},
       dependsOn: [...new Set([...optionCommands(cells), ...(await this.replica.readSnapshot((tx) => rowsToWaitFor(tx, state, schema.properties, cells, { databaseId, id: after })))])],
     };
+    const started = startingStatus(schema.properties, cells, input.links);
     return {
       draft,
+      ...(started && { effect: { startingStatus: started } }),
       context: { session: state.session!, generation: state.generation! },
       guard: this.writeGuard(state, schema, draft, pluginProperties.length ? [...checks, checkPluginDefaults] : checks),
     };
@@ -981,10 +1005,13 @@ export class DatabaseModel {
     const values = cleanValues(schema.properties, input, this.supportsLinkChanges() ? changes : undefined);
     const pluginProperties = schema.properties.filter((prop) => prop.type === "plugin" && Object.hasOwn(values, prop.id));
     if (!Object.keys(values).length && !place) throw new Error("Supply at least one cell to edit.");
+    const previous = overlayRow(schema.properties, frame, entries, this.dependencies.accountId);
+    const followed = followingStatus(schema.properties, entries, previous?.row.values ?? {}, values);
+    Object.assign(values, followed);
     const base: CommandDraft["base"] = {};
     const dependsOn = new Set([...optionCommands(values), ...(after ?? [])]);
     const originals: NonNullable<NonNullable<LocalEffect["rowBase"]>["values"]> = {};
-    const effect: LocalEffect = {};
+    const effect: LocalEffect = followed ? { startingStatus: followed } : {};
     if (place) {
       // Both rows have to be there first: this one, and the one it goes beside. Without that one, its cells still go out.
       const create = entries.find((entry) => pending(entry) && entry.command.type === "row.create");
@@ -993,7 +1020,6 @@ export class DatabaseModel {
     }
     const birth = frame && Date.parse(frame.row.createdAt);
     const title = schema.properties.find((p) => p.type === "title");
-    const previous = overlayRow(schema.properties, frame, entries, this.dependencies.accountId);
     const writesCell = ({ command }: Entry, id: string) =>
       command.type === "row.create" || (command.type === "row.setCells" && Object.hasOwn(command.payload.values, id));
     for (const id of Object.keys(values)) {

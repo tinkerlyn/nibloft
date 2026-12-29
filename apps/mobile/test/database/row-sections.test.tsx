@@ -379,3 +379,17 @@ it("leaves link columns to the section “Links”, wherever an arrangement has 
   await f.arrange(saved, 2);
   await f.until(() => expect(f.outline()).toEqual(["# Plan", "kind", "steps", "budget", "done"]));
 });
+
+it("says beside a value that the row's project doesn't offer it, at once when the project changes", async () => {
+  const when = (...isAnyOf: string[]) => on("kind", ...isAnyOf);
+  const stage = property("stage", "select", "Stage", { options: [{ ...options[0]!, id: "fix", name: "Fix", when: when("bug") }] });
+  const kind = property("kind", "select", "Kind", { options });
+  const f = await mount(undefined, { item: { values: { kind: "bug", stage: "fix" } } }, [property("name", "title"), kind, stage]);
+  await f.open("item");
+  const marks = () => f.all().filter(({ kind, text }) => kind === "Text" && /not offered/.test(text));
+  await f.until(() => expect(f.line("stage")).toBeDefined());
+  expect(marks()).toEqual([]);
+  await f.set("item", { kind: "idea" });
+  await f.until(() => expect(marks().map(({ text }) => text)).toEqual(["not offered for idea"]));
+  expect(f.line("stage")!.props.value).toBe("fix");
+});

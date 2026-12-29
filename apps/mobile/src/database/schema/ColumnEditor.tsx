@@ -8,6 +8,7 @@ import { Action, ChoiceField, Note, SavedField, SettingsGroup, SettingsRow, styl
 import { canRetype, completeRollup, convertibleTypes, PropertyEditError, rollupFunctions, type SchemaChoices } from "./definition";
 import { severalEntriesTitle, typeLabel, withUse } from "./labels";
 import { OptionList } from "./OptionEditors";
+import { OfferBy, type Offers } from "./OptionOffers";
 import type { ChangeColumn, Columns } from "./useColumns";
 
 /** The type as listed: a plugin's column goes by the name the plugin gives it. */
@@ -40,6 +41,7 @@ export function ColumnEditor({
   openFormula,
   openNumberPer,
   openOption,
+  offers,
 }: {
   model: DatabaseModel;
   selection: DatabaseSelection;
@@ -53,6 +55,7 @@ export function ColumnEditor({
   openFormula: () => void;
   openNumberPer: () => void;
   openOption: (id: string) => void;
+  offers: Offers;
 }) {
   const { t } = useAccountPresentation();
   const typeName = useTypeName();
@@ -60,6 +63,9 @@ export function ColumnEditor({
   const at = properties.indexOf(property);
   // Said before the relation goes that an ID column counts by.
   const pauses = properties.some((other) => other.config.numberBy?.relationPropertyId === id) ? t("numberPer.ends", { name }) : "";
+  // Said before the column goes that options of others depend on.
+  const limited = properties.flatMap((other) => (other.id === id ? [] : (other.config.options ?? []))).filter(({ when }) => when?.propertyId === id).length;
+  const limitsEnd = limited ? t("option.limitsEnd", { count: limited, name }) : "";
   const set = (patch: Partial<PropertyConfig>) =>
     void change((current) => {
       if (current.type !== type) throw new PropertyEditError("changed", "The type of the property changed.");
@@ -70,25 +76,33 @@ export function ColumnEditor({
     const chosen = convertibleTypes.find((entry) => entry === next);
     if (!chosen || chosen === type) return;
     const question = t("property.confirmType", { name, type: typeLabel(chosen, t) });
-    Alert.alert(t("property.type"), withUse(property, question, t, config.single ? t("property.oneEntryEnds") : ""), [
-      { text: t("common.cancel"), style: "cancel" },
-      {
-        text: typeLabel(chosen, t),
-        onPress: () =>
-          void change((current) => {
-            if (current.type !== type) throw new PropertyEditError("changed", "The type of the property changed.");
-            return { kind: "update", expected: current, type: chosen };
-          }),
-      },
-    ]);
+    Alert.alert(
+      t("property.type"),
+      withUse(property, question, t, config.single ? t("property.oneEntryEnds") : "", hasOptions(type) && hasOptions(chosen) ? "" : limitsEnd),
+      [
+        { text: t("common.cancel"), style: "cancel" },
+        {
+          text: typeLabel(chosen, t),
+          onPress: () =>
+            void change((current) => {
+              if (current.type !== type) throw new PropertyEditError("changed", "The type of the property changed.");
+              return { kind: "update", expected: current, type: chosen };
+            }),
+        },
+      ],
+    );
   }
   // The two columns of a kind of link go together.
   const otherSide = config.role && properties.find((p) => p.id !== id && p.id === config.twinPropertyId);
   const remove = () =>
-    Alert.alert(t("property.delete"), withUse(property, t("property.confirmDelete", { name }), t, otherSide ? t("linkKinds.deletedWith", { name: otherSide.name }) : pauses), [
-      { text: t("common.cancel"), style: "cancel" },
-      { text: t("common.delete"), style: "destructive", onPress: () => void change((current) => ({ kind: "delete", expected: current })) },
-    ]);
+    Alert.alert(
+      t("property.delete"),
+      withUse(property, t("property.confirmDelete", { name }), t, otherSide ? t("linkKinds.deletedWith", { name: otherSide.name }) : pauses, limitsEnd),
+      [
+        { text: t("common.cancel"), style: "cancel" },
+        { text: t("common.delete"), style: "destructive", onPress: () => void change((current) => ({ kind: "delete", expected: current })) },
+      ],
+    );
 
   return (
     <>
@@ -132,7 +146,11 @@ export function ColumnEditor({
             <SettingsGroup>
               <SettingsRow
                 label={t("numberPer.title")}
-                value={config.numberBy ? (properties.find(({ id }) => id === config.numberBy!.relationPropertyId)?.name ?? t("relation.unavailable")) : t("numberPer.all")}
+                value={
+                  config.numberBy
+                    ? (properties.find(({ id }) => id === config.numberBy!.relationPropertyId)?.name ?? t("relation.unavailable"))
+                    : t("numberPer.all")
+                }
                 press={openNumberPer}
                 last
               />
@@ -166,7 +184,12 @@ export function ColumnEditor({
               <SwitchRow label={t("property.includeTime")} value={!!config.includeTime} change={(includeTime) => set({ includeTime })} last />
             </SettingsGroup>
           )}
-          {hasOptions(type) && <OptionList property={property} change={change} openOption={openOption} />}
+          {hasOptions(type) && (
+            <>
+              <OptionList property={property} change={change} openOption={openOption} offeredFor={offers.offeredFor} />
+              <OfferBy {...{ property, properties, offers, open, change }} />
+            </>
+          )}
         </>
       )}
       <SettingsGroup title={t("mobileProperty.position")}>

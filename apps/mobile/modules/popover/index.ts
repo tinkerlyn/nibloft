@@ -76,6 +76,8 @@ export type PopoverConfiguration = {
         /** A label with one `%@` for the typed text. */
         create?: string;
         createSymbol?: string;
+        /** What can be done with the typed text when that depends on more than the text: instead of `create`. Return does the first. */
+        actions?: { id: string; title: string }[];
         message?: string;
         footer?: string;
         more?: string;
@@ -107,6 +109,7 @@ export type PopoverEvent =
   | { type: "select"; id: string; selected: boolean }
   | { type: "query"; text: string }
   | { type: "create"; text: string }
+  | { type: "action"; id: string; text: string }
   | { type: "more" }
   | { type: "previous" }
   | { type: "random" }

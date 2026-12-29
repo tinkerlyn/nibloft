@@ -8,6 +8,8 @@ import {
   statusGroupOf,
   type DatabaseProperty,
   type OptionColor,
+  type OptionInput,
+  type RelatedRow,
   type SelectOption,
   type StatusGroup,
 } from "../../reuse/database";
@@ -18,10 +20,14 @@ import { movedOption, newOption, optionGroups, optionName } from "./options";
 import type { ChangeColumn } from "./useColumns";
 
 /** Changes the list as it is now. Nothing is left of an option somebody else deleted meanwhile. */
-const editOptions = (change: ChangeColumn, edit: (options: SelectOption[]) => SelectOption[] | undefined) =>
+export const editOptions = (
+  change: ChangeColumn,
+  edit: (options: SelectOption[]) => (Omit<SelectOption, "when"> & Pick<OptionInput, "when">)[] | undefined,
+  named?: Record<string, RelatedRow>,
+) =>
   change((current) => {
-    const options = edit(current.config.options ?? []);
-    return options && { kind: "update", expected: current, config: { ...current.config, options } };
+    const options = edit(current.config.options ?? []) as SelectOption[] | undefined;
+    return options && { kind: "update", expected: current, config: { ...current.config, options }, named };
   });
 
 export function OptionChip({ option, name }: { option: Pick<SelectOption, "color">; name: string }) {
@@ -35,7 +41,18 @@ export function OptionChip({ option, name }: { option: Pick<SelectOption, "color
 }
 
 /** The options of a select, multi-select or status column in their order; a status's by category. */
-export function OptionList({ property, change, openOption }: { property: DatabaseProperty; change: ChangeColumn; openOption: (id: string) => void }) {
+export function OptionList({
+  property,
+  change,
+  openOption,
+  offeredFor,
+}: {
+  property: DatabaseProperty;
+  change: ChangeColumn;
+  openOption: (id: string) => void;
+  /** What an option is offered for, in a column where that can be said. */
+  offeredFor?: (option: SelectOption) => string;
+}) {
   const { t, scheme } = useAccountPresentation();
   const status = property.type === "status";
   const add = async (group?: StatusGroup) => {
@@ -54,7 +71,7 @@ export function OptionList({ property, change, openOption }: { property: Databas
         <Pressable
           key={option.id}
           accessibilityRole="button"
-          accessibilityLabel={optionName(option, t)}
+          accessibilityLabel={offeredFor && option.name ? `${option.name}: ${offeredFor(option)}` : optionName(option, t)}
           onPress={() => openOption(option.id)}
           style={({ pressed }) => [
             styles.settingsRow,
@@ -63,7 +80,14 @@ export function OptionList({ property, change, openOption }: { property: Databas
             pressed && { backgroundColor: colors.fillPressed[scheme] },
           ]}
         >
-          <OptionChip option={option} name={optionName(option, t)} />
+          {offeredFor && option.name ? (
+            <View style={own.offered}>
+              <OptionChip option={option} name={option.name} />
+              <Text style={[own.offeredFor, { color: colors.labelSecondary[scheme] }]}>{offeredFor(option)}</Text>
+            </View>
+          ) : (
+            <OptionChip option={option} name={optionName(option, t)} />
+          )}
           <NativeShellSymbol name="chevron.right" color={colors.labelTertiary[scheme]} style={styles.chevron} />
         </Pressable>
       ))}
@@ -78,12 +102,16 @@ export function OptionEditor({
   change,
   open,
   close,
+  offeredFor,
+  openOffers,
 }: {
   property: DatabaseProperty;
   option: SelectOption;
   change: ChangeColumn;
   open: OpenPicker;
   close: () => void;
+  offeredFor?: (option: SelectOption) => string;
+  openOffers: () => void;
 }) {
   const { t } = useAccountPresentation();
   const status = property.type === "status";
@@ -142,6 +170,11 @@ export function OptionEditor({
           change={(group) => void patch({ group: group as StatusGroup })}
         />
       )}
+      {offeredFor && !!option.name && (
+        <SettingsGroup>
+          <SettingsRow label={offeredFor(option)} press={openOffers} last />
+        </SettingsGroup>
+      )}
       <SettingsGroup>
         <SettingsRow label={t("button.moveUp")} chevron={false} disabled={!movedOption(status, options, option.id, -1)} press={() => move(-1)} />
         <SettingsRow label={t("button.moveDown")} chevron={false} disabled={!movedOption(status, options, option.id, 1)} press={() => move(1)} last />
@@ -158,5 +191,7 @@ export function OptionEditor({
 
 const own = StyleSheet.create({
   row: { justifyContent: "space-between", minHeight: hitTarget.min, borderBottomWidth: StyleSheet.hairlineWidth },
+  offered: { flexShrink: 1, alignItems: "flex-start", gap: space[1] },
+  offeredFor: { fontSize: 13 },
   chip: { borderRadius: radius.control, overflow: "hidden", paddingHorizontal: space[2], paddingVertical: space[1], flexShrink: 1 },
 });

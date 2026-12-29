@@ -366,6 +366,33 @@ describe("somebody who edits the items, and can't read one of the projects", () 
     clean(described.body);
   });
 
+  it("names on an iPad the projects and people of options that no item has, as far as they may know of them", async () => {
+    ok(await save(c.area, [option("plain", by(c.lead, ninaId)), option("other")]));
+    const named = (frames: Awaited<ReturnType<typeof collect>>["frames"]) =>
+      [...frames.values()].flatMap((frame) => (frame.type === "relatedRow" ? [frame.label.title] : frame.type === "person" ? [frame.name] : []));
+    const read = deviceDatabase(app, bearer((await signInDevice(new Client(app), nina)).access_token));
+    const { frames, page } = await collect(read, { databaseId: items });
+    expect(named(frames).sort()).toEqual(["App", "Nina", "Web"]);
+    clean(JSON.stringify([...frames]));
+    // One that is called something else from now on, though no item links to it.
+    const web = [...frames.values()].find((frame) => frame.type === "relatedRow" && frame.raw.id === p.web)!;
+    ok(await owner.patch(`/api/pages/${p.web}`, { title: "Website" }));
+    const later = responsePage(await read("changes", { databaseId: items }, page.cursor));
+    expect(later.changes).toEqual([
+      expect.objectContaining({ op: "upsert", frame: expect.objectContaining({ raw: { ...(web as { raw: object }).raw, title: "Website" } }) }),
+    ]);
+    // Whoever has one item gets no condition, so nothing that it names.
+    const pat = await inviteUser(app, owner, { name: "Pat", email: "pat@example.com", password: "motdepasse-pat", locale: "en" });
+    const own = await row(items, "Own");
+    app.db
+      .insert(pagePermissions)
+      .values({ pageId: own, userId: await pat.id(), role: "editor" })
+      .run();
+    const one = await collect(deviceDatabase(app, bearer((await signInDevice(new Client(app), pat)).access_token)), { databaseId: items, rowId: own });
+    expect(named(one.frames)).not.toContain("App");
+    expect(JSON.stringify([...one.frames])).not.toMatch(/"when"|Website/);
+  });
+
   it("wipes nothing with a command of an iPad", async () => {
     const { revision, update } = await ipad();
     clean(JSON.stringify(revision));

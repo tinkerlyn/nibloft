@@ -9,6 +9,7 @@ import {
   parseFormula,
   groupRows,
   nestRows,
+  optionsOfBoard,
   prepareView,
   relatedGroupsOf,
   rollupCalcInput,
@@ -365,7 +366,9 @@ export class ViewLayout {
       on ? axisGroups(this.view, this.databaseId, ctx, name, this.kept, this.offered[name]) : undefined;
     const columns = axis("groupBy", board && group);
     const lanes = axis("subGroupBy", subGroup);
-    const groups = group ? groupRows(group, ordered, ctx, config.groupOrder, columns?.related) : [];
+    // A board has a column for each option that is offered there, and for those its cards have.
+    const offered = board && group ? optionsOfBoard(ctx, this.view!, group) : null;
+    const groups = group ? groupRows(group, ordered, ctx, config.groupOrder, columns?.related, offered) : [];
     // Boards show their empty columns, so that cards can be dropped in them.
     const presentedGroups = board ? groups : groups.filter(({ rows }) => rows.length > 0);
     const subGroups = subGroup ? groupRows(subGroup, ordered, ctx, config.subGroupOrder, lanes?.related) : [];

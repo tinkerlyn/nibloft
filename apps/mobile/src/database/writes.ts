@@ -3,6 +3,7 @@ import { advancedCells, scopedCellReason } from "./cells/advanced/registry";
 import { cellWriteReason, createReason, writeReason } from "./cells/core/value";
 import { rowDefaults } from "./defaults";
 import type { DatabaseModel, DatabaseSelection, RelatedRowDraft, RowCreate, ViewInfo } from "./model";
+import type { NewOption } from "./offers";
 import type { PageFrame } from "../sync/types";
 import type { PluginCatalog } from "../plugins/fallback/catalog";
 import { canConfigureProperties } from "./schema/choices";
@@ -170,8 +171,8 @@ export function optionCreator(
   return (prop: DatabaseProperty) => {
     if (!model?.supportsPropertyCommands() || !canConfigureProperties(selection, info.schema)) return;
     if (prop.type !== "select" && prop.type !== "multi_select" && prop.type !== "status") return;
-    return async (name: string) => {
-      const id = await model.addOption(selection, prop, name, makeId);
+    return async (name: string, option?: NewOption) => {
+      const id = await model.addOption(selection, prop, name, makeId, option);
       send();
       await waitForOption(() => latest()?.schema.properties.find((entry) => entry.id === prop.id), id);
       return id;

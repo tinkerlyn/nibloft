@@ -2,8 +2,9 @@ import { useMemo, useState } from "react";
 import { FlatList, StyleSheet, View } from "react-native";
 import { useAccountPreferences, useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { space } from "../../design/tokens";
-import type { DatabaseProperty, FoundRow, RelatedRow } from "../../reuse/database";
+import { hasOptions, type DatabaseProperty, type FoundRow, type RelatedRow } from "../../reuse/database";
 import type { ShowWhen } from "../../reuse/presentation";
+import type { Translate } from "../../sidebar/model";
 import { AdvancedCellContext } from "../cells/advanced/context";
 import { personChoices, usePersonDirectory } from "../cells/advanced/people";
 import type { DatabaseModel } from "../model";
@@ -24,7 +25,9 @@ type Props = {
   online: boolean;
   property: DatabaseProperty;
   when: ShowWhen;
-  names: Names;
+  names: Pick<Names, "related" | "people">;
+  /** What a value is called that has no name here, in place of saying that it is hidden or gone. */
+  gone?: string;
   /** A row that this person can't see and the others' arrangement names. */
   fixed: (id: string) => boolean;
   change: (isAnyOf: string[]) => void;
@@ -47,7 +50,12 @@ export function ConditionValues(props: Props) {
 
 const toggled = (list: readonly string[], value: string) => (list.includes(value) ? list.filter((entry) => entry !== value) : [...list, value]);
 
-function Rows({ model, databaseId, online, property, when: { isAnyOf }, names, fixed, change, chose }: Props) {
+const nameOf = (property: DatabaseProperty, id: string, { names, gone }: Pick<Props, "names" | "gone">, t: Translate) =>
+  gone && !names.related[id] && (property.type === "relation" || hasOptions(property.type)) && !property.config.options?.some((option) => option.id === id)
+    ? gone
+    : valueName(property, id, names, t);
+
+function Rows({ model, databaseId, online, property, when: { isAnyOf }, names, gone, fixed, change, chose }: Props) {
   const { t } = useAccountPresentation();
   const source = useMemo(() => relatedRowsOf(model, { databaseId }, online), [model, databaseId, online]);
   const target = property.config.databaseId;
@@ -58,7 +66,7 @@ function Rows({ model, databaseId, online, property, when: { isAnyOf }, names, f
       propertyId={property.id}
       databaseId={target}
       ids={isAnyOf}
-      name={(id) => ({ label: valueName(property, id, names, t), keyText: Object.values(names.related[id]?.keys ?? {})[0] })}
+      name={(id) => ({ label: nameOf(property, id, { names, gone }, t), keyText: Object.values(names.related[id]?.keys ?? {})[0] })}
       thisPage={false}
       full={isAnyOf.length >= maxValues ? t("filter.rowsLimit", { max: maxValues }) : undefined}
       fixed={fixed}
@@ -70,12 +78,12 @@ function Rows({ model, databaseId, online, property, when: { isAnyOf }, names, f
   );
 }
 
-function Choices({ property, when: { isAnyOf }, names, change }: Props) {
+function Choices({ property, when: { isAnyOf }, names, gone, change }: Props) {
   const { t } = useAccountPresentation();
   const { account } = useAccountPreferences();
   const [query, setQuery] = useState("");
   const { directory, loading } = usePersonDirectory(property.type === "person");
-  const named = (id: string) => ({ id, label: valueName(property, id, names, t) });
+  const named = (id: string) => ({ id, label: nameOf(property, id, { names, gone }, t) });
   const offered =
     property.type === "checkbox"
       ? ["true", "false"].map(named)

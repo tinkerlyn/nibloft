@@ -85,7 +85,7 @@ function allCells(properties: readonly DatabaseProperty[], sent: DatabaseRow["va
  * The links of a new row that name rows by their ids, as one added to the column of a sprint has. The server also finds
  * rows by a title: those show once it did.
  */
-function linkedRows(properties: readonly DatabaseProperty[], links: Record<string, readonly string[]> | undefined): DatabaseRow["values"] {
+export function linkedRows(properties: readonly DatabaseProperty[], links: Record<string, readonly string[]> | undefined): DatabaseRow["values"] {
   return Object.fromEntries(
     Object.entries(links ?? {}).flatMap(([id, names]) => {
       const relation = properties.find((prop) => prop.id === id && prop.type === "relation");
@@ -122,7 +122,7 @@ export function overlayRow(
         createdAt: now,
         updatedAt: now,
         createdBy: account,
-        values: { ...linkedRows(properties, command.payload.links), ...values } as DatabaseRow["values"],
+        values: { ...entry.effect.startingStatus, ...linkedRows(properties, command.payload.links), ...values } as DatabaseRow["values"],
       };
       local = true;
       localMetadata = true;

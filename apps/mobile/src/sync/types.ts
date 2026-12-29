@@ -4,7 +4,7 @@ import type { CoverDraft, PrepareCover } from "../page-actions/covers";
 import type { PageActionCapability } from "../page-actions/commands";
 import type { PresentationCommand } from "../database/presentation/command";
 import type { ViewCommand, ViewTarget } from "../database/view-config/command";
-import type { DatabaseViewInfo, LinkChange, RelatedRow } from "../reuse/database";
+import type { CellValue, DatabaseProperty, DatabaseViewInfo, LinkChange, RelatedRow } from "../reuse/database";
 import type { RequestOptions } from "../connection/client";
 import type { PersonalTransport } from "./personal/wire";
 import type { TimerCommand, TimerEffect } from "../plugins/timer/core/wire";
@@ -49,6 +49,7 @@ export type CommandDraft = JournalCommand extends infer C ? (C extends JournalCo
 export type CommandContext = { session: string; generation: string };
 export type RowCommandWrite<T extends "row.create" | "row.setCells"> = {
   draft: Extract<CommandDraft, { type: T }>;
+  effect?: LocalEffect;
   context: CommandContext;
   guard: (tx: WriteTransaction) => Task<void>;
 };
@@ -71,6 +72,8 @@ export type LocalEffect = {
   propertyBase?: MobileCommandTarget["fields"][string]["value"];
   /** Database projection values to check before obtaining signed row revisions. */
   rowBase?: { createdAt: number; values?: Record<string, MobileCommandTarget["fields"][string]["value"]> };
+  /** The status a new row starts with, or that followed its project before it was sent, by column: nobody chose it. */
+  startingStatus?: Record<string, CellValue>;
   /** Two-way relation cells in this edit, as identified by the offline schema. */
   twinFields?: string[];
   /** Fields whose base came from a refreshed projection's retained revision at edit time. */
@@ -120,6 +123,8 @@ export type NotSent = {
   propertyName?: string;
   /** The titles of the rows a view's filters were to name. */
   filterRows?: string[];
+  /** To say what the options of a column are offered for, where some have a condition. */
+  offers?: { properties: DatabaseProperty[]; related: Record<string, RelatedRow>; people: Record<string, string> };
   command: JournalCommand;
   reason: string;
   outcome: MobileCommandOutcome | null;
