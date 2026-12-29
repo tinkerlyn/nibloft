@@ -566,8 +566,8 @@ can't read are left out alike. The status is the item's status column; without o
 without a key has no entry. `items` comes with:
 
 - `GET /api/pages/:id/links`, for all links of a text at once, and with `?ids=` for up to 50 written since;
-- `GET /api/pages/:id/content`, `GET /api/pages/:id/history/:versionId` and the page of a public link, whose visitors get
-  only what the published database shows them.
+- `GET /api/pages/:id/content`, `GET /api/pages/:id/history/:versionId` (also as the device's `/content/history/version`) and the
+  page of a public link, whose visitors get only what the published database shows them.
 
 Texts without marks (Markdown, search extracts, backlinks, mentions, reminders, to-dos) have "WEB-12 Fix login" in place
 of the title. Markdown has `[WEB-12 Fix login](address of the page)`; `withPageLinks` makes it a `pageLink` again when the

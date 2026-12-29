@@ -91,7 +91,7 @@ export function historyRoutes(app: FastifyInstance) {
       requireHistoryPage(tx, req.mobilePrincipal!.user.id, id, "viewer");
       const snapshot = getSnapshot(tx, id, versionId);
       if (!snapshot) throw notFound();
-      return { content: shownSnapshot(tx, req.mobilePrincipal!.user.id, snapshot).content, title: snapshot.title };
+      return { ...shownSnapshot(tx, req.mobilePrincipal!.user.id, snapshot), title: snapshot.title };
     });
   });
   app.post(
