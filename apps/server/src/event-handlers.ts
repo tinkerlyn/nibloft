@@ -2,6 +2,7 @@ import type { CellChange, ChangeContext, RowChangeKind } from "@nibloft/shared/r
 import type Database from "better-sqlite3";
 import { sql } from "drizzle-orm";
 import type { DbLike } from "./db/index.js";
+import { atLeastAsFar } from "./event-depth.js";
 import type { Delivery } from "./event-delivery.js";
 
 /**
@@ -49,14 +50,17 @@ export interface OtherOffer {
 
 /** What a handler answers when it wants an event. */
 export interface Wish<Decision> {
-  /** Kept as JSON until the delivery: what was decided with the values of this moment. */
+  /**
+   * Kept as JSON until the delivery: what was decided with the values of this moment. Nobody's rights are applied to it, so
+   * ids and names of rules, never a value that a person is told.
+   */
   decision: Decision;
   /** Columns of the row to keep with the event, as they are now. A row that is only the other side of a link has none. */
   snapshot?: readonly string[];
 }
 
 export interface EventHandler<Decision = unknown> {
-  /** Stored with each line: never rename it, never give it to another handler. */
+  /** Stored with each line: never rename it, never give it to another handler. Small letters, digits and hyphens. */
   name: string;
   /** What administrators read when a delivery was given up. */
   label: () => string;
@@ -80,7 +84,13 @@ export interface EventHandler<Decision = unknown> {
   seconds?: number;
 }
 
-type Answer = [handler: EventHandler, wish: Wish<unknown>];
+/** A wish as it is stored. */
+interface Answer {
+  handler: EventHandler;
+  decision: string;
+  snapshot: readonly string[];
+  columns: string | null;
+}
 type EventLog = { error: (obj: unknown, msg?: string) => void };
 
 export class EventHandlers {
@@ -93,6 +103,8 @@ export class EventHandlers {
   constructor(private readonly client: Database.Database) {}
 
   register<Decision>(handler: EventHandler<Decision>) {
+    // It is part of `key`, which goes into an Idempotency-Key.
+    if (!/^[a-z0-9-]{1,60}$/.test(handler.name)) throw new Error(`An event handler can't be named ${handler.name}`);
     if (this.all.has(handler.name)) throw new Error(`There is an event handler named ${handler.name} already`);
     this.all.set(handler.name, handler as EventHandler);
   }
@@ -105,7 +117,7 @@ export class EventHandlers {
       const answers = this.answers(asked, change);
       if (!answers.length) return;
       const { changeId, at, kind, databaseId, rowId, cells, source, operationId, causeId, actorId, executor } = change;
-      const columns = source === "other_side" ? [] : answers.flatMap(([, wish]) => wish.snapshot ?? []);
+      const columns = source === "other_side" ? [] : answers.flatMap((answer) => answer.snapshot);
       const snapshot = columns.length ? Object.fromEntries(columns.map((id) => [id, change.after[id] ?? null])) : null;
       const content = { operationId, source, causeId, executor, databaseId, cells, snapshot };
       this.write({ at, kind, pageId: rowId, actorId, depth, changeId, content }, rowId, answers);
@@ -131,13 +143,20 @@ export class EventHandlers {
   private answers<Offer>(asked: [EventHandler, (offer: Offer) => Wish<unknown> | null][], offer: Offer) {
     const answers: Answer[] = [];
     for (const [handler, ask] of asked) {
-      const wish = this.safely(handler, () => ask(offer));
-      if (wish) answers.push([handler, wish]);
+      const answer = this.safely(handler, (): Answer | null => {
+        const wish = ask(offer);
+        if (!wish) return null;
+        const snapshot = [...(wish.snapshot ?? [])];
+        const decision = JSON.stringify(wish.decision ?? null) as string | undefined;
+        if (decision === undefined) throw new TypeError("A decision has to be JSON");
+        return { handler, decision, snapshot, columns: snapshot.length ? JSON.stringify(snapshot) : null };
+      });
+      if (answer) answers.push(answer);
     }
     return answers;
   }
 
-  /** A mistake in a handler's question must not cost a person their change. */
+  /** A mistake in a handler's question, or in its answer, must not cost a person their change. */
   private safely<T>(handler: EventHandler, ask: () => T): T | null {
     try {
       return ask();
@@ -159,10 +178,8 @@ export class EventHandlers {
     const { at, kind, pageId, actorId, depth, changeId, content } = event;
     const id = this.inserts.event.run(at, kind, pageId, actorId, depth, changeId, JSON.stringify(content ?? null)).lastInsertRowid;
     const now = Date.now();
-    for (const [{ name, reach }, { decision, snapshot }] of answers) {
-      const columns = snapshot?.length ? JSON.stringify(snapshot) : null;
-      this.inserts.delivery.run(id, name, stream ?? `event ${id}`, reach === "outside" ? 1 : 0, now, JSON.stringify(decision ?? null), columns);
-    }
+    for (const { handler, decision, columns } of answers)
+      this.inserts.delivery.run(id, handler.name, stream ?? `event ${id}`, handler.reach === "outside" ? 1 : 0, now, decision, columns);
     this.wake();
   }
 }
@@ -185,7 +202,7 @@ export function eventHandlers(client: Database.Database): EventHandlers {
 /**
  * Says that something happened that isn't a change of a row, in the transaction in which it is written down. Events with the
  * same `order` arrive one after the other: that is the page if nothing else is said, so a comment on a row and its changes
- * keep their order.
+ * keep their order. What a handler announces is a reaction, also if `depth` isn't given.
  */
 export function announceEvent(
   tx: DbLike,
@@ -194,7 +211,8 @@ export function announceEvent(
   if (event.kind.startsWith("row.")) throw new Error("Changes of rows are announced by the change record");
   asked = null;
   tx.get(sql`SELECT nibloft_event_handlers()`);
-  const { order = null, kind, content, pageId = null, actorId = null, depth = 0 } = event;
+  const { order = null, kind, content, pageId = null, actorId = null } = event;
+  const { depth } = atLeastAsFar({ depth: event.depth ?? 0, causeId: null });
   asked!.announce(tx, { kind, at: Date.now(), pageId, actorId, depth, content }, order);
 }
 

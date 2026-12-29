@@ -60,6 +60,8 @@ setInterval(() => {
 }, 60 * 60 * 1000).unref();
 
 const shutdown = async () => {
+  // While the server still answers: what is being delivered may need it.
+  await app.eventDelivery.stop();
   await app.close();
   db.$client.close();
   process.exit(0);

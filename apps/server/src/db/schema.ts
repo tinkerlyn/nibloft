@@ -969,8 +969,8 @@ export const eventDeliveries = sqliteTable(
     decision: text("decision").notNull(),
     /** JSON: the columns it asked for, of those in the event's snapshot. */
     columns: text("columns"),
-    /** JSON: the names of what it has already done in Nibloft, each stored together with the change itself. */
-    effects: text("effects").notNull().default("[]"),
+    /** JSON: what it has already done in Nibloft, by name, with a few ids it gave. Each stored together with the change itself. */
+    effects: text("effects").notNull().default("{}"),
     /** Why the last attempt failed, in words that hold nothing of a cell. */
     error: text("error"),
     /** When it was done or given up. */

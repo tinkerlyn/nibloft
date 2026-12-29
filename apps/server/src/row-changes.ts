@@ -11,6 +11,7 @@ import {
 import type Database from "better-sqlite3";
 import { sql } from "drizzle-orm";
 import type { DbLike } from "./db/index.js";
+import { atLeastAsFar } from "./event-depth.js";
 import { eventHandlers } from "./event-handlers.js";
 
 /**
@@ -68,11 +69,13 @@ function recorderOf(db: DbLike): Recorder {
 
 /**
  * Notes every row that `run` changes, in the savepoint of the change: if it fails, or is undone later, nothing is left.
- * An operation started within another one is a part of it.
+ * An operation started within another one is a part of it. One that a handler of events starts is a reaction, also if its
+ * context doesn't say so.
  */
-export function recordChanges<T>(tx: DbLike, context: ChangeContext, run: () => T): T {
+export function recordChanges<T>(tx: DbLike, given: ChangeContext, run: () => T): T {
   const recorder = recorderOf(tx);
   if (current?.recorder === recorder) return run();
+  const context = atLeastAsFar(given);
   return recorder.client.transaction(() => {
     const outer = current;
     const operation: Operation = { recorder, tx, context, source: context.source, rows: new Map() };
@@ -229,7 +232,19 @@ function prepareWriter(client: Database.Database) {
         else if (kind === "row.changed") continue;
       }
       const kept = cells && Object.fromEntries(Object.entries(cells).map(([id, [was, is, ...labels]]) => [id, [shortened(was), shortened(is), ...labels]]));
-      const line = insert.run(at, operation, kindNumber(kind), sourceNumber(source), depth, causeId, actorId, by, after.databaseId, rowId, kept && JSON.stringify(kept));
+      const line = insert.run(
+        at,
+        operation,
+        kindNumber(kind),
+        sourceNumber(source),
+        depth,
+        causeId,
+        actorId,
+        by,
+        after.databaseId,
+        rowId,
+        kept && JSON.stringify(kept),
+      );
       if (!offer) continue;
       let [all, earlier]: [Cells | undefined, Cells | undefined] = [undefined, undefined];
       offer({

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { idempotencyKeySchema } from "@nibloft/shared";
 import { rowEventSchema, type RowEvent } from "@nibloft/shared/row-events";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
@@ -9,7 +10,7 @@ import { setAccessColumn } from "../src/access-columns.js";
 import { currentTokenScope } from "../src/api-tokens.js";
 import { buildApp } from "../src/app.js";
 import { prepareBackupDatabase } from "../src/backup-database.js";
-import { newOperation } from "../src/change-context.js";
+import { newOperation, withChangeOrigin } from "../src/change-context.js";
 import { loadConfig } from "../src/config.js";
 import { openDb } from "../src/db/index.js";
 import { pages } from "../src/db/schema.js";
@@ -193,7 +194,7 @@ describe("an event only if somebody wants it", () => {
         throw new Error("broken");
       },
     });
-    handler("broken at once", {
+    handler("broken-at-once", {
       rows: () => {
         throw new Error("broken");
       },
@@ -203,6 +204,23 @@ describe("an event only if somebody wants it", () => {
     await idle();
     expect(got.map((delivery) => delivery.event.pageId)).toEqual([row]);
     expect(error).toHaveBeenCalledTimes(2);
+  });
+
+  it("nor does an answer that can't be stored", async () => {
+    const error = vi.spyOn(app.log, "error").mockImplementation(() => undefined);
+    const circle: Record<string, unknown> = {};
+    circle.itself = circle;
+    const decisions = { number: 1n, circle, function: () => 1 };
+    for (const [name, decision] of Object.entries(decisions)) handler(name, { rows: () => () => ({ decision }) });
+    handler("columns", { rows: () => () => ({ decision: null, snapshot: [1n] as never }) });
+    handler("list", { rows: () => () => ({ decision: null, snapshot: 1 as never }) });
+    const got = handler("fine");
+    const row = await add("A");
+    await edit(row, { [status]: "open" });
+    expect(app.db.select().from(pages).where(eq(pages.id, row)).get()!.props).toMatchObject({ [status]: "open" });
+    await idle();
+    expect([got.length, count("event_deliveries"), error.mock.calls.length]).toEqual([2, 2, 10]);
+    expect(() => handler("With: a colon")).toThrow();
   });
 
   it("what isn't a change of a row: on a plain page, and without any", async () => {
@@ -294,7 +312,7 @@ describe("a stop loses nothing and repeats nothing inside Nibloft", () => {
     const copy = path.join(path.dirname(server.file), "after.db");
     raw().exec(`VACUUM INTO '${copy}'`);
     const stopped = lines().map(({ state, attempts, effects }) => [state, attempts, effects]);
-    const effect = step === "effect stored" || step === "marked done" ? '["count"]' : "[]";
+    const effect = step === "effect stored" || step === "marked done" ? '{"count":null}' : "{}";
     expect(stopped).toEqual(Array(2).fill([step === "marked done" ? "done" : "waiting", step === "written" ? 0 : 1, effect]));
     vi.spyOn(app.eventDelivery, "stop").mockResolvedValue(undefined);
     await app.close();
@@ -311,7 +329,7 @@ describe("a stop loses nothing and repeats nothing inside Nibloft", () => {
     await idle();
     const again = step === "marked done" ? 0 : 2;
     expect(got).toHaveLength(again);
-    expect(effects).toBe(effect === "[]" ? 2 : 0);
+    expect(effects).toBe(effect === "{}" ? 2 : 0);
     expect(app.db.select().from(pages).where(eq(pages.id, target)).get()!.title).toBe("2");
     expect(lines().map(({ state }) => state)).toEqual(["done", "done"]);
     // Nothing is left to do.
@@ -333,16 +351,82 @@ describe("a stop loses nothing and repeats nothing inside Nibloft", () => {
     const titleNow = () => app.db.select().from(pages).where(eq(pages.id, row)).get()!.title;
     await edit(row, { [status]: "open" });
     await idle();
-    expect([titleNow(), lines()[0]]).toMatchObject(["A", { state: "waiting", effects: "[]", error: "not yet", attempts: 1 }]);
+    expect([titleNow(), lines()[0]]).toMatchObject(["A", { state: "waiting", effects: "{}", error: "not yet", attempts: 1 }]);
     fail = false;
     later();
     await idle();
-    expect([titleNow(), lines()[0]]).toMatchObject(["changed", { state: "done", effects: '["title"]', error: null, attempts: 2 }]);
+    expect([titleNow(), lines()[0]]).toMatchObject(["changed", { state: "done", effects: '{"title":null}', error: null, attempts: 2 }]);
     expect(got.map(({ attempt }) => attempt)).toEqual([1, 2]);
     expect(got[0]!.key).toBe(got[1]!.key);
     // An attempt that is over has nothing to say any more.
     expect(() => got[0]!.once("late", () => undefined)).toThrow("too_late");
-    expect(() => got[0]!.claim(app.db, "late")).toThrow("too_late");
+    expect(() => app.db.transaction((tx) => got[0]!.claim(tx, "late"))).toThrow("too_late");
+  });
+
+  it("the note for a change in a transaction of somebody else goes with that transaction, and needs one", async () => {
+    const claimed: unknown[] = [];
+    handler("claims", {
+      deliver: ({ claim }) => {
+        expect(() => claim(app.db, "step 1")).toThrow("transaction");
+        const step = (fail: boolean) =>
+          app.db.transaction((tx) => {
+            claimed.push(claim(tx, "step 1"));
+            if (fail) throw new Error("undone");
+          });
+        expect(() => step(true)).toThrow("undone");
+        step(false);
+        step(false);
+      },
+    });
+    await add("A");
+    await idle();
+    expect(claimed).toEqual([true, true, false]);
+    expect(lines()[0]).toMatchObject({ state: "done", effects: '{"step 1":null}' });
+  });
+
+  it("a later attempt gets what the first one's change gave", async () => {
+    vi.spyOn(app.log, "warn").mockImplementation(() => undefined);
+    const gave: unknown[] = [];
+    let writes = 0;
+    const got = handler("steps", {
+      deliver: ({ once, attempt }) => {
+        // What JSON makes of it, also the first time.
+        gave.push(once("row", () => (writes++, { id: "new-row", at: new Date(0), none: undefined })));
+        gave.push(once("nothing", () => undefined));
+        if (attempt === 1) throw new Error("stopped before step 2");
+        expect(() => once("function", () => () => 1)).toThrow("ids");
+        expect(() => once("too much", () => "x".repeat(3000))).toThrow("ids");
+        expect(() => once("promise", async () => 1)).toThrow("wait");
+      },
+    });
+    await add("A");
+    await idle();
+    later();
+    await idle();
+    const row = { id: "new-row", at: "1970-01-01T00:00:00.000Z" };
+    expect([gave, writes]).toEqual([[row, null, row, null], 1]);
+    expect(lines()[0]).toMatchObject({ state: "done", attempts: 2, effects: JSON.stringify({ row, nothing: null }) });
+    // Fit for the header of the API.
+    expect(idempotencyKeySchema.parse(`${got[0]!.key}-1`)).toBeTruthy();
+  });
+
+  it("a server that is closed lets what is under way end first, with an API that still answers", async () => {
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    let go = () => undefined as void;
+    const gate = new Promise<void>((resolve) => (go = resolve));
+    let answer = 0;
+    handler("asks", {
+      deliver: async () => {
+        await gate;
+        answer = (await boris.get("/api/auth/me")).statusCode;
+      },
+    });
+    await add("A");
+    for (let i = 0; i < 50 && !count("event_deliveries", "attempts = 1"); i++) await new Promise((resolve) => setImmediate(resolve));
+    // As index.ts does it.
+    setTimeout(go, 20);
+    await app.eventDelivery.stop();
+    expect([answer, lines()[0]!.state]).toEqual([200, "done"]);
   });
 });
 
@@ -479,6 +563,29 @@ describe("handlers don't stand in each other's way", () => {
     expect(lines()[0]).toMatchObject({ state: "given_up", error: "interrupted" });
   });
 
+  it("one line at a time for all of them together, and only the changes wait for the disk", async () => {
+    let turn = 0;
+    let over = false;
+    const tick = () => {
+      turn++;
+      if (!over) setImmediate(tick);
+    };
+    const turns: number[] = [];
+    const waits = new Set<unknown>();
+    const synchronous = () => raw().pragma("synchronous", { simple: true });
+    const usual = synchronous();
+    const rows: string[] = [];
+    for (let i = 0; i < 10; i++) rows.push(await add(`${i}`));
+    for (const name of ["a", "b", "c", "d", "e"])
+      handler(name, { deliver: ({ once }) => (turns.push(turn), once("noted", () => void waits.add(synchronous()))) });
+    for (const row of rows) write(row, { n: 1 });
+    tick();
+    await idle();
+    over = true;
+    expect([turns.length, new Set(turns).size]).toEqual([50, 50]);
+    expect([usual, ...waits, synchronous()]).toEqual([2, 2, 2]);
+  });
+
   it("ten thousand events", async () => {
     const rows = Array.from({ length: 1000 }, (_, i) => `row-${i}`);
     app.db.transaction((tx) =>
@@ -538,6 +645,47 @@ describe("what follows from a reaction", () => {
     }[];
     expect(recorded.map(({ depth }) => depth)).toEqual([0, 1, 2, 3, 4, MAX_EVENT_DEPTH]);
     expect(recorded.slice(1).map(({ cause }) => cause)).toEqual(recorded.slice(0, -1).map(({ id }) => id));
+  });
+
+  /** Ways to forget it. Each writes a new title in the row, or announces the same again. */
+  const forgets: Record<string, (delivery: Delivery, n: number) => unknown> = {
+    "a context of its own": ({ event, once }, n) =>
+      once("again", (tx) =>
+        recordChanges(tx, newOperation("automation", borisId), () =>
+          tx
+            .update(pages)
+            .set({ title: `${n}` })
+            .where(eq(pages.id, event.pageId!))
+            .run(),
+        ),
+      ),
+    "a request to the server's own API": async ({ event }, n) => {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      ok(await boris.patch(url(`/rows/${event.pageId}`), { title: `${n}`, values: {} }));
+    },
+    "a request that says only what it is": ({ event }, n) =>
+      withChangeOrigin({ source: "automation", executor: null }, async () =>
+        ok(await boris.patch(url(`/rows/${event.pageId}`), { title: `${n}`, values: {} })),
+      ),
+    "an announcement": ({ event, once }) => once("again", (tx) => announceEvent(tx, { kind: "again", pageId: event.pageId, content: null })),
+  };
+  it.each(Object.keys(forgets))("ends too if the handler doesn't say that it is a reaction: %s", async (how) => {
+    const depths: number[] = [];
+    const wants = ({ depth }: { depth: number }) => (depths.push(depth), depths.length > 30 ? null : { decision: null });
+    let n = 0;
+    handler("forgets", { rows: () => wants, others: () => wants, deliver: (delivery) => forgets[how]!(delivery, ++n) });
+    const row = await add("0");
+    await idle();
+    expect(depths).toEqual([0, 1, 2, 3, 4]);
+    if (how !== "an announcement") {
+      const recorded = raw().prepare("SELECT depth, cause, id FROM row_changes WHERE row_id = ? ORDER BY id").all(row) as Record<string, number>[];
+      expect(recorded.map(({ depth }) => depth)).toEqual([0, 1, 2, 3, 4, 5]);
+      expect(recorded.slice(1).map(({ cause }) => cause)).toEqual(recorded.slice(0, -1).map(({ id }) => id));
+    }
+    // A person's next change is one of a person.
+    depths.length = 0;
+    await edit(row, { [status]: "open" });
+    expect(depths).toEqual([0]);
   });
 
   it("a handler doesn't run with the token of the request that caused the event", async () => {
@@ -658,6 +806,23 @@ describe("a person is told what they may know when it is delivered", () => {
     await idle();
     expect(told).toEqual([null, expect.objectContaining({ kind: "comment.created", pageId: page, actorId: borisId, cells: null })]);
     expect(JSON.stringify(told)).not.toContain("secret");
+  });
+});
+
+describe("the whole event", () => {
+  /**
+   * Whoever reads it goes around the rights of a person. Each file here needs a reason why nobody is shown it: a handler that
+   * tells people something takes `forPerson`.
+   */
+  const MAY_READ_IT: Record<string, string> = {
+    "event-delivery.ts": "gives it",
+  };
+
+  it("is read by nobody who isn't in the list", () => {
+    const src = path.join(import.meta.dirname, "../src");
+    const files = fs.readdirSync(src, { recursive: true, encoding: "utf8" }).filter((file) => /\.tsx?$/.test(file));
+    const readers = files.filter((file) => /\bunfiltered\b/.test(fs.readFileSync(path.join(src, file), "utf8")));
+    expect(readers.map((file) => file.replaceAll(path.sep, "/")).sort()).toEqual(Object.keys(MAY_READ_IT).sort());
   });
 });
 

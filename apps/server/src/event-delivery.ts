@@ -1,10 +1,11 @@
 import { AsyncResource } from "node:async_hooks";
 import type { DeliveryReason, GivenUpDelivery } from "@nibloft/shared";
 import type { ChangeContext, ChangeSource, RowEvent } from "@nibloft/shared/row-events";
-import { and, desc, eq, inArray, lt, notExists, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, lte, notExists, sql } from "drizzle-orm";
 import { newOperation } from "./change-context.js";
 import type { Db, DbLike } from "./db/index.js";
 import { eventDeliveries, events } from "./db/schema.js";
+import { stepAfter, whileReacting } from "./event-depth.js";
 import { eventHandlers, type EventHandler } from "./event-handlers.js";
 import { eventForPerson, type PersonalEvent } from "./event-readers.js";
 
@@ -29,6 +30,8 @@ const SECONDS = 60;
 /** New lines wake the worker. This is for the others: a wait that is over, a line left behind by a stop. */
 const LOOK_EVERY = 5 * SECOND;
 const STOP_WITHIN = 5 * SECOND;
+/** Of the JSON that `once` keeps: enough for a few ids. */
+const MAX_RESULT = 2000;
 
 /** What isn't a change of a row, as `announceEvent` was given it. */
 export interface OtherEvent {
@@ -45,11 +48,17 @@ export interface OtherEvent {
 export interface Delivery<Decision = unknown> {
   /** Which event it is, without what it holds. */
   event: Pick<OtherEvent, "id" | "at" | "kind" | "pageId" | "actorId" | "depth">;
-  /** What the handler decided when the event was written. A version of it from before an update of the server can come, too. */
+  /**
+   * What the handler decided when the event was written. A version of it from before an update of the server can come, too.
+   * Nobody's rights are applied to it: not for a text that a person gets.
+   */
   decision: Decision;
   /** 1 for the first. */
   attempt: number;
-  /** The same at each attempt, and never that of another delivery, not even after a backup was restored: for receivers outside. */
+  /**
+   * The same at each attempt, and never that of another delivery, not even after a backup was restored: for receivers outside,
+   * and for the Idempotency-Key of Nibloft's own API.
+   */
   key: string;
   /** Ends when the time of this attempt is over. Give it to whatever is waited for. */
   signal: AbortSignal;
@@ -62,12 +71,16 @@ export interface Delivery<Decision = unknown> {
   unfiltered: () => RowEvent | OtherEvent;
   /**
    * Changes something in Nibloft, once for each `effect`, however often the handler runs. The change and the note that it
-   * was made are one transaction. Gives what `write` gives, or undefined if it was done before.
+   * was made are one transaction. Gives what `write` gave when it was done, now or at an earlier attempt, as JSON makes it:
+   * the id of a new row, for a later step. That is kept with the delivery, so no more than a few ids.
    */
-  once: <T>(effect: string, write: (tx: DbLike) => T) => T | undefined;
-  /** `once` for a transaction of somebody else: false if it was done before. */
+  once: <T>(effect: string, write: (tx: DbLike) => T) => T;
+  /** `once` for a transaction of somebody else, which has to be open: false if it was done before. */
   claim: (tx: DbLike, effect: string) => boolean;
-  /** For changes of rows: `recordChanges(tx, delivery.context("automation", …), …)`. One step further from the person. */
+  /**
+   * For changes of rows: `recordChanges(tx, delivery.context("automation", …), …)`. Says by what and as whom. That they are
+   * one step further from the person is known without it.
+   */
   context: (source: ChangeSource, actorId: string | null, executor?: ChangeContext["executor"]) => ChangeContext;
 }
 
@@ -100,8 +113,23 @@ function readEvent(db: DbLike, line: Line): RowEvent | OtherEvent | null {
 export function createEventDelivery(db: Db, log: Log) {
   const handlers = eventHandlers(db.$client);
   const busy = new Map<string, Set<Promise<void>>>();
-  let stopped = false;
+  let stopping: Promise<void> | undefined;
   let woken = false;
+  let turn: Promise<unknown> = Promise.resolve();
+
+  /**
+   * For the state of a line: doesn't wait until the disk has it. If the power goes, the line is as it was a moment before and
+   * is delivered again, which can happen anyway. Effects and all other changes do wait, and take what is before them along.
+   */
+  const lightly = <T>(write: () => T): T => {
+    const usual = db.$client.pragma("synchronous", { simple: true }) as number;
+    db.$client.pragma("synchronous = NORMAL");
+    try {
+      return write();
+    } finally {
+      db.$client.pragma(`synchronous = ${usual}`);
+    }
+  };
 
   const held = (line: Line) => and(eq(eventDeliveries.id, line.id), eq(eventDeliveries.state, "waiting"), eq(eventDeliveries.attempts, line.attempts));
 
@@ -121,7 +149,8 @@ export function createEventDelivery(db: Db, log: Log) {
       const now = Date.now();
       const id = next.get(handler.name, now);
       if (id === undefined) return null;
-      const waiting = and(eq(eventDeliveries.id, id), eq(eventDeliveries.state, "waiting"));
+      // Due still: another server on the same folder, during an update, may have taken it since.
+      const waiting = and(eq(eventDeliveries.id, id), eq(eventDeliveries.state, "waiting"), lte(eventDeliveries.nextAt, now));
       const line = db
         .update(eventDeliveries)
         .set({
@@ -143,38 +172,52 @@ export function createEventDelivery(db: Db, log: Log) {
   function deliveryOf(line: Line, event: RowEvent | OtherEvent, handler: EventHandler, signal: AbortSignal): Delivery {
     const { id, at, kind, actorId, depth } = event;
     const [pageId, causeId] = "rowId" in event ? [event.rowId, event.changeId] : [event.pageId, null];
-    const claim = (tx: DbLike, effect: string) => {
+    /** What was done so far, with what it gave. */
+    const effectsIn = (tx: DbLike) => {
+      // Else a stop between the note and the change would lose the change.
+      if (!db.$client.inTransaction) throw new Error("`claim` belongs in the transaction of the change");
       const now = tx.select({ effects: eventDeliveries.effects }).from(eventDeliveries).where(held(line)).get();
       if (!now) throw new DeliveryError("too_late");
-      const effects = JSON.parse(now.effects) as string[];
-      if (effects.includes(effect)) return false;
-      tx.update(eventDeliveries)
-        .set({ effects: JSON.stringify([...effects, effect]) })
+      return JSON.parse(now.effects) as Record<string, unknown>;
+    };
+    const note = (tx: DbLike, effect: string, result: unknown) =>
+      tx
+        .update(eventDeliveries)
+        .set({ effects: JSON.stringify({ ...effectsIn(tx), [effect]: result }) })
         .where(eq(eventDeliveries.id, line.id))
         .run();
+    const claim = (tx: DbLike, effect: string) => {
+      if (Object.hasOwn(effectsIn(tx), effect)) return false;
+      note(tx, effect, null);
       return true;
     };
     return {
       event: { id, at, kind, pageId, actorId, depth },
       decision: JSON.parse(line.decision) as unknown,
       attempt: line.attempts,
-      key: `${handler.name}:${id}-${at.toString(36)}`,
+      key: `${handler.name}-${id}-${at.toString(36)}`,
       signal,
       forPerson: (userId) => eventForPerson(db, userId, event),
       unfiltered: () => event,
       claim,
-      once: (effect, write) =>
+      once: <T>(effect: string, write: (tx: DbLike) => T) =>
         db.transaction(
           (tx) => {
-            if (!claim(tx, effect)) return undefined;
+            if (!claim(tx, effect)) return effectsIn(tx)[effect] as T;
             const result = write(tx);
             // It would go on after the transaction, and what fails there would not undo the note.
-            if (result instanceof Promise) throw new Error("A change stored with `once` can't wait for anything");
-            return result;
+            if (typeof (result as { then?: unknown } | null | undefined)?.then === "function")
+              throw new Error("A change stored with `once` can't wait for anything");
+            const kept = JSON.stringify(result ?? null) as string | undefined;
+            if (kept === undefined || kept.length > MAX_RESULT) throw new Error("`once` keeps what it gives back: ids, as JSON");
+            // As it will be read at a later attempt, so that a handler can't depend on more.
+            const again = JSON.parse(kept) as T;
+            if (again !== null) note(tx, effect, again);
+            return again;
           },
           { behavior: "immediate" },
         ),
-      context: (source, by, executor = null) => newOperation(source, by, { executor, depth: Math.min(depth + 1, 100), causeId }),
+      context: (source, by, executor = null) => newOperation(source, by, { executor, ...stepAfter(depth, causeId) }),
     };
   }
 
@@ -186,16 +229,22 @@ export function createEventDelivery(db: Db, log: Log) {
     const timer = setTimeout(() => over.abort(new DeliveryError("timeout" satisfies DeliveryReason)), (handler.seconds ?? SECONDS) * SECOND);
     try {
       const late = new Promise<never>((_, reject) => over.signal.addEventListener("abort", () => reject(over.signal.reason as Error)));
-      await Promise.race([Promise.resolve(handler.deliver(deliveryOf(line, event, handler, over.signal))), late]);
-      db.update(eventDeliveries).set({ state: "done", error: null, finishedAt: Date.now() }).where(held(line)).run();
+      const step = stepAfter(event.depth, "rowId" in event ? event.changeId : null);
+      const answer = whileReacting(step, async () => handler.deliver(deliveryOf(line, event, handler, over.signal)));
+      await Promise.race([answer, late]);
+      lightly(() => db.update(eventDeliveries).set({ state: "done", error: null, finishedAt: Date.now() }).where(held(line)).run());
     } catch (err) {
       const last = line.attempts >= MAX_ATTEMPTS;
       log.warn({ err, handler: handler.name, event: event.id, attempt: line.attempts }, last ? "Gave up delivering an event" : "Couldn't deliver an event");
       const now = Date.now();
-      db.update(eventDeliveries)
-        .set({ error: reasonOf(err), ...(last ? { state: "given_up", finishedAt: now } : { nextAt: now + WAITS[line.attempts - 1]! }) })
-        .where(held(line))
-        .run();
+      const then = last ? { state: "given_up" as const, finishedAt: now } : { nextAt: now + WAITS[line.attempts - 1]! };
+      lightly(() =>
+        db
+          .update(eventDeliveries)
+          .set({ error: reasonOf(err), ...then })
+          .where(held(line))
+          .run(),
+      );
     } finally {
       clearTimeout(timer);
     }
@@ -204,10 +253,10 @@ export function createEventDelivery(db: Db, log: Log) {
   /** One line after the other, until none is due. */
   async function work(handler: EventHandler) {
     for (;;) {
-      // Requests go first.
-      await new Promise((resolve) => setImmediate(resolve));
-      if (stopped) return;
-      const line = take(handler);
+      // Requests go first: one line for all handlers together, then whatever else the server has to do.
+      await (turn = turn.then(() => new Promise((resolve) => setImmediate(resolve))));
+      if (stopping) return;
+      const line = lightly(() => take(handler));
       if (!line) return;
       // There is one, so perhaps another for somebody else to do meanwhile.
       start(handler);
@@ -218,7 +267,7 @@ export function createEventDelivery(db: Db, log: Log) {
   function start(handler: EventHandler) {
     let own = busy.get(handler.name);
     if (!own) busy.set(handler.name, (own = new Set()));
-    if (stopped || own.size >= (handler.parallel ?? PARALLEL)) return;
+    if (stopping || own.size >= (handler.parallel ?? PARALLEL)) return;
     const mine: Promise<void> = work(handler)
       // The line is taken again when its time is over.
       .catch((err) => log.error({ err, handler: handler.name }, "The delivery of events stumbled"))
@@ -234,7 +283,7 @@ export function createEventDelivery(db: Db, log: Log) {
   });
   handlers.log = log;
   handlers.wake = () => {
-    if (woken || stopped) return;
+    if (woken || stopping) return;
     woken = true;
     // Writes are synchronous, so by then the transaction is over.
     setImmediate(look);
@@ -250,14 +299,18 @@ export function createEventDelivery(db: Db, log: Log) {
       look();
       timer = setInterval(look, LOOK_EVERY).unref();
     },
-    /** Takes nothing more, and gives what is under way a moment to end. */
-    async stop() {
-      stopped = true;
-      clearInterval(timer);
-      let limit: NodeJS.Timeout | undefined;
-      const enough = new Promise((resolve) => (limit = setTimeout(resolve, STOP_WITHIN)));
-      await Promise.race([Promise.all([...busy.values()].flatMap((own) => [...own])), enough]);
-      clearTimeout(limit);
+    /**
+     * Takes nothing more, and gives what is under way a moment to end. Before the server is closed, as a handler may need its
+     * API. A second call waits for the same.
+     */
+    stop(): Promise<void> {
+      return (stopping ??= (async () => {
+        clearInterval(timer);
+        let limit: NodeJS.Timeout | undefined;
+        const enough = new Promise((resolve) => (limit = setTimeout(resolve, STOP_WITHIN)));
+        await Promise.race([Promise.all([...busy.values()].flatMap((own) => [...own])), enough]);
+        clearTimeout(limit);
+      })());
     },
     /** Looks for work, and resolves once nothing more is due (for tests). */
     async idle() {

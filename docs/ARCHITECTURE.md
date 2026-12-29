@@ -239,8 +239,8 @@ Timers in the server process, each reading what is due from the database, so tha
 
 What reacts to a change is a handler of events. It is asked in the transaction of the change; if it wants it, an event is
 written (`event-handlers.ts`), and a worker delivers it afterwards, again after a failure or a restart
-(`event-delivery.ts`). What it changes in Nibloft it changes once, and a person is told only what they may read at that
-moment (`event-readers.ts`). How to write one: [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md#writing-a-handler). There is no
+(`event-delivery.ts`). What it changes in Nibloft it changes once, what follows from it is counted so that no loop goes on
+(`event-depth.ts`), and a person is told only what they may read at that moment (`event-readers.ts`). How to write one: [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md#writing-a-handler). There is no
 handler yet: automations and notices still have their own ways, below.
 
 | What | Where |

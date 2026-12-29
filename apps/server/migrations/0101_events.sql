@@ -9,7 +9,7 @@ CREATE TABLE `event_deliveries` (
 	`attempts` integer DEFAULT 0 NOT NULL,
 	`decision` text NOT NULL,
 	`columns` text,
-	`effects` text DEFAULT '[]' NOT NULL,
+	`effects` text DEFAULT '{}' NOT NULL,
 	`error` text,
 	`finished_at` integer,
 	FOREIGN KEY (`event_id`) REFERENCES `events`(`id`) ON UPDATE no action ON DELETE cascade

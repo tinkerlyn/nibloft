@@ -1940,7 +1940,7 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false,
-          "default": "'[]'"
+          "default": "'{}'"
         },
         "error": {
           "name": "error",
