@@ -1,10 +1,11 @@
 import type { Slot } from "./window";
 
-export type GridKey = "up" | "down" | "left" | "right" | "tab" | "backtab" | "return" | "escape";
+/** `moveUp` and `moveDown`: Alt with an arrow, which moves the row in the manual order. */
+export type GridKey = "moveUp" | "moveDown" | "up" | "down" | "left" | "right" | "tab" | "backtab" | "return" | "escape";
 export type GridPosition = { slot: number; column: number };
 
 export function nextCell(from: GridPosition, key: GridKey, slots: number, columns: number, slotAt: (i: number) => Slot | undefined): GridPosition {
-  if (!columns || !slots || key === "escape") return from;
+  if (!columns || !slots || key === "escape" || key === "moveUp" || key === "moveDown") return from;
   const delta = key === "left" || key === "backtab" ? -1 : key === "right" || key === "tab" ? 1 : 0;
   const vertical = key === "up" ? -1 : key === "down" || key === "return" ? 1 : 0;
   let slot = from.slot + vertical;

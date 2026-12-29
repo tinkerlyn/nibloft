@@ -19,6 +19,7 @@ import type { ReadTransaction, Task } from "../../storage";
 import { frameBodies, frameKey, relatedKey, type ProjectionState } from "./replica";
 import { overlayRow, rowCommands, sameCell, type RowOverlay } from "./overlay";
 import { applyReciprocal, reciprocalEdits, type Reciprocal } from "./reciprocal";
+import { groupLabel, namedInGroups } from "./relatedGroupsStore";
 import type { CellMark, DatabaseSchema, DatabaseSelection, RowFrame } from "./types";
 
 type RelatedFrame = Extract<MobileDatabaseFrame, { type: "relatedRow" }>;
@@ -214,6 +215,17 @@ export function* evaluateRows(
       byRow.set(id, own);
       labels[id] = relatedLabel(own);
     }
+  }
+  // A card dropped in an empty sprint: only the kept columns of the board name that one, until the edit is sent.
+  const unnamed = new Map<string, string[]>();
+  for (const ref of newlyLinked) {
+    const [databaseId, id] = JSON.parse(ref) as [string, string];
+    if (!labels[id]) unnamed.set(databaseId, [...(unnamed.get(databaseId) ?? []), id]);
+  }
+  for (const [databaseId, ids] of unnamed) {
+    // Cells show the keys of rows numbered by project only: as long as no other row of that database has one, nor does this.
+    const keyed = Object.values({ ...context.related, ...labels }).some((label) => label.databaseId === databaseId && label.keys);
+    for (const row of yield* namedInGroups(tx, state.key, databaseId, ids)) labels[row.id] = groupLabel(databaseId, row, keyed);
   }
   const databases = new Map<string, EvaluationRelatedDatabase>();
   for (const [id, props] of relatedProperties) {

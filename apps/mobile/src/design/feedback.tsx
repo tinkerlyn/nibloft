@@ -15,7 +15,14 @@ export function Toast({ message, scheme, announce = true, expiresAt }: { message
   if (!visible) return null;
   return (
     <View pointerEvents="none" style={styles.toast}>
-      <Text style={[styles.toastText, { color: colors.labelPrimary[scheme], backgroundColor: colors.fillSecondary[scheme] }]}>{message}</Text>
+      <Text
+        style={[
+          styles.toastText,
+          { color: colors.labelPrimary[scheme], backgroundColor: colors.fillSecondary[scheme], borderColor: colors.separatorStrong[scheme] },
+        ]}
+      >
+        {message}
+      </Text>
     </View>
   );
 }
@@ -83,6 +90,8 @@ const styles = StyleSheet.create({
   toast: { position: "absolute", bottom: layout.toast.bottomInset, left: space[4], right: space[4], alignItems: "center" },
   toastText: {
     maxWidth: layout.toast.maxWidth,
+    // A board's columns are as grey as this.
+    borderWidth: StyleSheet.hairlineWidth,
     borderRadius: radius.capsule,
     overflow: "hidden",
     padding: space[3],

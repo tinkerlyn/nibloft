@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ComponentProps } from "react";
+import { useMemo, useRef, useState, type ComponentProps, type ComponentRef } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { formatCalc } from "../../reuse/database";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
@@ -7,15 +7,21 @@ import { NativePopoverAnchor } from "../../../modules/popover";
 import { colors, hitTarget, space, typography } from "../../design/tokens";
 import { Cell, CellEditor, type CellEditorHandle } from "../cells";
 import { cellFormat, cellKey, cellValue, cellWriteReason, writeReason } from "../cells/core/value";
+import { useRowDrag } from "../drag/useRowDrag";
+import { groupMenu } from "../groupMenu";
+import { sortedBy } from "../ordering";
+import { OrderNote } from "../OrderNote";
 import { rowMenu } from "../rowActions";
 import { tableColumns } from "../table/columns";
 import { RecyclingRows } from "../table/RecyclingRows";
 import type { RendererProps } from "../table/TableView";
 import { advancedCells } from "../cells/advanced/registry";
 
-export function ListView({ info, source, rows, range, anchor, onRange, groupFold, subItemFold, subItemFolded, rowActions, scale }: RendererProps) {
+export function ListView({ info, source, rows, range, anchor, onRange, groupFold, subItemFold, subItemFolded, rowActions, scale, configure }: RendererProps) {
   const { scheme, t, locale, dateOrder } = useAccountPresentation();
-  const [width, setWidth] = useState(375);
+  const [{ width, height }, setSize] = useState({ width: 375, height: 0 });
+  const offset = useRef(0);
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const [editing, setEditing] = useState<{ rowId: string; propertyId: string }>();
   const rowHeight = Math.max(hitTarget.min, Math.ceil(typography.contentBody.size * scale * (scale >= 1.6 ? 2.35 : 1.45) + space[3]));
   const properties = useMemo(
@@ -25,10 +31,21 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
   const ink = { color: colors.labelPrimary[scheme] };
   const secondary = { color: colors.labelSecondary[scheme] };
   const borderColor = colors.separator[scheme];
+  const drag = useRowDrag({ info, source, rows, rowActions, rowHeight, top: 0, size: { width, height }, offset, scroll, table: false });
+  const groupBy = info.groups.length > 0 && info.schema.properties.find(({ id }) => id === info.view?.config.groupBy);
 
   return (
-    <View style={styles.flex} onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}>
+    <View style={styles.flex}>
+      {!writeReason(info) && <OrderNote sorts={sortedBy(info)} configure={configure} />}
+      <View style={styles.flex} {...drag.handlers} collapsable={false}>
+      <View style={styles.flex} onLayout={({ nativeEvent }) => setSize({ width: nativeEvent.layout.width, height: nativeEvent.layout.height })}>
       <RecyclingRows
+        scrollRef={scroll}
+        onOffset={(y) => {
+          offset.current = y;
+        }}
+        scrollEnabled={!drag.dragging}
+        held={drag.held}
         source={source}
         rows={rows}
         range={range}
@@ -37,7 +54,7 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
         rowHeight={rowHeight}
         width={width}
         onRange={onRange}
-        render={(_index, slot, item) => {
+        render={(index, slot, item) => {
           if (slot.kind === "group")
             return (
               <Pressable
@@ -80,6 +97,7 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
           const titleEditing = editing?.rowId === id && editing.propertyId === titleProperty?.id;
           const canEdit = rowActions.canEdit(id);
           const titleReason = titleProperty && cellWriteReason(info, canEdit, titleProperty, row.row.title);
+          const moveTo = groupBy && slot.group !== undefined ? groupMenu({ t, scheme, info, prop: groupBy, item, group: slot.group, rowActions }) : undefined;
           const menu = rowMenu(
             t,
             info,
@@ -92,9 +110,11 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
                   run: () => setEditing({ rowId: id, propertyId: titleProperty.id }),
                 }
               : undefined,
+            moveTo && { extra: [moveTo] },
           );
           return (
             <View style={[styles.row, { borderColor, paddingLeft: space[2] + Math.min(row.depth, 3) * space[2] }]}>
+              {drag.grip(item, index, slot.group)}
               {row.childCount > 0 && (
                 <Pressable
                   accessibilityRole="button"
@@ -208,6 +228,9 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
           );
         }}
       />
+      </View>
+      {drag.overlay}
+      </View>
     </View>
   );
 }

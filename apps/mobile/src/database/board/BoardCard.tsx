@@ -91,7 +91,7 @@ export const BoardCard = memo(function BoardCard({
       run: move.choose,
     },
   ];
-  const menu = rowMenu(t, info, item.row, rowActions, group, undefined, { omit: ["below", "reorder"], extra });
+  const menu = rowMenu(t, info, item.row, rowActions, group, undefined, { omit: ["below"], extra });
   const actions = [...menu.actions, ...(move.disabled ? [] : move.quick)];
   return (
     <View style={[styles.card, { borderColor: colors.separator[scheme], opacity: lifted ? 0.4 : 1 }]}>

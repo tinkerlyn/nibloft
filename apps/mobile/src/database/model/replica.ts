@@ -30,6 +30,7 @@ import { endRowBodies } from "../../document/edit/rows";
 import { forgetDirectories } from "../../people/store";
 import { copyStop, noteCopyStopped, noteCopyUpdated } from "./copyState";
 import { forgetMemberships, heldRows, pruneMemberships } from "./membershipStore";
+import { forgetRelatedGroups } from "./relatedGroupsStore";
 import { clearDatabaseProjections, clearSelection, framesTable, purgeDatabasePage, receiptTable, revokeDatabaseGrants, suspendSourceAssets, unavailableSelectionKey } from "./purge";
 import { sameCell } from "./overlay";
 import { indexRowKeys } from "./rowKeys";
@@ -727,6 +728,7 @@ function* deleteSelection(tx: WriteTransaction, key: string): Task<void> {
   yield* discardUnusedApplied(tx, selection);
   // The foreign key removes the selection's saved-view lists too; this also covers a replica opened without it.
   yield* forgetMemberships(tx, key);
+  yield* forgetRelatedGroups(tx, key);
   // The person directory is kept only as long as the database or row it was read for.
   if (selection.rowId) yield* forgetDirectories(tx, selection.rowId, "row");
   else if (!selection.owner) yield* forgetDirectories(tx, selection.databaseId, "database");

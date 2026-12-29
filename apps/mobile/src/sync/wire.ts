@@ -177,6 +177,8 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     supportsExactCellDependencies: () => operations()?.commands?.exactCellDependencies === true,
     supportsExactCellBases,
     supportsFileCellUpload,
+    supportsRowPlace: () => operations()?.commands?.rowPlace === true,
+    supportsLinkChanges: () => operations()?.commands?.linkChanges === true,
     async revalidateCellSupport() {
       try {
         await connection.checkServerProfile(identity);

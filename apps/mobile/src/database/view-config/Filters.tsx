@@ -42,7 +42,7 @@ import {
 import type { ViewEditorOptions } from "../model/types";
 import type { Translate } from "../../sidebar/model";
 import { optionName } from "../schema/options";
-import { knownFilter } from "./command";
+import { foreignFilter } from "./command";
 import { Action, ChoiceField, Field, Heading, InputDraft, Note, styles, ValueButton, type OpenPicker } from "./controls";
 import type { RelatedRows } from "./relatedRows";
 import { MakeExact } from "./RowsPicker";
@@ -72,9 +72,11 @@ type Props = {
   today: () => string;
   open: OpenPicker;
   update: (patch: ViewConfig) => void;
+  /** Only the conditions that can be combined, under this heading: those for the columns of a board. */
+  only?: { heading: string; max: number };
 };
 
-export function Filters({ properties, options, rows: source, openRows, choose, creatable, config, today, open, update }: Props) {
+export function Filters({ properties, options, rows: source, openRows, choose, creatable, config, today, open, update, only }: Props) {
   const { t, scheme } = useAccountPresentation();
   const [ruleKeys, setRuleKeys] = useState(() => ({
     simpleFilters: (config.simpleFilters ?? []).map((_, index) => index),
@@ -101,7 +103,7 @@ export function Filters({ properties, options, rows: source, openRows, choose, c
   });
   return (
     <>
-      {(["simpleFilters", "filters"] as const).map((setting) => {
+      {(only ? (["filters"] as const) : (["simpleFilters", "filters"] as const)).map((setting) => {
         const advanced = setting === "filters";
         const rules = config[setting] ?? [];
         const set = (next: ViewFilter[]) => update({ [setting]: next });
@@ -116,7 +118,7 @@ export function Filters({ properties, options, rows: source, openRows, choose, c
         };
         return (
           <View key={setting} style={styles.content}>
-            <Heading>{t(advanced ? "filter.advanced" : "view.filter")}</Heading>
+            <Heading>{only?.heading ?? t(advanced ? "filter.advanced" : "view.filter")}</Heading>
             {advanced && rules.length > 1 && (
               <ChoiceField
                 label={t("filter.combination")}
@@ -133,7 +135,7 @@ export function Filters({ properties, options, rows: source, openRows, choose, c
               const kind = kindFor(rule.propertyId);
               const prop = properties.find(({ id }) => id === rule.propertyId);
               const setRule = (replacement: ViewFilter) => set(rules.map((item, i) => (i === index ? replacement : item)));
-              if (!knownFilter(rule)) {
+              if (foreignFilter(rule)) {
                 return (
                   <View key={keys[index]} style={[styles.block, { borderColor: colors.separator[scheme] }]}>
                     <Heading>{t("filter.number", { n: index + 1 })}</Heading>
@@ -198,7 +200,7 @@ export function Filters({ properties, options, rows: source, openRows, choose, c
             })}
             <Action
               label={t(advanced ? "filter.addRule" : "filter.add")}
-              disabled={rules.length >= 50 || !fields.some(({ id }) => advanced || !rules.some(({ propertyId }) => propertyId === id))}
+              disabled={rules.length >= (only?.max ?? 50) || !fields.some(({ id }) => advanced || !rules.some(({ propertyId }) => propertyId === id))}
               press={() => open(t("filter.search"), "", advanced ? fields : fields.filter(({ id }) => !rules.some(({ propertyId }) => propertyId === id)), add)}
             />
           </View>

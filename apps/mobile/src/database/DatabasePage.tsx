@@ -5,7 +5,7 @@ import { viewField } from "./view-config/command";
 import { relatedRowsOf } from "./view-config/relatedRows";
 import { ViewControls } from "./view-config/ViewControls";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActionSheetIOS, Alert, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { AccessibilityInfo, ActionSheetIOS, Alert, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { orderedColumns, subItemProps, type CellValue, type DatabaseRow, type ViewConfig } from "../reuse/database";
 import { usePluginCatalog } from "../plugins/usePluginCatalog";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
@@ -15,9 +15,10 @@ import { colors, layout, space, typography } from "../design/tokens";
 import { usePageInset } from "../shell/GutterFrame";
 import { nativePageId } from "../sync/native";
 import { AdvancedCellContext } from "./cells/advanced/context";
-import { createReason, orderingNotice } from "./cells/core/value";
-import { commitDatabaseCell, createDatabaseRow, optionCreator } from "./writes";
-import { BoardView, type CardWrite } from "./board/BoardView";
+import { createReason, orderingNotice, writeReason } from "./cells/core/value";
+import { canOrder } from "./ordering";
+import { commitDatabaseCell, commitRowMove, createDatabaseRow, optionCreator, type RowMove } from "./writes";
+import { BoardView } from "./board/BoardView";
 import { CalendarView, type CalendarWrite } from "./calendar/CalendarView";
 import { TimelineView } from "./timeline/TimelineView";
 import { useKeyedWindows } from "./windows/useKeyedWindows";
@@ -121,6 +122,7 @@ function DatabaseView({
   }, []);
   const retainDraft = useCallback(() => model?.protectViewing(selection) ?? (() => undefined), [model, selection]);
   const relatedRows = useMemo(() => model && relatedRowsOf(model, selection, online), [model, online, selection]);
+  const relatedColumns = useCallback((databaseId: string) => model?.relatedColumns(databaseId, online) ?? Promise.resolve(undefined), [model, online]);
   const latestInfo = useRef(info);
   latestInfo.current = info;
 
@@ -131,6 +133,16 @@ function DatabaseView({
     setGroupFolds(next);
     viewport?.setFolds(next);
   }, [groupedViewId, groupProperty, viewport]);
+
+  // The empty columns of the board on screen: asked for when it opens, when its columns change, and when a connection is back.
+  const relations = info?.relatedGroups && JSON.stringify([info.view?.id, info.relatedGroups.groupBy?.chosen, info.relatedGroups.subGroupBy?.chosen, info.view?.config.groupBy, info.view?.config.subGroupBy]);
+  const boardId = relations && info?.view?.id;
+  useEffect(() => {
+    if (!model || !online || !relations || !boardId) return;
+    const controller = new AbortController();
+    void model.relatedGroups.refresh(selection, boardId, controller.signal).catch(() => undefined);
+    return () => controller.abort();
+  }, [model, online, relations, boardId, selection]);
 
   if (!info || !layout) {
     return (
@@ -194,6 +206,25 @@ function DatabaseView({
       send();
     },
   };
+  const editable = !writeReason(info);
+  /** One edit through the account's offline queue: its groups and its place change together, or not at all. */
+  async function moveRow(move: RowMove) {
+    if (!model) return;
+    await commitRowMove(model, selection, info!, canEditRow(move.rowId), move);
+    send();
+  }
+  if (editable) actions.move = moveRow;
+  if (canOrder(info)) {
+    actions.step = ({ row }, step, group) => {
+      const run = async () => {
+        const to = await viewport?.reader().stepOf?.(row.id, step, group);
+        if (!to) return;
+        await moveRow({ rowId: row.id, place: to.place });
+        AccessibilityInfo.announceForAccessibility(t("order.now", { name: row.title || t("common.untitled"), place: to.index + 1, count: to.count }));
+      };
+      void run().catch(() => Alert.alert(t("mobileSidebar.editFailed")));
+    };
+  }
   /** As "Add a sub-item" on the web: a row whose parent is `parent`, placed after its last sub-item. */
   function addSubItem(parent: DatabaseRow) {
     const sub = subItemProps(info!.schema.properties);
@@ -204,15 +235,6 @@ function DatabaseView({
     insert("document", after, undefined, undefined, { [sub.parent.id]: [parent.id] });
   }
   const Renderer = info.view?.type === "gallery" ? GalleryView : info.view?.type === "list" ? ListView : TableView;
-  async function moveCard(rowId: string, writes: readonly (CardWrite | CalendarWrite)[]) {
-    if (!model) return;
-    // The same cell writes as a cell edit, one per property, through the account's offline queue.
-    for (const { prop, value, previous } of writes) {
-      await commitDatabaseCell(model, selection, info!, canEditRow(rowId), rowId, prop, value, previous, prop.type === "plugin" ? previous : undefined);
-    }
-    send();
-  }
-
   function groupFold(key: string, folded: boolean) {
     const next = new Map(groupFolds).set(key, folded);
     setGroupFolds(next);
@@ -297,6 +319,7 @@ function DatabaseView({
           newId={nativePageId}
           editorOptions={editorOptions}
           relatedRows={relatedRows}
+          relatedColumns={relatedColumns}
           open={panel === "settings" ? "menu" : panel === "create" ? "create" : undefined}
           onClose={closePanel}
           submit={async (action) => {
@@ -338,7 +361,7 @@ function DatabaseView({
             weekStartsOn={weekStartsOn}
             windows={board.windows}
             snapshot={board.snapshot}
-            move={moveCard}
+            move={(rowId, writes: readonly CalendarWrite[]) => moveRow({ rowId, writes })}
             configure={configureView}
             createWith={createDisabled ? undefined : (values) => chooseRow(undefined, undefined, undefined, values)}
           />
@@ -349,7 +372,8 @@ function DatabaseView({
             scale={fontScale}
             windows={board.windows}
             snapshot={board.snapshot}
-            move={moveCard}
+            showMore={model ? (axis) => Promise.resolve(viewport?.reader().showMoreGroups?.(axis)) : undefined}
+            online={online}
             configure={configureView}
             inset={inset}
           />
@@ -383,6 +407,7 @@ function DatabaseView({
             rowActions={actions}
             scale={fontScale}
             editColumn={editColumn}
+            configure={configureView}
           />
         )}
         </View>

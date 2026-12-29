@@ -1,18 +1,21 @@
-import { canGroupBy, canMoveBetweenGroups, moveToGroup, type CellValue, type DatabaseProperty, type ViewConfig } from "../../reuse/database";
+import type { ViewGroup, ViewInfo } from "./types";
+import {
+  boardGroupProp,
+  canGroupBy,
+  isLinkChange,
+  moveInput,
+  takesDroppedRows,
+  writtenCell,
+  type CellValue,
+  type DatabaseProperty,
+  type GroupAxis,
+  type LinkChange,
+  type ViewConfig,
+} from "../../reuse/database";
 
-/**
- * The property a board splits its cards by: the chosen one, or else the first status, select, multi-select, person or
- * checkbox property. Adapted from `boardGroupProp` in apps/web/src/database/BoardView.tsx.
- */
-export function boardGroupProperty(properties: readonly DatabaseProperty[], config: Pick<ViewConfig, "groupBy">): DatabaseProperty | undefined {
-  const chosen = properties.find((p) => p.id === config.groupBy && canGroupBy(p.type));
-  return (
-    chosen ??
-    properties.find((p) => p.type === "status") ??
-    properties.find((p) => p.type === "select") ??
-    properties.find((p) => ["multi_select", "person", "checkbox"].includes(p.type))
-  );
-}
+/** The property a board splits its cards by, as on the web. */
+export const boardGroupProperty = (properties: readonly DatabaseProperty[], config: Pick<ViewConfig, "groupBy">): DatabaseProperty | undefined =>
+  boardGroupProp({ properties: properties as DatabaseProperty[] }, { config });
 
 /** The property that splits a board's cards into rows of columns (sub-groups). Never the columns' own property. */
 export function boardSubGroupProperty(
@@ -44,24 +47,41 @@ export function isBoardCellKey(key: string) {
   return key.startsWith(CELL);
 }
 
+/** The rows of columns a board shows: those with cards, and the empty ones of a related database if its setting says so. */
+export function boardLanes({ subGroups, relatedGroups }: Pick<ViewInfo, "subGroups" | "relatedGroups">): ViewGroup[] {
+  const chosen = relatedGroups?.subGroupBy;
+  const empty = !!chosen && chosen.chosen !== "used";
+  return subGroups.filter(({ key, count }) => count > 0 || (empty && key !== ""));
+}
+
+/** Whether a board takes cards in the columns (or rows of columns) of this property, as on the web. */
+export function takesCards(info: Pick<ViewInfo, "relatedGroups">, axis: GroupAxis, prop: DatabaseProperty | undefined): prop is DatabaseProperty {
+  return canMoveCards(prop) && info.relatedGroups?.[axis]?.writable !== false;
+}
+
 /** Whether cards can be dropped into this property's groups, as on the web. */
-export const canMoveCards = (prop: DatabaseProperty | undefined): prop is DatabaseProperty => !!prop && canMoveBetweenGroups(prop.type);
+export const canMoveCards = (prop: DatabaseProperty | undefined): prop is DatabaseProperty => !!prop && takesDroppedRows(prop.type);
+
+export type CardWrite = { prop: DatabaseProperty; value: CellValue; previous: CellValue; links?: LinkChange };
 
 /**
  * The cell writes that move a card from one column (and row of columns) to another: the same values the web's board
- * writes. Nothing when the card stays where it is.
+ * writes. Nothing when the card stays where it is. Every drag, menu and VoiceOver action that changes a group gets its
+ * cells here. Of a relation, `links` is what is sent: the one link the card leaves and the one it gets, so that links the
+ * board can't show stay, such as one to a sprint in the trash.
  */
 export function cardMoveWrites(
   card: { values: Record<string, CellValue | undefined> },
   column: { prop: DatabaseProperty; from: string; to: string },
   lane?: { prop: DatabaseProperty; from: string; to: string },
-): { prop: DatabaseProperty; value: CellValue; previous: CellValue }[] {
-  const writes: { prop: DatabaseProperty; value: CellValue; previous: CellValue }[] = [];
-  if (!canMoveCards(column.prop)) return writes;
+): CardWrite[] {
+  const writes: CardWrite[] = [];
+  if (column.from !== column.to && !canMoveCards(column.prop)) return writes;
   for (const move of [column, lane]) {
     if (!move || move.from === move.to || !canMoveCards(move.prop)) continue;
     const previous = card.values[move.prop.id] ?? null;
-    writes.push({ prop: move.prop, previous, value: moveToGroup(move.prop, previous, move.from, move.to) });
+    const input = moveInput(move.prop, previous, move.from, move.to);
+    writes.push({ prop: move.prop, previous, value: writtenCell(previous, input), ...(isLinkChange(input) && { links: input }) });
   }
   return writes;
 }

@@ -9,12 +9,27 @@ export type DragOptions<D, S> = {
   drop: (drag: D, spot: S) => void;
   /** Called on every frame of a drag, with where the finger is: scroll near an edge, and say whether it scrolled. */
   frame?: (x: number, y: number) => boolean;
+  /**
+   * Told of each target under the finger, and of none when the drag ends. With it `over` stays empty: nothing is drawn
+   * again while something is dragged past hundreds of cards, except what listens.
+   */
+  onOver?: (spot: S | undefined) => void;
 };
+
+export type Frame = { x: number; y: number; width: number; height: number };
+/** Where a view is on the screen, as React's layout has it: answered at once by React Native's new architecture. */
+export function frameOf(view: Pick<ComponentRef<typeof View>, "measure"> | null | undefined): Frame | undefined {
+  let frame: Frame | undefined;
+  view?.measure((_x, _y, width, height, x, y) => {
+    if (width || height) frame = { x, y, width, height };
+  });
+  return frame;
+}
 
 /**
  * Touch and hold, then move: the dragging view takes the touch over from the item that was held, a copy of the item
  * follows the finger, and the target under it is tracked until the finger lifts. Used by the board (cards and columns)
- * and the calendar (entries moved to another day). Items also offer a way to move without dragging, for VoiceOver.
+ * the rows of lists and tables, and the calendar (entries moved to another day). Items also offer a way to move without dragging, for VoiceOver.
  */
 export function useDrag<D, S>(options: DragOptions<D, S>) {
   const latest = useRef(options);
@@ -40,6 +55,11 @@ export function useDrag<D, S>(options: DragOptions<D, S>) {
     point.current = { x, y };
     ghost.setValue({ x: x - grab.current.x, y: y - grab.current.y });
     const spot = latest.current.spotAt(x, y);
+    if (latest.current.onOver) {
+      overRef.current = spot;
+      latest.current.onOver(spot);
+      return;
+    }
     if (!latest.current.sameSpot(spot, overRef.current)) {
       overRef.current = spot;
       setOver(spot);
@@ -78,6 +98,7 @@ export function useDrag<D, S>(options: DragOptions<D, S>) {
     frame.current = undefined;
     setDrag(undefined);
     setOver(undefined);
+    latest.current.onOver?.(undefined);
     if (drop && current !== undefined && spot !== undefined) latest.current.drop(current, spot);
   }
   // A touch and hold that ends without moving leaves the item as the responder: end the drag there.
@@ -106,5 +127,5 @@ export function useDrag<D, S>(options: DragOptions<D, S>) {
     onResponderTerminate: () => finish(false),
     onResponderTerminationRequest: () => false,
   };
-  return { drag, over, lift, release, ghost, handlers, dragging: () => !!dragRef.current };
+  return { drag, over, lift, release, ghost, handlers, root, dragging: () => !!dragRef.current };
 }

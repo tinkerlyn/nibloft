@@ -167,6 +167,7 @@ it("adds the folded sections to a replica in use, and keeps its databases, choic
       expect(await kept(current)).toEqual(before);
       expect(before.map((rows) => rows.length)).toEqual([1, 1, 1]);
       expect(await current.read("SELECT * FROM database_section_folds")).toEqual([]);
+      expect(await current.read("SELECT * FROM database_related_groups")).toEqual([]);
     } finally {
       await current.close();
     }

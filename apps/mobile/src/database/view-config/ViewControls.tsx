@@ -8,6 +8,12 @@ import {
   calcFunctionsFor,
   canGroupBy,
   canSortBy,
+  filterKind,
+  firstOperator,
+  GROUP_SETTINGS,
+  groupedBy,
+  relatedGroupsOf,
+  relatedGroupsOnGrouping,
   FILTER_MAX_ROWS,
   namedRowCount,
   offersThisPage,
@@ -18,6 +24,7 @@ import {
   type CalcFunction,
   type DatabaseViewInfo,
   type FoundRow,
+  type GroupAxis,
   type RelatedRow,
   type ViewConfig,
   type ViewSort,
@@ -25,9 +32,10 @@ import {
 import { equalValue } from "../../sync/editValues";
 import { boardGroupProperty, boardSubGroupProperty } from "../model/board";
 import { calendarProperty, calendarPropertyTypes } from "../model/calendar";
-import type { ViewEditorOptions, ViewInfo } from "../model/types";
-import { isNativeView, nativeViewTypes, viewField, type NativeViewType, type ViewPatch } from "./command";
-import { Action, ChoiceField, Field, Heading, InputDraft, InputValidity, SettingsGroup, SettingsRow, styles, type Choice, type OpenPicker } from "./controls";
+import { boardRelation } from "../model/relatedGroups";
+import type { RelatedColumns, ViewEditorOptions, ViewInfo } from "../model/types";
+import { isNativeView, nativeViewTypes, viewField, viewIntent, type NativeViewType, type ViewPatch } from "./command";
+import { Action, ChoiceField, Field, Heading, InputDraft, InputValidity, Note, SettingsGroup, SettingsRow, styles, type Choice, type OpenPicker } from "./controls";
 import { editorToday, Filters, rowName, type FilterSetting } from "./Filters";
 import type { RelatedRows } from "./relatedRows";
 import { RowsPicker } from "./RowsPicker";
@@ -43,7 +51,19 @@ type Props = {
   editorOptions: () => Promise<ViewEditorOptions | undefined>;
   /** The rows of related databases to choose from in filters. */
   relatedRows: RelatedRows;
+  /** What the rows of a related database can be filtered by, for the columns of a board. */
+  relatedColumns: (databaseId: string) => Promise<RelatedColumns | undefined>;
 };
+
+/** Not on what is worked out or linked: that can change with rows of yet another database, which the board isn't told of. */
+const filtersGroups = ({ type }: { type: string }) => !["relation", "rollup", "formula", "button"].includes(type);
+/** As many conditions as `relatedGroupsSchema` takes. */
+const maxGroupFilters = 20;
+
+/** A setting that went back to what a view has without it is taken out of the view, not kept as "nothing". */
+function withoutUnset(config: ViewConfig): ViewConfig {
+  return Object.fromEntries(Object.entries(config).filter(([, value]) => value !== undefined));
+}
 
 function moveItem<T>(list: readonly T[], index: number, step: -1 | 1) {
   const next = [...list];
@@ -71,7 +91,7 @@ export function ViewControls({ open: shown, onClose, ...props }: Props & { open?
   );
 }
 
-function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptions, relatedRows }: Props & { initial: Mode; close: () => void }) {
+function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptions, relatedRows, relatedColumns }: Props & { initial: Mode; close: () => void }) {
   const { scheme, t } = useAccountPresentation();
   const { fontScale } = useWindowDimensions();
   const [mode, setMode] = useState(initial);
@@ -82,6 +102,9 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
   const [rowsOf, setRowsOf] = useState<{ setting: FilterSetting; index: number }>();
   /** The rows chosen here: the copy has the title of one only when something names it already. */
   const [chosen, setChosen] = useState<Record<string, RelatedRow>>({});
+  /** The grouping whose filter is open: which related rows are columns of the board. */
+  const [filtering, setFiltering] = useState<GroupAxis>();
+  const [relatedTo, setRelatedTo] = useState<{ databaseId: string; columns?: RelatedColumns }>();
   const options = loaded && { ...loaded, related: { ...chosen, ...loaded.related } };
   const [draft, setDraft] = useState<ViewConfig>({});
   const [name, setName] = useState(base?.name ?? "");
@@ -99,7 +122,7 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
     });
   }, []);
   const initialConfig = base?.config ?? {};
-  const config = { ...initialConfig, ...draft };
+  const config = withoutUnset({ ...initialConfig, ...draft });
   const supported = base && isNativeView(base.type);
   const placementId = info.schema.linked?.inherited ? newId : undefined;
   const labels = {
@@ -123,6 +146,7 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
     if (busy) return;
     if (picker) setPicker(undefined);
     else if (rowsOf) setRowsOf(undefined);
+    else if (filtering) setFiltering(undefined);
     else close();
   };
   const run = async (action: ViewAction) => {
@@ -156,14 +180,29 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
     };
   }, [editorOptions, mode]);
 
+  const props = info.schema.properties;
+  const filteredBy = filtering && base && boardRelation({ ...base, config }, props, filtering);
+  const filteredDatabase = filteredBy?.config.databaseId;
+  useEffect(() => {
+    if (!filteredDatabase) return;
+    let active = true;
+    const show = (columns?: RelatedColumns) => {
+      if (active) setRelatedTo({ databaseId: filteredDatabase, columns });
+    };
+    void relatedColumns(filteredDatabase).then(show, () => show());
+    return () => {
+      active = false;
+    };
+  }, [filteredDatabase, relatedColumns]);
+
   const defaultName = (chosen: NativeViewType) => {
     const count = info.views.filter((view) => view.type === chosen).length;
     return t(`view.${chosen}`) + (count ? " " + (count + 1) : "");
   };
 
   function updateView(view: DatabaseViewInfo, patch: ViewPatch) {
-    const keys = [...Object.keys(patch.config ?? {}).map((key) => "config:" + key), ...(patch.name !== undefined ? ["name"] : [])];
-    const expected = Object.fromEntries(keys.map((key) => [key, viewField(view, key)]));
+    const intent = viewIntent({ type: "view.update", payload: { id: view.id, databaseId: info.schema.databaseId, ...patch }, base: {}, dependsOn: [] });
+    const expected = Object.fromEntries(Object.keys(intent).map((key) => [key, viewField(view, key)]));
     return run({ kind: "update", id: view.id, patch, expected, placementId: placementId?.(), ...(Object.keys(chosen).length && { named: chosen }) });
   }
 
@@ -174,13 +213,17 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
       void updateView(base, { name });
     } else if (base) {
       const next = { ...base, config };
-      const patch: ViewConfig = Object.fromEntries(
-        Object.entries(draft).filter(([key]) => {
-          const field = "config:" + key;
-          return !equalValue(viewField(base, field), viewField(next, field));
-        }),
-      );
-      if (Object.keys(patch).length) void updateView(base, { config: patch });
+      const changed = (Object.keys(draft) as (keyof ViewConfig)[]).filter((key) => {
+        const field = "config:" + key;
+        return !equalValue(viewField(base, field), viewField(next, field));
+      });
+      const set = changed.filter((key) => config[key] !== undefined);
+      const unset = changed.filter((key) => config[key] === undefined);
+      const patch: ViewPatch = {
+        ...(set.length && { config: Object.fromEntries(set.map((key) => [key, config[key]])) as ViewConfig }),
+        ...(unset.length && { unsetConfig: unset }),
+      };
+      if (changed.length) void updateView(base, patch);
       else close();
     }
   }
@@ -192,7 +235,6 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
   };
   const viewIndex = info.views.findIndex(({ id }) => id === base?.id);
   const saveDisabled = busy || invalid.size > 0 || (mode === "rename" && !name.trim()) || ((mode === "filter" || mode === "calculations") && !options);
-  const props = info.schema.properties;
   const sortChoices = props.filter(({ type }) => canSortBy(type)).map(({ id, name }) => ({ id, label: name }));
   const none = { id: "", label: t("calc.none") };
   const sorts = config.sorts ?? [];
@@ -210,9 +252,69 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
       : namedRowCount(config) >= VIEW_FILTER_MAX_ROWS
         ? t("filter.viewRowsLimit", { max: VIEW_FILTER_MAX_ROWS })
         : undefined;
-  const picking = !!picker || !!relatedId;
+  const picking = !!picker || !!relatedId || !!filteredBy;
   const separator = { borderColor: colors.separator[scheme] };
   const propertyName = (id: string | null | undefined) => props.find((prop) => prop.id === id)?.name;
+  const regroup = (axis: GroupAxis, id: string | null) =>
+    groupedBy(axis, props.find((prop) => prop.id === id) ?? null, { type: base?.type ?? "table", databaseId: info.schema.databaseId });
+
+  /** Which rows of the related database are columns, or groups of cards: all of them, those with cards, or those a filter keeps. */
+  function groupsShown(axis: GroupAxis) {
+    if (!base || !boardRelation({ ...base, config }, props, axis)) return null;
+    const chosen = relatedGroupsOf({ type: base.type, config }, axis);
+    const value = typeof chosen === "object" ? "filter" : chosen;
+    return (
+      <>
+        <ChoiceField
+          label={t(axis === "groupBy" ? "view.relatedGroups.columns" : "view.relatedGroups.lanes")}
+          value={value}
+          open={openPicker}
+          options={(["all", "used", "filter"] as const).map((id) => ({ id, label: t(`view.relatedGroups.${id}`) }))}
+          change={(id) => {
+            if (id === "filter") setFiltering(axis);
+            else update({ [GROUP_SETTINGS[axis].related]: id });
+          }}
+        />
+        {value === "filter" && <Action label={t("view.relatedGroups.editFilter")} press={() => setFiltering(axis)} />}
+      </>
+    );
+  }
+
+  function groupsFilter(axis: GroupAxis) {
+    if (!base || !filteredBy || !filteredDatabase) return null;
+    const related = relatedTo?.databaseId === filteredDatabase ? relatedTo : undefined;
+    if (!related) return <Heading>{t("common.loading")}</Heading>;
+    if (!related.columns) return <Note alert>{t("cell.relatedUnavailable")}</Note>;
+    const properties = related.columns.properties.filter(filtersGroups);
+    const kinds = Object.fromEntries(properties.map((prop) => [prop.id, filterKind(prop, { rows: [] })]));
+    const chosen = relatedGroupsOf({ type: base.type, config }, axis);
+    const first = properties.find(({ type }) => type === "status") ?? properties[0];
+    const shown =
+      typeof chosen === "object" ? chosen : { filters: first ? [{ propertyId: first.id, operator: firstOperator(kinds[first.id]!, first), value: null }] : [] };
+    return (
+      <Filters
+        key={axis}
+        only={{ heading: t("view.relatedGroups.where", { name: related.columns.title || t("common.untitled") }), max: maxGroupFilters }}
+        properties={properties}
+        options={{ people: {}, related: {}, hiddenRows: [], pageTypes: [], filterKinds: kinds, calculationTypes: {} }}
+        rows={relatedRows}
+        openRows={() => undefined}
+        choose={() => undefined}
+        config={shown}
+        creatable={creatable}
+        today={() => editorToday(info.timeZone)}
+        open={openPicker}
+        update={(patch) => {
+          const { filters, filterMode } = { ...shown, ...patch };
+          // Without a condition, every row meets them.
+          const next = filters?.length ? { filters, ...(filterMode && { filterMode }) } : relatedGroupsOnGrouping(filteredBy, info.schema.databaseId);
+          update({ [GROUP_SETTINGS[axis].related]: next });
+          if (!filters?.length) setFiltering(undefined);
+        }}
+      />
+    );
+  }
+
   /** The current value shown on each settings row, as in Settings. */
   function sectionValue(section: "filter" | "sort" | "group" | "date" | "columns" | "calculations") {
     const none = t("calc.none");
@@ -259,7 +361,7 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
         >
           <View style={styles.header}>
             <Action label={t(picking ? "common.back" : "common.cancel")} press={dismiss} disabled={busy} />
-            <Heading>{picker?.label ?? relation?.name ?? t(labels[mode])}</Heading>
+            <Heading>{picker?.label ?? relation?.name ?? filteredBy?.name ?? t(labels[mode])}</Heading>
             {!picking && mode !== "menu" && <Action label={t("common.save")} press={save} disabled={saveDisabled} />}
           </View>
           {picker && (
@@ -294,6 +396,17 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
                 update({ [rowsOf.setting]: config[rowsOf.setting]?.map((filter, index) => (index === rowsOf.index ? withRowToggled(filter, id) : filter)) });
               }}
             />
+          )}
+          {filtering && filteredBy && (
+            <ScrollView
+              style={picker ? { display: "none" } : undefined}
+              accessibilityElementsHidden={!!picker}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="interactive"
+              contentContainerStyle={styles.content}
+            >
+              <InputValidity.Provider value={markInvalid}>{groupsFilter(filtering)}</InputValidity.Provider>
+            </ScrollView>
           )}
           <ScrollView
             style={picking ? { display: "none" } : undefined}
@@ -492,15 +605,15 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
                     open={openPicker}
                     options={props.filter(({ type }) => canGroupBy(type)).map(({ id, name }) => ({ id, label: name }))}
                     change={(id) =>
+                      id !== boardGroupProperty(props, config)?.id &&
                       update({
-                        groupBy: id,
-                        collapsedGroups: [],
-                        groupOrder: [],
+                        ...regroup("groupBy", id),
                         // The cards can't be grouped by their columns' property.
-                        ...(config.subGroupBy === id ? { subGroupBy: null, collapsedSubGroups: [], subGroupOrder: [] } : {}),
+                        ...(config.subGroupBy === id ? regroup("subGroupBy", null) : {}),
                       })
                     }
                   />
+                  {groupsShown("groupBy")}
                   <ChoiceField
                     label={t("view.groupBy")}
                     value={boardSubGroupProperty(props, config)?.id ?? ""}
@@ -511,8 +624,9 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
                         .filter(({ id, type }) => canGroupBy(type) && id !== boardGroupProperty(props, config)?.id)
                         .map(({ id, name }) => ({ id, label: name })),
                     ]}
-                    change={(id) => update({ subGroupBy: id || null, collapsedSubGroups: [], subGroupOrder: [] })}
+                    change={(id) => id !== (boardSubGroupProperty(props, config)?.id ?? "") && update(regroup("subGroupBy", id || null))}
                   />
+                  {groupsShown("subGroupBy")}
                   {!!(config.groupOrder?.length || config.subGroupOrder?.length) && (
                     <Action label={t("view.resetGroupOrder")} press={() => update({ groupOrder: [], subGroupOrder: [] })} />
                   )}
@@ -534,7 +648,7 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
                     value={config.groupBy ?? ""}
                     open={openPicker}
                     options={[none, ...props.filter(({ type }) => canGroupBy(type)).map(({ id, name }) => ({ id, label: name }))]}
-                    change={(id) => update({ groupBy: id || null, collapsedGroups: [], groupOrder: [] })}
+                    change={(id) => id !== (config.groupBy ?? "") && update(regroup("groupBy", id || null))}
                   />
                   {!!config.groupOrder?.length && <Action label={t("view.resetGroupOrder")} press={() => update({ groupOrder: [] })} />}
                 </>

@@ -4,7 +4,7 @@ import type { CoverDraft, PrepareCover } from "../page-actions/covers";
 import type { PageActionCapability } from "../page-actions/commands";
 import type { PresentationCommand } from "../database/presentation/command";
 import type { ViewCommand, ViewTarget } from "../database/view-config/command";
-import type { DatabaseViewInfo, RelatedRow } from "../reuse/database";
+import type { DatabaseViewInfo, LinkChange, RelatedRow } from "../reuse/database";
 import type { RequestOptions } from "../connection/client";
 import type { PersonalTransport } from "./personal/wire";
 import type { TimerCommand, TimerEffect } from "../plugins/timer/core/wire";
@@ -85,6 +85,15 @@ export type LocalEffect = {
   rowEditSequence?: number;
   /** Wire ID sent with its cell prerequisites in a single transaction on a legacy server. */
   atomicRowWire?: string;
+  /**
+   * Relation cells that this edit adds links to and removes links from, by field. The command keeps the whole list, as it
+   * looks here; what is sent is the change, which has no base and goes with whatever others linked meanwhile.
+   */
+  links?: Record<string, LinkChange>;
+  /** The creation of the row this one was put beside. Without it, the edit goes out without its place. */
+  placeOn?: string;
+  /** The server answered no to the edit as it was: what is left of it, or its new bases, go out under a new wire ID. */
+  sentAnew?: true;
   /** IDs of new rows created alongside this relation edit. */
   relatedRowCreates?: string[];
   /** Creation command to linked row, retained when the command proof expires. */
@@ -186,6 +195,10 @@ export interface SyncTransport {
   supportsExactCellDependencies?(): boolean;
   supportsExactCellBases?(): boolean;
   supportsFileCellUpload?(): boolean;
+  /** Whether `row.setCells` takes a row's place in the manual order (`commands.rowPlace`). */
+  supportsRowPlace?(): boolean;
+  /** Whether a relation cell in `row.setCells` can be a change of links (`commands.linkChanges`). */
+  supportsLinkChanges?(): boolean;
   revalidateCellSupport?(): Promise<unknown>;
   /** The present state of a column, or of the columns' order when `id` is the database itself. */
   propertyRevision?(databaseId: string, id: string, session: string): Promise<MobileCommandTarget & { incarnation: string }>;

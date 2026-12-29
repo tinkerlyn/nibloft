@@ -1,3 +1,4 @@
+import { rowPlace } from "./rowPlace";
 import { guardCommit, storageTransaction } from "../storage/transaction";
 import type { RequestOptions } from "../connection/client";
 import { capturePermission, commandDeadlineChecks, editHeld, holdEdit, listedSpace, pendingAccessChange, reconcilePendingEdits, supportsPendingEdits, unappliedFileCell, visibleCommand, visibleFileCell, visibleInk } from "../policy/pending";
@@ -79,6 +80,7 @@ import {
   withCatalogRead,
 } from "./catalog";
 import {
+  compareHeld,
   acknowledge,
   commandTime,
   discardNotSent,
@@ -745,9 +747,16 @@ export class SyncEngine {
       observation = await this.revisions(targetId(command));
     }
     const values = fieldValues(observation?.target);
-    const comparison = compareEdit(command, entry.base_values, values);
+    const comparison = compareHeld(entry, values);
     const replaceCells = command.type === "row.setCells" ? (tx: WriteTransaction) => supersedeHeldCells(tx, entry) : undefined;
     if (matchesIntent(comparison, frames) && !(observation && hasEarlierBacklink(entries, entry, observation.target))) {
+      const place = rowPlace(command);
+      if (command.type === "row.setCells" && place) {
+        // The cells are there already: only the place is still to be sent.
+        const { id: rowId, databaseId } = command.payload;
+        const draft: CommandDraft = { type: "row.setCells", payload: { id: rowId, databaseId, values: {}, ...place }, base: {}, dependsOn: [] };
+        return enqueue(this.replica, this.services, draft, {}, undefined, id, undefined, replaceCells);
+      }
       if (!(await this.removeHeldEdit(id, replaceCells))) throw new Error("The edit is no longer available for review.");
       return null;
     }
@@ -757,6 +766,7 @@ export class SyncEngine {
     if (
       !overwrite &&
       edited.some((field) => {
+        if (entry.effect.links?.[field]) return false;
         const compared = comparison[field]!;
         const current = observation?.target.fields[field];
         // A revision match proves the old value even for a migrated edit.
@@ -777,7 +787,12 @@ export class SyncEngine {
     }
     const { id: _oldId, ...draft } = command;
     const effect = entry.effect.personal ? { ...entry.effect, personal: { ...entry.effect.personal, replyId: undefined, awaitBody: undefined } } : entry.effect;
-    if (replaceCells) effect.rowEditSequence ??= entry.sequence;
+    if (replaceCells) {
+      effect.rowEditSequence ??= entry.sequence;
+      delete effect.placeOn;
+      // Links that are added and removed go with whatever the cell holds.
+      for (const field of Object.keys(effect.links ?? {})) delete base[field];
+    }
     // A new page, row or move into a parent created on this iPad still waits for that creation.
     const parentId =
       command.type === "page.create" || command.type === "page.move" ? command.payload.parentId : command.type === "row.create" ? command.payload.databaseId : null;

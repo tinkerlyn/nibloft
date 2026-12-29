@@ -2,19 +2,21 @@ import { canConfigureViews, canProjectViewEdits, projectViews, storedViews, view
 import { readPresentation } from "../presentation/document";
 import { readFolds, sectionFoldsTable } from "../presentation/folds";
 import { shownSchema } from "../schema/projection";
-import { filterKind, formulaCalcInput, rollupCalcInput } from "../../reuse/database";
+import { filterKind, formulaCalcInput, rollupCalcInput, placeAfterStep, withRowPlaced, type GroupAxis, type OrderStep, type RowPlace } from "../../reuse/database";
 import type { CellValue, DatabaseProperty, DatabaseRow, DatabaseViewInfo, RelatedRow, ViewConfig, ViewContext } from "../../reuse/database";
 import type { Commit, ReadTransaction, Replica, Task } from "../../storage";
 import { Queue } from "../../storage/transaction";
 import { pendingAccessChange } from "../../policy/pending";
 import { readCatalogState } from "../../sync/catalog";
-import { recoveryLocked, targetId } from "../../sync/outbox";
+import { recoveryLocked, targetId, type Entry } from "../../sync/outbox";
+import { rowPlace } from "../../sync/rowPlace";
 import { evaluateRows, readEvaluationContext, relatedLabel, relationRef, type Evaluated, type EvaluationContext } from "./evaluate";
 import { readFilterNames } from "./filterRows";
 import { changedFact, hasDateFilter, layoutInputs, ViewLayout, viewColumns, type Fact } from "./layout";
 import { membershipBasis } from "./membership";
 import { membershipTable, readMemberships, type KeptMembership } from "./membershipStore";
-import { overlayRow, rowCommands, rowCreates, sameCell, type RowOverlay } from "./overlay";
+import { overlayRow, pending, rowCommands, sameCell, type RowOverlay } from "./overlay";
+import { readRelatedGroups, relatedGroupsTable } from "./relatedGroupsStore";
 import {
   frameBodies,
   frameKey,
@@ -37,9 +39,9 @@ import type { CellMark, DatabaseSchema, DatabaseSelection, ViewChange, ViewRow, 
 // null allows the catalog fallback. undefined means the title must be concealed.
 export type RowTitle = string | null | undefined;
 
-type Notice = { rows: Set<string>; related: Set<string>; reset: boolean; overlays: boolean; viewList: boolean; membership: boolean };
+type Notice = { rows: Set<string>; related: Set<string>; reset: boolean; overlays: boolean; viewList: boolean; membership: boolean; groups: boolean };
 type RowLookup = { id: string; allowCold?: true };
-const notice = (): Notice => ({ rows: new Set(), related: new Set(), reset: false, overlays: false, viewList: false, membership: false });
+const notice = (): Notice => ({ rows: new Set(), related: new Set(), reset: false, overlays: false, viewList: false, membership: false, groups: false });
 type RowFact = Fact & { derived: Record<string, CellValue>; marks: Record<string, CellMark>; references: string[]; clock: boolean };
 export type ViewWork = { evaluatedRows: number; filterRows: number; windowRows: number };
 export type ViewOptions = { rowPageId?: string; viewId?: string; folded?: ReadonlySet<string>; weekStartsOn?: 0 | 1; fallbackToFirst?: boolean };
@@ -56,6 +58,8 @@ const layoutSettings = [
   "groupOrder",
   "subGroupBy",
   "subGroupOrder",
+  "relatedGroups",
+  "relatedSubGroups",
 ] as const satisfies readonly (keyof ViewConfig)[];
 
 function sameViewLayout(previous: DatabaseViewInfo | null, current: DatabaseViewInfo | null) {
@@ -63,17 +67,32 @@ function sameViewLayout(previous: DatabaseViewInfo | null, current: DatabaseView
     layoutSettings.every((setting) => sameCell(previous?.config[setting], current?.config[setting]));
 }
 
-function spliceCreates(manual: string[], overlays: ReadonlyMap<string, RowOverlay>): string[] {
+/** The edits made here that change the manual order: new rows and rows put elsewhere, as they were made. */
+const orderEdits = (overlays: ReadonlyMap<string, RowOverlay>): Entry[] =>
+  [...overlays.values()]
+    .flatMap(({ entries }) => entries.filter((entry) => (pending(entry) || entry.state === "applied") && (entry.command.type === "row.create" || rowPlace(entry.command))))
+    .sort((a, b) => a.sequence - b.sequence);
+
+/** The manual order with those edits, one after the other: a card can go beside a card that was just made or moved. */
+function withOrderEdits(manual: string[], edits: readonly Entry[]): string[] {
+  if (!edits.length) return manual;
   const ids = new Set(manual);
-  for (const { command } of rowCreates([...overlays.values()])) {
-    if (command.type !== "row.create" || ids.has(command.payload.id)) continue;
-    const { id, after } = command.payload;
-    const index = typeof after === "string" ? manual.indexOf(after) : -1;
-    manual.splice(after === null ? 0 : index < 0 ? manual.length : index + 1, 0, id);
-    ids.add(id);
+  let rows = manual.map((id) => ({ id }));
+  for (const { command } of edits) {
+    if (command.type === "row.create") {
+      const { id, after } = command.payload;
+      if (ids.has(id)) continue;
+      const index = typeof after === "string" ? rows.findIndex((row) => row.id === after) : -1;
+      rows.splice(after === null ? 0 : index < 0 ? rows.length : index + 1, 0, { id });
+      ids.add(id);
+      continue;
+    }
+    const place = rowPlace(command);
+    if (command.type === "row.setCells" && place) rows = withRowPlaced(rows, command.payload.id, place);
   }
-  return manual;
+  return rows.map(({ id }) => id);
 }
+const orderKey = (edits: readonly Entry[]) => edits.map(({ command }) => [targetId(command), rowPlace(command) ?? null]);
 
 type ViewState = {
   context: EvaluationContext;
@@ -158,6 +177,7 @@ export class DatabaseView {
     private readonly account: string,
     private readonly canRead: () => boolean,
     private readonly supportsViewCommands: () => boolean,
+    private readonly supportsRowPlace: () => boolean = () => false,
   ) {
     this.key = selectionKey(selection);
     if (options.rowPageId && !selection.rowId && !selection.owner) {
@@ -199,6 +219,13 @@ export class DatabaseView {
     this.folded = folded;
     this.state?.layout.invalidateFolds();
     this.publish(null, true);
+  }
+
+  /** Shows more of the rows of this same database as groups of a board. False when the server has to be asked for them. */
+  showMoreGroups(axis: GroupAxis): boolean {
+    const more = !!this.state?.layout.showMore(axis, this.state.context.schema.properties);
+    if (more) this.publish(null, true);
+    return more;
   }
 
   /** The most recent read's work counts, for diagnostics and regression tests. */
@@ -319,6 +346,10 @@ export class DatabaseView {
         // A saved-view list from the server (archive issue 246) can reorder or refill the view.
         pending.membership = touched = true;
         layout = true;
+      } else if (table === relatedGroupsTable && (!key || key === this.key)) {
+        // The server named the columns of a board, those without a card too.
+        pending.groups = touched = true;
+        layout = true;
       } else if (table === directoryTable && (!key || key === (this.selection.rowId ?? this.selection.databaseId))) {
         // The kept person list names people chosen here before the server does (see readEvaluationContext).
         pending.reset = touched = true;
@@ -371,7 +402,7 @@ export class DatabaseView {
         }
       }
     }
-    if (touched) this.publish(pending.reset || pending.viewList || pending.membership || unknownRows ? null : [...eventRows], pending.reset || layout, unavailable);
+    if (touched) this.publish(pending.reset || pending.viewList || pending.membership || pending.groups || unknownRows ? null : [...eventRows], pending.reset || layout, unavailable);
   }
 
   async editorOptions() {
@@ -472,6 +503,18 @@ export class DatabaseView {
     return (await this.readResult(0, 0, group, undefined, (window) => (window ? this.state?.layout.indexOf(id, group) : undefined))) ?? -1;
   }
 
+  /** Where a step takes a row among those of its group or, in a tree, under its parent, as they are shown now. */
+  stepOf(id: string, step: OrderStep, group?: string): Promise<{ place: RowPlace; index: number; count: number } | undefined> {
+    return this.readResult(0, 0, group, undefined, (window) => {
+      const { state } = this;
+      if (!window?.info.canReorder || !state) return;
+      const { properties } = state.context.schema;
+      const among = state.layout.among(state.layout.shown!, state.facts, properties, id, group);
+      const to = placeAfterStep(among, id, step);
+      return to && { ...to, count: among.length };
+    });
+  }
+
   private readResult<T>(offset: number, limit: number, group: string | undefined, row: RowLookup | undefined, result: (window?: ViewWindow) => T): Promise<T> {
     return this.queue.add(async () => {
       if (this.closed || !this.canRead() || this.replica.restoredFromBackup) return result();
@@ -564,11 +607,11 @@ export class DatabaseView {
         return;
       }
       const links = new Map((yield* rowLinks(tx, this.key)).map(({ id, after }) => [id, after]));
-      const columns = viewColumns(view, context.schema.properties);
+      const columns = viewColumns(view, context.schema.properties, this.selection.databaseId);
       state = {
         context,
         view,
-        layout: new ViewLayout(view),
+        layout: new ViewLayout(view, this.selection.databaseId),
         facts: new Map(),
         references: new Map(),
         clockRows: new Set(),
@@ -600,10 +643,7 @@ export class DatabaseView {
       for (const id of new Set([...current.keys(), ...active.overlay.keys()])) {
         if (!sameCell(current.get(id), active.overlay.get(id))) changes.rows.add(id);
       }
-      rebuild ||= !sameCell(
-        rowCreates([...current.values()]).map((entry) => targetId(entry.command)),
-        rowCreates([...active.overlay.values()]).map((entry) => targetId(entry.command)),
-      );
+      rebuild ||= !sameCell(orderKey(orderEdits(current)), orderKey(orderEdits(active.overlay)));
       active.overlay = current;
     }
     if (reset || changes.overlays || changes.rows.size) {
@@ -637,7 +677,7 @@ export class DatabaseView {
       }
     }
     if (rebuild) {
-      active.manual = spliceCreates(manualRowIds([...active.links].map(([id, after]) => ({ id, after }))), active.overlay);
+      active.manual = withOrderEdits(manualRowIds([...active.links].map(([id, after]) => ({ id, after }))), orderEdits(active.overlay));
       active.position = new Map(active.manual.map((id, i) => [id, i]));
       active.compactRows = active.manual.map((id) => active.facts.get(id)?.row) as DatabaseRow[];
     }
@@ -654,6 +694,7 @@ export class DatabaseView {
       const list = active.membership?.state === "listed" ? active.membership : undefined;
       active.layout.serve(list && { rows: list.rows, created: active.manual.filter((id) => !active.links.has(id)) });
     }
+    if ((reset || changes.groups) && active.view?.type === "board") active.layout.relate(yield* readRelatedGroups(tx, this.key));
     const affected = reset ? active.manual : [...changes.rows];
     const dirty = new Set<string>();
     for (let i = 0; i < affected.length; i += pageSize) {
@@ -718,12 +759,14 @@ export class DatabaseView {
       )).flatMap((f) => (f.type === "row" ? [[f.row.id, f] as const] : [])),
     );
     this.work.windowRows = slots.length;
-    const rows = slots.map(({ id, depth, childCount, context: ancestor }) => {
+    const editable = canEditCells(context.schema);
+    const canReorder = editable && !this.selection.rowId && this.supportsRowPlace();
+    const placeOf = canReorder && !lookup ? active.layout.placesOf(layout, active.facts, ctx.properties, group) : undefined;
+    const rows = slots.map(({ id, depth, childCount, context: ancestor }, index): ViewRow => {
       const frame = overlayRow(ctx.properties, raw.get(id), active.overlay.get(id)?.entries ?? [], this.account)!;
       const current = active.facts.get(id)!;
-      return { row: { ...frame.row, values: { ...frame.row.values, ...current.derived } }, marks: current.marks, depth, childCount, context: ancestor };
+      return { row: { ...frame.row, values: { ...frame.row.values, ...current.derived } }, marks: current.marks, depth, childCount, context: ancestor, ...(placeOf && { position: placeOf(id, offset + index) }) };
     });
-    const editable = canEditCells(context.schema);
     const locks = this.supportsViewCommands() ? yield* viewLocks(tx, this.selection) : undefined;
     const related: Record<string, RelatedRow> = Object.create(null);
     const people: Record<string, string> = Object.create(null);
@@ -752,10 +795,12 @@ export class DatabaseView {
         canCreate: editable && !this.selection.rowId,
         canEditCells: editable,
         canConfigureViews: locks && canConfigureViews(this.selection, context.schema, locks.sourceLocked, locks.hostLocked),
-        canReorder: false,
+        canReorder,
         count: layout.count,
         groups: layout.groups,
         subGroups: layout.subGroups,
+        ...(layout.relatedGroups && { relatedGroups: layout.relatedGroups }),
+        ...(layout.leftOut && { leftOut: layout.leftOut }),
         cells: layout.cells,
         summaries: layout.summaries,
         groupSummaries: layout.groupSummaries,

@@ -14,11 +14,28 @@ type Props = {
   scrollRef?: Ref<ComponentRef<typeof ScrollView>>;
   onOffset?: (offset: number) => void;
   render: (index: number, slot: Slot, row?: WindowRow) => ReactNode;
+  scrollEnabled?: boolean;
+  /** A row that is dragged: it stays where it is drawn, also once the window has left it. */
+  held?: { index: number; item: WindowRow };
 };
 
 // Keep a ring of native row containers. The scroll view only owns their positions and a spacer.
 // Views leaving the window are reused at its other end. Row editors are keyed separately by row ID.
-export function RecyclingRows({ source, rows, range, rowHeight, width, onRange, anchor, editingRowId, scrollRef, onOffset, render }: Props) {
+export function RecyclingRows({
+  source,
+  rows,
+  range,
+  rowHeight,
+  width,
+  onRange,
+  anchor,
+  editingRowId,
+  scrollRef,
+  onOffset,
+  render,
+  scrollEnabled,
+  held,
+}: Props) {
   const offset = useRef(0);
   const height = useRef(0);
   const localScroll = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -37,6 +54,12 @@ export function RecyclingRows({ source, rows, range, rowHeight, width, onRange, 
   const pool = range.end - range.start;
   const count = Math.max(0, Math.min(range.end, source.count) - range.start);
   const slots = Array.from({ length: count }, (_, i) => range.start + i);
+  if (held && !slots.includes(held.index) && held.index < source.count) slots.push(held.index);
+  /** The held row keeps the container it was in; the one that would now get it has its own meanwhile. */
+  const keyOf = (index: number) => {
+    const key = recycledRowKey(index, pool, rows.get(index)?.row.row.id, editingRowId);
+    return held && index !== held.index && key === held.index % pool ? "beside" : key;
+  };
   return (
     <ScrollView
       ref={(view) => {
@@ -47,6 +70,7 @@ export function RecyclingRows({ source, rows, range, rowHeight, width, onRange, 
       style={styles.scroll}
       showsVerticalScrollIndicator={false}
       keyboardShouldPersistTaps="handled"
+      scrollEnabled={scrollEnabled}
       scrollEventThrottle={16}
       onLayout={({ nativeEvent }) => {
         height.current = nativeEvent.layout.height;
@@ -61,11 +85,8 @@ export function RecyclingRows({ source, rows, range, rowHeight, width, onRange, 
     >
       <View style={{ width, height: source.count * rowHeight }}>
         {slots.map((index) => (
-          <View
-            key={recycledRowKey(index, pool, rows.get(index)?.row.row.id, editingRowId)}
-            style={[styles.row, { top: index * rowHeight, height: rowHeight }]}
-          >
-            {render(index, source.slotAt(index)!, rows.get(index))}
+          <View key={keyOf(index)} style={[styles.row, { top: index * rowHeight, height: rowHeight }]}>
+            {render(index, source.slotAt(index)!, rows.get(index) ?? (held?.index === index ? held.item : undefined))}
           </View>
         ))}
       </View>

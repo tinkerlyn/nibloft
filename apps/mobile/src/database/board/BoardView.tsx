@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentRef, type ReactNode } from "react";
 import {
   AccessibilityInfo,
   ActionSheetIOS,
@@ -18,22 +18,23 @@ import { NativeShellSymbol } from "../../../modules/shell";
 import { useAccountPreferences, useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { PageMenu } from "../../design/PageAction";
 import { colors, hitTarget, optionChip, radius, space, typography } from "../../design/tokens";
-import { moveGroup, type DatabaseProperty, type ViewConfig } from "../../reuse/database";
+import { moveGroup, spokenKey, type DatabaseProperty, type DatabaseRow, type GroupAxis, type RowPlace, type ViewConfig } from "../../reuse/database";
 import { cardValues } from "../cards/values";
 import { cellFormat, cellValue, cellWriteReason, writeReason } from "../cells/core/value";
+import { GalleryIcon } from "../gallery/GalleryPreview";
 import { galleryProperties } from "../gallery/layout";
 import type { ViewInfo } from "../model";
-import { boardCellKey, boardGroupProperty, boardSubGroupProperty, canMoveCards, cardMoveWrites } from "../model/board";
+import { boardCellKey, boardGroupProperty, boardLanes, boardSubGroupProperty, cardMoveWrites, takesCards } from "../model/board";
 import type { ViewGroup } from "../model/types";
+import { canOrder, placeInGap, sortedBy } from "../ordering";
+import { OrderNote, useSortedDrop } from "../OrderNote";
 import type { RowActions } from "../rowActions";
 import { optionName } from "../schema/options";
 import type { WindowRow } from "../table/window";
 import { BoardCard, CardFace, CardPlaceholder, cardStyles, type CardMove } from "./BoardCard";
-import { boardColumnWidth, columnAt, columnGap, columnRange, edgeScroll, laneAt, laneBatch, neighbour } from "./layout";
-import { useDrag } from "../drag/useDrag";
+import { boardColumnWidth, columnAt, columnGap, columnRange, columnUnder, edgeScroll, gapAt, laneBatch, neighbour } from "./layout";
+import { frameOf, useDrag } from "../drag/useDrag";
 import { ALL_ROWS, type KeyedSnapshot, type KeyedWindows } from "../windows/keyed";
-
-export type CardWrite = ReturnType<typeof cardMoveWrites>[number];
 
 export type BoardProps = {
   info: ViewInfo;
@@ -41,23 +42,77 @@ export type BoardProps = {
   scale: number;
   windows?: KeyedWindows;
   snapshot: KeyedSnapshot;
-  /** Writes a card's move through the database's write path (the account's offline queue). */
-  move: (rowId: string, writes: readonly CardWrite[]) => Promise<void>;
+  /** The next columns, or rows of columns, of a board grouped by a relation. */
+  showMore?: (axis: GroupAxis) => Promise<void>;
+  /** Without a connection, a board whose empty columns were never read says so. */
+  online?: boolean;
   /** Saves view settings (column order, folded rows of columns); absent when this person can't change the view. */
   configure?: (patch: ViewConfig) => Promise<void>;
   /** The page's side gutter: the board scrolls from edge to edge of the pane and starts and ends this far in. */
   inset?: number;
 };
 
-type Spot = { column: string; lane?: string };
+type Spot = {
+  column: string;
+  lane?: string;
+  /** Where in the column a card goes, when its place counts: before the card that is there now, with a line on the screen. */
+  index?: number;
+  line?: { x: number; y: number };
+};
 type Drag = { kind: "card"; item: WindowRow; from: Spot; title: string } | { kind: "column"; key: string };
 
+/** A column's cards on the screen, or those of one of its cells in a row of columns. */
+type Cell = {
+  view: ComponentRef<typeof View> | null;
+  cards: Map<number, ComponentRef<typeof View>>;
+  /** Scrolls a column by itself; its cell in a row of columns moves with the board. */
+  scroll?: { frame(): ReturnType<typeof frameOf>; by(step: number): boolean };
+};
+type Cells = Map<string, Cell>;
+const cellOf = (cells: Cells, key: string) => {
+  let cell = cells.get(key);
+  if (!cell) cells.set(key, (cell = { view: null, cards: new Map() }));
+  return cell;
+};
+
+/** What the dragged card or column is over. Only the marks listen: the cards aren't drawn again as a finger passes them. */
+class Over {
+  private spot?: Spot & { kind: Drag["kind"] };
+  private listeners = new Set<() => void>();
+  set(spot: Over["spot"]) {
+    if (spot?.column === this.spot?.column && spot?.lane === this.spot?.lane && spot?.kind === this.spot?.kind) return;
+    this.spot = spot;
+    for (const listener of this.listeners) listener();
+  }
+  get = () => this.spot;
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+}
+
+/** The colour of a column that takes what is dragged over it. */
+function OverMark({ over, column, lane, from }: { over: Over; column: string; lane?: string; from?: string }) {
+  const { scheme } = useAccountPresentation();
+  const shown = useSyncExternalStore(over.subscribe, () => {
+    const spot = over.get();
+    if (spot?.column !== column) return false;
+    return spot.kind === "card" ? spot.lane === lane : lane === undefined && from !== column;
+  });
+  return shown && <View pointerEvents="none" style={[StyleSheet.absoluteFill, { borderRadius: radius.card, backgroundColor: colors.dropInside[scheme] }]} />;
+}
+
 const NO_KEYS: string[] = [];
+/** The width of "Show more columns". */
+const moreWidth = 200;
 
 /**
  * Kanban, as on the web (apps/web/src/database/BoardView.tsx): one column per value of a property, cards moved between
- * columns by dragging them (touch and hold) or with "Move to…", columns put in order by hand, and, grouped, rows of
- * columns that a card can also move between. The cards keep the view's order: the web has no order within a column.
+ * columns and put in order within them by dragging them (touch and hold) or with their menu, columns put in order by hand,
+ * and, grouped, rows of columns that a card can also move between. The rows of a related database are columns too, those
+ * without a card included. A view with a sort keeps its own order in the columns.
  */
 export function BoardView(props: BoardProps) {
   const [size, setSize] = useState<{ width: number; height: number }>();
@@ -74,7 +129,8 @@ function Board({
   scale,
   windows,
   snapshot,
-  move,
+  showMore,
+  online,
   configure,
   inset = 0,
   size,
@@ -94,23 +150,30 @@ function Board({
   );
   const [localFolds, setLocalFolds] = useState<readonly string[]>();
   const folds = new Set(configure ? (config.collapsedSubGroups ?? NO_KEYS) : (localFolds ?? config.collapsedSubGroups ?? NO_KEYS));
-  const lanes = useMemo(() => (sub ? info.subGroups.filter(({ count }) => count > 0) : undefined), [sub, info.subGroups]);
+  const lanes = useMemo(() => (sub ? boardLanes(info) : undefined), [sub, info]);
   const cardProperties = useMemo(
     () => galleryProperties(properties, config).filter((prop) => prop.type !== "title" && prop.id !== group?.id && prop.id !== sub?.id),
     [properties, config, group?.id, sub?.id],
   );
-  const movable = !flat && canMoveCards(group) && !writeReason(info);
-  const laneMovable = movable && canMoveCards(sub);
-  const creatable = !!rowActions.create && (flat || canMoveCards(group));
+  const movable = !flat && takesCards(info, "groupBy", group) && !writeReason(info) && !!rowActions.move;
+  const laneMovable = movable && takesCards(info, "subGroupBy", sub);
+  const sorts = sortedBy(info);
+  const ordered = canOrder(info) && !!rowActions.move;
+  const creatable = !!rowActions.create && (flat || takesCards(info, "groupBy", group));
   const orderable = !!configure && !flat;
 
   const columnList = useRef<FlatList<ViewGroup>>(null);
   const laneScroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const scrollX = useRef(0);
   const scrollY = useRef(0);
-  const headerHeight = useRef(0);
-  const laneTops = useRef(new Map<number, number>());
-  const contentWidth = columns.length * (width + columnGap) + 2 * inset;
+  const laneList = useRef<FlatList<ViewGroup>>(null);
+  const laneHeight = useRef({ shown: 0, all: 0 });
+  const cells = useRef<Cells>(new Map()).current;
+  const laneViews = useRef(new Map<string, ComponentRef<typeof View>>()).current;
+  const [marks] = useState(() => ({ over: new Over(), line: new Animated.ValueXY(), lineShown: new Animated.Value(0) }));
+  const more = !flat && !!showMore && !!info.relatedGroups?.groupBy?.more;
+  const moreLanes = !!lanes && !!showMore && !!info.relatedGroups?.subGroupBy?.more;
+  const contentWidth = columns.length * (width + columnGap) + (more ? moreWidth : 0) + 2 * inset;
 
   const nameOf = useCallback(
     (prop: DatabaseProperty | undefined, entry: ViewGroup) => {
@@ -119,9 +182,14 @@ function Board({
     },
     [t],
   );
+  /** With the key of a related row, which its title doesn't have. */
+  const spokenName = (prop: DatabaseProperty | undefined, entry: ViewGroup) =>
+    [entry.related?.key && spokenKey(entry.related.key), nameOf(prop, entry)].filter(Boolean).join(" ");
   /** A row of columns named by its property and value ("Team: iPad"); the empty one already says it ("No team"). */
   const laneName = (entry: ViewGroup) =>
-    entry.key === "" || !sub ? nameOf(sub, entry) : t("mobileBoard.laneName", { property: sub.name, value: nameOf(sub, entry) });
+    entry.key === "" || !sub ? nameOf(sub, entry) : t("mobileBoard.laneName", { property: sub.name, value: spokenName(sub, entry) });
+  const cellKey = ({ column, lane }: Spot) => (lane === undefined ? column : boardCellKey(lane, column));
+  const [sortedDrop, saySorted] = useSortedDrop(sorts);
   const announce = (text: string) => AccessibilityInfo.announceForAccessibility(text);
   const failed = () => Alert.alert(t("mobileSidebar.editFailed"));
 
@@ -155,26 +223,60 @@ function Board({
       group.type === "plugin" ? writeReason(info, canEdit) : cellWriteReason(info, canEdit, group, cellValue(item.row, group), item.row.marks[group.id]);
     return reason && t(reason);
   }
-  function moveCard(item: WindowRow, from: Spot, to: Spot) {
+  /** To another column, another row of columns and another place: one change. `spoken`: its place there, for VoiceOver. */
+  function moveCard(item: WindowRow, from: Spot, to: Spot, place?: RowPlace, spoken?: { index: number; count: number }) {
     if (!group) return;
     const writes = cardMoveWrites(
       item.row.row,
       { prop: group, from: from.column, to: to.column },
       sub && laneMovable && from.lane !== undefined && to.lane !== undefined ? { prop: sub, from: from.lane, to: to.lane } : undefined,
     );
-    if (!writes.length) return;
-    const column = columns.find(({ key }) => key === to.column);
-    const lane = lanes?.find(({ key }) => key === to.lane);
-    const name = [column && nameOf(group, column), to.lane !== from.lane && lane && laneName(lane)].filter(Boolean).join(", ");
-    void move(item.row.row.id, writes).then(() => announce(t("mobileBoard.moved", { name })), failed);
+    if ((!writes.length && !place) || !rowActions.move) return;
+    const column = to.column !== from.column && columns.find(({ key }) => key === to.column);
+    const lane = to.lane !== from.lane && lanes?.find(({ key }) => key === to.lane);
+    const name = [column && spokenName(group, column), lane && laneName(lane)].filter(Boolean).join(", ");
+    const title = item.row.row.title || t("common.untitled");
+    const said = [
+      name && t("mobileBoard.moved", { name }),
+      place && spoken && t("order.now", { name: title, place: spoken.index + 1, count: spoken.count }),
+    ].filter(Boolean);
+    void rowActions.move({ rowId: item.row.row.id, writes, place }).then(() => announce(said.join(". ")), failed);
+  }
+  /** Which row is at a place of a column: from those on the screen, or from the device's database. */
+  async function placeOnDrop(current: Extract<Drag, { kind: "card" }>, spot: Spot, moves: boolean) {
+    const { index } = spot;
+    if (index === undefined) return;
+    const key = cellKey(spot);
+    const id = current.item.row.row.id;
+    const known = new Map([...(snapshot.rows.get(key) ?? [])].map(([at, { row }]) => [at, row.row.id]));
+    const find = () => {
+      const at = [...known].find(([, other]) => other === id)?.[0] ?? (moves ? undefined : current.from.index);
+      return placeInGap({ rows: (at) => known.get(at), index }, at, moves);
+    };
+    const found = find();
+    if (found !== "missing") return found;
+    const start = Math.max(0, index - 2);
+    const near = await windows?.reader.read(start, 4, key);
+    near?.rows.forEach((row, at) => known.set(start + at, row.row.id));
+    const read = find();
+    return read === "missing" ? undefined : read;
   }
   function chooseMove(item: WindowRow, from: Spot) {
     const title = item.row.row.title || t("common.untitled");
     const targets = [
-      ...columns.filter(({ key }) => key !== from.column).map((entry) => ({ label: nameOf(group, entry), to: { ...from, column: entry.key } })),
+      ...columns
+        .filter(({ key }) => key !== from.column)
+        .map((entry) => ({
+          label: [entry.related?.key, nameOf(group, entry)].filter(Boolean).join(" "),
+          run: () => moveCard(item, from, { ...from, column: entry.key }),
+        })),
+      ...(more ? [{ label: t("board.moreColumns"), run: () => moreGroups("groupBy") }] : []),
       ...(laneMovable && lanes && from.lane !== undefined
-        ? lanes.filter(({ key }) => key !== from.lane).map((entry) => ({ label: laneName(entry), to: { ...from, lane: entry.key } }))
+        ? lanes
+            .filter(({ key }) => key !== from.lane)
+            .map((entry) => ({ label: laneName(entry), run: () => moveCard(item, from, { ...from, lane: entry.key }) }))
         : []),
+      ...(laneMovable && moreLanes ? [{ label: t("board.moreLanes"), run: () => moreGroups("subGroupBy") }] : []),
     ];
     if (!targets.length) return;
     ActionSheetIOS.showActionSheetWithOptions(
@@ -185,58 +287,141 @@ function Board({
         userInterfaceStyle: scheme,
       },
       (index) => {
-        const target = targets[index];
-        if (target) moveCard(item, from, target.to);
+        targets[index]?.run();
       },
     );
   }
 
   // Dragging: touch and hold a card (or a column's title), then move. The board takes the touch over from the card.
-  function spotAt(x: number, y: number): Spot | undefined {
-    const index = columnAt(x - inset, scrollX.current, width, columns.length);
-    const column = columns[index];
-    if (!column) return;
-    if (!lanes) return { column: column.key };
-    const tops = lanes.map((_, i) => laneTops.current.get(i) ?? Infinity);
-    const lane = lanes[laneAt(y - headerHeight.current + scrollY.current, tops)];
-    return { column: column.key, lane: lane?.key };
+  /** Whether the dragged card can go to this column, and there to another place: as `takes` on the web's board. */
+  function takes(current: Extract<Drag, { kind: "card" }>, { column, lane }: Spot) {
+    const [sameColumn, sameLane] = [current.from.column === column, current.from.lane === lane];
+    const id = current.item.row.row.id;
+    // A row can't be under itself.
+    if ((!sameColumn && column === id) || (!sameLane && lane === id)) return;
+    if (!sameColumn && (!movable || moveReason(current.item))) return;
+    if (sameLane || (laneMovable && !moveReason(current.item))) return { moves: !sameColumn || !sameLane, places: ordered };
+    return sameColumn ? undefined : { moves: true, places: false };
   }
-  function edge(x: number) {
+  function laneUnder(y: number, top: number) {
+    return lanes?.find(({ key }) => {
+      const frame = frameOf(laneViews.get(key));
+      return frame && y >= frame.y - top && y < frame.y - top + frame.height;
+    });
+  }
+  function spotAt(x: number, y: number): Spot | undefined {
+    const current = dragged.current;
+    if (current?.kind !== "card") {
+      const column = columns[columnAt(x - inset, scrollX.current, width, columns.length)];
+      return column && { column: column.key };
+    }
+    // Let go outside the board, or beside its columns, a card stays where it was.
+    if (x < 0 || y < 0 || x > size.width || y > size.height) return;
+    const column = columns[columnUnder(x - inset, scrollX.current, width, columns.length)];
+    const board = frameOf(root.current);
+    if (!column || !board) return;
+    const lane = lanes && laneUnder(y, board.y);
+    if (lanes && !lane) return;
+    const spot: Spot = { column: column.key, lane: lane?.key };
+    const taken = takes(current, spot);
+    if (!taken) return;
+    if (!taken.places) return spot;
+    const cell = cells.get(cellKey(spot));
+    const frame = frameOf(cell?.view);
+    if (!cell || !frame) return spot;
+    const shown = [...cell.cards.keys()].sort((a, b) => a - b);
+    const gap = gapAt(y + board.y, shown, (index) => {
+      const card = frameOf(cell.cards.get(index));
+      return card && { top: card.y, bottom: card.y + card.height };
+    });
+    // In an empty column there is nothing to go beside.
+    if (!gap) return { ...spot, index: 0 };
+    return { ...spot, index: gap.index, line: { x: frame.x - board.x, y: gap.line - board.y } };
+  }
+  function edge(x: number, y: number) {
+    let scrolled = false;
     const step = edgeScroll(x, size.width);
     const max = Math.max(0, contentWidth - size.width);
     const next = Math.max(0, Math.min(max, scrollX.current + step));
-    if (!step || next === scrollX.current) return false;
-    scrollX.current = next;
-    if (lanes) laneScroll.current?.scrollTo({ x: next, animated: false });
-    else columnList.current?.scrollToOffset({ offset: next, animated: false });
-    return true;
+    if (step && next !== scrollX.current) {
+      scrollX.current = next;
+      if (lanes) laneScroll.current?.scrollTo({ x: next, animated: false });
+      else columnList.current?.scrollToOffset({ offset: next, animated: false });
+      scrolled = true;
+    }
+    if (dragged.current?.kind !== "card" || x < 0 || y < 0 || x > size.width || y > size.height) return scrolled;
+    const board = frameOf(root.current);
+    if (!board) return scrolled;
+    if (lanes) {
+      const { shown, all } = laneHeight.current;
+      const top = size.height - shown;
+      const down = edgeScroll(y - top, shown);
+      const to = Math.max(0, Math.min(all - shown, scrollY.current + down));
+      if (down && to !== scrollY.current) {
+        scrollY.current = to;
+        laneList.current?.scrollToOffset({ offset: to, animated: false });
+        scrolled = true;
+      }
+      return scrolled;
+    }
+    const column = columns[columnUnder(x - inset, scrollX.current, width, columns.length)];
+    const scroll = column && cells.get(column.key)?.scroll;
+    const list = scroll?.frame();
+    const down = list ? edgeScroll(y + board.y - list.y, list.height) : 0;
+    return (!!down && !!scroll?.by(down)) || scrolled;
   }
-  function drop(current: Drag, spot: Spot) {
-    if (current.kind === "card") moveCard(current.item, current.from, { column: spot.column, lane: current.from.lane === undefined ? undefined : spot.lane });
-    else if (current.key !== spot.column) {
+  async function drop(current: Drag, spot: Spot) {
+    if (current.kind === "column") {
+      if (current.key === spot.column) return;
       const from = columns.findIndex(({ key }) => key === current.key);
       const to = columns.findIndex(({ key }) => key === spot.column);
       moveColumn(current.key, spot.column, to > from);
+      return;
     }
+    const taken = takes(current, spot);
+    if (!taken) return;
+    if (sorts.length) saySorted();
+    const place = taken.places ? await placeOnDrop(current, spot, taken.moves) : undefined;
+    const count = info.cells?.[cellKey(spot)] ?? columns.find(({ key }) => key === spot.column)?.count ?? 0;
+    moveCard(current.item, current.from, spot, place?.place, place && { index: place.to, count: count + (taken.moves ? 1 : 0) });
   }
-  const { drag, over, lift, release, ghost, handlers } = useDrag<Drag, Spot>({
+  const dragged = useRef<Drag | undefined>(undefined);
+  const { drag, lift, release, ghost, handlers, root } = useDrag<Drag, Spot>({
     spotAt,
     sameSpot: (a, b) => a?.column === b?.column && a?.lane === b?.lane,
-    drop,
+    drop: (current, spot) => void drop(current, spot).catch(failed),
     frame: edge,
+    onOver(spot) {
+      marks.over.set(spot && dragged.current && { ...spot, kind: dragged.current.kind });
+      if (spot?.line) marks.line.setValue({ x: spot.line.x, y: spot.line.y - 1 });
+      marks.lineShown.setValue(spot?.line ? 1 : 0);
+    },
   });
+  function start(next: Drag, event: GestureResponderEvent) {
+    dragged.current = next;
+    lift(next, event, width);
+  }
+  function moreGroups(axis: GroupAxis) {
+    void showMore?.(axis).catch(() => Alert.alert(t("mobileDatabase.loadFailed")));
+  }
 
   function cardMove(item: WindowRow, spot: Spot): CardMove {
     const disabled = moveReason(item);
     const index = columns.findIndex(({ key }) => key === spot.column);
     const quick = [columns[index - 1], columns[index + 1]].flatMap((entry) =>
-      entry ? [{ label: t("mobileBoard.moveToColumn", { name: nameOf(group, entry) }), run: () => moveCard(item, spot, { ...spot, column: entry.key }) }] : [],
+      entry
+        ? [{ label: t("mobileBoard.moveToColumn", { name: spokenName(group, entry) }), run: () => moveCard(item, spot, { ...spot, column: entry.key }) }]
+        : [],
     );
     return {
       disabled,
       choose: () => chooseMove(item, spot),
       quick,
-      lift: disabled ? undefined : (event) => lift({ kind: "card", item, from: spot, title: item.row.row.title || t("common.untitled") }, event, width),
+      lift:
+        disabled && !(ordered && (item.row.position?.count ?? 0) > 1)
+          ? undefined
+          : (event) =>
+              start({ kind: "card", item, from: { ...spot, index: item.row.position?.index }, title: item.row.row.title || t("common.untitled") }, event),
       release,
     };
   }
@@ -251,7 +436,7 @@ function Board({
       item={item}
       properties={cardProperties}
       rowActions={rowActions}
-      group={spot.column === ALL_ROWS ? undefined : spot.column}
+      group={spot.column === ALL_ROWS ? undefined : cellKey(spot)}
       move={cardMove(item, spot)}
       lifted={drag?.kind === "card" && drag.item.row.row.id === item.row.row.id && drag.from.column === spot.column && drag.from.lane === spot.lane}
       scale={scale}
@@ -262,13 +447,14 @@ function Board({
       column={column}
       prop={flat ? undefined : group}
       name={flat ? column.label : nameOf(group, column)}
+      spoken={flat ? column.label : spokenName(group, column)}
       create={creatable ? () => rowActions.create?.(flat ? undefined : column.key) : undefined}
       move={
         orderable
           ? {
               left: index > 0 ? () => moveColumn(column.key, columns[index - 1]!.key, false) : undefined,
               right: index < columns.length - 1 ? () => moveColumn(column.key, columns[index + 1]!.key, true) : undefined,
-              lift: (event) => lift({ kind: "column", key: column.key }, event, width),
+              lift: (event) => start({ kind: "column", key: column.key }, event),
               release,
             }
           : undefined
@@ -280,7 +466,7 @@ function Board({
     creatable && (
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={t("mobileBoard.newCardIn", { name: flat ? column.label : nameOf(group, column) })}
+        accessibilityLabel={t("mobileBoard.newCardIn", { name: flat ? column.label : spokenName(group, column) })}
         onPress={() => rowActions.create?.(flat ? undefined : column.key, laneMovable ? lane?.key : undefined)}
         style={({ pressed }) => [styles.new, pressed && { backgroundColor: colors.fillPressed[scheme] }]}
       >
@@ -290,8 +476,19 @@ function Board({
         </Text>
       </Pressable>
     );
-  const highlight = (spot: Spot) => !!drag && over?.column === spot.column && (spot.lane === undefined || over.lane === spot.lane) && drag.kind === "card";
-  const columnDrop = (key: string) => drag?.kind === "column" && over?.column === key && drag.key !== key;
+  const movedColumn = drag?.kind === "column" ? drag.key : undefined;
+  const moreButton = (axis: GroupAxis) => (
+    <Pressable
+      accessibilityRole="button"
+      onPress={() => moreGroups(axis)}
+      style={({ pressed }) => [styles.more, axis === "groupBy" && { width: moreWidth }, pressed && { backgroundColor: colors.fillPressed[scheme] }]}
+    >
+      <Text style={[styles.newLabel, { color: colors.tint[scheme] }]}>{t(axis === "groupBy" ? "board.moreColumns" : "board.moreLanes")}</Text>
+    </Pressable>
+  );
+  // The empty columns of a related database are the server's to name. Without any answer the board has those of its cards.
+  const unread = (["groupBy", "subGroupBy"] as const).some((axis) => info.relatedGroups?.[axis]?.unanswered && info.relatedGroups[axis].chosen !== "used");
+  const note = (text: string) => <Text style={[styles.note, { paddingHorizontal: inset, color: colors.labelSecondary[scheme] }]}>{text}</Text>;
   const estimate = Math.round((56 + 20 * Math.min(cardProperties.length, 3)) * Math.max(1, scale));
 
   const ghostCard =
@@ -308,115 +505,145 @@ function Board({
     })();
 
   return (
-    <View style={styles.pane} {...handlers}>
-      {flat && <Text style={[styles.note, { paddingHorizontal: inset, color: colors.labelSecondary[scheme] }]}>{t("mobileBoard.flat")}</Text>}
-      {lanes ? (
-        <ScrollView
-          ref={laneScroll}
-          horizontal
-          scrollEnabled={!drag}
-          scrollEventThrottle={16}
-          onScroll={({ nativeEvent }) => (scrollX.current = nativeEvent.contentOffset.x)}
-          contentContainerStyle={{ width: Math.max(size.width, contentWidth), paddingHorizontal: inset }}
-        >
-          <View style={styles.pane}>
-            <View style={styles.headers} onLayout={({ nativeEvent }) => (headerHeight.current = nativeEvent.layout.height)}>
-              {columns.map((column, index) => (
-                <View key={column.key} style={[styles.headerCell, { width }, columnDrop(column.key) && { backgroundColor: colors.dropInside[scheme] }]}>
-                  {header(column, index)}
-                </View>
-              ))}
+    <View style={styles.pane}>
+      {flat && note(t("mobileBoard.flat"))}
+      {!writeReason(info) && <OrderNote sorts={sorts} configure={configure} inset={inset} />}
+      {unread && !online && note(t("mobileBoard.emptyOffline"))}
+      {!!info.leftOut && note(t("board.leftOut", { count: info.leftOut }))}
+      {/* What a drag is measured in: the notes above it are outside. */}
+      <View style={styles.pane} {...handlers} collapsable={false}>
+        {lanes ? (
+          <ScrollView
+            ref={laneScroll}
+            horizontal
+            scrollEnabled={!drag}
+            scrollEventThrottle={16}
+            onScroll={({ nativeEvent }) => (scrollX.current = nativeEvent.contentOffset.x)}
+            contentContainerStyle={{ width: Math.max(size.width, contentWidth), paddingHorizontal: inset }}
+          >
+            <View style={styles.pane}>
+              <View style={styles.headers}>
+                {columns.map((column, index) => (
+                  <View key={column.key} style={[styles.headerCell, { width }]}>
+                    <OverMark over={marks.over} column={column.key} from={movedColumn} />
+                    {header(column, index)}
+                  </View>
+                ))}
+                {more && moreButton("groupBy")}
+              </View>
+              <FlatList
+                ref={laneList}
+                data={lanes}
+                onLayout={({ nativeEvent }) => (laneHeight.current.shown = nativeEvent.layout.height)}
+                onContentSizeChange={(_width, height) => (laneHeight.current.all = height)}
+                ListFooterComponent={moreLanes ? moreButton("subGroupBy") : undefined}
+                keyExtractor={({ key }) => key}
+                scrollEnabled={!drag}
+                scrollEventThrottle={16}
+                onScroll={({ nativeEvent }) => (scrollY.current = nativeEvent.contentOffset.y)}
+                windowSize={5}
+                extraData={[snapshot, drag, scheme, folds.size, online]}
+                renderItem={({ item: lane, index }) => (
+                  <View
+                    style={[styles.lane, { borderColor: colors.separator[scheme] }]}
+                    collapsable={false}
+                    ref={(view) => {
+                      if (view) laneViews.set(lane.key, view);
+                      return () => {
+                        if (laneViews.get(lane.key) === view) laneViews.delete(lane.key);
+                      };
+                    }}
+                  >
+                    <LaneHeader
+                      lane={lane}
+                      prop={sub!}
+                      name={nameOf(sub, lane)}
+                      label={laneName(lane)}
+                      open={!folds.has(lane.key)}
+                      toggle={() => foldLane(lane.key)}
+                      up={orderable && index > 0 ? () => moveLane(lane.key, -1) : undefined}
+                      down={orderable && index < lanes.length - 1 ? () => moveLane(lane.key, 1) : undefined}
+                    />
+                    {!folds.has(lane.key) && (
+                      <View style={styles.cells}>
+                        {columns.map((column) => (
+                          <LaneCell
+                            key={column.key}
+                            cellKey={boardCellKey(lane.key, column.key)}
+                            count={info.cells?.[boardCellKey(lane.key, column.key)] ?? 0}
+                            width={width}
+                            windows={windows}
+                            cards={snapshot.rows.get(boardCellKey(lane.key, column.key))}
+                            cells={cells}
+                            mark={<OverMark over={marks.over} column={column.key} lane={lane.key} />}
+                            estimate={estimate}
+                            render={(item) => renderCard(item, { column: column.key, lane: lane.key })}
+                            footer={newCard(column, lane)}
+                          />
+                        ))}
+                      </View>
+                    )}
+                  </View>
+                )}
+              />
             </View>
-            <FlatList
-              data={lanes}
-              keyExtractor={({ key }) => key}
-              scrollEnabled={!drag}
-              scrollEventThrottle={16}
-              onScroll={({ nativeEvent }) => (scrollY.current = nativeEvent.contentOffset.y)}
-              windowSize={5}
-              extraData={[snapshot, drag, over, scheme, folds.size]}
-              renderItem={({ item: lane, index }) => (
-                <View
-                  style={[styles.lane, { borderColor: colors.separator[scheme] }]}
-                  onLayout={({ nativeEvent }) => laneTops.current.set(index, nativeEvent.layout.y)}
-                >
-                  <LaneHeader
-                    lane={lane}
-                    prop={sub!}
-                    name={nameOf(sub, lane)}
-                    label={laneName(lane)}
-                    open={!folds.has(lane.key)}
-                    toggle={() => foldLane(lane.key)}
-                    up={orderable && index > 0 ? () => moveLane(lane.key, -1) : undefined}
-                    down={orderable && index < lanes.length - 1 ? () => moveLane(lane.key, 1) : undefined}
-                  />
-                  {!folds.has(lane.key) && (
-                    <View style={styles.cells}>
-                      {columns.map((column) => (
-                        <LaneCell
-                          key={column.key}
-                          cellKey={boardCellKey(lane.key, column.key)}
-                          count={info.cells?.[boardCellKey(lane.key, column.key)] ?? 0}
-                          width={width}
-                          windows={windows}
-                          cards={snapshot.rows.get(boardCellKey(lane.key, column.key))}
-                          highlighted={highlight({ column: column.key, lane: lane.key })}
-                          estimate={estimate}
-                          render={(item) => renderCard(item, { column: column.key, lane: lane.key })}
-                          footer={newCard(column, lane)}
-                        />
-                      ))}
-                    </View>
-                  )}
-                </View>
-              )}
-            />
-          </View>
-        </ScrollView>
-      ) : (
-        <FlatList
-          ref={columnList}
-          horizontal
-          data={columns}
-          keyExtractor={({ key }) => key}
-          scrollEnabled={!drag}
-          scrollEventThrottle={16}
-          onScroll={({ nativeEvent }) => (scrollX.current = nativeEvent.contentOffset.x)}
-          contentContainerStyle={{ paddingHorizontal: inset }}
-          getItemLayout={(_, index) => ({ length: width + columnGap, offset: inset + (width + columnGap) * index, index })}
-          initialNumToRender={Math.ceil(size.width / (width + columnGap)) + 1}
-          windowSize={5}
-          extraData={[snapshot, drag, over, scheme, width]}
-          renderItem={({ item: column, index }) => (
-            <BoardColumn
-              column={column}
-              width={width}
-              windows={windows}
-              cards={snapshot.rows.get(column.key)}
-              scrollEnabled={!drag}
-              highlighted={highlight({ column: column.key }) || columnDrop(column.key)}
-              estimate={estimate}
-              header={header(column, index)}
-              footer={newCard(column)}
-              render={(item) => renderCard(item, { column: column.key })}
-            />
-          )}
-        />
-      )}
-      {ghostCard && (
+          </ScrollView>
+        ) : (
+          <FlatList
+            ref={columnList}
+            horizontal
+            data={columns}
+            keyExtractor={({ key }) => key}
+            scrollEnabled={!drag}
+            scrollEventThrottle={16}
+            onScroll={({ nativeEvent }) => (scrollX.current = nativeEvent.contentOffset.x)}
+            contentContainerStyle={{ paddingHorizontal: inset }}
+            getItemLayout={(_, index) => ({ length: width + columnGap, offset: inset + (width + columnGap) * index, index })}
+            initialNumToRender={Math.ceil(size.width / (width + columnGap)) + 1}
+            windowSize={5}
+            extraData={[snapshot, drag, scheme, width, online]}
+            ListFooterComponent={more ? moreButton("groupBy") : undefined}
+            renderItem={({ item: column, index }) => (
+              <BoardColumn
+                column={column}
+                width={width}
+                windows={windows}
+                cards={snapshot.rows.get(column.key)}
+                scrollEnabled={!drag}
+                cells={cells}
+                mark={<OverMark over={marks.over} column={column.key} from={movedColumn} />}
+                estimate={estimate}
+                header={header(column, index)}
+                footer={newCard(column)}
+                render={(item) => renderCard(item, { column: column.key })}
+              />
+            )}
+          />
+        )}
+        {ghostCard && (
+          <Animated.View
+            pointerEvents="none"
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            style={[
+              styles.ghost,
+              cardStyles.ghost,
+              { width, borderColor: colors.separatorStrong[scheme], backgroundColor: colors.background[scheme], transform: ghost.getTranslateTransform() },
+            ]}
+          >
+            {ghostCard}
+          </Animated.View>
+        )}
+        {/* Above the lifted card, which would hide where it goes. */}
         <Animated.View
           pointerEvents="none"
-          accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants"
           style={[
-            styles.ghost,
-            cardStyles.ghost,
-            { width, borderColor: colors.separatorStrong[scheme], backgroundColor: colors.background[scheme], transform: ghost.getTranslateTransform() },
+            styles.line,
+            { width: width - 2 * space[1.5], backgroundColor: colors.tint[scheme], opacity: marks.lineShown, transform: marks.line.getTranslateTransform() },
           ]}
-        >
-          {ghostCard}
-        </Animated.View>
-      )}
+        />
+      </View>
+      {sortedDrop}
     </View>
   );
 }
@@ -425,6 +652,18 @@ function ColumnChip({ prop, column, name }: { prop?: DatabaseProperty; column: V
   const { scheme } = useAccountPresentation();
   const option = prop?.config.options?.find(({ id }) => id === column.key);
   const chip = option && optionChip[option.color ?? "gray"];
+  const row = column.related;
+  if (row) {
+    return (
+      <View style={styles.related}>
+        {(!!row.icon || (!!row.pageType && row.pageType !== "document")) && <GalleryIcon row={row as DatabaseRow} size={16} />}
+        <Text numberOfLines={1} style={[styles.columnName, { color: colors.labelPrimary[scheme] }]}>
+          {!!row.key && <Text style={[styles.count, { color: colors.labelSecondary[scheme] }]}>{row.key} </Text>}
+          {name}
+        </Text>
+      </View>
+    );
+  }
   return (
     <Text
       numberOfLines={1}
@@ -444,6 +683,7 @@ function ColumnHeader({
   column,
   prop,
   name,
+  spoken,
   create,
   move,
   lifted,
@@ -451,13 +691,15 @@ function ColumnHeader({
   column: ViewGroup;
   prop?: DatabaseProperty;
   name: string;
+  /** For VoiceOver and the menu: with the key of a related row. */
+  spoken: string;
   create?: () => void;
   move?: { left?: () => void; right?: () => void; lift: (event: GestureResponderEvent) => void; release: () => void };
   lifted: boolean;
 }) {
   const { scheme, t } = useAccountPresentation();
   const items = [
-    create && { id: "new", title: t("mobileBoard.newCardIn", { name }), symbol: "plus", group: "create", run: create },
+    create && { id: "new", title: t("mobileBoard.newCardIn", { name: spoken }), symbol: "plus", group: "create", run: create },
     move && { id: "left", title: t("mobileBoard.moveColumnLeft"), symbol: "arrow.left", group: "move", disabled: !move.left, run: move.left },
     move && { id: "right", title: t("mobileBoard.moveColumnRight"), symbol: "arrow.right", group: "move", disabled: !move.right, run: move.right },
   ].filter((item): item is NonNullable<typeof item> => !!item);
@@ -467,7 +709,7 @@ function ColumnHeader({
       <Pressable
         accessible
         accessibilityRole="header"
-        accessibilityLabel={t("mobileBoard.column", { name, count: column.count })}
+        accessibilityLabel={t("mobileBoard.column", { name: spoken, count: column.count })}
         accessibilityActions={actions.map(({ title }, index) => ({ name: String(index), label: title }))}
         onAccessibilityAction={({ nativeEvent }) => actions[Number(nativeEvent.actionName)]?.run?.()}
         onLongPress={move?.lift}
@@ -481,7 +723,7 @@ function ColumnHeader({
       {!!items.length && (
         <PageMenu
           scheme={scheme}
-          label={t("mobileBoard.columnActions") + ", " + name}
+          label={t("mobileBoard.columnActions") + ", " + spoken}
           symbol="ellipsis"
           menu={JSON.stringify(items.map(({ run: _run, ...item }) => item))}
           onPick={(id) => items.find((item) => item.id === id && !item.disabled)?.run?.()}
@@ -561,7 +803,8 @@ function BoardColumn({
   windows,
   cards,
   scrollEnabled,
-  highlighted,
+  cells,
+  mark,
   estimate,
   header,
   footer,
@@ -572,7 +815,8 @@ function BoardColumn({
   windows?: KeyedWindows;
   cards?: ReadonlyMap<number, WindowRow>;
   scrollEnabled: boolean;
-  highlighted: boolean;
+  cells: Cells;
+  mark: ReactNode;
   estimate: number;
   header: ReactNode;
   footer: ReactNode;
@@ -594,25 +838,85 @@ function BoardColumn({
   });
   const latest = useRef(request);
   latest.current = request;
+  const list = useRef<InstanceType<typeof VirtualizedList>>(null);
+  const scrolled = useRef({ at: 0, shown: 0, all: 0 });
+  const frame = useRef<ComponentRef<typeof View>>(null);
+  const cell = useCell(cells, key);
+  useEffect(() => {
+    cell.scroll = {
+      frame: () => frameOf(frame.current),
+      by(step) {
+        const { at, shown, all } = scrolled.current;
+        const to = Math.max(0, Math.min(all - shown, at + step));
+        if (to === at) return false;
+        scrolled.current.at = to;
+        list.current?.scrollToOffset({ offset: to, animated: false });
+        return true;
+      },
+    };
+  }, [cell]);
   return (
-    <View style={[styles.column, { width, backgroundColor: (highlighted ? colors.dropInside : colors.fillSecondary)[scheme] }]}>
+    <View style={[styles.column, { width, backgroundColor: colors.fillSecondary[scheme] }]}>
+      {mark}
       {header}
-      <VirtualizedList
-        style={styles.pane}
-        contentContainerStyle={styles.cards}
-        data={cards}
-        getItem={getItem}
-        getItemCount={() => count}
-        keyExtractor={(item, index) => (typeof item === "number" ? "slot:" + index : item.row.row.id)}
-        renderItem={({ item }) => (typeof item === "number" ? <CardPlaceholder height={estimate} /> : render(item))}
-        extraData={render}
-        initialNumToRender={10}
-        windowSize={7}
-        scrollEnabled={scrollEnabled}
-        onViewableItemsChanged={onViewable.current}
-        viewabilityConfig={viewability}
-        ListFooterComponent={footer ? <View>{footer}</View> : undefined}
-      />
+      <View ref={frame} collapsable={false} style={styles.pane}>
+        <View ref={(view) => void (cell.view = view)} collapsable={false} style={styles.probe} />
+        <VirtualizedList
+          ref={list}
+          onLayout={({ nativeEvent }) => (scrolled.current.shown = nativeEvent.layout.height)}
+          onContentSizeChange={(_width: number, height: number) => (scrolled.current.all = height)}
+          onScroll={({ nativeEvent }: { nativeEvent: { contentOffset: { y: number } } }) => (scrolled.current.at = nativeEvent.contentOffset.y)}
+          scrollEventThrottle={16}
+          style={styles.pane}
+          contentContainerStyle={styles.cards}
+          data={cards}
+          getItem={getItem}
+          getItemCount={() => count}
+          keyExtractor={(item, index) => (typeof item === "number" ? "slot:" + index : item.row.row.id)}
+          renderItem={({ item, index }) => (
+            <CardSlot cell={cell} index={index}>
+              {typeof item === "number" ? <CardPlaceholder height={estimate} /> : render(item)}
+            </CardSlot>
+          )}
+          extraData={render}
+          initialNumToRender={10}
+          windowSize={7}
+          scrollEnabled={scrollEnabled}
+          onViewableItemsChanged={onViewable.current}
+          viewabilityConfig={viewability}
+          ListFooterComponent={footer ? <View>{footer}</View> : undefined}
+        />
+      </View>
+    </View>
+  );
+}
+
+/** The entry of a column in the board's map of what is on the screen, for as long as the column is. */
+function useCell(cells: Cells, key: string) {
+  const cell = cellOf(cells, key);
+  useEffect(() => {
+    cells.set(key, cell);
+    return () => {
+      if (cells.get(key) === cell) cells.delete(key);
+    };
+  }, [cells, cell, key]);
+  return cell;
+}
+
+/** A card's place on the screen, for the line that shows where a dragged one goes. */
+function CardSlot({ cell, index, children }: { cell: Cell; index: number; children: ReactNode }) {
+  const ref = useCallback(
+    (view: ComponentRef<typeof View> | null) => {
+      if (view) cell.cards.set(index, view);
+      return () => {
+        if (cell.cards.get(index) === view) cell.cards.delete(index);
+      };
+    },
+    [cell, index],
+  );
+  return (
+    <View ref={ref} collapsable={false}>
+      {children}
     </View>
   );
 }
@@ -624,7 +928,8 @@ function LaneCell({
   width,
   windows,
   cards,
-  highlighted,
+  cells,
+  mark,
   estimate,
   render,
   footer,
@@ -634,7 +939,8 @@ function LaneCell({
   width: number;
   windows?: KeyedWindows;
   cards?: ReadonlyMap<number, WindowRow>;
-  highlighted: boolean;
+  cells: Cells;
+  mark: ReactNode;
   estimate: number;
   render: (item: WindowRow) => ReactNode;
   footer: ReactNode;
@@ -647,11 +953,18 @@ function LaneCell({
   }, [windows, cellKey, end]);
   useEffect(() => () => windows?.setRange(cellKey, { start: 0, end: 0 }), [windows, cellKey]);
   const more = Math.min(laneBatch.more, count - end);
+  const cell = useCell(cells, cellKey);
   return (
-    <View style={[styles.column, styles.cell, { width, backgroundColor: (highlighted ? colors.dropInside : colors.fillSecondary)[scheme] }]}>
+    <View style={[styles.column, styles.cell, { width, backgroundColor: colors.fillSecondary[scheme] }]}>
+      {mark}
+      <View ref={(view) => void (cell.view = view)} collapsable={false} style={styles.probe} />
       {Array.from({ length: end }, (_, index) => {
         const item = cards?.get(index);
-        return <View key={item?.row.row.id ?? "slot:" + index}>{item ? render(item) : <CardPlaceholder height={estimate} />}</View>;
+        return (
+          <CardSlot key={item?.row.row.id ?? "slot:" + index} cell={cell} index={index}>
+            {item ? render(item) : <CardPlaceholder height={estimate} />}
+          </CardSlot>
+        );
       })}
       {more > 0 && (
         <Pressable
@@ -689,4 +1002,16 @@ const styles = StyleSheet.create({
   laneHeader: { flexDirection: "row", alignItems: "center", alignSelf: "flex-start", maxWidth: 480, minHeight: hitTarget.min },
   cells: { flexDirection: "row", alignItems: "flex-start" },
   ghost: { position: "absolute", left: 0, top: 0, overflow: "hidden" },
+  line: { position: "absolute", left: 0, top: 0, height: 2, borderRadius: 1 },
+  // As wide as the cards, and nothing to see: where a column is, also when it has no card.
+  probe: { height: 1, marginBottom: -1 },
+  related: { flexShrink: 1, flexDirection: "row", alignItems: "center", gap: space[1] },
+  more: {
+    minHeight: hitTarget.min,
+    justifyContent: "center",
+    paddingHorizontal: space[3],
+    marginVertical: space[2],
+    alignSelf: "flex-start",
+    borderRadius: radius.control,
+  },
 });

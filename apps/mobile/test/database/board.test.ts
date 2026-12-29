@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { boardColumnWidth, columnAt, columnGap, columnRange, edgeScroll, laneAt, neighbour } from "../../src/database/board/layout";
+import { boardColumnWidth, columnAt, columnGap, columnRange, edgeScroll, neighbour } from "../../src/database/board/layout";
 import { ALL_ROWS, KeyedWindows, windowCount } from "../../src/database/windows/keyed";
 import { rowDefaults } from "../../src/database/defaults";
 import type { ViewChange, ViewInfo, ViewRow, ViewWindow } from "../../src/database/model";
@@ -69,6 +69,17 @@ describe("moving a card", () => {
     expect(cardMoveWrites(card({ points: 3 }), { prop: points, from: "3", to: "5" })[0]?.value).toBe(5);
   });
 
+  it("writes the one link a card leaves and the one it gets, and keeps the others", () => {
+    const sprint = property("sprint", "relation", "Sprint", { databaseId: "sprints" });
+    const write = (value: string[] | null, from: string, to: string, prop = sprint) => cardMoveWrites(card({ sprint: value }), { prop, from, to })[0];
+    expect(write(["a", "b"], "a", "c")).toEqual({ prop: sprint, previous: ["a", "b"], value: ["b", "c"], links: { add: ["c"], remove: ["a"] } });
+    expect(write(null, "", "a")).toMatchObject({ value: ["a"], links: { add: ["a"] } });
+    expect(write(["a"], "a", "")).toMatchObject({ value: null, links: { remove: ["a"] } });
+    // A cell that takes one entry gets the new one in place of whatever is there.
+    const one = property("sprint", "relation", "Sprint", { databaseId: "sprints", single: true });
+    expect(write(["a"], "a", "b", one)).toEqual({ prop: one, previous: ["a"], value: ["b"] });
+  });
+
   it("moves between rows of columns too, and writes nothing when the card stays or can't move", () => {
     expect(
       cardMoveWrites(card({ status: "todo", team: "red" }), { prop: status, from: "todo", to: "todo" }, { prop: team, from: "red", to: "blue" }),
@@ -94,10 +105,6 @@ describe("board geometry", () => {
     expect(columnAt(10, step * 2, 264, 4)).toBe(2);
     expect(columnAt(5000, 0, 264, 4)).toBe(3);
     expect(columnAt(10, 0, 264, 0)).toBe(-1);
-    expect(laneAt(5, [0, 100, 250])).toBe(0);
-    expect(laneAt(120, [0, 100, 250])).toBe(1);
-    expect(laneAt(900, [0, 100, 250])).toBe(2);
-    expect(laneAt(10, [])).toBe(-1);
     expect(edgeScroll(400, 800)).toBe(0);
     expect(edgeScroll(0, 800)).toBeLessThan(0);
     expect(edgeScroll(800, 800)).toBeGreaterThan(0);
@@ -154,10 +161,10 @@ describe("card menu", () => {
     const choose = vi.fn();
     const item: ViewRow = { row: row("card", null, {}).row, marks: {}, depth: 0, childCount: 0, context: false };
     const menu = rowMenu(t, boardInfo(view), item, actions, "todo", undefined, {
-      omit: ["below", "reorder"],
+      omit: ["below"],
       extra: [{ id: "move", title: t("mobileBoard.moveTo"), group: "edit", run: choose }],
     });
-    expect((JSON.parse(menu.menu) as { id: string }[]).map(({ id }) => id)).toEqual(["open", "inspect", "move"]);
+    expect((JSON.parse(menu.menu) as { id: string }[]).map(({ id }) => id)).toEqual(["open", "inspect", "reorder", "move"]);
     menu.run("move");
     expect(choose).toHaveBeenCalled();
     expect(menu.actions.map(({ label }) => label)).toContain("Move to…");

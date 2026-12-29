@@ -2,6 +2,7 @@ import {
   MOBILE_DATABASE_MAX_LIMIT,
   mobileCommandIdSchema,
   mobileDatabaseCursorSchema,
+  mobileDatabaseGroupsQuery,
   mobileDatabaseMembershipQuery,
   mobileDatabasePeopleQuery,
   mobileDatabaseRowsQuery,
@@ -15,6 +16,7 @@ import { recheckMobileAccess } from "../access.js";
 import { catalogPublicationError } from "../changes/publication.js";
 import type { MobileArea } from "../index.js";
 import { turnNow } from "../../formula-turns.js";
+import { groupsAccess, relationGroups } from "../../relation-groups.js";
 import { databaseMembership } from "./membership.js";
 import { databasePeople } from "./people.js";
 import { selectionAccess } from "./projection.js";
@@ -47,7 +49,7 @@ const query = z
   .refine(({ rowId, pageId, blockId, generation, position }) => !!pageId === !!blockId && !(rowId && pageId) && !!generation === !!position);
 
 export const mobileArea: MobileArea = {
-  describe: () => ({ operations: { database: { projection: true, deltas: true, people: true, membership: true, rowSearch: true, itemKeys: true } } }),
+  describe: () => ({ operations: { database: { projection: true, deltas: true, people: true, membership: true, rowSearch: true, itemKeys: true, groups: true } } }),
   routes: async (app) => {
     const store = createDatabaseStore(app.db, app.config.appSecret);
     const cleanup = setInterval(() => {
@@ -122,6 +124,49 @@ export const mobileArea: MobileArea = {
         if (!found) throw notFound();
         reply.header("cache-control", "private, no-store").header("vary", "authorization");
         return found;
+      },
+    );
+
+    // The rows a view is grouped by, those without a card too: the browser's GET /api/databases/:id/groups, judged the same way.
+    // They have a limit of their own, so that boards never hold up the copies.
+    const grouping = app.rateLimit({
+      max: 120,
+      timeWindow: "1 minute",
+      keyGenerator: (req) => "groups:" + req.mobilePrincipal!.sessionId,
+      errorResponseBuilder: () => new HttpError(429, "too_many_requests", t("error.tooManyRequests")),
+    });
+    app.get(
+      "/v1/database/groups",
+      {
+        exposeHeadRoute: false,
+        config: {
+          mobileScopes: [
+            {
+              credentials: "device",
+              methods: ["GET"],
+              kind: "account",
+              target: "self",
+              minimum: "viewer",
+              guests: { method: "GET", route: "/api/databases/:id/groups" },
+            },
+          ],
+        },
+      },
+      async (req, reply) => {
+        const { databaseId, ...input } = parseBody(mobileDatabaseGroupsQuery, req.query);
+        await grouping.call(app, req, reply);
+        const groups = await app.reads.member(
+          req,
+          (userId) => groupsAccess(app.db, userId, databaseId),
+          (access, userId) =>
+            app.db.transaction((tx) => {
+              recheckMobileAccess(tx, req);
+              return relationGroups(tx, userId, databaseId, access, input);
+            }),
+          { without: ["text"] },
+        );
+        reply.header("cache-control", "private, no-store").header("vary", "authorization");
+        return groups;
       },
     );
 

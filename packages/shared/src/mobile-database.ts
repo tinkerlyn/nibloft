@@ -51,6 +51,25 @@ export const mobileDatabaseRowsSchema = z.object({
 export type MobileDatabaseRows = z.infer<typeof mobileDatabaseRowsSchema>;
 
 /**
+ * The rows of a related database that a view has groups for, also those without a card: what
+ * `GET /api/databases/:id/groups` answers the same account. A device keeps the last answer for use without a connection.
+ */
+export const mobileDatabaseGroupsQuery = z.strictObject({
+  databaseId: z.string().min(1).max(100),
+  property: z.string().min(1).max(200),
+  viewId: z.string().min(1).max(100).optional(),
+  cursor: z.coerce.number().int().min(0).default(0),
+});
+const groupId = z.string().min(1).max(100);
+export const mobileDatabaseGroupsSchema = z.object({
+  rows: z.array(z.object({ id: groupId, title: z.string(), icon: z.string().nullable(), pageType: z.string(), key: z.string().max(200).optional() })),
+  nextCursor: z.string().max(20).nullable(),
+  later: z.array(groupId).optional(),
+  writable: z.boolean(),
+});
+export type MobileDatabaseGroups = z.infer<typeof mobileDatabaseGroupsSchema>;
+
+/**
  * Saved-view membership (archive issue 246): which rows a saved view of a database or linked placement shows the
  * asking account, in the browser's order, for a view the device cannot evaluate itself (a plugin formula, an input the
  * projection does not carry). At most MAX_VIEWS views per request and MAX_ROWS rows per view; a view with more rows is

@@ -1,11 +1,11 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from "react";
 import { AccessibilityInfo, Alert, Animated, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { formatCalc } from "../../reuse/database";
+import { formatCalc, type ViewConfig } from "../../reuse/database";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { PageMenu } from "../../design/PageAction";
 import { NativePopoverAnchor } from "../../../modules/popover";
 import { NativeShellSymbol } from "../../../modules/shell";
-import { colors, hitTarget, optionChip, radius, space, typography } from "../../design/tokens";
+import { colors, hitTarget, optionChip, radius, space, typography, withAlpha } from "../../design/tokens";
 import { Cell, CellEditor, type CellEditorHandle } from "../cells";
 import { cellFormat, cellKey, cellValue, cellWriteReason, writeReason, type CellFormat } from "../cells/core/value";
 import { propertyPlugin } from "../../plugins/registry";
@@ -13,6 +13,9 @@ import { ratingGridAction } from "../../plugins/rating/keyboard";
 import { ratingEdits } from "../../plugins/rating/save";
 import { usePluginCatalog } from "../../plugins/usePluginCatalog";
 import type { ViewInfo } from "../model";
+import { useRowDrag } from "../drag/useRowDrag";
+import { sortedBy, stepsFor } from "../ordering";
+import { OrderNote } from "../OrderNote";
 import { rowMenu, type RowActions } from "../rowActions";
 import { minimumTitleWidth, tableColumns } from "./columns";
 import { DatabaseKeys, type GridKeysHandle } from "./DatabaseKeys";
@@ -34,13 +37,29 @@ export type RendererProps = {
   scale: number;
   /** Opens the editor for a column. Only a table has headers to open it from. */
   editColumn?: (propertyId: string) => void;
+  /** Saves view settings ("Order by hand"); absent when this person can't change the view. */
+  configure?: (patch: ViewConfig) => Promise<void>;
 };
 type Focus = GridPosition & { rowId?: string };
 type Editing = { rowId: string; propertyId: string };
 type Columns = ReturnType<typeof tableColumns>;
 type Column = Columns[number];
 
-export function TableView({ info, source, rows, range, anchor, onRange, groupFold, subItemFold, subItemFolded, rowActions, scale, editColumn }: RendererProps) {
+export function TableView({
+  info,
+  source,
+  rows,
+  range,
+  anchor,
+  onRange,
+  groupFold,
+  subItemFold,
+  subItemFolded,
+  rowActions,
+  scale,
+  editColumn,
+  configure,
+}: RendererProps) {
   const { scheme, t, locale, dateOrder } = useAccountPresentation();
   const plugins = usePluginCatalog();
   const [width, setWidth] = useState(375);
@@ -68,6 +87,18 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
   const groupBy = info.schema.properties.find((prop) => prop.id === info.view?.config.groupBy);
   const last = columns.at(-1);
   const tableWidth = Math.max(width, last ? last.x + last.width : 0);
+  const drag = useRowDrag({
+    info,
+    source,
+    rows,
+    rowActions,
+    rowHeight,
+    top: rowHeight,
+    size: { width, height },
+    offset: offsetY,
+    scroll: verticalScroll,
+    table: true,
+  });
   const pinnedWidth = columns[0]?.pinned ? columns[0].width : 0;
   const visible = useMemo(
     () => columns.filter((column) => column.pinned || (column.x < horizontalBand * 96 + width + 192 && column.x + column.width > horizontalBand * 96 - 96)),
@@ -184,6 +215,14 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
     const current =
       currentSlot === undefined ? (first === undefined ? undefined : { slot: first, column: 0 }) : { slot: currentSlot, column: focus?.column ?? 0 };
     if (!current) return;
+    if (key === "moveUp" || key === "moveDown") {
+      const item = rows.get(current.slot);
+      const slot = source.slotAt(current.slot);
+      const step = key === "moveUp" ? "up" : "down";
+      if (!focus) select(current);
+      else if (!editing && item && slot?.kind === "row" && stepsFor(info, item.row).includes(step)) rowActions.step?.(item.row, step, slot.group);
+      return;
+    }
     if (!focus) {
       select(current);
       if (key !== "return") return;
@@ -291,6 +330,7 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
       );
       return (
         <View style={[styles.rowContent, column.pinned && { paddingLeft: Math.min(row.depth * space[2], space[6], column.width - minimumTitleWidth) }]}>
+          {column.pinned && drag.grip(item, index, group)}
           {column.pinned && row.childCount > 0 && (
             <Pressable
               accessibilityRole="button"
@@ -345,136 +385,153 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
   }
 
   return (
-    <DatabaseKeys
-      style={styles.flex}
-      ref={keys}
-      editing={!!editing}
-      onGridKey={({ nativeEvent }) => onKey(nativeEvent.key)}
-      onLayout={({ nativeEvent }) => {
-        setWidth(nativeEvent.layout.width);
-        setHeight(Math.max(0, nativeEvent.layout.height - rowHeight));
-      }}
-    >
-      <Animated.ScrollView
-        ref={horizontalScroll}
-        horizontal
-        bounces={false}
-        onScroll={onHorizontal}
-        scrollEventThrottle={16}
-        keyboardShouldPersistTaps="handled"
+    <View style={styles.flex}>
+      {!writeReason(info) && <OrderNote sorts={sortedBy(info)} configure={configure} />}
+      <DatabaseKeys
         style={styles.flex}
+        ref={keys}
+        editing={!!editing}
+        onGridKey={({ nativeEvent }) => onKey(nativeEvent.key)}
+        onLayout={({ nativeEvent }) => {
+          setWidth(nativeEvent.layout.width);
+          setHeight(Math.max(0, nativeEvent.layout.height - rowHeight));
+        }}
       >
-        <View style={[styles.flex, { width: tableWidth }]}>
-          <View style={{ height: rowHeight }}>
-            {renderColumns(({ prop }) => {
-              const name = (
-                <Text accessibilityRole="header" numberOfLines={1} style={[styles.header, { color: colors.labelSecondary[scheme] }]}>
-                  {prop.name}
-                </Text>
-              );
-              if (!editColumn) return name;
-              return (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={prop.name}
-                  onPress={() => {
-                    stopEditing();
-                    editColumn(prop.id);
-                  }}
-                  style={({ pressed }) => [styles.headerButton, pressed && { backgroundColor: colors.fillPressed[scheme] }]}
-                >
-                  {name}
-                </Pressable>
-              );
-            }, colors.fillSecondary[scheme])}
-          </View>
-          <RecyclingRows
-            source={source}
-            rows={rows}
-            range={range}
-            anchor={anchor}
-            editingRowId={editing?.rowId}
-            rowHeight={rowHeight}
-            width={tableWidth}
-            scrollRef={verticalScroll}
-            onRange={onRange}
-            onOffset={(y) => {
-              offsetY.current = y;
-            }}
-            render={(index, slot, item) => {
-              if (slot.kind === "group") {
-                // The header must have its own height. As a flex: 1 child of this auto-height row it measured 0 pt,
-                // which left a blank row with no accessibility element.
-                const option = groupBy?.config.options?.find(({ id }) => id === slot.group.key);
-                const chip = option && optionChip[option.color ?? "gray"];
-                return (
-                  <Animated.View
-                    style={[
-                      styles.group,
-                      { width, height: rowHeight, transform: [{ translateX: horizontal }], backgroundColor: colors.background[scheme], borderColor },
-                    ]}
-                  >
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityState={{ expanded: !slot.folded }}
-                      accessibilityLabel={t("table.group", { name: slot.group.label }) + ", " + slot.group.count}
-                      onPress={() => groupFold(slot.group.key, !slot.folded)}
-                      style={styles.groupButton}
-                    >
-                      <NativeShellSymbol name={slot.folded ? "chevron.right" : "chevron.down"} color={colors.labelSecondary[scheme]} style={styles.chevron} />
-                      <Text
-                        numberOfLines={1}
-                        style={[
-                          styles.groupLabel,
-                          { color: colors.labelPrimary[scheme] },
-                          chip && { color: chip.label[scheme], backgroundColor: chip.fill[scheme], paddingHorizontal: space[1], borderRadius: radius.chip },
-                        ]}
-                      >
-                        {slot.group.label}
-                      </Text>
-                      <Text style={[styles.groupCount, { color: colors.labelSecondary[scheme] }]}>{slot.group.count}</Text>
-                    </Pressable>
-                  </Animated.View>
-                );
-              }
-              if (slot.kind === "summary") {
-                const format = cellFormat(locale, dateOrder, { people: {}, related: {}, rollupTargets: info.rollupTargets });
-                return renderColumns(({ prop, pinned }) => {
-                  const summary = (slot.group === undefined ? info.summaries : info.groupSummaries?.[slot.group])?.[prop.id];
-                  const fn = info.view?.config.calculations?.[prop.id];
-                  const value = summary?.value ? formatCalc(summary.value, info.rollupTargets[prop.id] ?? prop, format) : "—";
-                  const text = fn && summary ? t(`calc.short.${fn}`) + " " + value : pinned ? t("table.calculations") : "";
-                  return (
-                    <Text
-                      numberOfLines={1}
-                      style={[styles.header, { color: colors.labelSecondary[scheme] }]}
-                      accessibilityLabel={summary?.partial ? t("mobileDatabase.partial") + ", " + text : undefined}
-                    >
-                      {summary?.partial ? "≈ " : ""}
-                      {text}
+        <View style={styles.flex} {...drag.handlers} collapsable={false}>
+          <Animated.ScrollView
+            ref={horizontalScroll}
+            horizontal
+            scrollEnabled={!drag.dragging}
+            bounces={false}
+            onScroll={onHorizontal}
+            scrollEventThrottle={16}
+            keyboardShouldPersistTaps="handled"
+            style={styles.flex}
+          >
+            <View style={[styles.flex, { width: tableWidth }]}>
+              <View style={{ height: rowHeight }}>
+                {renderColumns(({ prop }) => {
+                  const name = (
+                    <Text accessibilityRole="header" numberOfLines={1} style={[styles.header, { color: colors.labelSecondary[scheme] }]}>
+                      {prop.name}
                     </Text>
                   );
-                }, colors.fillSecondary[scheme]);
-              }
-              return item ? renderRow(index, item, slot.group) : null;
-            }}
-          />
+                  if (!editColumn) return name;
+                  return (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={prop.name}
+                      onPress={() => {
+                        stopEditing();
+                        editColumn(prop.id);
+                      }}
+                      style={({ pressed }) => [styles.headerButton, pressed && { backgroundColor: colors.fillPressed[scheme] }]}
+                    >
+                      {name}
+                    </Pressable>
+                  );
+                }, colors.fillSecondary[scheme])}
+              </View>
+              <RecyclingRows
+                source={source}
+                rows={rows}
+                range={range}
+                anchor={anchor}
+                editingRowId={editing?.rowId}
+                rowHeight={rowHeight}
+                width={tableWidth}
+                scrollRef={verticalScroll}
+                scrollEnabled={!drag.dragging}
+                held={drag.held}
+                onRange={onRange}
+                onOffset={(y) => {
+                  offsetY.current = y;
+                }}
+                render={(index, slot, item) => {
+                  if (slot.kind === "group") {
+                    // The header must have its own height. As a flex: 1 child of this auto-height row it measured 0 pt,
+                    // which left a blank row with no accessibility element.
+                    const option = groupBy?.config.options?.find(({ id }) => id === slot.group.key);
+                    const chip = option && optionChip[option.color ?? "gray"];
+                    return (
+                      <Animated.View
+                        style={[
+                          styles.group,
+                          { width, height: rowHeight, transform: [{ translateX: horizontal }], backgroundColor: colors.background[scheme], borderColor },
+                        ]}
+                      >
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityState={{ expanded: !slot.folded }}
+                          accessibilityLabel={t("table.group", { name: slot.group.label }) + ", " + slot.group.count}
+                          onPress={() => groupFold(slot.group.key, !slot.folded)}
+                          style={styles.groupButton}
+                        >
+                          <NativeShellSymbol
+                            name={slot.folded ? "chevron.right" : "chevron.down"}
+                            color={colors.labelSecondary[scheme]}
+                            style={styles.chevron}
+                          />
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              styles.groupLabel,
+                              { color: colors.labelPrimary[scheme] },
+                              chip && { color: chip.label[scheme], backgroundColor: chip.fill[scheme], paddingHorizontal: space[1], borderRadius: radius.chip },
+                            ]}
+                          >
+                            {slot.group.label}
+                          </Text>
+                          <Text style={[styles.groupCount, { color: colors.labelSecondary[scheme] }]}>{slot.group.count}</Text>
+                        </Pressable>
+                      </Animated.View>
+                    );
+                  }
+                  if (slot.kind === "summary") {
+                    const format = cellFormat(locale, dateOrder, { people: {}, related: {}, rollupTargets: info.rollupTargets });
+                    return renderColumns(({ prop, pinned }) => {
+                      const summary = (slot.group === undefined ? info.summaries : info.groupSummaries?.[slot.group])?.[prop.id];
+                      const fn = info.view?.config.calculations?.[prop.id];
+                      const value = summary?.value ? formatCalc(summary.value, info.rollupTargets[prop.id] ?? prop, format) : "—";
+                      const text = fn && summary ? t(`calc.short.${fn}`) + " " + value : pinned ? t("table.calculations") : "";
+                      return (
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.header, { color: colors.labelSecondary[scheme] }]}
+                          accessibilityLabel={summary?.partial ? t("mobileDatabase.partial") + ", " + text : undefined}
+                        >
+                          {summary?.partial ? "≈ " : ""}
+                          {text}
+                        </Text>
+                      );
+                    }, colors.fillSecondary[scheme]);
+                  }
+                  return item ? renderRow(index, item, slot.group) : null;
+                }}
+              />
+            </View>
+          </Animated.ScrollView>
+          {drag.overlay}
         </View>
-      </Animated.ScrollView>
-      {/* DB-9: a shadow beside the sticky titles once the table scrolls, and a fade where more columns wait. */}
-      {pinnedWidth > 0 && scrolledX && (
-        <View
-          pointerEvents="none"
-          style={[styles.edge, { left: pinnedWidth, experimental_backgroundImage: `linear-gradient(to right, ${colors.scrim[scheme]}, transparent)` }]}
-        />
-      )}
-      {tableWidth > width + 1 && !atEnd && (
-        <View
-          pointerEvents="none"
-          style={[styles.edge, styles.fade, { right: 0, experimental_backgroundImage: `linear-gradient(to right, transparent, ${background})` }]}
-        />
-      )}
-    </DatabaseKeys>
+        {/* DB-9: a shadow beside the sticky titles once the table scrolls, and a fade where more columns wait. */}
+        {pinnedWidth > 0 && scrolledX && (
+          <View
+            pointerEvents="none"
+            style={[styles.edge, { left: pinnedWidth, experimental_backgroundImage: `linear-gradient(to right, ${colors.scrim[scheme]}, transparent)` }]}
+          />
+        )}
+        {tableWidth > width + 1 && !atEnd && (
+          <View
+            pointerEvents="none"
+            style={[
+              styles.edge,
+              styles.fade,
+              { right: 0, experimental_backgroundImage: `linear-gradient(to right, ${withAlpha(background, 0)}, ${background})` },
+            ]}
+          />
+        )}
+      </DatabaseKeys>
+    </View>
   );
 }
 
