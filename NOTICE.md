@@ -187,3 +187,5 @@ Newest last. Keep this list up to date with each significant change.
   condition under which a section or property is shown, also on public pages, in tables and in forms for new rows.
 - 2026-12-28: boards can have the rows of a related database as columns and as rows of columns, empty ones included, and
   cards can be dragged between them, or moved with a menu.
+- 2026-12-29: an item's page has a section with its links on the web, by kind, with a search by key or title and new items
+  that are linked at once. The list of a relation cell no longer loads the whole linked database.

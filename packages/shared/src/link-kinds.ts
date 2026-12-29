@@ -1,6 +1,8 @@
 import { z } from "zod";
-import type { DatabaseProperty } from "./databases.js";
-import { linkRoleSchema, type LinkRole } from "./property-meanings.js";
+import type { CellValue, DatabaseProperty, DatabaseRow, FoundRow, SelectOption } from "./databases.js";
+import { LINK_ROLES, linkRoleSchema, statusGroupOf, type LinkRole } from "./property-meanings.js";
+import { rowKeyText } from "./row-keys.js";
+import { holdsUp, roleProperty, rowDone } from "./subitems.js";
 
 /**
  * Kinds of links between the rows of one database: switched on for the whole database, each with its columns. What holds
@@ -57,3 +59,94 @@ export interface LinkConflicts {
   total: number;
   rows: { id: string; title: string; problem: LinkProblem; template?: true; trashed?: true }[];
 }
+
+// --- The section "Links" of an item's page ---
+
+/** The order in which the section shows the links of an item, and "Link item" offers their kinds. */
+export const LINK_SECTION = ["blockedBy", "blocks", "duplicates", "duplicatedBy", "related", "parent", "children"] as const satisfies readonly LinkRole[];
+
+/** Whether a column holds links of a kind: they stand in the section, so the page doesn't list the column as a property. */
+export const isLinkColumn = ({ type, config }: Pick<Column, "type" | "config">): boolean => type === "relation" && !!config.role;
+
+/**
+ * A row as a link shows it, and as the search for something to link offers it. `status`: its option in the first status
+ * column. `done`: null when nothing in the database tells. `holdsUp`: while it stands so, the rows it blocks wait for it.
+ */
+export interface LinkedRow extends FoundRow {
+  status?: SelectOption;
+  done: boolean | null;
+  holdsUp?: true;
+}
+
+/** `properties`: the columns the reader is sent of this row's database, so that nothing is told of any other. */
+export function linkedRowOf(properties: DatabaseProperty[], row: DatabaseRow): LinkedRow {
+  const idColumn = properties.find((p) => p.type === "unique_id");
+  const key = idColumn && rowKeyText(idColumn.config, row.values[idColumn.id], row.keys?.[idColumn.id]);
+  const column = statusColumn(properties);
+  const status = column?.config.options?.find((option) => option.id === row.values[column.id]);
+  return {
+    id: row.id,
+    title: row.title,
+    icon: row.icon,
+    pageType: row.pageType,
+    ...(key && { key }),
+    ...(status && { status }),
+    done: rowDone(properties, row),
+    ...(holdsUp(properties, row) && { holdsUp: true as const }),
+  };
+}
+
+/**
+ * Beside a row in the answer that opens its page, where a kind of link is switched on: the rows in the cells of its link
+ * columns that the reader may read, in the order of the database, and whether they may write links. Nothing says that
+ * there are others.
+ */
+export interface RowLinks {
+  rows: LinkedRow[];
+  editable: boolean;
+}
+
+/** The ids in the link columns of a row, each once. */
+export const linkedIds = (properties: readonly Column[], values: DatabaseRow["values"]): string[] => [
+  ...new Set(properties.filter(isLinkColumn).flatMap(({ id }) => (values[id] as string[] | null | undefined) ?? [])),
+];
+
+export interface LinkGroup {
+  role: LinkRole;
+  column: DatabaseProperty;
+  /** Sub-items in the order of the database, the others as they were linked. */
+  rows: LinkedRow[];
+}
+
+/** One group for each kind the database has, also without links, in the order of the section. Rows that aren't in `rows` are left out. */
+export function linkGroups(properties: DatabaseProperty[], values: DatabaseRow["values"], rows: readonly LinkedRow[]): LinkGroup[] {
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  return LINK_SECTION.flatMap((role) => {
+    const column = roleProperty(properties, role);
+    if (!column) return [];
+    const ids = (values[column.id] as string[] | null | undefined) ?? [];
+    const named = new Set(ids);
+    return [{ role, column, rows: role === "children" ? rows.filter(({ id }) => named.has(id)) : ids.flatMap((id) => byId.get(id) ?? []) }];
+  });
+}
+
+/**
+ * The cells of an item made with "New item" from another one: the link, written from its own side so that both come into
+ * being in one step or not at all, and the same project, if an ID column counts by one. Null: that kind is switched off.
+ */
+export function newLinkedValues(properties: DatabaseProperty[], from: Pick<DatabaseRow, "id" | "values">, role: LinkRole): Record<string, CellValue> | null {
+  const otherSide = roleProperty(properties, LINK_ROLES[role].twin);
+  if (!otherSide) return null;
+  const values: Record<string, CellValue> = {};
+  for (const { config } of properties) {
+    const project = config.numberBy && from.values[config.numberBy.relationPropertyId];
+    if (project && Array.isArray(project) && project.length) values[config.numberBy!.relationPropertyId] = project;
+  }
+  return { ...values, [otherSide.id]: [from.id] };
+}
+
+/** The column whose option a link shows. */
+export const statusColumn = <P extends Column>(properties: readonly P[]): P | undefined => properties.find(({ type }) => type === "status");
+/** What the status of a duplicate can be set to when it is marked as one: the options that say "done". */
+export const closingOptions = (properties: readonly Column[]): SelectOption[] =>
+  (statusColumn(properties)?.config.options ?? []).filter((option) => statusGroupOf(option) === "done");

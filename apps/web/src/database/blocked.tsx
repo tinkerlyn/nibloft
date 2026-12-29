@@ -23,9 +23,9 @@ export function blockersOf(data: Pick<DatabaseData, "properties" | "rows" | "blo
 
 /** "WEB-12 Login page": a row by its key, when it has one, and its title. */
 export function rowLabel(row: DatabaseRow, idColumn: DatabaseProperty | undefined): string {
-  const key = idColumn ? rowKeyText(idColumn.config, row.values[idColumn.id], row.keys?.[idColumn.id]) : "";
-  return [key, pageTitle(row.title)].filter(Boolean).join(" ");
+  return keyedTitle({ title: row.title, key: idColumn ? rowKeyText(idColumn.config, row.values[idColumn.id], row.keys?.[idColumn.id]) : "" });
 }
+export const keyedTitle = ({ key, title }: { key?: string; title: string }): string => [key, pageTitle(title)].filter(Boolean).join(" ");
 
 /** Rows named in the tooltip; more than these are only hinted at. */
 const NAMED = 5;

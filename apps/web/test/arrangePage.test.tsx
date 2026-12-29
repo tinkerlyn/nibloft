@@ -357,3 +357,37 @@ it("says that an arrangement is too large before it is sent", async () => {
   expect(text(items)).toContain("too large to save");
   expect(applyButton().props.disabled).toBe(true);
 });
+
+it("leaves the columns of links out, and says where they stand", async () => {
+  const link = (id: string, role: string) => ({ id, name: `Column ${id}`, type: "relation", config: { databaseId: "db", role } });
+  const data = server.data as { properties: unknown[] };
+  data.properties = [...properties, link("waits", "blockedBy"), link("holds", "blocks")];
+  forget();
+  redraw();
+  expect(outline()).toEqual([["Properties", "project", "type", "browser", "done", "who"], ["More"]]);
+  expect(text(must(items, having("data-links-place"), "links"))).toContain("Column waits and Column holds: these stand in the section “Links”");
+  expect(applyButton().props.disabled).toBe(true);
+
+  // One that was arranged before it became a link leaves with the next change.
+  const listed = ["waits", "browser"].map((propertyId) => ({ propertyId, show: "always" }));
+  const section = { id: "s", kind: "properties", title: "Plan", folded: false, items: listed };
+  const document = {
+    format: 1,
+    layouts: [{ id: "l", name: "", tabs: [{ id: "t", name: "", main: [section], side: [] }] }],
+    properties: { waits: { propertyId: "type", isAnyOf: ["bug"] } },
+  };
+  kept({ version: 1, document: document as unknown as PresentationDocument });
+  forget();
+  redraw();
+  expect(outline()).toEqual([
+    ["Plan", "browser"],
+    ["More", "project", "type", "done", "who"],
+  ]);
+  await press("browser", "ArrowDown");
+  await act(applyButton(), "onClick");
+  expect(JSON.stringify(lastSaved().document)).not.toContain("waits");
+  data.properties = properties;
+  forget();
+  redraw();
+  expect(text(items)).not.toContain("these stand in the section");
+});

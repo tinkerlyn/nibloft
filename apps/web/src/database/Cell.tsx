@@ -1,6 +1,6 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Check, FileText, Paperclip, Upload, X } from "lucide-react";
 import {
   buttonConfigSchema,
@@ -8,7 +8,6 @@ import {
   COMPUTED_TYPES,
   type CellValue,
   type DatabaseProperty,
-  type DatabaseRow,
   type DateValue,
   type FileValue,
   type FormulaResult,
@@ -29,18 +28,18 @@ import { UploadRecoveryActions, useUploadRecovery, useUploadState } from "../edi
 import { fileCellSources, useAppPluginsVersion } from "../plugins/registry";
 import { DatabasePluginWorkspace } from "../plugins/resourceScope";
 import { formatCalc, formatDate, formatDateString, formatNumber, numberFormatOf, parseNumberInput } from "./format";
-import { useDatabase } from "./hooks";
-import { api } from "../lib/api";
 import { pageTitle } from "../lib/tree";
 import { OptionChip, OptionPicker } from "./OptionPicker";
 import { Popover } from "./Popover";
 import { ButtonAction } from "../buttons/ButtonAction";
 import { pluginCell } from "../plugins/PluginCell";
 import { linkHref, phoneHref, t } from "@nibloft/shared";
-import { parseItemKey, rowKeyText, type KeyMatch, type RowKeys } from "@nibloft/shared/row-keys";
+import { rowKeyText, type RowKeys } from "@nibloft/shared/row-keys";
 import { RowGlyph } from "../lib/icons";
 import { isPdfFile, readerPath } from "../lib/reader";
 import { fileCellUploadTarget } from "./file-cell-upload";
+
+const RelationPicker = lazy(() => import("./RelationPicker"));
 
 export interface CellProps {
   prop: DatabaseProperty;
@@ -454,7 +453,12 @@ function PopupEditor(props: CellProps) {
       />
     );
   }
-  if (prop.type === "relation") return <RelationPicker {...props} />;
+  if (prop.type === "relation")
+    return (
+      <Suspense fallback={<div className="h-10" />}>
+        <RelationPicker {...props} />
+      </Suspense>
+    );
   if (prop.type === "person") return <PersonPicker one={holdsOne(prop)} selected={(value as string[] | null) ?? []} onChange={(ids) => onChange(ids.length ? ids : null)} />;
   if (prop.type === "file") return <FileEditor {...props} />;
   if (prop.type === "date") return <DateEditor {...props} />;
@@ -575,72 +579,6 @@ function DateEditor({ prop, value, onChange }: CellProps) {
         >
           {t("cell.clearDate")}
         </button>
-      </div>
-    </div>
-  );
-}
-
-function RelationPicker({ prop, value, rowId, onChange }: CellProps) {
-  const target = useDatabase(prop.config.databaseId ?? "");
-  const [query, setQuery] = useState("");
-  const selected = (value as string[] | null) ?? [];
-  const choose = (id: string) => onChange(selected.includes(id) ? selected.filter((s) => s !== id) : holdsOne(prop) ? [id] : [...selected, id]);
-  const norm = (s: string) =>
-    s
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .toLowerCase();
-  // A key typed (WEB-12) finds its row too. What the rows show is here; a key one of them had before, the server knows.
-  const key = parseItemKey(query);
-  const former = useQuery({
-    queryKey: ["item-by-key", key?.key],
-    queryFn: () => api<{ matches: KeyMatch[] }>(`/items/by-key/${encodeURIComponent(key!.key)}`),
-    enabled: !!key,
-    retry: false,
-  });
-  const idColumns = target.data?.properties.filter((p) => p.type === "unique_id") ?? [];
-  /** The key the row was found by, and whether it is the typed one itself or only begins with it. */
-  const foundBy = (r: DatabaseRow) => {
-    if (!key) return undefined;
-    for (const column of idColumns) {
-      const text = rowKeyText(column.config, r.values[column.id], r.keys?.[column.id]);
-      if (text.toUpperCase().startsWith(key.key)) return { text, exact: text.toUpperCase() === key.key };
-    }
-    const match = former.data?.matches.find((m) => m.id === r.id);
-    return match && { text: match.shown, exact: true };
-  };
-  // No kind of link joins a row to itself.
-  const rows = (target.data?.rows ?? [])
-    .filter((r) => !(prop.config.role && r.id === rowId))
-    .map((r) => ({ row: r, found: foundBy(r) }))
-    .filter(({ row, found }) => found || norm(pageTitle(row.title)).includes(norm(query)))
-    .sort((a, b) => Number(!!b.found?.exact) - Number(!!a.found?.exact) || Number(!!b.found) - Number(!!a.found));
-  return (
-    <div>
-      <input
-        autoFocus
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-        placeholder={t("cell.searchIn", { title: pageTitle(target.data?.title ?? "") })}
-        className="mb-1 w-full rounded border border-neutral-200 bg-transparent px-2 py-1.5 outline-none focus:border-neutral-400 dark:border-neutral-700"
-      />
-      <div className="max-h-64 overflow-y-auto">
-        {target.isError && <p className="px-2 py-1 text-neutral-500">{t("cell.relatedUnavailable")}</p>}
-        {rows.map(({ row: r, found }) => (
-          <button
-            key={r.id}
-            onClick={() => choose(r.id)}
-            className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-          >
-            <span className="flex min-w-0 items-center gap-1.5">
-              <RowGlyph row={r} fallback={<FileText size={14} className="shrink-0 text-neutral-400" />} />
-              {found && <span className="shrink-0 tabular-nums text-neutral-500">{found.text}</span>}
-              <span className="truncate">{pageTitle(r.title)}</span>
-            </span>
-            {selected.includes(r.id) && <Check size={14} />}
-          </button>
-        ))}
-        {target.data && !rows.length && <p className="px-2 py-1 text-neutral-500">{t("cell.noRows")}</p>}
       </div>
     </div>
   );

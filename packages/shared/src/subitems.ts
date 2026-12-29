@@ -109,7 +109,7 @@ export const doneProperty = (properties: DatabaseProperty[]): DatabaseProperty |
   properties.find((p) => p.type === "status") ?? properties.find((p) => p.type === "checkbox");
 
 /** Whether a row holds up the rows it blocks: the one place that says so. Without a column that says "done", none does. */
-const holdsUp = (properties: DatabaseProperty[], row: DatabaseRow): boolean => rowDone(properties, row) === false;
+export const holdsUp = (properties: DatabaseProperty[], row: DatabaseRow): boolean => rowDone(properties, row) === false;
 
 /** The columns that `openBlockers` reads: none when dependencies are off. */
 export function blockedInputs(properties: DatabaseProperty[]): string[] {

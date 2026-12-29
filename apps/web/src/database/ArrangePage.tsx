@@ -19,8 +19,10 @@ import {
   stepProperty,
   stepSection,
   unplaced,
+  withoutColumns,
   type Step,
 } from "@nibloft/shared/arrange-page";
+import { isLinkColumn } from "@nibloft/shared/link-kinds";
 import { conditionsOf } from "@nibloft/shared/narrow-database";
 import type { PropertiesSection } from "@nibloft/shared/page-arrangement";
 import {
@@ -80,7 +82,12 @@ export default function ArrangePage({ databaseId, onClose }: { databaseId: strin
   );
 }
 
-const without = (document: PresentationDocument | null, data: DatabaseData) => document ?? startDocument(data.properties, randomId);
+/** The columns the editor arranges. Those of links stand in the section "Links", which has its place under them all. */
+const arranged = ({ properties }: DatabaseData) => properties.filter((property) => !isLinkColumn(property));
+const without = (document: PresentationDocument | null, data: DatabaseData) => {
+  const links = new Set(data.properties.filter(isLinkColumn).map(({ id }) => id));
+  return document ? withoutColumns(document, (id) => links.has(id)) : startDocument(arranged(data), randomId);
+};
 
 type Dragged = { kind: "property" | "section"; id: string };
 /** Where it would land: beside a property or section, or at the end of a section ("" is "More"). */
@@ -134,10 +141,11 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
       name: sectionName(section),
       ids: section.items.flatMap(({ propertyId }) => (properties.has(propertyId) ? [propertyId] : [])),
     })),
-    { name: t("arrange.more"), ids: unplaced(document, data.properties).map(({ id }) => id) },
+    { name: t("arrange.more"), ids: unplaced(document, arranged(data)).map(({ id }) => id) },
   ];
   const lists = placed(draft);
   const more = lists.at(-1)!.ids;
+  const linkNames = data.properties.filter(isLinkColumn).map(({ name }) => name);
 
   const moveTo = (next: PresentationDocument, moved: Dragged, focused?: string) => {
     if (next === draft) return;
@@ -154,7 +162,7 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
     }
   };
   const step = (moved: Dragged, by: Step, focused: string) =>
-    moveTo(moved.kind === "section" ? stepSection(draft, moved.id, by) : stepProperty(draft, data.properties, moved.id, by), moved, focused);
+    moveTo(moved.kind === "section" ? stepSection(draft, moved.id, by) : stepProperty(draft, arranged(data), moved.id, by), moved, focused);
 
   const drop = () => {
     if (!dragged || !target) return;
@@ -226,7 +234,7 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
   );
   const steps = (moved: Dragged) =>
     ([-1, 1] as const).map((by) => {
-      const next = moved.kind === "section" ? stepSection(draft, moved.id, by) : stepProperty(draft, data.properties, moved.id, by);
+      const next = moved.kind === "section" ? stepSection(draft, moved.id, by) : stepProperty(draft, arranged(data), moved.id, by);
       const key = `${by < 0 ? "up" : "down"}-${moved.id}`;
       return (
         <Button
@@ -475,6 +483,12 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
         <p className={`px-1 pb-1 ${note}`}>{t("arrange.moreHelp")}</p>
         {body(more, null)}
       </section>
+      {linkNames.length > 0 && (
+        <section aria-label={t("links.title")} className="rounded-lg border border-neutral-200 p-2 dark:border-neutral-800" data-links-place>
+          <h3 className="px-1 font-medium">{t("links.title")}</h3>
+          <p className={`px-1 ${note}`}>{t("links.arranged", { names: new Intl.ListFormat(intlLocale(), { type: "conjunction" }).format(linkNames) })}</p>
+        </section>
+      )}
 
       {/* In sight while the list is long. */}
       <div className="sticky -bottom-4 -mx-5 -mb-5 space-y-2 rounded-b-xl border-t border-neutral-200 bg-white px-5 py-3 dark:border-neutral-800 dark:bg-neutral-900">

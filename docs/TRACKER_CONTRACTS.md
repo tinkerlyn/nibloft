@@ -3,7 +3,7 @@
 **Work in progress: filled in as the packages land.** Nibloft is getting what a tracker for projects needs: keys such as
 `WEB-12`, page layouts, links between items, an activity list, projects shared on their own. That is built in many
 packages, several of which change the same format. This page fixes those formats before anything is built on them.
-**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C1.3, C1.6, C2.1, C18.7, C28.1, C28.2.
+**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C1.3, C1.6, C2.1, C2.2, C18.7, C28.1, C28.2.
 
 Codes such as C20 are the names of packages in the plan for this work, which isn't part of the repository. A
 **Decision** is a point the plan left open, or where the code or a limit speaks against the plan; the reason stands
@@ -97,6 +97,13 @@ the rule table of link kinds:
   case of its own. Code that reads "the other column" must expect the same one.
 - **An import that is repeated goes through `fitLinks`** (Notion): a missing related link is no removal, because elsewhere
   it may stand on one row only; a new link that breaks a rule is left out and noted, and the row's other links stay.
+- **The links of a row's page have one shape** (C2.2): `LinkedRow` of `@nibloft/shared/link-kinds`, made by `linkedRowOf`
+  from the columns the reader is sent. The answer that opens a row has them beside it (`links`, a `RowLinks`), and
+  `rows/search` gives the same shape when it is asked for a cell (`row`, `column`). `linkGroups` puts them in the order of
+  the section. Rows that the reader can't read are in neither, and no number tells of them. The device's answers have
+  neither; the iPad makes the same from its copy.
+- **"New item" is an ordinary new row** (C2.2) with the link written from its own side (`newLinkedValues`): one operation,
+  so a refused link leaves no row. It takes over the project that an ID column counts by (`numberBy`), and no other cell.
 - **Every write asks one function**, `checkRoleLinks`, which follows the rule table. It looks for a circle in the links
   as they will be once both sides are written.
 - They are read in one way: `rolesOf(database)` (C20) checks type, database, space and the ids inside at each use. A
@@ -215,7 +222,9 @@ section  { id, kind, title, folded, when?, … }
 columns and the cells of the row give the sections to show and the hidden columns with the reason. The web, the server
 (public pages) and the iPad use it, and nothing else evaluates a condition (`conditionHolds`, `hiddenProperties`, in
 `@nibloft/shared/show-when`). It is given the cells that the reader gets, so that a row they can't read counts for
-nothing. Columns that have another place on the page are left out with `elsewhere`; conditions still ask about them. The
+nothing. Columns that have another place on the page are left out with `elsewhere`; conditions still ask about them. Since C2.2
+those are the columns of links (`isLinkColumn`): the web's section "Links" shows them, the editor doesn't list them, and
+`withoutColumns` takes them out of a document that had placed or limited one. The
 steps of an editor (move, add a section, limit) are in `@nibloft/shared/arrange-page`. They leave alone what the editor
 doesn't show.
 

@@ -33,6 +33,21 @@ export function startDocument(properties: readonly Column[], newId: () => string
   return { format: 1, layouts: [newLayout(newId, { ...section, items })], properties: {} };
 }
 
+/**
+ * Without columns that have a place of their own on the page (the links): no section lists them and no condition is on them.
+ * What was set for one before it became a link would else hide it in tables for good, as the editor doesn't show it.
+ */
+export function withoutColumns(document: PresentationDocument, elsewhere: (propertyId: string) => boolean): PresentationDocument {
+  const placed = arrangedSections(document).some(({ items }) => items.some(({ propertyId }) => elsewhere(propertyId)));
+  const limited = Object.keys(document.properties).some(elsewhere);
+  if (!placed && !limited) return document;
+  const properties = Object.fromEntries(Object.entries(document.properties).filter(([id]) => !elsewhere(id)));
+  return withSections(
+    { ...document, properties },
+    arrangedSections(document).map((section) => ({ ...section, items: section.items.filter(({ propertyId }) => !elsewhere(propertyId)) })),
+  );
+}
+
 /** The columns in no section, in the database's order. */
 export function unplaced<T extends Column>(document: PresentationDocument, properties: readonly T[]): T[] {
   const placed = new Set(arrangedSections(document).flatMap(({ items }) => items.map(({ propertyId }) => propertyId)));

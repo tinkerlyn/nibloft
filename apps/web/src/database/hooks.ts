@@ -20,6 +20,7 @@ import type {
   NewRowValues,
   PropertyConfig,
   PropertyType,
+  FoundRow,
   RelatedRow,
   ViewConfig,
   ViewType,
@@ -27,7 +28,7 @@ import type {
   ViewOwner,
 } from "@nibloft/shared";
 import { atLeast } from "@nibloft/shared";
-import type { SetStructure } from "@nibloft/shared/link-kinds";
+import { isLinkColumn, linkedIds, linkedRowOf, type LinkedRow, type RowLinks, type SetStructure } from "@nibloft/shared/link-kinds";
 import type { SetPropertyMeaning } from "@nibloft/shared/property-meanings";
 import type { PresentationState } from "@nibloft/shared/presentation";
 import { api, apiIfChanged, apiWithSource, createRow, jsonRowType } from "../lib/api";
@@ -53,11 +54,14 @@ interface RowResponse {
   related: Record<string, RelatedRow>;
   /** Names of the people in the row's cells. */
   people: Record<string, string>;
+  /** Where a kind of link is switched on: the rows in its link columns. */
+  links?: RowLinks;
 }
 
 /** One row opened as a page, with what its cells need of its database. */
 export interface RowData extends Pick<DatabaseData, "properties" | "role" | "people" | "related" | "rollupTargets"> {
   row: DatabaseRow;
+  links?: RowLinks;
 }
 export const rowKey = (rowId: string) => ["database-row", rowId] as const;
 
@@ -87,8 +91,29 @@ export function rowFromDatabase(qc: QueryClient, databaseId: string, rowId: stri
     const row = data?.rows.find((r) => r.id === rowId);
     if (!data || !row) continue;
     const { properties, role, people, related, rollupTargets } = data;
-    return { row, properties, role, people, related, rollupTargets };
+    return { row, properties, role, people, related, rollupTargets, ...linksFrom(data, row) };
   }
+}
+
+/** The links of a row as the server sends them with it, from a copy of its whole database. */
+function linksFrom({ properties, rows, role }: DatabaseData, row: DatabaseRow): Pick<RowData, "links"> {
+  if (!properties.some(isLinkColumn)) return {};
+  const ids = new Set(linkedIds(properties, row.values));
+  const linked = ids.size ? rows.filter(({ id }) => ids.has(id)).map((r) => linkedRowOf(properties, r)) : [];
+  return { links: { rows: linked, editable: atLeast(role, "editor") } };
+}
+
+/** Names a row that was just chosen for a cell, in every copy that shows the cell, until the server's answer does. */
+export function nameChosen(qc: QueryClient, databaseId: string, rowId: string, target: string, chosen: FoundRow | LinkedRow) {
+  const { id, title, icon, pageType } = chosen;
+  const named = <T extends Pick<DatabaseData, "related">>(d: T): T =>
+    d.related[id] ? d : { ...d, related: { ...d.related, [id]: { title, icon, pageType, databaseId: target } } };
+  qc.setQueriesData<DatabaseData>({ queryKey: dbKey(databaseId) }, (d) => d && named(d));
+  qc.setQueryData<RowData>(rowKey(rowId), (d) => {
+    if (!d) return d;
+    const missing = d.links && "done" in chosen && !d.links.rows.some((row) => row.id === id);
+    return { ...named(d), ...(missing && { links: { ...d.links!, rows: [...d.links!.rows, chosen] } }) };
+  });
 }
 
 /**
@@ -227,7 +252,7 @@ export const cellMutation = (qc: QueryClient, id: string) =>
     }),
     onSuccess: (res, edit, { since, before }) => {
       if (!res) return;
-      const { row, related, people } = res;
+      const { row, related, people, links } = res;
       const later = answeredLater(cellMutations(qc, id), edit);
       // Answered meanwhile, and not taken before this one by the server's clock: this answer may lack their cell; of two
       // edits of the same cell, nothing else tells which one it took last.
@@ -272,7 +297,11 @@ export const cellMutation = (qc: QueryClient, id: string) =>
         );
         if (kept) savedSince.add(kept);
       }
-      qc.setQueryData<RowData>(rowKey(row.id), (d) => d && { ...merge(d), row: updated(rowKey(row.id), d.row, d.properties) });
+      const older = newer(rowKey(row.id));
+      qc.setQueryData<RowData>(
+        rowKey(row.id),
+        (d) => d && { ...merge(d), ...(links && !older && { links }), row: updated(rowKey(row.id), d.row, d.properties) },
+      );
 
       // Which columns and options somebody with a part of the database gets, and how they are arranged, depends on the row's cells.
       if (isPart(qc, id, row.id)) {
@@ -282,9 +311,17 @@ export const cellMutation = (qc: QueryClient, id: string) =>
 
       const known = qc.getQueryData<RowData>(rowKey(row.id)) ?? rowFromDatabase(qc, id, row.id);
       const touchesOtherRows = !!known?.properties.some((p) => p.id in cells && ((p.type === "relation" && p.config.databaseId === id) || p.type === "date"));
+      const changed = known?.properties.filter((p) => p.id in cells);
+      // Another row of this database, open beside this one, may show this one among its links.
+      const shownInLinks = touchesOtherRows || !changed || changed.some(({ type }) => ["title", "status", "checkbox"].includes(type));
       // Other databases may show this row through relations and rollups; in this one, a relation to itself (sub-items,
       // dependencies) changes the other side, and moving a date can move the rows waiting on it.
-      void qc.invalidateQueries({ predicate: (q) => again.has(q) || (q.queryKey[0] === "database" && (q.queryKey[1] !== id || touchesOtherRows)) });
+      void qc.invalidateQueries({
+        predicate: (q) =>
+          again.has(q) ||
+          (q.queryKey[0] === "database" && (q.queryKey[1] !== id || touchesOtherRows)) ||
+          (shownInLinks && q.queryKey[0] === "database-row" && q.queryKey[1] !== row.id && q.meta?.databaseId === id),
+      });
     },
     onError: (err, { rowId }) => {
       toastError(err);
