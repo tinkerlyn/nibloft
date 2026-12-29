@@ -5,7 +5,7 @@ import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { LayoutSlots, STANDARD_DOCUMENT, STANDARD_SURFACE, type LayoutParts } from "../src/components/LayoutSlots";
+import { documentLayout, hasSideColumn, LayoutSlots, STANDARD_DOCUMENT, STANDARD_SURFACE, type LayoutParts } from "../src/components/LayoutSlots";
 import { useFoldedSections } from "../src/database/PropertySections";
 import { PageEditor } from "../src/editor/PageEditor";
 import { keys } from "../src/lib/queries";
@@ -42,9 +42,10 @@ vi.mock("../src/lib/open-resource", async (original) => ({ ...(await original<ob
 vi.mock("../src/lib/visit", () => ({ useVisit() {} }));
 vi.mock("../src/lib/prefetch", () => ({}));
 // The parts, by name.
-vi.mock("../src/database/RowProperties", () => ({
-  RowProperties: ({ sections }: { sections: Kinds }) => <i data-part={sections.map(({ kind }) => kind).join("+")} />,
-}));
+vi.mock("../src/database/RowProperties", () => {
+  const RowProperties = ({ sections }: { sections: Kinds }) => <i data-part={sections.map(({ kind }) => kind).join("+")} />;
+  return { RowProperties, RowPropertyList: RowProperties };
+});
 vi.mock("../src/components/Backlinks", () => ({ Backlinks: () => <i data-part="backlinks" /> }));
 vi.mock("../src/comments/CommentsPanel", () => ({ CommentsPanel: () => <i data-part="comments" /> }));
 vi.mock("../src/components/PageFrame", async (original) => ({ ...(await original<object>()), PageTrail: () => null }));
@@ -182,6 +183,50 @@ it("remembers what was folded in each of two columns with properties", async () 
   act(() => fold[0]!("left", false));
   act(() => fold[1]!("right", true));
   expect(JSON.parse(stored)).toEqual({ left: false, right: true });
+});
+
+it("takes the columns of a document from the stored layout, and the standard page where it has no side column", () => {
+  const list = (id: string) => ({ ...section(id, "properties"), title: id });
+  const stored = (main: PresentationSection[], side: PresentationSection[]) => layout({ id: "t", name: "", main, side });
+  const columns = (from: PresentationLayout | null) => {
+    const [tab] = documentLayout(from).tabs;
+    return [tab!.main, tab!.side].map((sections) => sections.map(({ id, kind }) => (kind === "properties" ? id : `(${kind})`)));
+  };
+  expect(documentLayout(null)).toBe(STANDARD_DOCUMENT);
+  // As version 0.5.0 stored them: the page finds the sections by itself, as before.
+  expect(documentLayout(stored([list("a"), list("b")], []))).toBe(STANDARD_DOCUMENT);
+  expect(hasSideColumn(STANDARD_DOCUMENT)).toBe(false);
+  expect(columns(stored([list("a")], [list("b")]))).toEqual([["a", "(links)", "(text)", "(backlinks)"], ["b"]]);
+  expect(columns(stored([list("a")], [list("b"), section("links")]))).toEqual([
+    ["a", "(text)", "(backlinks)"],
+    ["b", "(links)"],
+  ]);
+  // Only the links beside it: what no section lists needs one to stand with.
+  expect(columns(stored([], [section("links")]))).toEqual([["properties", "(text)", "(backlinks)"], ["(links)"]]);
+  expect(columns(stored([], [list("b")]))).toEqual([["(links)", "(text)", "(backlinks)"], ["b"]]);
+  // Kinds that a document doesn't place yet are left out, and nothing stands twice.
+  expect(columns(stored([section("links"), list("a"), section("files")], [list("b"), section("text")]))).toEqual([
+    ["a", "(links)", "(text)", "(backlinks)"],
+    ["b"],
+  ]);
+});
+
+it("makes columns with a class alone: the side one stays after the main one, and the text where it is", async () => {
+  const [plain, side] = [layout(tab("a", ["properties", "links", "text", "backlinks"])), layout(tab("a", ["properties", "text", "backlinks"], ["links"]))];
+  const classes = () => shown.having("data-layout")[0]!.attributes["class"];
+  const show = (now: PresentationLayout, frame?: (sections: ReactNode) => ReactNode) =>
+    draw(<LayoutSlots layout={now} parts={parts} text="text" className="own" frame={frame} />);
+  await show(plain);
+  const text = place();
+  expect(classes()).toBe("own");
+  await show(side);
+  expect([classes(), order()]).toEqual(["own nt-columns", ["properties", "text", "backlinks", "links"]]);
+  expect(shown.having("data-layout-column").map(({ attributes }) => attributes["data-layout-column"])).toEqual(["main", "main", "side"]);
+  await show(plain);
+  expect([classes(), place() === text, text.moves]).toEqual(["own", true, 1]);
+  // Details above a body that fills the window have one column.
+  await show(side, (sections) => sections);
+  expect(classes()).toBe("own");
 });
 
 it("mounts the editor once and leaves it connected in one place, whatever the layout around it becomes", async () => {

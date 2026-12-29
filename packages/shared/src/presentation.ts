@@ -84,6 +84,7 @@ export const layoutHeaderSchema = z.strictObject({
   /** Properties shown under the title, in order. */
   pinned: z.array(id).max(PRESENTATION_MAX_PINNED).refine(distinct),
 });
+export type LayoutHeader = z.infer<typeof layoutHeaderSchema>;
 
 export const layoutTabSchema = z.strictObject({
   id,

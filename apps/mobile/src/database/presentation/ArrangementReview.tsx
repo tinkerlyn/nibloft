@@ -3,23 +3,36 @@ import { useAccountPresentation } from "../../account/preferences/AccountProvide
 import { breakpoints, colors, radius, space } from "../../design/tokens";
 import { conditionOf, type PresentationDocument } from "../../reuse/presentation";
 import { Action, Note } from "../view-config/controls";
-import { conditionText, editorLists, sectionTitle, type Names } from "./editor";
+import { conditionText, editorLists, headerLines, sectionDetails, sectionTitle, type Names } from "./editor";
 
-/** An arrangement in words: its sections with their properties, and what each depends on. */
+/** An arrangement in words: its header, its sections with their properties, and what each depends on. */
 function Outline({ title, document, names }: { title: string; document: PresentationDocument | null; names: Names }) {
   const { t, scheme } = useAccountPresentation();
   const primary = { color: colors.labelPrimary[scheme] };
   const secondary = { color: colors.labelSecondary[scheme] };
+  const header = document ? headerLines(document, names.properties, t) : [];
   return (
     <View style={[own.outline, { borderColor: colors.separator[scheme] }]}>
       <Text accessibilityRole="header" style={[own.title, primary]}>
         {title}
       </Text>
       {!document && <Text style={secondary}>{t("mobileArrange.standardPage")}</Text>}
+      {header.length > 0 && (
+        <View style={own.section}>
+          <Text accessibilityRole="header" style={[own.name, primary]}>
+            {t("arrange.header")}
+          </Text>
+          {header.map((line) => (
+            <Text key={line} style={primary}>
+              {line}
+            </Text>
+          ))}
+        </View>
+      )}
       {document &&
         editorLists(document, names.properties).map(({ section, ids }) => {
           if (!section && !ids.length) return null;
-          const details = section && [conditionText(section.when, names, t), section.folded && t("arrange.startsFolded")].filter(Boolean).join(" · ");
+          const details = section && sectionDetails(document, section, names, t);
           return (
             <View key={section?.id ?? "more"} style={own.section}>
               <Text accessibilityRole="header" style={[own.name, primary]}>

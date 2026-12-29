@@ -19,7 +19,10 @@ vi.mock("react", async (original) => ({
 }));
 vi.mock("../src/lib/branding", () => ({}));
 // A cell is its column's name here: what is tested is which stand where.
-vi.mock("../src/database/Cell", () => ({ Cell: ({ prop }: { prop: DatabaseProperty }) => <i>{prop.name}</i>, ReadOnlyCell: () => null }));
+vi.mock("../src/database/Cell", () => ({
+  Cell: ({ prop, editable }: { prop: DatabaseProperty; editable: boolean }) => <i data-editable={editable || undefined}>{prop.name}</i>,
+  ReadOnlyCell: () => null,
+}));
 vi.mock("../src/plugins/resourceScope", async () => ({
   DatabasePluginWorkspace: (await import("react")).createContext(null),
   usePluginResourceWorkspace: () => null,
@@ -70,7 +73,7 @@ const page = (values: object, arranged: PresentationDocument | null | undefined,
 };
 /** The headings and columns, in order. */
 const outline = (html: string) =>
-  [...html.matchAll(/<span class="truncate">([^<]*)<\/span><\/button>|<i>([^<]*)<\/i>/g)].map(([, title, name]) => (title ? `# ${title}` : name));
+  [...html.matchAll(/<span class="truncate">([^<]*)<\/span><\/button>|<i[^>]*>([^<]*)<\/i>/g)].map(([, title, name]) => (title ? `# ${title}` : name));
 
 it("is one plain list without an arrangement, without anything of one", () => {
   const html = page({ Project: "web" }, null);
@@ -197,7 +200,7 @@ it("draws the sections of the page's layout it is given: each property once, and
           </MemoryRouter>
         </QueryClientProvider>,
       );
-      return [...html.matchAll(/<span class="truncate">([^<]*)<\/span><\/button>|<i>([^<]*)<\/i>|(data-links=)|(1 hidden property)/g)].map(
+      return [...html.matchAll(/<span class="truncate">([^<]*)<\/span><\/button>|<i[^>]*>([^<]*)<\/i>|(data-links=)|(1 hidden property)/g)].map(
         ([, title, name, linked, hidden]) => (title ? `# ${title}` : (name ?? (linked ? "links" : hidden))),
       );
     });
@@ -216,6 +219,58 @@ it("draws the sections of the page's layout it is given: each property once, and
     ["# Rest", "Notes", ...more],
   ]);
   expect(drawn(stored, [plan!, rest!], [links])).toEqual([["# Plan", "Due", "# Rest", "Notes", ...more], ["links"]]);
+});
+
+it("pins properties under the title, in the order chosen, as long as nothing hides them, and counts each once", () => {
+  const link = column("Blocked by", "relation", { databaseId: "db", role: "blockedBy", twinPropertyId: "Blocks" });
+  const pinned = ["Browser", "Due", "gone", "Notes", "Project", "New", "Blocked by"];
+  const [main, side] = [section("a", "Plan", [item("Project"), item("Due", "filled"), item("Notes", "never")]), section("b", "Web", [item("Browser")])];
+  const arranged = {
+    format: 1,
+    layouts: [{ id: "l", name: "", header: { icon: "above", cover: true, pinned }, tabs: [{ id: "t", name: "", main: [main], side: [side] }] }],
+    properties: { Browser: web },
+  } as unknown as PresentationDocument;
+  /** What stands under the title, and in the sections below. */
+  const drawn = (values: object, view: "all" | "filled" = "all", document = arranged) => {
+    const html = page(values, document, view, [...properties, link]);
+    const [, above = "", below = html] =
+      html.match(/^(<div role="group" aria-label="Under the title".*?)(<div class="[^"]*" aria-label="Properties">.*)$/) ?? [];
+    return [[...above.matchAll(/data-pinned="([^"]*)"/g)].map(([, id]) => id), outline(below), below.match(/(\d+) hidden propert/)?.[1]];
+  };
+  const due = { Due: { start: "2026-01-01" } };
+  expect(drawn({ Project: "web", ...due })).toEqual([
+    ["Browser", "Due", "Project", "New"],
+    ["# Plan", "Project", "Due", "# Web", "Browser", "# More", "New"],
+    "1",
+  ]);
+  // Its condition isn't met, or it is empty where its section shows it only when filled: neither here nor there.
+  expect(drawn({ Project: "app", Browser: "kept" })).toEqual([["Project", "New"], ["# Plan", "Project", "# More", "New"], "3"]);
+  // The page itself shows only what has a value.
+  expect(drawn({ Project: "web", New: "x" }, "filled")).toEqual([["Project", "New"], ["# Plan", "Project", "# More", "New"], "2"]);
+  // A condition on the whole section holds for the header too.
+  const whole = structuredClone(arranged);
+  Object.assign(whole.layouts[0]!.tabs[0]!.main[0]!, { when: web });
+  expect(drawn({ Project: "app" }, "all", whole)[0]).toEqual(["New"]);
+  // Without any there is no trace of a header.
+  expect(page({ Project: "web" }, document([main]))).not.toContain("data-pinned");
+});
+
+it("lets nobody change a pinned property who can't change the row", () => {
+  const arranged = document([section("a", "", [item("Project")])]);
+  arranged.layouts[0]!.header = { icon: "above", cover: true, pinned: ["Project"] };
+  const cells = (role: string, locked = false) => {
+    page({ Project: "web" }, arranged);
+    qc.setQueryData(rowKey("r"), (data: RowData | undefined) => ({ ...data!, role }) as RowData);
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <RowProperties databaseId="db" rowId="r" locked={locked} />
+      </QueryClientProvider>,
+    );
+    return [...html.matchAll(/<i( data-editable="true")?>Project<\/i>/g)].map(([, editable]) => !!editable);
+  };
+  expect(cells("editor")).toEqual([true, true]);
+  expect(cells("editor", true)).toEqual([false, false]);
+  expect(cells("viewer")).toEqual([false, false]);
 });
 
 it("starts folded where the arrangement says so", () => {

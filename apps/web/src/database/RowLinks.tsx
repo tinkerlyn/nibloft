@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Ban, Check, Plus, X } from "lucide-react";
@@ -24,7 +24,20 @@ export interface LinkActions {
  * kind is switched on. It shows what the server sent beside the row (`RowLinks`), and says nothing of links to items that
  * this person can't read. A row template can be linked with rows, but no new row with it: the server knows it as no row.
  */
-export function RowLinks({ databaseId, data, locked, template = false }: { databaseId: string; data: RowData; locked: boolean; template?: boolean }) {
+export function RowLinks({
+  databaseId,
+  data,
+  locked,
+  template = false,
+  watch,
+}: {
+  databaseId: string;
+  data: RowData;
+  locked: boolean;
+  template?: boolean;
+  /** Tells the page that something is being linked here (`useEditedProperty`). */
+  watch?: HTMLAttributes<HTMLElement>;
+}) {
   const qc = useQueryClient();
   const { mutateAsync: write } = useMutation(cellMutation(qc, databaseId));
   const [open, setOpen] = useState<{ role: LinkRole | null; from: HTMLElement } | null>(null);
@@ -97,7 +110,7 @@ export function RowLinks({ databaseId, data, locked, template = false }: { datab
   const add = (role: LinkRole | null) => (event: { currentTarget: HTMLElement }) => setOpen(open ? null : { role, from: event.currentTarget });
 
   return (
-    <section ref={section} aria-label={t("links.title")} className="mt-3 text-sm" data-links>
+    <section ref={section} aria-label={t("links.title")} className="mt-3 text-sm" data-links {...watch}>
       {waiting.length > 0 && (
         <p className="mb-3 flex items-start gap-1.5 rounded bg-amber-50 px-2 py-1.5 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200" data-waiting>
           <Ban size={14} className="mt-0.5 shrink-0" aria-hidden />

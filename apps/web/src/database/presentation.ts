@@ -60,10 +60,10 @@ export const presentationQuery = (databaseId: string, rowId: string) =>
     },
   });
 
-/** Null: the standard page. Undefined while it isn't known, which is as long as the row takes. */
-export function usePresentation(databaseId: string, rowId: string): PresentationDocument | null | undefined {
-  const whole = useQuery(wholePresentation(databaseId)).data;
-  const part = useQuery({ ...presentationQuery(databaseId, rowId), enabled: !whole });
+/** Null: the standard page. Undefined while it isn't known, which is as long as the row takes. `databaseId` null: not a row. */
+export function usePresentation(databaseId: string | null, rowId: string): PresentationDocument | null | undefined {
+  const whole = useQuery(wholePresentation(databaseId ?? "")).data;
+  const part = useQuery({ ...presentationQuery(databaseId ?? "", rowId), enabled: !!databaseId && !whole });
   const state = whole ?? part.data;
   if (state) return state.document;
   // Without an answer the page is there as it always was, not missing, also while it is asked for again.

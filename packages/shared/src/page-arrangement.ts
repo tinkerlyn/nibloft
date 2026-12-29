@@ -1,5 +1,5 @@
 import { cellHasValue, type CellValue, type PropertyType } from "./databases.js";
-import type { PresentationDocument, PresentationLayout, PresentationSection, PropertyShow, ShowWhen } from "./presentation.js";
+import type { LayoutHeader, PresentationDocument, PresentationLayout, PresentationSection, PropertyShow, ShowWhen } from "./presentation.js";
 import { conditionHolds, hiddenProperties, type Cells } from "./show-when.js";
 
 export { canControl, conditionHolds, CONTROLLING_TYPES, hiddenProperties } from "./show-when.js";
@@ -17,6 +17,22 @@ type Column = { id: string; type: PropertyType };
 export type PropertiesSection = Extract<PresentationSection, { kind: "properties"; items: unknown }>;
 export const isPropertiesSection = (section: PresentationSection): section is PropertiesSection => section.kind === "properties";
 export const layoutSections = (layout: PresentationLayout): PresentationSection[] => layout.tabs.flatMap((tab) => [...tab.main, ...tab.side]);
+
+/** The header of a page whose layout says nothing of it. */
+export const STANDARD_HEADER: LayoutHeader = { icon: "above", cover: true, pinned: [] };
+export const headerOf = (layout: PresentationLayout | null | undefined): LayoutHeader => layout?.header ?? STANDARD_HEADER;
+
+/** The layout of a row: the first whose condition holds, else the one without a condition. Null: the standard page. */
+export function resolveLayout(
+  document: PresentationDocument | null | undefined,
+  properties: readonly { id: string; type: string }[],
+  values: Cells,
+  gone = true,
+): PresentationLayout | null {
+  const layouts = document?.layouts ?? [];
+  const holds = (when: ShowWhen) => conditionHolds(when, properties.find(({ id }) => id === when.propertyId)?.type, values, gone);
+  return layouts.find(({ when }) => when && holds(when)) ?? layouts.find(({ when }) => !when) ?? null;
+}
 
 /**
  * Why a column isn't among those shown. "condition": its own one doesn't hold. "section": that of its section doesn't.
@@ -37,12 +53,16 @@ export interface ArrangedSection {
 export interface PageArrangement {
   /** Those with something to show. */
   sections: ArrangedSection[];
+  /** The columns shown under the title, in the order of the header. They stand in their section too, and are hidden with it. */
+  pinned: string[];
   /** In the order of `properties`: for the line "n hidden properties" and what it opens. */
   hidden: { propertyId: string; reason: HiddenReason }[];
 }
 
 export interface ArrangeInput {
   document: PresentationDocument | null | undefined;
+  /** The layout of the document to use, if it isn't the one that `resolveLayout` finds now: while somebody edits, the page keeps it. */
+  layout?: PresentationLayout | null;
   /** The columns the reader gets, in the database's order. */
   properties: readonly Column[];
   /** Columns that aren't listed here, nor counted as hidden: they have another place on the page. Conditions still ask about them. */
@@ -64,8 +84,7 @@ export function arrangePage(input: ArrangeInput): PageArrangement {
   const types = new Map(properties.map(({ id, type }) => [id, type]));
   const holds = (when: ShowWhen | undefined) => !when || conditionHolds(when, types.get(when.propertyId), values, gone);
   const conditional = hiddenProperties(document, properties, values, gone);
-  const layouts = document?.layouts ?? [];
-  const layout = layouts.find(({ when }) => when && holds(when)) ?? layouts.find(({ when }) => !when);
+  const layout = input.layout === undefined ? resolveLayout(document, properties, values, gone) : input.layout;
 
   const reasons = new Map<string, HiddenReason>();
   const placed = new Set<string>();
@@ -98,6 +117,7 @@ export function arrangePage(input: ArrangeInput): PageArrangement {
   const sections = shown.filter(({ propertyIds }) => propertyIds.length);
   return {
     sections: sections.map((section) => ({ ...section, headed: sections.length > 1 || section.folded || !!section.title })),
+    pinned: headerOf(layout).pinned.filter((id) => columns.has(id) && !reasons.has(id)),
     hidden: properties.flatMap(({ id }) => {
       const reason = reasons.get(id);
       return reason ? [{ propertyId: id, reason }] : [];

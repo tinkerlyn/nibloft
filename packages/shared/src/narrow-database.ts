@@ -314,7 +314,11 @@ function narrowDocument(
       const side = tab.side.flatMap(narrowSection);
       return tab.main.length + tab.side.length && !(main.length + side.length) ? [] : [{ ...tab, main, side }];
     });
-    if (!tabs.length) continue;
+    if (!tabs.length) {
+      // Its header still holds for them. It is then as if somebody had deleted its sections.
+      if (!layout.header) continue;
+      tabs.push({ id: layout.tabs[0]!.id, name: "", main: [], side: [] });
+    }
     const [kept] = conditioned({ ...layout, tabs, ...(layout.header && { header: { ...layout.header, pinned: layout.header.pinned.filter(shown) } }) });
     if (!kept) continue;
     if (layout.when && !kept.when) {

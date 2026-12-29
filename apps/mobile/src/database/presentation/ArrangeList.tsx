@@ -7,7 +7,20 @@ import { colors, hitTarget, layout, radius, space, typeScale } from "../../desig
 import { conditionOf, PROPERTY_SHOW, type PresentationDocument, type PropertyShow } from "../../reuse/presentation";
 import { edgeScroll } from "../board/layout";
 import { useDrag } from "../drag/useDrag";
-import { conditionText, editorLines, editorLists, sameSpot, sectionTitle, spotAt, type Line, type Moved, type Names, type Place, type Spot } from "./editor";
+import {
+  conditionText,
+  editorLines,
+  editorLists,
+  sameSpot,
+  sectionDetails,
+  sectionTitle,
+  spotAt,
+  type Line,
+  type Moved,
+  type Names,
+  type Place,
+  type Spot,
+} from "./editor";
 
 export type ListActions = {
   open(entry: Moved): void;
@@ -154,8 +167,7 @@ export function ArrangeList({
               </Frame>
             );
           if (line.kind === "section") {
-            const { id, folded, when } = line.section;
-            const details = [conditionText(when, names, t), folded && t("arrange.startsFolded")].filter(Boolean).join(" · ");
+            const { id } = line.section;
             return (
               <Row
                 key={line.key}
@@ -163,7 +175,7 @@ export function ArrangeList({
                 kind="section"
                 id={id}
                 name={sectionTitle(line.section, t)}
-                details={details}
+                details={sectionDetails(document, line.section, names, t)}
                 mark={marked(line.key)}
                 lifted={drag?.id === id}
                 actions={rows}

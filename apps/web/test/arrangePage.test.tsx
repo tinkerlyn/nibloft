@@ -395,3 +395,133 @@ it("leaves the columns of links out, and says where they stand", async () => {
   redraw();
   expect(text(items)).not.toContain("these stand in the section");
 });
+
+const layoutOf = () => lastSaved().document!.layouts[0]!;
+/** The sections of each column of the page, by name. */
+const inColumns = () =>
+  ["main", "side"].map((column) =>
+    findAll([must(items, having("data-column", column), column)], having("data-section")).map(
+      (section) => must([section], having("aria-label", "Name of the section"), "name").props.value || "Properties",
+    ),
+  );
+const pins = () => findAll(items, having("data-pinned")).map((line) => line.props["data-pinned"] as string);
+
+it("chooses the icon, the cover and the properties under the title, in their order", async () => {
+  await choose(focused("icon"), "beside");
+  const cover = () => must(must(items, (el) => el.tag === "label" && text(el) === "Show the cover", "cover").children, having("type", "checkbox"), "box");
+  expect(cover().props.checked).toBe(true);
+  await act(cover(), "onChange", { target: { checked: false } });
+  // Everything but the title can be pinned, and stays in its section.
+  expect(findAll([focused("pin")], (el) => el.tag === "option").map(text)).toEqual(["Add a property…", "Project", "Type", "Browser", "Done", "Who"]);
+  for (const id of ["type", "who", "browser"]) await choose(focused("pin"), id);
+  expect(text(must(items, having("aria-live", "polite"), "live"))).toBe("Browser: Under the title, 3 of 3");
+  expect(findAll([focused("pin")], (el) => el.tag === "option").map(text)).toEqual(["Add a property…", "Project", "Done"]);
+  expect(outline()[0]).toEqual(["Properties", "project", "type", "browser", "done", "who"]);
+  // By keyboard, by its buttons, by dragging, and out again.
+  await press("pinned-browser", "ArrowUp");
+  expect(pins()).toEqual(["type", "browser", "who"]);
+  await act(focused("up-pinned-browser"), "onClick");
+  expect(pins()).toEqual(["browser", "type", "who"]);
+  expect(focused("up-pinned-browser").props["aria-disabled"]).toBe(true);
+  const event = {
+    dataTransfer: { setData() {} },
+    preventDefault() {},
+    stopPropagation() {},
+    clientY: 18,
+    currentTarget: { getBoundingClientRect: () => ({ top: 0, height: 20 }) },
+  };
+  await act(focused("grip-pinned-browser"), "onDragStart", event);
+  const last = () => must(items, having("data-pinned", "who"), "who");
+  await act(last(), "onDragOver", event);
+  await act(last(), "onDrop", event);
+  expect(pins()).toEqual(["type", "who", "browser"]);
+  await act(must(items, having("aria-label", "Remove “Who” from under the title"), "remove"), "onClick");
+  await act(applyButton(), "onClick");
+  expect(layoutOf().header).toEqual({ icon: "beside", cover: false, pinned: ["type", "browser"] });
+  expect(presentationDocumentSchema.safeParse(lastSaved().document).success).toBe(true);
+});
+
+it("takes fifteen properties under the title and no more, and doesn't count those deleted since", async () => {
+  const many = Array.from({ length: 17 }, (_, at) => ({ id: `p${at}`, name: `P${at}`, type: "text", config: {} }));
+  (server.data as { properties: unknown[] }).properties = [...properties, ...many];
+  const document = stored("Plan");
+  document.layouts[0]!.header = { icon: "above", cover: true, pinned: ["deleted", ...many.slice(0, 14).map(({ id }) => id)] };
+  forget();
+  kept({ version: 1, document });
+  redraw();
+  expect(pins()).toHaveLength(14);
+  expect(focused("pin").props.disabled).toBe(false);
+  await choose(focused("pin"), "p14");
+  expect(focused("pin").props.disabled).toBe(true);
+  await act(applyButton(), "onClick");
+  expect(layoutOf().header!.pinned).toEqual(many.slice(0, 15).map(({ id }) => id));
+});
+
+it("moves sections and the links into the side column and back", async () => {
+  const data = server.data as { properties: unknown[] };
+  data.properties = [...properties, { id: "waits", name: "Blocked by", type: "relation", config: { databaseId: "db", role: "blockedBy" } }];
+  forget();
+  kept({ version: 1, document: stored("Plan") });
+  redraw();
+  const settings = (id: string) =>
+    act(
+      must(items, (el) => el.tag === "button" && el.props["aria-controls"] === `details-${id}`, id),
+      "onClick",
+    );
+  expect(inColumns()).toEqual([["Plan"], []]);
+  expect(text(items)).not.toContain("stand in the page details");
+  // A new one in the side column.
+  await act(focused("add-side"), "onClick");
+  const added = arrangedSectionIds().at(-1)!;
+  await choose(focused(`title-${added}`), "People");
+  await act(focused("add-main"), "onClick");
+  const second = arrangedSectionIds()[1]!;
+  await choose(focused(`title-${second}`), "Details");
+  expect(inColumns()).toEqual([["Plan", "Details"], ["People"]]);
+  // Where that isn't obvious it is said: where "More" goes, and what other pages do.
+  expect(text(items)).toContain("The side column has the last section, so “More” stands there.");
+  expect(text(items)).toContain("stand in the page details");
+
+  // By its settings, by keyboard over the border, and by dragging into the column.
+  await settings("s");
+  await choose(focused("column-s"), "side");
+  expect(inColumns()).toEqual([["Details"], ["People", "Plan"]]);
+  expect(text(must(items, having("aria-live", "polite"), "live"))).toBe("Plan: Side column, 2 of 2");
+  await press("s", "ArrowUp");
+  await press("s", "ArrowUp");
+  expect(inColumns()).toEqual([["Details", "Plan"], ["People"]]);
+  await press("s", "ArrowDown");
+  expect(inColumns()).toEqual([["Details"], ["Plan", "People"]]);
+  const event = {
+    dataTransfer: { setData() {} },
+    preventDefault() {},
+    stopPropagation() {},
+    clientY: 0,
+    currentTarget: { getBoundingClientRect: () => ({ top: 0, height: 20 }) },
+  };
+  await act(focused("grip-s"), "onDragStart", event);
+  await act(must(items, having("data-column", "main"), "main"), "onDragOver", event);
+  await act(must(items, having("data-column", "main"), "main"), "onDrop", event);
+  expect(inColumns()).toEqual([["Details", "Plan"], ["People"]]);
+
+  const links = () => ["main", "side"].map((column) => !!find([must(items, having("data-column", column), column)], having("data-links-place")));
+  expect(links()).toEqual([true, false]);
+  await choose(focused("column-links"), "side");
+  expect(links()).toEqual([false, true]);
+  await act(applyButton(), "onClick");
+  const [tab] = layoutOf().tabs;
+  expect([tab!.main, tab!.side].map((sections) => sections.map(({ kind, title }) => title || kind))).toEqual([
+    ["Details", "Plan"],
+    ["People", "links"],
+  ]);
+  expect(layoutOf().header).toBeUndefined();
+  expect(presentationDocumentSchema.safeParse(lastSaved().document).success).toBe(true);
+
+  // Back: the links need no section there.
+  forget();
+  kept({ version: 2, document: lastSaved().document });
+  redraw();
+  await choose(focused("column-links"), "main");
+  await act(applyButton(), "onClick");
+  expect(JSON.stringify(lastSaved().document)).not.toContain('"links"');
+});

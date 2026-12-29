@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   addSection,
+  arrangedHeader,
   arrangedSections,
   controllingColumns,
   controlsSomething,
@@ -9,13 +10,23 @@ import {
   foldSection,
   limitProperty,
   limitSection,
+  linksColumn,
   moveProperty,
   moveSection,
+  pinnedColumns,
+  pinProperty,
+  placedColumns,
+  placeLinks,
   renameSection,
+  sectionsIn,
+  setHeader,
   showProperty,
+  startDocument,
+  stepPinned,
   stepProperty,
   stepSection,
-  startDocument,
+  stepSectionInColumns,
+  unpinProperty,
   unplaced,
   withoutColumns,
 } from "../src/arrange-page.js";
@@ -200,9 +211,10 @@ test("what the editor doesn't show stays as it was, at its place", () => {
   });
   const kinds = (from: PresentationDocument) => from.layouts[1]!.tabs.map(({ main, side }) => [main.map(({ id }) => id), side.map(({ id }) => id)]);
   const moved = moveSection(document, "c", "a");
+  // Only the one that is moved changes its column or tab.
   assert.deepEqual(kinds(moved), [
-    [["text", "c", "later"], ["a"]],
-    [["b"], []],
+    [["text", "c", "a", "later"], ["b"]],
+    [[], []],
   ]);
   assert.deepEqual(kinds(deleteSection(document, "a")), [
     [["text", "later"], ["b"]],
@@ -255,4 +267,128 @@ test("columns with a place of their own leave the sections and the conditions, a
     withoutColumns(document, (id) => id === "other"),
     document,
   );
+});
+
+/** The ids in the main and the side column. */
+const columnsOf = (document: PresentationDocument) => {
+  presentationDocumentSchema.parse(document);
+  return (["main", "side"] as const).map((column) => sectionsIn(document, column).map(({ id }) => id));
+};
+const beside = (main: string[], side: string[], more: object = {}) =>
+  presentationDocumentSchema.parse({
+    format: 1,
+    layouts: [{ id: "l", name: "", tabs: [{ id: "t", name: "", main: main.map((id) => list(id)), side: side.map((id) => list(id)) }], ...more }],
+    properties: {},
+  });
+
+test("a section goes into the side column and back, and the others stay in theirs", () => {
+  let document = beside(["a", "b"], []);
+  document = moveSection(document, "b", null, "side");
+  assert.deepEqual(columnsOf(document), [["a"], ["b"]]);
+  document = moveSection(document, "a", "b", "side");
+  assert.deepEqual(columnsOf(document), [[], ["a", "b"]]);
+  document = moveSection(document, "b", null, "main");
+  assert.deepEqual(columnsOf(document), [["b"], ["a"]]);
+  // What it shall stand before is in the other column: then last.
+  assert.deepEqual(columnsOf(moveSection(beside(["a", "b"], ["c"]), "c", "gone", "main")), [["a", "b", "c"], []]);
+  assert.deepEqual(
+    (["main", "side"] as const).map((column) => columnsOf(addSection(beside(["a"], ["b"]), () => "n", "", column))),
+    [
+      [["a", "n"], ["b"]],
+      [["a"], ["b", "n"]],
+    ],
+  );
+  assert.deepEqual(columnsOf(addSection({ format: 1, layouts: [], properties: {} }, ids(), "", "side")), [[], ["n1"]]);
+});
+
+test("step by step a section goes through both columns, from the end of one to the start of the other", () => {
+  const way = (document: PresentationDocument, id: string, by: -1 | 1) =>
+    [1, 2, 3, 4].map(() =>
+      columnsOf((document = stepSectionInColumns(document, id, by)))
+        .map((column) => column.join())
+        .join("|"),
+    );
+  assert.deepEqual(way(beside(["a", "b"], ["c"]), "a", 1), ["b,a|c", "b|a,c", "b|c,a", "b|c,a"]);
+  assert.deepEqual(way(beside(["a"], ["b", "c"]), "c", -1), ["a|c,b", "a,c|b", "c,a|b", "c,a|b"]);
+  const end = beside(["a"], []);
+  assert.equal(stepSectionInColumns(end, "a", -1), end);
+});
+
+test("an editor that shows one list moves only what it moves: the rest stays in its column", () => {
+  // As the iPad's, which names no column.
+  const document = beside(["a", "b"], ["c", "d"], { header: { icon: "beside", cover: false, pinned: ["kind"] } });
+  const moved = (id: string, before: string | null) => {
+    const next = moveSection(document, id, before);
+    assert.deepEqual(next.layouts[0]!.header, document.layouts[0]!.header);
+    return columnsOf(next);
+  };
+  assert.deepEqual(moved("a", "c"), [
+    ["b", "a"],
+    ["c", "d"],
+  ]);
+  assert.deepEqual(moved("a", "d"), [["b"], ["c", "a", "d"]]);
+  assert.deepEqual(moved("a", null), [["b"], ["c", "d", "a"]]);
+  assert.deepEqual(moved("d", "c"), [
+    ["a", "b"],
+    ["d", "c"],
+  ]);
+  assert.deepEqual(moved("d", "b"), [["a", "d", "b"], ["c"]]);
+  assert.deepEqual(moved("d", "a"), [["d", "a", "b"], ["c"]]);
+  assert.deepEqual(columnsOf(stepSection(document, "c", -1)), [["a", "c", "b"], ["d"]]);
+  assert.deepEqual(columnsOf(addSection(document, () => "n")), [
+    ["a", "b"],
+    ["c", "d", "n"],
+  ]);
+  assert.deepEqual(columnsOf(deleteSection(document, "c")), [["a", "b"], ["d"]]);
+});
+
+test("the header is stored once it differs from the standard one", () => {
+  const start = startDocument(properties, ids());
+  assert.deepEqual(arrangedHeader(start), { icon: "above", cover: true, pinned: [] });
+  let document = setHeader(start, { icon: "beside" }, ids());
+  document = setHeader(document, { cover: false }, ids());
+  assert.deepEqual(document.layouts[0]!.header, { icon: "beside", cover: false, pinned: [] });
+  assert.deepEqual(setHeader(document, { icon: "above", cover: true }, ids()), start);
+  // Also where no layout for all rows is there yet.
+  const alone = setHeader({ format: 1, layouts: [], properties: {} }, { icon: "none" }, ids());
+  presentationDocumentSchema.parse(alone);
+  assert.deepEqual(arrangePage({ document: alone, properties, values: {} }).sections[0]!.propertyIds, ["kind", "steps", "budget"]);
+});
+
+test("properties are pinned in an order, up to a number of them, and stay in their section", () => {
+  const start = startDocument(properties, ids());
+  const how = { max: 2, newId: ids() };
+  let document = pinProperty(start, properties, "steps", null, how);
+  document = pinProperty(document, properties, "kind", "steps", how);
+  assert.deepEqual(pinnedColumns(document, properties), ["kind", "steps"]);
+  assert.equal(pinProperty(document, properties, "budget", null, how), document);
+  assert.deepEqual(outline(document), outline(start));
+  assert.deepEqual(pinnedColumns(stepPinned(document, properties, "kind", 1), properties), ["steps", "kind"]);
+  assert.equal(stepPinned(document, properties, "kind", -1), document);
+  assert.deepEqual(pinnedColumns(pinProperty(document, properties, "kind", null, how), properties), ["steps", "kind"]);
+  // One deleted since takes no place from the others, and doesn't count.
+  const later = properties.filter(({ id }) => id !== "kind");
+  assert.deepEqual(pinnedColumns(document, later), ["steps"]);
+  document = pinProperty(document, later, "budget", null, how);
+  assert.deepEqual(arrangedHeader(document).pinned, ["steps", "budget"]);
+  assert.deepEqual(new Set(placedColumns(document)), new Set(["kind", "steps", "budget"]));
+  document = unpinProperty(unpinProperty(document, later, "budget"), later, "steps");
+  assert.deepEqual(document, start);
+  // A column that gets its own place, as links have, leaves the header too.
+  const pinned = pinProperty(start, properties, "steps", null, how);
+  assert.deepEqual(arrangedHeader(withoutColumns(pinned, (id) => id === "steps")), arrangedHeader(start));
+});
+
+test("the links go into the side column and back to their usual place", () => {
+  const start = beside(["a"], ["b"]);
+  assert.equal(linksColumn(start), "main");
+  assert.equal(placeLinks(start, "main", ids()), start);
+  const document = placeLinks(start, "side", ids());
+  presentationDocumentSchema.parse(document);
+  assert.deepEqual(
+    document.layouts[0]!.tabs[0]!.side.map(({ kind }) => kind),
+    ["properties", "links"],
+  );
+  assert.equal(linksColumn(document), "side");
+  assert.deepEqual(placeLinks(document, "main", ids()), start);
 });

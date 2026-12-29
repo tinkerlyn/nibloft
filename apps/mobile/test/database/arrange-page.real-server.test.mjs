@@ -9,7 +9,10 @@ import {
   limitProperty,
   limitSection,
   moveProperty,
+  pinProperty,
+  placeLinks,
   renameSection,
+  setHeader,
   startDocument,
   stepProperty,
 } from "../../src/reuse/presentation";
@@ -148,6 +151,64 @@ it.each(["mine", "theirs"])("keeps both versions when somebody saved in between,
   expect((await f.read()).document).toEqual(choice === "mine" ? mine : theirs);
   expect(await device.engine.readNotSent()).toEqual([]);
   expect(await device.replica.read("SELECT 1 FROM sync_outbox")).toEqual([]);
+});
+
+/** The header, the side column and the place of the links, which only the web's editor changes. */
+const arrangedOnTheWeb = async (f) => {
+  const { properties } = await f.read();
+  let document = addSection(startDocument(properties, f.newId), f.newId, "Beside", "side");
+  const [main, side] = arrangedSections(document);
+  document = moveProperty(document, f.note, side.id);
+  document = setHeader(document, { icon: "beside", cover: false }, f.newId);
+  for (const id of [f.note, f.project]) document = pinProperty(document, properties, id, null, { max: 15, newId: f.newId });
+  document = placeLinks(document, "side", f.newId);
+  const [layout] = document.layouts;
+  expect(layout.header).toEqual({ icon: "beside", cover: false, pinned: [f.note, f.project] });
+  expect(layout.tabs[0].side).toMatchObject([{ id: side.id }, { kind: "links" }]);
+  await f.save(0, document);
+  await f.refresh();
+  return { properties, document, main, side };
+};
+/** Everything of a layout that the iPad's editor doesn't show. */
+const kept = ({ layouts: [{ header, tabs }] }) => [header, tabs.map(({ main, side }) => [main.map(({ id }) => id), side.map(({ id }) => id)])];
+
+it.each([false, true])("keeps the header and the side column of the web when the iPad changes the arrangement (without a connection: %s)", async (offline) => {
+  const f = await setup();
+  const { device, databaseId, note, project, open } = f;
+  const { properties, document, main, side } = await arrangedOnTheWeb(f);
+  expect(await device.model.readPresentation({ databaseId })).toMatchObject({ document, pending: false });
+  device.setOffline(offline);
+  let mine = renameSection(document, side.id, "Renamed on the iPad");
+  mine = limitSection(stepProperty(mine, properties, note, -1), main.id, { propertyId: project, isAnyOf: [open] });
+  await f.apply(mine);
+  await f.send();
+  const saved = await f.server();
+  expect(saved).toEqual({ version: 2, document: mine });
+  expect(kept(saved.document)).toEqual(kept(document));
+  expect(arrangedSections(saved.document)).toMatchObject([{ id: main.id, when: { propertyId: project } }, { title: "Renamed on the iPad" }]);
+  expect(await device.engine.readNotSent()).toEqual([]);
+});
+
+it("keeps them too when mine is chosen over somebody else's, without a property pinned that was deleted since", async () => {
+  const f = await setup();
+  const { device, databaseId, note, project } = f;
+  const { document, side } = await arrangedOnTheWeb(f);
+  device.setOffline(true);
+  const mine = renameSection(document, side.id, "Mine");
+  await f.apply(mine);
+  // In the browser: back to standard, and the pinned column goes.
+  await f.save(1, null);
+  ok(await f.browser.delete(`/api/databases/${databaseId}/properties/${note}`));
+  await f.send();
+  await f.refresh();
+  const [{ command }] = await device.engine.readNotSent();
+  await f.apply(mine, command.id);
+  await f.send();
+  expect(await device.engine.readNotSent()).toEqual([]);
+  const { document: saved } = await f.server();
+  const [header, columns] = kept(document);
+  expect(kept(saved)).toEqual([{ ...header, pinned: [project] }, columns]);
+  expect(JSON.stringify(saved)).not.toContain(note);
 });
 
 it("sends two changes made without a connection in order", async () => {

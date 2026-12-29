@@ -343,6 +343,51 @@ describe("somebody with access to single rows", () => {
     expect(await read(eve, db.id, row)).toEqual({ version: null, document: null });
   });
 
+  it("gets the header and the side column with what they can read of them, also as a viewer and when no section is left", async () => {
+    const { db, row, kind, budget, project, own, open, secret } = await arranged();
+    const header = { icon: "beside" as const, cover: false, pinned: [own.id, budget.id, kind.id] };
+    const arrange = (main: PresentationSection[], side: PresentationSection[]) => ({
+      ...doc([{ id: "l", name: "", header, tabs: [{ id: "t", name: "", main, side }] }], { [own.id]: on(project, secret), [budget.id]: on(kind, "idea") }),
+    });
+    const links: PresentationSection = { id: "links", kind: "links", title: "", folded: false };
+    const whole = arrange(
+      [fields("main", kind.id)],
+      [{ ...fields("secret", own.id), when: on(project, secret) } as PresentationSection, fields("side", budget.id), links],
+    );
+    ok(await put(boris, db.id, 1, whole));
+    const told = {
+      version: null,
+      document: {
+        ...doc(
+          [
+            {
+              id: "l",
+              name: "",
+              header: { ...header, pinned: [budget.id, kind.id] },
+              tabs: [{ id: "t", name: "", main: [fields("main", kind.id)], side: [fields("side", budget.id), links] }],
+            },
+          ],
+          {
+            [budget.id]: on(kind, "idea"),
+          },
+        ),
+      },
+    };
+    expect(await read(eve, db.id, row)).toEqual(told);
+    await share(row, eve, "viewer");
+    expect(await read(eve, db.id, row)).toEqual(told);
+    // Neither may arrange, and a row of theirs that isn't there says no more than one they can't read.
+    expect((await put(eve, db.id, 2, null)).statusCode).toBe(404);
+    expect((await eve.get(url(db.id, open))).statusCode).toBe(404);
+
+    ok(await put(boris, db.id, 2, arrange([], [{ ...fields("secret", kind.id), when: on(project, secret) } as PresentationSection])));
+    const left = await read(eve, db.id, row);
+    expect(left.document?.layouts).toEqual([
+      { id: "l", name: "", header: { ...header, pinned: [budget.id, kind.id] }, tabs: [{ id: "t", name: "", main: [], side: [] }] },
+    ]);
+    expect(JSON.stringify(left)).not.toContain(secret);
+  });
+
   it("gets no ids of people they don't know", async () => {
     const { db, row, budget } = await arranged();
     const people = await addProp(db.id, "People", "person");
