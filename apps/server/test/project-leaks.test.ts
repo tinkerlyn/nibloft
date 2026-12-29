@@ -697,6 +697,86 @@ describe.each([
     });
   });
 
+  describe(line("Links of an item, and rows to link it with"), () => {
+    const linksOf = async (account: Account, id: string) => {
+      const reader = account === "T" ? tracker.client.T : searched(tracker, account);
+      const { links } = ok(await reader.get(`/api/databases/${tracker.page.items}/rows/${id}`));
+      return [links.editable, links.rows.map((row: { id: string }) => row.id)];
+    };
+    const toLink = (account: Account, row: string, column = tracker.column.blockedBy, q = "") =>
+      searched(tracker, account).get(`/api/databases/${tracker.page.items}/rows/search?${new URLSearchParams({ q, row, column })}`);
+
+    it("are the readable ones, and nothing says that there are more", async () => {
+      const { page } = tracker;
+      expect((await linksOf("T", page.inA))[1]).toEqual(expect.arrayContaining([page.plain, page.inB, page.two, page.none]));
+      for (const account of ["G", "E", "V", "H"] as const) {
+        expect(await linksOf(account, page.inA), account).toEqual([false, on ? [page.plain] : []]);
+        expect(await linksOf(account, page.alone), account).toEqual([false, on ? [page.plain] : []]);
+      }
+      expect(await linksOf("S", page.alone)).toEqual([false, []]);
+    });
+
+    it("have the key and the state as the item's own page tells them", async () => {
+      const { page, column } = tracker;
+      if (!on) return;
+      for (const account of ["G", "E"] as const) {
+        const { links } = ok(await tracker.rowOf(account, page.inA));
+        const { row } = ok(await tracker.rowOf(account, page.plain));
+        expect(links.rows).toEqual([{ id: page.plain, title: "Plain item", icon: null, pageType: "document", key: row.keys[column.id], done: null }]);
+      }
+    });
+
+    it("have no key from an ID column that the reader isn't sent, nor does the search find them by it", async () => {
+      const { page, column, document, client } = tracker;
+      if (!on) return;
+      const url = `/api/databases/${page.items}/presentation`;
+      const save = async (next: unknown) => ok(await client.O.put(url, { baseVersion: ok(await client.O.get(url)).version, document: next }));
+      const { row } = ok(await tracker.rowOf("G", page.plain));
+      const key = row.keys[column.id] as string;
+      const byKey = async (account: Account) => ok(await toLink(account, page.inB, column.children, key)).rows.map(({ id }: { id: string }) => id);
+      expect(await byKey("G")).toEqual([page.plain]);
+      // The numbers are for the items of B, which none of them can read.
+      await save({ ...document, properties: { ...document.properties, [column.id]: { propertyId: column.project, isAnyOf: [page.b] } } });
+      try {
+        for (const account of ["G", "E", "V", "H"] as const) {
+          const { links, properties } = ok(await tracker.rowOf(account, page.inA));
+          expect(properties.map(({ id }: { id: string }) => id)).not.toContain(column.id);
+          expect(links.rows, account).toEqual([{ id: page.plain, title: "Plain item", icon: null, pageType: "document", done: null }]);
+          const { rows } = ok(await toLink(account, page.inB, column.children));
+          expect(rows.length).toBeGreaterThan(0);
+          for (const found of rows) expect(found, account).not.toHaveProperty("key");
+          expect(await byKey(account), account).toEqual([]);
+        }
+        const { links } = ok(await client.O.get(`/api/databases/${page.items}/rows/${page.inA}`));
+        expect(links.rows.find(({ id }: { id: string }) => id === page.plain).key).toBe(key);
+      } finally {
+        await save(document);
+      }
+    });
+
+    it("are looked for among the readable ones, whatever row and column are asked for", async () => {
+      const { page, column } = tracker;
+      const found = async (account: Account, ...asked: [row: string, column?: string, q?: string]) => {
+        const { rows, more } = ok(await toLink(account, ...asked));
+        return [rows.map(({ id }: { id: string }) => id).sort(), more];
+      };
+      const readable = [page.inA, page.alone, page.plain, page.moved].sort();
+      for (const account of ["G", "E", "V", "H"] as const) {
+        if (!on) {
+          expect((await toLink(account, page.inA)).statusCode, account).toBe(404);
+          continue;
+        }
+        expect(await found(account, page.inA), account).toEqual([[page.alone, page.moved].sort(), false]);
+        // The cells of a hidden row, which links to readable ones, say nothing: as for a row that doesn't exist.
+        for (const row of [page.none, page.two, page.inB, randomUUID()])
+          for (const id of [column.blockedBy, column.blocks, column.children]) expect(await found(account, row, id), account).toEqual([readable, false]);
+        expect(await found(account, page.inA, column.blockedBy, SECRET)).toEqual([[], false]);
+      }
+      if (on) expect(await found("S", page.alone)).toEqual([[], false]);
+      expect((await toLink("S", page.inA)).statusCode).toBe(on ? 200 : 404);
+    });
+  });
+
   describe(line("A page by the key of an item"), () => {
     const keyOf = (id: string, current = 1) =>
       app.db.$client
@@ -800,7 +880,8 @@ describe.each([
   });
 
   describe(line("Groups of a board"), () => {
-    const ask = (account: Account, id: string, property: string) => searched(tracker, account).get(`/api/databases/${id}/groups?${new URLSearchParams({ property })}`);
+    const ask = (account: Account, id: string, property: string) =>
+      searched(tracker, account).get(`/api/databases/${id}/groups?${new URLSearchParams({ property })}`);
     const columnOf = async (name: string) => byName(ok(await tracker.client.O.get(`/api/databases/${tracker.page.items}/properties`)).properties, name)!.id;
 
     it("are the readable projects, and the database is unknown to who doesn't have it", async () => {

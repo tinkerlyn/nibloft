@@ -65,7 +65,7 @@ import {
 } from "../databases.js";
 import type { DbLike } from "../db/index.js";
 import { databaseCsv, databaseJson, exportRows, safeName } from "../export.js";
-import { savedRow, TABLE_WITHOUT } from "../database-reads.js";
+import { rowLinks, savedRow, TABLE_WITHOUT } from "../database-reads.js";
 import { formulasWithheld, requireFormulas, turnNow } from "../formula-turns.js";
 import { IMPORT_MAX_ROWS, parseCsvLines, planImport, preparePageInsert, type ImportPlan } from "../import.js";
 import { t } from "@nibloft/shared";
@@ -333,12 +333,16 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
 
   app.post<{ Params: { id: string } }>("/:id/rows", createDatabaseRow);
 
-  // Rows to choose from by their title, for a filter on exactly these rows: never all of a large database.
-  app.get<{ Params: { id: string }; Querystring: { q?: string } }>("/:id/rows/search", async (req) => {
+  // Rows to choose from by their title or key, some at a time: never all of a large database. For a filter on exactly these
+  // rows, or for a relation cell (`row`, `column`): then without those it has, and as links show them, with their status.
+  app.get<{ Params: { id: string }; Querystring: Record<string, string> }>("/:id/rows/search", async (req, reply) => {
     const user = requireUser(req);
-    const { q } = parseBody(z.object({ q: z.string().max(500).default("") }), req.query);
-    const found = findRows(db, user.id, req.params.id, q);
+    const id = z.string().min(1).max(64).optional();
+    const { q, row, column } = parseBody(z.object({ q: z.string().max(500).default(""), row: id, column: id }), req.query);
+    const found = findRows(db, user.id, req.params.id, q, row && column ? { rowId: row, propertyId: column } : undefined);
     if (!found) throw notFound();
+    // Each text typed would else stay in the browser's offline copy.
+    reply.header("cache-control", "private, no-store");
     return found;
   });
 
@@ -415,7 +419,11 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       req,
       // Reading a row only needs access to the row (it may have been shared on its own).
       (userId) => requireRow(db, userId, req.params.id, req.params.rowId, "viewer"),
-      ({ role }, userId) => ({ ...readRow(db, userId, req.params.id, req.params.rowId, role), role }),
+      ({ role }, userId) => {
+        const canRead = canReadAs(db, userId);
+        const read = readRow(db, userId, req.params.id, req.params.rowId, role, canRead);
+        return { ...read, ...rowLinks(req, userId, req.params.id, read, canRead), role };
+      },
       { without: TABLE_WITHOUT },
     ),
   );

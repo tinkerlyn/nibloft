@@ -53,8 +53,10 @@ function late<P extends { onClose: () => void }>(pick: (module: Dialogs) => Comp
   };
 }
 
+export const ArrangePage = late((m) => m.ArrangePage);
 export const FileImportDialog = late((m) => m.FileImportDialog);
 export const HistoryDialog = late((m) => m.HistoryDialog);
+export const LinkItem = late((m) => m.LinkItem);
 export const PrintDialog = late((m) => m.PrintDialog);
 export const ShareDialog = late((m) => m.ShareDialog);
 export const TemplateGallery = late((m) => m.TemplateGallery);

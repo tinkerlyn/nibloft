@@ -134,6 +134,15 @@ it("creates and replays the shipped page and row intents through a device", asyn
   expect(json(await owner.get("/api/tokens/activity")).activity).toEqual([]);
 });
 
+it("sends a device nothing of the links beside its new row, which the page in the browser gets", async () => {
+  const { database } = json(await owner.post("/api/databases", { workspaceId, title: "Linked items" }));
+  json(await owner.put(`/api/databases/${database.id}/structure`, { related: true }));
+  const body = { id: randomUUID(), databaseId: database.id, pageType: "whiteboard", title: "Board" };
+  const made = json(await post(root + "/rows", body, { ...device, ...createHeaders(randomUUID()) }));
+  expect(Object.keys(made).sort()).toEqual(["people", "related", "row"]);
+  expect(json(await owner.get(`/api/databases/${database.id}/rows/${body.id}`)).links).toEqual({ rows: [], editable: true });
+});
+
 it("refuses to replay an explicit row create after the row moves to another database", async () => {
   const { database: original } = json(await owner.post("/api/databases", { workspaceId, title: "Original database" }));
   const { database: destination } = json(await owner.post("/api/databases", { workspaceId, title: "Destination database" }));

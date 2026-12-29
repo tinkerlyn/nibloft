@@ -2,6 +2,7 @@ import type { DatabaseProperty, PageDetail } from "@nibloft/shared";
 import type { PresentationDocument, PresentationState, ShowWhen } from "@nibloft/shared/presentation";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ColumnValues } from "../src/buttons/ButtonEditor";
 import { useArrangePage } from "../src/database/ArrangeItem";
@@ -110,6 +111,50 @@ it("follows a property's condition, also where the page shows only what is fille
   expect(outline(page({ Project: "web" }, arranged))).toEqual(["# Properties", "Project", "Browser", "Notes", "# More", "Due", "New"]);
   expect(outline(page({ Project: "app", Browser: "kept" }, arranged))).toEqual(["# Properties", "Project", "Notes", "# More", "Due", "New"]);
   expect(outline(page({ Project: "web" }, arranged, "filled"))).toEqual(["# Properties", "Project"]);
+});
+
+it("has the links of an item in their own section, whatever the arrangement says of their columns", () => {
+  const roles = [
+    ["blockedBy", "blocks"],
+    ["blocks", "blockedBy"],
+  ] as const;
+  const links = roles.map(([role, twinPropertyId]) => column(`Column ${role}`, "relation", { databaseId: "db", role, twinPropertyId }));
+  const other = { id: "o", title: "Search", icon: null, pageType: "document", key: "WEB-2", done: false, holdsUp: true };
+  const linked = (values: object, arranged: PresentationDocument | null, editable: boolean, view: "all" | "filled" = "all") => {
+    qc.setQueryData(rowKey("r"), {
+      row: { id: "r", title: "", icon: null, values },
+      properties: [...properties, ...links],
+      role: editable ? "editor" : "viewer",
+      people: {},
+      related: {},
+      rollupTargets: {},
+      links: { rows: Object.keys(values).length ? [other] : [], editable },
+    } as unknown as RowData);
+    keepPresentation(qc, "db", { version: 1, document: arranged });
+    return renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <RowProperties databaseId="db" rowId="r" view={view} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  };
+  const values = { "Column blockedBy": ["o"] };
+  let html = linked(values, null, true);
+  expect(outline(html)).toEqual(["Project", "Browser", "Due", "Notes", "New"]);
+  expect(html).toMatch(/data-links="true".*data-waiting="true".*Link item.*data-link-group="blockedBy".*WEB-2/);
+  // Placed, limited or hidden before the column was a link: that says nothing any more, nor does it count as hidden.
+  const arranged = document([section("a", "Plan", [item("Column blockedBy"), item("Due"), item("Column blocks", "never")])], { "Column blockedBy": web });
+  html = linked(values, arranged, true);
+  expect(outline(html)).toEqual(["# Plan", "Due", "# More", "Project", "Browser", "Notes", "New"]);
+  expect(html).toContain('data-link-group="blockedBy"');
+  expect(html).not.toMatch(/data-hidden-properties|Column block/);
+  // For readers without a way to change them, and only where there are some.
+  html = linked(values, null, false, "filled");
+  expect(html).toContain('data-link-group="blockedBy"');
+  expect(html).not.toMatch(/Link item|Remove link/);
+  expect(linked({}, null, false)).not.toContain("data-links");
+  expect(linked({}, null, true)).toContain("Link item");
 });
 
 it("starts folded where the arrangement says so", () => {

@@ -17,6 +17,7 @@ import {
   stepSection,
   startDocument,
   unplaced,
+  withoutColumns,
 } from "../src/arrange-page.js";
 import { arrangePage } from "../src/page-arrangement.js";
 import { presentationDocumentSchema, type PresentationDocument } from "../src/presentation.js";
@@ -236,4 +237,22 @@ test("what controls something can't be limited, and what is limited controls not
   assert.equal(controlsSomething(limitProperty(base, "budget", when), "kind"), true);
   assert.equal(controlsSomething(limitSection(base, arrangedSections(base)[0]!.id, when), "kind"), true);
   assert.deepEqual(controllingColumns(limitProperty(base, "kind", { propertyId: "other", isAnyOf: ["x"] }), properties), []);
+});
+
+test("columns with a place of their own leave the sections and the conditions, and nothing else changes", () => {
+  const document = {
+    format: 1,
+    layouts: [{ id: "l", name: "", tabs: [{ id: "t", name: "", main: [list("a", "kind", "steps"), list("b", "budget")], side: [] }] }],
+    properties: { steps: when, budget: when },
+  } as PresentationDocument;
+  const left = withoutColumns(document, (id) => id === "steps");
+  assert.deepEqual(outline(left), [
+    ["a", "kind"],
+    ["b", "budget"],
+  ]);
+  assert.deepEqual(left.properties, { budget: when });
+  assert.equal(
+    withoutColumns(document, (id) => id === "other"),
+    document,
+  );
 });

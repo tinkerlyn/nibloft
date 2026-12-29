@@ -1,11 +1,14 @@
 import type { FastifyRequest } from "fastify";
-import { currentLocale } from "@nibloft/shared";
+import { atLeast, currentLocale, type DatabaseProperty, type DatabaseRow } from "@nibloft/shared";
+import { isLinkColumn, linkedIds, type RowLinks } from "@nibloft/shared/link-kinds";
 import { currentTokenScope, withoutTokenScope, withTokenScope } from "./api-tokens.js";
+import { canReadAs, linkedRows, type CanRead } from "./databases.js";
 import type { Db } from "./db/index.js";
 import type { Asked, Turns, Withheld } from "./formula-turns.js";
 import { requireUser } from "./http.js";
 import { recheckMobileAccess } from "./mobile/access.js";
 import { readRow } from "./narrowing.js";
+import { getPageRole } from "./permissions.js";
 import { recheckRequest } from "./request-credentials.js";
 import { requireRow } from "./row-creation.js";
 
@@ -65,9 +68,33 @@ export function savedRow(req: FastifyRequest, databaseId: string, rowId: string,
     // Even if the row is in the trash by then.
     (userId) => requireRow(db, userId, databaseId, rowId, "viewer", { includeTrashed: replayed }),
     ({ role }, userId) => {
-      const { row, related, people } = readRow(db, userId, databaseId, rowId, role);
-      return { row, related, people };
+      const canRead = canReadAs(db, userId);
+      const { row, related, people, properties } = readRow(db, userId, databaseId, rowId, role, canRead);
+      return { row, related, people, ...rowLinks(req, userId, databaseId, { row, properties }, canRead) };
     },
     { without: TABLE_WITHOUT, always: true },
   );
+}
+
+/**
+ * `links` beside a row, for its page in the browser: what stands in its link columns (`RowLinks`), so that the page needs
+ * neither the whole database nor a request for each link. Nothing where no kind of link is switched on, and nothing for a
+ * device, which has the rows in its copy. `properties` and `row` as this person gets them.
+ */
+export function rowLinks(
+  req: FastifyRequest,
+  userId: string,
+  databaseId: string,
+  { row, properties }: { row: Pick<DatabaseRow, "values">; properties: DatabaseProperty[] },
+  canRead: CanRead,
+): { links?: RowLinks } {
+  if (req.mobilePrincipal || !properties.some(isLinkColumn)) return {};
+  const { db } = req.server;
+  return {
+    links: {
+      rows: linkedRows(db, databaseId, canRead, linkedIds(properties, row.values)),
+      // A link is written on both rows: a role on this one alone isn't enough.
+      editable: atLeast(getPageRole(db, userId, databaseId), "editor"),
+    },
+  };
 }

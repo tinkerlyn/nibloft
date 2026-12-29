@@ -7,6 +7,30 @@ Switching one on adds its columns. A link set on one row shows on the other row 
 Turning a kind off deletes its columns and the links in them; the rows stay. Nibloft names the columns and says how many
 rows have such links before it does so. Deleting one of the two columns of a kind deletes the other as well.
 
+## Links on the page of a row
+
+In a database with one of these kinds, the page of a row has a section **Links** under its properties. It lists what the
+row is linked with, by kind: blocked by, blocks, duplicates, duplicated by, related, parent and sub-items. Each entry has
+the other row's key, title and status, and opens it; the cross beside it removes the link on both rows. The columns
+themselves aren't listed among the properties; tables show them as before.
+
+- **Link item** asks for the kind, then finds a row by its key (`WEB-12`) or a part of its title, twenty at a time. The
+  row itself and those it is already linked with in that kind aren't offered. If a link breaks a rule, such as a loop, Nibloft
+  says why and changes nothing.
+- With the keyboard, Enter takes what is marked: the item with the key you typed, else the first one found, else a new
+  item. For **Sub-item** and **Duplicated by**, where a linked item leaves its previous parent or original, Enter after a
+  title always makes a new item; to move an existing one, go to it with the arrow keys or click it.
+- **New item** makes a row with the title you typed and links it at once. It gets the project of the row you are on, if
+  the ID column numbers by project, and so its key. If the link is refused, no row is made. In a database whose IDs aren't
+  numbered by a project, the new row has only its title, the link and what the default template gives. It needs the
+  connection to the server, and isn't offered on the page of a row template. Existing rows can be linked in both cases;
+  a link made offline is sent later.
+- For **Duplicates**, you can set the status of the row you are on as well, to one of the category "done". Unless you
+  choose one, it stays as it is.
+- People who can only read the database see the links without a way to change them. Links to rows that you can't open
+  aren't shown, and nothing says that there are any.
+- On the iPad, the links are in their columns for now.
+
 ## Sub-items
 
 "Sub-items" adds a **Parent item** column and its twin, **Sub-items**. A row with a parent shows under it in tables,
@@ -15,12 +39,13 @@ them that is done, such as `1/3`. A row counts as done when its first status col
 without a status column, when its first checkbox is checked.
 
 - To make a row a sub-item, pick its parent in the "Parent item" cell, or add rows to a parent's "Sub-items" cell.
-  "Add a sub-item" in the row menu (right click or ⋮⋮) and on the row's page creates one directly.
+  "Add a sub-item" in the row menu (right click or ⋮⋮) creates one directly; on the row's page, type a title
+  and press Enter, or choose an existing row.
 - A row has one parent at most: given as the sub-item of another row, it leaves its previous parent. A row can't be
   placed inside its own sub-items.
 - With filters, a matching sub-item keeps its parents visible, greyed out, so you see where it belongs. Sorts apply
   among the sub-items of each parent.
-- A row opened as a page lists its sub-items with a progress bar, and a button to add one.
+- A row opened as a page lists its sub-items under "Links", with a progress bar and a button to add one.
 - Grouped tables, boards, lists, galleries and calendars show the rows flat. The two columns are ordinary
   relations: filters, rollups (for instance the share of sub-items done), formulas, exports and the API use them as
   any other relation.
@@ -165,6 +190,8 @@ locked.
   has no condition itself. If something differs from project to project, give the property the condition. If it differs
   by type, put the properties into a section and give the section the condition.
 - **"More"** is the last section. It holds every property in no section, and new columns.
+- **Links** between rows aren't in the list: their section has a fixed place under the properties. A condition can still
+  ask about them.
 - The button says how many items a change is for. **Back to standard** removes the arrangement and keeps all values.
 
 On the page, a line such as "2 hidden properties · show" opens what is hidden, for this visit. When the value that

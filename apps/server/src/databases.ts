@@ -70,6 +70,7 @@ import { effectivePolicy, workspaceScope } from "./policy.js";
 import { tidying } from "./row-changes.js";
 import type { PageMeta } from "./pages.js";
 import { currentLocale, t } from "@nibloft/shared";
+import { linkedRowOf, type LinkedRow } from "@nibloft/shared/link-kinds";
 import { conditionsOf, narrowDatabase } from "@nibloft/shared/narrow-database";
 import type { ShowWhen } from "@nibloft/shared/presentation";
 import { holdsOne } from "@nibloft/shared/property-meanings";
@@ -528,10 +529,12 @@ export function rowKeysFor(
  * The rows of a database whose title or present key (WEB-12) contains a text, as text filters compare it: the one with that
  * very title or key first, then those that begin with it, then in the order of the database. Null: this person can read none of it.
  * A row that the text is a key of comes first too, also a former key, as far as this person may know it (`findByKey`).
+ * `cell`: for a relation cell, without the rows it has, and each as links show it (`LinkedRow`).
  */
-export function findRows(db: DbLike, userId: string, databaseId: string, text: string): { rows: FoundRow[]; more: boolean } | null {
+export function findRows(db: DbLike, userId: string, databaseId: string, text: string, cell?: LinkedCell): { rows: FoundRow[]; more: boolean } | null {
   const access = databaseAccess(db, userId, databaseId);
   if (!access) return null;
+  const taken = new Set(cell && rowsNotToLink(db, userId, cell));
   const wanted = filterText(text);
   const canRead = canReadAs(db, userId);
   const readable = access.kind === "whole" ? undefined : [...access.rows.keys()];
@@ -542,8 +545,9 @@ export function findRows(db: DbLike, userId: string, databaseId: string, text: s
     .where(where)
     .orderBy(pages.position, pages.createdAt)
     // Without a text the first ones do.
-    .limit(wanted ? -1 : FOUND_ROWS + 1)
-    .all();
+    .limit(wanted ? -1 : FOUND_ROWS + 1 + taken.size)
+    .all()
+    .filter(({ id }) => !taken.has(id));
   const keysOf = rowKeysFor(db, databaseId, canRead, wanted ? readable : rows.map(({ id }) => id));
   const named = new Set(findByKey(db, userId, text, { databaseId }).map(({ id }) => id));
   const { rows: found, more } = searchRows(
@@ -554,7 +558,54 @@ export function findRows(db: DbLike, userId: string, databaseId: string, text: s
     }),
     wanted,
   );
-  return { rows: found.map(({ titleText: _title, keyText: _key, ...row }) => row), more };
+  if (!cell) return { rows: found.map(({ titleText: _title, keyText: _key, ...row }) => row), more };
+  const states = linkedRows(
+    db,
+    databaseId,
+    canRead,
+    found.map(({ id }) => id),
+  );
+  return { rows: found.flatMap(({ id }) => states.find((row) => row.id === id) ?? []), more };
+}
+
+/** The relation cell that rows are looked for: of this row, in this column. */
+export interface LinkedCell {
+  rowId: string;
+  propertyId: string;
+}
+
+/**
+ * What isn't offered for a cell: the rows it has, and the row itself where the column holds a kind of link. Nothing for a
+ * row that this person can't read, as for one that doesn't exist.
+ */
+function rowsNotToLink(db: DbLike, userId: string, { rowId, propertyId }: LinkedCell): string[] {
+  if (getPageRole(db, userId, rowId) === null) return [];
+  const cell = db
+    .select({ props: pages.props, config: databaseProperties.config })
+    .from(pages)
+    .innerJoin(databaseProperties, eq(databaseProperties.databaseId, pages.parentId))
+    .where(and(eq(pages.id, rowId), eq(databaseProperties.id, propertyId), eq(databaseProperties.type, "relation")))
+    .get();
+  if (!cell) return [];
+  const linked = ((cell.props ?? {}) as Record<string, CellValue>)[propertyId];
+  return [...(Array.isArray(linked) ? (linked as string[]) : []), ...(cell.config.role ? [rowId] : [])];
+}
+
+/**
+ * Rows of one database as links show them (`LinkedRow`), in its order: those of `ids` that this person may read. Key and
+ * status only from columns they are sent.
+ */
+export function linkedRows(db: DbLike, databaseId: string, canRead: CanRead, ids: string[]): LinkedRow[] {
+  if (!ids.length || !canRead(databaseId)) return [];
+  const all = listProperties(db, databaseId);
+  const rows = listRowPages(db, databaseId, { ids: ids.filter((id) => canRead.row(databaseId, id)) }).map((row) => toRow(row, all));
+  addKeys(db, all, rows, canRead);
+  let columns = all;
+  if (canRead.grants(databaseId) !== true) {
+    keepReadableRelations(db, all, rows, canRead);
+    columns = narrowRelated(db, databaseId, all, rows, canRead);
+  }
+  return rows.map((row) => linkedRowOf(columns, row));
 }
 
 /** Formulas that read the clock give another result as time passes. */

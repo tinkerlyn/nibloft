@@ -376,7 +376,11 @@ export interface CreatedRow {
 export const jsonRowType = (pageType: string | undefined): { pageType?: JsonPageType } =>
   pageType === "notebook" || pageType === "whiteboard" ? { pageType } : {};
 
-export function createRow(databaseId: string, { values = {}, pageType, ...body }: Partial<NewRowValues> = {}, idempotencyKey?: string) {
+export function createRow(
+  databaseId: string,
+  { values = {}, pageType, ...body }: Partial<NewRowValues> & { title?: string; after?: string } = {},
+  idempotencyKey?: string,
+) {
   return createJson<CreatedRow>(`/databases/${databaseId}/rows`, { ...body, values, ...jsonRowType(pageType) }, idempotencyKey);
 }
 

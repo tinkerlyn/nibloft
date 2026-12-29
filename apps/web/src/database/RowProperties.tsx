@@ -1,15 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  atLeast,
-  cellHasValue,
-  dependencyProps,
-  subItemProps,
-  type DatabaseData,
-  type DatabaseProperty,
-  type PropertiesView,
-  type SelectOption,
-} from "@nibloft/shared";
+import { atLeast, cellHasValue, type DatabaseData, type DatabaseProperty, type PropertiesView, type SelectOption } from "@nibloft/shared";
+import { isLinkColumn, linkedIds } from "@nibloft/shared/link-kinds";
 import { arrangePage } from "@nibloft/shared/page-arrangement";
 import { api } from "../lib/api";
 import { isLost } from "../lib/busy-read";
@@ -23,7 +15,7 @@ import { usePresentation } from "./presentation";
 import { HiddenProperties, PropertySections } from "./PropertySections";
 import { t } from "@nibloft/shared";
 import { ReadState } from "./ReadState";
-import { RowStructure } from "./subItems";
+import { RowLinks } from "./RowLinks";
 import { DatabasePluginWorkspace, usePluginResourceWorkspace } from "../plugins/resourceScope";
 import { useEditedProperty } from "./useEditedProperty";
 
@@ -52,11 +44,14 @@ export function RowProperties({
   rowId,
   locked = false,
   view = "all",
+  template = false,
 }: {
   databaseId: string;
   rowId: string;
   locked?: boolean;
   view?: PropertiesView;
+  /** A row template of the database, not one of its rows. */
+  template?: boolean;
 }) {
   const qc = useQueryClient();
   const workspaceId = usePluginResourceWorkspace(databaseId, true);
@@ -92,10 +87,19 @@ export function RowProperties({
   // Asked for along with the row: fields that are hidden aren't shown first.
   if (arrangement === undefined) return null;
   const { properties, row, role, people, related, rollupTargets } = data;
-  const wanted = (p: DatabaseProperty) => p.type !== "title" && (view === "all" || cellHasValue(p, row.values[p.id]));
+  // Links stand in a section of their own.
+  const linkColumns = new Set(properties.filter(isLinkColumn).map(({ id }) => id));
+  const wanted = (p: DatabaseProperty) => p.type !== "title" && !linkColumns.has(p.id) && (view === "all" || cellHasValue(p, row.values[p.id]));
   const byId = new Map(properties.map((p) => [p.id, p]));
   const arranged =
-    arrangement && arrangePage({ document: arrangement, properties, values: row.values, keep: edited && !edited.hidden ? edited.propertyId : null });
+    arrangement &&
+    arrangePage({
+      document: arrangement,
+      properties,
+      elsewhere: (id) => linkColumns.has(id),
+      values: row.values,
+      keep: edited && !edited.hidden ? edited.propertyId : null,
+    });
   // One that is being filled in among the hidden ones stays there until that is done, though it may show above by now.
   const heldBelow = edited?.hidden && !arranged?.hidden.some(({ propertyId }) => propertyId === edited.propertyId) ? edited.propertyId : null;
   const sections = arranged?.sections.flatMap((section) => {
@@ -108,6 +112,7 @@ export function RowProperties({
   const listed = properties.filter(wanted);
   // A row locked on its own keeps its cells too.
   const editable = atLeast(role, "editor") && !locked;
+  const showsLinks = !!data.links && ((data.links.editable && !locked) || linkedIds(properties, row.values).length > 0);
 
   const createOption =
     (prop: DatabaseProperty) =>
@@ -155,7 +160,7 @@ export function RowProperties({
     <DatabasePluginWorkspace.Provider value={workspaceId ?? null}>
       <div
         className={
-          (sections ? sections.length + hidden.length : listed.length)
+          showsLinks || (sections ? sections.length + hidden.length : listed.length)
             ? "mt-4 space-y-0.5 border-b border-neutral-200 pb-4 text-sm dark:border-neutral-800"
             : ""
         }
@@ -171,7 +176,7 @@ export function RowProperties({
         <HiddenProperties count={hidden.length} open={opened === rowId} onToggle={() => setOpened(opened === rowId ? null : rowId)}>
           {hidden.map((p) => line(p, true))}
         </HiddenProperties>
-        {(subItemProps(properties) || dependencyProps(properties)) && <RowStructure databaseId={databaseId} rowId={rowId} />}
+        {showsLinks && <RowLinks key={rowId} databaseId={databaseId} data={data} locked={locked} template={template} />}
       </div>
     </DatabasePluginWorkspace.Provider>
   );

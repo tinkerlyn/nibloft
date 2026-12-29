@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { keepPreviousData, queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, FileText, Target } from "lucide-react";
 import {
   FILTER_MAX_ROWS,
@@ -14,31 +14,11 @@ import {
   type FoundRow,
   type ViewFilter,
 } from "@nibloft/shared";
-import { api } from "../lib/api";
 import { RowGlyph } from "../lib/icons";
 import { pageTitle } from "../lib/tree";
 import { rowName } from "./Filters";
 import { dbKey } from "./hooks";
-
-/** Rows of the related database by their title, some at a time: it can be large. Asked again only when it is opened. */
-const foundRows = (databaseId: string, q: string) =>
-  queryOptions({
-    queryKey: ["row-search", databaseId, q] as const,
-    queryFn: ({ signal }) => api<{ rows: FoundRow[]; more: boolean }>(`/databases/${databaseId}/rows/search?${new URLSearchParams({ q })}`, { signal }),
-    staleTime: 0,
-    gcTime: 60_000,
-    refetchOnWindowFocus: false,
-    retry: false,
-  });
-
-function useSettled(text: string) {
-  const [settled, setSettled] = useState(text);
-  useEffect(() => {
-    const timer = setTimeout(() => setSettled(text), 200);
-    return () => clearTimeout(timer);
-  }, [text]);
-  return settled;
-}
+import { foundRows, useSettled } from "./rowSearch";
 
 const choice = "flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left hover:bg-neutral-100 disabled:opacity-50 dark:hover:bg-neutral-800";
 

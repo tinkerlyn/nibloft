@@ -15,7 +15,7 @@ let kept = new Map<string, Slots>();
 let drawn = new Set<string>();
 let here: Slots | null = null;
 let stale = false;
-let effects: (() => void)[] = [];
+let effects: (() => unknown)[] = [];
 
 function slot<T>(first: () => T): { get: T; set: (value: T) => void } {
   const slots = here!;
@@ -24,7 +24,7 @@ function slot<T>(first: () => T): { get: T; set: (value: T) => void } {
   return { get: slots.values[at] as T, set: (value) => void (slots.values[at] = value) };
 }
 const start = <T>(initial: T | (() => T)) => (typeof initial === "function" ? (initial as () => T)() : initial);
-const useEffect = (run: () => void, deps?: unknown[]) => {
+const useEffect = (run: () => unknown, deps?: unknown[]) => {
   const last = slot<unknown[] | undefined>(() => undefined);
   if (last.get && deps && deps.every((value, at) => Object.is(value, last.get![at]))) return;
   last.set(deps ?? []);
@@ -50,6 +50,10 @@ export const reactHooks = {
   useId: () => slot(() => `id${kept.size}`).get,
   useEffect,
   useLayoutEffect: useEffect,
+  useEffectEvent: <T>(run: T) => run,
+  useCallback: <T>(run: T) => run,
+  useContext: <T>(context: unknown) => (context as { _currentValue: T })._currentValue,
+  useSyncExternalStore: <T>(_subscribe: unknown, get: () => T) => get(),
 };
 
 function expand(node: ReactNode, path: string): Item[] {
@@ -83,7 +87,11 @@ export function draw(node: ReactNode): Item[] {
     const items = expand(node, "");
     for (const name of [...kept.keys()]) if (!drawn.has(name)) kept.delete(name);
     if (stale) continue;
-    for (const run of effects) run();
+    for (const run of effects) {
+      const end = run();
+      // React calls it when the component goes, and a page where that fails goes blank.
+      if (end !== undefined && typeof end !== "function") throw new Error("An effect answers with something that is no clean-up.");
+    }
     if (!stale) return items;
   }
   throw new Error("It never stops drawing.");

@@ -92,7 +92,10 @@ export function PagePage({ id: given }: { id?: string }) {
   const page = usePage(id, true, PAGE_VIEW);
   // The code of a drawing or a PDF comes along with the page, not after it.
   useEffect(() => void preloadSurface(knownPage(qc, id)?.pageType), [qc, id]);
-  useOpenResource(id, page.data?.breadcrumb?.map((above) => above.id));
+  useOpenResource(
+    id,
+    page.data?.breadcrumb?.map((above) => above.id),
+  );
   const unavailable = page.isError && page.error instanceof ApiError && [401, 403, 404].includes(page.error.status);
   useWorkspacePolicy(unavailable ? undefined : page.data?.workspaceId);
   useVisit(page.data && !unavailable && !page.data.home && page.data.kind !== "block" ? page.data.id : undefined);
@@ -102,7 +105,11 @@ export function PagePage({ id: given }: { id?: string }) {
   if (wait !== last) setLast(wait);
   if (page.isLoading) return <PageSkeleton page={knownPage(qc, id)} />;
   if (page.error instanceof ApiError && page.error.code === "offline_access_locked") {
-    return <p className="p-6 text-sm text-neutral-500" role="status">{offlineAccessMessage()}</p>;
+    return (
+      <p className="p-6 text-sm text-neutral-500" role="status">
+        {offlineAccessMessage()}
+      </p>
+    );
   }
   // An open page put in the trash or no longer shared stops loading, and shows as one that can't be opened. One already
   // shown stays when only a refetch failed (the network).
@@ -148,15 +155,19 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
   const navigate = useNavigate();
   const cancelTitleSave = useRef(() => {});
   const pendingTitle = useRef<string | undefined>(undefined);
-  useEffect(() => subscribeAuthorizationFence(() => {
-    cancelTitleSave.current();
-    const title = pendingTitle.current;
-    pendingTitle.current = undefined;
-    if (title === undefined) return;
-    if (user) parkPageEdit(user.id, `/pages/${page.id}`, { title });
-    // Kept for the unlock: the field, still open on a locked page, follows the stored title again.
-    titleSettled(title, false);
-  }, page.id), [page.id, titleSettled, user]);
+  useEffect(
+    () =>
+      subscribeAuthorizationFence(() => {
+        cancelTitleSave.current();
+        const title = pendingTitle.current;
+        pendingTitle.current = undefined;
+        if (title === undefined) return;
+        if (user) parkPageEdit(user.id, `/pages/${page.id}`, { title });
+        // Kept for the unlock: the field, still open on a locked page, follows the stored title again.
+        titleSettled(title, false);
+      }, page.id),
+    [page.id, titleSettled, user],
+  );
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const inference = usePageInference(page, menu, () => setMenu(null));
@@ -392,7 +403,9 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
         )}
         {page.kind === "database" && <DatabaseIntro page={page} canEdit={canEdit} onSave={(description) => save({ description })} />}
         {page.template && <TemplateBanner page={page} canEdit={canEdit} />}
-        {page.kind === "row" && page.parentId && <RowProperties databaseId={page.parentId} rowId={page.id} locked={page.locked} view={page.propertiesView} />}
+        {page.kind === "row" && page.parentId && (
+          <RowProperties databaseId={page.parentId} rowId={page.id} locked={page.locked} view={page.propertiesView} template={page.template} />
+        )}
         {((offerTemplates && (empty || blank)) || galleryAccount) && (
           <TemplatePicker
             page={page}
@@ -594,9 +607,18 @@ function usePalette(
   const typed = useTypedCreation();
   useRegisterActions(() => {
     const icons = {
-      "page:subpage": FilePlus, "page:share": Share2, "page:favorite": Star, "page:comments": MessageSquare,
-      "page:history": History, "page:lock": page.locked ? LockOpen : Lock, "page:full-width": MoveHorizontal,
-      "page:duplicate": Copy, "page:move": CornerUpRight, "page:copy-link": Link2, "page:export": Download, "page:print": Printer,
+      "page:subpage": FilePlus,
+      "page:share": Share2,
+      "page:favorite": Star,
+      "page:comments": MessageSquare,
+      "page:history": History,
+      "page:lock": page.locked ? LockOpen : Lock,
+      "page:full-width": MoveHorizontal,
+      "page:duplicate": Copy,
+      "page:move": CornerUpRight,
+      "page:copy-link": Link2,
+      "page:export": Download,
+      "page:print": Printer,
     };
     const run = {
       "page:subpage": async () => {
@@ -604,10 +626,17 @@ function usePalette(
         await refresh();
         navigate(`/page/${res.page.id}`);
       },
-      "page:share": ui.share, "page:favorite": actions.toggleFavorite, "page:comments": ui.comments,
-      "page:history": ui.history, "page:lock": ui.lock, "page:full-width": () => ui.fullWidth(!page.fullWidth),
-      "page:duplicate": actions.duplicate, "page:move": ui.move, "page:copy-link": actions.copyLink,
-      "page:export": actions.exportMarkdown, "page:print": ui.print,
+      "page:share": ui.share,
+      "page:favorite": actions.toggleFavorite,
+      "page:comments": ui.comments,
+      "page:history": ui.history,
+      "page:lock": ui.lock,
+      "page:full-width": () => ui.fullWidth(!page.fullWidth),
+      "page:duplicate": actions.duplicate,
+      "page:move": ui.move,
+      "page:copy-link": actions.copyLink,
+      "page:export": actions.exportMarkdown,
+      "page:print": ui.print,
     };
     return documentPalette(t, page, { starred: actions.starred, types: typed.types, documentBody: hasDocumentBody(page) }).map((action) => {
       const Icon = icons[action.id as keyof typeof icons];
