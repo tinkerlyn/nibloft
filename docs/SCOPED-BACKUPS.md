@@ -55,7 +55,8 @@ Which relation gives access to the rows of a database (`access_columns`, not in 
 archive either: an imported database, like a copied one, gives access through none.
 
 The record of who changed which cell of a database row, and when, is not in the archive: it names people and rows of
-other spaces. Rows made by an import start with a record of their own. A backup of the instance has it.
+other spaces. Nor are the events made from it for whatever reacts to a change. Rows made by an import start with a record of
+their own. A backup of the instance has both.
 
 ## Who can refuse it
 

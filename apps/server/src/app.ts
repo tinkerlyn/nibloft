@@ -68,6 +68,8 @@ import { scimRoutes } from "./routes/scim.js";
 import { createUpdates, currentVersion, type Updates } from "./updates.js";
 import { updateRoutes } from "./routes/updates.js";
 import { whatsNewRoutes } from "./routes/whats-new.js";
+import { createEventDelivery, type EventDelivery } from "./event-delivery.js";
+import { eventDeliveryRoutes } from "./routes/event-deliveries.js";
 import { createLiveEvents, liveEventRoutes, type LiveEvents } from "./events.js";
 import { startSurfaceMaintenance } from "./surface-maintenance.js";
 import { surfaceRoutes } from "./routes/surfaces.js";
@@ -141,6 +143,7 @@ declare module "fastify" {
     sso: Sso;
     updates: Updates;
     liveEvents: LiveEvents;
+    eventDelivery: EventDelivery;
     reads: DatabaseReads;
     coverSearch: CoverSearch;
   }
@@ -377,6 +380,11 @@ export async function buildApp(opts: {
   app.addHook("onClose", async () => backupRunner.stop());
   const stopSurfaceMaintenance = startSurfaceMaintenance(opts.db, app.log);
   app.addHook("onClose", async () => stopSurfaceMaintenance());
+  // Hands changes to what reacts to them (event-handlers.ts).
+  const eventDelivery = createEventDelivery(opts.db, app.log);
+  app.decorate("eventDelivery", eventDelivery);
+  app.addHook("onReady", async () => eventDelivery.start());
+  app.addHook("onClose", async () => eventDelivery.stop());
   // Tells open tabs when the page tree or surface changes.
   const liveEvents = createLiveEvents(opts.db, app.log);
   app.decorate("liveEvents", liveEvents);
@@ -648,6 +656,7 @@ export async function buildApp(opts: {
   await app.register(groupAdminRoutes, { prefix: "/api/admin/groups" });
   await app.register(groupRoutes, { prefix: "/api/groups" });
   await app.register(auditRoutes, { prefix: "/api/admin/audit" });
+  await app.register(eventDeliveryRoutes, { prefix: "/api/admin/event-deliveries" });
   await app.register(machineKeyAdminRoutes, { prefix: "/api/admin/machine-keys" });
   const ai = opts.config.aiProvider && createAiService(app, opts.config.aiProvider, opts.config.appSecret, opts.aiTransport, opts.aiClock);
   if (ai) app.addHook("onClose", async () => ai.close());

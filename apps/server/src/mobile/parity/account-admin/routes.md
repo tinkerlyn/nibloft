@@ -356,6 +356,10 @@ The owning area names the device contract, where one exists. For outside routes,
 | `GET`, `HEAD` | `/api/admin/machine-keys/audit` | Outside device scope | Legacy route policy | — | Administrator browser session for key activity. |
 | `POST` | `/api/admin/machine-keys/:id/rotate` | Outside device scope | Legacy route policy | — | Administrator browser session for key rotation. |
 | `DELETE` | `/api/admin/machine-keys/:id` | Outside device scope | Legacy route policy | — | Administrator browser session for key revocation. |
+| `GET`, `HEAD` | `/api/admin/event-deliveries` | Outside device scope | Legacy route policy | — | Administrator browser session for the list of reactions given up. |
+| `HEAD` | `/api/admin/event-deliveries/` | Outside device scope | Legacy route policy | — | Generated HEAD alias for that list. |
+| `POST` | `/api/admin/event-deliveries/:id/retry` | Outside device scope | Legacy route policy | — | Administrator browser session for trying one again. |
+| `DELETE` | `/api/admin/event-deliveries/:id` | Outside device scope | Legacy route policy | — | Administrator browser session for dismissing one. |
 | `GET`, `HEAD` | `/api/machine/v1/instance` | Outside device scope | Legacy route policy | — | Machine key identifies the instance and its own grant. |
 | `DELETE` | `/api/machine/v1/key` | Outside device scope | Legacy route policy | — | Machine key revokes itself. |
 | `GET`, `HEAD` | `/api/machine/v1/instance/policy` | Outside device scope | Legacy route policy | — | Instance-scoped machine policy read. |

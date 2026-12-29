@@ -224,7 +224,8 @@ it means for a row is worked out by `arrangePage` in the shared package, for the
 Every change of a row is written down in `row_changes`: who, when, by which way, and each cell before and after (of long
 texts only the length). Whoever starts a write wraps it in `recordChanges` (`row-changes.ts`) and says who does it and
 by what (`change-context.ts`); triggers catch what was not announced. Nobody is shown it yet. It is read only through
-`row-change-log.ts`, which checks access to each row.
+`row-change-log.ts`, which checks access to each row. If something wants to react to the change, an event is written with
+it: see [Work that runs by itself](#work-that-runs-by-itself).
 
 Keys per project, page layouts, events and rights on single rows are being added in many steps. The formats those steps
 share, and the order in which they change, are in [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md) (work in progress).
@@ -234,7 +235,13 @@ The schema changes through Drizzle migrations (`apps/server/migrations/`), gener
 
 ## Work that runs by itself
 
-No queue: timers in the server process, each reading what is due from the database, so that a restart loses nothing.
+Timers in the server process, each reading what is due from the database, so that a restart loses nothing.
+
+What reacts to a change is a handler of events. It is asked in the transaction of the change; if it wants it, an event is
+written (`event-handlers.ts`), and a worker delivers it afterwards, again after a failure or a restart
+(`event-delivery.ts`). What it changes in Nibloft it changes once, what follows from it is counted so that no loop goes on
+(`event-depth.ts`), and a person is told only what they may read at that moment (`event-readers.ts`). How to write one: [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md#writing-a-handler). There is no
+handler yet: automations and notices still have their own ways, below.
 
 | What | Where |
 | --- | --- |
@@ -245,6 +252,7 @@ No queue: timers in the server process, each reading what is due from the databa
 | Automatic backups | `backups.ts` |
 | Old lines of the activity log, expired sessions, old tombstones of annotations | `audit.ts`, `auth/sessions.ts`, `annotations.ts` (hourly, from `index.ts`) |
 | Old changes of rows, in spaces with a history limit | `row-change-log.ts` (hourly, from `index.ts`) |
+| Events that were delivered (14 days) or given up (90 days) | `event-delivery.ts` (hourly, from `index.ts`) |
 | Plugins' scheduled tasks | `plugins.ts` |
 
 A button's steps run as the person who clicks it (for a public form, as the author of its link), and name only the
@@ -387,6 +395,7 @@ Vitest prints the location of the retained directory.
 | typed bodies and the drawing protocol | `apps/server/src/page-types.ts`, `apps/web/src/page-types/`, [Surface sync](SURFACE_SYNC.md) |
 | annotations of files, the reader's sync | `apps/server/src/annotations.ts`, `packages/shared/src/annotations.ts`, [READER.md](READER.md) |
 | a database view or cell | `apps/web/src/database/`, `packages/shared/src/views.ts` |
+| what reacts to a change | [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md#writing-a-handler), then `apps/server/src/event-handlers.ts` |
 | a format of the tracker work | [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md) first, then its file in `packages/shared/src/` |
 | the instance's options | `packages/shared/src/settings.ts`, `apps/server/src/settings.ts` |
 | security headers, proxies, rate limits | `apps/server/src/app.ts`, `apps/server/src/config.ts` |

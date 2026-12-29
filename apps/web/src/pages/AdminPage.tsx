@@ -32,6 +32,7 @@ import { PageTypesAdmin } from "./PageTypesAdmin";
 import { GuestsAdmin } from "./GuestsAdmin";
 import { GroupsAdmin } from "./GroupsAdmin";
 import { AuditLogAdmin } from "./AuditLogAdmin";
+import { EventDeliveriesAdmin } from "./EventDeliveriesAdmin";
 import { InviteAdmin } from "./InviteAdmin";
 import { MachineKeysAdmin } from "./MachineKeysAdmin";
 import { SetupAssistantCard } from "./SetupAssistant";
@@ -111,7 +112,12 @@ function AdminSection({ id }: { id: string }) {
     case "machine-keys":
       return <MachineKeysAdmin />;
     case "activity":
-      return <AuditLogAdmin />;
+      return (
+        <>
+          <EventDeliveriesAdmin />
+          <AuditLogAdmin />
+        </>
+      );
     case "plugins":
       return <PluginsAdmin />;
     default:

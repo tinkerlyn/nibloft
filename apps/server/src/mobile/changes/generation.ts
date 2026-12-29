@@ -5,6 +5,7 @@ import type Database from "better-sqlite3";
 import type { MobileCatalogClock } from "@nibloft/shared";
 import { z } from "zod";
 import type { Db } from "../../db/index.js";
+import { giveUpOutsideDeliveries } from "../../event-handlers.js";
 import { personalSequence } from "../personal/generation.js";
 
 const sequence = z.string().regex(/^(0|[1-9]\d{0,18})$/);
@@ -118,6 +119,8 @@ export function startMobileGeneration(sqlite: Database.Database, dbFile: string)
         .prepare("UPDATE sync_instance SET incarnation = ?, rotated_at = ?, rotate_on_start = 0 WHERE id = 1 AND (rotate_on_start = 1 OR ? = 1)")
         .run(randomBytes(16).toString("hex"), Date.now(), Number(rollback || process.env.NIBLOFT_ROTATE_SYNC_INCARNATION === "1"));
       if (file && !seen) sqlite.prepare("UPDATE sync_instance SET mobile_checkpoint_seen = 1 WHERE id = 1").run();
+      // The database is an earlier one than was served last: a restored backup.
+      if (changes) giveUpOutsideDeliveries(sqlite);
       if (changes) return save({ ...current, incarnation: clock.get()!.incarnation });
       if (previous && previous !== "unreadable") {
         if (previous.seq === current.seq && additionalCounters.every((key) => current[key] === undefined || (previous[key] ?? "0") === current[key])) {

@@ -319,6 +319,11 @@ before the first checkpoint. Verify that the authenticated `GET /api/capabilitie
 `surfaceSync.incarnation`. Remove the variable from the service configuration and resume client access after
 startup succeeds. Leaving it set rotates the incarnation on every boot.
 
+At the same start, whatever was still waiting to be sent out of Nibloft when the backup was made (such as web requests that follow a
+change) is given up instead of sent, because it may have gone out since. That happens only with the rotation, so an older
+database put back without the variable may send it again. What was given up is listed in **Administration › Activity log**, where
+each can be tried again or dismissed. Nothing uses this yet.
+
 The rotation also gives every team a new `ETag` in the machine API and ends open approvals of new members. What became of
 earlier approvals is only known if they were used before the backup. Without the rotation, a restored copy can report an
 approval as unused that was used after the backup was made. See [Approval of new members](API.md#approval-of-new-members).
