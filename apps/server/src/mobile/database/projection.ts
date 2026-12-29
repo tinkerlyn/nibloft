@@ -393,10 +393,13 @@ export function projectDatabase(
   // The rows that filters and conditions name, and the page the views lie on if a relation can name it, for their titles. A slice doesn't send them: `projectDelta` leaves a change of one to the whole.
   if (!slice) {
     const numbers = new Map<string, { column: DatabaseProperty; number: CellValue }>();
-    const named = Object.entries(
-      namedInFilters(db, properties, views, canRead, result.related, owner?.pageId, conditions, (id, column, number) => numbers.set(id, { column, number })),
-    );
+    const keepNumber = (id: string, column: DatabaseProperty, number: CellValue) => numbers.set(id, { column, number });
+    const byFilters = namedInFilters(db, properties, views, canRead, result.related, owner?.pageId, [], keepNumber);
+    const named = Object.entries(byFilters);
     if (relatedCount + named.length > MAX_ROWS) tooLarge();
+    // The conditions hold by the ids alone: where there is no room for the titles, the copy goes without them.
+    const byConditions = Object.entries(namedInFilters(db, properties, [], canRead, { ...result.related, ...byFilters }, undefined, conditions, keepNumber));
+    if (relatedCount + named.length + byConditions.length <= MAX_ROWS) named.push(...byConditions);
     for (const [id, { keys, ...label }] of named) {
       relatedDetails.set(id, { shape: "[]" });
       const numbered = numbers.get(id);

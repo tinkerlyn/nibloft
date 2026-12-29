@@ -5,6 +5,7 @@ import { eq } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { databasePresentations, databaseViews } from "../src/db/schema.js";
+import { MAX_ROWS } from "../src/mobile/database/limits.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { collect, deviceDatabase, responsePage } from "./mobile-database-fixture.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
@@ -148,6 +149,30 @@ it("sends the names of what conditions name: of the rows the person can read, an
   ok(await owner.patch(`/api/pages/${made.secret}`, { title: "Renamed" }));
   const { changes } = responsePage(await read("changes", { databaseId: made.db }, whole.page.cursor));
   expect(changes.flatMap((change) => (change.op === "upsert" && change.frame.type === "relatedRow" ? [change.frame.label.title] : []))).toEqual(["Renamed"]);
+});
+
+it("goes without the names of what conditions name where they would make the copy too large, and has them when there is room", async () => {
+  const { workspaceId } = made;
+  const projects = ok(await owner.get(`/api/databases/${made.db}`)).database.properties.find((p: { id: string }) => p.id === made.project).config.databaseId;
+  const insert = app.db.$client.prepare(
+    "INSERT INTO pages (id, workspace_id, parent_id, kind, title, props, position, created_at, updated_at) VALUES (?, ?, ?, 'row', ?, '{}', ?, ?, ?)",
+  );
+  const date = Date.now();
+  const linked = Array.from({ length: MAX_ROWS - 1 }, () => randomUUID());
+  app.db.$client.transaction(() => linked.forEach((id, i) => insert.run(id, workspaceId, projects, `Project ${i}`, 100 + i, date, date)))();
+  const link = (ids: string[]) => app.db.$client.prepare("UPDATE pages SET props = ? WHERE id = ?").run(JSON.stringify({ [made.project]: ids }), made.item);
+  // As many linked rows as a copy may have, and a condition that names one more.
+  link([made.open, ...linked]);
+  const document = shownFor(made.secret);
+  ok(await browser(0, document));
+  const copy = async () => {
+    const { frames } = await collect(deviceDatabase(app, headers), { databaseId: made.db });
+    const related = [...frames.values()].flatMap((frame) => (frame.type === "relatedRow" ? [frame.raw.id] : []));
+    return { document: (frameOf(frames) as { document: unknown }).document, count: related.length, named: related.includes(made.secret) };
+  };
+  expect(await copy()).toEqual({ document, count: MAX_ROWS, named: false });
+  link(linked);
+  expect(await copy()).toEqual({ document, count: MAX_ROWS, named: true });
 });
 
 it("gives somebody with one row their part, and nothing at all when a hidden part changes", async () => {
