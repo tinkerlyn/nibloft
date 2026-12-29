@@ -36,6 +36,8 @@ export interface PartReader {
   person(id: string): boolean;
   /** Whether they can open a database. */
   database(id: string): boolean;
+  /** Whether they may be told of what a condition names whose column is gone, or can't control anything any more. */
+  gone(id: string): boolean;
 }
 
 const optionsOf = (property: DatabaseProperty): readonly SelectOption[] => property.config.options ?? [];
@@ -68,13 +70,15 @@ export function namedInPart({ properties, document }: Pick<DatabasePart, "proper
  * The options of a database for somebody who may read all of its rows, and not every project that an option is offered for. One
  * that is offered only for what they can't read is left out, unless a row has it: then it comes without its condition. Any
  * other names only what they can read. `used`: the options in the cells of all rows they get. `knows`: whether they may be told
- * of a row or person that a condition names. The same columns are given back when nothing is kept from them.
+ * of a row or person that a condition names; without a column when that is gone or can't control anything any more: the option
+ * is offered everywhere then, to those who knew of it before. The same columns are given back when nothing is kept from them.
  */
 export function readableOptions(
   properties: DatabaseProperty[],
-  knows: (column: DatabaseProperty, id: string) => boolean,
+  knows: (column: DatabaseProperty | null, id: string) => boolean,
   used: (propertyId: string) => ReadonlySet<string>,
 ): DatabaseProperty[] {
+  if (!properties.some(hasConditions)) return properties;
   const byId = new Map(properties.map((property) => [property.id, property]));
   const settled = new Map<string, { sent: SelectOption[]; hidden: Set<string>; changed: boolean }>();
   const settle = (property: DatabaseProperty) => {
@@ -87,7 +91,7 @@ export function readableOptions(
     for (const option of optionsOf(property)) {
       const { when, ...rest } = option;
       const column = when && byId.get(when.propertyId);
-      const ids = !column || !canControl(column.type) ? null : when!.isAnyOf.filter((id) => isTold(column, id));
+      const ids = when?.isAnyOf.filter((id) => isTold(column, id));
       if (!ids || ids.length === when!.isAnyOf.length) {
         result.sent.push(option);
         continue;
@@ -99,7 +103,8 @@ export function readableOptions(
     }
     return result;
   };
-  const isTold = (column: DatabaseProperty, id: string) => {
+  const isTold = (column: DatabaseProperty | undefined, id: string) => {
+    if (!column || !canControl(column.type)) return knows(null, id);
     if (column.type === "relation" || column.type === "person") return knows(column, id);
     return column.type === "checkbox" || !settle(column).hidden.has(id);
   };
@@ -165,6 +170,11 @@ export function narrowDatabase({ properties, document, rows, choosing }: Databas
   };
 
   const holds = (when: ShowWhen | undefined, cells: Cells) => !when || conditionHolds(when, byId.get(when.propertyId)?.type, cells, true);
+  /** An option whose limit ended with its column is for every row, but not for those who couldn't be told of it before. */
+  const endedUnseen = (when: ShowWhen | undefined) => {
+    const type = when && byId.get(when.propertyId)?.type;
+    return !!when && !(type && canControl(type)) && !when.isAnyOf.some((id) => reader.gone(id));
+  };
   /** The rows they may change for which something with this condition is meant. */
   const meantFor = (when: ShowWhen | undefined) => choosing.filter((cells) => holds(when, cells));
   /** Meant for something they can't read, it has no condition for them: they would not find it otherwise. */
@@ -182,8 +192,9 @@ export function narrowDatabase({ properties, document, rows, choosing }: Databas
     for (const option of optionsOf(property)) {
       const { when, ...rest } = option;
       const seen = when && visible(when);
-      if (!used.has(option.id) && !meantFor(when).length) {
-        if (seen === null) hidden.add(option.id);
+      const unseen = endedUnseen(when);
+      if (!used.has(option.id) && (unseen || !meantFor(when).length)) {
+        if (seen === null || unseen) hidden.add(option.id);
         continue;
       }
       const conditional = when && seen && findable(when, seen);

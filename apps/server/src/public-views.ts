@@ -664,11 +664,12 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
   type Cells = { values: DatabaseRow["values"] }[];
   /**
    * Whether a visitor may get to know an option that no row has: one for some rows only is told of where they can read a row
-   * that it is offered for. `all`: the columns of its database.
+   * that it is offered for. Where the column is gone that said so, nobody can tell. `all`: the columns of its database.
    */
   const isTold = ({ when }: SelectOption, all: DatabaseProperty[], rows: Cells): boolean => {
-    const column = when && all.find((p) => p.id === when.propertyId);
-    if (!column || !canControl(column.type)) return true;
+    if (!when) return true;
+    const column = all.find((p) => p.id === when.propertyId);
+    if (!column || !canControl(column.type)) return false;
     const { databaseId } = column.config;
     if (column.type === "relation") return !!databaseId && canRead(databaseId) && when.isAnyOf.some((id) => canRead.row(databaseId, id));
     const values = valuesIn(rows, column.id);

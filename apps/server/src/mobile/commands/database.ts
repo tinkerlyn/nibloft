@@ -1,4 +1,5 @@
 import {
+  hasConditions,
   hasOptions,
   buttonConfigSchema,
   mergeButtonForm,
@@ -11,6 +12,7 @@ import {
   viewConfigSchema,
   type MobileDatabaseCommand,
   type MobileCommandTarget,
+  type DatabaseProperty,
   type MobileDatabasePropertyRevisions,
   type SelectOption,
   type updatePropertyInput,
@@ -33,7 +35,18 @@ import {
   writePropertyDefinition,
 } from "../../database-mutations.js";
 import { rowSnapshot } from "../../automations.js";
-import { canReadAs, columnAsSent, getRowPage, listProperties, liveRowOf, readableGroups, toViewInfo, viewScope } from "../../databases.js";
+import {
+  canReadAs,
+  columnAsSent,
+  getRowPage,
+  listProperties,
+  liveRowOf,
+  readableColumns,
+  readableGroups,
+  toProperty,
+  toViewInfo,
+  viewScope,
+} from "../../databases.js";
 import type { DbLike } from "../../db/index.js";
 import { databaseProperties, databaseViews, pages } from "../../db/schema.js";
 import { HttpError, notFound } from "../../http.js";
@@ -125,10 +138,12 @@ function ownCells(tx: DbLike, sessionId: string, propertyId: string, seen: numbe
   );
 }
 
-function propertyState({ tx, actor, revisions }: StateContext, target: Scoped) {
-  const row = propertyRow(tx, target);
+/** `sent`: the columns as the device's copy has them, when they are known already. */
+function propertyState({ tx, actor, revisions }: StateContext, target: Scoped, sent?: ReadonlyMap<string, DatabaseProperty>) {
+  const row = sent ? undefined : propertyRow(tx, target);
+  const stored = row && toProperty(row);
   // As the device's copy has it, for what it saw and what it takes away.
-  const property = row && columnAsSent(tx, actor.userId, target.databaseId, target.id);
+  const property = sent?.get(target.id) ?? (stored && hasConditions(stored) ? columnAsSent(tx, actor.userId, target.databaseId, target.id) : stored);
   const versions = (id: string) =>
     tx.get<{ identity: number; definition: number; cells: number; epoch: number }>(sql`
       SELECT identity, definition, cells, type_epoch AS epoch FROM mobile_database_property_versions WHERE property_id = ${id}
@@ -196,11 +211,12 @@ export function propertyRevisions(ctx: StateContext, databaseId: string): Mobile
   const properties = listProperties(ctx.tx, databaseId, MAX_PROPERTIES + 1);
   // Commands refuse a database with more columns than this too.
   if (properties.length > MAX_PROPERTIES) return;
+  const sent = new Map(readableColumns(ctx.tx, databaseId, properties, canReadAs(ctx.tx, ctx.actor.userId)).map((property) => [property.id, property]));
   return {
     order: orderState(ctx, databaseId).snapshot().fields.order!.revision,
     properties: Object.fromEntries(
       properties.map(({ id }) => {
-        const { fields } = propertyState(ctx, { id, databaseId }).snapshot();
+        const { fields } = propertyState(ctx, { id, databaseId }, sent).snapshot();
         return [id, { property: fields.property!.revision, cells: fields.cells!.revision }];
       }),
     ),

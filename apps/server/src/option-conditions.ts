@@ -1,11 +1,14 @@
-import { columnsBehindOptions, t, type DatabaseProperty, type optionInput, type SelectOption } from "@nibloft/shared";
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { columnsBehindOptions, hasOptions, t, type DatabaseProperty, type optionInput, type SelectOption } from "@nibloft/shared";
 import { withUnsentOptions } from "@nibloft/shared/narrow-database";
 import { canControl } from "@nibloft/shared/show-when";
-import { and, inArray } from "drizzle-orm";
+import type { ShowWhen } from "@nibloft/shared/presentation";
+import { and, eq, inArray } from "drizzle-orm";
 import type { z } from "zod";
-import { canReadAs, liveRowOf, readableColumns } from "./databases.js";
+import { canReadAs, listProperties, liveRowOf, readableColumns } from "./databases.js";
 import type { DbLike } from "./db/index.js";
-import { pages } from "./db/schema.js";
+import { databaseProperties, pages } from "./db/schema.js";
 import { HttpError } from "./http.js";
 import { pageReader } from "./permissions.js";
 import { assertChoosablePeople } from "./person-cells.js";
@@ -42,7 +45,8 @@ const refuseCondition = () => new HttpError(400, "bad_option_condition", t("erro
 
 /**
  * The options of a column to store, from those somebody saved. What they weren't sent stays (`withUnsentOptions`). Only what a
- * condition newly names is judged: a project or column deleted since stays in it, and the column must still save.
+ * condition newly names is judged, against the conditions they were sent: a project or column deleted since stays in it, and the
+ * column must still save.
  */
 export function optionsToStore(
   db: DbLike,
@@ -56,12 +60,14 @@ export function optionsToStore(
   if (!stored.some(({ when }) => when) && !saved.some(({ when }) => when)) return saved.map(({ when: _, ...option }) => option);
   const canRead = canReadAs(db, userId);
   const readable = readableColumns(db, databaseId, properties, canRead);
-  const options = withUnsentOptions(stored, readable.find((p) => p.id === prop.id)?.config.options ?? [], saved);
+  const sent = readable.find((p) => p.id === prop.id)?.config.options ?? [];
+  const options = withUnsentOptions(stored, sent, saved);
   if (options.length > 500) throw refuseCondition();
 
-  const known = new Set(stored.flatMap(({ when }) => (when ? [when.propertyId, ...when.isAnyOf.map((id) => `${when.propertyId} ${id}`)] : [])));
+  // As they were sent and saved it: what else is stored gets the answer that something made up gets.
+  const known = new Set(sent.flatMap(({ when }) => (when ? [when.propertyId, ...when.isAnyOf.map((id) => `${when.propertyId} ${id}`)] : [])));
   const added = new Map<string, Set<string>>();
-  for (const { when } of options) {
+  for (const { when } of saved) {
     if (!when) continue;
     const ids = added.get(when.propertyId) ?? new Set();
     if (!known.has(when.propertyId)) added.set(when.propertyId, ids);
@@ -73,7 +79,46 @@ export function optionsToStore(
     if (!column || !canControl(column.type) || id === prop.id || columnsBehindOptions(properties, id).has(prop.id)) throw refuseCondition();
     const ids = [...values];
     checkConditionValues(db, userId, databaseId, column, ids, refuseCondition);
-    if (!ids.every((value) => (column.type !== "relation" && column.type !== "person") || canRead.knows(column, value))) throw refuseCondition();
+    if (!ids.every((value) => (column.type !== "relation" && column.type !== "person") || canRead.knows(column, value, databaseId))) throw refuseCondition();
   }
   return options;
+}
+
+/**
+ * After a column with options that others depend on was changed, got another type or was deleted (`is`: null). Whether somebody
+ * may know of an option that depends on another one hangs on that one, and can't be found out once it is gone. So a limit that
+ * ends is taken off, unless the options it names were limited themselves: then theirs takes its place, and nobody learns of an
+ * option they couldn't see before. A row or person that a condition names can still be asked about, so relations need nothing.
+ */
+export function settleOptions(tx: DbLike, databaseId: string, was: DatabaseProperty, is: DatabaseProperty | null) {
+  const controls = !!is && canControl(is.type);
+  if (was.type === "relation" || !canControl(was.type) || (was.type === "person" && (is?.type === "person" || !controls))) return;
+  const before = new Map(was.config.options?.map((option) => [option.id, option]));
+  const left = controls && hasOptions(is.type) ? new Set(is.config.options?.map(({ id }) => id)) : null;
+  // The ids of people mean nothing to a column of another kind: as if the column had been deleted.
+  const nowhere = randomUUID();
+  const settled = (when: ShowWhen): ShowWhen | undefined => {
+    if (was.type === "person") return { ...when, propertyId: nowhere };
+    const limits = when.isAnyOf.map((id) => before.get(id)?.when);
+    if (left) {
+      const isAnyOf = when.isAnyOf.filter((id, at) => left.has(id) || !limits[at]);
+      if (isAnyOf.length) return isAnyOf.length === when.isAnyOf.length ? when : { ...when, isAnyOf };
+    }
+    const [first] = limits;
+    if (!first || limits.includes(undefined)) return undefined;
+    const named = limits.flatMap((limit) => (limit!.propertyId === first.propertyId ? limit!.isAnyOf : []));
+    return { ...first, isAnyOf: [...new Set(named)].slice(0, 500) };
+  };
+  for (const { id, config } of listProperties(tx, databaseId)) {
+    if (id === was.id || !config.options?.some(({ when }) => when?.propertyId === was.id)) continue;
+    const options = config.options.map(({ when, ...option }): SelectOption => {
+      const next = when?.propertyId === was.id ? settled(when) : when;
+      return { ...option, ...(next && { when: next }) };
+    });
+    if (!isDeepStrictEqual(options, config.options))
+      tx.update(databaseProperties)
+        .set({ config: { ...config, options } })
+        .where(eq(databaseProperties.id, id))
+        .run();
+  }
 }

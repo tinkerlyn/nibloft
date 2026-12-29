@@ -88,9 +88,9 @@ export async function withStandardRowCreation<T>(
     onCreate(tx, copiedId) {
       if (!findRowTemplate(tx, databaseId, template.id)) throw notFound();
       const row = { ...input, id: copiedId };
-      const { properties, values, title } = prepareRow(tx, row);
+      const { properties, sent, values, title } = prepareRow(tx, row);
       const copy = tx.select({ props: pages.props, title: pages.title }).from(pages).where(eq(pages.id, copiedId)).get()!;
-      const props = templateRowValues(tx, userId, properties, copy.props as Record<string, CellValue> | null, values);
+      const props = templateRowValues(tx, userId, sent, copy.props as Record<string, CellValue> | null, values);
       checkRoleLinks(tx, databaseId, properties, copiedId, props);
       tx.update(pages)
         .set({ props, title: title ?? input.title ?? copy.title })

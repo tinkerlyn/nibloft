@@ -236,7 +236,9 @@ An option in `config.options` of a select, multi-select or status column may hav
 `isAnyOf` holds option ids, ids of rows or people, or `"true"` / `"false"`, depending on the column. In a `PATCH` of the
 column, an option without `when` keeps the one it has, and `"when": null` offers it in all rows. `400 bad_option_condition`: the
 column can't decide, or a value doesn't exist or isn't readable for you. An option that is offered only for rows you can't read
-is left out, or comes without `when` where a row has it; it stays when you save the options without it.
+is left out, or comes without `when` where a row has it; it stays when you save the options without it. That is still so after
+the column or the project that `when` names was deleted; when nobody can tell any more whom it was for, owners of the space get
+the option.
 
 `when` is what people choose from. Cells take any option, whatever it is offered for. Where several options have the name
 you write, the one offered in that row is taken; in a filter, the one offered for the other filters, else the first. Use the id to be exact. A new

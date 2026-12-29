@@ -2579,6 +2579,10 @@ export const fr: Messages = {
   "option.help": "Les options se créent en tapant dans une cellule.",
   "option.hidden": "Option masquée",
   "option.name": "Nom de l'option",
+  "option.limitsEnd": {
+    one: "{count} option d'autres colonnes n'est proposée que pour certaines valeurs de « {name} ». Cette limite prend fin.",
+    other: "{count} options d'autres colonnes ne sont proposées que pour certaines valeurs de « {name} ». Ces limites prennent fin.",
+  },
   "option.none": "Aucune option. Tapez pour en créer une.",
   "option.noneOffered": "Aucune option n’est proposée ici.",
   "option.noneOfferedFor": "Aucune option n’est proposée pour {name}.",

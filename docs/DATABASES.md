@@ -255,7 +255,10 @@ select, status, multi-select, relation, person or checkbox.
   status from a template, a form or a board column goes first.
 
 If you delete a project, its options are offered for "No project", that is nowhere, until you click that away or choose others.
-If you delete the deciding column, all options are offered everywhere again. Choosing another deciding column removes the limits, after a
+If you delete the deciding column, or give it a type that can't decide, the options are offered everywhere again; Nibloft first
+says how many that concerns. People who couldn't see an option, because it was only for a project they can't open, still
+don't see it. If the project is deleted for good as well, only the owners of the space see it, until they change or delete
+it. If the deciding column has limited options itself, options that depended on those take over their limits. Choosing another deciding column removes the limits, after a
 question.
 
 This is no protection: whoever can open the column's menu sees the options and what they are offered for, except for projects they can't

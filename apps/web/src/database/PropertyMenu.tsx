@@ -77,6 +77,9 @@ export function PropertyMenu({
   const numbered = prop.config.numberBy;
   // Said before the relation goes that an ID column counts by.
   const pauses = properties.some((p) => p.config.numberBy?.relationPropertyId === prop.id) ? t("numberPer.ends", { name: prop.name }) : "";
+  // Options that are offered for some values of this column: said before it goes, or can't say so any more.
+  const limited = properties.flatMap((p) => (p.id === prop.id ? [] : (p.config.options ?? []))).filter(({ when }) => when?.propertyId === prop.id).length;
+  const limitsEnd = limited ? t("option.limitsEnd", { count: limited, name: prop.name }) : "";
   const commitName = () => name.trim() && name.trim() !== prop.name && onRename(name.trim());
   const isNumeric = prop.type === "number" || prop.type === "currency" || prop.type === "percent" || prop.type === "formula";
   const isCurrency = prop.type === "currency" || (prop.type === "formula" && prop.config.formulaFormat === "currency");
@@ -103,7 +106,8 @@ export function PropertyMenu({
           onChange={(e) => {
             const next = e.target.value as PropertyType;
             const ends = prop.config.single ? t("property.oneEntryEnds") : "";
-            if (confirm(withUse(prop, t("property.confirmType", { name: prop.name, type: typeLabel(next) }), ends))) onChangeType(next);
+            const limits = hasOptions(prop.type) && hasOptions(next) ? "" : limitsEnd;
+            if (confirm(withUse(prop, t("property.confirmType", { name: prop.name, type: typeLabel(next) }), ends, limits))) onChangeType(next);
           }}
         >
           {(prop.type === "title" || STRUCTURAL_TYPES.includes(prop.type) ? [prop.type] : CREATABLE_TYPES.filter((t) => !STRUCTURAL_TYPES.includes(t))).map((t) => (
@@ -224,7 +228,10 @@ export function PropertyMenu({
         )}
         {prop.type !== "title" && (
           <button
-            onClick={() => confirm(withUse(prop, t("property.confirmDelete", { name: prop.name }), otherSide ? t("linkKinds.deletedWith", { name: otherSide.name }) : pauses)) && onDelete()}
+            onClick={() => {
+              const ends = otherSide ? t("linkKinds.deletedWith", { name: otherSide.name }) : pauses;
+              if (confirm(withUse(prop, t("property.confirmDelete", { name: prop.name }), ends, limitsEnd))) onDelete();
+            }}
             className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
           >
             <Trash2 size={14} /> {t("property.delete")}
@@ -236,9 +243,9 @@ export function PropertyMenu({
 }
 
 /** A question about a column, followed by what else ends with it: its settings, and the features that use it. */
-function withUse(prop: DatabaseProperty, question: string, ends = "") {
+function withUse(prop: DatabaseProperty, question: string, ...ends: string[]) {
   const features = featuresUsing(prop).map((feature) => t(`property.usedBy.${feature}`));
-  return [question, ends, features.length ? t("property.usedBy", { features: features.join(", ") }) : ""].filter(Boolean).join("\n\n");
+  return [question, ...ends, features.length ? t("property.usedBy", { features: features.join(", ") }) : ""].filter(Boolean).join("\n\n");
 }
 
 /** "One entry only", for people and relations. Turning it on names the rows that have more, and asks what to do with them. */

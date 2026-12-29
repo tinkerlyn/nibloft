@@ -2549,6 +2549,10 @@ export const en = {
   "option.help": "Options are created by typing in a cell.",
   "option.hidden": "Hidden option",
   "option.name": "Option name",
+  "option.limitsEnd": {
+    one: "{count} option of other columns is offered only for some values of “{name}”. That limit ends.",
+    other: "{count} options of other columns are offered only for some values of “{name}”. These limits end.",
+  },
   "option.none": "No options. Type to create one.",
   "option.noneOffered": "No options are offered here.",
   "option.noneOfferedFor": "No options are offered for {name}.",

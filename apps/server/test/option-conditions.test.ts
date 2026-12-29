@@ -98,6 +98,11 @@ beforeEach(async () => {
   share(p.web, "viewer");
 });
 
+const clean = (body: string) => {
+  expect(body).not.toContain(SECRET);
+  for (const id of [p.secret, "mole", "dig"]) expect(body.includes(`"${id}"`) ? body : "", id).toBe("");
+};
+
 describe("what an option can depend on", () => {
   it("is a value of another column of this database that controls conditions", async () => {
     const accept = async (when: When) => {
@@ -178,6 +183,11 @@ describe("writing", () => {
     expect(cells(item)[c.area]).toBe("a");
     ok(await owner.patch(at(`/rows/${item}`), { values: { [c.area]: "Same", [c.project]: [p.web] } }));
     expect(cells(item)[c.area]).toBe("w");
+    // The same where the change of the links names only what is added and removed.
+    ok(await owner.patch(at(`/rows/${item}`), { values: { [c.area]: "Same", [c.project]: { add: [p.app], remove: [p.web] } } }));
+    expect(cells(item)[c.area]).toBe("a");
+    ok(await owner.patch(at(`/rows/${item}`), { values: { [c.area]: "Same", [c.project]: { add: [p.web], remove: [p.app] } } }));
+    expect(cells(item)[c.area]).toBe("w");
     // It keeps its status, whatever project it goes to.
     expect(cells(item)[c.status]).toBe("idea");
     const found = async (project: string) =>
@@ -225,11 +235,6 @@ describe("writing", () => {
 });
 
 describe("somebody who edits the items, and can't read one of the projects", () => {
-  const clean = (body: string) => {
-    expect(body).not.toContain(SECRET);
-    for (const id of [p.secret, "mole", "dig"]) expect(body.includes(`"${id}"`) ? body : "", id).toBe("");
-  };
-
   it("gets only what is offered everywhere if they can't read any project", async () => {
     usePartialDatabases(false);
     clean((await nina.get(at())).body);
@@ -257,6 +262,16 @@ describe("somebody who edits the items, and can't read one of the projects", () 
     expect(await refused(`${SECRET} status`)).toBe(await refused("No such status"));
     const condition = async (id: string) => (await save(c.area, [option("plain", by(c.project, id))], nina)).json();
     expect(await condition(p.secret)).toEqual(await condition("nothing"));
+    // Nor in the column where an option names it already, whichever they send it with.
+    for (const at of ["both", "open", "mole", "new"]) {
+      const list = options.filter(({ id }) => id !== at);
+      const answer = async (project: string) => {
+        const { statusCode, body } = await save(c.status, [...list, option(at, by(c.project, p.app, project), "todo")], nina);
+        return [statusCode, body];
+      };
+      expect((await answer(p.secret))[0], at).toBe(400);
+      expect(await answer(p.secret), at).toEqual(await answer("nothing"));
+    }
   });
 
   it("gets one that an item uses, without a word on what it is offered for", async () => {
@@ -377,6 +392,254 @@ describe("somebody who edits the items, and can't read one of the projects", () 
   });
 });
 
+/** Whether a view says something of the hidden options is the business of two protections of their own. */
+describe("what tells of a hidden option when they change something else", () => {
+  it("isn't the answer to its name in a cell: that of a name nobody has given (columnsAsSent in prepareRowEdit)", async () => {
+    const item = await row(items, "One", { [c.project]: [p.app], [c.status]: "draft" });
+    const change = async (client: Client, values: object) => {
+      const { statusCode, body } = await client.patch(at(`/rows/${item}`), { values });
+      return [statusCode, body];
+    };
+    for (const [column, name] of [
+      [c.status, `${SECRET} status`],
+      [c.labels, [`${SECRET} label`]],
+    ] as const) {
+      const answer = await change(nina, { [column]: name });
+      expect(answer, column).toEqual(await change(nina, { [column]: Array.isArray(name) ? ["No such one"] : "No such one" }));
+      expect(answer[0], column).toBe(400);
+    }
+    expect(cells(item)[c.status]).toBe("draft");
+    // Who is sent it can write it by its name.
+    expect((await change(owner, { [c.status]: `${SECRET} status` }))[0]).toBe(200);
+    expect(cells(item)[c.status]).toBe("mole");
+  });
+
+  it("isn't the order of the groups or those that are folded, and saving the view keeps both", async () => {
+    const settings = {
+      groupBy: c.status,
+      groupOrder: ["mole", "draft", "idea"],
+      collapsedGroups: ["draft", "mole"],
+      subGroupBy: c.labels,
+      subGroupOrder: ["dig", "bug"],
+      collapsedSubGroups: ["dig"],
+    };
+    ok(await owner.patch(at(`/views/${view}`), { type: "board", config: settings }));
+    const config = async () => (ok(await nina.get(at())).database as DatabaseData).views.find(({ id }) => id === view)!.config;
+    const shown = { ...settings, groupOrder: ["draft", "idea"], collapsedGroups: ["draft"], subGroupOrder: ["bug"], collapsedSubGroups: [] };
+    expect(await config()).toMatchObject(shown);
+    const headers = bearer((await signInDevice(new Client(app), nina)).access_token);
+    const { frames } = await collect(deviceDatabase(app, headers), { databaseId: items });
+    const copied = [...frames.values()].find((frame) => frame.type === "view" && frame.view.id === view);
+    expect(copied).toMatchObject({ view: { config: shown } });
+    const saved = await nina.patch(at(`/views/${view}`), { config: { ...(await config()), collapsedGroups: [] } });
+    ok(saved);
+    clean(saved.body);
+    const kept = ok(await owner.get(at())).database.views.find(({ id }: { id: string }) => id === view).config;
+    expect(kept).toMatchObject({
+      groupOrder: settings.groupOrder,
+      collapsedGroups: ["mole"],
+      subGroupOrder: settings.subGroupOrder,
+      collapsedSubGroups: ["dig"],
+    });
+  });
+});
+
+describe("when what the condition of a hidden option names is gone", () => {
+  let token: string;
+  let link: string;
+  let pat: Client;
+  let own: string;
+  beforeEach(async () => {
+    // They edit one item, and read nothing else.
+    pat = await inviteUser(app, owner, { name: "Pat", email: "pat@example.com", password: "motdepasse-pat", locale: "en" });
+    own = await row(items, "Own", { [c.project]: [p.app] });
+    app.db
+      .insert(pagePermissions)
+      .values({ pageId: own, userId: await pat.id(), role: "editor" })
+      .run();
+    token = createApiToken(app.db, ninaId, { name: "Script", workspaceIds: [ws], readOnly: false, expiresInDays: null }).token;
+    ok(await owner.put(`/api/pages/${items}/public-link`, { wholeDatabases: true }));
+    link = (ok(await owner.get(`/api/pages/${items}/public-link`)).link.url as string).split("/").at(-1)!;
+  });
+
+  /** Everything that somebody gets who couldn't be told of the option before. */
+  const unseen = async () => {
+    const headers = bearer((await signInDevice(new Client(app), nina)).access_token);
+    const copy = async (headers: Record<string, string>, rowId?: string) =>
+      JSON.stringify([...(await collect(deviceDatabase(app, headers), { databaseId: items, ...(rowId && { rowId }) })).frames]);
+    const revisions = await Promise.all(
+      [c.status, c.area, c.labels].map((id) =>
+        app.inject({ url: `/api/mobile/v1/commands/revisions?${new URLSearchParams({ id, kind: "property", databaseId: items })}`, headers }),
+      ),
+    );
+    const answers: Record<string, string> = {
+      web: (await nina.get(at())).body,
+      columns: (await nina.get(at("/properties"))).body,
+      query: (await nina.post(at("/query"), {})).body,
+      "one item": (await pat.get(at(`/rows/${own}`))).body,
+      iPad: await copy(headers),
+      "iPad, one item": await copy(bearer((await signInDevice(new Client(app), pat)).access_token), own),
+      revisions: revisions.map(({ body }) => body).join(),
+      token: (await app.inject({ url: at("/properties"), headers: bearer(token) })).body,
+      assistant: (await tool("get_database", { databaseId: items }, token)).body,
+      "public link": (await new Client(app).get(`/api/public/${link}/databases/${items}`)).body,
+    };
+    return Object.entries(answers).flatMap(([name, body]) => {
+      expect(body, name).toContain(name === "revisions" ? "property" : "Area");
+      return body.includes(SECRET) || [p.secret, "mole", "dig", "deep"].some((id) => body.includes(`"${id}"`)) ? [name] : [];
+    });
+  };
+  const nowhere = async () => expect(await unseen()).toEqual([]);
+  const trash = async (id: string) => ok(await owner.delete(`/api/pages/${id}`));
+  const restore = async (id: string) => ok(await owner.post(`/api/pages/${id}/restore`));
+  const forever = async (id: string) => ok(await owner.delete(`/api/pages/${id}/permanent`));
+  const change = async (id: string, body: object) => ok(await owner.patch(at(`/properties/${id}`), body));
+  const write = (id: string, options: object[]) =>
+    app.db
+      .update(databaseProperties)
+      .set({ config: { options } as never })
+      .where(eq(databaseProperties.id, id))
+      .run();
+
+  it("is told to nobody when its column is deleted, also by themselves, and stays with those who had it", async () => {
+    await nowhere();
+    ok(await nina.delete(at(`/properties/${c.project}`)));
+    await nowhere();
+    const options = await sent(c.status, nina);
+    expect(ids(options)).toEqual(["idea", "draft", "open", "both", "live"]);
+    expect(options[3]!.when!.isAnyOf).toEqual([p.app]);
+    expect(ids(await sent(c.status))).toHaveLength(6);
+    // Theirs are offered for every item, and no new one starts with one of the others.
+    ok(await save(c.status, [stored(c.status)[3]!, ...stored(c.status).filter(({ id }) => id !== "mole")]));
+    expect(cells(await row(items, "New", {}, nina))[c.status]).toBe("idea");
+    const template = ok(await owner.post(at("/templates"))).template.id as string;
+    const made = ok(await nina.post(at("/rows"), { values: {}, templateId: template })).row.id;
+    expect(cells(made)[c.status]).toBe("idea");
+    // What they save wipes nothing.
+    ok(await save(c.status, await sent(c.status, nina), nina));
+    expect(ids(stored(c.status))).toContain("mole");
+    await nowhere();
+  });
+
+  it("is told to nobody when the project goes to the trash, comes back or goes for good, before or after its column", async () => {
+    await trash(p.secret);
+    await nowhere();
+    ok(await nina.delete(at(`/properties/${c.project}`)));
+    await nowhere();
+    await restore(p.secret);
+    await nowhere();
+    await trash(p.secret);
+    await forever(p.secret);
+    await nowhere();
+    // Somebody can tidy up.
+    expect(ids(await sent(c.status))).toHaveLength(6);
+  });
+
+  it("takes the options from an iPad whose reader loses the project after its column", async () => {
+    ok(await nina.delete(at(`/properties/${c.project}`)));
+    const read = deviceDatabase(app, bearer((await signInDevice(new Client(app), nina)).access_token));
+    const { frames, page } = await collect(read, { databaseId: items });
+    expect(JSON.stringify([...frames])).toContain('"idea"');
+    app.db
+      .delete(pagePermissions)
+      .where(and(eq(pagePermissions.pageId, p.web), eq(pagePermissions.userId, ninaId)))
+      .run();
+    expect((await read("changes", { databaseId: items }, page.cursor)).json()).toMatchObject({ reason: "grants_changed" });
+    expect(JSON.stringify([...(await collect(read, { databaseId: items })).frames])).not.toContain('"idea"');
+  });
+
+  it("is told to nobody when the project goes for good and its column stays", async () => {
+    await trash(p.secret);
+    await forever(p.secret);
+    await nowhere();
+    expect(ids(await sent(c.status, nina))).toEqual(["idea", "draft", "open", "both", "live"]);
+  });
+
+  it("is told to nobody when the database of the projects goes to the trash or for good", async () => {
+    await trash(projects);
+    await nowhere();
+    ok(await nina.delete(at(`/properties/${c.project}`)));
+    await nowhere();
+    await forever(projects);
+    await nowhere();
+    expect(ids(await sent(c.status))).toHaveLength(6);
+  });
+
+  it("is told to nobody when that database goes for good and the column stays", async () => {
+    await trash(projects);
+    await forever(projects);
+    await nowhere();
+    expect(ids(await sent(c.status))).toHaveLength(6);
+  });
+
+  describe("by another option that they can't see", () => {
+    const deep = () => option("deep", by(c.status, "mole"), undefined, `${SECRET} area`);
+    beforeEach(async () => {
+      ok(await save(c.area, [option("plain"), deep(), option("wide", by(c.status, "mole", "open")), option("far", by(c.status, "draft", "live"))]));
+      await nowhere();
+    });
+    const limits = () => Object.fromEntries(stored(c.area).map(({ id, when }) => [id, when]));
+
+    it.each([
+      ["deleted", () => nina.delete(at(`/properties/${c.status}`))],
+      ["turned into a text", () => owner.patch(at(`/properties/${c.status}`), { type: "text" })],
+      ["turned into a checkbox", () => owner.patch(at(`/properties/${c.status}`), { type: "checkbox" })],
+    ])("whose column is %s: it depends on what that one did", async (_, end) => {
+      ok(await end());
+      // The names of the options are in no cell.
+      await nowhere();
+      expect(limits()).toEqual({ plain: undefined, deep: by(c.project, p.secret), wide: undefined, far: by(c.project, p.app, p.web) });
+      expect(ids(await sent(c.area, nina))).toEqual(["plain", "wide", "far"]);
+      // And when that goes too.
+      ok(await nina.delete(at(`/properties/${c.project}`)));
+      await nowhere();
+    });
+
+    it("that is deleted", async () => {
+      ok(
+        await save(
+          c.status,
+          stored(c.status).filter(({ id }) => id !== "mole"),
+        ),
+      );
+      await nowhere();
+      expect(limits()).toEqual({ plain: undefined, deep: by(c.project, p.secret), wide: by(c.status, "open"), far: by(c.status, "draft", "live") });
+    });
+
+    it("whose column only becomes one of several entries: nothing changes", async () => {
+      await change(c.status, { type: "multi_select" });
+      await nowhere();
+      expect(limits().deep).toEqual(by(c.status, "mole"));
+    });
+
+    it("that was offered everywhere: the limit names what is gone, as ever", async () => {
+      ok(await save(c.area, [option("plain", by(c.status, "open"))]));
+      ok(
+        await save(
+          c.status,
+          stored(c.status).filter(({ id }) => id !== "open"),
+        ),
+      );
+      expect(limits()).toEqual({ plain: by(c.status, "open") });
+      expect(ids(await sent(c.area, nina))).toEqual(["plain"]);
+    });
+  });
+
+  it.each([
+    ["deleted", () => nina.delete(at(`/properties/${c.lead}`))],
+    ["turned into a text", () => owner.patch(at(`/properties/${c.lead}`), { type: "text" })],
+    ["turned into a select", () => owner.patch(at(`/properties/${c.lead}`), { type: "select" })],
+  ])("is told to nobody who doesn't know the person it was for, when the column is %s", async (_, end) => {
+    const stranger = await (await inviteUser(app, owner, { name: "Sam", email: "sam@example.com", password: "motdepasse-sam", locale: "en" })).id();
+    write(c.area, [option("plain"), option("deep", by(c.lead, stranger), undefined, `${SECRET} area`), option("mine", by(c.lead, ninaId))]);
+    await nowhere();
+    ok(await end());
+    await nowhere();
+    expect(ids(await sent(c.area, nina))).toEqual(["plain", "mine"]);
+    expect(ids(await sent(c.area))).toEqual(["plain", "deep", "mine"]);
+  });
+});
+
 const uuid = () => {
   const clock = Date.now().toString(16).padStart(12, "0");
   const entropy = randomBytes(9).toString("hex");
@@ -469,6 +732,23 @@ describe("a public board", () => {
     const { body, lanes } = await visit(await publish());
     expect(body).not.toContain(SECRET);
     expect(lanes).toEqual(expect.arrayContaining(["draft", "open"]));
+  });
+
+  it("tells nothing of them as what a rollup shows", async () => {
+    const folder = await owner.createPage(ws, "Folder");
+    app.db.update(pages).set({ parentId: folder }).where(eq(pages.id, items)).run();
+    const weeks = (await database("Weeks", folder)).id;
+    const of = await add(weeks, "Items", "relation", { databaseId: items });
+    const shown = await add(weeks, "Statuses", "rollup", { relationPropertyId: of, targetPropertyId: c.status, rollupFunction: "show_original" });
+    await row(weeks, "One", { [of]: [await row(items, "Of App", { [c.project]: [p.app], [c.status]: "draft" })] });
+    ok(await owner.put(`/api/pages/${folder}/public-link`, { includeSubpages: true, wholeDatabases: true }));
+    const { url } = ok(await owner.get(`/api/pages/${folder}/public-link`)).link;
+    const answer = await new Client(app).get(`/api/public/${(url as string).split("/").at(-1)}/databases/${weeks}`);
+    ok(answer);
+    const target = (answer.json().database as DatabaseData).rollupTargets[shown]!;
+    expect(ids(target.config.options!)).toEqual(expect.arrayContaining(["draft", "open"]));
+    expect(answer.body).not.toContain(SECRET);
+    expect(answer.body).not.toContain('"mole"');
   });
 
   it("is as ever without conditions", async () => {

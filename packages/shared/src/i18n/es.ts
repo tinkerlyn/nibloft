@@ -2577,6 +2577,10 @@ export const es: Catalogue = {
   "option.help": "Las opciones se crean escribiendo en una celda.",
   "option.hidden": "Opción oculta",
   "option.name": "Nombre de la opción",
+  "option.limitsEnd": {
+    one: "{count} opción de otras columnas solo se ofrece para algunos valores de «{name}». Ese límite desaparece.",
+    other: "{count} opciones de otras columnas solo se ofrecen para algunos valores de «{name}». Esos límites desaparecen.",
+  },
   "option.none": "No hay opciones. Escribe para crear una.",
   "option.noneOffered": "No se ofrecen opciones aquí.",
   "option.noneOfferedFor": "No se ofrecen opciones para {name}.",

@@ -2575,6 +2575,10 @@ export const it: Catalogue = {
   "option.help": "Le opzioni si creano scrivendo in una cella.",
   "option.hidden": "Opzione nascosta",
   "option.name": "Nome dell'opzione",
+  "option.limitsEnd": {
+    one: "{count} opzione di altre colonne è proposta solo per alcuni valori di «{name}». Questo limite viene meno.",
+    other: "{count} opzioni di altre colonne sono proposte solo per alcuni valori di «{name}». Questi limiti vengono meno.",
+  },
   "option.none": "Nessuna opzione. Scrivi per crearne una.",
   "option.noneOffered": "Nessuna opzione è proposta qui.",
   "option.noneOfferedFor": "Nessuna opzione è proposta per {name}.",

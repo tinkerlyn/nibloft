@@ -2582,6 +2582,10 @@ export const de: Catalogue = {
   "option.help": "Optionen werden durch Eintippen in eine Zelle erstellt.",
   "option.hidden": "Verborgene Option",
   "option.name": "Name der Option",
+  "option.limitsEnd": {
+    one: "{count} Option anderer Spalten wird nur bei bestimmten Werten von „{name}“ angeboten. Diese Einschränkung entfällt.",
+    other: "{count} Optionen anderer Spalten werden nur bei bestimmten Werten von „{name}“ angeboten. Diese Einschränkungen entfallen.",
+  },
   "option.none": "Keine Optionen. Tippe, um eine zu erstellen.",
   "option.noneOffered": "Hier werden keine Optionen angeboten.",
   "option.noneOfferedFor": "Für {name} werden keine Optionen angeboten.",

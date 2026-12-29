@@ -1,5 +1,14 @@
 import { eq } from "drizzle-orm";
-import { hasConditions, linkedRow, withStartingStatus, type CellValue, type DatabaseProperty, type KnownPageType, type PageRole, type RowPlace } from "@nibloft/shared";
+import {
+  hasConditions,
+  linkedRow,
+  withStartingStatus,
+  type CellValue,
+  type DatabaseProperty,
+  type KnownPageType,
+  type PageRole,
+  type RowPlace,
+} from "@nibloft/shared";
 import { holdsOne } from "@nibloft/shared/property-meanings";
 import type { DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
@@ -138,19 +147,23 @@ export function prepareRow(db: DbLike, input: NewRow) {
   const sent = columnsAsSent(db, input.userId, database.id);
   const idsOnly = input.pageType === "file";
   const links = input.links && linkedByView(db, input, properties, valuesByIds(sent, input.values, idsOnly), input.links);
-  const valuesById = Object.assign(valuesByIds(sent, input.values, idsOnly, (values) => ({ ...links, ...values })), links);
+  const valuesById = Object.assign(
+    valuesByIds(sent, input.values, idsOnly, (values) => ({ ...links, ...values })),
+    links,
+  );
   checkRelationAccess(db, input.userId, properties, valuesById);
   // Before validateValues: an unknown account is refused exactly like one without access (no way to tell them apart).
   assertChoosablePeople(db, input.userId, database.id, properties, valuesById, null);
   const { values, title } = validateValues(db, properties, null, valuesById);
   checkRoleLinks(db, database.id, properties, input.id, values);
-  return { database, properties, values, title };
+  return { database, properties, sent, values, title };
 }
 
 /** The row and all its effects belong to the caller's transaction. */
 export function insertRow(tx: DbLike, input: NewRow, prepared = prepareRow(tx, input)) {
   const { database, properties, title } = prepared;
-  const values = withStartingStatus(properties, prepared.values);
+  // One of those they are sent: a row would tell them of any other.
+  const values = withStartingStatus(prepared.sent, prepared.values);
   const page = tx
     .insert(pages)
     .values({

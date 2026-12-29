@@ -210,7 +210,8 @@ A column without any `when` behaves, and is sent, as if this didn't exist.
   an app that knows nothing of it can't remove it. `when: null` removes it.
 - *Judged when it is new.* The server refuses (`400 bad_option_condition`) a controlling column that isn't of this database, can't control,
   is the column itself or depends on it in a circle, and values that don't exist or that the person can't read, with the
-  same words. What was stored before isn't judged again: a column must save after a project was deleted.
+  same words. What the person was sent isn't judged again: a column must save after a project was deleted. An id that is
+  stored and wasn't sent to them gets the answer of one that doesn't exist.
 - *Names.* Several options may have one name, each for its own project; where they stand side by side, they say what for.
   A name written to a cell means the one offered in that row, else the first (`namedOption`). An id is always exact.
 - *A new option* typed on an item of App is offered for App, but only in a column that has conditions already.
@@ -225,9 +226,26 @@ A column without any `when` behaves, and is sent, as if this didn't exist.
   condition; choosing another removes the conditions, after a question. The stored form names it in each option, so that
   an editor for several needs no migration. A tool can store several today, and all of them are evaluated.
 - *A controlling column that is gone, or has a type that can't control:* the option is offered everywhere, as a page shows
-  a property whose condition lost its column. The condition stays stored, and is shown to be cleaned up.
+  a property whose condition lost its column. A condition on a relation or a person stays stored, and is shown to be cleaned
+  up; one on options or a checkbox is taken off (`settleOptions`). Who sees such an option: see the next heading.
 - *A value that is gone* (a deleted project): the option is offered for the others in its list, and nowhere when there is none:
   App must not begin to offer what was left over from Web. The editor shows "No project" and takes it away with one click.
+
+**What is gone gives nothing away.** An option that carries a condition doesn't become visible to somebody because the thing
+that its condition names is gone: the controlling column deleted or of a type that can't control, the project in the trash,
+restored or deleted for good, the related database too, or an option that it depends on.
+
+- *The column is there:* as ever, the reader is asked about in the related database. While that is in the trash, those who
+  could open it are told.
+- *The column is gone:* each row or person that the condition names is asked about by itself. Who can open the project has the
+  option, now offered everywhere; for anybody else it is as before, as if it didn't exist.
+- *Nobody can say any more*, because the column is gone and the project too, or in the trash, or because
+  the database of the projects was deleted for good: only owners of the space get the option, to tidy up. Others get it
+  where a row has it, without its condition.
+- *A condition on options* can't be asked about once they are gone, so it is settled when they go (`settleOptions`): if one of
+  the options it named was offered everywhere, the limit ends; if all were limited themselves, their limit takes its place.
+- *Public pages* get such an option only where a row that is published has it.
+- A new row starts with a status that its maker is sent, never with another.
 
 **Copies and files.** Copies replace ids of columns and rows inside the copy; a project outside stays. A CSV has names only.
 

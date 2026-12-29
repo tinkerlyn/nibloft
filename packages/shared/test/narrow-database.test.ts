@@ -10,7 +10,7 @@ const columns = (...list: Column[]) => list.map(([id, type, config = {}], positi
 const option = (id: string, when?: ShowWhen) => ({ id, name: `Option ${id}`, color: "gray", ...(when && { when }) });
 const project: Column = ["project", "relation", { databaseId: "projects" }];
 /** They can read project A, and know Ann. */
-const reader: PartReader = { row: (id) => id === "a", person: (id) => id === "ann", database: (id) => id === "open" };
+const reader: PartReader = { row: (id) => id === "a", person: (id) => id === "ann", database: (id) => id === "open", gone: (id) => id === "a" || id === "ann" };
 const inA = { propertyId: "project", isAnyOf: ["a"] };
 const inB = { propertyId: "project", isAnyOf: ["b"] };
 const narrow = (part: Partial<DatabasePart>) => narrowDatabase({ properties: [], document: null, rows: [], choosing: [], ...part }, reader);
@@ -84,12 +84,13 @@ test("options whose conditions lead back to their own column come to an end", ()
   assert.deepEqual(names(sent({ properties, rows: [row], choosing: [row] })), ["one", "two"]);
 });
 
-test("a condition over a column that is gone, or can't control anything, counts as met", () => {
-  const properties = columns(
-    ["note", "text"],
-    ["area", "select", { options: [option("x", { propertyId: "gone", isAnyOf: ["b"] }), option("y", { propertyId: "note", isAnyOf: ["b"] })] }],
-  );
-  assert.deepEqual(optionsOf(sent({ properties, rows: [{}], choosing: [{}] }), "area"), [option("x"), option("y")]);
+test("a condition over a column that is gone, or can't control anything, counts as met, for those who may know what it names", () => {
+  const over = (...isAnyOf: string[]) =>
+    columns(["note", "text"], ["area", "select", { options: [option("x", { propertyId: "gone", isAnyOf }), option("y", { propertyId: "note", isAnyOf })] }]);
+  assert.deepEqual(optionsOf(sent({ properties: over("a", "b"), rows: [{}], choosing: [{}] }), "area"), [option("x"), option("y")]);
+  // For the others it doesn't begin to exist because the column is gone.
+  assert.deepEqual(optionsOf(sent({ properties: over("b"), rows: [{}], choosing: [{}] }), "area"), []);
+  assert.deepEqual(optionsOf(sent({ properties: over("b"), rows: [{ area: "x" }], choosing: [{}] }), "area"), [option("x")]);
 });
 
 const withProperties = (properties: Record<string, ShowWhen>, layouts: PresentationDocument["layouts"] = []): PresentationDocument => ({

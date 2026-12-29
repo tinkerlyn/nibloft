@@ -45,7 +45,7 @@ export function narrowedTo(
       rows: seen.map(({ values }) => values),
       choosing: rows.flatMap(({ role, values, next = values }) => (atLeast(role, "editor") ? [next] : [])),
     },
-    { row: readable, person: (id) => !known || known.has(id), database: readable },
+    { row: readable, person: (id) => !known || known.has(id), database: readable, gone: (id) => canRead.knows(null, id, databaseId) },
   );
 }
 

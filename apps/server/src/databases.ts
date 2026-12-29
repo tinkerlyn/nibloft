@@ -66,7 +66,7 @@ import { columnName, computedCells, computingOutside, stampOf, turnNow, type Pas
 import { HttpError } from "./http.js";
 import { addKeys, onlyKeys, settleKeys } from "./item-keys.js";
 import { findByKey } from "./key-lookup.js";
-import { databaseAccess, getChain, getPageRole, isTrashed, requirePageRole, type DatabaseAccess } from "./permissions.js";
+import { databaseAccess, getChain, getPageRole, getWorkspaceRole, isTrashed, requirePageRole, type DatabaseAccess } from "./permissions.js";
 import { pluginFormulaPolicy, requirePluginRequestPage, withPluginFormulaScope } from "./plugin-policy.js";
 import { effectivePolicy, workspaceScope } from "./policy.js";
 import { tidying } from "./row-changes.js";
@@ -336,8 +336,11 @@ export type CanRead = ((databaseId: string) => boolean) & {
    * what gives them that part. Whoever has a part gets the columns narrowed to it (`narrowRelated`).
    */
   grants: (databaseId: string) => boolean | string;
-  /** Whether they may be told of what a condition on a column names: a row of the related database, or a person. */
-  knows: (column: Pick<DatabaseProperty, "type" | "config">, id: string) => boolean;
+  /**
+   * Whether they may be told of what a condition on a column names: a row of the related database, or a person. `column`: null
+   * when it is gone or can't control anything any more. `databaseId`: the one whose options have the condition.
+   */
+  knows: (column: Pick<DatabaseProperty, "type" | "config"> | null, id: string, databaseId: string) => boolean;
   /** Whether they may read this one page: the project that a key left behind names (`mayKnowFormerKey`). */
   page: (pageId: string) => boolean;
   /** Somebody with a public link, whatever `grants` says: a key left behind by a former project isn't for them (`addKeys`). */
@@ -345,7 +348,7 @@ export type CanRead = ((databaseId: string) => boolean) & {
 };
 /** For a reader who may read all rows of a database or none of them. */
 export const wholeOrNothing = (reads: (databaseId: string) => boolean): CanRead =>
-  Object.assign((databaseId: string) => reads(databaseId), { row: (databaseId: string) => reads(databaseId), grants: reads, page: reads, knows: ({ config }: Pick<DatabaseProperty, "config">) => reads(config.databaseId ?? "") });
+  Object.assign((databaseId: string) => reads(databaseId), { row: (databaseId: string) => reads(databaseId), grants: reads, page: reads, knows: (column: Pick<DatabaseProperty, "config"> | null) => reads(column?.config.databaseId ?? "") });
 /** `databaseId`: of a related row; the asker knows that of the others. */
 export type ProjectRow = (row: DatabaseRow, properties: DatabaseProperty[], databaseId?: string) => void;
 
@@ -985,7 +988,7 @@ export function enrichRows(
  * rows are computed or filtered: that takes all options.
  */
 export function readableColumns(db: DbLike, databaseId: string, properties: DatabaseProperty[], canRead: CanRead): DatabaseProperty[] {
-  return readableOptions(properties, canRead.knows, (propertyId) => usedOptions(db, databaseId, propertyId));
+  return readableOptions(properties, (column, id) => canRead.knows(column, id, databaseId), (propertyId) => usedOptions(db, databaseId, propertyId));
 }
 
 /** The columns of a database, or one of them, in the answer to somebody with a role on it. */
@@ -1012,6 +1015,7 @@ function narrowRelated(db: DbLike, databaseId: string, properties: DatabasePrope
       row: (id, relatedId) => !!relatedId && canRead(relatedId) && canRead.row(relatedId, id),
       // Their names are not looked up here: a condition on people counts as one on people they don't know.
       person: () => false,
+      gone: () => false,
       database: (id) => canRead.grants(id) === true,
     },
   ).properties;
@@ -1421,14 +1425,25 @@ export function canReadAs(db: DbLike, userId: string): CanRead {
     if (found === undefined) asked.set(databaseId, (found = databaseAccess(db, userId, databaseId)));
     return found;
   };
-  const pageRoles = new Map<string, boolean>();
-  // A database that is gone, or in the trash and theirs to see, keeps nobody from tidying up the conditions that name its rows.
-  const goneDatabases = new Map<string, boolean>();
-  const isGone = (databaseId: string) => {
-    let gone = goneDatabases.get(databaseId);
-    if (gone === undefined) goneDatabases.set(databaseId, (gone = !getChain(db, databaseId).length || getPageRole(db, userId, databaseId, { includeTrashed: true }) !== null));
-    return gone;
+  const remember = (ask: (id: string) => boolean) => {
+    const answers = new Map<string, boolean>();
+    return (id: string) => {
+      let answer = answers.get(id);
+      if (answer === undefined) answers.set(id, (answer = ask(id)));
+      return answer;
+    };
   };
+  // An id that no page has is asked for like any other (`getPageRole`).
+  const page = remember((pageId) => getPageRole(db, userId, pageId) !== null);
+  // A related database in the trash that is theirs to see keeps nobody from tidying up the conditions that name its rows.
+  const seesTrashed = remember((databaseId) => getPageRole(db, userId, databaseId, { includeTrashed: true }) !== null);
+  const exists = remember((pageId) => getChain(db, pageId).length > 0);
+  const isUser = remember((id) => !!db.select({ id: users.id }).from(users).where(eq(users.id, id)).get());
+  // What nobody can be asked about any more is left to the owners of the space, who can tidy up.
+  const owns = remember((databaseId) => {
+    const workspaceId = getChain(db, databaseId)[0]?.workspaceId;
+    return !!workspaceId && getWorkspaceRole(db, userId, workspaceId) === "owner";
+  });
   // Null: they know everybody.
   let people: Set<string> | null | undefined;
   const knowsPerson = (id: string) => {
@@ -1439,21 +1454,19 @@ export function canReadAs(db: DbLike, userId: string): CanRead {
     return !people || people.has(id);
   };
   return Object.assign((databaseId: string) => access(databaseId) !== null, {
-    page: (pageId: string) => {
-      let found = pageRoles.get(pageId);
-      // An id that no page has is asked for like any other (`getPageRole`).
-      if (found === undefined) pageRoles.set(pageId, (found = getPageRole(db, userId, pageId) !== null));
-      return found;
-    },
+    page,
     row: (databaseId: string, rowId: string) => {
       const found = access(databaseId);
       return !!found && (found.kind === "whole" || found.rows.has(rowId));
     },
-    knows: ({ type, config: { databaseId } }: Pick<DatabaseProperty, "type" | "config">, id: string) => {
-      if (type === "person") return knowsPerson(id);
-      if (!databaseId) return true;
-      const found = access(databaseId);
-      return found ? found.kind === "whole" || found.rows.has(id) : isGone(databaseId);
+    knows: (column: Pick<DatabaseProperty, "type" | "config"> | null, id: string, home: string) => {
+      if (column?.type === "person") return knowsPerson(id);
+      const related = column?.config.databaseId;
+      const found = related && access(related);
+      if (found) return found.kind === "whole" || found.rows.has(id);
+      if (related && exists(related)) return seesTrashed(related);
+      // The condition is all there is to go by.
+      return page(id) || (!exists(id) && isUser(id) ? knowsPerson(id) : owns(home));
     },
     grants: (databaseId: string) => {
       const found = access(databaseId);

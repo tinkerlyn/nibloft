@@ -34,7 +34,7 @@ import { addKeys, clearNumbers, settleKeys } from "./item-keys.js";
 import { releaseKeyColumn } from "./numbering.js";
 import { tidying } from "./row-changes.js";
 import { assertUnlocked } from "./locks.js";
-import { optionsToStore } from "./option-conditions.js";
+import { optionsToStore, settleOptions } from "./option-conditions.js";
 import { requirePageRole } from "./permissions.js";
 import { requirePluginRequestPage, requirePlugins } from "./plugin-policy.js";
 import { workspaceScope } from "./policy.js";
@@ -261,6 +261,7 @@ export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: s
     if (Object.keys(set).length) writePropertyDefinition(tx, prop.id, set);
     if (set.type && prop.config.numberBy) releaseKeyColumn(tx, prop.config.numberBy);
     if (input.type === "unique_id") settleKeys(tx, databaseId);
+    if (set.type || options) settleOptions(tx, databaseId, prop, listProperties(tx, databaseId).find((p) => p.id === prop.id)!);
     if (set.type) settleControlled(tx, userId, databaseId, [prop.id]);
   });
   return { property: columnAsSent(db, userId, databaseId, prop.id) };
@@ -295,6 +296,7 @@ export function deleteDatabaseProperty(db: DbLike, userId: string, databaseId: s
           .run();
       }
     }
+    settleOptions(tx, databaseId, prop, null);
     settleControlled(tx, userId, databaseId, [prop.id, pair?.id]);
   });
   return { ok: true };

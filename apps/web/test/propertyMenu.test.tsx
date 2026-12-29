@@ -76,3 +76,25 @@ it("offers numbers per project for an ID column, and says that they pause before
   expect(String((confirm.mock.calls as unknown[][])[0]![0]).split("\n\n")).toHaveLength(2);
   expect(onDelete).not.toHaveBeenCalled();
 });
+
+it("says how many options are limited by a column before it is deleted, or gets a type that can't limit them", () => {
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal("confirm", confirm);
+  const when = { propertyId: "p", isAnyOf: ["a"] };
+  const option = (id: string, limit?: { propertyId: string; isAnyOf: string[] }) => ({ id, name: id, color: "gray" as const, ...(limit && { when: limit }) });
+  const area = (...options: object[]) => ({ id: "area", name: "Area", type: "select", config: { options }, position: 2 }) as DatabaseProperty;
+  const asked = (others: DatabaseProperty[], act: "delete" | "text" | "status") => {
+    const { elements } = menu("select", { options: [option("a")] }, others);
+    if (act === "delete")
+      (elements.filter(({ type, props }) => type === "button" && String(props.className).includes("text-red")).at(-1)!.props.onClick as () => void)();
+    else (elements.find(({ type }) => type === "select")!.props.onChange as (e: object) => void)({ target: { value: act } });
+    return String((confirm.mock.calls as unknown[][]).at(-1)![0]).split("\n\n");
+  };
+  const limited = [area(option("x", when), option("y", when), option("z"), option("other", { ...when, propertyId: "else" }))];
+  expect(asked(limited, "delete")).toEqual([expect.any(String), expect.stringMatching(/^2 options /)]);
+  expect(asked(limited, "text")).toEqual([expect.any(String), expect.stringMatching(/^2 options /)]);
+  // The options and what depends on them stay.
+  expect(asked(limited, "status")).toHaveLength(1);
+  expect(asked([area(option("x", when))], "delete")[1]).toMatch(/^1 option /);
+  expect(asked([area(option("z"))], "delete")).toHaveLength(1);
+});
