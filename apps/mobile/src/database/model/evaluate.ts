@@ -70,6 +70,15 @@ export function* readEvaluationContext(tx: ReadTransaction, key: string, include
 /** What a related row is called where it is named. Its keys come once, with its values. */
 export const relatedLabel = ({ label, raw }: RelatedFrame): RelatedRow => ({ ...label, ...(raw.keys && { keys: raw.keys }) });
 
+/** Those a copy names, and those it could name once somebody chooses them. */
+export function* peopleNames(tx: ReadTransaction, key: string): Task<Record<string, string>> {
+  const named = yield* tx.all<{ id: string; name: string }>(
+    "SELECT subject AS id, body->>'$.name' AS name FROM database_frames WHERE selection = ? AND kind = 'person'",
+    [key],
+  );
+  return { ...(yield* keptPeopleNames(tx, key)), ...Object.fromEntries(named.map(({ id, name }) => [id, name])) };
+}
+
 /** The names in the person picker's kept list for this selection (people/store.ts), by account ID. */
 function* keptPeopleNames(tx: ReadTransaction, key: string): Task<Record<string, string>> {
   let selection: unknown;

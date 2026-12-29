@@ -1,5 +1,6 @@
 import { visibleCommand } from "../../policy/pending";
-import { presentationDocumentSchema, type PresentationDocument } from "../../reuse/presentation";
+import type { RelatedRow } from "../../reuse/database";
+import { conditionsOf, presentationDocumentSchema, type PresentationDocument } from "../../reuse/presentation";
 import type { ReadTransaction, Task } from "../../storage";
 import type { SyncEngine } from "../../sync/engine";
 import { equalValue, type FieldValue } from "../../sync/editValues";
@@ -69,6 +70,7 @@ export function writePresentation(
   document: PresentationDocument | null,
   canWrite: () => boolean,
   supersedes?: string,
+  named: Record<string, RelatedRow> = {},
 ): Promise<string | undefined> {
   return enqueue(function* (tx, queue) {
     const stored = yield* storedPresentation(tx, { databaseId });
@@ -99,9 +101,16 @@ export function writePresentation(
       base: { presentation: previous ? { commandId: previous.id } : revision!.revision },
       dependsOn: previous ? [previous.id] : [],
     };
+    const [former] = supersedes ? yield* tx.all<{ named: string | null }>("SELECT effect->'$.view.named' AS named FROM sync_outbox WHERE id = ?", [supersedes]) : [];
+    const used = new Set(conditionsOf(document).flatMap(({ isAnyOf }) => isAnyOf));
+    const titles = Object.entries({ ...(former?.named && (JSON.parse(former.named) as Record<string, RelatedRow>)), ...named }).filter(([id]) => used.has(id));
+    const view = {
+      ...(!previous && { original: { presentation: frame.version } }),
+      ...(titles.length && { named: Object.fromEntries(titles) }),
+    };
     return yield* queue(
       draft,
-      previous ? {} : { view: { original: { presentation: frame.version } } },
+      Object.keys(view).length ? { view } : {},
       { session: state.session!, generation: state.generation! },
       supersedes,
     );

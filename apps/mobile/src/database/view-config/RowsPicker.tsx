@@ -18,6 +18,7 @@ export function RowsPicker({
   name,
   thisPage,
   full,
+  fixed,
   toggle,
 }: {
   source: RelatedRows;
@@ -29,6 +30,8 @@ export function RowsPicker({
   thisPage: boolean;
   /** Why no other row can be added. */
   full?: string;
+  /** A chosen row that can't be taken off here: whoever can't see it isn't to lose it for the others. */
+  fixed?: (id: string) => boolean;
   toggle: (id: string, row?: FoundRow) => void;
 }) {
   const { t } = useAccountPresentation();
@@ -98,7 +101,7 @@ export function RowsPicker({
             label={item.label}
             keyText={item.keyText}
             chosen={chosen.has(item.id)}
-            disabled={!chosen.has(item.id) && !!full}
+            disabled={chosen.has(item.id) ? !!fixed?.(item.id) : !!full}
             press={() => press(item.id, item.row)}
           />
         )}
@@ -121,7 +124,7 @@ export function RowsPicker({
   );
 }
 
-function RowChoice({ label, keyText, chosen, disabled, press }: { label: string; keyText?: string; chosen: boolean; disabled: boolean; press: () => void }) {
+export function RowChoice({ label, keyText, chosen, disabled, press }: { label: string; keyText?: string; chosen: boolean; disabled: boolean; press: () => void }) {
   const { scheme } = useAccountPresentation();
   return (
     <Pressable

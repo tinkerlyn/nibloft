@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { usePageInset } from "../shell/GutterFrame";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { NativeMenuButton } from "../../modules/popover";
@@ -26,8 +26,11 @@ import type { DatabaseSelection, RelatedRowDraft } from "./model";
 import { ProjectionAction } from "./ProjectionAction";
 import { CopyNotice } from "./CopyNotice";
 import { useDatabase, useDatabaseRow } from "./useDatabase";
+import { canConfigureProperties } from "./schema/choices";
 import { HiddenPropertiesLine, SectionHeading } from "./PropertySections";
 import { rowSections, type EditedProperty } from "./rowSections";
+
+const ArrangeSheet = lazy(async () => ({ default: (await import("./presentation/ArrangeSheet")).ArrangeSheet }));
 
 type Props = {
   identity: AccountIdentity;
@@ -85,6 +88,9 @@ export function DatabaseRowPage(props: Props) {
   useEffect(() => setReveal(false), [model, databaseId, rowId, preference?.workspaceId, view]);
   // For this visit of the page: another row starts without them.
   const [opened, setOpened] = useState<string>();
+  const [arranging, setArranging] = useState(false);
+  const closeArranging = useCallback(() => setArranging(false), []);
+  useEffect(() => setArranging(false), [model, databaseId]);
   // A field that writes with a tap has no editor: it stays where it is until something else is touched.
   const [tapped, setTapped] = useState<EditedProperty>();
   const touched = useRef<string>(undefined);
@@ -191,6 +197,12 @@ export function DatabaseRowPage(props: Props) {
     symbol: id === view ? "checkmark" : undefined,
     subtitle: id === view ? t("mobileDatabase.rowPropertiesScope") : undefined,
   }));
+  // For the pages of all rows: whoever may change the database's columns, with a copy of all of it, as on the web.
+  const canArrange = fromSource && !scoped && model.supportsPropertyCommands() && canConfigureProperties(parent, schema);
+  const menu = [
+    ...(preference?.canChange ? modes.map((mode) => ({ ...mode, group: "view" })) : []),
+    ...(canArrange ? [{ id: "arrange", title: t("arrange.title"), symbol: "slider.horizontal.below.rectangle", group: "arrange" }] : []),
+  ];
   const renderField = (prop: DatabaseProperty, isHidden = false) => {
     const value = cellValue(row, prop);
     const mark = row.marks[prop.id];
@@ -357,16 +369,20 @@ export function DatabaseRowPage(props: Props) {
               <Text style={{ color: colors.tint[scheme] }}>{t(reveal ? "toggle.collapse" : "mobileDatabase.showAllHere")}</Text>
             </Pressable>
           )}
-          {preference?.canChange && (
+          {menu.length > 0 && (
             <NativeMenuButton
-              label={[t("page.propertiesView"), modes.find((mode) => mode.id === view)?.title, t("mobileDatabase.rowPropertiesScope")].join(", ")}
+              label={(preference?.canChange
+                ? [t("page.propertiesView"), modes.find((mode) => mode.id === view)?.title, t("mobileDatabase.rowPropertiesScope")]
+                : [t("arrange.title")]
+              ).join(", ")}
               symbol="slider.horizontal.3"
               color={colors.labelSecondary[scheme]}
               style={styles.menu}
-              menu={JSON.stringify(modes)}
+              menu={JSON.stringify(menu)}
               onMenuAction={({ nativeEvent }) => {
+                if (nativeEvent.id === "arrange") setArranging(canArrange);
                 const mode = modes.find(({ id }) => id === nativeEvent.id);
-                if (!mode) return;
+                if (!mode || !preference) return;
                 setReveal(false);
                 void model.setRowPropertiesView(selection, rowId, preference.workspaceId, mode.id).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
               }}
@@ -405,6 +421,11 @@ export function DatabaseRowPage(props: Props) {
       )}
       {showing && hidden.map((prop) => line(prop, true))}
       {!props.openFull && (pluginType ? <PluginPage type={pluginType} pageId={rowId} /> : bodyEditor ? null : reader)}
+      {arranging && (
+        <Suspense fallback={null}>
+          <ArrangeSheet model={model} databaseId={databaseId} online={online} send={send} close={closeArranging} />
+        </Suspense>
+      )}
     </ScrollView>
   );
   return surface ? (

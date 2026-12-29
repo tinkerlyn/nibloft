@@ -19,6 +19,7 @@ import { OPTIONAL_PAGE_TYPES, type Locale, type PaletteAction } from "../reuse/p
 import { BacklinksButton, BacklinksPanel } from "../library/BacklinksPanel";
 import { LibraryScreen } from "../library/LibraryScreen";
 import { GraphScreen } from "../graph/GraphScreen";
+import { isPresentationCommand } from "../database/presentation/command";
 import { isPropertyCommand, severalEntries } from "../database/schema/definition";
 import { isViewCommand } from "../database/view-config/command";
 import { PageActions, type LifecycleResult } from "../page-actions/edits";
@@ -74,7 +75,7 @@ import { sharingClient } from "../sharing/client";
 import { canReadShares, pageShareDestination, supportsSharing } from "../sharing/model";
 import { SharingSheet } from "../sharing/SharingSheet";
 import { SpaceSettingsSheet } from "../spaces/SpaceSettingsSheet";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AccessibilityInfo, ActionSheetIOS, Alert, FlatList, Modal, Share, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { useIsFocused } from "@react-navigation/native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -180,6 +181,8 @@ import { ShellContext, type InspectorTab, type Shell, type ShellToolbarGroup } f
 import { backDestination, canOpenTarget, columnModes, databaseRowParent, escapeShell, home, sameTarget, sidebarToggle } from "./state";
 import { historyEntries, useRowTitles } from "./useRowTitles";
 
+const HeldArrangement = lazy(async () => ({ default: (await import("../database/presentation/HeldArrangement")).HeldArrangement }));
+
 export { useShell } from "./context";
 
 const smokeWidth = smokeShellWidth();
@@ -245,6 +248,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }, [replica.engine, replica.offline, replica.pending, account.identity]);
   const [search, setSearch] = useState(false);
   const [capture, setCapture] = useState<true | Capture>();
+  const [heldArrangement, setHeldArrangement] = useState<{ id: string; databaseId: string }>();
+  const closeHeldArrangement = useCallback(() => setHeldArrangement(undefined), []);
   const imports = useImports(account, server, replica);
   const [importEntry, setImportEntry] = useState<ImportEntry>();
   const importMenus = useMemo(() => importActions(imports.files, imports.csv, !imports.online, t), [imports.files, imports.csv, imports.online, t]);
@@ -1914,6 +1919,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                     },
                     replica.offline && command.type !== "timer.log",
                   )}
+                {isPresentationCommand(command) &&
+                  record.reason !== "clock_skew" &&
+                  button(t("mobileArrange.review"), () => setHeldArrangement({ id: command.id, databaseId: command.payload.databaseId }))}
                 {copyText &&
                   button(
                     t(copyLabel ?? (command.type === "timer.log" ? "common.copy" : write ? "mobileDiscussion.copyCommentText" : "mobileDiscussion.copyText")),
@@ -2363,6 +2371,18 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         />
       )}
       {itemChoice}
+      {heldArrangement && (
+        <Suspense fallback={null}>
+          <HeldArrangement
+            identity={account.identity}
+            databaseId={heldArrangement.databaseId}
+            heldId={heldArrangement.id}
+            online={!replica.offline}
+            send={replica.send}
+            close={closeHeldArrangement}
+          />
+        </Suspense>
+      )}
       {capture && (
         <CaptureSheet
           queue={replica.engine?.capture}
