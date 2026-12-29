@@ -36,7 +36,8 @@ function paste(attrs: Record<string, string>, text: string) {
 
 function copy(pageId: string | null, title: string, source = schema) {
   const node = source.node("pageLink", { pageId, title });
-  const [tag, attrs, text] = node.type.spec.toDOM!(node) as [string, Record<string, string>, string];
+  const [tag, attrs, ...inside] = node.type.spec.toDOM!(node) as [string, Record<string, string>, ...string[]];
+  const text = inside.join("");
   expect(tag).toBe("a");
   return {
     attrs,
@@ -76,6 +77,22 @@ describe("page and database row mentions on the clipboard", () => {
     expect(denied.slice.content.firstChild?.attrs.pageId).toBeNull();
     expect(JSON.stringify(denied)).not.toMatch(/Original|Renamed|row-1/);
     qc.clear();
+  });
+
+  it("puts the key of an item before its title, and shows its key and status to readers of a public page", () => {
+    const qc = new QueryClient();
+    qc.setQueryData([...keys.page("text"), "links"], new Map([["row-1", { id: "row-1", title: "Fix login", item: { key: "WEB-12" } }]]));
+    expect(copy("row-1", "", getSchema([StarterKit, PageLink.configure({ titleFor: (id) => cachedPageTitle(qc, id) })])).plain).toBe("WEB-12 Fix login");
+    qc.clear();
+    const status = { id: "s", name: "In progress", color: "blue", group: "in_progress" } as const;
+    const source = getSchema([StarterKit, PageLink.configure({ live: false, items: { "row-1": { key: "WEB-12", status } } })]);
+    const shown = (pageId: string | null) => {
+      const node = source.node("pageLink", { pageId, title: "Fix login" });
+      return JSON.stringify((node.type.spec.toDOM!(node) as unknown as unknown[]).slice(2));
+    };
+    expect(shown("row-1")).toMatch(/"WEB-12".*"Fix login".*page-link-in_progress.*"In progress"/);
+    expect(shown("row-2")).toBe('["📄 ","Fix login"]');
+    expect(shown(null)).not.toContain("WEB-12");
   });
 
   function pasteHandlers() {

@@ -245,7 +245,12 @@ function matcher(
  * of one and the present key of another), the one that has it now; none when that doesn't settle it.
  */
 export function rowIdOfKey(db: DbLike, userId: string, databaseId: string, key: string): string | undefined {
-  const found = findByKey(db, userId, key, { databaseId });
+  return itemOfKey(db, userId, key, { databaseId });
+}
+
+/** The one item a key names for this person, in all they can read unless `databaseId` says where. */
+export function itemOfKey(db: DbLike, userId: string, key: string, where: Pick<KeyLookup, "databaseId" | "outside"> = {}): string | undefined {
+  const found = findByKey(db, userId, key, where);
   const current = found.filter((match) => match.current);
   return found.length === 1 ? found[0]!.id : current.length === 1 ? current[0]!.id : undefined;
 }

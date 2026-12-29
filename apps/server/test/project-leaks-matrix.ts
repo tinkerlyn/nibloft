@@ -202,6 +202,11 @@ export const matrix: Line[] = [
   },
   // Nothing takes a wished key yet: the package that lets somebody ask for one (C1.6) refuses it.
   { place: "A page by the key of an item", expected: { ...page, writes: "a wished key: refused" }, routes: ["GET /api/items/by-key/:key"] },
+  {
+    place: "Items that a text links to: key, title, status",
+    expected: { ...hidden, points: "nothing of it, as if it were gone", moved: "no", ended: "no", writes: "a key in a text: unknown" },
+    routes: ["GET /api/items/by-keys"],
+  },
   { place: "Old keys of an item that came from B", expected: { a: "not listed, 404" } },
   {
     place: "Backlinks, mentions, linked pages",

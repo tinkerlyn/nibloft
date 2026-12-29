@@ -118,6 +118,23 @@ export function linkedRowOf(properties: DatabaseProperty[], row: DatabaseRow): L
 }
 
 /**
+ * What a link in a text shows of an item beside its title. Texts store the item's id alone, so this comes beside the text, in
+ * `items` of an answer, and only for items with a key that the reader may read.
+ */
+export interface ItemMark {
+  key: string;
+  status?: SelectOption;
+}
+/** By the items' ids. An id that isn't in it is a page like any other, or nothing this reader may know of. */
+export type ItemMarks = Record<string, ItemMark>;
+
+/** None for a row without a key: a bare number names nothing. `properties`: the columns the reader is sent. */
+export function itemMarkOf(properties: DatabaseProperty[], row: DatabaseRow): ItemMark | undefined {
+  const { key, status } = linkedRowOf(properties, row);
+  return key && /\D/.test(key) ? { key, ...(status && { status }) } : undefined;
+}
+
+/**
  * Beside a row in the answer that opens its page, where a kind of link is switched on: the rows in the cells of its link
  * columns that the reader may read, in the order of the database, and whether they may write links. Nothing says that
  * there are others.

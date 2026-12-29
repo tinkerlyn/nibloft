@@ -53,7 +53,7 @@ const VERSION = "1.4.0";
 const INSTRUCTIONS = `Nibloft is a self-hosted app for notes and databases. Each space holds a tree of pages.
 Pages and database rows have a pageType describing their body. Databases describe the columns and views of their rows.
 Find things with search or list_pages. Read Documents as Markdown with read_page, and query databases with query_database.
-An item with a key (WEB-12) can be named by it in read_page and update_database_row.
+An item with a key (WEB-12) can be named by it in read_page and update_database_row. In a text, a link to a page with its key, its title or both as the words, such as [WEB-12 Fix login](address of the page), follows the page's key, title and status: keep such links as they are.
 Columns and select options are named by their names. Shape a database with add_column, update_options, create_view and create_row_template, and check the result with get_database. Changes show at once to people who have the page open, and each version you write is kept in the page's history, marked with your name.
 Prefer append_to_page to add to a page; replace_page_content rewrites all of it.`;
 

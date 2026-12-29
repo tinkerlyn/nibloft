@@ -80,6 +80,9 @@ An item with a [key](DATABASES.md#finding-by-key) can be named by it: `read_page
 `update_database_row` as `rowId`; `search` puts that item first. If two databases use the same key, `read_page` asks for
 `databaseId`.
 
+In the text of a page, a link to such an item reads `[WEB-12 Fix login](https://…/page/<id>)`. An agent that writes it the
+same way, with the key, the title or both as the words, makes a link that shows the item's present key, title and status.
+
 Notebook and Whiteboard items use the HTTP [surface sync API](SURFACE_SYNC.md). Their frames and database cells are available through the usual MCP tools.
 
 With read-only access, an agent only gets the reading tools. It acts as you: it can't reach what you can't, and its

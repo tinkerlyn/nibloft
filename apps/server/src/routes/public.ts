@@ -402,13 +402,18 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
   };
 
   /** The cells and content of a page the link publishes. */
-  const published = (link: PublicLink, p: typeof pages.$inferSelect) => ({
-    times: tellsTimes(link, p.id),
-    // Properties the page doesn't show are not sent.
-    row: p.kind === "row" && p.parentId && p.propertiesView !== "hidden" ? publication(link).rowCells(p.parentId, p) : null,
-    content: !isTypedPage(p) && p.contentJson ? sanitize(link, publication(link).contentOf(p.contentJson as ProseMirrorNode)) : null,
-  });
-  const publicPage = async (link: PublicLink, p: typeof pages.$inferSelect, { row, content, times }: ReturnType<typeof published>) => {
+  const published = (link: PublicLink, p: typeof pages.$inferSelect) => {
+    const content = !isTypedPage(p) && p.contentJson ? sanitize(link, publication(link).contentOf(p.contentJson as ProseMirrorNode)) : null;
+    return {
+      times: tellsTimes(link, p.id),
+      // Properties the page doesn't show are not sent.
+      row: p.kind === "row" && p.parentId && p.propertiesView !== "hidden" ? publication(link).rowCells(p.parentId, p) : null,
+      content,
+      // Of the links that are left in it: those to pages the link doesn't publish name none any more.
+      items: content ? publication(link).itemMarks(documentPageReferenceIds(content)) : {},
+    };
+  };
+  const publicPage = async (link: PublicLink, p: typeof pages.$inferSelect, { row, content, items, times }: ReturnType<typeof published>) => {
     const filePage = resolvePageType(p.kind, p.pageType) === "file";
     const original = filePage ? filePageOriginal(db, p.id) : undefined;
     // The frame only offers a PDF that the file route can serve: the stored bytes may be gone (a damaged or partial restore).
@@ -441,6 +446,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
       coverPosition: p.coverPosition,
       coverCredit: p.coverCredit ?? null,
       content,
+      items,
       embeds: content ? app.plugins.publishedEmbeds(content) : [],
       row,
       ...(body && { body }),

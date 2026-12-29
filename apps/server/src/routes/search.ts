@@ -25,7 +25,8 @@ import {
   type PageRole,
 } from "@nibloft/shared";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import { getPageChains, memberWorkspaceIds, pageReader, pageRolesFromChains, pagesOutsideSpaces, readablePageTitles, sharedSpaces } from "../permissions.js";
+import { getPageChains, memberWorkspaceIds, pageReader, pageRolesFromChains, pagesOutsideSpaces, sharedSpaces } from "../permissions.js";
+import { readablePageLabels } from "../item-links.js";
 import { currentTokenScope, scopeAllows } from "../api-tokens.js";
 import { pages, savedSearches } from "../db/schema.js";
 import { MAX_SAVED_SEARCHES, toSavedSearch } from "../saved-searches.js";
@@ -350,7 +351,8 @@ function partCells(db: Db, userId: string, candidates: Row[], roleOf: (userId: s
 
 /**
  * Recheck matches and make snippets from the reader's text, where it reads otherwise than in the index: links to a page
- * this person may not see, or one renamed since the text was saved, and columns of a row that they aren't sent.
+ * this person may not see, one renamed since the text was saved or an item with a key, and columns of a row that they
+ * aren't sent.
  */
 function readerExtracts(db: Db, userId: string, query: string | null, candidates: Row[], roleOf: (userId: string, pageId: string) => PageRole | null) {
   const client = db.$client;
@@ -359,14 +361,27 @@ function readerExtracts(db: Db, userId: string, query: string | null, candidates
     SELECT id, title, content_json AS json, content_text AS indexed, cells_text AS cells FROM pages
     WHERE id IN (SELECT value FROM json_each(?))
       AND (instr(content_json, '"pageLink"') > 0 OR instr(content_json, '"pageMention"') > 0)
-  `).all(JSON.stringify(ids)).map(({ json, ...r }) => {
-    const body = JSON.parse(json) as ProseMirrorNode;
-    return { ...r, body, references: documentPageReferenceIds(body) };
-  });
-  const titles = readablePageTitles(db, userId, documents.flatMap(({ references }) => [...references]));
+  `,
+    )
+    .all(JSON.stringify(ids))
+    .map(({ json, ...r }) => {
+      const body = JSON.parse(json) as ProseMirrorNode;
+      return { ...r, body, references: documentPageReferenceIds(body) };
+    });
+  const labels = readablePageLabels(
+    db,
+    userId,
+    documents.flatMap(({ references }) => [...references]),
+  );
   const affected = new Map(
     documents
-      .map(({ id, title, body, indexed, cells }) => ({ id, title, indexed, body: prosemirrorToText(body, (page) => titles.get(page)).trim(), cells: cells ?? "" }))
+      .map(({ id, title, body, indexed, cells }) => ({
+        id,
+        title,
+        indexed,
+        body: prosemirrorToText(body, (page) => labels.get(page)).trim(),
+        cells: cells ?? "",
+      }))
       .filter(({ body, indexed }) => body !== indexed)
       .map(({ id, title, body, cells }) => [id, { id, title, body, cells }]),
   );

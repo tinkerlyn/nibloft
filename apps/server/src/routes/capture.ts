@@ -16,7 +16,7 @@ export const captureRoutes: FastifyPluginAsync = async (app) => {
     app.post(path, async (req) => {
       const user = requireUser(req);
       const input = parseBody(directedCaptureInput, req.body);
-      return { page: await capture(db, app.collab, user, input, caller(app, requestRunner(req).headers)) };
+      return { page: await capture(db, app.collab, app.config.appUrl, user, input, caller(app, requestRunner(req).headers)) };
     });
 
     app.get(path + "/target", async (req) => readCaptureTarget(db, requireUser(req).id));

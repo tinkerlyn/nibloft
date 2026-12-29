@@ -44,6 +44,7 @@ import { duplicateRow } from "../row-duplication.js";
 import { placeRow } from "../row-order.js";
 import { writeInitialContent, type ProseMirrorNode } from "../collab.js";
 import { recordAgentVersion } from "../history.js";
+import { withPageLinks } from "../item-links.js";
 import { markdownBody, parseMarkdown } from "../markdown-in.js";
 import {
   collectPeople,
@@ -798,7 +799,7 @@ export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply
     if (invalidTypedBody) throw new HttpError(400, "validation", t("error.typedCreateContent"));
     if (!template) throw notFound();
   }
-  const body = markdown ? parseMarkdown(markdown) : null;
+  const body = markdown ? withPageLinks(db, user.id, app.config.appUrl, parseMarkdown(markdown)) : null;
   const notify = !fromAutomation(req);
   let result: { id: string; parentId: string | null };
   try {

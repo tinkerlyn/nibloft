@@ -558,6 +558,25 @@ Among the keys that only begin with what was typed, the lookup stops after 20 ro
 so a longer key behind them is found only when typed in full.
 On the web, `/item/:key` opens the one match, or offers the choice.
 
+**Keys in texts** (C1.4). A link to an item is stored like any link to a page: `pageLink` with `attrs.pageId`, nothing
+else. No key, title or status is ever in the document, so nothing had to be migrated and an older app shows the title.
+`itemMarks` (`apps/server/src/item-links.ts`) is the one place that says what a person may see of the linked items: key
+and status (`ItemMark` in `@nibloft/shared/link-kinds`), by the id of the page. An item that isn't there and one that they
+can't read are left out alike. The status is the item's status column; without one there is the key alone, and a row
+without a key has no entry. `items` comes with:
+
+- `GET /api/pages/:id/links`, for all links of a text at once, and with `?ids=` for up to 50 written since;
+- `GET /api/pages/:id/content`, `GET /api/pages/:id/history/:versionId` and the page of a public link, whose visitors get
+  only what the published database shows them.
+
+Texts without marks (Markdown, search extracts, backlinks, mentions, reminders, to-dos) have "WEB-12 Fix login" in place
+of the title. Markdown has `[WEB-12 Fix login](address of the page)`; `withPageLinks` makes it a `pageLink` again when the
+words are the key, the title or both, for the person who writes. The search index has the title alone.
+`GET /api/items/by-keys?keys=WEB-1,WEB-2` (up to 50, for the browser) answers `items`, `{ asked, page, item }`, for the keys
+that name one item for the person; a key of none, of a hidden one or of several is left out without a word. The web asks it
+about keys typed or pasted. "@" asks `GET /api/search?kind=row&rowTitles=1&q=`.
+The event `database` makes the web read the links of the open texts that link to one of its rows.
+
 **iPad.** `keys` is a field of the row frame. A related row (`relatedRow`) comes with the number of its first ID column in
 `raw.values`, and that column in `relatedSchema`, as far as the reader gets the column (C8.5): the app finds and shows such
 a row by its key without a connection. The app never makes a key: a row made offline shows an empty ID until it

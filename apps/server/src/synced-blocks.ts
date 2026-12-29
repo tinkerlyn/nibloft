@@ -4,6 +4,7 @@ import { alias } from "drizzle-orm/sqlite-core";
 import { atLeast, t, withPageTitles, type SyncedBlockInfo, type SyncedBlockSummary } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { pages } from "./db/schema.js";
+import { documentPageLabels } from "./item-links.js";
 import { documentPageTitles, getChain, getPageRole, isTrashed, pageReader, roleFromChain } from "./permissions.js";
 import { assertDocumentBody } from "./page-types.js";
 import { nextPosition } from "./pages.js";
@@ -100,12 +101,17 @@ export function listSyncedBlocks(db: Db, userId: string, query: string, limit = 
     const batch = rows.slice(offset, offset + 50);
     const canReadSource = pageReader(db, userId, batch.flatMap((r) => [r.id, r.host.id]));
     const readable = batch.filter((r) => canReadSource(r.id) && canReadSource(r.host.id));
-    const bodies = readStoredContents(db, readable.map((r) => r.id));
-    const pageTitle = documentPageTitles(db, userId, bodies.values());
+    const bodies = readStoredContents(
+      db,
+      readable.map((r) => r.id),
+    );
+    const label = documentPageLabels(db, userId, bodies.values());
     for (const r of readable) {
       const body = bodies.get(r.id);
-      const text = (body ? prosemirrorToText(body, pageTitle) : "").trim()
-        .replace(/(?<!\s)\s*\n\s*/g, " · ").replace(/\s+/g, " ");
+      const text = (body ? prosemirrorToText(body, label) : "")
+        .trim()
+        .replace(/(?<!\s)\s*\n\s*/g, " · ")
+        .replace(/\s+/g, " ");
       if (q && !text.toLowerCase().includes(q) && !r.host.title.toLowerCase().includes(q)) continue;
       if (!r.text?.trim() && !syncedBlockPages(db, userId, r.id).length) continue;
       out.push({ id: r.id, host: r.host, preview: text.slice(0, 160), updatedAt: r.updatedAt.toISOString() });

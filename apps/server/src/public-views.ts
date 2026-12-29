@@ -43,6 +43,7 @@ import {
   type ViewOffers,
   type ViewOwner,
 } from "@nibloft/shared";
+import { itemMarkOf, type ItemMarks } from "@nibloft/shared/link-kinds";
 import { arrangePage, type ArrangedSection } from "@nibloft/shared/page-arrangement";
 import { canControl } from "@nibloft/shared/show-when";
 import type { ProseMirrorNode } from "./collab.js";
@@ -67,7 +68,7 @@ import {
   type ProjectRow,
 } from "./databases.js";
 import { inTurn, turnNow } from "./formula-turns.js";
-import { onlyKeys } from "./item-keys.js";
+import { addKeys, onlyKeys } from "./item-keys.js";
 import { getPageMeta, listDescendants, type PageMeta } from "./pages.js";
 import { getChain, getPageRole, isTrashed, pageRolesForReaders, roleFromChain, type ChainEntry } from "./permissions.js";
 import { storedPresentation } from "./stored-presentation.js";
@@ -719,6 +720,30 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
   };
 
   /**
+   * What links in a text show of these pages beside their titles: the key and the status of the items among them, as the
+   * tables and pages of the link show them. Of a page it doesn't publish, nothing.
+   */
+  const itemMarks = (ids: Iterable<string>): ItemMarks => {
+    const marks: ItemMarks = {};
+    for (const id of new Set(ids)) {
+      const databaseId = inScope(id) ? getPageMeta(db, id)?.parentId : undefined;
+      // Nothing for a page that is no row.
+      const page = databaseId ? getRowPage(db, databaseId, id) : undefined;
+      if (!databaseId || !page) continue;
+      const all = listProperties(db, databaseId);
+      const row = toRow(page, all);
+      addKeys(db, all, [row], canRead);
+      const columns = columnsOf(databaseId, id);
+      const mark = itemMarkOf(
+        all.flatMap((p) => (!columns || columns.has(p.id) ? [publicProperty(p)] : [])),
+        row,
+      );
+      if (mark) marks[id] = mark;
+    }
+    return marks;
+  };
+
+  /**
    * What the rows wait for, as far as the cells sent say so: that a row is blocked by another one, and that this one isn't
    * done. Whoever makes the page can't tell from the columns there: which one says "done" may not be among them.
    */
@@ -836,6 +861,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
     showsColumn,
     showsTimes,
     rowCells,
+    itemMarks,
     database,
   };
 }

@@ -7,6 +7,7 @@ import type {
   GroupSummary,
   LibraryPage,
   LinkedPages,
+  KeyedItem,
   PageDetail,
   PageGraph,
   PageSummary,
@@ -15,6 +16,8 @@ import type {
 } from "@nibloft/shared";
 import type { PresentationState } from "@nibloft/shared/presentation";
 import { keepWithPage } from "../database/presentation";
+import { LINK_LOOKUP_MAX } from "@nibloft/shared";
+import type { ItemMark } from "@nibloft/shared/link-kinds";
 import { api, ApiError, apiWithSource, isOfflineError } from "./api";
 import { liveStream } from "./live-stream";
 import { canCacheSavedPage, isQueuedAccessRefusal, observeQueuedPageAccess, useOfflineQueue, withQueuedPage, withQueuedPages } from "./offline";
@@ -133,16 +136,17 @@ const listsPage = ({ queryKey, state }: Query, id: string) =>
 
 /** Use the same label as PageLinkView on copy, without fetching or changing the stored document. */
 export function cachedPageTitle(qc: QueryClient, id: string) {
-  const page = listedPages(qc).get(id);
-  if (page) return withQueuedPages([page])[0]!.title;
+  const listed = listedPages(qc).get(id);
   const state = qc.getQueryState<PageDetail>(keys.page(id));
-  if (state?.status === "error") return null;
-  if (state?.data) return withQueuedPage(state.data).title;
-  for (const [, linked] of qc.getQueriesData<Map<string, PageSummary | null>>({ predicate: isLinkedPages })) {
-    const target = linked?.get(id);
-    if (target !== undefined) return target && withQueuedPages([target])[0]!.title;
-  }
+  if (!listed && state?.status === "error") return null;
+  let linked: LinkedPage | null | undefined;
+  for (const [, links] of qc.getQueriesData<LinkMap>({ predicate: isLinkedPages })) linked ??= links?.get(id);
+  const page = listed ?? state?.data ?? linked;
+  return page && linkLabel(withQueuedPages([page])[0]!.title, linked?.item?.key);
 }
+
+/** What a link reads as in plain text: the key of an item comes before its title. */
+export const linkLabel = (title: string, key?: string) => (key ? `${key} ${title}`.trimEnd() : title);
 
 /**
  * Shows a change to a page in its cache once the server has taken it (after the request saving it answered). A reload
@@ -173,7 +177,7 @@ export async function showSavedPage(qc: QueryClient, id: string, patch: Partial<
       });
   }
   if (Object.keys(shown).length)
-    qc.setQueriesData<Map<string, PageSummary | null>>({ predicate: isLinkedPages }, (linked) => {
+    qc.setQueriesData<LinkMap>({ predicate: isLinkedPages }, (linked) => {
       const page = linked?.get(id);
       return page ? new Map(linked).set(id, { ...page, ...shown }) : linked;
     });
@@ -232,39 +236,85 @@ export function usePage(id: string, enabled = true, meta?: typeof PAGE_VIEW) {
   });
 }
 
+/** A page that a text links to, with the key and the status of an item. */
+type LinkedPage = PageSummary & { item?: ItemMark };
+/** By id; null for one that isn't there for this person. */
+type LinkMap = Map<string, LinkedPage | null>;
+
 /** What a page links to, except those of the sidebar's lists: read once for all the links of the text. */
 const linkedPagesKey = (pageId: string) => [...keys.page(pageId), "links"] as const;
 export const isLinkedPages = ({ queryKey }: Pick<Query, "queryKey">) => queryKey[0] === "page" && queryKey[2] === "links";
+/** The texts read that link to a row of a database: what their links show changes with it. */
+export const linksToRowsOf =
+  (databaseId: string) =>
+  (query: Query): boolean =>
+    isLinkedPages(query) && [...((query.state.data as LinkMap | undefined)?.values() ?? [])].some((page) => page?.item && page.parentId === databaseId);
+async function readLinks(pageId: string, ids?: string[]): Promise<LinkMap> {
+  // A copy kept for offline use may be from before items came with it.
+  const { pages, unavailable, items = {} } = await api<LinkedPages>(`/pages/${pageId}/links${ids ? `?ids=${ids.join()}` : ""}`);
+  return new Map([...pages.map((page) => [page.id, { ...page, item: items[page.id] }] as const), ...unavailable.map((id) => [id, null] as const)]);
+}
 const linkedPagesQuery = (pageId: string) =>
   queryOptions({
     queryKey: linkedPagesKey(pageId),
-    queryFn: async () => {
-      const { pages, unavailable } = await api<LinkedPages>(`/pages/${pageId}/links`);
-      return new Map<string, PageSummary | null>([...pages.map((page) => [page.id, page] as const), ...unavailable.map((id) => [id, null] as const)]);
-    },
+    queryFn: () => readLinks(pageId),
     // As a page's own detail: what is renamed elsewhere may send no event.
     staleTime: () => (liveStream.connected ? 10_000 : 0),
     gcTime: 30 * MINUTE,
   });
 
+/** Adds what is known of links written since the text was read. As old as before: this says nothing of the others. */
+function addLinks(qc: QueryClient, source: string, found: LinkMap) {
+  const key = linkedPagesKey(source);
+  qc.setQueryData<LinkMap>(key, (links) => links && new Map([...links, ...found]), { updatedAt: qc.getQueryState(key)?.dataUpdatedAt });
+}
+
+/** Items found by their keys show at once what they are when their links are put in the text of `source`. */
+export const knowLinkedItems = (qc: QueryClient, source: string, found: KeyedItem[]) =>
+  addLinks(qc, source, new Map(found.map(({ page, item }) => [page.id, { ...page, item: item ?? undefined }])));
+
+const newLinks = new Map<string, { ids: Set<string>; answer: Promise<LinkMap> }>();
+/** Links written since are asked for together: somebody may paste many at once. */
+function readNewLink(qc: QueryClient, source: string, id: string): Promise<LinkedPage | null> {
+  let batch = newLinks.get(source);
+  if (!batch || batch.ids.size >= LINK_LOOKUP_MAX) {
+    const ids = new Set<string>();
+    const answer = new Promise((resolve) => setTimeout(resolve, 20)).then(async () => {
+      if (newLinks.get(source)?.ids === ids) newLinks.delete(source);
+      const found = await readLinks(source, [...ids]);
+      addLinks(qc, source, found);
+      return found;
+    });
+    newLinks.set(source, (batch = { ids, answer }));
+  }
+  batch.ids.add(id);
+  return batch.answer.then((found) => found.get(id) ?? null);
+}
+
 /**
  * A page that a text links to: null when it isn't there for this person, undefined while that isn't known. `source` is
  * the page the text belongs to; without one, only the lists are looked at. A link written a moment ago may not be in the
- * answer for it: its page is asked for alone.
+ * answer for it: it is asked for with the others written since. The lists know nothing of an item's key and status.
  */
-export function useLinkedPage(id: string, source: string | undefined): Pick<PageSummary, "title" | "icon" | "kind" | "pageType"> | null | undefined {
+export function useLinkedPage(id: string, source: string | undefined): Pick<LinkedPage, "title" | "icon" | "kind" | "pageType" | "item"> | null | undefined {
+  const qc = useQueryClient();
   const { pending } = useOfflineQueue();
   const { page: listed, loading } = useListedPage(id);
-  const ask = !!id && !!source && !listed && !loading;
+  const ask = !!id && !!source && !loading && (!listed || listed.kind === "row");
   const links = useQuery({ ...linkedPagesQuery(source ?? ""), enabled: ask });
   const linked = links.data?.get(id);
-  const alone = usePage(id, ask && linked === undefined && !links.isFetching && !links.isPending);
+  const added = useQuery({
+    queryKey: [...keys.page(source ?? ""), "new-link", id],
+    queryFn: () => readNewLink(qc, source!, id),
+    enabled: ask && linked === undefined && !links.isFetching && !links.isPending,
+    staleTime: 10_000,
+  });
   if (!id) return null;
+  const found = linked ?? added.data;
+  if (found) return pending ? withQueuedPages([found])[0]! : found;
   if (listed) return listed;
-  if (linked) return pending ? withQueuedPages([linked])[0]! : linked;
-  if (linked === null) return null;
-  if (alone.data) return alone.data;
-  return alone.isError && !isOfflineError(alone.error) ? null : undefined;
+  if (linked === null || added.data === null) return null;
+  return added.isError && !isOfflineError(added.error) ? null : undefined;
 }
 
 /** The pages that link to or mention this one. */

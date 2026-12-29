@@ -7,7 +7,8 @@ import { findGroup, groupMemberIds } from "./groups.js";
 import type { DbLike } from "./db/index.js";
 import { pageTitlesOf, prosemirrorToText, readContent, readStoredContents, type ProseMirrorNode } from "./collab.js";
 import { withStoredTitles } from "./page-links.js";
-import { getPageRole, pageReader, pageRolesForReaders, readablePageTitles } from "./permissions.js";
+import { getPageRole, pageReader, pageRolesForReaders } from "./permissions.js";
+import { itemMarks, linkLabel, readablePageLabels } from "./item-links.js";
 import { withoutTokenScope } from "./api-tokens.js";
 
 const EXCERPT = 200;
@@ -122,8 +123,8 @@ export async function syncMentions(app: FastifyInstance, pageId: string, content
     const targets = f.userId ? [f.userId] : groupMemberIds(db, f.groupId!);
     if (!targets.length) continue;
     const source = excerptSource(f.block);
-    const ids = documentPageReferenceIds(source);
-    ids.add(pageId);
+    const links = documentPageReferenceIds(source);
+    const ids = new Set([...links, pageId]);
     const titles = pageTitlesOf(db, ids);
     const recipients = [];
     for (let offset = 0; offset < targets.length; offset += 200) {
@@ -140,16 +141,25 @@ export async function syncMentions(app: FastifyInstance, pageId: string, content
         ({ id: randomUUID(), pageId, mentionId: f.mentionId, userId: id, actorId, excerptSource: source }),
       )).onConflictDoNothing().returning({ id: pageMentions.id, userId: pageMentions.userId }).all();
       const locales = new Map(batch.map(({ id, locale }) => [id, locale as Locale]));
-      await Promise.all(inserted.map(({ id, userId }) => {
-        const locale = locales.get(userId)!;
-        const vars = { name: actor ?? tIn(locale, "mentions.someone"), page: `${iconText(page.icon)}${page.title || tIn(locale, "common.untitled")}` };
-        return app.notifier.push(userId, {
-          title: group ? tIn(locale, "mentions.pushGroup", { ...vars, group: group.name }) : tIn(locale, "mentions.push", vars),
-          body: excerptOf(source, (target) => (atLeast(role(userId, target), "viewer") ? titles.get(target) : undefined)),
-          url: `/page/${pageId}`,
-          tag: id,
-        }, "mentions");
-      }));
+      await Promise.all(
+        inserted.map(({ id, userId }) => {
+          const locale = locales.get(userId)!;
+          const items = links.size ? withoutTokenScope(() => itemMarks(db, userId, links)) : {};
+          const vars = { name: actor ?? tIn(locale, "mentions.someone"), page: `${iconText(page.icon)}${page.title || tIn(locale, "common.untitled")}` };
+          return app.notifier.push(
+            userId,
+            {
+              title: group ? tIn(locale, "mentions.pushGroup", { ...vars, group: group.name }) : tIn(locale, "mentions.push", vars),
+              body: excerptOf(source, (target) =>
+                atLeast(role(userId, target), "viewer") ? linkLabel(titles.get(target) ?? "", items[target]?.key) : undefined,
+              ),
+              url: `/page/${pageId}`,
+              tag: id,
+            },
+            "mentions",
+          );
+        }),
+      );
     }
   }
 }
@@ -199,7 +209,7 @@ export function listPageMentions(db: DbLike, userId: string, locale: Locale, ref
     return source;
   });
   if (references) for (const id of ids) references.add(id);
-  const titles = readablePageTitles(db, userId, ids);
+  const labels = readablePageLabels(db, userId, ids);
   return readable.map(({ m, title, icon, actor }, index) => {
     const source = sources[index];
     return {
@@ -210,7 +220,7 @@ export function listPageMentions(db: DbLike, userId: string, locale: Locale, ref
       pageIcon: icon,
       threadId: null,
       actorName: actor ?? tIn(locale, "mentions.someone"),
-      excerpt: source ? excerptOf(source, (id) => titles.get(id)) : "",
+      excerpt: source ? excerptOf(source, (id) => labels.get(id)) : "",
       createdAt: m.createdAt.toISOString(),
       read: !!m.readAt,
     };

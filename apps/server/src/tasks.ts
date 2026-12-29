@@ -19,7 +19,8 @@ import { pages, pageTasks } from "./db/schema.js";
 import { CONTENT_FIELD, prosemirrorToText, readStoredContents, yDocToProsemirrorJSON, type ProseMirrorNode } from "./collab.js";
 import { canonicalPayloadHash } from "./page-creation.js";
 import { cleanPageLinks } from "./page-links.js";
-import { groupIdsOf, memberWorkspaceIds, pageRolesForReaders, readablePageTitles, sharedPageIdsOf } from "./permissions.js";
+import { groupIdsOf, memberWorkspaceIds, pageRolesForReaders, sharedPageIdsOf } from "./permissions.js";
+import { readablePageLabels } from "./item-links.js";
 
 type MentionVisibility = (attrs: ProseMirrorNode["attrs"]) => boolean;
 
@@ -390,9 +391,11 @@ export function listOrderedTasks(
     if (line) documentPageReferenceIds(line, ids);
   }
   if (deviceReferences) for (const id of ids) deviceReferences.add(id);
-  const titles = readablePageTitles(db, userId, ids);
-  const render = ({ updatedAt: _u, position, ...e }: (typeof tasks)[number]): TaskEntry =>
-    ({ ...e, text: taskText(lines.get(e.pageId)?.[position]?.line, (id) => titles.get(id), canShowMention) });
+  const labels = readablePageLabels(db, userId, ids);
+  const render = ({ updatedAt: _u, position, ...e }: (typeof tasks)[number]): TaskEntry => ({
+    ...e,
+    text: taskText(lines.get(e.pageId)?.[position]?.line, (id) => labels.get(id), canShowMention),
+  });
   return {
     tasks: openTasks.map((task) => ({ ...render(task), order: { updatedAt: task.updatedAt, position: task.position } })),
     done: doneTasks.map(render),

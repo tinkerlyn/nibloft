@@ -112,7 +112,7 @@ function inlineEnds(src: string) {
     },
     /** The "]" and ")" of the link whose text starts at `at`, or null. */
     link(at: number, extended: boolean): { label: number; end: number } | null {
-      const close = extended ? label(at) : bracket(at);
+      const close = label(at);
       if (src[close] !== "]" || src[close + 1] !== "(" || (!extended && close === at)) return null;
       const end = target(close + 2, extended);
       return end < 0 ? null : { label: close, end };
@@ -144,7 +144,7 @@ function inlineNodes(src: string, marks: Mark[], o: Opts): ProseMirrorNode[] {
     let m: RegExpMatchArray | null;
     let marker: string | undefined;
     let link: { label: number; end: number } | null;
-    if (char === "\\" && /[\\`*_~[\]()#>!|$-]/.test(src[i + 1] ?? "")) {
+    if (char === "\\" && /[\\`*_~[\]()#<>!|$-]/.test(src[i + 1] ?? "")) {
       plain += src[i + 1];
       i += 2;
     } else if (char === "`" && (end = ends.code(i)) > i + 1 && end !== Infinity) {

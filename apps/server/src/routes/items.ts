@@ -1,15 +1,48 @@
 import type { FastifyPluginAsync } from "fastify";
-import { atLeast, t } from "@nibloft/shared";
-import type { KeyMatch } from "@nibloft/shared/row-keys";
-import { eq } from "drizzle-orm";
+import { atLeast, LINK_LOOKUP_MAX, t, type KeyedItem } from "@nibloft/shared";
+import { parseItemKey, type KeyMatch } from "@nibloft/shared/row-keys";
+import { eq, inArray } from "drizzle-orm";
+import { z } from "zod";
 import { pages } from "../db/schema.js";
-import { notFound, requireUser } from "../http.js";
+import { notFound, parseBody, requireUser } from "../http.js";
 import { contentBudget } from "../mobile/parity/content-admin/requests.js";
-import { findByKey } from "../key-lookup.js";
+import { findByKey, itemOfKey } from "../key-lookup.js";
+import { itemMarks } from "../item-links.js";
+import { pageMeta, toSummary } from "../pages.js";
 import { databaseAccess, getPageChains, pageRolesFromChains } from "../permissions.js";
+
+const keysQuery = z.object({
+  keys: z
+    .string()
+    .transform((keys) => [...new Set(keys.split(",").filter((key) => parseItemKey(key)))])
+    .pipe(z.array(z.string()).max(LINK_LOOKUP_MAX)),
+});
 
 export const itemRoutes: FastifyPluginAsync = async (app) => {
   const { db } = app;
+
+  // The items that keys written in a text name, to make links of them: those that name one item for the person who asks.
+  // Of any other key nothing is said, whether it is one of nothing, of several items or of one they can't read.
+  app.get("/by-keys", async (req): Promise<{ items: KeyedItem[] }> => {
+    const user = requireUser(req);
+    const { keys } = parseBody(keysQuery, req.query);
+    const found = keys.flatMap((asked) => {
+      const id = itemOfKey(db, user.id, asked);
+      return id ? [{ asked, id }] : [];
+    });
+    if (!found.length) return { items: [] };
+    const ids = found.map(({ id }) => id);
+    const summaries = new Map(
+      db
+        .select(pageMeta)
+        .from(pages)
+        .where(inArray(pages.id, ids))
+        .all()
+        .map((page) => [page.id, toSummary(page)]),
+    );
+    const marks = itemMarks(db, user.id, ids);
+    return { items: found.map(({ asked, id }) => ({ asked, page: summaries.get(id)!, item: marks[id] ?? null })) };
+  });
 
   // The items with a key, among those the person may read (key-lookup.ts). Several when two databases use the same key.
   app.get<{ Params: { key: string } }>("/by-key/:key", async (req, reply): Promise<{ matches: KeyMatch[] }> => {
