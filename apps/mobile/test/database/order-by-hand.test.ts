@@ -1,7 +1,7 @@
 // Boards with the rows of another database as columns, and the order by hand, over a replica: what the iPad shows before
 // and without an answer, where a drop puts a row, and what the menus offer. Against a real server and beside the browser's
 // board: boards-by-relation.real-server.test.mjs.
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { columnGap, columnUnder, gapAt } from "../../src/database/board/layout";
 import { ConnectionError } from "../../src/connection/errors";
 import { rowDefaults } from "../../src/database/defaults";
@@ -146,6 +146,50 @@ describe("columns for the rows of another database", () => {
       groups: async () => answer(["s2", "s3"]),
     });
     expect(await filtered.columns()).toEqual({ "Sprint 2": ["two", "three"], "Sprint 3": [], "No related": ["four"] });
+  });
+
+  it("follow on screen, with one request a turn and no write while nothing changes, and rest after a failure", async () => {
+    let now: (keyof typeof sprints)[] = ["s1", "s2"];
+    let fails = false;
+    const groups = vi.fn(async () => {
+      if (fails) throw new ConnectionError("offline");
+      return answer(now);
+    });
+    const s = await open({ groups });
+    const { signal } = new AbortController();
+    const turn = async (after = 4_000) => {
+      s.clock.advance(after);
+      groups.mockClear();
+      await s.model.relatedGroups.follow(selection, s.clock.now(), signal);
+      return groups.mock.calls.length;
+    };
+    expect(await turn()).toBe(0);
+    const hide = s.model.relatedGroups.show(selection, "view");
+    const writes = vi.fn();
+    onTestFinished(s.replica.subscribe(({ changes }) => changes.some(({ table }) => table === "database_related_groups") && writes()));
+    expect([await turn(), await turn(), writes.mock.calls.length]).toEqual([1, 1, 0]);
+    now = ["s1", "s2", "s3"];
+    expect(await turn()).toBe(1);
+    expect(Object.keys(await s.columns())).toEqual(["Sprint 1", "Sprint 2", "Sprint 3", "No related"]);
+    expect(writes).toHaveBeenCalledOnce();
+    // Once a minute it notes that the answer still holds.
+    expect([await turn(60_000), writes.mock.calls.length]).toEqual([1, 2]);
+    fails = true;
+    expect([await turn(), await turn(), await turn(55_000)]).toEqual([1, 0, 0]);
+    fails = false;
+    expect([await turn(), await turn()]).toEqual([1, 1]);
+    hide();
+    expect(await turn()).toBe(0);
+  });
+
+  it("aren't asked for all the time by a board that shows only those with a card", async () => {
+    const groups = vi.fn(async () => answer(["s1", "s2"]));
+    const s = await open({ groups, config: { groupBy: relation.id } });
+    onTestFinished(s.model.relatedGroups.show(selection, "view"));
+    groups.mockClear();
+    s.clock.advance(4_000);
+    await s.model.relatedGroups.follow(selection, s.clock.now(), new AbortController().signal);
+    expect(groups).not.toHaveBeenCalled();
   });
 
   it("come a page at a time, and take no cards where the cells can't be written", async () => {

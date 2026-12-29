@@ -41,6 +41,7 @@ export async function fixture(cleanup, { legacy = false, devicePolicy = true, mi
     uploads,
     exactBases = true,
     revisionsBatch = true,
+    inFront = true,
     offset = 0;
 
   /** Upload-route requests pass through the test's hook, which may forward, drop, or answer them. */
@@ -100,7 +101,7 @@ export async function fixture(cleanup, { legacy = false, devicePolicy = true, mi
           await hook(JSON.parse(request.body));
         }
         if (intercept) {
-          const replaced = await intercept(new URL(request.url).pathname, request.body);
+          const replaced = await intercept(new URL(request.url).pathname, request.body, request.url);
           if (replaced) return replaced;
         }
         const discovery = request.url.endsWith("/api/mobile/discovery");
@@ -166,6 +167,7 @@ export async function fixture(cleanup, { legacy = false, devicePolicy = true, mi
       transport: databaseTransport(client, identity),
       plugins: () => [{ id: "rating", enabled: true }],
       newId: () => uuid7(randomUUID(), Date.now()),
+      refreshWhileOnline: () => inFront,
     });
     return { replica, engine, transport, model, manager };
   }
@@ -212,12 +214,16 @@ export async function fixture(cleanup, { legacy = false, devicePolicy = true, mi
     skew: (ms) => {
       offset = ms;
     },
+    /** Whether the app is in front and online. The app tells its models when that changes (`readinessChanged`). */
+    putInFront: (value) => {
+      inFront = value;
+    },
     rotate: () => {
       const sqlite = instance.app.db.$client;
       sqlite.prepare("UPDATE sync_instance SET rotate_on_start = 1").run();
       startMobileGeneration(sqlite, join(instance.dataDir, "nibloft.db"));
     },
-    secondDevice: async () => open(await connect(), join(root, "second-device")),
+    secondDevice: async (cookie) => open(await connect(cookie), join(root, "second-device")),
   };
 }
 

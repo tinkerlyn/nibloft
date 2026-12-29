@@ -98,7 +98,7 @@ export function DatabaseRowPage(props: Props) {
   const foreground = { color: colors.labelPrimary[scheme] };
   const secondary = { color: colors.labelSecondary[scheme] };
   const bodyGranted = origin?.databaseHasRow || (!props.openFull && props.pages?.has(rowId));
-  const narrow = <ProjectionAction key="narrow" model={model} selection={single} online={online} silent={!!window} />;
+  const narrow = <ProjectionAction key="narrow" model={model} selection={single} online={online} silent={!!window} follow={!fromSource} />;
   const needSourceBody = row && !openFull && !bodyGranted && hasDocumentBody({ kind: "row", pageType: row.row.pageType });
   const source = row && !scoped && (
     <ProjectionAction model={model} selection={parent} online={online} silent={!needSourceBody || (online && origin?.databaseCached)} />

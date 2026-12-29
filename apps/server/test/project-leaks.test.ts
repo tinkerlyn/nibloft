@@ -1529,6 +1529,58 @@ describe.each([
     });
   });
 
+  it("doesn't tell an iPad that asks all the time how often something hidden changed", async () => {
+    const { page, column, client } = tracker;
+    const rows = `/api/databases/${page.items}/rows`;
+    const read = deviceDatabase(app, await tracker.device("V"));
+    // An item they have, by itself. A device may have 40 answers a minute worked out, so the last ones would be refused.
+    const selector = { databaseId: page.items, rowId: page.inA };
+    const { page: copy } = await collect(read, selector);
+    const idle = await read("changes", selector, copy.cursor);
+    expect(responsePage(idle)).toMatchObject({ changes: [], cursor: copy.cursor });
+    /** Without the place in the journal, which counts for the whole server. */
+    const told = ({ statusCode, body }: LightMyRequestResponse) => {
+      const { watermark, ...rest } = JSON.parse(body);
+      return [statusCode, watermark !== undefined, rest];
+    };
+    const write = async (id: string, body: object) => ok(await client.O.patch(`${rows}/${id}`, body));
+    try {
+      for (let i = 0; i < 45; i++) {
+        await write(page.inB, { values: { [column.estimate]: i } });
+        expect(told(await read("changes", selector, copy.cursor)), `change ${i}`).toEqual(told(idle));
+      }
+      // What they do see still arrives.
+      await write(page.inA, { values: { [column.estimate]: 6 } });
+      const { changes } = responsePage(await read("changes", selector, copy.cursor));
+      expect(changes).toContainEqual(expect.objectContaining({ op: "upsert", key: JSON.stringify(["row", page.inA]) }));
+    } finally {
+      await write(page.inB, { values: { [column.estimate]: 1000 } });
+    }
+  });
+
+  it("still tells an iPad that asks all the time of a new name of a column that it has, and of nothing else", async () => {
+    const { page, column, client } = tracker;
+    const path = `/api/databases/${page.items}/properties/${column.estimate}`;
+    const { name } = byName(ok(await client.O.get(`/api/databases/${page.items}/properties`)).properties, "Estimate")!;
+    // They read a part of the items: one item, or through the reports, which they read whole.
+    const read = deviceDatabase(app, await tracker.device("G"));
+    const names = (frames: Iterable<MobileDatabaseFrame>) =>
+      [...frames].flatMap((frame) => (frame.type === "schema" || frame.type === "relatedSchema" ? frame.properties : [])).filter(({ id }) => id === column.estimate).map(({ name }) => name);
+    for (const selector of [{ databaseId: page.items, rowId: page.inA }, ...(on ? [{ databaseId: page.reports }] : [])] as Record<string, string>[]) {
+      const copy = await collect(read, selector);
+      expect(new Set(names(copy.frames.values()))).toEqual(new Set([name]));
+      const idle = responsePage(await read("changes", selector, copy.page.cursor));
+      expect(idle.changes).toEqual([]);
+      try {
+        ok(await client.O.patch(path, { name: "Renamed" }));
+        const { changes } = responsePage(await read("changes", selector, copy.page.cursor));
+        expect(new Set(names(changes.flatMap((change) => (change.op === "upsert" ? [change.frame] : []))))).toEqual(new Set(["Renamed"]));
+      } finally {
+        ok(await client.O.patch(path, { name }));
+      }
+    }
+  });
+
   it("answers the same after something hidden was changed, added or deleted", async () => {
     const { page, column, client } = tracker;
     const currentKey = (id: string) =>

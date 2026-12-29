@@ -769,3 +769,31 @@ it.each([
     Object.assign(INDEX_LIMITS, limits);
   }
 }, 30_000);
+
+it("answers two hundred idle devices with a database open within the four seconds after which they ask again", async () => {
+  const { newReader } = await largeDatabase(2_000, 500, 2);
+  const devices: { read: Reader; page: MobileDatabasePage }[] = [];
+  for (let i = 0; i < 200; i++) {
+    // Signing in is limited by the minute.
+    if (i % 20 === 19) vi.setSystemTime(Date.now() + 61_000);
+    const read = await newReader();
+    devices.push({ read, page: (await snapshot(read)).page });
+  }
+  // When a session was last used is noted once a minute.
+  for (const { read, page } of devices) await read("changes", selector, page.cursor);
+  const written = app.db.$client.prepare<[], number>("SELECT total_changes()").pluck();
+  const before = written.get();
+  const start = process.cpuUsage();
+  let bytes = 0;
+  for (const { read, page } of devices) {
+    const answer = await read("changes", selector, page.cursor);
+    expect(responsePage(answer)).toMatchObject({ changes: [], more: false, cursor: page.cursor });
+    bytes = Math.max(bytes, Buffer.byteLength(answer.body));
+  }
+  const { user, system } = process.cpuUsage(start);
+  if (process.env.NIBLOFT_S09_COST === "1") console.log({ cpuMsPerAsk: (user + system) / 1_000 / devices.length, bytes });
+  expect(written.get()).toBe(before);
+  expect(bytes).toBeLessThan(600);
+  // Some 0.6 seconds of one processor on a fast machine.
+  expect((user + system) / 1_000).toBeLessThan(4_000);
+}, 300_000);

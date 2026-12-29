@@ -145,6 +145,7 @@ export function databaseTransport(connection: ConnectionClient, identity: Accoun
       pin = { session: id, account };
       return id;
     },
+    pinnedSession: () => (pin?.account.isCurrent() ? pin.session : undefined),
     async page({ databaseId, rowId, owner }, mode, session, cursor, signal, pendingCommands, beforeSend, proofs) {
       if (!pin || pin.session !== session) throw new ConnectionError("cancelled");
       const query = new URLSearchParams({ databaseId });

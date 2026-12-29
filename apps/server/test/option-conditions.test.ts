@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createApiToken } from "../src/api-tokens.js";
 import { databaseProperties, databaseViews, pagePermissions, pages } from "../src/db/schema.js";
 import { Client, inviteUser, makeApp, setupAdmin, usePartialDatabases } from "./helpers.js";
-import { collect, deviceDatabase } from "./mobile-database-fixture.js";
+import { applyPage, collect, deviceDatabase, responsePage } from "./mobile-database-fixture.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
 /**
@@ -660,6 +660,83 @@ describe("when what the condition of a hidden option names is gone", () => {
       .run();
     expect((await read("changes", { databaseId: items }, page.cursor)).json()).toMatchObject({ reason: "grants_changed" });
     expect(JSON.stringify([...(await collect(read, { databaseId: items })).frames])).not.toContain('"idea"');
+  });
+
+  describe("on an iPad that has the items open, and asks all the time what changed", () => {
+    /** The options of the status as the iPad has them after it asked again. */
+    const follow = async () => {
+      const selector = { databaseId: items };
+      const read = deviceDatabase(app, bearer((await signInDevice(new Client(app), nina)).access_token));
+      let { frames, page } = await collect(read, selector);
+      return async () => {
+        const answer = await read("changes", selector, page.cursor);
+        if (answer.json().reason === "grants_changed") ({ frames, page } = await collect(read, selector));
+        else {
+          page = responsePage(answer);
+          expect(page.more).toBe(false);
+          applyPage(frames, page);
+        }
+        const schema = [...frames.values()].flatMap((frame) => (frame.type === "schema" ? frame.properties : []));
+        // Always what the web gets.
+        expect(optionsOf(schema, c.status)).toEqual(await sent(c.status, nina));
+        return optionsOf(schema, c.status);
+      };
+    };
+    const share = (pageId: string) => app.db.insert(pagePermissions).values({ pageId, userId: ninaId, role: "viewer" }).run();
+
+    it("come when a project is shared, and go when that ends", async () => {
+      const options = await follow();
+      expect(ids(await options())).not.toContain("mole");
+      share(p.secret);
+      expect((await options()).find(({ id }) => id === "mole")!.when).toEqual(by(c.project, p.secret));
+      app.db
+        .delete(pagePermissions)
+        .where(and(eq(pagePermissions.pageId, p.secret), eq(pagePermissions.userId, ninaId)))
+        .run();
+      expect(ids(await options())).not.toContain("mole");
+    });
+
+    it("go and come with a project that only a condition names", async () => {
+      const options = await follow();
+      expect((await options()).find(({ id }) => id === "both")!.when).toEqual(by(c.project, p.app));
+      await trash(p.app);
+      await options();
+      await restore(p.app);
+      expect((await options()).find(({ id }) => id === "both")!.when).toEqual(by(c.project, p.app));
+    });
+
+    it("come when an item gets one, and go with it", async () => {
+      const options = await follow();
+      const one = await row(items, "Moved", { [c.status]: "mole" });
+      expect(ids(await options())).toContain("mole");
+      ok(await owner.patch(at(`/rows/${one}`), { values: { [c.status]: "open" } }));
+      expect(ids(await options())).not.toContain("mole");
+    });
+
+    it("stay the same when a project they can't see is changed, goes to the trash or goes for good", async () => {
+      const options = await follow();
+      const before = await options();
+      ok(await owner.patch(`/api/databases/${projects}/rows/${p.secret}`, { title: `${SECRET} again` }));
+      expect(await options()).toEqual(before);
+      await trash(p.secret);
+      expect(await options()).toEqual(before);
+      await forever(p.secret);
+      expect(await options()).toEqual(before);
+    });
+
+    it("come to the owner of the space, to tidy up, when the project is gone for good", async () => {
+      moveTo(await nina.personalWorkspace(), items);
+      // Another column still leads to the projects.
+      ok(await nina.delete(at(`/properties/${c.project}`)));
+      app.db.insert(databaseProperties).values({ id: "other", databaseId: items, name: "Other", type: "relation", config: { databaseId: projects }, position: 99 }).run();
+      await row(items, "One", {}, nina);
+      const options = await follow();
+      expect(ids(await options())).not.toContain("mole");
+      await trash(p.secret);
+      expect(ids(await options())).not.toContain("mole");
+      await forever(p.secret);
+      expect(ids(await options())).toContain("mole");
+    });
   });
 
   it("is told to nobody when the project goes for good and its column stays", async () => {

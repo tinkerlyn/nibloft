@@ -12,6 +12,7 @@ import { propertyPlugin } from "../../plugins/registry";
 import { ratingGridAction } from "../../plugins/rating/keyboard";
 import { ratingEdits } from "../../plugins/rating/save";
 import { usePluginCatalog } from "../../plugins/usePluginCatalog";
+import { HoldLive } from "../HoldLive";
 import type { ViewInfo } from "../model";
 import { useRowDrag } from "../drag/useRowDrag";
 import { sortedBy, stepsFor } from "../ordering";
@@ -344,6 +345,7 @@ export function TableView({
               </Text>
             </Pressable>
           )}
+          {isEditing && <HoldLive />}
           {isEditing ? (
             <CellEditor
               key={id + ":" + prop.id}

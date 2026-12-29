@@ -138,6 +138,7 @@ async function prepareFixture() {
       return { status: 200, notModified: false, data: { session: { id: sessionId }, user: { id: identity.userId } } as T };
     },
     openSocket: offline,
+    isCurrent: () => true,
     readAssetChunk: offline,
     sendUploadChunk: offline,
     postFilePage: offline,

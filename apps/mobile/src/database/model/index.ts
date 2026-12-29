@@ -32,6 +32,7 @@ import { RatingConflict } from "../../plugins/rating/conflict";
 import { applyReciprocal, reciprocalEdits } from "./reciprocal";
 import { DatabaseReplica, frameBodies, frameKey, manualRowIds, readableProjection, rowLinks, selectionFromKey, type RefreshGuard, type ProjectionState } from "./replica";
 import { copyStateTable, readCopyRow, type CopyState } from "./copyState";
+import { LiveCopies, type LiveViewer } from "./live";
 import { ViewMemberships } from "./membership";
 import { boardRelation, RelatedGroupAnswers } from "./relatedGroups";
 import { namedInGroups } from "./relatedGroupsStore";
@@ -141,6 +142,7 @@ export class DatabaseModel {
   private instant: number | undefined;
   private readonly viewing = new Map<string, number>();
   private readonly activeSelections = () => [...this.viewing.keys()];
+  private readonly live: LiveCopies;
 
   constructor(replica: Replica, dependencies: Dependencies) {
     this.replica = replica;
@@ -153,6 +155,16 @@ export class DatabaseModel {
     this.arrangementPreview = new ArrangementPreview(dependencies.transport, this.canRead);
     this.memberships = new ViewMemberships(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
     this.relatedGroups = new RelatedGroupAnswers(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
+    this.live = new LiveCopies({
+      ready: () => this.canRead() && (dependencies.refreshWhileOnline?.() ?? true),
+      ask: async (selection, controller, allowed) => {
+        const since = (dependencies.now ?? Date.now)();
+        const outcome = await this.foregroundRead(selection, controller, allowed, (guard) => this.startRefresh(selection, false, guard, true));
+        // A new sprint changes nothing in the copy of the tasks.
+        if (outcome === "current") await this.relatedGroups.follow(selection, since, controller.signal);
+        return outcome;
+      },
+    });
   }
 
   /** The rows this iPad has to choose from for a filter on a relation. */
@@ -243,9 +255,38 @@ export class DatabaseModel {
     }
   }
 
+  /**
+   * Follows a copy that is on screen and was just loaded: what others change shows within a few seconds, until the returned
+   * function is called. It keeps the pace itself, and everyone who follows the same copy shares it.
+   */
+  followLive(selection: DatabaseSelection, viewer: LiveViewer, stopped?: boolean): () => void {
+    return this.live.watch(selection, viewer, stopped);
+  }
+
+  /** Whether the app is in front and online may have changed. */
+  readinessChanged() {
+    this.live.changed();
+  }
+
+  async loadForViewing(selection: DatabaseSelection, controller: AbortController, allowed: (replica: Replica) => boolean) {
+    return this.foregroundRead(selection, controller, allowed, async (read) => {
+      // Keep the requested selection through publication, even from a row inspector.
+      const release = await this.retainForViewing(selection);
+      try {
+        read.check();
+        return await this.refreshForViewing(selection, read);
+      } finally {
+        release();
+      }
+    });
+  }
+
   /** A tap is valid only for this catalog, pane and account. A row may be
    * absent from the catalog when the database itself grants access. */
-  async loadForViewing(selection: DatabaseSelection, controller: AbortController, allowed: (replica: Replica) => boolean) {
+  private async foregroundRead(
+    selection: DatabaseSelection, controller: AbortController, allowed: (replica: Replica) => boolean,
+    run: (guard: RefreshGuard) => ReturnType<DatabaseReplica["refresh"]>,
+  ) {
     const { databaseId, rowId } = selection;
     if (selection.owner || !this.canRead() || this.replica.restoredFromBackup || controller.signal.aborted) return "superseded";
     let catalogRevision = 0;
@@ -257,7 +298,6 @@ export class DatabaseModel {
         (table === "sync_frames" && (!key || key === "page:" + databaseId || (rowId && key === "page:" + rowId)))
       )) controller.abort();
     });
-    let release: (() => void) | undefined;
     try {
       const read = await this.data.foregroundRead(
         selection,
@@ -267,13 +307,9 @@ export class DatabaseModel {
       );
       if (!read) return "unavailable";
       read.check();
-      // Keep the requested selection through publication, even from a row inspector.
-      release = await this.retainForViewing(selection);
-      read.check();
-      return await this.refreshForViewing(selection, read);
+      return await run(read);
     } finally {
       stop();
-      release?.();
     }
   }
 
@@ -292,7 +328,9 @@ export class DatabaseModel {
     return this.startRefresh(selection, renewViewRevisions);
   }
 
-  private async startRefresh(selection: DatabaseSelection, renewViewRevisions: boolean, guard?: RefreshGuard): ReturnType<DatabaseReplica["refresh"]> {
+  private async startRefresh(
+    selection: DatabaseSelection, renewViewRevisions: boolean, guard?: RefreshGuard, polls = false,
+  ): ReturnType<DatabaseReplica["refresh"]> {
     if (!this.canRead() || guard?.controller?.signal.aborted) return "superseded";
     const key = selectionKey(selection);
     const running = this.running.get(key);
@@ -311,14 +349,15 @@ export class DatabaseModel {
       }
       if (running.cancelled || guard?.controller?.signal.aborted) return "superseded";
       if (renewViewRevisions || (interrupted && running.guard)) {
-        return this.startRefresh(selection, renewViewRevisions, guard);
+        return this.startRefresh(selection, renewViewRevisions, guard, polls);
       }
       return result;
     }
     const controller = guard?.controller ?? new AbortController();
-    const result = this.data
-      .refresh(selection, controller.signal, renewViewRevisions, guard)
+    const { signal } = controller;
+    const result = (polls && guard ? this.data.poll(selection, signal, guard) : this.data.refresh(selection, signal, renewViewRevisions, guard))
       .then(async (outcome) => {
+        if (outcome === "unchanged") return "current";
         // A current projection: read the lists of its saved views this iPad cannot order. Their failure leaves the
         // projection current; the views then say they are not exact.
         if (outcome === "current" && !controller.signal.aborted) {
@@ -346,6 +385,7 @@ export class DatabaseModel {
   }
 
   async refreshFollowed(): Promise<void> {
+    this.readinessChanged();
     if (!this.canRead()) return;
     const allowed = () => this.canRead() && (this.dependencies.refreshWhileOnline?.() ?? true);
     for await (const { selection, trim, guard } of this.data.periodicRefreshes(allowed, this.dependencies.now ?? Date.now)) {

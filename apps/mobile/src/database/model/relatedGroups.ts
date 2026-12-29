@@ -17,12 +17,16 @@ import { storedViews } from "../view-config/projection";
 import { boardGroupProperty, boardSubGroupProperty } from "./board";
 import { hasGroupsTable, readRelatedGroups, relatedGroupsTable, type KeptGroups } from "./relatedGroupsStore";
 import { frameBodies, readableProjection } from "./replica";
+import { liveTiming } from "./live";
 import { selectionKey } from "./selection";
 import type { DatabaseSelection, DatabaseTransport } from "./types";
 
 /** As many as the server gives at once: `GROUPS_PAGE` in apps/server/src/relation-groups.ts. */
 export const groupsPage = 100;
-/** A new sprint changes nothing in the copy of the tasks: an answer is asked for again after this long, never by a timer. */
+/**
+ * A new sprint changes nothing in the copy of the tasks: an answer is asked for again after this long, never by a timer. The
+ * board on screen is asked about along with its copy (`follow`).
+ */
 export const GROUPS_RECHECK = 60_000;
 /** Boards asked about after one refresh of a copy. The one on screen always is. */
 const perRefresh = 8;
@@ -95,7 +99,7 @@ export function axisGroups(
   };
 }
 
-type Need = { viewId: string; prop: DatabaseProperty; basis: string };
+type Need = { viewId: string; prop: DatabaseProperty; basis: string; empty: boolean };
 
 /** The boards of a copy that are grouped by the rows of another database, with what the server has as their settings. */
 function* groupsNeeded(tx: ReadTransaction, key: string, databaseId: string): Task<{ needs: Need[]; watermark: string; fence: number } | undefined> {
@@ -108,7 +112,8 @@ function* groupsNeeded(tx: ReadTransaction, key: string, databaseId: string): Ta
     (["groupBy", "subGroupBy"] as const).flatMap((axis) => {
       const prop = boardRelation(view, schema.properties, axis);
       if (!prop?.config.databaseId || prop.config.databaseId === databaseId) return [];
-      return [{ viewId: view.id, prop, basis: groupsBasis(relatedGroupsOf(view, axis)) }];
+      const chosen = relatedGroupsOf(view, axis);
+      return [{ viewId: view.id, prop, basis: groupsBasis(chosen), empty: chosen !== "used" }];
     }),
   );
   return { needs, watermark: JSON.stringify(projection.environment.watermark), fence: projection.fence };
@@ -117,6 +122,8 @@ function* groupsNeeded(tx: ReadTransaction, key: string, databaseId: string): Ta
 /** Asks for the groups of boards and keeps the answers: after each refresh of a copy, when a board opens, and for more of them. */
 export class RelatedGroupAnswers {
   private readonly running = new Map<string, Promise<void>>();
+  /** The boards on screen, by their copy, and until when `follow` leaves them alone. */
+  private readonly shown = new Map<string, { views: string[]; rest: number }>();
 
   constructor(
     private readonly replica: Replica,
@@ -131,12 +138,45 @@ export class RelatedGroupAnswers {
 
   /** `viewId`: the board on screen, asked about first and alone. */
   refresh(selection: DatabaseSelection, viewId?: string, signal?: AbortSignal): Promise<void> {
-    return this.once(selection, viewId, () => this.update(selection, viewId, false, signal));
+    return this.once(selection, viewId, async () => void (await this.update(selection, viewId, false, signal)));
+  }
+
+  /** A board is on screen: its columns follow at the pace of its cards, until the returned function is called. */
+  show(selection: DatabaseSelection, viewId: string): () => void {
+    const key = selectionKey(selection);
+    const shown = this.shown.get(key) ?? { views: [], rest: 0 };
+    this.shown.set(key, shown);
+    shown.views.push(viewId);
+    return () => {
+      shown.views.splice(shown.views.indexOf(viewId), 1);
+      if (!shown.views.length && this.shown.get(key) === shown) this.shown.delete(key);
+    };
+  }
+
+  /**
+   * After each answer about a copy on screen, as a part of the same turn (`LiveCopies`): asks for the columns of its boards on
+   * screen that weren't read since `since`. It asks whether or not something changed, so it tells nobody that something did.
+   */
+  async follow(selection: DatabaseSelection, since: number, signal: AbortSignal): Promise<void> {
+    const shown = this.shown.get(selectionKey(selection));
+    if (!shown || this.now() < shown.rest) return;
+    try {
+      let requests = 0;
+      await this.once(selection, undefined, async () => {
+        requests = await this.update(selection, undefined, false, signal, { views: shown.views, since });
+      });
+      // Many columns take many requests: 60 a minute at most, half of what the server allows.
+      shown.rest = this.now() + requests * liveTiming.spacing;
+    } catch (error) {
+      if (signal.aborted) return;
+      const asked = (error instanceof ConnectionError && error.details.retryAfterMs) || 0;
+      shown.rest = this.now() + Math.max(asked, GROUPS_RECHECK);
+    }
   }
 
   /** The next rows of a board, for "Show more columns". */
   more(selection: DatabaseSelection, viewId: string, property: string): Promise<void> {
-    return this.once(selection, viewId, () => this.update(selection, viewId, property));
+    return this.once(selection, viewId, async () => void (await this.update(selection, viewId, property)));
   }
 
   /** One at a time for a selection: the answers of two would mix. */
@@ -149,19 +189,26 @@ export class RelatedGroupAnswers {
     });
   }
 
-  private async update(selection: DatabaseSelection, viewId: string | undefined, more: string | false, signal?: AbortSignal): Promise<void> {
-    if (selection.rowId || !this.supported() || !this.canRead() || this.replica.restoredFromBackup) return;
+  /** How many requests it took. `live`: only what these boards on screen have an answer for, from before `since`. */
+  private async update(
+    selection: DatabaseSelection,
+    viewId: string | undefined,
+    more: string | false,
+    signal?: AbortSignal,
+    live?: { views: readonly string[]; since: number },
+  ): Promise<number> {
+    if (selection.rowId || !this.supported() || !this.canRead() || this.replica.restoredFromBackup) return 0;
     const key = selectionKey(selection);
     const plan = await this.replica.readSnapshot(function* (tx) {
       const needed = yield* groupsNeeded(tx, key, selection.databaseId);
       return needed && { ...needed, kept: yield* readRelatedGroups(tx, key) };
     });
-    if (!plan) return;
+    if (!plan) return 0;
     const { needs, kept, watermark, fence } = plan;
     const at = this.now();
     const keptFor = ({ viewId, prop }: Need) => kept.find((entry) => entry.viewId === viewId && entry.property === prop.id);
     const stale = kept.filter((entry) => !needs.some((need) => need.viewId === entry.viewId && need.prop.id === entry.property));
-    if (stale.length && !viewId) {
+    if (stale.length && !viewId && !live) {
       await this.replica.write(function* (tx) {
         for (const entry of stale) {
           yield* tx.run({ table: relatedGroupsTable, key }, "DELETE FROM database_related_groups WHERE selection = ? AND view_id = ? AND property = ?", [
@@ -177,22 +224,25 @@ export class RelatedGroupAnswers {
         if (viewId && need.viewId !== viewId) return false;
         if (more !== false) return need.prop.id === more;
         const entry = keptFor(need);
+        if (live) return !!entry && need.empty && live.views.includes(need.viewId) && entry.readAt < live.since;
         const old = !entry || at - entry.readAt >= GROUPS_RECHECK || at < entry.readAt;
         return old || entry.basis !== need.basis || entry.related !== need.prop.config.databaseId || entry.watermark !== watermark;
       })
       .sort((a, b) => (keptFor(a)?.readAt ?? 0) - (keptFor(b)?.readAt ?? 0))
       .slice(0, viewId ? undefined : perRefresh);
+    let requests = 0;
     for (const need of due) {
       const entry = keptFor(need);
       const same = entry?.basis === need.basis && entry.related === need.prop.config.databaseId;
       if (more !== false && (!same || entry.next === null)) continue;
       const pages = Math.max(1, same ? Math.ceil(entry.rows.length / groupsPage) : 1) + (more === false ? 0 : 1);
       const answer = await this.ask(selection, need, pages, signal);
+      requests += pages;
       const { canRead, now } = this;
       await this.replica.write(function* (tx) {
         // The copy may have been cleared or refused while the request ran: keep nothing for it then.
         const current = yield* readableProjection(tx, key);
-        if (!canRead() || !current || current.fence !== fence || !(yield* hasGroupsTable(tx))) return;
+        if (signal?.aborted || !canRead() || !current || current.fence !== fence || !(yield* hasGroupsTable(tx))) return;
         if (!answer) {
           yield* tx.run({ table: relatedGroupsTable, key }, "DELETE FROM database_related_groups WHERE selection = ? AND view_id = ? AND property = ?", [
             key,
@@ -208,6 +258,8 @@ export class RelatedGroupAnswers {
           lists[1] === JSON.stringify(entry.later) &&
           entry.next === answer.next &&
           entry.writable === answer.writable;
+        // Like the copy: an answer without changes writes nothing, but once a minute.
+        if (live && unchanged && entry.watermark === watermark && at - entry.readAt < GROUPS_RECHECK) return;
         yield* tx.run(
           // Open boards ignore this key: they have these groups.
           { table: relatedGroupsTable, key: unchanged ? JSON.stringify(["checked", key]) : key },
@@ -219,6 +271,7 @@ export class RelatedGroupAnswers {
         );
       });
     }
+    return requests;
   }
 
   /** As many pages as are shown. None when this board has no answer for this account: it reads only part of the database. */

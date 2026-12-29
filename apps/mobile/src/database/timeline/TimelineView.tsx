@@ -31,7 +31,8 @@ import {
 import { fullDay, mediumDay } from "../calendar/format";
 import { CellEditor, type CellEditorHandle } from "../cells";
 import { cellFormat, cellValue, cellWriteReason } from "../cells/core/value";
-import { useDrag } from "../drag/useDrag";
+import { Lifted, useDrag } from "../drag/useDrag";
+import { HoldLive } from "../HoldLive";
 import { GalleryIcon } from "../gallery/GalleryPreview";
 import { calendarProperty } from "../model/calendar";
 import { rowMenu, type RowMenuItem } from "../rowActions";
@@ -530,6 +531,7 @@ function Timeline({
               dragging && { borderWidth: 2 },
             ]}
           >
+            {dragging && <Lifted release={release} />}
             {resizable && (
               <Pressable
                 onLongPress={liftAt("start", 0)}
@@ -649,16 +651,19 @@ function Arrow({ arrow, color }: { arrow: TimelineArrow; color: string }) {
 function TimelineEditor({ done, ...props }: Omit<ComponentProps<typeof CellEditor>, "cancel" | "editorRef" | "returnKey"> & { done: () => void }) {
   const editor = useRef<CellEditorHandle>(null);
   return (
-    <CellEditor
-      {...props}
-      editorRef={editor}
-      cancel={done}
-      returnKey={() => {
-        void editor.current?.submit().then((ok) => {
-          if (ok) done();
-        });
-      }}
-    />
+    <>
+      <HoldLive />
+      <CellEditor
+        {...props}
+        editorRef={editor}
+        cancel={done}
+        returnKey={() => {
+          void editor.current?.submit().then((ok) => {
+            if (ok) done();
+          });
+        }}
+      />
+    </>
   );
 }
 

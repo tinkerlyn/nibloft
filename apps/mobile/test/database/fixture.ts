@@ -245,6 +245,7 @@ export async function device(
     replica,
     sync,
     manager,
+    clock: { now: () => now, advance: (ms: number) => void (now += ms) },
     close: async () => {
       await replica.close();
       await removeTestTempDir(root);

@@ -5,6 +5,7 @@ import { ConnectionError } from "../../src/connection/errors";
 import { DatabasePage } from "../../src/database/DatabasePage";
 import { DatabaseRowPage } from "../../src/database/DatabaseRowPage";
 import type { DatabaseTransport } from "../../src/database/model";
+import { liveTiming } from "../../src/database/model/live";
 import { DownloadQueue } from "../../src/downloads/queue";
 import { HomeView, type HomeViewProps } from "../../src/home/HomeView";
 import { DatabaseRowsWidget, UpcomingWidget } from "../../src/home/widgets";
@@ -27,6 +28,9 @@ type Node = {
   onEdit?: () => void;
   fill?: boolean;
   scroll?: unknown;
+  /** Of the grid. */
+  source?: { count: number };
+  groupFold?: (key: string, folded: boolean) => void;
 };
 const ui = vi.hoisted(() => ({
   queue: undefined as DownloadQueue | undefined,
@@ -103,7 +107,7 @@ vi.mock("../../src/database/cells", () => ({ Cell: record, CellEditor: record })
 vi.mock("../../src/database/schema/PropertySettings", () => ({ canEditProperties: () => false, PropertySettings: () => null }));
 vi.mock("../../src/database/view-config/ViewControls", () => ({}));
 vi.mock("../../src/forms/admin/FormControls", () => ({}));
-vi.mock("../../src/database/table/TableView", () => ({ TableView: () => record({ children: "grid" }) }));
+vi.mock("../../src/database/table/TableView", () => ({ TableView: (props: Pick<Node, "source" | "groupFold">) => record({ children: "grid", ...props }) }));
 vi.mock("../../src/database/list/ListView", () => ({}));
 vi.mock("../../src/database/gallery/GalleryView", () => ({}));
 vi.mock("../../src/database/calendar/CalendarView", () => ({ CalendarView: () => null }));
@@ -724,4 +728,111 @@ it.each([403, 404, 410])("drops the line with the copy when the server takes it 
   await show(() => !has("grid"));
   expect(notices()).toEqual([]);
   expect(await f.replica.read("SELECT * FROM database_copy_state")).toEqual([]);
+});
+
+/** Asks again right away, instead of every four seconds. */
+function quickly() {
+  const { interval, spacing } = liveTiming;
+  Object.assign(liveTiming, { interval: 20, spacing: 5 });
+  onTestFinished(() => void Object.assign(liveTiming, { interval, spacing }));
+}
+const pause = (ms: number) => act(async () => new Promise((done) => setTimeout(done, ms)));
+
+it("follows the copy a row's page shows, and leaves an editor that is open alone", async () => {
+  quickly();
+  const f = await mount();
+  await f.render(<DatabaseRowPage {...f.full} />);
+  await show(() => cell("date")?.onEdit);
+  await show(() => f.pages.mock.calls.some(([scope]) => !scope.rowId));
+  await act(async () => cell("date")!.onEdit!());
+  const editing = () => [...ui.nodes].find(([, node]) => node.prop?.id === "date" && !node.onEdit);
+  await show(editing);
+  const [editor] = editing()!;
+  await pause(100);
+  f.pages.mockClear();
+  f.source.nextFrames([row("one", null, { done: true, date: "2026-04-01" })]);
+  await show(() => cell("done")?.value === true);
+  expect(editing()?.[0]).toBe(editor);
+  // The row's own copy was read before the database's was here. Only the one that shows is asked about.
+  expect(f.pages.mock.calls.every(([scope]) => !scope.rowId)).toBe(true);
+  await f.render(null);
+  await pause(50);
+  f.pages.mockClear();
+  await pause(100);
+  expect(f.pages).not.toHaveBeenCalled();
+});
+
+it("follows a row that was shared by itself, and stops while there is no connection", async () => {
+  quickly();
+  const f = await mount("editor", true);
+  await f.render(<DatabaseRowPage {...f.full} />);
+  await show(() => cell("done")?.onEdit);
+  f.individual.nextFrames([row("one", null, { done: true })]);
+  await show(() => cell("done")?.value === true);
+  await f.changeNetwork("offline");
+  await pause(50);
+  f.pages.mockClear();
+  f.individual.nextFrames([row("one", null, { done: false })]);
+  await pause(100);
+  expect(f.pages).not.toHaveBeenCalled();
+  await f.changeNetwork("online");
+  await show(() => cell("done")?.value === false);
+});
+
+it("opens the editor again after what somebody may read has changed", async () => {
+  quickly();
+  const f = await mount();
+  await f.render(<DatabaseRowPage {...f.full} />);
+  await show(() => cell("date")?.onEdit);
+  await show(() => f.pages.mock.calls.some(([scope]) => !scope.rowId));
+  await act(async () => cell("date")!.onEdit!());
+  const editing = () => nodes().some((node) => node.prop?.id === "date" && !node.onEdit);
+  await show(editing);
+  let resets = 0;
+  f.source.fault((mode) => {
+    if (mode !== "changes" || resets) return;
+    resets++;
+    throw new ConnectionError("api_error", { status: 409, serverCode: "database_projection_reset", reason: "grants_changed" });
+  });
+  await show(() => resets);
+  f.source.nextFrames([row("one", null, { done: true })]);
+  await show(() => cell("done")?.value === true);
+  expect(editing()).toBe(true);
+});
+
+it("keeps groups folded after what somebody may read has changed", async () => {
+  quickly();
+  const f = await mount();
+  const grouped = { type: "view", view: { id: "view", type: "table", name: "View", position: 0, config: { groupBy: "done" } } } as const;
+  f.source.snapshot(selection.databaseId, [f.schema, grouped, row("one", null, { done: false }), row("two", "one", {})]);
+  await f.render(<DatabasePage {...f.db} />);
+  const grid = () => nodes().find((node) => node.children === "grid");
+  await show(() => grid()?.source);
+  const open = grid()!.source!.count;
+  await act(async () => grid()!.groupFold!("false", true));
+  await show(() => grid()?.source?.count === open - 2);
+  let away = false;
+  let resets = 0;
+  f.source.fault(async (mode) => {
+    if (mode === "projection") away ||= !grid();
+    if (mode !== "changes" || resets) return;
+    resets++;
+    throw new ConnectionError("api_error", { status: 409, serverCode: "database_projection_reset", reason: "grants_changed" });
+  });
+  await show(() => resets && grid());
+  await show(() => away && grid());
+  expect(grid()!.source!.count).toBe(open - 2);
+});
+
+it("doesn't go on asking for a database it is no longer given", async () => {
+  quickly();
+  const f = await mount();
+  await f.render(<DatabasePage {...f.db} />);
+  await show(() => has("grid"));
+  await show(() => f.pages.mock.calls.length > 1);
+  f.pages.mockRejectedValue(new ConnectionError("api_error", { status: 404, serverCode: "page_not_found" }));
+  await show(() => has("mobileSidebar.notAvailable"));
+  f.pages.mockClear();
+  await pause(300);
+  expect(f.pages).not.toHaveBeenCalled();
 });
