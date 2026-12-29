@@ -345,6 +345,7 @@ describe.each([
         expect([hidden.statusCode, plain(hidden, id, value)]).toEqual([invented.statusCode, plain(invented, ...unknown)]);
       };
       await refused(column.area, "of-b", [column.area, "of-x"]);
+      await refused(column.area, `${SECRET} option of B`, [column.area, `${SECRET} option of X`]);
       await refused(column.labels, ["label-b"], [column.labels, ["label-x"]]);
       await refused(column.ofB, "text", [randomUUID(), "text"]);
       ok(await change(column.area, "of-a"));
@@ -802,6 +803,76 @@ describe.each([
       }
     });
 
+    it("are refused in a column that the writer isn't sent like in one that doesn't exist, whichever rule they break", async () => {
+      const { page, column, document, client } = tracker;
+      const url = `/api/databases/${page.items}`;
+      const save = async (next: unknown) =>
+        ok(await client.O.put(`${url}/presentation`, { baseVersion: ok(await client.O.get(`${url}/presentation`)).version, document: next }));
+      const add = async (name: string) =>
+        ok(await client.O.post(`${url}/properties`, { name, type: "relation", config: { databaseId: page.items } })).property.id as string;
+      const [one, many] = [await add(`${SECRET} one`), await add(`${SECRET} many`)];
+      ok(await client.O.put(`${url}/properties/${one}/meaning`, { single: true }));
+      for (const row of [page.inA, page.alone]) ok(await client.O.patch(`${url}/rows/${row}`, { values: { [one]: [page.inB], [many]: [page.inB, page.two] } }));
+      const inB = { propertyId: column.project, isAnyOf: [page.b] };
+      const limited = [one, many, column.parent, column.children, column.blockedBy];
+      await save({ ...document, properties: { ...document.properties, ...Object.fromEntries(limited.map((id) => [id, inB])) } });
+      const cells = () => app.db.select({ id: pages.id, props: pages.props }).from(pages).where(eq(pages.parentId, page.items)).all();
+      const before = cells();
+      const ids = (count: number) => Array.from({ length: count }, () => randomUUID());
+      const inputs = (row: string) => [
+        ...[{ add: ids(1) }, { add: ids(2) }, { add: ids(500) }, { add: ids(1), remove: [page.inB] }, { remove: ids(1) }, {}],
+        ...[{ add: [page.plain, page.moved] }, { add: [row] }, { add: [page.inB] }, { add: [page.plain] }],
+        ...[ids(2), ids(501), [row], null, "text"],
+      ];
+      try {
+        for (const [account, row] of [["S", page.alone] as const, ...(on ? [["E", page.inA] as const, ["H", page.inA] as const] : [])]) {
+          const reader = searched(tracker, account);
+          const sent = ok(await reader.get(`${url}/rows/${row}`)).properties.map(({ id }: { id: string }) => id);
+          // A column with an entry that they may read is sent, whatever the layout says.
+          const hidden = limited.filter((id) => account === "S" || (id !== column.children && id !== column.blockedBy));
+          for (const id of hidden) expect(sent, account).not.toContain(id);
+
+          const headers = await tracker.device(account);
+          const { incarnation } = ok(await app.inject({ method: "GET", url: "/api/mobile/v1/catalog/snapshot", headers })).watermark;
+          const byDevice = async (key: string, input: unknown) => {
+            const command = { id: timeOrderedId(), type: "row.setCells", dependsOn: [], base: {}, payload: { id: row, databaseId: page.items, values: { [key]: input } } };
+            const answer = await app.inject({ method: "POST", url: "/api/mobile/v1/commands", headers, payload: { incarnation, commands: [command] } });
+            withoutTrace(tracker, answer.body.replaceAll(key, "…"), `${account}: row.setCells`);
+            return `${answer.statusCode} ${answer.body.replaceAll(command.id, "…").replaceAll(key, "…")}`;
+          };
+          const inBrowser = async (key: string, input: unknown) => {
+            const { statusCode, body } = await reader.patch(`${url}/rows/${row}`, { values: { [key]: input } });
+            return `${statusCode} ${body}`;
+          };
+          const byAssistant = async (key: string, input: unknown) => {
+            const { body } = await tracker.assistant(account, "update_database_row", { rowId: row, databaseId: page.items, values: { [key]: input } });
+            withoutTrace(tracker, body.replaceAll(key, "…"), `${account}: update_database_row`);
+            return body.replaceAll(key, "…");
+          };
+          for (const input of inputs(row)) {
+            const said = `${account}: ${JSON.stringify(input).slice(0, 120)}`;
+            const unknown = await inBrowser(randomUUID(), input);
+            expect(unknown, said).toMatch(/^400 .*Unknown column/);
+            for (const key of [...hidden, `${SECRET} one`, `${SECRET} many`]) expect(await inBrowser(key, input), said).toBe(unknown);
+          }
+          // The same function, so not each rule again: two entries where one is allowed, too many, and the row itself.
+          for (const input of [{ add: ids(2) }, { add: ids(500) }, { add: [row] }]) {
+            const [device, assistant] = [await byDevice(randomUUID(), input), await byAssistant("No such column", input)];
+            for (const id of hidden) expect(await byDevice(id, input), account).toBe(device);
+            for (const name of [`${SECRET} one`, `${SECRET} many`]) expect(await byAssistant(name, input), account).toBe(assistant);
+          }
+          // One they are sent and may not write says so, whatever else is wrong.
+          const refused = await inBrowser(column.project, { add: [page.a] });
+          expect(refused).toMatch(/^404 /);
+          for (const input of inputs(row)) expect(await inBrowser(column.project, input), account).toBe(refused);
+        }
+        expect(cells()).toEqual(before);
+      } finally {
+        await save(document);
+        for (const id of [one, many]) ok(await client.O.delete(`${url}/properties/${id}`));
+      }
+    });
+
     it("keep the hidden ones whatever somebody who isn't sent them writes, and a refusal says nothing of them", async () => {
       const { page, column, ids } = tracker;
       if (!on) return;
@@ -813,9 +884,10 @@ describe.each([
       expect(hidden.length).toBeGreaterThan(0);
       const written = (input: unknown, value = cell) => {
         const { check, settle } = linkWrites(app.db, ids.E, [prop], { [prop.id]: value }, { [prop.id]: input });
+        const checked = check();
         const values: Record<string, unknown> = {};
         settle(values as never);
-        return { check: check[prop.id], cell: values[prop.id] };
+        return { check: checked[prop.id], cell: values[prop.id] };
       };
       for (const input of [null, [], { remove: [page.plain] }]) expect(written(input)).toEqual({ check: [], cell: hidden });
       // One they weren't sent isn't taken out by naming it, and is checked like an unknown one when added.
@@ -823,6 +895,65 @@ describe.each([
       expect(written({ add: [hidden[0]] })).toEqual({ check: [hidden[0]], cell });
       expect(written([page.moved])).toEqual({ check: [page.moved], cell: expect.arrayContaining([...hidden, page.moved]) });
       expect(written({ add: [page.moved] }).cell).toEqual([...cell, page.moved]);
+    });
+
+    it("in the trash are named to nobody who reads a part, also when an iPad asks for them", async () => {
+      const { page, column, client } = tracker;
+      const fields = async (account: Account, row: string) => {
+        const headers = await tracker.device(account);
+        const path = "/api/mobile/v1/commands/revisions";
+        const single = ok(await app.inject({ method: "GET", url: `${path}?id=${row}&trashedLinks=1`, headers }));
+        const batch = ok(await app.inject({ method: "POST", url: `${path}/batch`, headers, payload: { items: [{ id: row }], trashedLinks: true } }));
+        return [single.fields, batch.results[0].target.fields].map((all) => all[`p:${column.blockedBy}`]);
+      };
+      // One that they never saw, and one that they did.
+      for (const gone of [page.inB, page.plain]) {
+        ok(await client.O.delete(`/api/pages/${gone}`));
+        try {
+          for (const [account, row] of [["S", page.alone] as const, ...(on ? [["E", page.inA] as const, ["H", page.inA] as const] : [])])
+            for (const field of await fields(account, row)) {
+              expect(JSON.stringify(field), account).not.toContain(gone);
+              expect(field, account).not.toHaveProperty("trashed");
+            }
+          // Whoever reads the whole database is told.
+          for (const field of await fields("T", page.inA)) expect(field.trashed).toEqual([gone]);
+        } finally {
+          ok(await client.O.post(`/api/pages/${gone}/restore`));
+        }
+      }
+    });
+
+    it("don't show in the version text of a cell: it is the same with hidden ones and without", async () => {
+      const { page, column } = tracker;
+      const sqlite = app.db.$client;
+      const cell = (row: string) => (app.db.select({ props: pages.props }).from(pages).where(eq(pages.id, row)).get()!.props as Record<string, string[]>)[column.blockedBy]!;
+      const put = (row: string, ids: string[]) =>
+        sqlite.prepare("UPDATE pages SET props = json_set(props, '$.\"' || ? || '\"', json(?)) WHERE id = ?").run(column.blockedBy, JSON.stringify(ids), row);
+      const revision = async (account: Account, row: string) => {
+        const headers = await tracker.device(account);
+        const answer = ok(await app.inject({ method: "GET", url: `/api/mobile/v1/commands/revisions?id=${row}`, headers }));
+        // Before it stands the time of the last write, which is that of any write to the cell.
+        return (answer.fields[`p:${column.blockedBy}`].revision as string).split(".")[2];
+      };
+      for (const [account, row] of [["S", page.alone] as const, ...(on ? [["E", page.inA] as const, ["H", page.inA] as const] : [])]) {
+        const stored = cell(row);
+        const readable = account === "S" ? [] : [page.plain];
+        const others = stored.filter((id) => !readable.includes(id));
+        expect(others.length).toBeGreaterThan(1);
+        try {
+          const text = await revision(account, row);
+          for (const ids of [readable, [...others, ...readable], [others[0]!, ...readable]]) {
+            put(row, ids);
+            expect(await revision(account, row), account).toBe(text);
+          }
+          // And it does change with one that they are sent.
+          if (!readable.length) continue;
+          put(row, others);
+          expect(await revision(account, row), account).not.toBe(text);
+        } finally {
+          put(row, stored);
+        }
+      }
     });
 
     it("are in the iPad's signed bases as in its copy", async () => {

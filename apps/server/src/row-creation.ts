@@ -194,12 +194,12 @@ export function prepareRowEdit(
   const current = db.select({ props: pages.props }).from(pages).where(eq(pages.id, rowId)).get();
   const stored = (current?.props ?? null) as Record<string, CellValue> | null;
   const linksOf = (columns: DatabaseProperty[], given: Record<string, unknown>) => linkWrites(db, userId, columns, stored ?? {}, given);
-  const theirs = columnsToWrite(db, userId, databaseId, rowId, properties, () => linksOf(properties, valuesByIds(properties, input.values, idsOnly)).result);
+  const theirs = columnsToWrite(db, userId, databaseId, rowId, properties, () => linksOf(properties, valuesByIds(properties, input.values, idsOnly)).result());
   const byId = valuesByIds(theirs, input.values, idsOnly);
   checkRelationAccess(db, userId, theirs, byId);
   const links = linksOf(theirs, byId);
   assertChoosablePeople(db, userId, databaseId, theirs, byId, stored);
-  const { values, title } = validateValues(db, theirs, rowId, links.check);
+  const { values, title } = validateValues(db, theirs, rowId, links.check());
   links.settle(values);
   checkRoleLinks(db, databaseId, properties, rowId, values);
   return { properties, values, title: title ?? input.title };

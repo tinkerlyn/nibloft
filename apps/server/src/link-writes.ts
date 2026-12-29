@@ -86,6 +86,8 @@ interface LinkWrite {
   /** The rows to check: those that this write links, and none that were linked and hidden. */
   check: string[];
   cell: string[];
+  /** The rule that the result breaks. */
+  broken?: InvalidDatabaseCell;
 }
 
 /** Null: not something a relation can be written with. */
@@ -110,14 +112,19 @@ function linkWrite(db: DbLike, prop: Relation, value: unknown, input: unknown, c
   // The limits count what the writer can see: a refusal because of the others would tell of them.
   const added = new Set(check);
   const visible = cell.filter((id) => seen.has(id) || added.has(id));
-  if (visible.length > MAX_LINKED_ROWS) throw new InvalidDatabaseCell(prop.id, "invalid_value", t("error.invalidValue", { name: prop.name }));
-  if (one && visible.length > 1) throw new InvalidDatabaseCell(prop.id, "one_entry", t("error.oneEntry", { name: prop.name }));
-  return { check, cell: one ? visible : cell };
+  const broken =
+    visible.length > MAX_LINKED_ROWS
+      ? new InvalidDatabaseCell(prop.id, "invalid_value", t("error.invalidValue", { name: prop.name }))
+      : one && visible.length > 1
+        ? new InvalidDatabaseCell(prop.id, "one_entry", t("error.oneEntry", { name: prop.name }))
+        : undefined;
+  return { check, cell: one ? visible : cell, broken };
 }
 
 /**
- * What a write does to the relation cells of a row, whether it names whole lists or changes. `check` goes to
- * `validateValues` in place of the input; `settle` then puts the cells there as they are to be stored.
+ * What a write does to the relation cells of a row, whether it names whole lists or changes. `check()` goes to
+ * `validateValues` in place of the input; `settle` then puts the cells there as they are to be stored. `check()` alone
+ * refuses, with the name of the column: call it once it is known that the writer is sent the column and may write it.
  */
 export function linkWrites(db: DbLike, userId: string, properties: readonly Relation[], stored: Cells, input: Record<string, unknown>) {
   const writes = new Map<string, LinkWrite>();
@@ -129,8 +136,11 @@ export function linkWrites(db: DbLike, userId: string, properties: readonly Rela
   }
   const given = (of: (write: LinkWrite) => unknown) => (writes.size ? { ...input, ...Object.fromEntries([...writes].map(([id, write]) => [id, of(write)])) } : input);
   return {
-    check: given(({ check }) => check),
-    result: given(({ cell }) => cell),
+    check() {
+      for (const { broken } of writes.values()) if (broken) throw broken;
+      return given(({ check }) => check);
+    },
+    result: () => given(({ cell }) => cell),
     settle(values: Cells) {
       for (const [id, { cell }] of writes) values[id] = cell.length ? cell : null;
     },

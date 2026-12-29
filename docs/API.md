@@ -256,8 +256,9 @@ A change of an existing row can say which links to add and which to take out, in
 { "values": { "Sprint": { "add": ["<row id>"], "remove": ["<row id>"] } } }
 ```
 
-Prefer it when somebody else, or another script, may link rows at the same time: two such changes both apply, while a list
-replaces the links as they were when you read them.
+Use it whenever somebody else may be linking rows at the same time, in the browser, on an iPad or with a script. Such changes
+all apply. A list doesn't know of a link that somebody made after you read the cell: it takes that link out, and neither of
+you is told.
 
 - The other links stay, in their order, and new ones come last. `add` or `remove` can be left out.
 - Adding a row that is linked already, or taking out one that isn't, changes nothing and is no error. A row under both is
