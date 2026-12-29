@@ -214,3 +214,5 @@ Newest last. Keep this list up to date with each significant change.
   sets in a column's settings what an option is offered for.
 - 2026-12-29: the server can deliver changes to what reacts to them, once and in order, also after a restart. What it gave up
   is listed for administrators. Nothing uses it yet.
+- 2026-12-29: "Keep offline" on a large database in the iPad app reads the texts of its rows many at a time, at a pace the
+  server accepts, and holds up nothing else; a "!" on the download mark says what is the matter and offers to try again.

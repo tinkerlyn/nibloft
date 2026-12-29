@@ -675,6 +675,7 @@ describe("device principal and session revocation", () => {
       ["POST /api/mobile/v1/commands", 400],
       ["GET /api/mobile/v1/documents/snapshot", 400],
       ["POST /api/mobile/v1/documents/changes", 400],
+      ["POST /api/mobile/v1/documents/snapshots", 400],
       ["POST /api/mobile/v1/documents/updates", 400],
       ["GET /api/mobile/discovery", 200],
       [`GET ${PATH}`, 200],

@@ -1148,10 +1148,12 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   reports as `forbidden`. `401` and the connection layer's terminal errors end the pass and leave the rows.
 - **Pace.** Instead of a send interval that grows with the Document's size, the sender charges each request the
   server's write units (one per started 512 KiB of body and rows) and waits when 24 units were spent in the last
-  minute. The snapshot, updates and changes routes also share 30 requests a minute per device session, recorded in
+  minute. The snapshot and updates routes also share 30 requests a minute per device session, recorded in
   the account's `DocumentRequestBudget` as they leave, after their last check: the sender's updates and its own
-  snapshots (after `document_update_expired` and missing dependencies), and the downloads' snapshots and change
-  probes (`downloadWire`, retries included). Downloads only record; they wait for the server's `429`. Each request
+  snapshots (after `document_update_expired` and missing dependencies), and the snapshots the downloads read for an
+  open page (`downloadWire`, retries included). Downloads only record; they wait for the server's `429`. What they
+  read in bulk and their change probes have allowances of their own on the server and are not recorded: they used to
+  be, and a large database kept offline then held up typed text for minutes. Each request
   is recorded with its source. The sender sends only while fewer than 20 requests other than the editing session's
   were made in the last minute and fewer than 30 in all; the editing session keeps to 10 a minute of its own (see
   Budget under [The session as built](#the-session-as-built)). Counting the session's requests against the sender's

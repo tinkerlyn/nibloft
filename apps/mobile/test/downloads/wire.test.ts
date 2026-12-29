@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { downloadWire } from "../../src/downloads/wire";
-import { DownloadFailure } from "../../src/downloads/wire";
+import { DownloadFailure, NotInBulk } from "../../src/downloads/wire";
 import type { RequestOptions } from "../../src/connection/client";
 
 const size = 3 * 1024 * 1024 + 7;
@@ -101,7 +101,7 @@ it.each([
   await expect(wire.changes(request.generation, [{ id: request.pageId, sequence: "1" }], request.signal)).rejects.toBeInstanceOf(DownloadFailure);
 });
 
-it("records each Document snapshot and change request in the account's budget as it leaves, retries included", async () => {
+it("records each single Document snapshot in the account's budget as it leaves, retries included, and no change check", async () => {
   const doc = new Doc();
   doc.getXmlFragment("default");
   const bytes = encodeStateAsUpdate(doc);
@@ -136,12 +136,13 @@ it("records each Document snapshot and change request in the account's budget as
   await wire.bodies.get("document")!.fetch({ ...request, beforeSend });
   await wire.manifest({ ...request, beforeSend });
   await wire.changes(request.generation, documents, request.signal, beforeSend);
-  // Recorded after the caller's last check; the asset manifest is not a Document route.
-  expect(steps).toEqual(["check", "take", "documents/snapshot", "check", "assets/manifest", "check", "take", "documents/changes"]);
+  // Recorded after the caller's last check. The check for changes and the file list have allowances of their own, so
+  // they do not hold up a sender that shares only the single snapshots' allowance.
+  expect(steps).toEqual(["check", "take", "documents/snapshot", "check", "assets/manifest", "check", "documents/changes"]);
   // A retry is another request to the route.
   exchanges = 2;
-  await wire.changes(request.generation, documents, request.signal);
-  expect(requests.take).toHaveBeenCalledTimes(4);
+  await wire.bodies.get("document")!.fetch(request);
+  expect(requests.take).toHaveBeenCalledTimes(3);
   // A request whose last check fails never leaves and is not recorded.
   exchanges = 1;
   const stale = Object.assign(async () => {}, {
@@ -151,5 +152,83 @@ it("records each Document snapshot and change request in the account's budget as
   });
   await expect(wire.changes(request.generation, documents, request.signal, stale)).rejects.toThrow("selection changed");
   await expect(wire.bodies.get("document")!.fetch({ ...request, beforeSend: stale })).rejects.toThrow("selection changed");
-  expect(requests.take).toHaveBeenCalledTimes(4);
+  expect(requests.take).toHaveBeenCalledTimes(3);
+});
+
+/** A wire whose requests are answered by `answer`, with what was asked. */
+function bulkWire(answer: (path: string, body: any) => unknown) {
+  const asked: { path: string; body: any }[] = [];
+  const account = {
+    async request(url: string, options: RequestOptions) {
+      await options.beforeSend?.();
+      options.beforeSend?.checkAtDispatch?.();
+      const path = url.split("/").slice(-2).join("/");
+      asked.push({ path, body: options.body });
+      return { status: 200, data: answer(path, options.body) };
+    },
+  };
+  const wire = downloadWire({ pinAccount: async () => account } as never, identity, [], undefined, async (bytes) => hash(bytes));
+  return { asked, bulk: wire.bulk! };
+}
+const signal = request.signal;
+const pageRequest = (pageId: string, extra = {}) => ({ ...request, pageId, ...extra });
+
+it("reads many Documents in one request, each with its own answer", async () => {
+  const doc = new Doc();
+  doc.getXmlFragment("default");
+  const bytes = encodeStateAsUpdate(doc);
+  const good = (id: string) => ({
+    id,
+    sequence: "4",
+    revision: hash(bytes),
+    update: Buffer.from(bytes).toString("base64url"),
+    stateVector: Buffer.from(encodeStateVector(doc)).toString("base64url"),
+  });
+  doc.destroy();
+  const refusal = (id: string, status: number, error: string) => ({ id, status, error, message: error });
+  let documents: unknown[] = [good("a"), { ...good("damaged"), revision: "0".repeat(64) }, refusal("gone", 404, "not_found"), refusal("big", 413, "document_batch_too_large")];
+  const { asked, bulk } = bulkWire(() => ({ incarnation: request.generation, documents, later: ["later"] }));
+  const ids = ["a", "damaged", "gone", "big", "later"];
+  // A copy here makes it a difference; an unreadable one is replaced whole and keeps back no other page.
+  const requests = ids.map((id) => pageRequest(id, id === "a" ? { previous: bytes } : id === "gone" ? { previous: Uint8Array.of(9, 9, 9) } : {}));
+  const answers = await bulk.documents(requests, signal);
+  expect(asked).toHaveLength(1);
+  expect(asked[0]!.body.documents.map((entry: { id: string; stateVector?: string }) => [entry.id, !!entry.stateVector])).toEqual(ids.map((id) => [id, id === "a"]));
+  expect(answers.get("a")).toMatchObject({ version: "4", dependencies: [], requiredAssets: [] });
+  // Asked for by itself, it is read whole or says what is the matter.
+  expect(answers.get("damaged")).toBeInstanceOf(NotInBulk);
+  expect(answers.get("big")).toBeInstanceOf(NotInBulk);
+  expect(answers.get("gone")).toMatchObject({ details: { status: 404 } });
+  expect(answers.has("later")).toBe(false);
+  // Pages nobody asked for, or twice the same: not an answer to this request.
+  for (const wrong of [[good("other")], [good("a"), good("a")]]) {
+    documents = wrong;
+    await expect(bulk.documents(requests, signal)).rejects.toBeInstanceOf(DownloadFailure);
+  }
+});
+
+it("goes on with a long list of files in the next request, and starts again when the page has changed", async () => {
+  const file = (id: string) => ({ id, size: 1, sha256: "a".repeat(64), mediaType: "text/plain", filename: id, downloadUrl: "/d" });
+  let busy = false;
+  const { asked, bulk } = bulkWire((_path, body: { pages: { pageId: string; after?: string }[] }) => ({
+    incarnation: request.generation,
+    pages: body.pages.map(({ pageId, after }) => {
+      if (pageId === "short") return { pageId, assets: [file("s")], nextAfter: null };
+      if (busy) return { pageId, error: "too_many_requests", message: "Wait", status: 429, retryAfter: 9 };
+      return after ? { pageId, assets: [file("f2")], nextAfter: null } : { pageId, assets: [file("f1")], nextAfter: "f1" };
+    }),
+  }));
+  const ids = (list?: unknown) => (list as { id: string }[]).map(({ id }) => id);
+  const long = (state: string) => pageRequest("long", { state });
+  const first = await bulk.manifests([long("v1"), pageRequest("short")], signal);
+  expect(ids(first.get("short"))).toEqual(["s"]);
+  expect(first.has("long")).toBe(false);
+  // A page the server still works on keeps its place in the list.
+  busy = true;
+  expect((await bulk.manifests([long("v1")], signal)).get("long")).toMatchObject({ details: { status: 429 } });
+  busy = false;
+  expect(ids((await bulk.manifests([long("v1")], signal)).get("long"))).toEqual(["f1", "f2"]);
+  expect((await bulk.manifests([long("v1")], signal)).has("long")).toBe(false);
+  expect((await bulk.manifests([long("v2")], signal)).has("long")).toBe(false);
+  expect(asked.map(({ body }) => body.pages[0].after)).toEqual([undefined, "f1", "f1", undefined, undefined]);
 });

@@ -54,7 +54,12 @@ async function connect(local, instance) {
       },
     },
     transport: (input) => {
-      requests.push(Object.assign(new URL(input.url), { method: input.method }));
+      // One request may ask for many pages: the bodies or the file lists of a kept database's rows go together.
+      const asked = input.url.includes("/documents/snapshots") || input.url.includes("/assets/manifest") ? input.body && JSON.parse(input.body) : undefined;
+      const documents = asked?.documents ?? [];
+      const listed = asked?.pages ?? [];
+      requests.push(Object.assign(new URL(input.url), { method: input.method, documents, listed }));
+      snapshots.push(...documents.map(({ stateVector }) => !!stateVector));
       if (failAnnotations && input.url.includes("/annotations?")) return Promise.resolve({ status: 503, headers: {}, body: "" });
       if (input.url.includes("/documents/snapshot?")) snapshots.push(new URL(input.url).searchParams.has("stateVector"));
       return local.transport(input);
@@ -110,6 +115,17 @@ async function connect(local, instance) {
     },
   };
 }
+
+/** The pages whose text was asked for, alone or together. */
+const bodiesAsked = (requests) =>
+  requests.flatMap(({ pathname, searchParams, documents }) =>
+    pathname.endsWith("/documents/snapshot") ? [searchParams.get("id")] : documents.map(({ id }) => id),
+  );
+/** The pages whose files were listed, alone or together. */
+const listsAsked = (requests) =>
+  requests.flatMap(({ pathname, searchParams, listed }) =>
+    !pathname.endsWith("/assets/manifest") ? [] : listed.length ? listed.map(({ pageId }) => pageId) : [searchParams.get("pageId")],
+  );
 
 async function withDownloads(run) {
   const local = await startConnectionServers();
@@ -298,8 +314,8 @@ it("keeps a never-opened row and its embedded original after a cold offline rest
     expect(await model.loadForViewing({ databaseId: database.id }, new AbortController(), f.queue.canReadProjection)).toBe("current");
     await f.queue.settled();
     const ids = (suffix, key) => requests.filter(({ pathname }) => pathname.endsWith(suffix)).map(({ searchParams }) => searchParams.get(key));
-    const bodies = () => ids("/documents/snapshot", "id");
-    const manifests = () => ids("/assets/manifest", "pageId");
+    const bodies = () => bodiesAsked(requests);
+    const manifests = () => listsAsked(requests);
     expect(bodies()).toEqual([]);
     expect(manifests()).toEqual([]);
     await f.queue.pin({ kind: "page", id: single.id }, true);
@@ -582,7 +598,7 @@ it("replaces an expired server checkpoint without fetching an unchanged row body
       expect(f.queue.getStatuses().get(database.id)).toBe("ready");
       expect(await f.queue.readDocument(added.id)).toBeTruthy();
       expect(snapshots).toHaveLength(2);
-      expect(requests.filter(({ pathname }) => pathname.endsWith("/documents/snapshot")).map((url) => url.searchParams.get("id"))).toEqual([row.id, added.id]);
+      expect(bodiesAsked(requests)).toEqual([row.id, added.id]);
     } finally {
       clock.mockRestore();
     }
@@ -942,7 +958,8 @@ it.each(["change", "delete"])(
       ).toEqual(expected.sort());
       expect(f.queue.getSnapshot().pages.get(pageId).readiness).toEqual({ status: "ready" });
       expect(queries).toEqual(["first", "next", "since", "since"]);
-      expect(requests.every(({ method }) => method === "GET")).toBe(true);
+      // Asking for file lists is a POST, as it may name many pages. Nothing else is sent.
+      expect(requests.filter(({ method, pathname }) => method !== "GET" && !pathname.endsWith("/assets/manifest"))).toEqual([]);
     }),
   90000,
 );

@@ -10,7 +10,11 @@ import {
   MOBILE_COMMAND_RETENTION_MS,
   MOBILE_DOCUMENT_UPDATE_LIMIT,
   mobileDocumentChangesSchema,
+  MOBILE_DOCUMENT_SNAPSHOTS_BYTES,
+  MOBILE_DOCUMENT_SNAPSHOTS_MAX,
+  MOBILE_DOCUMENT_SNAPSHOTS_PER_MINUTE,
   mobileDocumentSnapshotSchema,
+  mobileDocumentSnapshotsSchema,
   mobileDocumentUpdatesResultSchema,
 } from "@nibloft/shared";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
@@ -100,6 +104,10 @@ async function snapshot(id = page, query: Record<string, string> = {}, headers =
 
 function send(updates: ReturnType<typeof update>[], id = page, generation = incarnation, headers = access) {
   return anon.post(`${DOCS}/updates`, { id, incarnation: generation, updates }, headers);
+}
+
+function bulk(documents: { id: string; stateVector?: string }[], headers = access, generation = incarnation) {
+  return anon.post(`${DOCS}/snapshots`, { incarnation: generation, documents }, headers);
 }
 
 async function changes(sequence = "0", id = page, headers = access) {
@@ -296,10 +304,96 @@ it("bounds updates, batches, state vectors, full snapshots and per-session work"
   refused(reply!, 429, "too_many_requests");
   expect(Number(reply!.headers["retry-after"])).toBeGreaterThan(0);
   refused(await send([update(Buffer.of(0, 0))]), 429, "too_many_requests");
-  refused(await anon.post(`${DOCS}/changes`, { incarnation, documents: [{ id: page, sequence: "0" }] }, access), 429, "too_many_requests");
+  // Checking for changes and reading in bulk have counts of their own.
+  await changes();
+  ok(await bulk([{ id: page, stateVector: b64(Y.encodeStateVector(large)) }]));
   const second = bearer((await signInDevice(anon, owner)).access_token);
   expect((await get(page, { stateVector: "AAAB" }, second)).statusCode).toBe(400);
   expect(receipts()).toBe(0);
+});
+
+it("answers for every page of a bulk read as the single read does, and hides a page that can't be read like one that doesn't exist", async () => {
+  const reader = await inviteUser(app, owner, { name: "Reader", email: "reader@example.test", password: "reader-password" });
+  const readerAccess = bearer((await signInDevice(anon, reader)).access_token);
+  const text = docFrom();
+  append(text, "Shared text");
+  seedBody(text);
+  ok(await owner.put(`/api/pages/${page}/shares`, { userId: await reader.id(), role: "viewer" }));
+  const empty = await reader.createPage(await reader.personalWorkspace(), "Empty");
+  const secret = await owner.createPage(space, "Secret");
+  const hidden = docFrom();
+  append(hidden, "Not for the reader");
+  seedBody(hidden, secret);
+  const board = randomUUID();
+  app.db.insert(pages).values({ id: board, workspaceId: await reader.personalWorkspace(), pageType: "whiteboard", title: "Board" }).run();
+  const missing = randomUUID();
+
+  const ids = [secret, page, missing, board, empty];
+  const reply = await bulk(ids.map((id) => ({ id })), readerAccess);
+  const { documents, later } = mobileDocumentSnapshotsSchema.parse(ok(reply));
+  expect(later).toEqual([]);
+  expect(documents.map(({ id }) => id)).toEqual(ids);
+  for (const [index, id] of ids.entries()) {
+    const single = await get(id, {}, readerAccess);
+    const { incarnation: _, ...answer } = single.json();
+    const { error, message } = answer;
+    expect(documents[index], id).toEqual(single.statusCode === 200 ? answer : { id, error, message, status: single.statusCode });
+  }
+  expect({ ...documents[0], id: missing }).toEqual(documents[2]);
+  expect(documents[2]).toMatchObject({ status: 404 });
+  expect(reply.body).not.toContain(b64(encode(hidden)));
+
+  // A share that ends counts at once.
+  ok(await owner.delete(`/api/pages/${page}/shares/${await reader.id()}`));
+  const ended = mobileDocumentSnapshotsSchema.parse(ok(await bulk([{ id: page }], readerAccess)));
+  expect({ ...ended.documents[0], id: missing }).toEqual(documents[2]);
+
+  // The state vector makes it a catch-up, as with a single read.
+  const caughtUp = mobileDocumentSnapshotsSchema.parse(ok(await bulk([{ id: page, stateVector: b64(Y.encodeStateVector(text)) }])));
+  expect(caughtUp.documents).toMatchObject([{ id: page, update: "AAA" }]);
+});
+
+it("bounds a bulk read by its pages and bytes, and returns what is left for later", async () => {
+  refused(await bulk([]), 400, "invalid_input");
+  refused(await bulk([{ id: page }, { id: page }]), 400, "invalid_input");
+  refused(await bulk(Array.from({ length: MOBILE_DOCUMENT_SNAPSHOTS_MAX + 1 }, () => ({ id: randomUUID() }))), 400, "invalid_input");
+  refused(await bulk([{ id: page }], access, "0".repeat(32)), 409, "mobile_generation_changed");
+  const ids = [page, await owner.createPage(space, "Second"), await owner.createPage(space, "Third"), await owner.createPage(space, "Large")];
+  const store = (id: string, length: number) => {
+    const doc = docFrom();
+    append(doc, "x".repeat(length));
+    app.db.$client.prepare("UPDATE pages SET content_state = ? WHERE id = ?").run(encode(doc), id);
+  };
+  for (const id of ids.slice(0, 3)) store(id, MOBILE_DOCUMENT_SNAPSHOTS_BYTES * 0.45);
+  store(ids[3]!, MOBILE_DOCUMENT_SNAPSHOTS_BYTES);
+  const first = mobileDocumentSnapshotsSchema.parse(ok(await bulk(ids.map((id) => ({ id })))));
+  expect(first.documents.map(({ id }) => id)).toEqual(ids.slice(0, 2));
+  expect(first.later).toEqual(ids.slice(2));
+  const second = mobileDocumentSnapshotsSchema.parse(ok(await bulk(first.later.map((id) => ({ id })))));
+  expect(second.later).toEqual([]);
+  // One page alone fills an answer: the single route has it.
+  expect(second.documents).toMatchObject([{ id: ids[2], sequence: expect.any(String) }, { id: ids[3], status: 413, error: "document_batch_too_large" }]);
+  ok(await get(ids[3]));
+});
+
+it("refuses a device that ignores the pace of bulk reads, without holding up what a person does", async () => {
+  const statuses: number[] = [];
+  let last: LightMyRequestResponse | undefined;
+  for (let i = 0; i < 20; i++) statuses.push((last = await bulk([{ id: page }])).statusCode);
+  expect(statuses.filter((status) => status === 200)).toHaveLength(MOBILE_DOCUMENT_SNAPSHOTS_PER_MINUTE);
+  refused(last!, 429, "too_many_requests");
+  expect(Number(last!.headers["retry-after"])).toBeGreaterThan(0);
+  await snapshot();
+  await changes();
+  const typed = docFrom();
+  append(typed, "Typed meanwhile");
+  ok(await send([update(encode(typed))]));
+  for (let i = 0; i < 40; i++) last = await anon.post(`${DOCS}/changes`, { incarnation, documents: [{ id: page, sequence: "0" }] }, access);
+  refused(last!, 429, "too_many_requests");
+  // Refused requests still count in the 300 that one sign-in has for everything.
+  for (let i = 0; i < 300; i++) last = await bulk([{ id: page }]);
+  expect(last!.statusCode).toBe(429);
+  expect((await get()).statusCode).toBe(429);
 });
 
 it("allows a new ID for an already durable update without another store", async () => {

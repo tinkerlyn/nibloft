@@ -4559,6 +4559,8 @@ export const fr: Messages = {
   "mobilePageOffline.unsupported": "Le contenu de ce type de page n’est pas encore accessible hors ligne.",
   "mobilePageOffline.downloading": "Téléchargement…",
   "mobilePageOffline.progress": "Téléchargement · {percent}",
+  "mobilePageOffline.showProblem": "Afficher le problème de la copie hors ligne",
+  "mobilePageOffline.problemHelp": "Ce qui est déjà téléchargé reste sur cet iPad et la conservation hors ligne reste activée.",
   "mobileDownloads.title": "Téléchargements hors ligne",
   "mobileDownloads.storage": "Stockage",
   "mobileDownloads.usage": "{used} utilisés sur {budget}",

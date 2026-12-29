@@ -1,5 +1,7 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import {
+  MOBILE_ASSET_DOWNLOADS_PER_MINUTE,
+  MOBILE_ASSET_MANIFEST_BATCHES_PER_MINUTE,
   mobileAssetChunkQuery,
   mobileAssetFinalizeInput,
   mobileAssetManifestBatch,
@@ -85,7 +87,6 @@ export const mobileArea: MobileArea = {
       keyGenerator: (req: FastifyRequest) => req.mobilePrincipal!.sessionId,
       errorResponseBuilder: () => new HttpError(429, "too_many_requests", t("error.tooManyRequests")),
     });
-    const manifestLimit = rateLimit(30);
     const clock = db.$client.prepare<[], CatalogClock>(catalogClockQuery);
     function publish(reply: FastifyReply) {
       try {
@@ -99,7 +100,7 @@ export const mobileArea: MobileArea = {
 
     app.get(
       `${PATH}/manifest`,
-      { bodyLimit: 1024, exposeHeadRoute: false, config: { rateLimit: manifestLimit, mobileScopes: [self("GET", "/api/pages/:id")] } },
+      { bodyLimit: 1024, exposeHeadRoute: false, config: { rateLimit: rateLimit(30), mobileScopes: [self("GET", "/api/pages/:id")] } },
       async (req, reply) => {
         const { incarnation, pageId, after } = parseBody(manifestRead, req.query);
         const page = await manifestPage(req, incarnation, pageId, after, new Map(), (file) => identifyAsset(req, reply, file));
@@ -111,7 +112,7 @@ export const mobileArea: MobileArea = {
       `${PATH}/manifest`,
       {
         bodyLimit: 4096,
-        config: { rateLimit: manifestLimit, mobileScopes: [self("POST", "/api/databases/:id/query")] },
+        config: { rateLimit: rateLimit(MOBILE_ASSET_MANIFEST_BATCHES_PER_MINUTE), mobileScopes: [self("POST", "/api/databases/:id/query")] },
       },
       async (req, reply) => {
         const { incarnation, pages } = parseBody(mobileAssetManifestBatch, req.body);
@@ -147,7 +148,7 @@ export const mobileArea: MobileArea = {
       url: `${PATH}/download`,
       bodyLimit: 1024,
       exposeHeadRoute: false,
-      config: { rateLimit: rateLimit(120), mobileScopes: [self("GET", "/api/attachments/:id"), self("HEAD", "/api/attachments/:id")] },
+      config: { rateLimit: rateLimit(MOBILE_ASSET_DOWNLOADS_PER_MINUTE), mobileScopes: [self("GET", "/api/attachments/:id"), self("HEAD", "/api/attachments/:id")] },
       handler: async (req, reply) => {
         const { id, incarnation } = parseBody(downloadQuery, req.query);
         const file = assertAssetAccess(req, incarnation, id);

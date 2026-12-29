@@ -184,6 +184,7 @@ The owning area names the device contract, where one exists. For outside routes,
 | `POST` | `/api/mobile/v1/annotations/batch` | Annotations | Device | No | [Durable File annotation batches](../../annotations/README.md). |
 | `POST` | `/api/mobile/v1/documents/changes` | Documents | Device | Yes | [Document change probes](../../documents/README.md). |
 | `GET` | `/api/mobile/v1/documents/snapshot` | Documents | Device | Yes | [Document snapshots](../../documents/README.md). |
+| `POST` | `/api/mobile/v1/documents/snapshots` | Documents | Device | Yes | [Document snapshots in bulk](../../documents/README.md). |
 | `POST` | `/api/mobile/v1/documents/updates` | Documents | Device | No | [Durable Document updates](../../documents/README.md). |
 | `HEAD` | `/api/mobile/v1/sessions` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `HEAD` | `/api/mobile/v1/sessions/current` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |

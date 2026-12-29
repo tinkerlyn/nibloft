@@ -5,6 +5,12 @@ export const MOBILE_DOCUMENT_UPDATE_LIMIT = 128 * 1024;
 export const MOBILE_DOCUMENT_BATCH_LIMIT = 256 * 1024;
 export const MOBILE_DOCUMENT_VECTOR_LIMIT = 4 * 1024;
 export const MOBILE_DOCUMENT_SNAPSHOT_LIMIT = 4 * 1024 * 1024;
+/** Bulk reading (`documents/snapshots`): the Documents of one request, the bytes of their states together, and the requests a minute. */
+export const MOBILE_DOCUMENT_SNAPSHOTS_MAX = 32;
+export const MOBILE_DOCUMENT_SNAPSHOTS_BYTES = 2 * 1024 * 1024;
+export const MOBILE_DOCUMENT_SNAPSHOTS_PER_MINUTE = 10;
+/** Change probes have an allowance of their own, so that checking many kept pages never holds up typed text. */
+export const MOBILE_DOCUMENT_CHANGES_PER_MINUTE = 30;
 
 const incarnation = mobileCatalogClockSchema.shape.incarnation;
 const sequence = mobileCatalogClockSchema.shape.seq;
@@ -25,6 +31,27 @@ export const mobileDocumentSnapshotSchema = documentPosition.extend({
   revision,
   stateVector: base64,
   update: base64,
+});
+export const mobileDocumentSnapshotsQuery = z.strictObject({
+  incarnation,
+  documents: z
+    .array(z.strictObject({ id: pageId, stateVector: base64.optional() }))
+    .min(1)
+    .max(MOBILE_DOCUMENT_SNAPSHOTS_MAX)
+    .refine((documents) => new Set(documents.map(({ id }) => id)).size === documents.length),
+});
+export const mobileDocumentSnapshotsSchema = z.strictObject({
+  incarnation,
+  documents: z
+    .array(
+      z.union([
+        documentPosition.extend({ revision, stateVector: base64, update: base64 }),
+        z.strictObject({ id: pageId, error: z.string(), message: z.string(), status: z.int().min(400).max(599) }),
+      ]),
+    )
+    .max(MOBILE_DOCUMENT_SNAPSHOTS_MAX),
+  /** Not looked at: the answer was full. Ask for them again. */
+  later: z.array(pageId).max(MOBILE_DOCUMENT_SNAPSHOTS_MAX),
 });
 export const mobileDocumentUpdatesSchema = z.strictObject({
   id: pageId,

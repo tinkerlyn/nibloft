@@ -10,6 +10,33 @@ An open pane immediately selects its page, authorized dependencies and manifest 
 
 Build 7 ends at migration 702. Its preceding build 6 prefix ends at File retry migration 204 (replica version 30), followed by 502 → 1002 → 302 → 303 → 304 → 305 → 3 → 701 → 702. Migration 306 drops the Wi-Fi preference from `download_settings`. Migration 600 creates the local Document draft index. Migration 601 adds the draft handover marker and refusal state. Migration 602 adds the Document editor's journal rows (`document_edits`) and page heads (`document_heads`). Search migration 402 and ink migration 1401 follow 602. Migration 603 comes after 1401 and adds the pages whose unsent Document rows the trash holds (`document_trash`). File cell migration 503 follows 603, and person list migration 504 (`person_directories`) follows 503. View membership migration 505 (`database_view_members`) follows 504. Migration 604 follows 505 and adds the text each draft save typed (`document_draft_edits`). Migration 605 follows 604 and marks the Document editor's rows that carry server state rather than typing (`document_edits.server`). Migration 606 follows 605 and adds the database each row with a Document body on this iPad belongs to (`document_row_sources`), with the trigger that keeps it when the row's projection frame goes, the database of a row body held in `document_trash` (`database_id`), and the triggers that release it once it has nothing left to keep. Storage migration 4 follows 606 and adds the owed log scrub (`replica_log_scrub`). Migration 607 follows 4 and marks a draft whose page's downloaded body was removed while it lasted (`document_drafts.body_removed`), with the trigger that sets it. Migration 608 follows 607 and adds the record of what each Document editor row wrote (`document_updates.written`) and a mark for recovery text kept when access to its page ended (`sync_detached_updates.ended`), which nothing sets yet. Search migration 403 comes last and indexes linked documents again without the titles stored in their links. These migrations append to the existing transcript. The upgrade keeps budgets, verified originals and bodies, visits, pins and work journals. Earlier installs first run the remaining migrations in the same order.
 
+### The pace of the background
+
+The server allows each sign-in a number of requests a minute, for the whole app. A kept space or database may have
+thousands of pages, so the queue asks for them together and at a pace of its own (`lanes.ts`):
+
+- Texts of kept pages go up to 32 in a request (`documents/snapshots`), their file lists up to 16 (`assets/manifest` as a
+  POST). `Gathering` lets each page prepare and check its own part, sends one request, and gives each page its own answer. A
+  page the answer had no room for goes with the next request. One that is too large for any, or whose text doesn't add up,
+  is asked for by itself.
+- Each kind of request has a lane, which is one allowance of the server. The background never asks for more in a minute than
+  the server takes, and leaves a part of the file and change-check allowances for open pages. An open page or **Load** uses
+  the routes for one page, without that pace.
+- A `429` closes the lane for the time the server says. It is nothing the page is to blame for: no page is marked, and no
+  other job asks meanwhile. Other passing errors (offline, timeout, 5xx) of a bulk request close it for 2 seconds, then 4, up
+  to a minute. After three in a row the pages say that something is the matter. The queue wakes itself when a lane opens.
+- A page that somebody opens interrupts the pass: requests on their way finish, then the page goes first.
+- A server that refuses a bulk request as such is older than the app. Pages are then asked for by themselves, six texts a
+  minute, until the connection has been away or the app starts again.
+- When the connection is back, what failed for that reason is asked for at once, not after the wait it had come to.
+- Only an open page's single snapshots count in the account's `DocumentRequestBudget`, because only they share the
+  server's allowance with typed text.
+
+600 rows with texts take about two minutes and 60 requests (`keep-offline.real-server.test.mjs`). Asked for one by one,
+fewer than 400 were there after half an hour, with 11,000 requests, nearly all refused, and typed text waited behind them.
+
+Notebooks and whiteboards still read their own routes, several requests a page, without a lane.
+
 ## Retention and authorization
 
 Unpinning drops the selection immediately. Removing a page download with unsent work still reports that work. Both cleanup and budget eviction recheck the account's journals, pins and authorized dependencies in the deleting transaction. Queued and failed ink, unacknowledged Document edits, pending or refused commands and captures, linked stages, file creation and pending upload holds protect existing copies until the owning feature clears them. Retention alone never schedules a download or grants access. The database viewing cache also checks for work that needs its row projections.
@@ -23,6 +50,10 @@ An editor opened after a committed eviction cannot recover missing bytes offline
 A response can cross an unpin, a page move or closure of the final pane. When the catalog changes, workers recheck active jobs before another range, manifest page, snapshot fallback or transport retry. An independent pin or open pane can keep a job eligible. A Document's body, and a refusal of it, also need the parent, workspace, role and edit version the page had when it was asked, because a refusal can lock unsent edits. Its manifest and files don't. The queue rebuilds remaining jobs and change batches from current selections. Pins and open Documents participate in change checks. A retained copy keeps verified content and releases abandoned download stages. Grant removal invalidates an outstanding body or error for that page even if access returns before publication. Manifests use the account grant epoch because an attachment can occur on multiple pages. The writer checks generation and grants, reuses selection only while its inputs are unchanged, and recomputes roots and dependency edges when needed. A guarded commit also checks cancellation before publishing metadata, refresh results or a verified blob owner. Shared originals survive until the last owner and hold go away.
 
 ## Toolbar and Settings
+
+A "!" on the page's download mark stands for an incomplete copy or a page type without offline content. A tap says what is
+the matter and offers **Try again** (`queue.retry`), which also covers the rows of a database and the sources of a page. It
+never switches the download off by itself: that is a choice of its own in the same dialog.
 
 The focused pane and Offline settings use the same local hierarchy and selection rules. Space coverage requires a current membership grant, even while the queue is finishing an unrelated transfer. A directly shared page can still be pinned separately. A granted Home can be read offline without a listed space. This shortcut confers no administrative rights. Native taps and confirmations expire when the account, role, grant, location, pane, tab or selection changes.
 
@@ -55,7 +86,7 @@ A page open in the plain field of a [draft](../document/edit/README.md#drafts-ma
 when typing starts on a page whose rows were all sent, and once more when the server has all of them: that check brings
 the body a draft needs to go over to the native editor. In between there is nothing to learn, and the page is checked at
 most once in 10 seconds. It used to be checked after every keystroke: 29 requests in the first three seconds of typing,
-which used up the 30 Document requests a minute that the typing itself is sent with, so that a new page's text reached the
+which used up the 30 Document requests a minute that the typing itself is sent with (checks have had an allowance of their own since), so that a new page's text reached the
 server about a minute late. A page an editing session holds is not checked at all; the session reads the page itself.
 
 ## Body adapters

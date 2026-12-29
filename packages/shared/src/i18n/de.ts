@@ -4563,6 +4563,8 @@ export const de: Catalogue = {
   "mobilePageOffline.unsupported": "Inhalte dieses Seitentyps sind noch nicht offline verfügbar.",
   "mobilePageOffline.downloading": "Wird heruntergeladen…",
   "mobilePageOffline.progress": "Download · {percent}",
+  "mobilePageOffline.showProblem": "Problem mit der Offline-Kopie anzeigen",
+  "mobilePageOffline.problemHelp": "Was bereits heruntergeladen ist, bleibt auf diesem iPad, und die Offline-Speicherung bleibt aktiviert.",
   "mobileDownloads.title": "Offline-Downloads",
   "mobileDownloads.storage": "Speicher",
   "mobileDownloads.usage": "{used} von {budget} belegt",

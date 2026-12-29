@@ -174,7 +174,8 @@ it("a durable backoff observes Retry-After, while a known server change is stale
   };
   await f.queue.pin({ kind: "page", id: "file" }, true);
   await f.queue.settled();
-  expect(readiness(f, "file")).toEqual({ status: "incomplete", reason: "network" });
+  // Waiting for the server's next turn is part of a download, not a problem to report.
+  expect(readiness(f, "file")).toEqual({ status: "queued" });
   refuse = false;
   f.tick(7999);
   await f.queue.settled();

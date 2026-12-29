@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { eq, sql } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
-import { mobileAssetFinalizeResponse, mobileAssetManifestResponse, mobileAssetStageResponse, type MobileAssetStageInput } from "@nibloft/shared";
+import { MOBILE_ASSET_MANIFEST_BATCH_MAX, mobileAssetFinalizeResponse, mobileAssetManifestResponse, mobileAssetStageResponse, type MobileAssetStageInput } from "@nibloft/shared";
 import { afterEach, expect, it, vi } from "vitest";
 import { attachments, auditEvents, databaseProperties, filePageBodies, pages } from "../src/db/schema.js";
 import { fileStore } from "../src/files.js";
@@ -230,7 +230,7 @@ it("paginates a page without duplicates and caps manifest batch size and request
   expect(second.assets).toHaveLength(2);
   expect(second.nextAfter).toBeNull();
   expect([...first.assets, ...second.assets].map((file) => file.id)).toEqual(files.map((file) => file.id).sort());
-  problem(await f.anon.post(`${PATH}/manifest`, { incarnation: f.incarnation, pages: Array(9).fill({ pageId: f.pageId }) }, f.headers), 400, "invalid_input");
+  problem(await f.anon.post(`${PATH}/manifest`, { incarnation: f.incarnation, pages: Array(MOBILE_ASSET_MANIFEST_BATCH_MAX + 1).fill({ pageId: f.pageId }) }, f.headers), 400, "invalid_input");
   problem(await f.anon.post(`${PATH}/manifest`, { junk: "x".repeat(4097) }, f.headers), 413, "payload_too_large");
 });
 

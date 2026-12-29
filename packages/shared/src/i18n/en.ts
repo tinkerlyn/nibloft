@@ -4514,6 +4514,8 @@ export const en = {
   "mobilePageOffline.unsupported": "Offline content for this page type isn’t supported yet.",
   "mobilePageOffline.downloading": "Downloading…",
   "mobilePageOffline.progress": "Downloading · {percent}",
+  "mobilePageOffline.showProblem": "Show what’s wrong with the offline copy",
+  "mobilePageOffline.problemHelp": "What has been downloaded stays on this iPad, and “Keep offline” stays on.",
   "mobileDownloads.title": "Offline downloads",
   "mobileDownloads.storage": "Storage",
   "mobileDownloads.usage": "{used} used of {budget}",

@@ -109,7 +109,6 @@ it("keeps unpin available with honest progress, stale, paused and retryable stat
     [{ status: "downloading", bytes: 1, total: 4 }, "25%"],
     [{ status: "downloading", bytes: 0, total: 0 }, "Downloading…"],
     [{ status: "stale" }, "Update available"],
-    [{ status: "incomplete", reason: "network" }, "Incomplete"],
     [{ status: "not_downloaded" }, "Not downloaded"],
   ];
   for (const [readiness, status] of cases) {
@@ -118,6 +117,15 @@ it("keeps unpin available with honest progress, stale, paused and retryable stat
     expect(action.value).toContain(status);
     expect(action.checked).toBe(false);
   }
+  // A "!" says what is the matter: its tap must not promise to stop the download.
+  for (const pins of [[pin], [space], [space, pin]]) {
+    const action = button(pins, { status: "incomplete", reason: "network" });
+    expect(action).toMatchObject({ symbol: "exclamationmark.circle", checked: false, value: expect.stringContaining("Could not reach") });
+    expect(action.label).toContain("wrong");
+    expect(action.hint).toContain("stays on");
+  }
+  const problems = LOCALES.map((locale) => button([pin], { status: "incomplete", reason: "network" }, document, locale));
+  for (const key of ["label", "value", "hint"] as const) expect(new Set(problems.map((model) => model[key])).size).toBe(5);
   const localized = LOCALES.map((locale) => button([pin], { status: "downloading", bytes: 0, total: 0 }, document, locale));
   for (const key of ["label", "value", "manage"] as const) expect(new Set(localized.map((model) => model[key])).size).toBe(5);
 });

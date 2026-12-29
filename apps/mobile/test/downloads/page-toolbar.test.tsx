@@ -3,6 +3,7 @@ import { act, type ReactNode } from "react";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import type { AccountConnection } from "../../src/connection/types";
+import { ConnectionError } from "../../src/connection/errors";
 import { DatabaseReplica } from "../../src/database/model/replica";
 import type { DownloadQueue } from "../../src/downloads/queue";
 import { downloadWire, type BodyDownloader } from "../../src/downloads/wire";
@@ -329,6 +330,48 @@ it("ignores unrelated progress and suppresses a late write error after navigatio
   expect(native.alert).not.toHaveBeenCalled();
 });
 
+it("says what a ! is about and offers to try again, and a tap never switches the download off", async () => {
+  const { f, render, pins, current, openOffline } = await mount();
+  const manifest = f.wire.manifest;
+  let broken = true;
+  f.wire.manifest = async (request) => {
+    if (broken) throw new ConnectionError("server_error", { status: 503 });
+    return manifest(request);
+  };
+  await render(openBeside(makeWindow(), target("one")));
+  await act(async () => {
+    await f.queue.pin(one, true);
+    await f.queue.settled();
+  });
+  const button = current().button!;
+  expect(button).toMatchObject({ symbol: "exclamationmark.circle", checked: false });
+  const asked = () => native.alert.mock.calls.at(-1)!;
+  const choose = (label: string) => asked()[2]!.find(({ text }) => text === label)!.onPress!();
+  current().press(button.token);
+  // Pressed twice, it still asks once.
+  current().press(button.token);
+  expect(native.alert).toHaveBeenCalledOnce();
+  expect(asked()[0]).toBe("one");
+  expect(asked()[1]).toContain(tIn("en", "mobileDownloads.networkError"));
+  expect(asked()[1]).toContain(tIn("en", "mobilePageOffline.problemHelp"));
+  expect(asked()[2]!.map(({ text }) => text)).toEqual(["Try again", "Manage offline downloads", "Stop keeping offline", "Cancel"]);
+  choose("Cancel");
+  current().press(current().button!.token);
+  choose("Manage offline downloads");
+  expect(openOffline).toHaveBeenCalledOnce();
+  expect(f.queue.getSnapshot().pins).toMatchObject([one]);
+  // It works again: no wait for the next try, which the clock here never reaches.
+  broken = false;
+  current().press(current().button!.token);
+  await act(async () => {
+    choose("Try again");
+    await vi.waitFor(() => expect(f.queue.getStatuses().get("one")).toBe("ready"));
+  });
+  expect(current().button).toMatchObject({ checked: true, symbol: "checkmark.circle.fill" });
+  expect(f.queue.getSnapshot().pins).toMatchObject([one]);
+  expect(pins).toHaveBeenCalledOnce();
+});
+
 it("waits for publication after a write, permits retry on failure, and never claims unsupported bodies are ready", async () => {
   const { f, render, pins, current } = await mount();
   const nav = openBeside(makeWindow(), target("db"));
@@ -349,9 +392,15 @@ it("waits for publication after a write, permits retry on failure, and never cla
   });
   expect(current().button?.value).toContain("isn’t supported");
   expect(current().button?.checked).toBe(false);
-  expect(current().button?.label).toContain("Stop");
+  expect(current().button?.label).toContain("wrong");
+  native.alert.mockClear();
+  current().press(current().button!.token);
+  // Nothing to try again: the page type has no offline content yet.
+  const [, , choices] = native.alert.mock.calls[0]!;
+  expect(choices!.map(({ text }) => text)).toEqual(["Manage offline downloads", "Stop keeping offline", "Cancel"]);
+  expect(f.queue.getSnapshot().pins).toHaveLength(1);
   await act(async () => {
-    current().press(current().button!.token);
+    choices![1]!.onPress!();
     await pins.mock.results.at(-1)!.value;
     await f.queue.settled();
   });

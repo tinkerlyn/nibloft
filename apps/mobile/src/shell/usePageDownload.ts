@@ -13,7 +13,7 @@ import type { Target, Translate } from "../sidebar/model";
 import type { PageTree } from "../sync/view";
 import { replicaStorage } from "../storage/expo";
 import type { PaneId } from "../tabs/model";
-import { downloadButton, pageDownload, type DownloadTarget } from "./pageDownload";
+import { downloadButton, hasProblem, pageDownload, type DownloadTarget } from "./pageDownload";
 
 const idle = () => () => {};
 
@@ -202,10 +202,20 @@ export function usePageDownload({
     }
   }
 
+  async function retry() {
+    if (!queue || !id) return;
+    try {
+      await queue.retry(id);
+    } catch {
+      if (valid()) Alert.alert(t("mobileDownloads.saveError"));
+    }
+  }
+
   function press(eventToken?: string, manage = false) {
-    if (!button || token !== eventToken || !valid()) return;
+    if (!button || !state || token !== eventToken || !valid()) return;
     if (manage) return openOffline();
-    if (!exact && inherited) {
+    const problem = hasProblem(state);
+    if (problem || (!exact && inherited)) {
       if (saving() || prompt.current === token) return;
       prompt.current = token;
       const choice = (run?: () => void) => () => {
@@ -213,6 +223,15 @@ export function usePageDownload({
         prompt.current = undefined;
         if (valid()) run?.();
       };
+      if (problem)
+        return Alert.alert(title, [button.value, button.hint].filter(Boolean).join("\n\n"), [
+          ...(state.supported ? [{ text: t("common.tryAgain"), onPress: choice(retry) }] : []),
+          { text: button.manage, onPress: choice(openOffline) },
+          ...(exact
+            ? [{ text: t(inherited ? "mobilePageOffline.stop" : "mobileDownloads.unpin"), style: "destructive" as const, onPress: choice(toggle) }]
+            : []),
+          { text: t("common.cancel"), style: "cancel", onPress: choice() },
+        ]);
       Alert.alert(title, button.value, [
         { text: t("mobilePageOffline.independent"), onPress: choice(toggle) },
         { text: button.manage, onPress: choice(openOffline) },

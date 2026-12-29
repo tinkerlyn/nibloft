@@ -4556,6 +4556,8 @@ export const es: Catalogue = {
   "mobilePageOffline.unsupported": "El contenido de este tipo de página aún no está disponible sin conexión.",
   "mobilePageOffline.downloading": "Descargando…",
   "mobilePageOffline.progress": "Descargando · {percent}",
+  "mobilePageOffline.showProblem": "Mostrar qué ocurre con la copia sin conexión",
+  "mobilePageOffline.problemHelp": "Lo que ya se ha descargado permanece en este iPad y la página se sigue conservando sin conexión.",
   "mobileDownloads.title": "Descargas sin conexión",
   "mobileDownloads.storage": "Almacenamiento",
   "mobileDownloads.usage": "{used} en uso de {budget}",
