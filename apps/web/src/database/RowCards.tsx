@@ -1,6 +1,8 @@
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Plus } from "lucide-react";
-import { canMoveBetweenGroups, newRowValues, t, type RowGroup, type DatabaseData, type DatabaseProperty, type DatabaseRow, type DatabaseViewInfo, type ViewColumn, type ViewContext } from "@nibloft/shared";
+import { ArrowDownUp, Plus } from "lucide-react";
+import { canMoveBetweenGroups, moveToGroup, newRowValues, t, type RowGroup, type DatabaseData, type DatabaseProperty, type DatabaseRow, type DatabaseViewInfo, type ViewColumn, type ViewContext } from "@nibloft/shared";
+import { MoveCard } from "../components/LateDialogs";
 import { ReadOnlyCell } from "./Cell";
 import { BlockedMark } from "./blocked";
 import { OptionChip } from "./OptionPicker";
@@ -10,10 +12,12 @@ import { RowTitle } from "../lib/icons";
 import { NewRowControl } from "./NewRowControl";
 import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progressive";
 import { toastError } from "../components/Toasts";
+import { orderSteps, sortedBy, SortedNote } from "./ordering";
+
 
 /**
  * Table view on phones: one card per row with its filled-in properties. A tap opens the row,
- * where every property can be edited; a new row opens at once.
+ * where every property can be edited; a new row opens at once. The button on a card moves it up and down, or to another group.
  */
 export function RowCards({
   data,
@@ -54,18 +58,38 @@ export function RowCards({
     }
   }
 
-  const card = (row: DatabaseRow) => (
+  const movable = !!groupProp && canMoveBetweenGroups(groupProp.type);
+  const sorts = sortedBy(data, view);
+  const canOrder = editable && !!actions && !sorts.length;
+  const canRegroup = editable && !!actions && movable && !!groups && groups.length > 1;
+  const [moving, setMoving] = useState<{ row: DatabaseRow; group: RowGroup | null; anchor: HTMLElement } | null>(null);
+  const regroup = (row: DatabaseRow, from: string, to: string) =>
+    actions?.updateCell.mutate({ rowId: row.id, propId: groupProp!.id, value: moveToGroup(groupProp!, row.values[groupProp!.id] ?? null, from, to) });
+
+  const card = (row: DatabaseRow, group: RowGroup | null) => (
     <div key={row.id} role="listitem">
       <article
         onClick={(e) => {
           // Links inside the card (relations, files) keep their own behaviour.
-          if (!(e.target as HTMLElement).closest("a")) navigate(rowHref(row));
+          if (!(e.target as HTMLElement).closest("a, button")) navigate(rowHref(row));
         }}
         aria-label={row.title || t("common.untitled")}
         data-prefetch={rowHref(row)}
-        className="cursor-pointer rounded-lg border border-neutral-200 bg-white px-3 py-2 active:bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-900 dark:active:bg-neutral-800"
+        className="relative cursor-pointer rounded-lg border border-neutral-200 bg-white px-3 py-2 active:bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-900 dark:active:bg-neutral-800"
       >
-        <div className="font-medium">
+        {((canOrder && (group?.rows ?? rows).length > 1) || canRegroup) && (
+          <button
+            type="button"
+            data-print-hide
+            aria-label={t("board.moveCard", { name: row.title || t("common.untitled") })}
+            aria-haspopup="menu"
+            onClick={(e) => setMoving({ row, group, anchor: e.currentTarget })}
+            className="absolute top-0.5 right-0.5 rounded p-2.5 text-neutral-500 active:bg-neutral-100 dark:active:bg-neutral-800"
+          >
+            <ArrowDownUp size={16} />
+          </button>
+        )}
+        <div className={`font-medium ${editable ? "pr-8" : ""}`}>
           <BlockedMark rowId={row.id} className="mr-1 align-[-2px]" />
           <RowTitle row={row} />
         </div>
@@ -104,9 +128,9 @@ export function RowCards({
     />
   );
 
-  const movable = !!groupProp && canMoveBetweenGroups(groupProp.type);
   return (
     <div className="pt-2 text-sm">
+      {editable && groups && view && <SortedNote sorts={sorts} view={view} actions={actions} viewEditable={!data.locked} />}
       {groups ? (
         limitGroups(groups, limit).map(({ group: g, rows: shownRows }) => (
           <section key={g.key} aria-label={t("table.group", { name: g.label })} className="mb-3">
@@ -114,7 +138,7 @@ export function RowCards({
               {g.option ? <OptionChip option={g.option} status={groupProp?.type === "status"} /> : <span className="font-medium">{g.label}</span>}
               <span className="text-xs text-neutral-400">{g.rows.length}</span>
             </header>
-            <div role="list" className="space-y-2">{shownRows.map(card)}</div>
+            <div role="list" className="space-y-2">{shownRows.map((row) => card(row, g))}</div>
             {shownRows.length < g.rows.length ? (
               <ShowMoreRows shown={limit} total={countGroupRows(groups)} onMore={more} />
             ) : (
@@ -124,7 +148,7 @@ export function RowCards({
         ))
       ) : (
         <>
-          <div role="list" className="space-y-2">{rows.slice(0, limit).map(card)}</div>
+          <div role="list" className="space-y-2">{rows.slice(0, limit).map((row) => card(row, null))}</div>
           <ShowMoreRows shown={Math.min(limit, rows.length)} total={rows.length} onMore={more} />
         </>
       )}
@@ -133,6 +157,18 @@ export function RowCards({
       <div className="px-1 pt-1 text-xs text-neutral-400">
         {rows.length !== data.rows.length ? t("table.countOf", { count: rows.length, total: data.rows.length }) : t("table.count", { count: rows.length })}
       </div>
+      {moving && (
+        <MoveCard
+          anchor={moving.anchor}
+          order={
+            canOrder
+              ? orderSteps(moving.group?.rows ?? rows, moving.row, (place) => actions!.updateCell.mutate({ rowId: moving.row.id, values: {}, place }))
+              : undefined
+          }
+          choices={canRegroup && moving.group ? [{ prop: groupProp!, groups: groups!, from: moving.group.key, onMove: (to) => regroup(moving.row, moving.group!.key, to) }] : []}
+          onClose={() => setMoving(null)}
+        />
+      )}
     </div>
   );
 }

@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Copy, CornerDownRight, ExternalLink, Link2, Maximize2, SmilePlus, Star, Trash2 } from "lucide-react";
-import { intlLocale, subItemProps, t, type DatabaseData, type DatabaseRow } from "@nibloft/shared";
+import { intlLocale, ORDER_STEPS, subItemProps, t, type DatabaseData, type DatabaseRow } from "@nibloft/shared";
 import { addSubItem } from "./subItems";
+import { STEP_ICONS, stepLabel, type OrderSteps } from "./ordering";
 import { api } from "../lib/api";
 import { useCapabilities } from "../lib/capabilities";
 import { canDuplicateTypes } from "../page-types/type";
@@ -42,6 +43,7 @@ export function RowMenu({
   anchor,
   actions,
   editable,
+  steps,
   rowHref,
   onClose,
   onDone,
@@ -51,6 +53,8 @@ export function RowMenu({
   anchor: MenuAnchor;
   actions: Actions;
   editable: boolean;
+  /** Up and down in the manual order, for one row in a view without a sort. */
+  steps?: OrderSteps;
   rowHref: (row: DatabaseRow) => string;
   onClose: () => void;
   /** After the rows were trashed or duplicated (to clear the selection). */
@@ -108,6 +112,12 @@ export function RowMenu({
       { key: "tab", icon: <ExternalLink size={15} />, label: t("page.openNewTab"), run: close(() => void window.open(rowHref(row), "_blank", "noopener")) },
       { key: "link", section: "", icon: <Link2 size={15} />, label: t("page.copyLink"), run: close(() => copyText(`${location.origin}${rowHref(row)}`, allowed)) },
     );
+  }
+  if (row && steps) {
+    for (const [i, step] of ORDER_STEPS.filter((name) => steps[name]).entries()) {
+      const Icon = STEP_ICONS[step];
+      entries.push({ key: `order-${step}`, section: i ? undefined : "", icon: <Icon size={15} />, label: stepLabel(step), run: close(steps[step]!) });
+    }
   }
   if (editable && row && subItemProps(data.properties)) {
     entries.push({

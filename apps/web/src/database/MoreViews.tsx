@@ -1,17 +1,22 @@
-import type { ReactNode } from "react";
+import { useState, type DragEvent, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { FileText, Plus } from "lucide-react";
+import { ArrowDownUp, FileText, Plus } from "lucide-react";
 import {
   canMoveBetweenGroups,
+  moveToGroup,
   newRowValues,
+  placeAt,
   t,
   type CellValue,
   type DatabaseData,
   type DatabaseRow,
   type DatabaseViewInfo,
+  type RowGroup,
+  type RowPlace,
   type ViewContext,
   orderedColumns,
 } from "@nibloft/shared";
+import { MoveCard } from "../components/LateDialogs";
 import { ReadOnlyCell } from "./Cell";
 import { BlockedMark } from "./blocked";
 import { isEmpty } from "./BoardView";
@@ -22,6 +27,8 @@ import { PageTypeIcon } from "../page-types/PageTypeIcon";
 import { NewRowControl } from "./NewRowControl";
 import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progressive";
 import { GroupDropLine, GroupHeader, groupValues, useGroupDrag, useRowGroups } from "./grouping";
+import { DROP_ITEM, DropLine, dropSpot, markDrop, orderSteps, saySorted, scrollWhileDragging, sortedBy, SortedNote, stepByKey } from "./ordering";
+
 
 export interface MoreViewProps {
   data: DatabaseData;
@@ -86,7 +93,10 @@ const newButton =
 /** The settings of the view can be changed (else its groups only fold on this screen). */
 const canEditView = (p: MoreViewProps) => p.viewEditable ?? (!!p.actions && p.editable && !p.data.locked);
 
-/** One compact line per row, with its properties on the right; in groups when the view is grouped. */
+/**
+ * One compact line per row, with its properties on the right; in groups when the view is grouped. Lines are put in order by
+ * hand within a group, and moved to another one, as the cards of a board.
+ */
 export function ListView(props: MoreViewProps) {
   const { rows, editable, rowHref, ctx } = props;
   const navigate = useNavigate();
@@ -95,38 +105,130 @@ export function ListView(props: MoreViewProps) {
   const drag = useGroupDrag(move);
   const { limit, more } = useShownRows(`${props.data.id}|${props.view.id}|${prop?.id}`);
   const movable = editable && !!prop && canMoveBetweenGroups(prop.type);
-  const list = (shown: DatabaseRow[]) => (
-    <ul className="divide-y divide-neutral-100 dark:divide-neutral-800">
-      {shown.map((row) => (
-        <li
-          key={row.id}
-          onClick={(e) => !(e.target as HTMLElement).closest("a") && navigate(rowHref(row))}
-          aria-label={row.title || t("common.untitled")}
-          data-prefetch={rowHref(row)}
-          className="flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-0.5 rounded px-2 py-1.5 hover:bg-neutral-50 dark:hover:bg-neutral-800/60"
-        >
-          <span className="min-w-0 flex-1 truncate font-medium">
-            <BlockedMark rowId={row.id} className="mr-1 align-[-2px]" />
-            <RowTitle row={row} />
-          </span>
-          <span className="flex max-w-full flex-wrap items-center justify-end gap-x-3 text-neutral-500">
-            <RowValues {...props} row={row} className="max-w-56 truncate" />
-          </span>
-        </li>
-      ))}
-    </ul>
-  );
+  const { data, view, actions } = props;
+  const sorts = sortedBy(data, view);
+  const canOrder = editable && !!actions && !sorts.length;
+  const canRegroup = movable && !!actions && !!groups && groups.length > 1;
+  const [dragging, setDragging] = useState<{ rowId: string; group: string | null } | null>(null);
+  const [over, setOver] = useState<string | null>(null);
+  const [moving, setMoving] = useState<{ row: DatabaseRow; group: RowGroup | null; anchor: HTMLElement } | null>(null);
+  /** In one change: to another group, to another place, or both. */
+  const moveRow = (rowId: string, from: string | null, to: string | null, place?: RowPlace) => {
+    const row = data.rows.find((r) => r.id === rowId);
+    if (!row || !actions) return;
+    const values: Record<string, CellValue> = {};
+    if (prop && from !== null && to !== null && from !== to) values[prop.id] = moveToGroup(prop, row.values[prop.id] ?? null, from, to);
+    if (place || Object.keys(values).length) actions.updateCell.mutate({ rowId, values, ...(place && { place }) });
+  };
+  const steps = (row: DatabaseRow, inGroup: DatabaseRow[]) => orderSteps(inGroup, row, (place) => moveRow(row.id, null, null, place));
+  /** Where lines are dropped: a group (`key`), or the whole list. */
+  const dropTarget = (key: string | null, shown: DatabaseRow[]) => {
+    const takes = () => !!dragging && (dragging.group === key ? canOrder || sorts.length > 0 : canRegroup);
+    const spot = (e: DragEvent<HTMLElement>) => dropSpot(e.currentTarget, e.clientY);
+    return {
+      onDragOver: (e: DragEvent<HTMLElement>) => {
+        if (!takes()) return;
+        e.preventDefault();
+        setOver(key);
+        if (canOrder && shown.length) markDrop(e.currentTarget, spot(e).top);
+        else markDrop(null);
+      },
+      onDragLeave: (e: DragEvent<HTMLElement>) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        setOver((o) => (o === key ? null : o));
+        markDrop(null);
+      },
+      onDrop: (e: DragEvent<HTMLElement>) => {
+        if (!takes() || !dragging) return;
+        e.preventDefault();
+        const { rowId, group } = dragging;
+        const { index } = spot(e);
+        setDragging(null);
+        setOver(null);
+        markDrop(null);
+        if (sorts.length) saySorted(sorts);
+        const at = shown.findIndex(({ id }) => id === rowId);
+        const to = at >= 0 && at < index ? index - 1 : index;
+        const others = shown.filter(({ id }) => id !== rowId);
+        moveRow(rowId, group, key, canOrder && (group !== key || to !== at) ? placeAt(others, to) : undefined);
+      },
+    };
+  };
+  const list = (shown: DatabaseRow[], group: RowGroup | null) => {
+    const inGroup = group?.rows ?? rows;
+    const menu = (canOrder && inGroup.length > 1) || canRegroup;
+    return (
+      <ul className="divide-y divide-neutral-100 dark:divide-neutral-800">
+        {shown.map((row) => (
+          <li
+            key={row.id}
+            {...DROP_ITEM}
+            onClick={(e) => !(e.target as HTMLElement).closest("a, button") && navigate(rowHref(row))}
+            aria-label={row.title || t("common.untitled")}
+            data-prefetch={rowHref(row)}
+            tabIndex={menu ? 0 : undefined}
+            onKeyDown={(e) => {
+              if (canOrder && stepByKey(e, () => steps(row, inGroup))) return;
+              if (menu && e.key === "Enter" && e.target === e.currentTarget) navigate(rowHref(row));
+            }}
+            draggable={menu}
+            onDragStart={(e) => {
+              // The group's title is dragged by its own handler, which this must not reach.
+              e.stopPropagation();
+              e.dataTransfer.effectAllowed = "move";
+              scrollWhileDragging(e.currentTarget);
+              setDragging({ rowId: row.id, group: group?.key ?? null });
+            }}
+            onDragEnd={() => {
+              setDragging(null);
+              setOver(null);
+            }}
+            className={`group/line flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-0.5 rounded px-2 py-1.5 hover:bg-neutral-50 dark:hover:bg-neutral-800/60 ${dragging?.rowId === row.id ? "opacity-50" : ""}`}
+          >
+            <span className="min-w-0 flex-1 truncate font-medium">
+              <BlockedMark rowId={row.id} className="mr-1 align-[-2px]" />
+              <RowTitle row={row} />
+            </span>
+            <span className="flex max-w-full flex-wrap items-center justify-end gap-x-3 text-neutral-500">
+              <RowValues {...props} row={row} className="max-w-56 truncate" />
+            </span>
+            {menu && (
+              <button
+                type="button"
+                data-print-hide
+                aria-label={t("board.moveCard", { name: row.title || t("common.untitled") })}
+                title={t("board.moveTo")}
+                aria-haspopup="menu"
+                onClick={(e) => setMoving({ row, group, anchor: e.currentTarget })}
+                className="shrink-0 rounded p-1 text-neutral-500 opacity-0 group-hover/line:opacity-100 hover:bg-neutral-200/60 focus-visible:opacity-100 pointer-coarse:p-2 pointer-coarse:opacity-100 dark:hover:bg-neutral-700"
+              >
+                <ArrowDownUp size={14} />
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    );
+  };
   const total = groups ? countGroupRows(groups, isOpen) : rows.length;
   return (
     <div className="text-sm">
+      {editable && <SortedNote sorts={sorts} view={view} actions={actions} viewEditable={canEditView(props)} />}
       {groups && prop
         ? limitGroups(groups, limit, isOpen).map(({ group: g, rows: shown }) => (
-            <section key={g.key} aria-label={t("table.group", { name: g.label })} className="relative mb-2" data-group={g.key} {...drag.target(g.key)}>
+            <section
+              key={g.key}
+              aria-label={t("table.group", { name: g.label })}
+              className={`relative mb-2 rounded ${over === g.key ? "bg-blue-50 dark:bg-blue-950/40" : ""}`}
+              data-group={g.key}
+              {...(dragging ? dropTarget(g.key, shown) : drag.target(g.key))}
+            >
+              <DropLine />
               <GroupDropLine side={drag.side(g.key)} />
               <header className="border-b border-neutral-100 py-1 dark:border-neutral-800">
                 <GroupHeader group={g} prop={prop} open={isOpen(g)} onToggle={() => toggle(g.key)} drag={drag} />
               </header>
-              {isOpen(g) && list(shown)}
+              {isOpen(g) && list(shown, g)}
               {isOpen(g) && movable && shown.length === g.rows.length && (
                 <NewRowControl
                   databaseId={props.data.id}
@@ -141,7 +243,12 @@ export function ListView(props: MoreViewProps) {
               )}
             </section>
           ))
-        : list(rows.slice(0, limit))}
+        : (
+            <div className="relative" {...(dragging && dropTarget(null, rows.slice(0, limit)))}>
+              <DropLine />
+              {list(rows.slice(0, limit), null)}
+            </div>
+          )}
       <ShowMoreRows shown={Math.min(limit, total)} total={total} onMore={more} />
       {!rows.length && <p className="px-2 py-3 text-neutral-400">{t("view.noRows")}</p>}
       {editable && !movable && (
@@ -154,6 +261,14 @@ export function ListView(props: MoreViewProps) {
               <Plus size={14} /> {t("board.new")}
             </button>
           }
+        />
+      )}
+      {moving && (
+        <MoveCard
+          anchor={moving.anchor}
+          order={canOrder ? steps(moving.row, moving.group?.rows ?? rows) : undefined}
+          choices={canRegroup && moving.group ? [{ prop: prop!, groups: groups!, from: moving.group.key, onMove: (to) => moveRow(moving.row.id, moving.group!.key, to) }] : []}
+          onClose={() => setMoving(null)}
         />
       )}
     </div>

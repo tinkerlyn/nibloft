@@ -68,7 +68,7 @@ Agents that only know OAuth connect as Claude does above.
 | `update_options` | Adds, renames, recolours, orders and deletes the options of a select, multi-select or status column. |
 | `create_view`, `update_view`, `delete_view` | Views of a database: layout, filters, sorts, groups, shown columns. |
 | `create_row_template`, `update_row_template`, `delete_row_template` | Row templates, their preset values and text, and which one new rows start from. |
-| `add_database_row`, `update_database_row` | Adds a Document, Notebook or Whiteboard row with the supplied cells, subject to the creation switch. Markdown is for Documents. `keys` gives a new row a key of your choice, such as `{ "Ref": "WEB-7" }`, under the [same rules as in the API](API.md#wished-keys). Cell updates work on all row types, including File. |
+| `add_database_row`, `update_database_row` | Adds a Document, Notebook or Whiteboard row with the supplied cells, subject to the creation switch. Markdown is for Documents. `keys` gives a new row a key of your choice, such as `{ "Ref": "WEB-7" }`, under the [same rules as in the API](API.md#wished-keys). Cell updates work on all row types, including File. `update_database_row` also takes `after` or `before`, the id or key of the row to put it beside (`after: null`: before all rows), alone or with `values`, in one change: the [order by hand](DATABASES.md#order-by-hand). |
 
 An item with a [key](DATABASES.md#finding-by-key) can be named by it: `read_page` takes `WEB-12` as `pageId`, and
 `update_database_row` as `rowId`; `search` puts that item first. If two databases use the same key, `read_page` asks for

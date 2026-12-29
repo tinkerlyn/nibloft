@@ -291,6 +291,9 @@ describe("every way to change a database tells of it", () => {
     await tells(() => boris.patch(`/api/pages/${row}`, { title: "Renommée" }));
     await tells(() => boris.patch(`/api/pages/${row}`, { icon: "🌵" }));
     await tells(() => boris.post(path(`/rows/${second}/move`), { after: null }));
+    // With a place, the answer to the tab that sent it doesn't show the order either.
+    await tells(() => boris.patch(path(`/rows/${second}`), { after: row }));
+    await tells(() => boris.request("PATCH", path(`/rows/${second}`), { values: { [text]: "y" }, before: row }, { "x-nibloft-edit": "edit-aaaa" }));
     await tells(() => boris.post(path(`/rows/${second}/duplicate`), {}));
     await tells(() => boris.post(path("/rows/delete"), { ids: [second] }));
     await tells(() => boris.post(`/api/pages/${second}/restore`));

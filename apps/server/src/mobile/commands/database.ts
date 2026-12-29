@@ -40,7 +40,8 @@ import { assertUnlocked } from "../../locks.js";
 import { savePresentation } from "../../presentations.js";
 import { storedPresentation } from "../../stored-presentation.js";
 import { setPropertyMeaning } from "../../property-meanings.js";
-import { placeRow, prepareRowEdit, requireDatabase, requireRow, writeRowEdit } from "../../row-creation.js";
+import { prepareRowEdit, requireDatabase, requireRow, writeRowEdit } from "../../row-creation.js";
+import { placeRow } from "../../row-order.js";
 import { MAX_PROPERTIES, MAX_ROWS, MAX_VIEWS } from "../database/limits.js";
 import { readDatabaseCreate, recordDatabaseCreate, recordDatabaseReceipt, type CreateReceipt } from "./database-receipts.js";
 import { enqueueRowEffect } from "./effects.js";
@@ -583,7 +584,7 @@ export const databaseHandlers: DatabaseHandlers = {
       const anchorBase = revisions.bases({ ...command, payload: { id: after }, base: anchor === undefined ? {} : { position: anchor } }, dependency);
       positionState(ctx, { id: after, databaseId }).compare(anchorBase, ["position"]);
     } else if (anchor !== undefined) throw invalidCommand("An anchor revision requires an anchor row.");
-    if (after !== undefined) placeRow(tx, databaseId, id, after);
+    if (after !== undefined) placeRow(tx, databaseId, id, { after });
     recordDatabaseReceipt(ctx, command.id, databaseId, false);
     return positionState(ctx, command.payload).snapshot();
   },

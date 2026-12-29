@@ -2,7 +2,8 @@ import type { CellValue, DatabaseData, DatabaseProperty, DatabaseRow, DatabaseVi
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BoardCard, BoardView } from "../src/database/BoardView";
-import MoveCard, { type MoveChoice } from "../src/database/MoveCard";
+import { MoveCard, type MoveChoice } from "../src/database/MoveCard";
+import { SortedNote } from "../src/database/ordering";
 import RelatedGroupsSetting from "../src/database/RelatedGroupsSetting";
 
 /*
@@ -27,6 +28,10 @@ vi.mock("react", async (importOriginal) => ({
   useMemo: (make: () => unknown) => make(),
   useCallback: (run: unknown) => run,
   useRef: (current: unknown) => ({ current }),
+}));
+vi.mock("../src/database/ordering", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/database/ordering")>()),
+  scrollWhileDragging: () => {},
 }));
 vi.mock("react-router-dom", () => ({ useNavigate: () => () => {} }));
 vi.mock("../src/lib/branding", () => ({}));
@@ -129,14 +134,24 @@ const columns = (lane?: string) =>
 const column = (key: string, lane?: string) => columns(lane).find(({ props }) => props["data-column"] === key)!;
 const cardsIn = (section: ReactElement<Props>) => elements(section.props.children).filter(({ type }) => type === BoardCard);
 const shown = (lane?: string) => columns(lane).map((section) => [section.props["data-column"], cardsIn(section).map(({ props }) => props.title)]);
-const event = () => ({ dataTransfer: {}, preventDefault: vi.fn(), stopPropagation() {}, currentTarget: {} });
+const event = (more: object = {}) => ({ dataTransfer: {}, preventDefault: vi.fn(), stopPropagation() {}, currentTarget: {}, ...more });
+const rect = (top: number, height: number) => ({ top, height, bottom: top + height });
+/** Over a column on the screen, whose cards are 40 high with 10 between them: the pointer is in the gap before card `gap`. */
+function over(section: ReactElement<Props>, gap: number) {
+  const cards = cardsIn(section).map((_, i) => ({ getBoundingClientRect: () => rect(i * 50, 40) }));
+  const line = { style: { top: "" }, hidden: true };
+  const list = { querySelectorAll: () => cards, querySelector: () => line, getBoundingClientRect: () => rect(-20, 500), contains: () => false };
+  return { ...event({ currentTarget: list, clientY: gap * 50 - 5 }), line };
+}
 const card = (title: string, key: string, lane?: string) => cardsIn(column(key, lane)).find(({ props }) => props.title === title)!;
-function drag(title: string, from: [string, string?], to: [string, string?]) {
+/** Drops a card in a gap of a column: below its last card, unless told otherwise. True when the column takes it. */
+function drag(title: string, from: [string, string?], to: [string, string?], gap = cardsIn(column(...to)).length) {
   card(title, ...from).props.onDragStart(event());
-  const over = event();
-  column(...to).props.onDragOver(over);
-  expect(over.preventDefault).toHaveBeenCalled();
-  column(...to).props.onDrop(event());
+  const above = over(column(...to), gap);
+  column(...to).props.onDragOver(above);
+  column(...to).props.onDrop(over(column(...to), gap));
+  card(title, ...from).props.onDragEnd();
+  return above.preventDefault.mock.calls.length > 0;
 }
 /** The "+ New" of a column. */
 const add = (key: string, lane?: string) => elements(column(key, lane)).find(({ props }) => "prefill" in props);
@@ -174,11 +189,12 @@ describe("a board by a relation", () => {
     drag("A", ["s12"], ["s13"]);
     expect(updateCell).toHaveBeenLastCalledWith({ rowId: "A", values: { sprint: ["s13"] } });
     drag("A", ["s12"], [""]);
-    expect(updateCell).toHaveBeenLastCalledWith({ rowId: "A", values: { sprint: [] } });
+    expect(updateCell).toHaveBeenLastCalledWith({ rowId: "A", values: { sprint: [] }, place: { after: "C" } });
     drag("C", [""], ["s13"]);
     expect(updateCell).toHaveBeenLastCalledWith({ rowId: "C", values: { sprint: ["s13"] } });
     updateCell.mockClear();
-    drag("A", ["s12"], ["s12"]);
+    drag("A", ["s12"], ["s12"], 0);
+    drag("A", ["s12"], ["s12"], 1);
     expect(updateCell).not.toHaveBeenCalled();
   });
 
@@ -212,7 +228,13 @@ describe("a board by a relation", () => {
 
   it("takes no cards and adds none where the person can't link a sprint", () => {
     board.answers = { sprint: { ...sprints, writable: false } };
-    expect(card("A", "s12").props.draggable).toBe(false);
+    expect(drag("A", ["s12"], ["s13"])).toBe(false);
+    expect(updateCell).not.toHaveBeenCalled();
+    // In its own column it can still be put in order; one that is alone there can't go anywhere.
+    drag("A", ["s12"], ["s12"]);
+    expect(updateCell.mock.calls).toEqual([[{ rowId: "A", values: {}, place: { after: "B" } }]]);
+    updateCell.mockClear();
+    expect(card("C", "").props.draggable).toBe(false);
     expect(add("s13")).toBeUndefined();
     board.answers = { sprint: sprints };
     editable = false;
@@ -223,6 +245,8 @@ describe("a board by a relation", () => {
     config = { groupBy: "sprint", subGroupBy: "areas", relatedGroups: "all", relatedSubGroups: "all" };
     drag("A", ["s12", "web"], ["s13", "api"]);
     expect(updateCell.mock.calls).toEqual([[{ rowId: "A", values: { sprint: ["s13"] } }]]);
+    // The same column of another row of columns would show the card where it was.
+    expect(drag("A", ["s12", "web"], ["s12", "app"])).toBe(false);
   });
 
   it("says how many cards a filter on the sprints leaves out", () => {
@@ -310,8 +334,114 @@ describe("a board by a relation", () => {
     ]);
     expect(board.asked).toEqual([]);
     drag("A", ["todo"], [""]);
-    expect(updateCell).toHaveBeenLastCalledWith({ rowId: "A", values: { state: null } });
+    expect(updateCell).toHaveBeenLastCalledWith({ rowId: "A", values: { state: null }, place: { after: "C" } });
     expect(add("todo")!.props.prefill()).toMatchObject({ values: { state: "todo" }, links: {} });
+  });
+});
+
+describe("the order by hand", () => {
+  const todo = { state: "todo" };
+  const placed = () => updateCell.mock.calls.map(([{ values, place }]) => [values, place]);
+  beforeEach(() => {
+    config = { groupBy: "state" };
+    data = { ...data, rows: [row("A", todo), row("X", {}), row("B", todo), row("C", todo), row("Y", {})] };
+  });
+
+  it("puts a card between two others of its column, first and last", () => {
+    drag("C", ["todo"], ["todo"], 1);
+    drag("C", ["todo"], ["todo"], 0);
+    drag("A", ["todo"], ["todo"], 2);
+    drag("A", ["todo"], ["todo"], 3);
+    expect(placed()).toEqual([
+      [{}, { after: "A" }],
+      [{}, { before: "A" }],
+      [{}, { after: "B" }],
+      [{}, { after: "C" }],
+    ]);
+    updateCell.mockClear();
+    for (const gap of [1, 2]) drag("B", ["todo"], ["todo"], gap);
+    expect(placed()).toEqual([]);
+  });
+
+  it("changes the column and the place in one request", () => {
+    drag("X", [""], ["todo"], 0);
+    drag("X", [""], ["todo"], 2);
+    expect(updateCell.mock.calls).toEqual([
+      [{ rowId: "X", values: todo, place: { before: "A" } }],
+      [{ rowId: "X", values: todo, place: { after: "B" } }],
+    ]);
+  });
+
+  it("goes by the cards that are shown: without filtered ones, and those not reached yet", () => {
+    config = { groupBy: "state", filters: [{ propertyId: "name", operator: "not_contains", value: "B" }] } as ViewConfig;
+    data = { ...data, rows: Array.from({ length: 60 }, (_, i) => row(`R${i}`, todo)) };
+    drag("R0", ["todo"], ["todo"]);
+    expect(placed()).toEqual([[{}, { after: "R49" }]]);
+  });
+
+  it("marks the gap the card would go to, and nothing where it only changes the column", () => {
+    card("C", "todo").props.onDragStart(event());
+    const at = (gap: number) => {
+      const e = over(column("todo"), gap);
+      column("todo").props.onDragOver(e);
+      return [e.line.hidden, e.line.style.top];
+    };
+    // The list starts 20 above its first card.
+    expect([0, 1, 3].map(at)).toEqual([
+      [false, "17px"],
+      [false, "65px"],
+      [false, "163px"],
+    ]);
+    config = { ...config, sorts: [{ propertyId: "name", direction: "asc" }] };
+    expect(at(1)).toEqual([true, ""]);
+  });
+
+  it("isn't written from a sorted view, which says what sorts it and lets those who may change it stop that", () => {
+    config = { groupBy: "state", sorts: [{ propertyId: "sprint", direction: "asc" }] };
+    drag("X", [""], ["todo"], 0);
+    drag("C", ["todo"], ["todo"], 0);
+    expect(updateCell.mock.calls).toEqual([[{ rowId: "X", values: todo }]]);
+    const note = () => {
+      const found = draw().find(({ type }) => type === SortedNote);
+      return found ? elements(SortedNote(found.props as Parameters<typeof SortedNote>[0])) : [];
+    };
+    const button = () => note().find(({ type }) => type === "button");
+    expect(note().some(({ props }) => props.children === "Sorted by sprint")).toBe(true);
+    button()!.props.onClick();
+    expect(updateView).toHaveBeenCalledWith({ viewId: "v", config: { groupBy: "state", sorts: [] } });
+    data = { ...data, locked: true };
+    expect(note().length).toBeGreaterThan(0);
+    expect(button()).toBeUndefined();
+    editable = false;
+    expect(note()).toEqual([]);
+    // Sorted by a column that is gone is not sorted.
+    [editable, config] = [true, { groupBy: "state", sorts: [{ propertyId: "gone", direction: "asc" }] }];
+    expect(note()).toEqual([]);
+    drag("C", ["todo"], ["todo"], 0);
+    expect(updateCell).toHaveBeenLastCalledWith({ rowId: "C", values: {}, place: { before: "A" } });
+  });
+
+  it("moves with Alt and an arrow, one step in its column", () => {
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    const press = (title: string, key: string, altKey = true) => {
+      const target = {};
+      const e = event({ key, altKey, target, currentTarget: target });
+      card(title, "todo").props.onKeyDown(e);
+      return e.preventDefault.mock.calls.length;
+    };
+    expect(press("B", "ArrowUp")).toBe(1);
+    expect(press("B", "ArrowDown")).toBe(1);
+    expect(placed()).toEqual([
+      [{}, { before: "A" }],
+      [{}, { after: "C" }],
+    ]);
+    updateCell.mockClear();
+    press("A", "ArrowUp");
+    expect(press("B", "ArrowUp", false)).toBe(0);
+    config = { ...config, sorts: [{ propertyId: "name", direction: "asc" }] };
+    expect(press("B", "ArrowUp")).toBe(0);
+    expect(placed()).toEqual([]);
+    vi.unstubAllGlobals();
   });
 });
 
@@ -341,6 +471,29 @@ describe("without dragging", () => {
     expect(updateCell).toHaveBeenLastCalledWith({ rowId: "A", values: { areas: ["app", "api"] } });
     // Closed once something is chosen.
     expect(draw().some(({ props }) => "choices" in props)).toBe(false);
+  });
+
+  it("a card moves up and down from its menu, as far as there is somewhere to go", () => {
+    config = { groupBy: "state" };
+    data = { ...data, rows: ["A", "B", "C"].map((id) => row(id, { state: "todo" })) };
+    const steps = (title: string) => {
+      const { props } = card(title, "todo");
+      drawn(props)[0]!.props.onPointerEnter?.();
+      button(drawn(props))!.props.onClick(event());
+      const found = draw().find(({ props }) => "choices" in props)!.props as Parameters<typeof MoveCard>[0];
+      return elements(MoveCard(found)).filter(({ props }) => props.role === "menuitem");
+    };
+    const names = (title: string) => steps(title).map(({ props }) => props.children[1]);
+    expect(names("A")).toEqual(["Move down", "Move to the bottom"]);
+    expect(names("B")).toEqual(["Move to the top", "Move up", "Move down", "Move to the bottom"]);
+    steps("C")[0]!.props.onClick();
+    steps("C")[1]!.props.onClick();
+    expect(updateCell.mock.calls).toEqual([
+      [{ rowId: "C", values: {}, place: { before: "A" } }],
+      [{ rowId: "C", values: {}, place: { after: "A" } }],
+    ]);
+    config = { groupBy: "state", sorts: [{ propertyId: "name", direction: "asc" }] };
+    expect(names("B")).toEqual([]);
   });
 
   it("the button of the menu is drawn once the pointer or the keyboard comes to the card, and for a finger at once", () => {

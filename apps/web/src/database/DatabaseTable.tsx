@@ -4,6 +4,7 @@ import { isLost } from "../lib/busy-read";
 import { ReadState } from "./ReadState";
 import {
   applyView,
+  MAX_CHAIN_DEPTH,
   nestRows,
   dependencyProps,
   subItemProps,
@@ -64,6 +65,8 @@ import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progr
 import { useFoldedRows } from "./subItems";
 import { BlockersContext, blockersOf } from "./blocked";
 import { GroupDropLine, GroupGrip, saveGroupOrder, useGroupDrag } from "./grouping";
+
+import { orderSteps, saySorted, scrollWhileDragging, sortedBy, SortedNote, type OrderSteps } from "./ordering";
 
 const rowPage = (row: DatabaseRow) => `/page/${row.id}`;
 
@@ -201,11 +204,13 @@ export function TableView({
   const [widths, setWidths] = useState<Record<string, number>>({});
   const drag = useRef<string | null>(null);
   const mobile = useIsMobile();
-  const [rowMenu, setRowMenu] = useState<{ rowId: string; anchor: MenuAnchor } | null>(null);
-  const rowDrag = useRef<string | null>(null);
-  const [dropAt, setDropAt] = useState<{ rowId: string; before: boolean } | null>(null);
+  const [rowMenu, setRowMenu] = useState<{ rowId: string; group?: string; anchor: MenuAnchor } | null>(null);
+  const rowDrag = useRef<{ rowId: string; group?: string } | null>(null);
+  /** In a sorted view a row is dropped in a group (`before` null), not beside a row. */
+  const [dropAt, setDropAt] = useState<{ rowId: string; group?: string; before: boolean | null } | null>(null);
   // Rows keep a manual order; a sorted view shows its own.
-  const sorted = (view?.config.sorts ?? []).length > 0;
+  const sorts = sortedBy(data, view);
+  const regroups = editable && !!groupProp && canMoveBetweenGroups(groupProp.type);
   const groupOf = useMemo(() => new Map((groups ?? []).flatMap((g) => g.rows.map((r) => [r.id, g.key] as const))), [groups]);
   // Sub-items: rows under their parent (grouped tables stay flat, a row being in one group only).
   const parentProp = subItemProps(data.properties)?.parent.id;
@@ -225,7 +230,7 @@ export function TableView({
   // Rows the open menu acts on, highlighted (worked out once, not for each row).
   const menuTargets = rowMenu ? (selected.has(rowMenu.rowId) && selected.size > 1 ? selected : new Set([rowMenu.rowId])) : null;
 
-  function openRowMenu(e: React.MouseEvent, rowId: string) {
+  function openRowMenu(e: React.MouseEvent, rowId: string, group?: string) {
     if (!actions) return;
     // Text being edited keeps the browser's menu (copy, paste, spelling).
     // (Rows of a database inside a page sit in the page's editor, which is itself editable: only the nearest counts.)
@@ -233,7 +238,7 @@ export function TableView({
     const editing = !!field && (field instanceof HTMLTextAreaElement || (field instanceof HTMLInputElement && field.type !== "checkbox") || field.isContentEditable);
     if (e.type === "contextmenu" && editing) return;
     e.preventDefault();
-    setRowMenu({ rowId, anchor: e.type === "contextmenu" ? { x: e.clientX, y: e.clientY } : (e.currentTarget as HTMLElement) });
+    setRowMenu({ rowId, group, anchor: e.type === "contextmenu" ? { x: e.clientX, y: e.clientY } : (e.currentTarget as HTMLElement) });
   }
 
   /** Adds a row right below another one, in the same group. */
@@ -243,22 +248,52 @@ export function TableView({
     actions!.insertRow.mutate({ ...prefill, after: row.id });
   }
 
-  function dropRow(target: DatabaseRow, before: boolean) {
-    const rowId = rowDrag.current;
+  /** The row whose place this one has in a tree: its own, unless it is only shown for its sub-items. */
+  const placedAs = (row: DatabaseRow) => {
+    if (!tree?.some((node) => node.row.id === row.id && node.context)) return row;
+    const byId = new Map(data.rows.map((r) => [r.id, r]));
+    const under = (r: DatabaseRow | undefined, depth = 0): boolean =>
+      !!r && depth <= MAX_CHAIN_DEPTH && (r.id === row.id || under(byId.get((r.values[parentProp!] as string[] | null)?.[0] ?? ""), depth + 1));
+    return rows.find((r) => under(r)) ?? row;
+  };
+
+  /** Whether the dragged row can go beside a row of this group. */
+  const takes = (group: string | undefined) => !!rowDrag.current && (rowDrag.current.group === group ? !sorts.length : regroups);
+
+  /** Beside a row, and into its group as on a board: one change. */
+  function dropRow(target: DatabaseRow, group: string | undefined, before: boolean) {
+    const dragged = rowDrag.current;
+    const taken = takes(group);
     rowDrag.current = null;
     setDropAt(null);
-    if (!rowId || rowId === target.id || !actions) return;
-    const order = data.rows.map((r) => r.id).filter((id) => id !== rowId);
-    const i = order.indexOf(target.id);
-    const after = before ? (i > 0 ? order[i - 1] : null) : target.id;
-    actions.moveRow.mutate({ rowId, after });
-    // Dropped in another group: it takes that group's value, as on a board.
-    const from = groupOf.get(rowId);
-    const to = groupOf.get(target.id);
+    if (!dragged || !taken || !actions) return;
+    const { rowId, group: from } = dragged;
     const moved = data.rows.find((r) => r.id === rowId);
-    if (groupProp && moved && from !== undefined && to !== undefined && from !== to && canMoveBetweenGroups(groupProp.type)) {
-      actions.updateCell.mutate({ rowId, propId: groupProp.id, value: moveToGroup(groupProp, moved.values[groupProp.id] ?? null, from, to) });
+    if (!moved) return;
+    if (sorts.length) saySorted(sorts);
+    const values = groupProp && from !== undefined && group !== undefined && from !== group ? { [groupProp.id]: moveToGroup(groupProp, moved.values[groupProp.id] ?? null, from, group) } : {};
+    const beside = placedAs(target).id;
+    const place = sorts.length || rowId === beside ? undefined : before ? { before: beside } : { after: beside };
+    if (place || Object.keys(values).length) actions.updateCell.mutate({ rowId, values, ...(place && { place }) });
+  }
+
+  /** Up and down for the row's menu: among the rows of its group or, in a tree, those under the same parent. */
+  function stepsOf({ rowId, group }: { rowId: string; group?: string }): OrderSteps | undefined {
+    const row = data.rows.find((r) => r.id === rowId);
+    if (!row || !editable || sorts.length) return;
+    let among = groups?.find((g) => g.key === group)?.rows ?? rows;
+    if (tree) {
+      const at = tree.findIndex((node) => node.row.id === rowId);
+      if (at < 0) return;
+      const { depth, context } = tree[at]!;
+      if (context) return;
+      let start = at;
+      let end = at;
+      while (start > 0 && tree[start - 1]!.depth >= depth) start--;
+      while (end + 1 < tree.length && tree[end + 1]!.depth >= depth) end++;
+      among = tree.slice(start, end + 1).flatMap((node) => (node.depth === depth ? [placedAs(node.row)] : []));
     }
+    return orderSteps(among, row, (place) => actions!.updateCell.mutate({ rowId, values: {}, place }));
   }
 
   const widthOf = (c: ShownColumn) => columnWidth(c, widths);
@@ -323,20 +358,24 @@ export function TableView({
         return n;
       }),
     toggleFold,
-    drag: (rowId) => {
-      rowDrag.current = rowId;
+    drag: (rowId, group, handle) => {
+      rowDrag.current = rowId ? { rowId, group } : null;
+      if (handle) scrollWhileDragging(handle);
       if (!rowId) setDropAt(null);
     },
-    dragOver: (e, row) => {
-      if (!rowDrag.current) return;
+    dragOver: (e, row, group) => {
+      if (!takes(group)) {
+        if (rowDrag.current && dropAt) setDropAt(null);
+        return;
+      }
       e.preventDefault();
-      const before = inTopHalf(e);
-      if (dropAt?.rowId !== row.id || dropAt.before !== before) setDropAt({ rowId: row.id, before });
+      const before = sorts.length ? null : inTopHalf(e);
+      if (dropAt?.rowId !== row.id || dropAt.group !== group || dropAt.before !== before) setDropAt({ rowId: row.id, group, before });
     },
-    drop: (e, row) => {
+    drop: (e, row, group) => {
       if (!rowDrag.current) return;
       e.preventDefault();
-      dropRow(row, inTopHalf(e));
+      dropRow(row, group, inTopHalf(e));
     },
     change: (rowId, propId, value, pluginId) => actions?.updateCell.mutate({ rowId, propId, value, pluginId }),
     createOption,
@@ -351,7 +390,7 @@ export function TableView({
     editable,
     structure,
     menu: !!actions,
-    sorted,
+    movable: editable && (!sorts.length || (regroups && !!groups && groups.length > 1)),
     rowHref,
     fileUrl,
     // A public page may show one of the two columns only: there the server says what is blocked.
@@ -360,15 +399,16 @@ export function TableView({
     locale: intlLocale(),
     on,
   };
-  const renderRow = (row: DatabaseRow, lead?: RowLead) => (
+  const renderRow = (row: DatabaseRow, lead?: RowLead, group?: string) => (
     <TableRow
       key={row.id}
       row={row}
       {...shared}
       {...lead}
+      group={group}
       selected={selected.has(row.id)}
       highlighted={!!menuTargets?.has(row.id)}
-      dropLine={dropAt?.rowId === row.id ? (dropAt.before ? "before" : "after") : undefined}
+      dropLine={dropAt?.rowId === row.id && dropAt.group === group && dropAt.before !== null ? (dropAt.before ? "before" : "after") : undefined}
     />
   );
 
@@ -422,6 +462,7 @@ export function TableView({
 
   return (
     <div className="text-sm">
+      {editable && groups && view && <SortedNote sorts={sorts} view={view} actions={actions} viewEditable={structure} />}
       {editable && selected.size > 0 && (
         <div className="mb-1 flex items-center gap-2 text-neutral-600 dark:text-neutral-300">
           <span>{t("table.selected", { count: selected.size })}</span>
@@ -501,7 +542,7 @@ export function TableView({
               const open = !collapsed.has(g.key);
               const cut = shownRows.length < g.rows.length;
               return (
-                <div key={g.key} role="rowgroup" className="relative" {...groupDrag.target(g.key)}>
+                <div key={g.key} role="rowgroup" className={`relative ${dropAt && dropAt.before === null && dropAt.group === g.key ? "bg-blue-50 dark:bg-blue-950/40" : ""}`} {...groupDrag.target(g.key)}>
                   <GroupDropLine side={groupDrag.side(g.key)} />
                   <div
                     role="row"
@@ -522,7 +563,7 @@ export function TableView({
                       <span className="text-xs text-neutral-400">{g.rows.length}</span>
                     </button>
                   </div>
-                  {open && shownRows.map((r) => renderRow(r))}
+                  {open && shownRows.map((r) => renderRow(r, undefined, g.key))}
                   {open && cut && <ShowMoreRows shown={limit} total={countGroupRows(groups, (x) => !collapsed.has(x.key))} onMore={more} className="sticky left-0" />}
                   {open && !cut && editable && canMoveBetweenGroups(groupProp!.type) && (
                     <NewRowControl
@@ -584,6 +625,7 @@ export function TableView({
           anchor={rowMenu.anchor}
           actions={actions}
           editable={editable}
+          steps={stepsOf(rowMenu)}
           rowHref={rowHref}
           onClose={() => setRowMenu(null)}
           onDone={() => setSelected(new Set())}

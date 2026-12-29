@@ -1,5 +1,5 @@
-import { and, eq, isNull, placeholder, sql } from "drizzle-orm";
-import { linkedRow, t, type CellValue, type DatabaseProperty, type KnownPageType, type PageRole } from "@nibloft/shared";
+import { eq } from "drizzle-orm";
+import { linkedRow, type CellValue, type DatabaseProperty, type KnownPageType, type PageRole, type RowPlace } from "@nibloft/shared";
 import { holdsOne } from "@nibloft/shared/property-meanings";
 import type { DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
@@ -10,9 +10,9 @@ import { assertUnlocked } from "./locks.js";
 import { columnsToWrite } from "./narrowing.js";
 import { assertChoosablePeople } from "./person-cells.js";
 import { nextPosition } from "./pages.js";
-import { catalogReorder } from "./mobile/catalog/reorder.js";
 import { requirePageRole } from "./permissions.js";
 import { requirePluginRequestPage } from "./plugin-policy.js";
+import { placeRow, unknownPlace } from "./row-order.js";
 import { checkRoleLinks, shiftDependents } from "./subitems.js";
 import { requireKeyWishes, wishKeys } from "./wished-keys.js";
 
@@ -91,38 +91,20 @@ const linkedByView = (
   return out;
 };
 
-/** Renumbers the rows of a database so that `rowId` comes right after `after` (null: first). */
-export function placeRow(tx: DbLike, databaseId: string, rowId: string, after: string | null) {
-  const rows = tx
-    .select({ id: pages.id, position: pages.position, createdAt: pages.createdAt })
-    .from(pages)
-    .where(and(eq(pages.parentId, databaseId), eq(pages.kind, "row"), eq(pages.template, false), isNull(pages.deletedAt)))
-    .all()
-    .sort((a, b) => a.position - b.position || a.createdAt.getTime() - b.createdAt.getTime());
-  const moved = rows.find((r) => r.id === rowId);
-  if (!moved) throw notFound();
-  const others = rows.filter((r) => r.id !== rowId);
-  const at = after === null ? 0 : others.findIndex((r) => r.id === after) + 1;
-  if (after !== null && at === 0) throw new HttpError(400, "unknown_row", t("error.rowNotInDatabase"));
-  others.splice(at, 0, moved);
-  catalogReorder(tx, (batch) => {
-    batch.run(sql`INSERT INTO mobile_database_row_reorder VALUES (1)`);
-    const setPosition = batch
-      .update(pages)
-      .set({ position: sql`${placeholder("position")}` })
-      .where(eq(pages.id, placeholder("id")))
-      .prepare();
-    others.forEach((r, i) => {
-      if (r.position !== i) setPosition.run({ id: r.id, position: i });
-    });
-    batch.run(sql`DELETE FROM mobile_database_row_reorder WHERE id = 1`);
-    if (rows.indexOf(moved) !== at) {
-      batch.run(sql`
-        INSERT INTO mobile_database_row_order_fields VALUES (${rowId}, 1)
-        ON CONFLICT(row_id) DO UPDATE SET version = version + 1
-      `);
-    }
-  });
+/**
+ * Whether somebody may put a row of this database beside another one: as an editor of the whole database, which the order
+ * belongs to, and only beside a row they can read.
+ */
+export function checkPlace(db: DbLike, userId: string, databaseId: string, place: RowPlace) {
+  requireDatabase(db, userId, databaseId, "editor");
+  const target = "before" in place ? place.before : place.after;
+  if (target === null) return;
+  try {
+    requireRow(db, userId, databaseId, target, "viewer");
+  } catch (err) {
+    if (err instanceof HttpError && err.statusCode === 404) throw unknownPlace();
+    throw err;
+  }
 }
 
 export interface NewRow {
@@ -184,7 +166,10 @@ export function finishRow(tx: DbLike, input: NewRow, properties: DatabasePropert
     const targets = values[p.id];
     if (p.type === "relation" && Array.isArray(targets)) syncTwin(tx, p, input.id, [], targets as string[]);
   }
-  if (input.after !== undefined) placeRow(tx, input.databaseId, input.id, input.after);
+  if (input.after !== undefined) {
+    checkPlace(tx, input.userId, input.databaseId, { after: input.after });
+    placeRow(tx, input.databaseId, input.id, { after: input.after });
+  }
   settleKeys(tx, input.databaseId, [input.id]);
 }
 

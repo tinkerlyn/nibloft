@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState, type ComponentProps } from "react";
+import { useMemo, useState, type ComponentProps } from "react";
 import { useNavigate } from "react-router-dom";
 import { MoveRight, Plus } from "lucide-react";
 import {
@@ -15,7 +15,10 @@ import {
   orderedColumns,
   boardGroupProp,
   takesDroppedRows,
+  placeAt,
+  type RowPlace,
 } from "@nibloft/shared";
+import { MoveCard } from "../components/LateDialogs";
 import { ReadOnlyCell } from "./Cell";
 import { BlockedMark } from "./blocked";
 import type { useDatabaseActions } from "./hooks";
@@ -27,8 +30,8 @@ import { usePrinting } from "../lib/print";
 import { GroupDropLine, GroupGrip, GroupHeader, GroupTitle, saveGroupOrder, useGroupDrag, useRowGroups } from "./grouping";
 import { useRelatedGroups } from "./relatedGroups";
 import type { MoveChoice } from "./MoveCard";
+import { DROP_ITEM, DropLine, dropSpot, markDrop, orderSteps, saySorted, scrollWhileDragging, sortedBy, SortedNote, stepByKey } from "./ordering";
 
-const MoveCard = lazy(() => import("./MoveCard"));
 
 /** Cards shown at first in each column, and added each time it is scrolled to the bottom. */
 const CARDS_BATCH = 50;
@@ -39,7 +42,7 @@ export const isEmpty = (v: CellValue | undefined) => v === null || v === undefin
 const touch = () => !!globalThis.window?.matchMedia?.("(pointer: coarse)").matches;
 
 /**
- * A card. The button with the columns it can go to is only drawn once the pointer or the keyboard comes to the card: on a
+ * A card. The button with the places it can go to is only drawn once the pointer or the keyboard comes to the card: on a
  * board of thousands of them, all those buttons would hold up its opening.
  */
 export function BoardCard({ title, onMove, children, ...props }: ComponentProps<"article"> & { title: string; onMove?: (anchor: HTMLElement) => void }) {
@@ -68,7 +71,8 @@ export function BoardCard({ title, onMove, children, ...props }: ComponentProps<
 }
 
 /**
- * Kanban: one column per value of a property; cards move between columns by drag and drop, or with the menu on the card.
+ * Kanban: one column per value of a property; cards move between columns and within them by drag and drop, or with the menu
+ * on the card. Their order in a column is that of the database's rows, unless the view is sorted (ordering.tsx).
  * Grouped ("sub-groups"), the cards are also split by a second property, in rows of columns, and a card dragged to another
  * row takes its value: with that of the column, in one change. The rows of a related database are columns too, those
  * without a card included (`useRelatedGroups`).
@@ -122,7 +126,7 @@ export function BoardView({
   const sub = lanes.prop;
   const [dragging, setDragging] = useState<{ rowId: string; from: string; lane: string | null } | null>(null);
   const [over, setOver] = useState<string | null>(null);
-  const [moving, setMoving] = useState<{ row: DatabaseRow; from: string; lane: string | null; anchor: HTMLElement } | null>(null);
+  const [moving, setMoving] = useState<{ row: DatabaseRow; cards: DatabaseRow[]; from: string; lane: string | null; anchor: HTMLElement } | null>(null);
   // Cards shown per column (by group key, and row of columns), so that a column of thousands of rows stays light.
   const [shown, setShown] = useState<{ view: string; counts: Record<string, number> }>({ view: view.id, counts: {} });
   const counts = shown.view === view.id ? shown.counts : {};
@@ -134,6 +138,8 @@ export function BoardView({
   );
   const movable = editable && !!prop && takesDroppedRows(prop.type) && columns.writable;
   const laneMovable = movable && !!sub && takesDroppedRows(sub.type) && laneRows.writable;
+  const sorts = sortedBy(data, view);
+  const canOrder = editable && !!actions && !sorts.length;
   // Where the view leaves out related rows, their cards aren't in any column (or row of columns).
   const inLanes = useMemo(() => (laneRows.related?.only && lanes.groups ? new Set(lanes.groups.flatMap((g) => g.rows)) : null), [laneRows.related, lanes.groups]);
   const countOf = (g: RowGroup) => (inLanes ? g.rows.filter((row) => inLanes.has(row)).length : g.rows.length);
@@ -154,23 +160,42 @@ export function BoardView({
   // Which columns there are isn't known yet: they would move about under the pointer.
   if (columns.waiting || laneRows.waiting) return <div className="h-40" aria-busy data-board-waiting />;
 
-  /** To another column and another row of columns: one change, that is made whole or not at all. */
-  const moveCard = (rowId: string, from: { column: string; lane: string | null }, to: { column: string; lane: string | null }) => {
+  /** To another column, another row of columns and another place: one change, that is made whole or not at all. */
+  const moveCard = (rowId: string, from: { column: string; lane: string | null }, to: { column: string; lane: string | null }, place?: RowPlace) => {
     const row = data.rows.find((r) => r.id === rowId);
     if (!row || !actions) return;
     const values: Record<string, CellValue> = {};
     if (from.column !== to.column) values[prop.id] = moveToGroup(prop, row.values[prop.id] ?? null, from.column, to.column);
     if (sub && laneMovable && to.lane !== null && from.lane !== null && from.lane !== to.lane)
       values[sub.id] = moveToGroup(sub, row.values[sub.id] ?? null, from.lane, to.lane);
-    if (Object.keys(values).length) actions.updateCell.mutate({ rowId, values });
+    if (place || Object.keys(values).length) actions.updateCell.mutate({ rowId, values, ...(place && { place }) });
   };
-  const drop = (column: string, lane: string | null) => {
+  /** Whether the dragged card can go to this column, and there to another place: not one it would then not show in. */
+  const takes = (column: string, lane: string | null) => {
+    if (!dragging) return null;
+    const [sameColumn, sameLane] = [dragging.from === column, dragging.lane === lane];
+    if (!sameColumn && !movable) return null;
+    if (sameLane || laneMovable) return { moves: !sameColumn || !sameLane, places: canOrder };
+    return sameColumn ? null : { moves: true, places: false };
+  };
+  /** `cards`: those shown in the column, `index` the gap between them where it was dropped. */
+  const drop = (column: string, lane: string | null, cards: DatabaseRow[], index: number) => {
+    const taken = takes(column, lane);
     setOver(null);
     setDragging(null);
-    if (dragging) moveCard(dragging.rowId, { column: dragging.from, lane: dragging.lane }, { column, lane });
+    markDrop(null);
+    if (!dragging || !taken) return;
+    const { rowId } = dragging;
+    if (sorts.length) saySorted(sorts);
+    const at = cards.findIndex(({ id }) => id === rowId);
+    const others = cards.filter(({ id }) => id !== rowId);
+    const to = at >= 0 && at < index ? index - 1 : index;
+    const place = taken.places && (taken.moves || to !== at) ? placeAt(others, to) : undefined;
+    moveCard(rowId, { column: dragging.from, lane: dragging.lane }, { column, lane }, place);
   };
+  const place = (rowId: string) => (to: RowPlace) => actions?.updateCell.mutate({ rowId, values: {}, place: to });
   const moveChoices = ({ row, from, lane }: NonNullable<typeof moving>): MoveChoice[] => [
-    { prop, groups, from, more: columns.more, onMove: (column) => moveCard(row.id, { column: from, lane }, { column, lane }) },
+    ...(movable ? [{ prop, groups, from, more: columns.more, onMove: (column: string) => moveCard(row.id, { column: from, lane }, { column, lane }) }] : []),
     ...(sub && laneMovable && lanes.groups && lane !== null
       ? [{ prop: sub, groups: lanes.groups, from: lane, more: laneRows.more, onMove: (to: string) => moveCard(row.id, { column: from, lane }, { column: from, lane: to }) }]
       : []),
@@ -195,35 +220,48 @@ export function BoardView({
     const spot = lane ? `${lane.key}|${g.key}` : g.key;
     const limit = limitOf(spot);
     const columnTarget = columnDrag.target(g.key);
+    const shownCards = cards.length > limit ? cards.slice(0, limit) : cards;
+    const laneKey = lane?.key ?? null;
+    const inOrder = canOrder && cards.length > 1;
     return (
       <section
         key={g.key}
         aria-label={t("board.column", { name: g.label })}
         onDragOver={(e) => {
           columnTarget.onDragOver?.(e);
-          if (!dragging) return;
+          const taken = takes(g.key, laneKey);
+          if (!taken) return;
           e.preventDefault();
           setOver(spot);
+          if (taken.places) markDrop(e.currentTarget, dropSpot(e.currentTarget, e.clientY).top);
+          else markDrop(null);
         }}
-        onDragLeave={() => setOver((o) => (o === spot ? null : o))}
+        onDragLeave={(e) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+          setOver((o) => (o === spot ? null : o));
+          markDrop(null);
+        }}
         onDrop={(e) => {
           columnTarget.onDrop?.(e);
-          if (dragging) drop(g.key, lane?.key ?? null);
+          if (dragging) drop(g.key, laneKey, shownCards, canOrder ? dropSpot(e.currentTarget, e.clientY).index : 0);
         }}
         data-column={g.key}
         className={`relative flex w-64 shrink-0 flex-col gap-1.5 rounded-lg p-1.5 ${over === spot ? "bg-blue-50 dark:bg-blue-950/40" : "bg-neutral-50 dark:bg-neutral-900"} ${columnDrag.active === g.key ? "opacity-50" : ""}`}
       >
         <GroupDropLine side={columnDrag.side(g.key)} axis="x" />
+        <DropLine />
         {!lane && header(g, cards.length)}
-        {(cards.length > limit ? cards.slice(0, limit) : cards).map((row) => (
+        {shownCards.map((row) => (
           <BoardCard
             key={row.id}
             title={row.title || t("common.untitled")}
-            onMove={movable && actions ? (anchor) => setMoving({ row, from: g.key, lane: lane?.key ?? null, anchor }) : undefined}
-            draggable={movable}
+            {...DROP_ITEM}
+            onMove={(movable && actions) || inOrder ? (anchor) => setMoving({ row, cards, from: g.key, lane: laneKey, anchor }) : undefined}
+            draggable={movable || inOrder}
             onDragStart={(e) => {
               e.dataTransfer.effectAllowed = "move";
-              setDragging({ rowId: row.id, from: g.key, lane: lane?.key ?? null });
+              scrollWhileDragging(e.currentTarget);
+              setDragging({ rowId: row.id, from: g.key, lane: laneKey });
             }}
             onDragEnd={() => {
               setDragging(null);
@@ -234,12 +272,13 @@ export function BoardView({
               if (!(e.target as HTMLElement).closest("a")) navigate(rowHref(row));
             }}
             onKeyDown={(e) => {
+              if (canOrder && stepByKey(e, () => orderSteps(cards, row, place(row.id)))) return;
               if (e.key === "Enter" && e.target === e.currentTarget) navigate(rowHref(row));
             }}
             data-prefetch={rowHref(row)}
             className={`group/card relative cursor-pointer rounded-md border border-neutral-200 bg-white p-2 shadow-sm hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-800 dark:hover:bg-neutral-700/70 ${dragging?.rowId === row.id ? "opacity-50" : ""}`}
           >
-            <div className={`font-medium ${movable && actions ? "pointer-coarse:pr-8" : ""}`}>
+            <div className={`font-medium ${(movable && actions) || inOrder ? "pointer-coarse:pr-8" : ""}`}>
               <BlockedMark rowId={row.id} className="mr-1 align-[-2px]" />
               <RowTitle row={row} />
             </div>
@@ -290,16 +329,21 @@ export function BoardView({
         </p>
       )}
       {moving && (
-        <Suspense>
-          <MoveCard anchor={moving.anchor} choices={moveChoices(moving)} onClose={() => setMoving(null)} />
-        </Suspense>
+        <MoveCard
+          anchor={moving.anchor}
+          choices={moveChoices(moving)}
+          order={canOrder ? orderSteps(moving.cards, moving.row, place(moving.row.id)) : undefined}
+          onClose={() => setMoving(null)}
+        />
       )}
     </>
   );
 
+  const note = editable && <SortedNote sorts={sorts} view={view} actions={actions} viewEditable={settable} />;
   if (!lanes.groups || !sub) {
     return (
       <>
+        {note}
         <div className="thin-scroll flex gap-3 overflow-x-auto pb-2 text-sm">
           {groups.map((g) => column(g, g.rows, null))}
           {moreColumns}
@@ -312,6 +356,7 @@ export function BoardView({
   // Rows of columns: the columns' titles once at the top, then each group with its own cards in every column.
   return (
     <>
+      {note}
       <div className="thin-scroll overflow-x-auto pb-2 text-sm" data-board-groups>
         <div className="w-max min-w-full">
           <div className="flex gap-3 px-1.5">

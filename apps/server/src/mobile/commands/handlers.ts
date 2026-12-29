@@ -12,6 +12,7 @@ import {
   type MobileCommandTarget,
   type MobileStructuredCommand,
   type MobileSidebarCommand,
+  placeOf,
 } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
@@ -29,10 +30,12 @@ import { assertUnlocked } from "../../locks.js";
 import { assertJsonPageType, insertPage, requireNewPageDestination } from "../../page-creation.js";
 import { checkPageMove, writePageEdit, writePageMove } from "../../page-editing.js";
 import { initJsonBody } from "../../page-types.js";
-import { insertRow, prepareRow, prepareRowEdit, requireRow, writeRowEdit } from "../../row-creation.js";
+import { checkPlace, insertRow, prepareRow, prepareRowEdit, requireRow, writeRowEdit } from "../../row-creation.js";
+import { placeRow } from "../../row-order.js";
 import { getChain, isTrashed, roleFromChain } from "../../permissions.js";
 import { reservedPageId } from "../../page-ids.js";
 import { databaseHandlers, retypedCellBases } from "./database.js";
+import { recordDatabaseReceipt } from "./database-receipts.js";
 import { enqueueEffect, enqueueRowEffect } from "./effects.js";
 import { onlineOnly } from "../parity/actions/definitions.js";
 import { preferenceCommands } from "../parity/account-admin/preferences.js";
@@ -165,9 +168,22 @@ const handlers: Handlers = {
     revisions.currentPage(tx, id, "editor", directProof);
     const { page: row } = requireRow(tx, actor.userId, databaseId, id, "editor");
     if (row.template) throw new HttpError(400, "validation", t("error.invalidInput"));
-    assertUnlocked(row);
     const fields = Object.keys(values).map((key) => `p:${key}`);
-    if (fields.length === 0) throw invalidCommand("Supply at least one cell to edit.");
+    const place = placeOf(command.payload);
+    if (place) checkPlace(tx, actor.userId, databaseId, place);
+    else if (fields.length === 0) throw invalidCommand("Supply at least one cell to edit.");
+    const putInPlace = () => {
+      if (!place) return;
+      placeRow(tx, databaseId, id, place);
+      // The device keeps showing its own order until its copy has this one: `settledCommands` tells it.
+      recordDatabaseReceipt(ctx, command.id, databaseId, false);
+    };
+    if (fields.length === 0) {
+      if (Object.keys(command.base).length) throw invalidCommand("Supply a base revision for each field being edited.");
+      putInPlace();
+      return revisions.snapshot(tx, id, fields);
+    }
+    assertUnlocked(row);
     let writeValues = values;
     const before = rowSnapshot(tx, databaseId, id);
     if (fileUploadId) {
@@ -201,6 +217,7 @@ const handlers: Handlers = {
     const record = trackRelationBases(ctx, edit, before);
     writeRowEdit(tx, actor.userId, databaseId, id, edit);
     stamp();
+    putInPlace();
     const after = rowSnapshot(tx, databaseId, id);
     if (before && after) enqueueRowEffect(tx, actor, command.id, { databaseId, rowId: id, before, after });
     return record(command.id, revisions.snapshot(tx, id, fields));

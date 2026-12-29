@@ -76,6 +76,59 @@ describe("an edit made right before the page is closed", () => {
   });
 });
 
+describe("the place of a row in the order by hand", () => {
+  const path = (id: string) => `/databases/db/rows/${id}`;
+  const rows = ["a", "b", "c"].map((id) => ({ id, title: id, values: {} }) as unknown as DatabaseRow);
+  const started = async () => {
+    stored.delete(queueKey);
+    const lib = await import("../src/lib/offline");
+    await lib.claimOfflineData("alice");
+    vi.stubGlobal("navigator", { onLine: false, serviceWorker: { controller: { postMessage } } });
+    const shown = () => lib.withQueuedChanges({ id: "db", properties: [], rows } as unknown as DatabaseData).rows;
+    const online = () => vi.stubGlobal("navigator", { onLine: true, serviceWorker: { controller: { postMessage } } });
+    return { ...lib, shown, online };
+  };
+  const gone = () => new (ApiError as unknown as new (...args: unknown[]) => Error)(400, "unknown_place", "It is gone.");
+
+  it("is shown while offline, and only the last one of a row is sent", async () => {
+    const { sendOrQueue, shown, online, flush } = await started();
+    await sendOrQueue(path("a"), { values: { n: 1 }, after: "b" });
+    await sendOrQueue(path("a"), { values: { m: 2 } });
+    expect(changes()).toMatchObject([{ body: { values: { n: 1, m: 2 }, after: "b" } }]);
+    await sendOrQueue(path("a"), { values: {}, before: "c" });
+    expect(changes()[0].body).toEqual({ values: { n: 1, m: 2 }, before: "c" });
+    await sendOrQueue(path("c"), { values: {}, after: null });
+    expect(shown().map(({ id }) => id)).toEqual(["c", "b", "a"]);
+    expect(shown()[2]!.values).toEqual({ n: 1, m: 2 });
+    online();
+    await flush();
+    expect(vi.mocked(api).mock.calls.map(([to, request]) => [to, request?.body])).toEqual([
+      [path("a"), { values: { n: 1, m: 2 }, before: "c" }],
+      [path("c"), { values: {}, after: null }],
+    ]);
+    expect(changes()).toEqual([]);
+  });
+
+  it("is dropped when the row beside it is gone, and the cells are saved all the same", async () => {
+    const { sendOrQueue, online, flush, useOfflineQueue } = await started();
+    await sendOrQueue(path("a"), { values: { n: 1 }, after: "b" });
+    await sendOrQueue(path("c"), { values: {}, after: "b" });
+    online();
+    vi.mocked(api).mockImplementation(async (_path, request) => {
+      if ("after" in (request!.body as object)) throw gone();
+      return undefined as never;
+    });
+    await flush();
+    expect(vi.mocked(api).mock.calls.map(([, request]) => request?.body)).toEqual([
+      { values: { n: 1 }, after: "b" },
+      { values: { n: 1 } },
+      { values: {}, after: "b" },
+    ]);
+    expect(changes()).toEqual([]);
+    expect(useOfflineQueue().failures).toEqual(["It is gone."]);
+  });
+});
+
 describe("clearing stored offline data", () => {
   it("locks API copies on expiry and restores the editor documents and outbox to their owner", async () => {
     const { claimOfflineData, clearOfflineData, flush, isOfflineDataPaused, withQueuedPage } = await import("../src/lib/offline");

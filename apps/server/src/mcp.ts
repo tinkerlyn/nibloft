@@ -526,13 +526,25 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
     "update_database_row",
     {
       title: "Change a row",
-      description: "Changes cells of a database row; cells not named stay as they are.",
-      inputSchema: { databaseId: id("database"), rowId: z.string().min(1).describe("The row's id, or its key such as WEB-12."), values: cellValues },
+      description:
+        "Changes cells of a database row, its place in the order by hand, or both at once; cells not named stay as they are. " +
+        "There is one order by hand per database, which all its views without a sort show.",
+      inputSchema: {
+        databaseId: id("database"),
+        rowId: z.string().min(1).describe("The row's id, or its key such as WEB-12."),
+        values: cellValues.optional(),
+        after: z.string().min(1).nullable().optional().describe("Puts the row right after this one (id or key); null: before all rows."),
+        before: z.string().min(1).optional().describe("Puts the row right before this one (id or key). Not together with after."),
+      },
       annotations: { ...write, idempotentHint: true },
     },
-    async ({ databaseId, rowId, values }) => {
+    async ({ databaseId, rowId, values, after, before }) => {
       const row = await itemId(call, rowId, databaseId);
-      await call("PATCH", `/databases/${encodeURIComponent(databaseId)}/rows/${encodeURIComponent(row)}`, { values });
+      const place = {
+        ...(after !== undefined && { after: after && (await itemId(call, after, databaseId)) }),
+        ...(before !== undefined && { before: await itemId(call, before, databaseId) }),
+      };
+      await call("PATCH", `/databases/${encodeURIComponent(databaseId)}/rows/${encodeURIComponent(row)}`, { values, ...place });
       return json({ ok: true });
     },
   );

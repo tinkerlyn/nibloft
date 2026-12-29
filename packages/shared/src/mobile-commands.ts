@@ -5,7 +5,10 @@ import {
   createRowInput,
   createViewInput,
   moveRowInput,
+  onePlace,
+  placeOf,
   rowInput,
+  rowPlaceFields,
   selectOptionSchema,
   updatePropertyInput,
   updateViewInput,
@@ -173,7 +176,10 @@ export const mobileCommandSchema = z.discriminatedUnion("type", [
     values: rowInput.shape.values.unwrap(),
     exactBases: z.literal(true).optional(),
     fileUploadId: z.uuidv7().regex(/^[a-f0-9-]+$/).optional(),
-  })),
+    // The row's place in the manual order, alone (`values` empty) or with cells, as in the web's change of a row. It has no
+    // base: the last one to arrive holds.
+    ...rowPlaceFields,
+  }).refine((payload) => onePlace(payload) && !(payload.fileUploadId && placeOf(payload)))),
   command(
     "preferences.set",
     updateMeInput.pick({ locale: true, dateOrder: true }).extend({
@@ -392,6 +398,8 @@ export const mobileCommandOutcomeSchema = z.discriminatedUnion("outcome", [
         "definition_edited",
         "definition_deleted",
         "online_only",
+        // The row that the place names is gone or can't be read: nothing was changed, the cells neither.
+        "unknown_place",
       ]),
       message: z.string(),
       cell: z.strictObject({ rowId: id, propertyId: id }).optional(),

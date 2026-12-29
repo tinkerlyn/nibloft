@@ -686,7 +686,7 @@ it("rejects stale property order and row positions and validates an exact reorde
   ok(await owner.post(web(db, `/rows/${b}/move`), { after: null }));
   expect((await outcomes([command("row.move", { id: b, databaseId: db, after: a }, bases(pos, "position"))]))[0]).toMatchObject({
     outcome: "conflicted",
-    current: { fields: { position: { value: { position: 0 } } } },
+    current: { fields: (await positionRevision(b, db)).fields },
   });
   const missingParent = command("row.move", { id: b, databaseId: db, parentId: a }, bases(await positionRevision(b, db), "position"));
   expect((await outcomes([missingParent]))[0]).toMatchObject({ outcome: "refused", reason: "validation" });

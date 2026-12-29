@@ -44,7 +44,8 @@ without a status column, when its first checkbox is checked.
 - A row has one parent at most: given as the sub-item of another row, it leaves its previous parent. A row can't be
   placed inside its own sub-items.
 - With filters, a matching sub-item keeps its parents visible, greyed out, so you see where it belongs. Sorts apply
-  among the sub-items of each parent.
+  among the sub-items of each parent, and a parent that matches stands where its own values put it, whatever its
+  sub-items hold: sorted by priority, a low parent with an urgent sub-item is among the low ones.
 - A row opened as a page lists its sub-items under "Links", with a progress bar and a button to add one.
 - Grouped tables, boards, lists, galleries and calendars show the rows flat. The two columns are ordinary
   relations: filters, rollups (for instance the share of sub-items done), formulas, exports and the API use them as
@@ -237,16 +238,54 @@ side and projects below each other.
   stay. Dropped in "No sprint" it loses only that one. Dragged to another column and another row of columns at once, it
   changes both or, if one is refused, neither. **Move to…** on the card does the same without dragging, also on a phone or
   with the keyboard (Tab to the card).
+- Cards within a column can be put in [order by hand](#order-by-hand), also where you can't change the link.
 - A card with several sprints is in the column of each.
 - **+ New** in a column links the new card to that row, and to that of the row of columns.
 - What is refused in a cell is refused on the board, with the same words, and the card goes back: a row inside its own
-  sub-items, for instance. Where you can't change the link at all, cards can't be dragged.
+  sub-items, for instance. Where you can't change the link at all, cards can't be dragged to
+  another column.
 - A row you can't read is no column, and nothing tells you of it: a card that has only such a sprint is under "No
   sprint", like one without. A sprint in the trash counts the same way, until it is restored.
 - A **public page** shows the columns that have cards. If its link doesn't show the related database, all cards are in one
   column without a value, and a filter on the columns that can't be applied shows none.
 - Tables, lists and galleries grouped by a relation show the groups that have rows, ordered by title.
 - On the iPad, such a board shows the columns that have cards, for now without dragging.
+
+## Order by hand
+
+Rows can be put in order by hand: cards within a column of a board, lines within a group of a list, rows of a table, also
+of a grouped one. So a backlog can be ranked, with the most important card at the top.
+
+- **One order for the whole database.** Every view without a sort shows it: put a card above another one on the board, and
+  it is above it in the table, in the list, in the gallery and on a public page too.
+- **Dragging** shows a blue line where the card will land. Long columns scroll while you drag near the edge. Dropped in
+  another column, a card changes column and place at once, or neither if one is refused.
+- **Without a pointer**: the button on a card or line has **Move to the top**, **Move up**, **Move down** and **Move to the
+  bottom**, above the columns it can go to; on phones it is always there. In a table they are in the menu of ⋮⋮. With the
+  keyboard, **Alt** with **↑** or **↓** moves the focused card or line by one.
+- **Sorted views** keep their sort. The board, the list or the grouped table says "Sorted by Priority", and people who may
+  change the view get **Order by hand** beside it, which removes the sort. A card dropped in a sorted view changes its
+  column only, and a message says so.
+- **Who may**: people who can edit the whole database. A row that is locked on its own can be put in another place, but
+  its cells, and so its column, stay.
+- The calendar and the timeline place rows by date, and the gallery shows the order without dragging.
+
+**What a drop means.** A row is put directly beside one that you see: right after the one above the line, or right before
+the first one of the group if the line is at the top. "First" is therefore first among the rows of that group as you see
+them, not first in the database: rows of other groups, or that a filter hides, which come earlier in the one order stay
+where they are.
+Since the row lands directly beside the other, nothing else is between them, and so it is there in every view without a
+sort, filtered or grouped or not, for everybody. In an empty column there is no row to go by: the card keeps the place it
+had. **Move to…** another column keeps it too.
+
+Two people can order the same column at once: each change is made on the order as it then is, and both screens show the
+result without a reload. If the row beside yours has gone to another column meanwhile, yours still goes beside it in the
+one order. If it is in the trash, nothing changes, the column neither, and a message says that it is no longer there.
+Changes made offline are sent in their order; if the row beside is gone by then, the change of the column is kept and only
+the place is dropped.
+
+Sub-items in a table are ordered under their parent. A parent that a filter hides, and that is shown for its sub-items, is
+where the first of them is, and can't be moved in that view.
 
 ## Database evaluation
 

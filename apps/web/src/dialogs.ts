@@ -10,3 +10,4 @@ export { TemplateGallery } from "./components/TemplateGallery";
 export { WhatsNewDialog } from "./components/WhatsNew";
 export { ArrangePage } from "./database/ArrangePage";
 export { LinkItem } from "./database/LinkItem";
+export { MoveCard } from "./database/MoveCard";

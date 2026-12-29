@@ -74,7 +74,8 @@ function outcomeForError(id: string, error: unknown): MobileCommandOutcome {
     error.code === "definition_edited" ||
     error.code === "definition_deleted" ||
     error.code === "id_reused" ||
-    error.code === "online_only"
+    error.code === "online_only" ||
+    error.code === "unknown_place"
   )
     return refuse(id, error.code, error.message);
   if (error.statusCode === 403 || error.statusCode === 404) return refuse(id, "no_permission", t("error.forbidden"));

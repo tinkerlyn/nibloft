@@ -683,12 +683,29 @@ to another database writes `"all"` (`groupedBy`, in the app and for assistants).
 - The filter is evaluated on the server only, and said of the whole related database: who reads a part of it gets the
   view without the setting, and all the rows they may read.
 - A change of the grouping column takes order, folding and this setting with it (`groupedBy`).
-- A drag is one `PATCH` of the row with the cells of both groupings, from `moveToGroup`. C8.3 adds the place among the
-  cards to the same request (`after`, as a new row has it), never a second one.
+- A drag is one `PATCH` of the row with the cells of both groupings, from `moveToGroup`, and with its place among the
+  cards (`after` or `before`, C8.3), never a second request.
 - `canMoveBetweenGroups` still says no to relations: it is what the iPad and the other layouts go by.
   `takesDroppedRows` says yes, for whoever asks for the groups.
 - *Public pages fail closed*: a related database that isn't published names no column, and a filter that can't be
   evaluated as the author of the link gives none. Cards in no column shown aren't published.
+
+**The order by hand** (C8.3). One per database, `pages.position`, shown by all views without a sort. The API takes and
+gives places, never positions: `after` or `before` a row, in `PATCH` of the row, in `…/move`, in the device command
+`row.setCells` and in `update_database_row` of MCP.
+
+- *A place is said relative to one row the person sees*: right after the one above, or right before the first of the group
+  (`placeAt`, shared). Both rows are then neighbours in the one order, so they are in every view that shows them.
+  `after: null`, before all rows, isn't "first in this group": it would pass the rows of the others.
+- *Positions have gaps* (`row-order.ts`, server). A move writes the moved row alone; where no number is left between two
+  rows, those around are spread out again, as few as will do. A database numbered one by one, as before, is spread
+  out once on one side of the place, by the first move into the middle of it.
+- *The last to arrive holds.* A place has no revision to compare: it is said relative to a row, not to a state. A row that
+  went to another group is still a place. One in the trash, of another database or unreadable is `unknown_place`,
+  and then nothing of the request is written.
+- *In the change record* a move alone has no line, as before; with cells it is their one operation.
+- *Rights*: an editor of the whole database, since the order is everybody's. Somebody with a part of it gets the answer
+  of a database they can't read, whatever row they name.
 
 **Partial readers** get views only on pages they can read, and of those none that names a hidden row or has a text
 condition on a relation: such a condition compares titles, and nobody can tell whether it names a hidden project.

@@ -22,12 +22,13 @@ import type {
   PropertyType,
   FoundRow,
   RelatedRow,
+  RowPlace,
   ViewConfig,
   ViewType,
   DatabaseViewInfo,
   ViewOwner,
 } from "@nibloft/shared";
-import { atLeast } from "@nibloft/shared";
+import { atLeast, withRowPlaced } from "@nibloft/shared";
 import { isLinkColumn, linkedIds, linkedRowOf, type LinkedRow, type RowLinks, type SetStructure } from "@nibloft/shared/link-kinds";
 import type { SetPropertyMeaning } from "@nibloft/shared/property-meanings";
 import type { PresentationState } from "@nibloft/shared/presentation";
@@ -165,7 +166,7 @@ export function useDatabase(id: string, owner?: ViewOwner | null) {
     // Cells on their way to the server, or changed offline, show their new value until the server has them.
     select:
       withEdits || pending || locked
-        ? (data) => withQueuedChanges(withEdits ? { ...data, rows: data.rows.map((row) => withEdits(row, data.properties)) } : data)
+        ? (data) => withQueuedChanges(withEdits ? { ...data, rows: withEdits.inOrder(data.rows.map((row) => withEdits.row(row, data.properties))) } : data)
         : undefined,
     enabled: !!id,
     // Picks up changes made by other people.
@@ -179,8 +180,8 @@ export function useDatabaseList() {
   return useQuery({ queryKey: ["databases"], queryFn: async () => (await api<{ databases: DatabaseSummary[] }>("/databases")).databases });
 }
 
-/** One cell, or several cells of a row that are changed together or not at all. */
-type CellEdit = { rowId: string; pluginId?: string } & ({ propId: string; value: CellValue; values?: undefined } | { values: Cells; propId?: undefined; value?: undefined });
+/** One cell, or several cells of a row that are changed together or not at all, and with them its place in the manual order (`values` may be empty then). */
+type CellEdit = { rowId: string; pluginId?: string; place?: RowPlace } & ({ propId: string; value: CellValue; values?: undefined } | { values: Cells; propId?: undefined; value?: undefined });
 type Cells = Record<string, CellValue>;
 const cellsOf = (edit: CellEdit): Cells => edit.values ?? { [edit.propId]: edit.value };
 const without = (cells: Cells, edits: CellEdit[]): Cells => {
@@ -212,39 +213,44 @@ export function pendingCells(qc: QueryClient, databaseId: string) {
   return pendingEdits(qc, databaseId).map(({ mutation }) => mutation);
 }
 
-/** With their cells, without those that an edit answered since has changed. */
+/** With their cells and their place, without what an edit answered since has changed. */
 function pendingEdits(qc: QueryClient, databaseId: string) {
   const all = cellMutations(qc, databaseId);
   return all.flatMap((mutation) => {
     const edit = mutation.state.status === "pending" && mutation.state.variables;
     if (!edit) return [];
-    const cells = without(cellsOf(edit), answeredLater(all, edit));
-    return Object.keys(cells).length ? [{ mutation, rowId: edit.rowId, cells }] : [];
+    const later = answeredLater(all, edit);
+    const cells = without(cellsOf(edit), later);
+    const place = later.some((e) => e.place) ? undefined : edit.place;
+    return place || Object.keys(cells).length ? [{ mutation, rowId: edit.rowId, cells, place }] : [];
   });
 }
 
-/** Puts the edits on their way to the server into a row; null when there are none. */
+/** Puts the edits on their way to the server into a row, and rows into the order they make; null when there are none. */
 export function useCellEdits(databaseId: string) {
   const qc = useQueryClient();
   const ids = useSyncExternalStore(qc.getMutationCache().subscribe, () =>
     pendingEdits(qc, databaseId)
-      .map(({ mutation, cells }) => [mutation.mutationId, ...Object.keys(cells)].join(" "))
+      .map(({ mutation, cells, place }) => [mutation.mutationId, !!place, ...Object.keys(cells)].join(" "))
       .join(),
   );
   return useMemo(() => {
     if (!ids) return null;
     const edits = pendingEdits(qc, databaseId);
-    return (row: DatabaseRow, properties: DatabaseProperty[]) =>
-      edits.reduce((shown, { rowId, cells }) => (rowId === row.id ? withCells(shown, cells, properties) : shown), row);
+    return {
+      row: (row: DatabaseRow, properties: DatabaseProperty[]) =>
+        edits.reduce((shown, { rowId, cells }) => (rowId === row.id ? withCells(shown, cells, properties) : shown), row),
+      inOrder: (rows: DatabaseRow[]) => edits.reduce((shown, { rowId, place }) => (place ? withRowPlaced(shown, rowId, place) : shown), rows),
+    };
   }, [qc, databaseId, ids]);
 }
 
-/** Changes a cell, or several of a row in one write, shown at once (`useCellEdits`) in every view of the database and on the row's page. */
+/** Changes a cell, or several of a row and its place in one write, shown at once (`useCellEdits`) in every view of the database and on the row's page. */
 export const cellMutation = (qc: QueryClient, id: string) =>
   mutationOptions({
     mutationKey: cellEditKey(id),
     // Kept for later when the server can't be reached.
-    mutationFn: (edit: CellEdit) => sendOrQueue<RowResponse>(`/databases/${id}/rows/${edit.rowId}`, { values: cellsOf(edit) }, edit.pluginId, true),
+    mutationFn: (edit: CellEdit) => sendOrQueue<RowResponse>(`/databases/${id}/rows/${edit.rowId}`, { values: cellsOf(edit), ...edit.place }, edit.pluginId, true),
     onMutate: (edit) => ({
       since: readMark(),
       // Edits of the same row on their way before this one.
@@ -261,6 +267,7 @@ export const cellMutation = (qc: QueryClient, id: string) =>
       );
       const cells = cellsOf(edit);
       const sameCell = meanwhile.some((e) => e.propId in cells);
+      const place = later.some((e) => e.place) ? undefined : edit.place;
       const lacksOne = meanwhile.some(({ propId, saved }) => !(propId in cells) && replaceEqualDeep(saved[propId], row.values[propId]) !== saved[propId]);
       const shownIn = (key: QueryKey) => {
         const copy = qc.getQueryData<DatabaseData | RowData>(key);
@@ -287,13 +294,17 @@ export const cellMutation = (qc: QueryClient, id: string) =>
       // this answer may still bring the old value.
       const shows = ({ queryKey: [kind, of] }: Query) => (kind === "database" && of === id) || (kind === "database-row" && of === row.id);
       const again = new Set(
-        qc.getQueryCache().findAll({ predicate: (q) => shows(q) && (q.state.fetchStatus === "fetching" || sameCell || newer(q.queryKey)) }),
+        qc.getQueryCache().findAll({ predicate: (q) => shows(q) && (q.state.fetchStatus === "fetching" || sameCell || newer(q.queryKey) || (!!place && q.queryKey[0] === "database" && readSince(q.queryKey, since))) }),
       );
       void qc.cancelQueries({ predicate: (q) => again.has(q) });
       for (const { queryKey } of qc.getQueryCache().findAll({ queryKey: dbKey(id) })) {
         const kept = qc.setQueryData<DatabaseData>(
           queryKey,
-          (d) => d && { ...merge(d), rows: d.rows.map((r) => (r.id === row.id ? updated(queryKey, r, d.properties) : r)) },
+          (d) => {
+            const rows = d?.rows.map((r) => (r.id === row.id ? updated(queryKey, r, d.properties) : r));
+            // Without its place, the row would go back to the old one until the copy is read again.
+            return d && { ...merge(d), rows: place ? withRowPlaced(rows!, row.id, place) : rows! };
+          },
         );
         if (kept) savedSince.add(kept);
       }
@@ -400,23 +411,6 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
     onError: toastError,
   });
 
-  /** Moves a row right after another one (null: first), in the manual order. */
-  const moveRow = useMutation({
-    mutationFn: ({ rowId, after }: { rowId: string; after: string | null }) => api(`/databases/${id}/rows/${rowId}/move`, { method: "POST", body: { after } }),
-    onMutate: ({ rowId, after }) =>
-      patch((d) => {
-        const row = d.rows.find((r) => r.id === rowId);
-        if (!row) return d;
-        const rows = d.rows.filter((r) => r.id !== rowId);
-        rows.splice(after === null ? 0 : rows.findIndex((r) => r.id === after) + 1, 0, row);
-        return { ...d, rows };
-      }),
-    onError: (err) => {
-      toastError(err);
-      return refresh();
-    },
-  });
-
   /** A row's icon is its page's icon. */
   const setRowIcon = useMutation({
     mutationFn: ({ rowId, icon }: { rowId: string; icon: string | null }) => api(`/pages/${rowId}`, { method: "PATCH", body: { icon } }),
@@ -500,7 +494,7 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
     onSettled: refresh,
   });
 
-  return { setStructure, adoptLinks, updateCell, addRow, insertRow, duplicateRow, moveRow, setRowIcon, deleteRows, addProperty, updateProperty, setMeaning, deleteProperty, updateView, createView, deleteView, refresh };
+  return { setStructure, adoptLinks, updateCell, addRow, insertRow, duplicateRow, setRowIcon, deleteRows, addProperty, updateProperty, setMeaning, deleteProperty, updateView, createView, deleteView, refresh };
 }
 
 const VIEW_KEY = "nibloft-view-";

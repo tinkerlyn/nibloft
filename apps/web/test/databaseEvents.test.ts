@@ -452,11 +452,45 @@ it.each([900, 3000])("shows a colleague's later value once the answer to one's o
   cache();
 });
 
+it("puts a row in another place in one request with its cells, and shows it there from the start", async () => {
+  let settle!: { resolve: (saved: unknown) => void; reject: (why: Error) => void };
+  vi.mocked(sendOrQueue).mockClear();
+  vi.mocked(sendOrQueue).mockImplementation((() => new Promise((resolve, reject) => (settle = { resolve, reject }))) as never);
+  const [a, b, c] = ["a", "b", "c"].map((id) => ({ ...row("todo", 1), id }));
+  const kept = () => qc.getQueryData<DatabaseData>(dbKey("db"))!.rows;
+  const ids = () => (useCellEdits("db")?.inOrder(kept()) ?? kept()).map(({ id }) => id);
+  qc.setQueryData<DatabaseData>(dbKey("db"), (d) => ({ ...d!, rows: [a!, b!, c!] }));
+  const edit = (edit: object) => new MutationObserver<unknown, Error, never>(qc, cellMutation(qc, "db") as never).mutate({ rowId: "a", values: {}, ...edit } as never);
+  const refused = expect(edit({ place: { after: "c" } })).rejects.toThrow("Gone");
+  await pass(10);
+  expect(vi.mocked(sendOrQueue).mock.calls).toEqual([["/databases/db/rows/a", { values: {}, after: "c" }, undefined, true]]);
+  expect(ids()).toEqual(["b", "c", "a"]);
+  settle.reject(new Error("Gone"));
+  await refused;
+  expect(ids()).toEqual(["a", "b", "c"]);
+
+  // Two moves of the same row, answered in the other order: the later one holds.
+  await pass(50);
+  qc.setQueryData<DatabaseData>(dbKey("db"), (d) => ({ ...d!, rows: [a!, b!, c!] }));
+  const first = edit({ place: { after: "b" } });
+  await pass(10);
+  const { resolve } = settle;
+  const second = edit({ values: { state: "done" }, place: { after: "c" } });
+  await pass(10);
+  expect(ids()).toEqual(["b", "c", "a"]);
+  settle.resolve({ row: { ...row("done", 3), id: "a" }, related: {}, people: {} });
+  await second;
+  expect(ids()).toEqual(["b", "c", "a"]);
+  resolve({ row: { ...row("todo", 2), id: "a" }, related: {}, people: {} });
+  await first;
+  expect(ids()).toEqual(["b", "c", "a"]);
+});
+
 it("changes several cells of a row in one request, shown at once and taken back together when it is refused", async () => {
   let settle!: { resolve: (saved: unknown) => void; reject: (why: Error) => void };
   vi.mocked(sendOrQueue).mockClear();
   vi.mocked(sendOrQueue).mockImplementation((() => new Promise((resolve, reject) => (settle = { resolve, reject }))) as never);
-  const result = () => useCellEdits("db")?.(qc.getQueryData<DatabaseData>(dbKey("db"))!.rows[0]!, properties as never).values;
+  const result = () => useCellEdits("db")?.row(qc.getQueryData<DatabaseData>(dbKey("db"))!.rows[0]!, properties as never).values;
   const edit = (edit: object) => new MutationObserver<unknown, Error, never>(qc, cellMutation(qc, "db") as never).mutate({ rowId: "a", ...edit } as never);
   const moved = edit({ values: { state: "doing", sprint: ["s13"] } });
   await pass(10);
