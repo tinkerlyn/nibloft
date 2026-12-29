@@ -33,7 +33,7 @@ import {
   type PageSummary,
   type PropertiesView,
 } from "@nibloft/shared";
-import { api, ApiError } from "../lib/api";
+import { api, ApiError, isOfflineError } from "../lib/api";
 import { surfaceStreamConnected } from "../lib/live";
 import { useVisit } from "../lib/visit";
 import { subscribeAuthorizationFence } from "../lib/offline-authorization";
@@ -77,7 +77,7 @@ import { PageTypeIcon } from "../page-types/PageTypeIcon";
 import { pageIcon } from "../lib/icons";
 import { DatabaseIntro } from "../components/DatabaseIntro";
 import { PageSkeleton } from "../components/Skeleton";
-import { PageNotFound } from "../components/PageNotFound";
+import { PageNotFound, PageOffline } from "../components/PageNotFound";
 import { waitOf } from "../components/WaitingLines";
 import { hasSplitRoom, openInSidePane, usePane, usePaneNarrow } from "../lib/panes";
 import { saveSoon, useEditedText } from "../lib/editedText";
@@ -113,6 +113,7 @@ export function PagePage({ id: given }: { id?: string }) {
   }
   // An open page put in the trash or no longer shared stops loading, and shows as one that can't be opened. One already
   // shown stays when only a refetch failed (the network).
+  if (!page.data && isOfflineError(page.error)) return <PageOffline onRetry={() => void page.refetch()} />;
   if (!page.data || unavailable) return <PageNotFound />;
   // The content of a synced block (a link to it, a reminder in it): shown in the page where it lives.
   if (page.data.kind === "block" && page.data.parentId) return <Navigate to={`/page/${page.data.parentId}`} replace />;

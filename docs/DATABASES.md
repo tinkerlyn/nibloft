@@ -19,7 +19,8 @@ themselves aren't listed among the properties; tables show them as before.
   says why and changes nothing.
 - With the keyboard, Enter takes what is marked: the item with the key you typed, else the first one found, else a new
   item. For **Sub-item** and **Duplicated by**, where a linked item leaves its previous parent or original, Enter after a
-  title always makes a new item; to move an existing one, go to it with the arrow keys or click it.
+  title always makes a new item; to move an existing one, go to it with the arrow keys or click it. After its exact key,
+  Enter does nothing there, and the dialog says to choose the item from the list.
 - **New item** makes a row with the title you typed and links it at once. It gets the project of the row you are on, if
   the ID column numbers by project, and so its key. If the link is refused, no row is made. In a database whose IDs aren't
   numbered by a project, the new row has only its title, the link and what the default template gives. In the browser it

@@ -207,6 +207,8 @@ function Target({
     className: `${line} cursor-pointer ${index === chosen ? "bg-neutral-100 dark:bg-neutral-800" : "hover:bg-neutral-50 dark:hover:bg-neutral-800/50"} ${busy ? "opacity-50" : ""}`,
   });
   const also = consequence(group);
+  // Enter leaves such an item where it is (see `usual`): without a word it would seem broken.
+  const held = current && moves && !!keyed && chosen < 0;
   return (
     <div>
       <div className="flex items-center gap-1 px-1 pb-1">
@@ -280,6 +282,11 @@ function Target({
           </div>
         )}
       </div>
+      {held && (
+        <p role="status" className="px-2 py-1 text-neutral-500" data-held>
+          {t("links.chooseFromList")}
+        </p>
+      )}
       {found.isError && <p className="px-2 py-1 text-neutral-500">{t("cell.relatedUnavailable")}</p>}
       {current && !found.isError && !full && title && !rows.length && <p className="px-2 py-1 text-neutral-500">{t("cell.noRows")}</p>}
       {found.data?.more && <p className="px-2 py-1 text-xs text-neutral-500">{t("filter.moreRows")}</p>}
