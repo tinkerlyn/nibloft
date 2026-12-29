@@ -128,7 +128,13 @@ function DatabaseView({
 
   const groupedViewId = info?.view?.id;
   const groupProperty = info?.view?.config.groupBy;
+  const folded = useRef<{ viewport: typeof viewport; grouping: string }>(undefined);
   useEffect(() => {
+    // Without a view the copy is being read anew, after a change of access: the folds stay for when it is back.
+    if (groupedViewId === undefined) return;
+    const grouping = JSON.stringify([groupedViewId, groupProperty]);
+    if (folded.current?.viewport === viewport && folded.current?.grouping === grouping) return;
+    folded.current = { viewport, grouping };
     const next = new Map<string, boolean>();
     setGroupFolds(next);
     viewport?.setFolds(next);
@@ -140,8 +146,12 @@ function DatabaseView({
   useEffect(() => {
     if (!model || !online || !relations || !boardId) return;
     const controller = new AbortController();
+    const hide = model.relatedGroups.show(selection, boardId);
     void model.relatedGroups.refresh(selection, boardId, controller.signal).catch(() => undefined);
-    return () => controller.abort();
+    return () => {
+      hide();
+      controller.abort();
+    };
   }, [model, online, relations, boardId, selection]);
 
   if (!info || !layout) {

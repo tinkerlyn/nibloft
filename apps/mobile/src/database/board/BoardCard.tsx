@@ -7,6 +7,7 @@ import type { DatabaseProperty } from "../../reuse/database";
 import { cardLabel, cardValues, type CardValue } from "../cards/values";
 import { cellFormat } from "../cells/core/value";
 import { GalleryIcon } from "../gallery/GalleryPreview";
+import { Lifted } from "../drag/useDrag";
 import type { ViewInfo } from "../model";
 import { rowMenu, type RowActions, type RowMenuItem } from "../rowActions";
 import type { WindowRow } from "../table/window";
@@ -95,6 +96,7 @@ export const BoardCard = memo(function BoardCard({
   const actions = [...menu.actions, ...(move.disabled ? [] : move.quick)];
   return (
     <View style={[styles.card, { borderColor: colors.separator[scheme], opacity: lifted ? 0.4 : 1 }]}>
+      {lifted && <Lifted release={move.release} />}
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={cardLabel(t("table.openRow", { title }), values)}

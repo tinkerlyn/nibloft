@@ -24,6 +24,9 @@ export const databaseCopyMigration: Migration = {
 
 export const copyStateTable = "database_copy_state";
 
+/** The date is only shown by the day, so it is written once a minute at most. */
+export const copyFreshFor = 60_000;
+
 /**
  * A lasting reason why a copy is not brought up to date. A refusal that takes access away removes the copy instead, and
  * an app that is too old is the account's own state.
@@ -55,15 +58,15 @@ export function* readCopyRow(tx: ReadTransaction, key: string): Task<{ updatedAt
   return row;
 }
 
-/** The copy was just brought up to date. The date is only shown by the day, so unchanged polls rarely write. */
+/** The copy was just brought up to date. Unchanged polls rarely write. */
 export function* noteCopyUpdated(tx: WriteTransaction, key: string, at: number): Task<void> {
   if (!(yield* hasCopyTable(tx))) return;
   yield* tx.run(
     { table: copyStateTable, key },
     `INSERT INTO database_copy_state(selection, updated_at) VALUES (?, ?)
      ON CONFLICT(selection) DO UPDATE SET updated_at = excluded.updated_at, stopped = NULL
-     WHERE stopped IS NOT NULL OR updated_at IS NULL OR abs(excluded.updated_at - updated_at) >= 60000`,
-    [key, at],
+     WHERE stopped IS NOT NULL OR updated_at IS NULL OR abs(excluded.updated_at - updated_at) >= ?`,
+    [key, at, copyFreshFor],
   );
 }
 

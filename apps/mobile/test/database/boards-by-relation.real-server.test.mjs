@@ -567,6 +567,60 @@ it("shows somebody only the columns they may read, and none of a database they h
   expect([copy.includes("Sprint 2"), await part.board()]).toEqual([false, await s.web(ada)]);
 });
 
+it("shows a sprint made, renamed and trashed on the web on an open board as soon as a card, and tells nobody of a hidden one", async () => {
+  const s = await setup({ partial: true });
+  const ada = await inviteUser(s.app, s.admin, { name: "Ada", email: "ada@example.test", password: "boards-passphrase" });
+  const share = async (page, role) => ok(await s.admin.put(`/api/pages/${page}/shares`, { userId: await ada.id(), role }));
+  await share(s.tasks, "editor");
+  await share(s.ids["Sprint 2"], "viewer");
+  const [device, part] = [await s.ipad(s.admin, "ipad"), await s.ipad(ada, "part")];
+  // As a page shows it. Nothing below asks the server by itself.
+  const show = ({ model }) => {
+    const stops = [model.followLive(s.selection, { allowed: () => true, lost: () => expect.unreachable("the copy was lost") }), model.relatedGroups.show(s.selection, s.view)];
+    const stop = () => stops.splice(0).forEach((stop) => stop());
+    cleanup.push(stop);
+    return stop;
+  };
+  const columns = async (device) => Object.keys((await device.board()).columns);
+  const shows = async (expected) => {
+    const started = performance.now();
+    await expect.poll(() => columns(device), { timeout: 5_000, interval: 25 }).toEqual(expected);
+    return performance.now() - started;
+  };
+  const close = show(device);
+  const took = {};
+  const id = await s.add(s.sprints, "Sprint 4");
+  took.made = await shows(["Sprint 1", "Sprint 2", "Sprint 3", "Sprint 4", none]);
+  ok(await s.admin.patch(`/api/pages/${id}`, { title: "Last" }));
+  took.renamed = await shows(["Sprint 1", "Sprint 2", "Sprint 3", "Last", none]);
+  ok(await s.admin.delete(`/api/pages/${id}`));
+  took.trashed = await shows(["Sprint 1", "Sprint 2", "Sprint 3", none]);
+  if (process.env.NIBLOFT_LIVE_TIMES) console.log(took);
+  close();
+
+  // The same for somebody who reads one sprint: as many asks and the same answers, whether or not a hidden one changes.
+  const asked = [];
+  s.f.intercept((pathname) => void (pathname.includes("/database/") && asked.push(pathname.split("/").at(-1))));
+  const before = await part.replica.read("SELECT row_list, later FROM database_related_groups");
+  show(part);
+  const turns = async (count) => {
+    asked.length = 0;
+    await expect.poll(() => asked.filter((name) => name === "groups").length, { timeout: 20_000, interval: 25 }).toBe(count);
+    return [...asked];
+  };
+  const idle = await turns(2);
+  const hidden = await s.add(s.sprints, "Sprint 5");
+  ok(await s.admin.patch(`/api/pages/${s.ids["Sprint 3"]}`, { title: "Hidden" }));
+  expect(await turns(2)).toEqual(idle);
+  expect(idle).toEqual(["changes", "groups", "changes", "groups"]);
+  expect(await columns(part)).toEqual(["Sprint 2", none]);
+  expect(await part.replica.read("SELECT row_list, later FROM database_related_groups")).toEqual(before);
+  // Until it is shared.
+  await share(hidden, "viewer");
+  await part.engine.sync();
+  await expect.poll(() => columns(part), { timeout: 10_000, interval: 25 }).toEqual(["Sprint 2", "Sprint 5", none]);
+}, 90_000);
+
 it("forgets an empty column with the sync that ends its share, and all of them with the share of the board", async () => {
   const s = await setup({ partial: true });
   await s.save({ config: { groupBy: s.sprint.id, relatedGroups: "all" } });

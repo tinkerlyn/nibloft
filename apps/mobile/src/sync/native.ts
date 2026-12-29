@@ -568,6 +568,7 @@ export function startAccountSync() {
           if (state === "server_identity_changed") void slot.engine?.losePolicyAccess().catch(() => undefined);
           else slot.engine?.invalidatePolicy();
         }
+        slot.database?.readinessChanged();
         if (!changedOnly || state === "online") {
           slot.probeAt = 0;
           slot.probeDelay = 5_000;
@@ -608,6 +609,7 @@ export function startAccountSync() {
       for (const slot of slots.values()) {
         // In the background the rooms close, and with them the person's name and caret leave the page.
         slot.editing?.value.live?.changed();
+        slot.database?.readinessChanged();
         slot.engine?.suspendCoverPreparation();
         // Commit queued editor updates and send them while the app still runs.
         void slot.documents?.background().catch(() => undefined);
@@ -626,6 +628,7 @@ export function startAccountSync() {
       check(false);
     } else for (const slot of slots.values()) {
       slot.editing?.value.live?.changed();
+      slot.database?.readinessChanged();
       slot.engine?.suspendCoverPreparation();
       slot.engine?.libraryLinks?.stop();
     }

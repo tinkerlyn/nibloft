@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ComponentRef } from "react";
 import { Animated, type GestureResponderEvent, type View } from "react-native";
+import { holdLive } from "../model/live";
 
 export type DragOptions<D, S> = {
   /** The drop target under a point, in the dragging view's coordinates. */
@@ -27,6 +28,17 @@ export function frameOf(view: Pick<ComponentRef<typeof View>, "measure"> | null 
 }
 
 /**
+ * Drawn inside an item while it is lifted. An item that goes before the finger moves (another device deleted or moved it)
+ * takes its touch along, and nothing would tell of the end: the drag ends with it.
+ */
+export function Lifted({ release }: { release: (() => void) | undefined }) {
+  const latest = useRef(release);
+  latest.current = release;
+  useEffect(() => () => latest.current?.(), []);
+  return null;
+}
+
+/**
  * Touch and hold, then move: the dragging view takes the touch over from the item that was held, a copy of the item
  * follows the finger, and the target under it is tracked until the finger lifts. Used by the board (cards and columns)
  * the rows of lists and tables, and the calendar (entries moved to another day). Items also offer a way to move without dragging, for VoiceOver.
@@ -45,6 +57,8 @@ export function useDrag<D, S>(options: DragOptions<D, S>) {
   const ghost = useRef(new Animated.ValueXY()).current;
   const root = useRef<ComponentRef<typeof View>>(null);
   const frame = useRef<number | undefined>(undefined);
+  /** What others change waits for the end of the drag: nothing moves under the finger. */
+  const resume = useRef<(() => void) | undefined>(undefined);
 
   /** Where the touches are said to be, less where React's layout puts the touched view: see `lift`. */
   const shift = useRef({ x: 0, y: 0 });
@@ -82,6 +96,7 @@ export function useDrag<D, S>(options: DragOptions<D, S>) {
     target?.measure?.((_x, _y, _width, _height, viewX, viewY) => (shift.current = { x: pageX - locationX - viewX, y: pageY - locationY - viewY }));
     grab.current = { x: Math.min(locationX, itemWidth), y: locationY };
     dragRef.current = next;
+    resume.current ??= holdLive();
     responder.current = false;
     setDrag(next);
     const at = toView(pageX, pageY);
@@ -90,7 +105,8 @@ export function useDrag<D, S>(options: DragOptions<D, S>) {
   }
   function finish(drop: boolean) {
     const current = dragRef.current;
-    const spot = overRef.current;
+    // Worked out again: what is under the finger may have changed since it last moved.
+    const spot = drop && current !== undefined ? latest.current.spotAt(point.current.x, point.current.y) : undefined;
     dragRef.current = undefined;
     overRef.current = undefined;
     responder.current = false;
@@ -100,12 +116,16 @@ export function useDrag<D, S>(options: DragOptions<D, S>) {
     setOver(undefined);
     latest.current.onOver?.(undefined);
     if (drop && current !== undefined && spot !== undefined) latest.current.drop(current, spot);
+    resume.current?.();
+    resume.current = undefined;
   }
   // A touch and hold that ends without moving leaves the item as the responder: end the drag there.
   const release = () => requestAnimationFrame(() => dragRef.current && !responder.current && finish(false));
   useEffect(
     () => () => {
       if (frame.current !== undefined) cancelAnimationFrame(frame.current);
+      resume.current?.();
+      resume.current = undefined;
     },
     [],
   );
@@ -120,6 +140,7 @@ export function useDrag<D, S>(options: DragOptions<D, S>) {
       responder.current = true;
     },
     onResponderMove: ({ nativeEvent }: GestureResponderEvent) => {
+      if (!dragRef.current) return;
       const at = toView(nativeEvent.pageX, nativeEvent.pageY);
       track(at.x, at.y);
     },

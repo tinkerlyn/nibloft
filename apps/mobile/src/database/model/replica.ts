@@ -28,7 +28,7 @@ import { recoveryLocked } from "../../sync/outbox";
 import { fenceReferencedInk, purgeSourceInk } from "../../ink/sync/cache";
 import { endRowBodies } from "../../document/edit/rows";
 import { forgetDirectories } from "../../people/store";
-import { copyStop, noteCopyStopped, noteCopyUpdated } from "./copyState";
+import { copyFreshFor, copyStop, noteCopyStopped, noteCopyUpdated, readCopyRow } from "./copyState";
 import { forgetMemberships, heldRows, pruneMemberships } from "./membershipStore";
 import { forgetRelatedGroups } from "./relatedGroupsStore";
 import { clearDatabaseProjections, clearSelection, framesTable, purgeDatabasePage, receiptTable, revokeDatabaseGrants, suspendSourceAssets, unavailableSelectionKey } from "./purge";
@@ -619,6 +619,14 @@ async function pullPages(
     cursor = page.cursor;
   }
   throw invalidProjection();
+}
+
+/** Whether the copy already is what the server answered, in every respect. */
+function bringsNothing(batch: Batch, { cursor, environment }: ProjectionState): boolean {
+  if (batch.replace || batch.changes.size || batch.proofs || !environment || cursor?.position !== batch.cursor.position) return false;
+  return (["evaluatorRevision", "locale", "timeZone", "evaluatedAt", "watermark", "staleDependencies"] as const).every(
+    (field) => JSON.stringify(environment[field]) === JSON.stringify(batch.environment[field]),
+  );
 }
 
 async function captureRevisions(
@@ -1490,16 +1498,36 @@ export class DatabaseReplica {
     }
   }
 
+  /**
+   * A refresh of a copy that is on screen and was current a moment ago. When nothing changed it takes one request, writes
+   * nothing and is "unchanged". Everything else goes the way of `refresh`.
+   */
+  async poll(selection: DatabaseSelection, signal: AbortSignal, guard: RefreshGuard) {
+    try {
+      return await this.pull(selection, signal, false, guard, true);
+    } catch (error) {
+      if (!signal.aborted) await this.noteStopped(selection, error);
+      throw error;
+    }
+  }
+
+  private async pull(
+    selection: DatabaseSelection, signal: AbortSignal, renewViewRevisions: boolean, guard: RefreshGuard | undefined, polls: true,
+  ): Promise<"current" | "unchanged" | "unavailable" | "superseded">;
   private async pull(
     selection: DatabaseSelection, signal: AbortSignal, renewViewRevisions: boolean, guard?: RefreshGuard,
-  ): Promise<"current" | "unavailable" | "superseded"> {
+  ): Promise<"current" | "unavailable" | "superseded">;
+  private async pull(
+    selection: DatabaseSelection, signal: AbortSignal, renewViewRevisions: boolean, guard?: RefreshGuard, polls = false,
+  ): Promise<"current" | "unchanged" | "unavailable" | "superseded"> {
     const { replica, transport, now } = this;
     const key = selectionKey(selection);
     const beforeSend = guard?.beforeSend;
     let session: string;
     try {
       if (beforeSend) await beforeSend();
-      session = await this.transport.session(signal, beforeSend);
+      const pinned = polls ? transport.pinnedSession?.() : undefined;
+      session = pinned && pinned === guard?.session ? pinned : await transport.session(signal, beforeSend);
     } catch (error) {
       if (signal.aborted) return "superseded";
       if (error instanceof ConnectionError && lostSession(error)) await replica.write(clearDatabaseProjections);
@@ -1526,10 +1554,12 @@ export class DatabaseReplica {
           yield* clearDatabaseProjections(tx);
           old = (yield* projectionState(tx, key))!;
         }
-        return { old, ...(yield* refreshInputs(tx, selection, old, session, guard?.generation, !!transport.supportsViews?.(), changesProperties)) };
+        const copy = polls ? yield* readCopyRow(tx, key) : undefined;
+        const fresh = !!copy && !copy.stopped && copy.updatedAt !== null && Math.abs(now() - copy.updatedAt) < copyFreshFor;
+        return { old, fresh, ...(yield* refreshInputs(tx, selection, old, session, guard?.generation, !!transport.supportsViews?.(), changesProperties)) };
       });
       if (!request) return "superseded";
-      const { old, receipts, pending, previous } = request;
+      const { old, fresh, receipts, pending, previous } = request;
       // A fresh start after acknowledgment can cover a receipt even when a server
       // edit overwrote the command. An old paged delta cannot prove that ordering.
       let batch: Batch;
@@ -1544,6 +1574,7 @@ export class DatabaseReplica {
           guard,
           this.lacksProofs(selection, old, previous.schema),
         );
+        if (fresh && !receipts.length && !pending.length && bringsNothing(batch, old)) return "unchanged";
         await Promise.all([
           captureRevisions(this.transport, selection, session, signal, batch, previous, renewViewRevisions, beforeSend),
           capturePresentationRevision(this.transport, selection, session, signal, batch, previous, renewViewRevisions, beforeSend),

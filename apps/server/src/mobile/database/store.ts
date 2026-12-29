@@ -34,7 +34,8 @@ const DEVICE_STATES = 16;
 const DEVICE_BYTES = 16 * 1024 * 1024;
 const ACCOUNT_STATES = 24;
 const ACCOUNT_BYTES = 24 * 1024 * 1024;
-const BUILDS_PER_MINUTE = 24;
+/** Enough for two databases on screen that change all the time, each asked about every four seconds. */
+const BUILDS_PER_MINUTE = 40;
 const PROCESS_STATES = 192;
 const PROCESS_BYTES = 192 * 1024 * 1024;
 const CHECKPOINT_BYTES = 64 * 1024;
@@ -151,6 +152,13 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
   const index = databaseFrameIndex(db.$client);
   const journal = databaseDeltaJournal(db.$client);
   const projectDelta = databaseDeltaProjection(db.$client, journal, index);
+  /** Of these rows, whether one is gone for good that the columns of these databases still name: what an option is offered for. */
+  const namesGone = db.$client.prepare<[rows: string, databases: string]>(`
+    SELECT 1 FROM json_each(?) gone CROSS JOIN database_properties p
+    WHERE NOT EXISTS (SELECT 1 FROM pages WHERE id = gone.value)
+      AND p.database_id IN (SELECT value FROM json_each(?)) AND instr(json(p.config), gone.value)
+    LIMIT 1
+  `);
   const movedRows = db.$client.prepare<[string], { parentId: string | null }>(`
     SELECT DISTINCT p.parent_id AS parentId
     FROM json_each(?) j JOIN pages p ON p.id = j.value ->> 0
@@ -526,6 +534,25 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
         return live;
       }
 
+      /**
+       * Whether all that changed since are rows this reader can't see, and that the device doesn't have. An app asks every
+       * few seconds: neither the time an answer takes nor the budget of builds may tell that something hidden changed.
+       */
+      function onlyUnseen(saved: Checkpoint, live: Revisions) {
+        // Whoever gets changes by the slice reads all of these databases.
+        if (canSlice(selection, saved)) return false;
+        if (saved.evaluatorRevision !== DATABASE_EVALUATOR_REVISION || saved.locale !== currentLocale()) return false;
+        if (saved.timeZone !== new Intl.DateTimeFormat().resolvedOptions().timeZone) return false;
+        const { people, plugins, layout, dependencies } = saved.revisions;
+        if (live.people !== people || live.plugins !== plugins || live.layout !== layout) return false;
+        const databases = [...new Set([selection.databaseId, ...Object.keys(dependencies)])];
+        const events = journal.since(saved.journal, databases);
+        if (!events?.length || events.some(({ databaseId, rowId }) => rowId === null || canRead.row(databaseId, rowId))) return false;
+        // Then the owner of the space is told of the option, to tidy up.
+        if (namesGone.get(JSON.stringify(events.map(({ rowId }) => rowId)), JSON.stringify(databases))) return false;
+        return !index.some(key, eventFrameKeys(selection.databaseId, events)).length;
+      }
+
       if (checkpoint) {
         const live = validate(checkpoint, batch, batch?.pending ? batch.from : id);
         const complete = after === checkpoint.count;
@@ -557,6 +584,14 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
               checkpoint.timeZone === new Intl.DateTimeFormat().resolvedOptions().timeZone
             )
               return finish(replyPage(checkpoint, cursor!), checkpoint, undefined, position.seq);
+            if (indexed && onlyUnseen(checkpoint, live)) {
+              // Noted like an empty build: the next answer doesn't look at the same changes again.
+              const advanced = { ...checkpoint, revisions: live, journal: journal.high() };
+              index.advance(key, applied, undefined, []);
+              checkpoints.update(applied, principal.sessionId, JSON.stringify(advanced));
+              if (batch) batch.checkpoint = advanced;
+              return finish(replyPage(advanced, cursor!), advanced, undefined, position.seq);
+            }
             const built = build(tx, principal, selection, scope, watermark, position, now, mode, key, { checkpoint, id: applied });
             observeMobileWatermark(db, catalog);
             if (!built.checkpoint.count) {

@@ -1,6 +1,7 @@
 import { Children, isValidElement, type ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { PageAction, PageMenu } from "../../src/design/PageAction";
+import { HoldLive } from "../../src/database/HoldLive";
 import { TableView } from "../../src/database/table/TableView";
 import { ListView } from "../../src/database/list/ListView";
 import { DatabaseRowPage } from "../../src/database/DatabaseRowPage";
@@ -126,7 +127,7 @@ it("leaves adjustment and resumes arrows when the plugin is disabled", () => {
   expect(commit).toHaveBeenCalledExactlyOnceWith("c", rating, "4", "3");
 });
 
-function find(element: ReactNode, type: string | typeof PageMenu | typeof PageAction): Record<string, unknown> | undefined {
+function find(element: ReactNode, type: string | typeof PageMenu | typeof PageAction | typeof HoldLive): Record<string, unknown> | undefined {
   if (!isValidElement<{ children?: ReactNode }>(element)) return;
   if (element.type === type) return element.props;
   for (const child of Children.toArray(element.props.children)) {
@@ -194,8 +195,12 @@ it("opens an advanced editor from the grid and shares navigation, Escape, and Ta
   const active = () => find(renderFirst(), "CellEditor");
   const submit = vi.fn(async () => true);
   const cancel = vi.fn();
-  for (const key of ["right", "right", "right", "return"] as const) press(key, input);
+  for (const key of ["right", "right", "right"] as const) press(key, input);
+  expect(find(renderFirst(), HoldLive)).toBeUndefined();
+  press("return", input);
   expect(active()?.prop).toBe(date);
+  // The row could move away under the editor.
+  expect(find(renderFirst(), HoldLive)).toBeDefined();
   const bind = () => {
     (active()!.editorRef as { current: unknown }).current = { submit, cancel };
   };
@@ -218,6 +223,35 @@ it("opens an advanced editor from the grid and shares navigation, Escape, and Ta
   press("return", input); // The next row has an editable rating.
   press("left", input);
   expect(commit).toHaveBeenCalledExactlyOnceWith("b", rating, "4", "5");
+});
+
+it("holds back what others change while a cell of the list is edited", () => {
+  const date = property("date", "date", "Observed");
+  const dated = { ...rows.get(1)!, row: { ...records[1]!, row: { ...records[1]!.row, values: { stars: "5", date: "2026-04-01" } } } };
+  const input = { ...props, info: { ...props.info, schema: { properties: [title, rating, date] } } };
+  const line = () => {
+    hooks.next = hooks.nextRef = 0;
+    const render = find(ListView(input as never), "RecyclingRows")!.render as (index: number, slot: unknown, item: unknown) => ReactNode;
+    return <>{render(1, source.slotAt(1), dated)}</>;
+  };
+  /** The elements that a component of the list draws, where it is one of the list's own. */
+  const editors = (node: ReactNode): ReactNode[] => {
+    if (!isValidElement<{ children?: ReactNode; done?: () => void }>(node)) return [];
+    if (node.props.done && typeof node.type === "function") return [(node.type as (props: object) => ReactNode)(node.props)];
+    return Children.toArray(node.props.children).flatMap(editors);
+  };
+  expect(editors(line())).toEqual([]);
+  const cells: Record<string, any>[] = [];
+  const walk = (node: ReactNode) => {
+    if (!isValidElement<{ children?: ReactNode }>(node)) return;
+    if ((node.type as unknown) === "Cell") cells.push(node.props);
+    Children.toArray(node.props.children).forEach(walk);
+  };
+  walk(line());
+  cells.find(({ prop }) => prop === date)!.onEdit();
+  const [editor] = editors(line());
+  expect(find(editor, "CellEditor")?.prop).toBe(date);
+  expect(find(editor, HoldLive)).toBeDefined();
 });
 
 it("lists a plugin property only for a row with a value, including when the empty cell has a projection mark", () => {

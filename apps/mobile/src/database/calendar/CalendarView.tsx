@@ -24,7 +24,8 @@ import { daysBetween, intlLocale, localDay, type CellValue, type DateValue, type
 import { dateDraft } from "../cells/advanced/date";
 import { cellValue, cellWriteReason, writeReason } from "../cells/core/value";
 import { dateContent } from "../cells/popover/content";
-import { useDrag } from "../drag/useDrag";
+import { Lifted, useDrag } from "../drag/useDrag";
+import { HoldLive } from "../HoldLive";
 import { GalleryIcon } from "../gallery/GalleryPreview";
 import type { ViewInfo } from "../model";
 import {
@@ -522,6 +523,7 @@ const Entry = memo(function Entry({
         { backgroundColor: (pressed ? colors.fillPressed : colors.background)[scheme], opacity: lifted ? 0.4 : 1 },
       ]}
     >
+      {lifted && <Lifted release={tools.release} />}
       {text.continued && (
         <Text
           allowFontScaling={!!row}
@@ -586,6 +588,7 @@ const Entry = memo(function Entry({
       onPopoverEvent={({ nativeEvent }) => onEvent(nativeEvent)}
       onDismiss={tools.stopPicking}
     >
+      <HoldLive />
       {content}
     </NativePopoverAnchor>
   );

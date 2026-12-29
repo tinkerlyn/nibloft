@@ -298,6 +298,8 @@ the same list, naming the routes and places that go away when an administrator s
   browser share one stream (`lib/live-worker.ts`), since without HTTP/2 a browser only opens six connections to a server.
   A cell edit carries a new random id each time, which its event repeats to the same person only: the tab that finds it
   among its own (`isOwnEdit`) shows the answer already and doesn't read again, and every other tab does.
+  The iPad app has no such stream: it asks every four seconds what changed in the databases on its screen
+  (`apps/mobile/src/database/model/README.md`).
 - What a link opens is loaded ahead when the pointer rests on it (`lib/prefetch.ts`). Links need nothing for it; anything
   else that opens a place says which with `data-prefetch="/page/<id>"`.
 - Offline (`lib/offline.ts` and the service worker): pages already opened are kept in the browser, page content

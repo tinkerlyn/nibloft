@@ -30,6 +30,8 @@ export type DatabaseSelection = Readonly<
 export type BeforeSend = (() => void | Promise<void>) & { checkAtDispatch?: () => void };
 export type DatabaseTransport = {
   session(signal?: AbortSignal, beforeSend?: BeforeSend): Promise<string>;
+  /** The session `session` last gave, while requests still go out for it. The server checks it with every request. */
+  pinnedSession?(): string | undefined;
   supportsViews?(): boolean;
   /** The server advertises `operations.database.people`: the person picker's directory for a database or shared row. */
   supportsPeople?(): boolean;

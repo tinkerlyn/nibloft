@@ -9,6 +9,7 @@ import { Cell, CellEditor, type CellEditorHandle } from "../cells";
 import { cellFormat, cellKey, cellValue, cellWriteReason, writeReason } from "../cells/core/value";
 import { useRowDrag } from "../drag/useRowDrag";
 import { groupMenu } from "../groupMenu";
+import { HoldLive } from "../HoldLive";
 import { sortedBy } from "../ordering";
 import { OrderNote } from "../OrderNote";
 import { rowMenu } from "../rowActions";
@@ -238,16 +239,19 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
 function ListEditor({ done, ...props }: Omit<ComponentProps<typeof CellEditor>, "cancel" | "editorRef" | "returnKey"> & { done: () => void }) {
   const editor = useRef<CellEditorHandle>(null);
   return (
-    <CellEditor
-      {...props}
-      editorRef={editor}
-      cancel={done}
-      returnKey={() => {
-        void editor.current?.submit().then((ok) => {
-          if (ok) done();
-        });
-      }}
-    />
+    <>
+      <HoldLive />
+      <CellEditor
+        {...props}
+        editorRef={editor}
+        cancel={done}
+        returnKey={() => {
+          void editor.current?.submit().then((ok) => {
+            if (ok) done();
+          });
+        }}
+      />
+    </>
   );
 }
 

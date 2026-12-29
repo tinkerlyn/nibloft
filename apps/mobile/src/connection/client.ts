@@ -719,6 +719,8 @@ export class ConnectionClient {
     return {
       request: <T>(path: string, options?: RequestOptions) => this.request<T>(account, path, options, undefined, revision),
       openSocket: (path: string, options: SocketOptions) => this.openSocket(account, path, options, revision),
+      /** Whether requests still go out for the sign-in this was made for. */
+      isCurrent: () => this.revisionIs(accountKey(account), revision),
       postFilePage: (idempotencyKey: string, fields: Record<string, string>, file: StagedUpload, signal: AbortSignal, check?: () => void) =>
         this.request<unknown>(
           account,

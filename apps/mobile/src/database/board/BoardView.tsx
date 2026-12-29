@@ -33,7 +33,7 @@ import { optionName } from "../schema/options";
 import type { WindowRow } from "../table/window";
 import { BoardCard, CardFace, CardPlaceholder, cardStyles, type CardMove } from "./BoardCard";
 import { boardColumnWidth, columnAt, columnGap, columnRange, columnUnder, edgeScroll, gapAt, laneBatch, neighbour } from "./layout";
-import { frameOf, useDrag } from "../drag/useDrag";
+import { frameOf, Lifted, useDrag } from "../drag/useDrag";
 import { ALL_ROWS, type KeyedSnapshot, type KeyedWindows } from "../windows/keyed";
 
 export type BoardProps = {
@@ -706,6 +706,7 @@ function ColumnHeader({
   const actions = items.filter((item) => !item.disabled && item.run);
   return (
     <View style={[styles.header, lifted && { opacity: 0.4 }]}>
+      {lifted && <Lifted release={move?.release} />}
       <Pressable
         accessible
         accessibilityRole="header"

@@ -315,8 +315,8 @@ it("charges reads and continuations to a shared per-device budget and returns Re
 it("limits projection builds independently of continuation reads", async () => {
   const selector = { rowId: "shared-row" };
   responsePage(await read("projection", selector));
-  for (let i = 0; i < 23; i++) expect((await read("projection", selector)).statusCode).toBe(200);
-  expect(app.db.$client.prepare("SELECT count(*) FROM mobile_database_checkpoints").pluck().get()).toBe(24);
+  for (let i = 0; i < 39; i++) expect((await read("projection", selector)).statusCode).toBe(200);
+  expect(app.db.$client.prepare("SELECT count(*) FROM mobile_database_checkpoints").pluck().get()).toBe(40);
   const throttled = await read("projection", { rowId: "shared-row" });
   expect(throttled.statusCode).toBe(429);
   expect(throttled.json().error).toBe("too_many_requests");

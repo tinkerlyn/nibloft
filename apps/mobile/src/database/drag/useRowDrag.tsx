@@ -15,7 +15,7 @@ import type { RowActions } from "../rowActions";
 import { gripWidth } from "../table/columns";
 import type { makeLayout, WindowRow } from "../table/window";
 import { groupLines, rowDropPlace, rowSpotAt, type RowSpot } from "./rowDrop";
-import { useDrag } from "./useDrag";
+import { Lifted, useDrag } from "./useDrag";
 
 const ghostWidth = 280;
 
@@ -161,6 +161,7 @@ export function useRowDrag({ info, source, rows, rowActions, rowHeight, top, siz
         onPressOut={release}
         style={styles.grip}
       >
+        {drag?.item.row.row.id === item.row.row.id && <Lifted release={release} />}
         <NativeShellSymbol name="line.3.horizontal" color={colors.labelTertiary[scheme]} style={styles.gripSymbol} />
       </Pressable>
     );

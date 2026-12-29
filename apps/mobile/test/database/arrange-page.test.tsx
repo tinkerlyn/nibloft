@@ -8,6 +8,7 @@ import { DatabaseRowPage } from "../../src/database/DatabaseRowPage";
 import { ArrangeSheet } from "../../src/database/presentation/ArrangeSheet";
 import { editorLines, editorLists, dropped, spotAt, type Line, type Moved } from "../../src/database/presentation/editor";
 import type { DatabaseTransport } from "../../src/database/model";
+import { liveTiming } from "../../src/database/model/live";
 import type { DatabaseProperty, MobileDatabaseFrame } from "../../src/reuse/database";
 import { tIn } from "../../src/reuse/i18n";
 import {
@@ -345,12 +346,12 @@ async function mount(
       return last.payload.document;
     },
     /** The server has something else now. After a refusal the iPad reads the whole again, not only what changed. */
-    theirs: async (next: Partial<typeof state>) => {
+    theirs: async (next: Partial<typeof state>, refresh = true) => {
       state = { ...state, ...next };
       live = state.version ?? 0;
       projection.snapshot(selection.databaseId, whole());
       projection.nextFrames(whole().slice(0, 3));
-      await act(async () => expect(await d.model.refresh(selection)).toBe("current"));
+      if (refresh) await act(async () => expect(await d.model.refresh(selection)).toBe("current"));
     },
     /** The server's answer to what waits. */
     refused: async (outcome: { outcome: "conflicted"; version: number } | { outcome: "refused"; reason: string; message?: string }) => {
@@ -633,6 +634,26 @@ it("takes a newer version while nothing is changed, and lets the person choose o
     await f.until(() => expect(f.inSheet()).toEqual([]));
     expect(await f.sent()).toEqual(mine);
   }
+});
+
+it("leaves what isn't saved alone while the open database follows what others change", async () => {
+  const { interval } = liveTiming;
+  liveTiming.interval = 20;
+  cleanup.push(async () => (liveTiming.interval = interval));
+  const f = await mount(plan);
+  await f.page();
+  await f.open();
+  const stop = f.model.followLive(selection, { allowed: () => true, lost: () => expect.unreachable("the copy was lost") });
+  cleanup.push(async () => stop());
+  await f.act("budget", "up");
+  const mine = f.outline();
+  const title = () => f.all().some(({ text }) => text === "Renamed elsewhere");
+  f.projection.nextFrames([{ ...row("item", null, {}), row: { ...row("item", null, {}).row, title: "Renamed elsewhere" } }]);
+  await f.until(() => expect(title()).toBe(true));
+  expect([f.outline(), f.bar().canSubmit, f.says(t("arrange.changed"))]).toEqual([mine, true, false]);
+  await f.theirs({ document: renameSection(plan, "Plan", "Theirs"), version: 2 }, false);
+  await f.until(() => expect(f.says(t("arrange.changed"))).toBe(true));
+  expect([f.outline(), f.has("Pressable", "Section, Theirs")]).toEqual([mine, false]);
 });
 
 describe("a change that wasn't sent", () => {
