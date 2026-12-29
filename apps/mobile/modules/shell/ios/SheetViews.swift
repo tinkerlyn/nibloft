@@ -11,12 +11,32 @@ final class SheetContentView: ExpoView {
   var modalInPresentation = false {
     didSet { presentingController?.isModalInPresentation = modalInPresentation }
   }
+  /// The content is dragging something of its own: the sheet doesn't take the touch over to be pulled down itself.
+  var holdsStill = false {
+    didSet { if holdsStill != oldValue { updatePulling() } }
+  }
+  /// The sheet's own recognizers that `holdsStill` turned off.
+  private var stilled: [UIGestureRecognizer] = []
   private weak var configuredSheet: UISheetPresentationController?
   private weak var presentingController: UIViewController?
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
     configureSheet()
+    updatePulling()
+  }
+
+  /// The sheet is moved by pan recognizers on the views around the content.
+  private func updatePulling() {
+    stilled.forEach { $0.isEnabled = true }
+    stilled = []
+    guard holdsStill, window != nil else { return }
+    var view = superview
+    while let current = view, !(current is UIWindow) {
+      stilled += (current.gestureRecognizers ?? []).filter { $0 is UIPanGestureRecognizer && $0.isEnabled }
+      view = current.superview
+    }
+    stilled.forEach { $0.isEnabled = false }
   }
 
   override func layoutSubviews() {

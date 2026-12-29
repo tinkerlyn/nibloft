@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { AccessibilityInfo, Alert, FlatList, Keyboard, ScrollView, StyleSheet, useWindowDimensions, View } from "react-native";
 import { NativeTaskKeys } from "../../../modules/shell";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
+import { Choices } from "../../account/preferences/SettingsUI";
 import { Sheet } from "../../design/Sheet";
 import { breakpoints, colors, space } from "../../design/tokens";
 import type { DatabaseProperty, RelatedRow } from "../../reuse/database";
@@ -115,6 +116,7 @@ function Editor({ model, databaseId, online, send, close, heldId, arrangement }:
   const [draft, setDraft] = useState(first);
   const [screen, setScreen] = useState<Screen>(heldId ? { kind: "review" } : list);
   const [busy, setBusy] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [failed, setFailed] = useState(false);
   // Rows chosen here, by their titles: the copy names them only once the server has this.
   const [chosen, setChosen] = useState<Record<string, RelatedRow>>({});
@@ -241,8 +243,9 @@ function Editor({ model, databaseId, online, send, close, heldId, arrangement }:
       names={names}
       when={whenOf(entry)}
       columns={controllingColumns(draft, properties, entry.kind === "property" ? entry.id : undefined)}
-      openColumn={() => setScreen({ kind: "column", entry })}
-      openValues={() => setScreen({ kind: "values", entry })}
+      // Only what is moved: a new section's name isn't asked for again on the way back.
+      openColumn={() => setScreen({ kind: "column", entry: { kind: entry.kind, id: entry.id } })}
+      openValues={() => setScreen({ kind: "values", entry: { kind: entry.kind, id: entry.id } })}
     />
   );
   const steps = (entry: Moved) => (
@@ -297,11 +300,13 @@ function Editor({ model, databaseId, online, send, close, heldId, arrangement }:
       onCancel={back}
       detents="large"
       dirty={dirty || !(inList || shown.kind === "review")}
+      holdsStill={dragging}
       scroll={false}
       primary={inList ? { label: width >= breakpoints.medium ? apply : t("common.save"), enabled: ready, onPress: () => void save(draft) } : undefined}
     >
       {inList ? (
         <ArrangeList
+          onDragging={setDragging}
           document={draft}
           names={names}
           actions={{
@@ -528,11 +533,14 @@ function PropertyDetails({
       {now && (
         <View style={own.group}>
           <Note>{t("arrange.showProperty", { name })}</Note>
-          <View accessibilityRole="radiogroup" style={own.steps}>
-            {PROPERTY_SHOW.map((value) => (
-              <Action key={value} label={t(`arrange.${value}`)} selected={value === now} press={() => show(value)} />
-            ))}
-          </View>
+          <Choices
+            label={t("arrange.showProperty", { name })}
+            hideLabel
+            segmented
+            choices={PROPERTY_SHOW.map((value) => ({ value, label: t(`arrange.${value}`) }))}
+            value={now}
+            onChange={show}
+          />
         </View>
       )}
     </>

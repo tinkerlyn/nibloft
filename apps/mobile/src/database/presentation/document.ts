@@ -101,18 +101,15 @@ export function writePresentation(
       base: { presentation: previous ? { commandId: previous.id } : revision!.revision },
       dependsOn: previous ? [previous.id] : [],
     };
-    const [former] = supersedes ? yield* tx.all<{ named: string | null }>("SELECT effect->'$.view.named' AS named FROM sync_outbox WHERE id = ?", [supersedes]) : [];
+    const [former] = supersedes
+      ? yield* tx.all<{ named: string | null }>("SELECT effect->'$.view.named' AS named FROM sync_outbox WHERE id = ?", [supersedes])
+      : [];
     const used = new Set(conditionsOf(document).flatMap(({ isAnyOf }) => isAnyOf));
     const titles = Object.entries({ ...(former?.named && (JSON.parse(former.named) as Record<string, RelatedRow>)), ...named }).filter(([id]) => used.has(id));
     const view = {
       ...(!previous && { original: { presentation: frame.version } }),
       ...(titles.length && { named: Object.fromEntries(titles) }),
     };
-    return yield* queue(
-      draft,
-      Object.keys(view).length ? { view } : {},
-      { session: state.session!, generation: state.generation! },
-      supersedes,
-    );
+    return yield* queue(draft, Object.keys(view).length ? { view } : {}, { session: state.session!, generation: state.generation! }, supersedes);
   });
 }

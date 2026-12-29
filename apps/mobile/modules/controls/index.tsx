@@ -69,7 +69,7 @@ export function SegmentedControl<T>({
         onIntrinsicSize(event);
         onMeasure?.(event.nativeEvent);
       }}
-      onChange={({ nativeEvent }) => {
+      onChoose={({ nativeEvent }) => {
         const choice = choices[nativeEvent.index];
         if (choice && choice.value !== value) onChange(choice.value);
       }}
@@ -294,7 +294,7 @@ export function Stepper({
       wraps={wraps}
       enabled={!disabled}
       onIntrinsicSize={onIntrinsicSize}
-      onChange={({ nativeEvent }) => {
+      onStep={({ nativeEvent }) => {
         const next = Math.min(max, Math.max(min, nativeEvent.value));
         if (next !== value) onChange(next);
       }}

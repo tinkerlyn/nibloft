@@ -84,6 +84,10 @@ vi.mock("../../modules/shell", async () => {
   return { NativeShellSymbol: () => null, NativeSheetContent: native("Sheet"), NativeSheetBar: native("Bar"), NativeTaskKeys: native("Keys") };
 });
 vi.mock("../../modules/popover", async () => ({ NativeMenuButton: (await import("./native-tree")).native("Menu") }));
+vi.mock("../../modules/controls", async () => {
+  const { native } = await import("./native-tree");
+  return { SegmentedControl: native("Segments"), MenuButton: native("MenuButton") };
+});
 vi.mock("../../src/account/preferences/AccountProvider", async () => {
   const { tIn } = await import("../../src/reuse/i18n");
   const presentation = { t: tIn.bind(null, "en"), locale: "en", scheme: "light", dateOrder: null };
@@ -802,14 +806,19 @@ describe("dragging", () => {
       list.props.onLayout({ nativeEvent: { layout: { width: 600, height: 700 } } });
       rows.forEach(({ props }, i) => props.onLayout({ nativeEvent: { layout: { y: i * 50, height: 50 } } }));
     });
+    const still = () => f.inSheet().find(({ kind }) => kind === "Sheet")!.props.holdsStill;
+    expect(still()).toBe(false);
     const drag = async (id: string, to: number) => {
       await act(async () => f.line(id).handle.props.onLongPress({ nativeEvent: { pageX: 10, pageY: 60, locationX: 10, locationY: 10 }, target: null }));
       expect(f.inSheet().find(({ props }) => props.scrollEnabled === false)).toBeDefined();
+      // The sheet would otherwise take the touch over to be pulled down.
+      expect(still()).toBe(true);
       await act(async () => {
         list.props.onResponderGrant();
         list.props.onResponderMove({ nativeEvent: { pageX: 10, pageY: to } });
       });
       await act(async () => list.props.onResponderRelease());
+      expect(still()).toBe(false);
     };
     // A, kind, state, B, (empty), C, budget
     await drag("kind", 4 * 50 + 10);
@@ -820,6 +829,20 @@ describe("dragging", () => {
     await f.until(() => expect(f.inSheet()).toEqual([]));
     expect(await f.sent()).toEqual(moveProperty(document, "kind", "B"));
   });
+});
+
+it("chooses on a property's own screen when it is shown", async () => {
+  const f = await mount(plan);
+  await f.page();
+  await f.open();
+  await f.openLine("budget");
+  const shown = await f.element("Segments", t("arrange.showProperty", { name: "Budget" }));
+  expect([shown.props.value, shown.props.choices.map(({ value }: { value: string }) => value)]).toEqual(["always", ["always", "filled", "never"]]);
+  await act(async () => shown.props.onChange("never"));
+  await f.back();
+  await f.submit();
+  await f.until(() => expect(f.inSheet()).toEqual([]));
+  expect(await f.sent()).toEqual(showProperty(plan, "budget", "never"));
 });
 
 it("moves what is open with the arrow keys", async () => {

@@ -117,6 +117,8 @@ export const NativeSheetContent = requireNativeView<
     acceptsSubmit?: boolean;
     detents?: "mediumLarge" | "large" | "form";
     modalInPresentation?: boolean;
+    /** Something in the content is being dragged: the sheet can't be pulled down meanwhile. */
+    holdsStill?: boolean;
     onSheetCommand(event: SheetEvent): void;
   }
 >("NibloftShell", "SheetContentView");

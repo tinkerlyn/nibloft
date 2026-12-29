@@ -42,6 +42,7 @@ export function ArrangeList({
   document,
   names,
   actions,
+  onDragging,
   header,
   add,
   footer,
@@ -49,6 +50,8 @@ export function ArrangeList({
   document: PresentationDocument;
   names: Names;
   actions: ListActions;
+  /** Something was lifted, or let go. */
+  onDragging(dragging: boolean): void;
   header: ReactNode;
   /** Under the sections, before "More". */
   add: ReactNode;
@@ -75,6 +78,12 @@ export function ArrangeList({
     },
   });
   const dragged = useRef<Moved["kind"]>(undefined);
+  const dragging = !!drag;
+  useLayoutEffect(() => {
+    if (!dragging) return;
+    onDragging(true);
+    return () => onDragging(false);
+  }, [dragging, onDragging]);
   // The lines get the same functions each time, so that only those that change are drawn again.
   const latest = useRef({ actions, lift, release });
   useLayoutEffect(() => {
@@ -257,7 +266,10 @@ const Row = memo(function Row({ line, kind, id, name, details, show, mark, lifte
         onPressOut={actions.release}
         style={own.handle}
       >
-        <NativeShellSymbol name="line.3.horizontal" color={colors.labelTertiary[scheme]} style={own.symbol} />
+        {/* The touch is the whole handle's, so that what is held stays where the finger took it. */}
+        <View pointerEvents="none">
+          <NativeShellSymbol name="line.3.horizontal" color={colors.labelTertiary[scheme]} style={own.symbol} />
+        </View>
       </Pressable>
       <View style={[own.main, stacked && own.stacked]}>
         <Pressable
@@ -279,7 +291,7 @@ const Row = memo(function Row({ line, kind, id, name, details, show, mark, lifte
             pressed && { backgroundColor: colors.fillPressed[scheme] },
           ]}
         >
-          <View style={own.texts}>
+          <View pointerEvents="none" style={own.texts}>
             <Text style={[section && own.title, { color: colors.labelPrimary[scheme] }]}>{name}</Text>
             {!!details && <Text style={[own.details, { color: colors.labelSecondary[scheme] }]}>{details}</Text>}
           </View>

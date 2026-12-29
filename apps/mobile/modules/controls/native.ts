@@ -6,7 +6,7 @@ export type IntrinsicSizeEvent = { nativeEvent: { width: number; height: number 
 type Sized = ViewProps & { onIntrinsicSize(event: IntrinsicSizeEvent): void };
 
 export const NativeSegmentedControl = requireNativeView<
-  Sized & { labels: string[]; selectedIndex: number; enabled: boolean; label?: string; onChange(event: { nativeEvent: { index: number } }): void }
+  Sized & { labels: string[]; selectedIndex: number; enabled: boolean; label?: string; onChoose(event: { nativeEvent: { index: number } }): void }
 >("NibloftControls", "SegmentedControl");
 
 export type MenuButtonHandle = { focus(): Promise<void> };
@@ -24,7 +24,7 @@ export const NativeStepper = requireNativeView<
     enabled: boolean;
     label?: string;
     valueText?: string;
-    onChange(event: { nativeEvent: { value: number } }): void;
+    onStep(event: { nativeEvent: { value: number } }): void;
   }
 >("NibloftControls", "Stepper");
 

@@ -128,11 +128,11 @@ it("drives a UISegmentedControl from a value and reports only real changes", asy
   const root = await render(<SegmentedControl label="Group" choices={choices} value="date" onChange={onChange} />);
   const props = only("segmented");
   expect(props).toMatchObject({ label: "Group", labels: ["By page", "By date"], selectedIndex: 1, enabled: true });
-  await act(async () => props.onChange!({ nativeEvent: { index: 1 } }));
+  await act(async () => props.onChoose!({ nativeEvent: { index: 1 } }));
   expect(onChange).not.toHaveBeenCalled();
-  await act(async () => props.onChange!({ nativeEvent: { index: 0 } }));
+  await act(async () => props.onChoose!({ nativeEvent: { index: 0 } }));
   expect(onChange).toHaveBeenCalledWith("page");
-  await act(async () => props.onChange!({ nativeEvent: { index: 7 } }));
+  await act(async () => props.onChoose!({ nativeEvent: { index: 7 } }));
   expect(onChange).toHaveBeenCalledOnce();
   await act(async () => root.unmount());
 });
@@ -218,9 +218,9 @@ it("clamps a stepper's value to its range and gives VoiceOver a readable value",
   const root = await render(<Stepper label="Focus length" value={25} min={5} max={90} step={5} valueText="25 minutes" onChange={onChange} />);
   const props = only("stepper");
   expect(props).toMatchObject({ label: "Focus length", valueText: "25 minutes", value: 25, minimumValue: 5, maximumValue: 90, stepValue: 5, wraps: false });
-  await act(async () => props.onChange!({ nativeEvent: { value: 120 } }));
+  await act(async () => props.onStep!({ nativeEvent: { value: 120 } }));
   expect(onChange).toHaveBeenLastCalledWith(90);
-  await act(async () => props.onChange!({ nativeEvent: { value: 30 } }));
+  await act(async () => props.onStep!({ nativeEvent: { value: 30 } }));
   expect(onChange).toHaveBeenLastCalledWith(30);
   await act(async () => root.unmount());
 });
