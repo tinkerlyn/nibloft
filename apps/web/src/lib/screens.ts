@@ -81,7 +81,8 @@ const account = code(() => import("../pages/AccountPage"));
 const graph = code(() => import("../pages/GraphPage"));
 /** "/item/WEB-12": only for who follows such an address, and it needs the server anyway. Not loaded ahead. */
 const item = code(() => import("../pages/ItemPage"));
-const notionImport = code(() => import("../components/NotionImport"));
+/** A part of the import settings, apart because its module can be off. Drawn by components/LazyPart.tsx, not a screen. */
+export const notionImport = code(() => import("../components/NotionImport"));
 /** Drawn by components/LateDialogs.tsx, not as screens: one that isn't there yet must not hide what is open. */
 export const dialogs = code(() => import("../dialogs"));
 const admin = code(() => Promise.all([import("../pages/AdminPage"), import("../pages/SetupAssistant")]));
@@ -103,8 +104,6 @@ export const CapturePage = screen(places, (m) => m.CapturePage);
 export const AccountPage = screen(account, (m) => m.AccountPage);
 export const GraphPage = screen(graph, (m) => m.GraphPage);
 export const ItemPage = screen(item, (m) => m.ItemPage);
-/** A part of the import settings, apart because its module can be off. */
-export const NotionImport = screen(notionImport, (m) => m.NotionImport);
 export const AdminPage = screen(admin, ([m]) => m.AdminPage);
 export const SetupAssistantPage = screen(admin, ([, m]) => m.SetupAssistantPage);
 

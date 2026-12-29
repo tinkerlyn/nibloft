@@ -287,7 +287,11 @@ the same list, naming the routes and places that go away when an administrator s
   with `preloadPlace(path)`. A visit draws the app once the code of its frame and of the place asked for is there, not
   through a fallback of Suspense, which React keeps on screen for 300 ms (`App.tsx`). Of the languages, only English is in
   the app's code; `lib/i18n.ts` loads the person's own before anything is drawn. Dialogs opened now and then are a file of
-  their own too (`components/LateDialogs.tsx`).
+  their own too (`components/LateDialogs.tsx`), with the small settings of a database, so that they open without a
+  connection once loaded.
+- A part of a page whose code comes later goes through `components/LazyPart.tsx` (`lazyPart`), never React's `lazy()`: when
+  the file can't be loaded it says so in its place, with a way to try again, or to reload if the server was updated, and
+  the page around it stays. It never reloads by itself, unlike a whole screen (`components/ChunkErrorBoundary.tsx`).
   `vite.chunks.ts` keeps the number of files the app starts with small, and the libraries in files of their own, which most
   changes to the app leave alone, so that an update needn't download them again. They do change when a library is updated,
   or when the app uses another part of one or imports them in another order.

@@ -1,4 +1,4 @@
-import { Fragment, lazy, Suspense, useState } from "react";
+import { Fragment, useState } from "react";
 import { captureContentAccess, contentLinkEvents } from "../lib/content-access";
 import {
   ArrowUpDown,
@@ -57,6 +57,9 @@ import type { useDatabaseActions } from "./hooks";
 import { api } from "../lib/api";
 import { toast, toastError } from "../components/Toasts";
 import { useIsMobile } from "../lib/mobile";
+import { code } from "../lib/screens";
+import { lazyPart } from "../components/LazyPart";
+import { NumberPer, RelatedGroupsFilter, RelatedGroupsSetting } from "../components/LateDialogs";
 
 type Actions = ReturnType<typeof useDatabaseActions>;
 
@@ -80,10 +83,8 @@ const control =
   "rounded border border-neutral-200 bg-transparent px-1.5 py-1 outline-none focus:border-neutral-400 dark:border-neutral-700 dark:bg-neutral-900";
 const menuItem = "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-neutral-100 dark:hover:bg-neutral-800";
 
-const NumberPer = lazy(() => import("./NumberPer"));
-const KeyImport = lazy(() => import("./KeyImport"));
-const RelatedGroupsSetting = lazy(() => import("./RelatedGroupsSetting"));
-const RelatedGroupsFilter = lazy(() => import("./RelatedGroupsSetting").then((m) => ({ default: m.RelatedGroupsFilter })));
+// Only reached over a connection (the server reads the file first), so not loaded ahead.
+const KeyImport = lazyPart(code(() => import("./KeyImport")), (m) => m.default, { closes: (props) => props.onClose });
 
 /** View tabs, and the buttons that set the filters, sorts, groups and visible properties of the current view. */
 export function ViewBar({
@@ -159,7 +160,7 @@ export function ViewBar({
   /** Which rows of the related database are groups, under the list the relation was picked from. */
   const relatedSetting = (axis: GroupAxis, prop: DatabaseProperty | undefined, anchor: HTMLElement) =>
     prop?.type === "relation" && (
-      <Suspense>
+      <>
         <div className="my-1 border-t border-neutral-200 dark:border-neutral-700" />
         <RelatedGroupsSetting
           view={view}
@@ -170,7 +171,7 @@ export function ViewBar({
             close();
           }}
         />
-      </Suspense>
+      </>
     );
 
   return (
@@ -260,9 +261,7 @@ export function ViewBar({
       )}
       {menu?.kind === "templates" && <TemplatesMenu data={data} anchor={menu.anchor} onClose={close} newRow={newRow} />}
       {withKeys && (
-        <Suspense fallback={null}>
-          <KeyImport preview={withKeys.preview} onImport={(keepKeys) => runImport(withKeys.csv, keepKeys)} onClose={() => setWithKeys(null)} />
-        </Suspense>
+        <KeyImport preview={withKeys.preview} onImport={(keepKeys) => runImport(withKeys.csv, keepKeys)} onClose={() => setWithKeys(null)} />
       )}
       {automations && <AutomationsDialog data={data} onClose={() => setAutomations(false)} />}
       {menu?.kind === "more" && actions && (
@@ -403,17 +402,15 @@ export function ViewBar({
         </Popover>
       )}
       {groupFilter && (groupFilter.axis === "groupBy" ? groupProp : subGroupProp)?.type === "relation" && (
-        <Suspense>
-          <RelatedGroupsFilter
-            data={data}
-            view={view}
-            axis={groupFilter.axis}
-            prop={(groupFilter.axis === "groupBy" ? groupProp : subGroupProp)!}
-            onChange={save}
-            anchor={groupFilter.anchor}
-            onClose={() => setGroupFilter(null)}
-          />
-        </Suspense>
+        <RelatedGroupsFilter
+          data={data}
+          view={view}
+          axis={groupFilter.axis}
+          prop={(groupFilter.axis === "groupBy" ? groupProp : subGroupProp)!}
+          onChange={save}
+          anchor={groupFilter.anchor}
+          onClose={() => setGroupFilter(null)}
+        />
       )}
       {menu?.kind === "date" && (
         <Popover anchor={menu.anchor} onClose={close} width={240}>
@@ -486,15 +483,13 @@ export function ViewBar({
               ))}
           </div>
           {numbered && actions && (
-            <Suspense fallback={null}>
-              <NumberPer
-                prop={numbered}
-                properties={data.properties}
-                databaseId={data.id}
-                onSetMeaning={(change) => actions.setMeaning.mutateAsync({ propId: numbered.id, ...change })}
-                onClose={() => setNumbering(null)}
-              />
-            </Suspense>
+            <NumberPer
+              prop={numbered}
+              properties={data.properties}
+              databaseId={data.id}
+              onSetMeaning={(change) => actions.setMeaning.mutateAsync({ propId: numbered.id, ...change })}
+              onClose={() => setNumbering(null)}
+            />
           )}
         </Popover>
       )}

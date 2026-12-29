@@ -96,6 +96,13 @@ describe("the built app", () => {
     expect(withImports(app).has(own[0]!)).toBe(false);
   });
 
+  it("loads a database's small settings ahead with the dialogs, so that they open without a connection", () => {
+    const dialogs = chunks.find((chunk) => has([chunk], /\/components\/SearchDialog\.tsx$/))!;
+    for (const module of [/\/database\/(MoveCard|LinkItem)\.tsx$/, /\/database\/NumberPer\.tsx$/, /\/database\/RelatedGroupsSetting\.tsx$/]) {
+      expect(has([dialogs], module), String(module)).toBe(true);
+    }
+  });
+
   it("starts without the editor, and gets it and the signed-in app in a few files", () => {
     const editor = /prosemirror|@tiptap/;
     expect(has(start, editor)).toBe(false);

@@ -5,7 +5,7 @@ import { TeamGroupsSettings } from "../team-groups/TeamGroupsSettings";
 import { canCreateInTeam } from "../team-workspaces/client";
 import { useTeamWorkspaces } from "../team-workspaces/queries";
 import { DeviceSessions } from "../components/DeviceSessions";
-import { Suspense, useState, type FormEvent, type ReactNode } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, Bot, ExternalLink, Import, SquarePen, Languages, Mail, Monitor, Moon, Palette, Plug, Settings, ShieldCheck, Sparkles, Sun, Trash2, UserRound, Users } from "lucide-react";
@@ -41,7 +41,8 @@ import { useShortcutIds } from "../components/SidebarToolbar";
 import { Button, ErrorText, Field, LanguageSelect, Rich, Select } from "../components/ui";
 import { setLocale } from "../lib/i18n";
 import { useModuleOn } from "../lib/modules";
-import { NotionImport } from "../lib/screens";
+import { notionImport } from "../lib/screens";
+import { lazyPart } from "../components/LazyPart";
 import { PasskeysPanel } from "../components/Passkeys";
 import { SsoLink } from "../components/SsoLink";
 import { SsoMailbox } from "../components/SsoMailbox";
@@ -903,6 +904,8 @@ function DemoSection() {
   );
 }
 
+const NotionImport = lazyPart(notionImport, (m) => m.NotionImport);
+
 function ImportSection() {
   const notion = useModuleOn("core_notion_import");
   return (
@@ -917,11 +920,7 @@ function ImportSection() {
       </ul>
       <div className="space-y-6">
         <FileImportSection />
-        {notion && (
-          <Suspense>
-            <NotionImport />
-          </Suspense>
-        )}
+        {notion && <NotionImport />}
       </div>
     </Section>
   );

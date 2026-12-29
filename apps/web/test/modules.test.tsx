@@ -9,7 +9,7 @@ import { moduleOn, setModulesOff } from "../src/lib/modules";
 import { isPlacePath } from "../src/lib/panes";
 import { createIntent } from "../src/lib/prefetch";
 import { graphQuery } from "../src/lib/queries";
-import { preloadPlace, preloadRest } from "../src/lib/screens";
+import { notionImport, preloadPlace, preloadRest } from "../src/lib/screens";
 import { useAppActions } from "../src/components/appActions";
 import { steps } from "../src/components/OnboardingTour";
 import { CalendarBlockView } from "../src/database/CalendarBlockView";
@@ -158,13 +158,19 @@ it("take the Notion import out of the import settings, and its code with it", as
       <Route path="/account/:section" element={<AccountPage />} />
     </Routes>
   );
+  // A part that is drawn looks for its code, and asks for it once on screen.
+  const drawn = vi.spyOn(notionImport, "loaded");
   setModulesOff(["core_notion_import", "/api/import/notion"]);
   const without = await draw("/account/import", account);
   expect(without).toContain("the file import");
   expect(without).not.toContain("Notion");
+  expect(drawn).not.toHaveBeenCalled();
   expect(loaded).toEqual([]);
 
   setModulesOff([]);
+  await draw("/account/import", account);
+  expect(drawn).toHaveBeenCalled();
+  await notionImport.preload();
   expect(await draw("/account/import", account)).toContain("the Notion import");
   expect(loaded).toEqual(["notion"]);
 });

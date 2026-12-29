@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import katex from "katex";
 import { getSchema } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
@@ -6,6 +6,17 @@ import { MAX_LATEX, errorMessage, renderWith } from "../src/editor/math";
 import { INLINE_MATH_INPUT, MathBlock, MathInline } from "../src/editor/mathNodes";
 
 describe("equations drawn by KaTeX", () => {
+  it("say in plain words that the library didn't load, and are drawn once it does", async () => {
+    vi.resetModules();
+    vi.doMock("katex", () => {
+      throw new TypeError("Failed to fetch dynamically imported module");
+    });
+    const fresh = await import("../src/editor/math");
+    expect(await fresh.renderMath("x^2", false)).toEqual({ error: "This could not be loaded. Check the connection and try again." });
+    vi.doUnmock("katex");
+    expect(await fresh.renderMath("x^2", false)).toEqual({ html: expect.stringContaining('class="katex"') });
+  });
+
   it("in a line or as a block", () => {
     const line = renderWith(katex, "\\frac{a}{b}", false);
     expect("html" in line && line.html).toContain('class="katex"');

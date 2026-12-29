@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Ban, Check, ChevronDown, ChevronLeft, ChevronRight, Layers, ListFilter, MoreHorizontal, Plus, Trash2, X } from "lucide-react";
 import {
   BLOCKED_FILTER_ID,
@@ -53,9 +53,7 @@ import { PageTypeIcon, pageTypeLabel } from "../page-types/PageTypeIcon";
 import { useUserDirectory } from "../lib/queries";
 import { getSessionUser } from "../lib/session";
 import { toldApart } from "./offers";
-
-const RowsPicker = lazy(() => import("./RowFilter").then((m) => ({ default: m.RowsPicker })));
-const MakeExact = lazy(() => import("./RowFilter").then((m) => ({ default: m.MakeExact })));
+import { MakeExact, RowsPicker } from "./RowFilter";
 
 /**
  * Filters of a view. Simple filters are chips above the rows, one column each, all applied;
@@ -666,9 +664,7 @@ function FieldValue({
   return (
     <>
       {value}
-      <Suspense>
-        <MakeExact prop={prop} filter={filter} onChange={onChange} />
-      </Suspense>
+      <MakeExact prop={prop} filter={filter} onChange={onChange} />
     </>
   );
 }
@@ -685,11 +681,7 @@ function RowsValue({
   compact?: boolean;
 }) {
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
-  const list = (
-    <Suspense fallback={<div className="h-8" />}>
-      <RowsPicker {...picker} />
-    </Suspense>
-  );
+  const list = <RowsPicker {...picker} />;
   if (!compact) return list;
   const names = (picker.filter.rowIds ?? []).map((id) => rowName(id, picker.data)).join(", ");
   return (
