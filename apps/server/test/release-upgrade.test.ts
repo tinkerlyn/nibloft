@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { MOBILE_CLIENT_ID } from "@nibloft/shared";
+import { MOBILE_CLIENT_ID, type MobileDatabaseCursor, type MobileDatabaseFrame } from "@nibloft/shared";
 import Database from "better-sqlite3";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -18,14 +18,17 @@ import { readContent } from "../src/collab.js";
 import { openDb } from "../src/db/index.js";
 import { cleanPageLinks } from "../src/page-links.js";
 import { effectivePolicy, workspaceScope } from "../src/policy.js";
+import { changesOfDatabase, recordedSince } from "../src/row-change-log.js";
 import { captureScopedBackup, verifyScopedBackup } from "../src/scoped-backup.js";
 import { scopedWorkspaces } from "../src/scoped-backup-source.js";
 import { recountStorage, storageUsage } from "../src/storage-quota.js";
 import v020 from "./fixtures/release-v0.2.0/facts.json" with { type: "json" };
 import v030 from "./fixtures/release-v0.3.0/facts.json" with { type: "json" };
 import v040 from "./fixtures/release-v0.4.0/facts.json" with { type: "json" };
+import v050 from "./fixtures/release-v0.5.0/facts.json" with { type: "json" };
 import { ordered, pull, snapshot, type Replica } from "./fixtures/mobile-changes.js";
 import { Client } from "./helpers.js";
+import { applyPage, collect, deviceDatabase, responsePage } from "./mobile-database-fixture.js";
 import { bearer } from "./mobile-session-helpers.js";
 import { body, line, placesOf, storeText, text, titled } from "./stored-links.js";
 
@@ -43,6 +46,7 @@ const releases: { version: string; facts: Facts; lastMigration: string; lastMobi
   // The same facts and more: what they are about has other ids, and more people.
   { version: "v0.3.0", facts: v030 as unknown as Facts, lastMigration: "0094_drop_feedback", lastMobile: "0036_s14a_timer_log_destination" },
   { version: "v0.4.0", facts: v040 as unknown as Facts, lastMigration: "0095_tree_and_queue_indexes", lastMobile: "0036_s14a_timer_log_destination" },
+  { version: "v0.5.0", facts: v050 as unknown as Facts, lastMigration: "0100_page_link_work", lastMobile: "0037_s21_presentation_document" },
 ];
 const journal = JSON.parse(fs.readFileSync(path.join(migrations, "meta/_journal.json"), "utf8")) as { entries: { tag: string; when: number }[] };
 const newest = journal.entries.at(-1)!.tag;
@@ -100,12 +104,14 @@ function readSidecar(text: string) {
 }
 
 /**
- * The database as a released server wrote it (fixtures/release-v0.4.0.ts), upgraded by today's. The clock stands shortly
+ * The database as a released server wrote it (fixtures/release-v0.5.0.ts), upgraded by today's. The clock stands shortly
  * after it was made, so sessions, invitations and the trash are as old as they would be on upgrade day.
  */
 describe.each(releases)("a database of $version", ({ version, facts, lastMigration, lastMobile }) => {
   const release = fileURLToPath(new URL(`./fixtures/release-${version}`, import.meta.url));
   const { users, spaces, pages, devices } = facts;
+  /** Whether this release is `first` or a later one. */
+  const since = (first: string) => releases.findIndex((one) => one.version === version) >= releases.findIndex((one) => one.version === first);
 
   function restore() {
     const dir = makeTestTempDir("nibloft-release-upgrade-");
@@ -210,9 +216,12 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
   it("keeps every number of an ID column, and counts on after the highest", () => {
     // "keeps every row" compares the cells themselves.
     const client = app.db.$client;
-    const columns = client.prepare("SELECT id, database_id FROM database_properties WHERE type = 'unique_id'").all() as { id: string; database_id: string }[];
-    expect(client.prepare("SELECT property_id FROM id_counters ORDER BY property_id").pluck().all()).toEqual(columns.map(({ id }) => id).sort());
-    for (const { id, database_id } of columns) {
+    const columns = client
+      .prepare("SELECT id, database_id, json_extract(config, '$.numberBy') IS NOT NULL AS by_project FROM database_properties WHERE type = 'unique_id'")
+      .all() as { id: string; database_id: string; by_project: number }[];
+    expect(client.prepare("SELECT DISTINCT property_id FROM id_counters ORDER BY property_id").pluck().all()).toEqual(columns.map(({ id }) => id).sort());
+    // One that counts by project has a test of its own below.
+    for (const { id, database_id } of columns.filter((column) => !column.by_project)) {
       const rows = released.rows.get("pages")!.filter((page) => page.parent_id === database_id && page.kind === "row" && !page.template);
       const numbers = rows
         .map((row) => (JSON.parse(String(row.props ?? "{}")) as Record<string, unknown>)[id])
@@ -226,7 +235,9 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
 
   it("finds every numbered row by its key, without anybody saving it", async () => {
     const columns = app.db.$client
-      .prepare("SELECT id, database_id, json_extract(config, '$.prefix') AS prefix FROM database_properties WHERE type = 'unique_id'")
+      .prepare(
+        "SELECT id, database_id, json_extract(config, '$.prefix') AS prefix FROM database_properties WHERE type = 'unique_id' AND json_extract(config, '$.numberBy') IS NULL",
+      )
       .all() as { id: string; database_id: string; prefix: string | null }[];
     let looked = 0;
     for (const { id, database_id, prefix } of columns.filter((column) => column.prefix)) {
@@ -241,10 +252,10 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
       }
     }
     // Releases before 0.4.0 were set up without an ID column.
-    expect(looked > 0).toBe(version === "v0.4.0");
+    expect(looked > 0).toBe(since("v0.4.0"));
   });
 
-  it("records changes of rows from now on, and says since when", () => {
+  it.runIf(!since("v0.5.0"))("records changes of rows from now on, and says since when", () => {
     const client = app.db.$client;
     expect(client.prepare("SELECT count(*) FROM row_changes").pluck().get()).toBe(0);
     const databases = released.rows.get("pages")!.filter((page) => page.kind === "database");
@@ -378,17 +389,17 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
     expect(rows.map(({ title }) => title)).toEqual(expect.arrayContaining(["Power company", "Water company"]));
   });
 
-  it("shows the pages of every database's rows as before: none has an arrangement yet, and each can get one", async () => {
+  it("shows the pages of every database's rows as before: one that has no arrangement yet can get one", async () => {
     const admin = browser("admin");
     const path = `/api/databases/${pages.invoices}/presentation`;
     expect(ok(await admin.get(path))).toEqual({ version: 0, document: null });
-    expect(app.db.$client.prepare("SELECT count(*) FROM database_presentations").pluck().get()).toBe(0);
+    expect(app.db.$client.prepare("SELECT count(*) FROM database_presentations").pluck().get()).toBe(since("v0.5.0") ? 1 : 0);
     const document = { format: 1, layouts: [], properties: {} };
     expect(ok(await admin.put(path, { baseVersion: 0, document }))).toEqual({ version: 1, document });
-    app.db.$client.prepare("DELETE FROM database_presentations").run();
+    app.db.$client.prepare("DELETE FROM database_presentations WHERE database_id = ?").run(pages.invoices);
   });
 
-  it("continues every iPad where it was, but for its copies of databases, and without a second effect of a command it repeats", async () => {
+  it("continues every iPad where it was, but for copies of databases from before 0.5.0, and without a second effect of a command it repeats", async () => {
     const { incarnation } = readSidecar(upgraded.sidecar);
     expect(incarnation).toBe(readSidecar(fs.readFileSync(path.join(release, "nibloft.db.mobile-generation"), "utf8")).incarnation);
     for (const name of ["admin", "alice", "reader", "guest"] as const) {
@@ -412,11 +423,12 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
     // The same text, but for the titles of the pages it links to, which newer versions don't store.
     const received = ok(await anon().request("GET", `${mobile}/documents/snapshot?id=${id}`, undefined, auth)).update as string;
     expect(bodyOf(received)).toBe(bodyOf(document.update).replace(/(<pagelink\b[^>]*) title="[^"]*"/g, "$1"));
-    // Copies of databases got a new kind of frame since: the iPad starts them again, once.
+    // Copies of databases got a new kind of frame in 0.5.0: an iPad with an older one starts it again, once.
     const copy = (mode: string, at = {}) =>
       anon().request("GET", `${mobile}/database/${mode}?${new URLSearchParams({ databaseId: pages.invoices, ...at })}`, undefined, auth);
     const continued = await copy("changes", { generation: facts.rows.generation, position: facts.rows.position });
-    expect(continued.json()).toMatchObject({ error: "database_projection_reset", reason: "projection_unavailable" });
+    if (since("v0.5.0")) ok(continued);
+    else expect(continued.json()).toMatchObject({ error: "database_projection_reset", reason: "projection_unavailable" });
     const again = ok(await copy("projection"));
     expect(again.changes).toContainEqual({
       op: "upsert",
@@ -471,7 +483,7 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
     expect(ok(await browser("alice").get("/api/auth/me")).user.email).toBe("alice-new@example.test");
   });
 
-  if (version !== "v0.2.0") {
+  if (since("v0.3.0")) {
     const since030 = facts as unknown as typeof v030;
     const { studio, ssoIdentity } = since030;
     const person = (name: keyof typeof v030.cookies) => browser(name as Parameters<typeof browser>[0]);
@@ -533,8 +545,8 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
     });
   }
 
-  if (version === "v0.4.0") {
-    const { news } = v040;
+  if (since("v0.4.0")) {
+    const { news } = facts as unknown as typeof v040;
     const greta = () => browser("greta" as Parameters<typeof browser>[0]);
 
     it("reads imported pages, formatted text, rows and what steps copied as the release did", async () => {
@@ -670,6 +682,151 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
       );
       const { places } = ok(await greta().get(`/api/plugins/map/places?db=${news.places}`));
       expect(places).toMatchObject([{ title: "Leuchtturm", lat: 10.5, lng: 20.25 }]);
+    });
+  }
+
+  if (since("v0.5.0")) {
+    const { work, products, items, columns, views, readings, keys, orders, changes, published, ipad, ...kept } = (facts as unknown as typeof v050).news.items;
+    const url = `/api/databases/${work}`;
+    const { link } = columns;
+    const visitor = () => browser("visitor" as Parameters<typeof browser>[0]);
+    const read = async (row: string) =>
+      ok(await browser("admin").get(`${url}/rows/${row}`)).row as { id: string; values: Record<string, unknown>; keys?: Record<string, string> };
+    const change = async (row: string, body: object) => ok(await browser("admin").patch(`${url}/rows/${row}`, body));
+    const order = async (viewId: string) => (ok(await browser("admin").post(`${url}/query`, { viewId })).rows as { id: string }[]).map(({ id }) => id);
+    const found = async (key: string) =>
+      ok(await browser("admin").get(`/api/items/by-key/${key}`)).matches as { id: string; shown: string; current: boolean }[];
+    const recorded = () => changesOfDatabase(app.db, users.admin, work);
+
+    it("reads items as the release did: links of every kind, conditions, the customised page, options by project, and a guest's one item", async () => {
+      // The database, its linked view, the projects, the arrangement, 7 items, and one of them for the guest
+      expect(readings).toHaveLength(12);
+      for (const { reader, url, answer } of readings) expect(ok(await browser(reader as "admin").get(url)), `${reader} ${url}`).toMatchObject(answer);
+
+      const cells = async (row: string) => (await read(row)).values;
+      expect(await cells(items.header)).toMatchObject({ [link.parent]: [items.early], [link.blocks]: [items.wanderer], [link.duplicatedBy]: [items.copyOf] });
+      expect(await cells(items.early)).toMatchObject({ [link.children]: [items.header], [link.related]: [items.offline] });
+      expect(await cells(items.wanderer)).toMatchObject({ [link.blockedBy]: [items.header] });
+      expect(await cells(items.copyOf)).toMatchObject({ [link.duplicates]: [items.header] });
+      expect(await cells(items.offline)).toMatchObject({ [link.related]: [items.early, items.loose] });
+
+      const { version: saved, document } = ok(await browser("admin").get(`${url}/presentation`));
+      expect(saved).toBe(2);
+      expect(document.properties).toEqual({ [columns.severity]: { propertyId: columns.type, isAnyOf: ["bug"] } });
+      expect(document.layouts[0].tabs[0].main.map(({ id }: { id: string }) => id)).toEqual(["what", "body", "links"]);
+
+      const { properties } = ok(await browser("admin").get(`${url}/properties`)) as {
+        properties: { id: string; config: { options?: { id: string; when?: object }[] } }[];
+      };
+      const options = properties.find(({ id }) => id === columns.stage)!.config.options!;
+      const offered = (...isAnyOf: string[]) => ({ propertyId: columns.product, isAnyOf });
+      expect(Object.fromEntries(options.map(({ id, when }) => [id, when]))).toEqual({
+        open: undefined,
+        in_the_browser: offered(products.website),
+        in_testflight: offered(products.app),
+        in_print: offered(products.handbook, products.website),
+        finished: undefined,
+      });
+
+      // The guest has the item, and learns of nothing around it.
+      for (const hidden of [work, items.early, products.website, products.app])
+        expect((await visitor().get(`/api/pages/${hidden}`)).statusCode, hidden).toBe(404);
+      const seen = (await visitor().get(`${url}/rows/${items.header}`)).body;
+      for (const hidden of [items.early, products.app, "In TestFlight"]) expect(seen, hidden).not.toContain(hidden);
+      expect(ok(await visitor().get(`${url}/rows/${items.header}`)).role).toBe("editor");
+    });
+
+    it("shows the views as the release did: cards in the order made by hand, exact filters, this page and what is blocked", async () => {
+      expect(Object.keys(orders).sort()).toEqual(Object.keys(views).sort());
+      for (const [name, viewId] of Object.entries(views)) expect(await order(viewId), name).toEqual(orders[name as keyof typeof orders]);
+      expect(orders.board).toEqual([items.copyOf, items.early, items.header, items.wanderer, items.offline, items.loose, items.brought]);
+      expect(orders.blocked).toEqual([items.wanderer]);
+      expect([...orders.thisPage].sort()).toEqual([items.early, items.header, items.copyOf].sort());
+      const { database } = ok(await anon().get(`/api/public/${published.token}/databases/${work}`));
+      expect(database.views.map(({ id }: { id: string }) => id)).toEqual([views.board]);
+      expect(database).toMatchObject({ properties: published.properties, rows: published.rows });
+    });
+
+    it("keeps the record of changes, line by line", () => {
+      expect(changes.length).toBeGreaterThan(20);
+      expect(new Set(changes.map(({ source }) => source))).toEqual(new Set(["web", "column", "other_side", "automation", "api", "ipad", "unknown"]));
+      expect(recorded()).toEqual(changes);
+      expect(recordedSince(app.db, work)).toBe(kept.since);
+    });
+
+    it("finds items by their keys, former ones too, and gives no number a second time", async () => {
+      expect(Object.keys(keys)).toHaveLength(11);
+      for (const [key, match] of Object.entries(keys)) expect(await found(key), key).toMatchObject([match]);
+      expect(keys["WEB-3"]).toEqual({ id: items.wanderer, shown: "APP-14", current: false });
+      expect(keys["TASK-1"]).toEqual({ id: items.early, shown: "WEB-1", current: false });
+      const add = async (product?: string) => {
+        const { row } = ok(await browser("admin").post(`${url}/rows`, { title: "New", values: product ? { [columns.product]: [product] } : {} }));
+        return row.keys[columns.ref] as string;
+      };
+      // WEB-6 and APP-13 were deleted for good, and APP-15 is the newest of the app.
+      expect(await add(products.website)).toBe("WEB-7");
+      expect(await add(products.app)).toBe("APP-16");
+      expect(await add(products.handbook)).toBe("DOC-1");
+      expect(await add()).toBe("GEN-2");
+      const again = await browser("admin").post(`${url}/rows`, {
+        title: "Again",
+        values: { [columns.product]: [products.website] },
+        keys: { [columns.ref]: "WEB-3" },
+      });
+      expect([again.statusCode, again.json().error]).toEqual([409, "keys_refused"]);
+      // Back in its first project, it has its first key again.
+      await change(items.wanderer, { values: { [columns.product]: [products.website] } });
+      expect((await read(items.wanderer)).keys![columns.ref]).toBe("WEB-3");
+      expect(await found("APP-14")).toMatchObject([{ id: items.wanderer, shown: "WEB-3", current: false }]);
+    });
+
+    it("goes on with links, the order, the arrangement, the automation and the record", async () => {
+      const admin = browser("admin");
+      // Linked to an item in the trash, which comes back with its link.
+      expect((await read(items.copyOf)).values[link.related]).toBeNull();
+      ok(await admin.post(`/api/pages/${items.inTrash}/restore`));
+      expect((await read(items.copyOf)).values[link.related]).toEqual([items.inTrash]);
+      expect((await read(items.inTrash)).values[link.related]).toEqual([items.copyOf]);
+      // Its own older lines can be read again too.
+      const before = recorded();
+      expect(before.length).toBeGreaterThan(changes.length);
+      expect((await admin.patch(`${url}/rows/${items.early}`, { values: { [link.parent]: [items.header] } })).json().error).toBe("link_loop");
+
+      await change(items.brought, { before: items.offline });
+      const placed = (await order(views.board)).filter((id) => orders.board.includes(id));
+      expect(placed).toEqual([items.copyOf, items.early, items.header, items.wanderer, items.brought, items.offline, items.loose]);
+
+      const { document } = ok(await admin.get(`${url}/presentation`));
+      expect((await admin.put(`${url}/presentation`, { baseVersion: 1, document })).statusCode).toBe(409);
+      expect(ok(await admin.put(`${url}/presentation`, { baseVersion: 2, document }))).toEqual({ version: 3, document });
+
+      await change(items.offline, { values: { [columns.stage]: "finished" } });
+      await expect.poll(async () => (await read(items.offline)).values[columns.doneBy]).toBe("Boris");
+      const now = recorded();
+      expect(now.slice(0, before.length)).toEqual(before);
+      expect(now.slice(before.length)).toContainEqual(
+        expect.objectContaining({
+          rowId: items.offline,
+          source: "web",
+          actorId: users.admin,
+          cells: { [columns.stage]: ["in_testflight", "finished", expect.anything()] },
+        }),
+      );
+    });
+
+    it("continues an iPad's copy of the items, and makes a change that it sends again only once", async () => {
+      const copyOfItems = deviceDatabase(app, device("admin"));
+      const before = [recorded(), await order(views.board)];
+      const { incarnation } = facts.document;
+      const answer = ok(await anon().post(`${mobile}/commands`, { incarnation, commands: [ipad.command] }, device("admin")));
+      expect(answer.outcomes).toEqual(ipad.outcomes);
+      expect([recorded(), await order(views.board)]).toEqual(before);
+
+      const frames = new Map(ipad.frames.map(({ key, frame }) => [key, frame as unknown as MobileDatabaseFrame]));
+      let page = responsePage(await copyOfItems("changes", { databaseId: work }, ipad.cursor as MobileDatabaseCursor));
+      applyPage(frames, page);
+      while (page.more) applyPage(frames, (page = responsePage(await copyOfItems("changes", { databaseId: work }, page.cursor))));
+      expect(frames).toEqual((await collect(copyOfItems, { databaseId: work })).frames);
     });
   }
 

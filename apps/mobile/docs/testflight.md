@@ -1,9 +1,8 @@
 # TestFlight build on the Mac
 
 How TestFlight builds are made without GitHub Actions. The route dates from the first build (0.1.0, build 2,
-13 December 2026) and has been used for every build since, up to build 17, which carries 0.3.0 (26 December 2026). The
-release tags record which build carries a release: `pnpm release status` shows the last one, and App Store Connect has them
-all (see [Checking a build](#checking-a-build)).
+13 December 2026) and has been used for every build since. The release tags record which build carries a release:
+`pnpm release status` shows the last one, and App Store Connect has them all (see [Checking a build](#checking-a-build)).
 
 App Store Connect app `6846831630`, bundle `com.nibloft.app`, team `9S24SW2P8H`.
 
@@ -159,19 +158,26 @@ Store Connect's iris API, using `@expo/apple-utils` (a dependency of eas-cli) wi
 `Auth.loginAsync({ username }, { teamId })`, then `getRequestClient().get(url)`. Without a TTY, `loginAsync` needs the
 username passed in.
 
-When the saved session has expired, `loginAsync` signs in again with the password that EAS stored in the Mac's Keychain. For
-build 17 this needed no two-factor code. Apple may still ask for one, and then the account's owner has to be there.
+When the saved session has expired, `loginAsync` signs in again with the password that EAS stored in the Mac's Keychain.
+For builds 17 to 19 this needed no two-factor code. Apple may still ask for one, and then the account's owner has to be
+there. For build 19 the first attempt failed with "The first argument must be of type string or an instance of Buffer…
+Received undefined", and the same call worked about a minute later. If you see that error, try once more before looking
+for another cause.
 
 - Give the client full URLs, `https://appstoreconnect.apple.com/iris/v1/...`. A bare `/v1/...` path goes to
   `localhost:80`.
 - `GET /v1/builds?filter[app]=6846831630&sort=-uploadedDate` lists the builds with their `processingState`
-  (`PROCESSING`, then `VALID`).
+  (`PROCESSING`, then `VALID`). A new build can be missing from this list until Apple has finished processing it; until
+  then only its record in `buildUploads` shows it, as `PROCESSING`. Processing usually takes 2 to 9 minutes, but took
+  about 25 for build 19, so a long wait alone is not a fault.
 - `GET /v1/apps/6846831630/buildUploads` has each upload's errors and warnings, such as ITMS-90035. Every upload also
   leaves a record in `AWAITING_UPLOAD` without a date. Sorted by `-uploadedDate`, those come first and can fill the whole
   page: use a high `limit` and keep only the records that have an `uploadedDate`.
 - `GET /v1/builds/<id>/buildBetaDetail` gives the internal and external beta state (`IN_BETA_TESTING`,
   `READY_FOR_BETA_TESTING`); an include of it on the builds list can come back empty.
 - `GET /v1/betaGroups/<group id>/builds` lists a group's builds. `GET /v1/builds/<id>/betaGroups` is refused (403).
+- `POST /v1/betaGroups/<group id>/relationships/builds` with the body `{"data":[{"type":"builds","id":"<build id>"}]}`
+  adds a build to a group such as "Occasional builds". It answers 204; read the group back to confirm.
 
 Since build 6 Apple has warned with ITMS-90725 that from April 2027 uploads must be built with the iOS 27 SDK (Xcode 27).
 Until then the warning does not stop the build.

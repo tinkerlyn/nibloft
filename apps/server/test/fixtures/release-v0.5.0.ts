@@ -1,8 +1,12 @@
-// Makes the database in release-v0.4.0/ with the released server itself, through its own API. Kept to show what is in it and
-// to make the one of a later release. In a checkout of v0.4.0, copy this file to apps/server/test/fixtures/release.test.ts and
-// run `RELEASE_FIXTURE=/path/to/release-v0.4.0 pnpm vitest run fixtures/release.test` in apps/server. Every name and secret is made up.
+// Makes the database in release-v0.5.0/ with the released server itself, through its own API. Kept to show what is in it and
+// to make the one of a later release. In a checkout of v0.5.0, copy this file to apps/server/test/fixtures/release.test.ts and
+// run `RELEASE_FIXTURE=/path/to/release-v0.5.0 pnpm vitest run fixtures/release.test` in apps/server. Every name and secret is made up.
 // Then rename this file after the new release, and keep the older folders: release-upgrade.test.ts upgrades each of them. The scripts
-// that made those are this file as it was in the release after each: release-v0.2.0.ts in v0.3.0, and release-v0.3.0.ts in v0.4.0.
+// that made those are this file as it was in the release after each: release-v0.2.0.ts in v0.3.0, release-v0.3.0.ts in v0.4.0 and
+// release-v0.4.0.ts in v0.5.0.
+// Write into texts only what the release's own editors and importers write. Up to v0.4.0 this file linked the pages "Plan" and
+// "Plan details" with a node `pageMention`. Every release reads that name, but none ever wrote it: a link to a page is a `pageLink`.
+// So the editor shows "This version of Nibloft can't show this block" there, in those older databases alone.
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -22,6 +26,7 @@ import { currentStep, totpCode } from "../../src/auth/totp.js";
 import { writeContent, type ProseMirrorNode } from "../../src/collab.js";
 import { loadConfig } from "../../src/config.js";
 import { openDb } from "../../src/db/index.js";
+import { changesOfDatabase, recordedSince } from "../../src/row-change-log.js";
 import { recordSnapshot } from "../../src/history.js";
 import { configuredBackupDestinations } from "../../src/machine/configured-backup-destinations.js";
 import { s256 } from "../../src/oauth.js";
@@ -146,7 +151,7 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
   // Pages of every type
   const plan = await admin.createPage(team, "Plan");
   const child = await editor.createPage(team, "Plan details", plan);
-  const mention = (pageId: string): ProseMirrorNode => ({ type: "pageMention", attrs: { pageId } });
+  const linkTo = (pageId: string): ProseMirrorNode => ({ type: "pageLink", attrs: { pageId } });
   ok(await admin.put(`/api/pages/${plan}/content`, { content: doc(paragraph(text("First draft"))) }));
   recordSnapshot(app.db, plan, { content: doc(paragraph(text("First draft"))), authors: [id.admin!], force: true });
   const synced = ok(await admin.post(`/api/pages/${plan}/synced-blocks`, { content: [paragraph(text("Shared by two pages"))] })).id as string;
@@ -158,9 +163,9 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
     app.collab,
     app.db,
     plan,
-    doc(paragraph(text("Final version, see "), mention(child)), sharedBlock, { type: "taskList", content: [task] }, paragraph(reminder), paragraph(person)),
+    doc(paragraph(text("Final version, see "), linkTo(child)), sharedBlock, { type: "taskList", content: [task] }, paragraph(reminder), paragraph(person)),
   );
-  await writeContent(app.collab, app.db, child, doc(paragraph(text("Details for "), mention(plan)), sharedBlock));
+  await writeContent(app.collab, app.db, child, doc(paragraph(text("Details for "), linkTo(plan)), sharedBlock));
   const own = await alice.createPage(starter, "Alice's notes");
   ok(await alice.put(`/api/pages/${own}/content`, { markdown: "Only for *Alice*" }));
   const ownLeaver = await leaver.createPage(left, "Written before leaving");
@@ -526,6 +531,147 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
     }),
   ).automation.id as string;
 
+  // What 0.5.0 stores that 0.4.0 did not: an ID column that counts by project, with former keys, a key brought along and numbers
+  // whose items are gone; every kind of link; options and properties for some items only; a customised page; a board of projects
+  // with cards in an order made by hand; filters on exact rows; changes of rows by all kinds of writers.
+  const products = await database("Products");
+  const productKey = await property(products, { name: "Key", type: "text" });
+  const product = async (name: string, key: string) =>
+    ok(await admin.post(`/api/databases/${products}/rows`, { title: name, values: { [productKey]: key } })).row.id as string;
+  const [web2, app2, handbook] = [await product("Website", "web"), await product("Tablet app", "APP"), await product("Handbook", "DOC")];
+  const work = await database("Work items");
+  const workUrl = `/api/databases/${work}`;
+  const ref = await property(work, { name: "ID", type: "unique_id", config: { prefix: "TASK" } });
+  const ofProduct = await property(work, { name: "Product", type: "relation", config: { databaseId: products }, twoWay: true });
+  const sort = await property(work, { name: "Type", type: "select", config: { options: ["Bug", "Idea"].map((name) => option(name)) } });
+  const severity = await property(work, { name: "Severity", type: "select", config: { options: ["Low", "High"].map((name) => option(name)) } });
+  const owner = await property(work, { name: "Owner", type: "person" });
+  const size = await property(work, { name: "Size", type: "number" });
+  const doneBy = await property(work, { name: "Done by", type: "text" });
+  const item = async (title: string, values: object = {}, more: object = {}) =>
+    ok(await admin.post(`${workUrl}/rows`, { title, values, ...more })).row.id as string;
+  const change = async (client: Client, row: string, body: object) => ok(await client.patch(`${workUrl}/rows/${row}`, body));
+
+  // Two from when the column counted for all of them: TASK-1 becomes WEB-1, TASK-2 has no project and becomes GEN-1.
+  const early = await item("Sign in with a passkey", { [ofProduct]: [web2] });
+  const loose = await item("Tidy up the cellar");
+  ok(await admin.put(`${workUrl}/properties/${ref}/meaning`, { numberBy: { relationPropertyId: ofProduct, keyPropertyId: productKey, prefix: "GEN" } }));
+  ok(await admin.put(`${workUrl}/properties/${owner}/meaning`, { single: true }));
+  const offered = (...isAnyOf: string[]) => ({ when: { propertyId: ofProduct, isAnyOf } });
+  const stage = await property(work, {
+    name: "Stage",
+    type: "status",
+    config: {
+      options: [
+        option("Open", "todo"),
+        { ...option("In the browser", "in_progress"), ...offered(web2) },
+        { ...option("In TestFlight", "in_progress"), ...offered(app2) },
+        { ...option("In print", "in_progress"), ...offered(handbook, web2) },
+        option("Finished", "done"),
+      ],
+    },
+  });
+  const { properties: linkColumns } = ok(await admin.put(`${workUrl}/structure`, { subItems: true, dependencies: true, duplicates: true, related: true }));
+  const link = Object.fromEntries(
+    linkColumns.flatMap(({ id, config }: { id: string; config: { role?: string } }) => (config.role ? [[config.role, id]] : [])),
+  ) as Record<"parent" | "children" | "blockedBy" | "blocks" | "duplicates" | "duplicatedBy" | "related", string>;
+  expect(Object.keys(link)).toHaveLength(7);
+
+  const header = await item("The header jumps", { [ofProduct]: [web2], [sort]: "bug", [severity]: "high", [owner]: [id.alice], [link.parent]: [early] });
+  const wanderer = await item("Search is slow", { [ofProduct]: [web2], [sort]: "bug", [severity]: "low", [size]: 3, [link.blockedBy]: [header] });
+  const offline = await item("Draw without a connection", { [ofProduct]: [app2], [sort]: "idea", [size]: 8, [link.related]: [early, loose] });
+  const copyOf = await item("Header moves about", { [ofProduct]: [web2], [sort]: "bug", [link.duplicates]: [header] });
+  const brought = await item("Came with its key", { [ofProduct]: [app2] }, { keys: { [ref]: "APP-12" } });
+  const inTrash = await item("Not needed", { [ofProduct]: [web2] });
+  await change(admin, copyOf, { values: { [link.related]: [inTrash] } });
+  ok(await admin.delete(`/api/pages/${inTrash}`));
+  // The newest of the website and of the app, deleted for good: WEB-6 and APP-13 are never given out again.
+  for (const of of [web2, app2]) {
+    const gone = await item("Deleted for good", { [ofProduct]: [of] });
+    ok(await admin.delete(`/api/pages/${gone}`));
+    ok(await admin.delete(`/api/pages/${gone}/permanent`));
+  }
+  // From the website to the app: APP-14, and still found as WEB-3
+  await change(admin, wanderer, { values: { [ofProduct]: [app2] } });
+
+  const arrangement = (sections: object[]) => ({
+    format: 1,
+    layouts: [
+      {
+        id: "bugs",
+        name: "Bugs",
+        when: { propertyId: sort, isAnyOf: ["bug"] },
+        header: { icon: "beside", cover: false, pinned: [ref, stage] },
+        tabs: [{ id: "tab-1", name: "", main: sections, side: [{ id: "talk", kind: "comments", title: "", folded: true }] }],
+      },
+      { id: "others", name: "Everything else", tabs: [{ id: "tab-1", name: "", main: [{ id: "body", kind: "text", title: "", folded: false }], side: [] }] },
+    ],
+    properties: { [severity]: { propertyId: sort, isAnyOf: ["bug"] } },
+  });
+  const [facing, body, connected] = [
+    {
+      id: "what",
+      kind: "properties",
+      title: "What it is about",
+      folded: false,
+      items: [
+        { propertyId: severity, show: "always" },
+        { propertyId: owner, show: "filled" },
+        { propertyId: size, show: "never" },
+      ],
+    },
+    { id: "body", kind: "text", title: "", folded: false },
+    { id: "links", kind: "links", title: "Belongs together", folded: false },
+  ];
+  ok(await admin.put(`${workUrl}/presentation`, { baseVersion: 0, document: arrangement([body, facing]) }));
+  ok(await admin.put(`${workUrl}/presentation`, { baseVersion: 1, document: arrangement([facing, body, connected]) }));
+
+  const workView = async (name: string, type: string, config: object, owner?: object) => {
+    const made = ok(await admin.post(`${workUrl}/views`, { name, type, owner })).view.id as string;
+    ok(await admin.patch(`${workUrl}/views/${made}`, { config }));
+    return made;
+  };
+  const exactly = (...rowIds: string[]) => ({ propertyId: ofProduct, operator: "contains", rowIds });
+  const onWebsite = { pageId: web2, blockId: "work-1" };
+  const workBlock = { type: "databaseBlock", attrs: { pageId: work, linked: true, linkId: onWebsite.blockId } };
+  ok(await admin.put(`/api/pages/${web2}/content`, { content: doc(paragraph(text("Its items")), workBlock) }));
+  const workViews = {
+    board: await workView("By product", "board", { groupBy: ofProduct, relatedGroups: "all", groupOrder: [app2, handbook, web2] }),
+    exact: await workView("Website or app", "table", { filters: [exactly(web2, app2)], simpleFilters: [{ ...exactly(app2), operator: "not_contains" }] }),
+    blocked: await workView("Blocked", "list", { filters: [{ propertyId: "$blocked", operator: "checked" }] }),
+    bugs: await workView("Bugs", "table", { filters: [is(sort, "is", "bug")] }),
+    thisPage: await workView("Of this product", "table", { filters: [exactly("@page")] }, onWebsite),
+  };
+  // By hand: a card within its column, one before another, and one dropped into another column at its place
+  await change(admin, brought, { after: wanderer });
+  ok(await admin.post(`${workUrl}/rows/${offline}/move`, { before: wanderer }));
+  await change(admin, loose, { values: { [ofProduct]: [app2] }, after: wanderer });
+  await change(admin, copyOf, { after: null });
+
+  // Everyday changes, by several people and by an automation
+  ok(
+    await admin.post(`${workUrl}/automations`, {
+      name: "Say who finished it",
+      trigger: { type: "property_changed", propertyId: stage, to: "Finished" },
+      steps: [{ type: "update_row", values: { [doneBy]: "{{user}}" } }],
+    }),
+  );
+  await change(alice, header, { values: { [stage]: "in_the_browser", [size]: 2 } });
+  await change(editor, header, { title: "The header jumps on a phone", values: { [size]: null } });
+  await change(editor, early, { values: { [stage]: "finished", [owner]: [id.editor] } });
+  // An automation runs as whoever made it.
+  await expect.poll(async () => ok(await admin.get(`${workUrl}/rows/${early}`)).row.values[doneBy], { timeout: 60_000 }).toBe("Boris");
+  ok(await alice.delete(`/api/pages/${brought}`));
+  ok(await alice.post(`/api/pages/${brought}/restore`));
+
+  // A public link to the board alone, and a guest who has one item and nothing around it
+  const board = ok(await admin.put(`/api/pages/${work}/public-link`, { views: { [work]: [workViews.board] } })).link.token as string;
+  const visitorMail = "visitor@example.test";
+  const visitorInvite = ok(await admin.post(`/api/pages/${header}/guests`, { email: visitorMail, role: "editor" })).url.split("/invite/")[1] as string;
+  const visitor = new Client(elsewhere);
+  ok(await visitor.post(`/api/invitations/${visitorInvite}/accept`, { email: visitorMail, name: "Visitor", password: PASSWORD, locale: "en" }));
+  await change(visitor, header, { values: { [severity]: "low" } });
+
   // Embeds on a published page, one of a site the administrator allowed; features and plugins switched; the map's database in German
   const site = "https://charts.example.test";
   ok(await admin.patch("/api/admin/plugins/embed", { values: { allowedSites: `${site}/\nhttps://boards.example.test` } }));
@@ -581,6 +727,7 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
   const token = async (readOnly: boolean, workspaceIds: string[]) =>
     ok(await admin.post("/api/tokens", { name: "Script", workspaceIds, readOnly, expiresInDays: null })).token as string;
   const tokens = { write: await token(false, [team]), read: await token(true, [secret]) };
+  ok(await anon.request("PATCH", `${workUrl}/rows/${offline}`, { values: { [size]: 5 } }, bearer(tokens.write)));
 
   // A team made by an integration: its owner and members, who waits and who was removed, limits, groups, spaces and keys
   const machine = async (secret: string, method: string, url: string, body?: unknown, headers: Record<string, string> = {}) => {
@@ -779,6 +926,27 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
         adminAuth,
       ),
     );
+  // An iPad's copy of the items, and a change made there after it
+  let workCopy = ok(await anon.request("GET", `${mobile}/database/projection?databaseId=${work}`, undefined, adminAuth));
+  const copiedItems: { op: string; key: string; frame?: unknown }[] = [...workCopy.changes];
+  while (workCopy.more) {
+    const { generation, position } = workCopy.cursor;
+    workCopy = ok(
+      await anon.request("GET", `${mobile}/database/projection?${new URLSearchParams({ databaseId: work, generation, position })}`, undefined, adminAuth),
+    );
+    copiedItems.push(...workCopy.changes);
+  }
+  const { fields: offlineFields } = ok(await anon.request("GET", `${mobile}/commands/revisions?id=${offline}`, undefined, adminAuth));
+  const onIpad = {
+    id: uuidv7(),
+    type: "row.setCells",
+    dependsOn: [],
+    base: { [`p:${stage}`]: offlineFields[`p:${stage}`].revision },
+    payload: { id: offline, databaseId: work, values: { [stage]: "in_testflight" }, after: wanderer },
+  };
+  const { outcomes: ipadOutcomes } = ok(await anon.post(`${mobile}/commands`, { incarnation, commands: [onIpad] }, adminAuth));
+  expect(ipadOutcomes[0].outcome).toBe("applied");
+
   const command = { id: uuidv7(), type: "page.rename", payload: { id: child, title: "Renamed on the iPad" }, base: {}, dependsOn: [] };
   const revision = ok(await anon.request("GET", `${mobile}/commands/revisions?id=${child}`, undefined, adminAuth));
   const commands = { incarnation, commands: [{ ...command, base: { title: revision.fields.title.revision } }] };
@@ -806,7 +974,7 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
   const db = openDb(path.join(dataDir, "nibloft.db"));
   const again = await buildApp({ db, config, mailSender: async () => undefined });
   const cookies = Object.fromEntries(
-    Object.entries({ admin, alice, editor, reader, linked, disabled, leaver, guest, founder, mate, moved, applicant, greta }).map(([name, client]) => [
+    Object.entries({ admin, alice, editor, reader, linked, disabled, leaver, guest, founder, mate, moved, applicant, greta, visitor }).map(([name, client]) => [
       name,
       client.cookie,
     ]),
@@ -897,7 +1065,48 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
     answers,
     shown,
   };
+  // The items, their keys, their order and what was written down of their changes
+  const readings: { reader: string; url: string; answer: object }[] = [];
+  const items = { early, loose, header, wanderer, offline, copyOf, brought };
+  const noteAs = async (reader: "admin" | "visitor", url: string, pick: (answer: any) => object = (answer) => answer) =>
+    void readings.push({ reader, url, answer: pick(await read(reader, url)) });
+  for (const url of [workUrl, `${workUrl}?page=${onWebsite.pageId}&block=${onWebsite.blockId}`, `/api/databases/${products}`])
+    await noteAs("admin", url, ({ database: { properties, views, rows, related, people, presentation } }) => ({
+      database: { properties, views, rows, related, people, presentation },
+    }));
+  await noteAs("admin", `${workUrl}/presentation`);
+  // The columns are in the answers above.
+  for (const made of Object.values(items)) await noteAs("admin", `${workUrl}/rows/${made}`, ({ properties: _, ...rest }) => rest);
+  await noteAs("visitor", `${workUrl}/rows/${header}`);
+  const keys: Record<string, { id: string; shown: string; current: boolean }> = {};
+  for (const key of ["WEB-1", "TASK-1", "APP-15", "GEN-1", "TASK-2", "WEB-2", "APP-14", "WEB-3", "APP-1", "WEB-4", "APP-12"]) {
+    const { matches } = await read("admin", `/api/items/by-key/${key}`);
+    expect(matches, key).toHaveLength(1);
+    keys[key] = { id: matches[0].id, shown: matches[0].shown, current: matches[0].current };
+  }
+  const orders: Record<string, string[]> = {};
+  reads.cookie = cookies.admin!;
+  for (const [name, viewId] of Object.entries(workViews))
+    orders[name] = (ok(await reads.post(`${workUrl}/query`, { viewId })).rows as { id: string }[]).map((made) => made.id);
+  const changes = changesOfDatabase(db, id.admin!, work);
+  const published = ok(await new Client(again).get(`/api/public/${board}/databases/${work}`)).database;
+  const itemFacts = {
+    work,
+    products: { id: products, key: productKey, website: web2, app: app2, handbook },
+    items: { ...items, inTrash },
+    columns: { ref, product: ofProduct, type: sort, severity, owner, size, stage, doneBy, link },
+    views: workViews,
+    place: onWebsite,
+    readings,
+    keys,
+    orders,
+    changes,
+    since: recordedSince(db, work),
+    published: { token: board, properties: published.properties, rows: published.rows },
+    ipad: { cursor: workCopy.cursor, frames: copiedItems, command: onIpad, outcomes: ipadOutcomes },
+  };
   const news = {
+    items: itemFacts,
     imported,
     formatted,
     settled: settled.id,
@@ -933,7 +1142,11 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
   };
   const facts = {
     generatedAt: Date.now(),
-    users: { ...id, guest: db.$client.prepare("SELECT id FROM users WHERE email = ?").pluck().get(guestMail) },
+    users: {
+      ...id,
+      guest: db.$client.prepare("SELECT id FROM users WHERE email = ?").pluck().get(guestMail),
+      visitor: db.$client.prepare("SELECT id FROM users WHERE email = ?").pluck().get(visitorMail),
+    },
     spaces,
     pages: pagesMade,
     notebook,
