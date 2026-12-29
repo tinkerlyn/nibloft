@@ -3,11 +3,12 @@ import { linkedIds, linkedRowOf, LINK_SECTION } from "@nibloft/shared/link-kinds
 import { LINK_ROLES, type LinkRole } from "@nibloft/shared/property-meanings";
 import { MutationObserver, QueryClient } from "@tanstack/react-query";
 import { beforeEach, expect, it, vi } from "vitest";
-import type { CellProps } from "../src/database/Cell";
+import { Cell, type CellProps } from "../src/database/Cell";
 import { rowKey, type RowData } from "../src/database/hooks";
 import RelationPicker from "../src/database/RelationPicker";
 import { RowLinks } from "../src/database/RowLinks";
 import { ApiError } from "../src/lib/api";
+import { dialogs } from "../src/lib/screens";
 import { draw, forget, having } from "./hookedTree";
 import { change, click, find, findAll, must, text, type Item } from "./machineKeysTree";
 
@@ -19,6 +20,7 @@ const world = vi.hoisted(() => ({
   qc: null as unknown as import("@tanstack/react-query").QueryClient,
   asked: [] as string[],
   toasts: [] as string[],
+  online: true,
   get: (() => undefined) as (path: string) => unknown,
   patch: (() => undefined) as (path: string, body: any) => unknown,
   post: (() => undefined) as (databaseId: string, body: any) => unknown,
@@ -29,12 +31,9 @@ vi.mock("react", async (original) => {
     ...real,
     ...(await import("./hookedTree")).reactHooks,
     Suspense: real.Fragment,
-    lazy: (load: () => Promise<{ default: (props: object) => import("react").ReactNode }>) => {
-      let Loaded: ((props: object) => import("react").ReactNode) | undefined;
-      return function Lazy(props: object) {
-        if (!Loaded) void load().then((part) => (Loaded = part.default));
-        return Loaded ? real.createElement(Loaded, props) : null;
-      };
+    // As without a connection: what is loaded when it is first drawn takes the page with it.
+    lazy: () => () => {
+      throw new TypeError("Failed to fetch dynamically imported module");
     },
   };
 });
@@ -52,13 +51,21 @@ vi.mock("@tanstack/react-query", async (original) => ({
 vi.mock("../src/lib/api", async (original) => ({
   ...(await original<object>()),
   api: async (path: string) => (world.asked.push(path), world.get(path)),
+  useOnline: () => world.online,
   createRow: async (databaseId: string, body: unknown) => world.post(databaseId, body),
 }));
 vi.mock("../src/lib/offline", async (original) => ({
   ...(await original<object>()),
   sendOrQueue: async (path: string, body: unknown) => world.patch(path, body),
 }));
-vi.mock("../src/components/Toasts", () => ({ toastError: (error: Error) => void world.toasts.push(error.message) }));
+vi.mock("../src/components/Toasts", () => ({
+  toast: ({ text }: { text: string }) => void world.toasts.push(text),
+  toastError: (error: Error) => void world.toasts.push(error.message),
+}));
+vi.mock("../src/dialogs", async () => ({ LinkItem: (await import("../src/database/LinkItem")).LinkItem }));
+vi.mock("../src/lib/i18n", () => ({ setLocale: () => {} }));
+vi.mock("../src/lib/branding", () => ({}));
+vi.mock("../src/lib/session", () => ({ getSessionUser: () => null }));
 vi.mock("../src/components/ui", () => ({ Select: "select" }));
 vi.mock("../src/database/Popover", () => ({ Popover: ({ children }: { children: unknown }) => <aside>{children as string}</aside> }));
 vi.mock("../src/lib/icons", () => ({ RowGlyph: () => null, isTypedBody: () => false }));
@@ -118,8 +125,9 @@ const refusal = () => new ApiError(400, "link_loop", "That would make a circle."
 let items: Item[];
 let here: string;
 let locked: boolean;
+let template: boolean;
 const data = () => world.qc.getQueryData<RowData>(rowKey(here))!;
-const redraw = () => (items = draw(<RowLinks key={here} databaseId="db" data={data()} locked={locked} />));
+const redraw = () => (items = draw(<RowLinks key={here} databaseId="db" data={data()} locked={locked} template={template} />));
 /** Lets everything on its way arrive, and draws. */
 const settle = async () => {
   for (let i = 0; i < 6; i++) {
@@ -148,10 +156,18 @@ const search = async (words: string) => {
   change(field(), words);
   await settle();
 };
+const hit = (name: string, repeat = false) => field().props.onKeyDown({ key: name, repeat, preventDefault() {}, nativeEvent: {} });
 const key = async (name: string) => {
-  field().props.onKeyDown({ key: name, preventDefault() {}, nativeEvent: {} });
+  hit(name);
   await settle();
 };
+/** What Enter would take: a row, "new", or nothing. */
+const marked = () => {
+  const option = find(items, (el) => el.props.role === "option" && el.props["aria-selected"]);
+  expect(field().props["aria-activedescendant"]).toBe(option?.props.id);
+  return option && (option.props["data-target"] ?? "new");
+};
+const newItem = () => find(items, having("data-new-item"));
 const targets = () => findAll(items, having("data-target")).map((el) => el.props["data-target"] as string);
 const open = async (role: LinkRole) => {
   await press(labelled("Link item"));
@@ -169,10 +185,13 @@ const said = () => text(must(items, having("aria-live", "polite"), "said"));
 
 beforeEach(() => {
   vi.useFakeTimers();
+  vi.stubGlobal("window", new EventTarget());
   properties = all;
   rows = new Map();
   editable = true;
   locked = false;
+  template = false;
+  world.online = true;
   refuses = null;
   world.asked = [];
   world.toasts = [];
@@ -227,6 +246,9 @@ it.each([
   await visit("third");
   await open(role);
   await search("slow");
+  await key("ArrowDown");
+  if (marked() !== "other") await key("ArrowUp");
+  expect(marked()).toBe("other");
   await key("Enter");
   expect(Object.values(groups())).toEqual([["WEB-2Search is slowOpen"]]);
 });
@@ -243,17 +265,171 @@ it("offers neither the item itself nor what it is linked with, and finds nothing
   expect(world.asked.filter((path) => path === "/databases/db")).toEqual([]);
 });
 
-it("doesn't take Enter for what stood there before the search caught up", async () => {
+/** Types and presses Enter at once, before the search has begun. */
+const rush = async (words: string) => {
+  change(field(), words);
+  redraw();
+  hit("Enter");
+  redraw();
+  await settle();
+};
+
+it("acts on an Enter that came before the search had answered, but not on a row nobody has seen marked", async () => {
   await visit("me");
   await open("related");
-  change(field(), "WEB-3");
-  redraw();
-  field().props.onKeyDown({ key: "Enter", preventDefault() {}, nativeEvent: {} });
+  // A key says which one it is.
+  await rush("web-3");
+  expect([dialog(), ids(rows.get("me")!, "related")]).toEqual([undefined, ["third"]]);
+  // A part of a title doesn't: what it finds is marked, and takes an Enter of its own.
+  await open("related");
+  await rush("slow");
+  expect([marked(), rows.size, ids(rows.get("me")!, "related")]).toEqual(["other", 3, ["third"]]);
+  hit("Enter", true);
   await settle();
-  expect(rows.size).toBe(3);
-  expect(ids(rows.get("me")!, "related")).toEqual([]);
-  await key("Enter");
   expect(ids(rows.get("me")!, "related")).toEqual(["third"]);
+  await key("Enter");
+  expect(ids(rows.get("me")!, "related")).toEqual(["third", "other"]);
+  // The key of an item linked already is no title either.
+  await open("related");
+  await rush("WEB-3");
+  expect([!!dialog(), marked(), rows.size]).toEqual([true, undefined, 3]);
+  // Nothing found: a new one.
+  await rush("Write the docs");
+  expect([dialog(), rows.size, [...rows.values()].at(-1)!.title]).toEqual([undefined, 4, "Write the docs"]);
+});
+
+it("forgets such an Enter when somebody types on", async () => {
+  await visit("me");
+  await open("related");
+  change(field(), "Wri");
+  redraw();
+  hit("Enter");
+  redraw();
+  await search("Write the docs");
+  expect([!!dialog(), rows.size]).toEqual([true, 3]);
+});
+
+/** The kinds in which an item linked with this one leaves another. */
+const moving = [
+  ["children", "Search is slower"],
+  ["duplicatedBy", "Search is slower"],
+] as const;
+it.each(moving)("never takes an item from another one with Enter alone: %s", async (role, title) => {
+  write(rows.get("third")!, { [role]: ["other"] });
+  const stays = () => expect(ids(rows.get("third")!, role)).toEqual(["other"]);
+  await visit("me");
+  await open(role);
+  // Nothing typed, nothing marked.
+  expect([targets(), marked()]).toEqual([["other", "third"], undefined]);
+  await key("Enter");
+  expect(!!dialog()).toBe(true);
+  // Its key names an item, not a new one: it is found, and waits to be chosen.
+  await search("web-2");
+  expect([targets(), marked()]).toEqual([["other"], undefined]);
+  await key("Enter");
+  await rush("WEB-2");
+  expect([!!dialog(), rows.size]).toEqual([true, 3]);
+  stays();
+  // A title makes a new item, whatever it finds, and however fast Enter comes.
+  await search("slow");
+  expect([targets(), marked()]).toEqual([["other"], "new"]);
+  await key("Enter");
+  expect([rows.size, [...rows.values()].at(-1)!.title]).toEqual([4, "slow"]);
+  await open(role);
+  await rush(title.slice(0, -1));
+  expect([dialog(), rows.size]).toEqual([undefined, 5]);
+  stays();
+  // Chosen with the arrow keys it moves, and the dialog has said so.
+  await open(role);
+  await search("web-2");
+  expect(text(dialog()!)).toContain("moves here");
+  await key("ArrowDown");
+  expect(marked()).toBe("other");
+  await key("Enter");
+  expect(ids(rows.get("me")!, role)).toEqual(["new3", "new4", "other"]);
+});
+
+it("makes a new sub-item of a title and Enter from “Add a sub-item”, also when an item has such a title", async () => {
+  write(rows.get("me")!, { children: ["third"] });
+  await visit("me");
+  await press(labelled("Add a sub-item"));
+  await key("Enter");
+  expect([!!dialog(), rows.size]).toEqual([true, 3]);
+  await rush("Search is slow");
+  expect([dialog(), rows.size, ids(rows.get("me")!, "children")]).toEqual([undefined, 4, ["third", "new3"]]);
+  expect(ids(rows.get("other")!, "parent")).toEqual([]);
+});
+
+it("keeps what the arrow keys went to, whatever else is found meanwhile, and scrolls to it", async () => {
+  await visit("me");
+  await open("related");
+  const option = must(items, having("data-target", "other"), "other");
+  expect(marked()).toBeUndefined();
+  await key("ArrowUp");
+  expect(marked()).toBe("new");
+  await key("ArrowDown");
+  expect(marked()).toBe("other");
+  // As newer browsers do: an effect that hands this on takes the page away when the dialog closes.
+  const scrolled = vi.fn(async () => {});
+  must(items, having("data-target", "other"), "other").props.ref.current = { scrollIntoView: scrolled };
+  await key("ArrowDown");
+  expect([marked(), scrolled.mock.calls.length]).toEqual(["third", 1]);
+  // The pointer marks nothing.
+  expect(option.props.onMouseMove ?? option.props.onMouseEnter).toBeUndefined();
+});
+
+it("keeps “New item” out of the rows that scroll", async () => {
+  await visit("me");
+  await open("related");
+  const scrolling = must(items, (el) => /overflow-y-auto/.test(el.props.className ?? ""), "rows");
+  expect(findAll(scrolling.children, having("data-target")).length).toBe(2);
+  expect([!!find(scrolling.children, having("data-new-item")), !!newItem()]).toEqual([false, true]);
+});
+
+it("links a row template with rows, and offers no new item there", async () => {
+  template = true;
+  await visit("me");
+  await open("children");
+  expect(newItem()).toBeUndefined();
+  await rush("Something new");
+  expect([!!dialog(), rows.size]).toEqual([true, 3]);
+  await search("web-2");
+  await key("ArrowDown");
+  await key("Enter");
+  expect(ids(rows.get("me")!, "children")).toEqual(["other"]);
+});
+
+it("offers no new item without a connection, and says one thing when the rows aren't kept here", async () => {
+  world.online = false;
+  await visit("me");
+  await open("related");
+  expect([targets(), newItem()]).toEqual([["other", "third"], undefined]);
+  world.get = () => {
+    throw new ApiError(0, "offline", "Offline");
+  };
+  await search("Brand new");
+  const messages = findAll(dialog()!.children, (el) => el.tag === "p").map(text);
+  expect([messages, newItem()]).toEqual([["Related database unavailable."], undefined]);
+  await key("Enter");
+  expect(rows.size).toBe(3);
+});
+
+it("leaves the page as it is when the dialog can't be loaded, and loads it at the next click", async () => {
+  write(rows.get("me")!, { children: ["other"] });
+  await visit("me");
+  const before = groups();
+  const loaded = vi.spyOn(dialogs, "loaded").mockReturnValue(undefined);
+  const get = vi.spyOn(dialogs, "get").mockRejectedValue(new TypeError("Failed to fetch dynamically imported module"));
+  for (const button of ["Link item", "Add a sub-item"]) {
+    world.toasts = [];
+    await press(labelled(button));
+    expect([world.toasts, groups(), dialog()]).toEqual([["This screen couldn't be loaded. Check your connection and reload."], before, undefined]);
+    expect(labelled("Link item").props["aria-expanded"]).toBe(false);
+  }
+  loaded.mockRestore();
+  get.mockRestore();
+  await press(labelled("Link item"));
+  expect(dialog()).toBeDefined();
 });
 
 it("says why the server refuses a choice, and leaves the links and the dialog as they were", async () => {
@@ -309,6 +485,7 @@ it("puts a new sub-item after the last one", async () => {
   // From the group itself: the kind is known.
   await press(labelled("Add a sub-item"));
   await search("Next");
+  expect(marked()).toBe("new");
   await key("Enter");
   expect(post).toHaveBeenCalledWith("db", { title: "Next", values: { parent: ["me"] }, after: "other" });
   expect(Object.keys(groups())).toEqual(["Sub-items 1 of 2 done"]);
@@ -408,4 +585,24 @@ it("looks for the rows of a relation cell with the same search, and lists those 
   );
   expect(await cell()).toEqual(["WEB-1Login fails"]);
   expect(world.asked).toEqual(["/databases/db/rows/search?q=&row=r&column=items", "/databases/db/rows/search?q=web-1&row=r&column=items"]);
+});
+
+it("opens the list of a relation cell without loading anything first", async () => {
+  world.qc = new QueryClient();
+  forget();
+  const related = { other: { title: "Search is slow", icon: null, databaseId: "db", keys: { key: "WEB-2" } } };
+  const props = {
+    prop: column("items", "relation", { databaseId: "db" }),
+    value: ["other"],
+    rowId: "r",
+    databaseId: "notes",
+    related,
+    people: {},
+    editable: true,
+  };
+  const cell = () => (items = draw(<Cell {...(props as unknown as CellProps)} onChange={() => {}} />));
+  cell();
+  must(items, having("role", "gridcell"), "cell").props.onClick();
+  cell();
+  expect(findAll(items, having("role", "option")).map(text)).toEqual(["WEB-2Search is slow"]);
 });

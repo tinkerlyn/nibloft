@@ -110,15 +110,19 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   const focusMoved = useRef(false);
   const cancelTitleSave = useRef(() => {});
   const pendingTitle = useRef<{ owner: string; stamp: string; value: string } | undefined>(undefined);
-  useLayoutEffect(() => subscribeAuthorizationFence(() => {
-    cancelTitleSave.current();
-    const pending = pendingTitle.current;
-    pendingTitle.current = undefined;
-    if (!pending) return;
-    parkPageEdit(pending.owner, `/pages/${page.id}`, { title: pending.value });
-    // Kept for the unlock: the field, still open on a locked page, follows the stored title again.
-    titleSettled(pending.value, false);
-  }, page.id), [page.id, titleSettled]);
+  useLayoutEffect(
+    () =>
+      subscribeAuthorizationFence(() => {
+        cancelTitleSave.current();
+        const pending = pendingTitle.current;
+        pendingTitle.current = undefined;
+        if (!pending) return;
+        parkPageEdit(pending.owner, `/pages/${page.id}`, { title: pending.value });
+        // Kept for the unlock: the field, still open on a locked page, follows the stored title again.
+        titleSettled(pending.value, false);
+      }, page.id),
+    [page.id, titleSettled],
+  );
   const threads = useComments(page.id);
   const openThreads = (threads.data ?? []).filter((th) => !th.resolvedAt).length;
   const typeLabel = pageTypeLabel(page.pageType);
@@ -249,8 +253,10 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
       "page:copy-link": actions.copyLink,
       "page:print": print,
     };
-    return surfacePalette(t, page, { starred: actions.starred, focus, original: !!original })
-      .map((action) => ({ ...action, run: run[action.id as keyof typeof run] }));
+    return surfacePalette(t, page, { starred: actions.starred, focus, original: !!original }).map((action) => ({
+      ...action,
+      run: run[action.id as keyof typeof run],
+    }));
   });
 
   const actionClass = "size-8 !p-0";
@@ -404,7 +410,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
                   ))}
                 </div>
                 {page.kind === "row" && page.parentId && (
-                  <RowProperties databaseId={page.parentId} rowId={page.id} locked={page.locked} view={page.propertiesView} />
+                  <RowProperties databaseId={page.parentId} rowId={page.id} locked={page.locked} view={page.propertiesView} template={page.template} />
                 )}
                 <Backlinks pageId={page.id} compact />
               </div>

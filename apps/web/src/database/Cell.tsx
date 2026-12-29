@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Check, FileText, Paperclip, Upload, X } from "lucide-react";
@@ -30,6 +30,8 @@ import { DatabasePluginWorkspace } from "../plugins/resourceScope";
 import { formatCalc, formatDate, formatDateString, formatNumber, numberFormatOf, parseNumberInput } from "./format";
 import { pageTitle } from "../lib/tree";
 import { OptionChip, OptionPicker } from "./OptionPicker";
+// Not loaded when it is first opened: without a connection it could not be, and the page around the cell would go with it.
+import RelationPicker from "./RelationPicker";
 import { Popover } from "./Popover";
 import { ButtonAction } from "../buttons/ButtonAction";
 import { pluginCell } from "../plugins/PluginCell";
@@ -38,8 +40,6 @@ import { rowKeyText, type RowKeys } from "@nibloft/shared/row-keys";
 import { RowGlyph } from "../lib/icons";
 import { isPdfFile, readerPath } from "../lib/reader";
 import { fileCellUploadTarget } from "./file-cell-upload";
-
-const RelationPicker = lazy(() => import("./RelationPicker"));
 
 export interface CellProps {
   prop: DatabaseProperty;
@@ -143,8 +143,15 @@ export function Cell(props: CellProps) {
 function PluginColumnCell({ props, canEdit }: { props: CellProps; canEdit: boolean }) {
   const workspaceId = useContext(DatabasePluginWorkspace);
   useAppPluginsVersion();
-  return pluginCell(props.prop, { value: props.value, editable: canEdit, variant: props.variant ?? "table", onChange: props.onChange }, workspaceId, props.databaseId, props.rowId) ??
-    <OrdinaryCell props={props} />;
+  return (
+    pluginCell(
+      props.prop,
+      { value: props.value, editable: canEdit, variant: props.variant ?? "table", onChange: props.onChange },
+      workspaceId,
+      props.databaseId,
+      props.rowId,
+    ) ?? <OrdinaryCell props={props} />
+  );
 }
 
 function OrdinaryCell({ props }: { props: CellProps }) {
@@ -359,7 +366,13 @@ function Display(props: CellProps) {
  * A file of a file cell: a PDF opens in the reader (in the app), anything else in a new tab. `href` is the file's
  * address elsewhere (a public link), where it is always opened as it is.
  */
-function FileLink({ file, rowId, href, onClick, ...rest }: { file: FileValue; rowId: string; href?: string } & Omit<React.AnchorHTMLAttributes<HTMLAnchorElement>, "href">) {
+function FileLink({
+  file,
+  rowId,
+  href,
+  onClick,
+  ...rest
+}: { file: FileValue; rowId: string; href?: string } & Omit<React.AnchorHTMLAttributes<HTMLAnchorElement>, "href">) {
   const guards = href ? undefined : contentLinkEvents(captureContentAccess(rowId));
   const props = {
     ...rest,
@@ -383,14 +396,19 @@ function InlineEditor({ prop, value, rowId, databaseId, onChange, onDone }: Cell
   useEffect(() => {
     const owner = getSessionUser()?.id;
     if (!databaseId || !owner) return;
-    return subscribeAuthorizationFence(() => {
-      const current = draft.current;
-      if (current === undefined || current === initial) return;
-      const next = isNumber ? parseNumberInput(current) : prop.type === "title" ? current : current.trim() || null;
-      if (typeof next === "number" && Number.isNaN(next)) return;
-      draft.current = undefined;
-      parkPageEdit(owner, `/databases/${databaseId}/rows/${rowId}`, { values: { [prop.id]: next } });
-    }, databaseId, rowId, openPage);
+    return subscribeAuthorizationFence(
+      () => {
+        const current = draft.current;
+        if (current === undefined || current === initial) return;
+        const next = isNumber ? parseNumberInput(current) : prop.type === "title" ? current : current.trim() || null;
+        if (typeof next === "number" && Number.isNaN(next)) return;
+        draft.current = undefined;
+        parkPageEdit(owner, `/databases/${databaseId}/rows/${rowId}`, { values: { [prop.id]: next } });
+      },
+      databaseId,
+      rowId,
+      openPage,
+    );
   }, [databaseId, initial, isNumber, openPage, prop.id, prop.type, rowId]);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => input.current?.focus(), []);
@@ -453,13 +471,9 @@ function PopupEditor(props: CellProps) {
       />
     );
   }
-  if (prop.type === "relation")
-    return (
-      <Suspense fallback={<div className="h-10" />}>
-        <RelationPicker {...props} />
-      </Suspense>
-    );
-  if (prop.type === "person") return <PersonPicker one={holdsOne(prop)} selected={(value as string[] | null) ?? []} onChange={(ids) => onChange(ids.length ? ids : null)} />;
+  if (prop.type === "relation") return <RelationPicker {...props} />;
+  if (prop.type === "person")
+    return <PersonPicker one={holdsOne(prop)} selected={(value as string[] | null) ?? []} onChange={(ids) => onChange(ids.length ? ids : null)} />;
   if (prop.type === "file") return <FileEditor {...props} />;
   if (prop.type === "date") return <DateEditor {...props} />;
   return null;
@@ -603,7 +617,15 @@ function PersonChips({ ids, people }: { ids: string[]; people: Record<string, st
   );
 }
 
-function PersonPicker({ selected, one, onChange }: { selected: string[]; /** Picking someone replaces the person there. */ one: boolean; onChange: (ids: string[]) => void }) {
+function PersonPicker({
+  selected,
+  one,
+  onChange,
+}: {
+  selected: string[];
+  /** Picking someone replaces the person there. */ one: boolean;
+  onChange: (ids: string[]) => void;
+}) {
   const users = useUserDirectory();
   return (
     <div className="max-h-64 overflow-y-auto">
@@ -637,10 +659,16 @@ function FileEditor({ value, rowId, databaseId, prop, editable, onChange }: Cell
   }, []);
   const uploadTarget = useCallback(
     () =>
-      fileCellUploadTarget(databaseId, rowId, prop.id, () => mounted.current, () => {
-        void qc.invalidateQueries({ queryKey: ["database", databaseId] });
-        void qc.invalidateQueries({ queryKey: ["database-row", rowId] });
-      }),
+      fileCellUploadTarget(
+        databaseId,
+        rowId,
+        prop.id,
+        () => mounted.current,
+        () => {
+          void qc.invalidateQueries({ queryKey: ["database", databaseId] });
+          void qc.invalidateQueries({ queryKey: ["database-row", rowId] });
+        },
+      ),
     [databaseId, prop.id, qc, rowId],
   );
   const recovery = useUploadRecovery(rowId, editable && !!databaseId, prop.id, databaseId, uploadTarget);

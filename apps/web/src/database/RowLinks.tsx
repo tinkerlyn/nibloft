@@ -1,18 +1,17 @@
-import { lazy, Suspense, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Ban, Check, Plus, X } from "lucide-react";
 import { MAX_LINKED_ROWS, statusGroupOf, subItemProps, t } from "@nibloft/shared";
 import { closingOptions, linkedRowOf, linkGroups, newLinkedValues, statusColumn, type LinkedRow, type LinkGroup } from "@nibloft/shared/link-kinds";
 import { holdsOne, type LinkRole } from "@nibloft/shared/property-meanings";
+import { LinkItem } from "../components/LateDialogs";
 import { createRow } from "../lib/api";
 import { isTypedBody, RowGlyph } from "../lib/icons";
 import { pageTitle } from "../lib/tree";
 import { keyedTitle } from "./blocked";
 import { cellMutation, dbKey, nameChosen, rowKey, type RowData } from "./hooks";
 import { OptionChip } from "./OptionPicker";
-
-const LinkItem = lazy(() => import("./LinkItem"));
 
 /** What the link dialog does once somebody has chosen. It stays open when the server refuses, which says why. */
 export interface LinkActions {
@@ -23,9 +22,9 @@ export interface LinkActions {
 /**
  * The section "Links" of an item: one group for each kind of link that has some, and "Link item". Only in databases where a
  * kind is switched on. It shows what the server sent beside the row (`RowLinks`), and says nothing of links to items that
- * this person can't read.
+ * this person can't read. A row template can be linked with rows, but no new row with it: the server knows it as no row.
  */
-export function RowLinks({ databaseId, data, locked }: { databaseId: string; data: RowData; locked: boolean }) {
+export function RowLinks({ databaseId, data, locked, template = false }: { databaseId: string; data: RowData; locked: boolean; template?: boolean }) {
   const qc = useQueryClient();
   const { mutateAsync: write } = useMutation(cellMutation(qc, databaseId));
   const [open, setOpen] = useState<{ role: LinkRole | null; from: HTMLElement } | null>(null);
@@ -151,20 +150,19 @@ export function RowLinks({ databaseId, data, locked }: { databaseId: string; dat
         </Group>
       ))}
       {open && (
-        <Suspense fallback={null}>
-          <LinkItem
-            databaseId={databaseId}
-            rowId={row.id}
-            groups={groups}
-            first={open.role}
-            anchor={open.from}
-            // Offered while the item isn't done already.
-            closing={statusGroupOf(statusOf(data)) === "done" ? [] : closingOptions(properties)}
-            limit={MAX_LINKED_ROWS}
-            actions={actions}
-            onClose={close}
-          />
-        </Suspense>
+        <LinkItem
+          databaseId={databaseId}
+          rowId={row.id}
+          groups={groups}
+          first={open.role}
+          anchor={open.from}
+          // Offered while the item isn't done already.
+          closing={statusGroupOf(statusOf(data)) === "done" ? [] : closingOptions(properties)}
+          limit={MAX_LINKED_ROWS}
+          creates={!template}
+          actions={actions}
+          onClose={close}
+        />
       )}
     </section>
   );

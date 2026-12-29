@@ -3,7 +3,7 @@ import { arrangedSections } from "@nibloft/shared/arrange-page";
 import { presentationDocumentSchema, type PresentationDocument, type PresentationState } from "@nibloft/shared/presentation";
 import type { ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
-import ArrangePage from "../src/database/ArrangePage";
+import { ArrangePage } from "../src/database/ArrangePage";
 import { ApiError } from "../src/lib/api";
 import { draw, forget, having } from "./hookedTree";
 import { button, find, findAll, must, text, type Item } from "./machineKeysTree";

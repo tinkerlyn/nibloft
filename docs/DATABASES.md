@@ -17,9 +17,14 @@ themselves aren't listed among the properties; tables show them as before.
 - **Link item** asks for the kind, then finds a row by its key (`WEB-12`) or a part of its title, twenty at a time. The
   row itself and those it is already linked with in that kind aren't offered. If a link breaks a rule, such as a loop, Nibloft
   says why and changes nothing.
+- With the keyboard, Enter takes what is marked: the item with the key you typed, else the first one found, else a new
+  item. For **Sub-item** and **Duplicated by**, where a linked item leaves its previous parent or original, Enter after a
+  title always makes a new item; to move an existing one, go to it with the arrow keys or click it.
 - **New item** makes a row with the title you typed and links it at once. It gets the project of the row you are on, if
   the ID column numbers by project, and so its key. If the link is refused, no row is made. In a database whose IDs aren't
-  numbered by a project, the new row has only its title, the link and what the default template gives.
+  numbered by a project, the new row has only its title, the link and what the default template gives. It needs the
+  connection to the server, and isn't offered on the page of a row template. Existing rows can be linked in both cases;
+  a link made offline is sent later.
 - For **Duplicates**, you can set the status of the row you are on as well, to one of the category "done". Unless you
   choose one, it stays as it is.
 - People who can only read the database see the links without a way to change them. Links to rows that you can't open
@@ -34,8 +39,8 @@ them that is done, such as `1/3`. A row counts as done when its first status col
 without a status column, when its first checkbox is checked.
 
 - To make a row a sub-item, pick its parent in the "Parent item" cell, or add rows to a parent's "Sub-items" cell.
-  "Add a sub-item" in the row menu (right click or ⋮⋮) creates one directly; on the row's page it asks for a title, or
-  for an existing row.
+  "Add a sub-item" in the row menu (right click or ⋮⋮) creates one directly; on the row's page, type a title
+  and press Enter, or choose an existing row.
 - A row has one parent at most: given as the sub-item of another row, it leaves its previous parent. A row can't be
   placed inside its own sub-items.
 - With filters, a matching sub-item keeps its parents visible, greyed out, so you see where it belongs. Sorts apply

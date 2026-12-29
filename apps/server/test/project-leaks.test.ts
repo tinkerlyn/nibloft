@@ -726,6 +726,34 @@ describe.each([
       }
     });
 
+    it("have no key from an ID column that the reader isn't sent, nor does the search find them by it", async () => {
+      const { page, column, document, client } = tracker;
+      if (!on) return;
+      const url = `/api/databases/${page.items}/presentation`;
+      const save = async (next: unknown) => ok(await client.O.put(url, { baseVersion: ok(await client.O.get(url)).version, document: next }));
+      const { row } = ok(await tracker.rowOf("G", page.plain));
+      const key = row.keys[column.id] as string;
+      const byKey = async (account: Account) => ok(await toLink(account, page.inB, column.children, key)).rows.map(({ id }: { id: string }) => id);
+      expect(await byKey("G")).toEqual([page.plain]);
+      // The numbers are for the items of B, which none of them can read.
+      await save({ ...document, properties: { ...document.properties, [column.id]: { propertyId: column.project, isAnyOf: [page.b] } } });
+      try {
+        for (const account of ["G", "E", "V", "H"] as const) {
+          const { links, properties } = ok(await tracker.rowOf(account, page.inA));
+          expect(properties.map(({ id }: { id: string }) => id)).not.toContain(column.id);
+          expect(links.rows, account).toEqual([{ id: page.plain, title: "Plain item", icon: null, pageType: "document", done: null }]);
+          const { rows } = ok(await toLink(account, page.inB, column.children));
+          expect(rows.length).toBeGreaterThan(0);
+          for (const found of rows) expect(found, account).not.toHaveProperty("key");
+          expect(await byKey(account), account).toEqual([]);
+        }
+        const { links } = ok(await client.O.get(`/api/databases/${page.items}/rows/${page.inA}`));
+        expect(links.rows.find(({ id }: { id: string }) => id === page.plain).key).toBe(key);
+      } finally {
+        await save(document);
+      }
+    });
+
     it("are looked for among the readable ones, whatever row and column are asked for", async () => {
       const { page, column } = tracker;
       const found = async (account: Account, ...asked: [row: string, column?: string, q?: string]) => {
@@ -852,7 +880,8 @@ describe.each([
   });
 
   describe(line("Groups of a board"), () => {
-    const ask = (account: Account, id: string, property: string) => searched(tracker, account).get(`/api/databases/${id}/groups?${new URLSearchParams({ property })}`);
+    const ask = (account: Account, id: string, property: string) =>
+      searched(tracker, account).get(`/api/databases/${id}/groups?${new URLSearchParams({ property })}`);
     const columnOf = async (name: string) => byName(ok(await tracker.client.O.get(`/api/databases/${tracker.page.items}/properties`)).properties, name)!.id;
 
     it("are the readable projects, and the database is unknown to who doesn't have it", async () => {

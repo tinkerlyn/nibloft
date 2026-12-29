@@ -44,11 +44,14 @@ export function RowProperties({
   rowId,
   locked = false,
   view = "all",
+  template = false,
 }: {
   databaseId: string;
   rowId: string;
   locked?: boolean;
   view?: PropertiesView;
+  /** A row template of the database, not one of its rows. */
+  template?: boolean;
 }) {
   const qc = useQueryClient();
   const workspaceId = usePluginResourceWorkspace(databaseId, true);
@@ -173,7 +176,7 @@ export function RowProperties({
         <HiddenProperties count={hidden.length} open={opened === rowId} onToggle={() => setOpened(opened === rowId ? null : rowId)}>
           {hidden.map((p) => line(p, true))}
         </HiddenProperties>
-        {showsLinks && <RowLinks key={rowId} databaseId={databaseId} data={data} locked={locked} />}
+        {showsLinks && <RowLinks key={rowId} databaseId={databaseId} data={data} locked={locked} template={template} />}
       </div>
     </DatabasePluginWorkspace.Provider>
   );

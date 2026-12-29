@@ -60,7 +60,7 @@ const note = "text-xs text-neutral-500";
  * "Customise page": the order, sections and conditions on the pages of all rows of a database, for people who may change its
  * structure. Everything stays here until it is saved, as one document. Its steps are `arrange-page` in packages/shared.
  */
-export default function ArrangePage({ databaseId, onClose }: { databaseId: string; onClose: () => void }) {
+export function ArrangePage({ databaseId, onClose }: { databaseId: string; onClose: () => void }) {
   const database = useDatabase(databaseId);
   // Comes with the database, and again whenever somebody saves another one.
   const state = useQuery(wholePresentation(databaseId)).data;

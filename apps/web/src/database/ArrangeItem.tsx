@@ -1,12 +1,11 @@
-import { lazy, Suspense, useState } from "react";
+import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LayoutList } from "lucide-react";
 import { atLeast, t, type PageDetail } from "@nibloft/shared";
+import { ArrangePage } from "../components/LateDialogs";
 import { PageMenuItem } from "../components/PageMenu";
 import { pageQuery } from "../lib/queries";
 import { presentationKey } from "./presentation";
-
-const ArrangePage = lazy(() => import("./ArrangePage"));
 
 /** "Customise page" in the menu of a row's page, for those who may, and the dialog it opens, which outlives the menu. */
 export function useArrangePage(page: PageDetail, closeMenu: () => void) {
@@ -23,11 +22,7 @@ export function useArrangePage(page: PageDetail, closeMenu: () => void) {
         }}
       />
     ),
-    dialog: arranging && (
-      <Suspense fallback={null}>
-        <ArrangePage databaseId={arranging} onClose={() => setArranging(null)} />
-      </Suspense>
-    ),
+    dialog: arranging && <ArrangePage databaseId={arranging} onClose={() => setArranging(null)} />,
   };
 }
 
