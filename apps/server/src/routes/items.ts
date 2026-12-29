@@ -4,9 +4,9 @@ import { parseItemKey, type KeyMatch } from "@nibloft/shared/row-keys";
 import { eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { pages } from "../db/schema.js";
-import { notFound, parseBody, requireUser } from "../http.js";
+import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { contentBudget } from "../mobile/parity/content-admin/requests.js";
-import { findByKey, itemOfKey } from "../key-lookup.js";
+import { findByKey, itemsOfKeys } from "../key-lookup.js";
 import { itemMarks } from "../item-links.js";
 import { pageMeta, toSummary } from "../pages.js";
 import { databaseAccess, getPageChains, pageRolesFromChains } from "../permissions.js";
@@ -21,15 +21,20 @@ const keysQuery = z.object({
 export const itemRoutes: FastifyPluginAsync = async (app) => {
   const { db } = app;
 
+  // Each key typed in a text is one request, a long list pasted one for each 50.
+  const keysLimit = app.rateLimit({
+    max: 120,
+    timeWindow: "1 minute",
+    keyGenerator: (req) => requireUser(req).id,
+    errorResponseBuilder: () => new HttpError(429, "too_many_requests", t("error.tooManyRequests")),
+  });
+
   // The items that keys written in a text name, to make links of them: those that name one item for the person who asks.
   // Of any other key nothing is said, whether it is one of nothing, of several items or of one they can't read.
-  app.get("/by-keys", async (req): Promise<{ items: KeyedItem[] }> => {
+  app.get("/by-keys", { preHandler: keysLimit }, async (req): Promise<{ items: KeyedItem[] }> => {
     const user = requireUser(req);
     const { keys } = parseBody(keysQuery, req.query);
-    const found = keys.flatMap((asked) => {
-      const id = itemOfKey(db, user.id, asked);
-      return id ? [{ asked, id }] : [];
-    });
+    const found = [...itemsOfKeys(db, user.id, keys)].map(([asked, id]) => ({ asked, id }));
     if (!found.length) return { items: [] };
     const ids = found.map(({ id }) => id);
     const summaries = new Map(

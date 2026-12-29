@@ -89,10 +89,17 @@ interface Turned {
   keys: string[];
 }
 
+interface Place {
+  key: string;
+  anchor: RelativePosition | null;
+}
+
 interface KeyLinkStorage {
   turned: Turned[];
+  /** Asked for, with no answer yet. */
+  waiting: Set<Place[]>;
   /** Turned back into text, and where. */
-  kept: { key: string; anchor: RelativePosition | null }[];
+  kept: Place[];
   /** The text before the last change that came from Yjs: an undo, or somebody else's. */
   before: PMNode | null;
   release?: () => void;
@@ -111,7 +118,7 @@ export const KeyLinks = Extension.create<KeyLinkOptions, KeyLinkStorage>({
     return { pageId: "", find: async () => [], onFound: () => {} };
   },
   addStorage() {
-    return { turned: [], kept: [], before: null };
+    return { turned: [], waiting: new Set(), kept: [], before: null };
   },
   onTransaction({ editor, transaction: tr }) {
     if (tr.getMeta(ySyncPluginKey)?.isChangeOrigin) {
@@ -125,17 +132,24 @@ export const KeyLinks = Extension.create<KeyLinkOptions, KeyLinkStorage>({
     if (!written.length) return;
     const places = written.map(({ key, from }) => ({ key, anchor: anchorAt(editor.state, from) }));
     const keys = [...new Set(places.map(({ key }) => key))];
+    const { waiting } = this.storage;
+    waiting.add(places);
+    let answers = Math.ceil(keys.length / LINK_LOOKUP_MAX);
+    const answered = () => void (--answers || waiting.delete(places));
     for (let i = 0; i < keys.length; i += LINK_LOOKUP_MAX) {
       const asked = keys.slice(i, i + LINK_LOOKUP_MAX);
       this.options.find(asked).then(
         (items) => {
           const found = new Map(items.filter(({ page }) => page.id !== this.options.pageId).map((item) => [item.asked, item]));
-          if (!found.size) return;
+          if (!found.size) return answered();
           this.options.onFound([...found.values()]);
-          whenComposed(editor, () => turn(editor, this.storage, places, found));
+          whenComposed(editor, () => {
+            turn(editor, this.storage, places, found);
+            answered();
+          });
         },
         // Offline, or refused: it stays text.
-        () => {},
+        answered,
       );
     }
   },
@@ -164,7 +178,7 @@ function whenComposed(editor: Editor, run: () => void) {
   editor.view.dom.addEventListener("compositionend", () => setTimeout(() => whenComposed(editor, run), 50), { once: true });
 }
 
-function turn(editor: Editor, storage: KeyLinkStorage, places: { key: string; anchor: RelativePosition | null }[], found: Map<string, KeyedItem>) {
+function turn(editor: Editor, storage: KeyLinkStorage, places: Place[], found: Map<string, KeyedItem>) {
   if (editor.isDestroyed || !editor.isEditable) return;
   const { state } = editor;
   const link = state.schema.nodes.pageLink!;
@@ -186,7 +200,10 @@ function turn(editor: Editor, storage: KeyLinkStorage, places: { key: string; an
   if (!keys.length) return;
   const undo = undoOf(editor);
   undo?.stopCapturing();
+  // A link splits the text in Yjs: what comes after it is written anew, and the anchors there are lost.
+  const others = [...storage.kept, ...[...storage.waiting].flat()].map((place) => ({ place, at: placeOf(state, place.anchor) }));
   editor.view.dispatch(tr.setMeta("preventAutolink", true).setMeta(NOT_AN_EDIT, true));
+  for (const { place, at } of others) if (at !== null) place.anchor = anchorAt(editor.state, tr.mapping.map(at));
   undo?.stopCapturing();
   if (!undo) return;
   storage.turned = [...storage.turned.slice(-49), { step: undo.undoStack.at(-1), keys }];

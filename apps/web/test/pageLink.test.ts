@@ -91,6 +91,11 @@ describe("page and database row mentions on the clipboard", () => {
       return JSON.stringify((node.type.spec.toDOM!(node) as unknown as unknown[]).slice(2));
     };
     expect(shown("row-1")).toMatch(/"WEB-12".*"Fix login".*page-link-in_progress.*"In progress"/);
+    // An older version, of a page whose text has the link today as well: the key once, in what is copied too.
+    const older = getSchema([StarterKit, PageLink.configure({ titleFor: () => "WEB-12 Fix login", items: { "row-1": { key: "WEB-12", status } } })]);
+    const node = older.node("pageLink", { pageId: "row-1", title: "Fix login" });
+    expect(JSON.stringify(node.type.spec.toDOM!(node)).match(/WEB-12/g)).toHaveLength(1);
+    expect(copy("row-1", "Fix login", older).plain).toBe("WEB-12 Fix login");
     expect(shown("row-2")).toBe('["📄 ","Fix login"]');
     expect(shown(null)).not.toContain("WEB-12");
   });

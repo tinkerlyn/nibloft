@@ -29,7 +29,12 @@ function open(...content: Node[]) {
     }),
   );
   const onFound = vi.fn();
-  const bound = { name: KeyLinks.name, options: { pageId: "item-9", find, onFound }, storage: { turned: [], kept: [], before: null }, editor };
+  const bound = {
+    name: KeyLinks.name,
+    options: { pageId: "item-9", find, onFound },
+    storage: { turned: [], waiting: new Set(), kept: [], before: null },
+    editor,
+  };
   const onTransaction = getExtensionField<(props: object) => void>(KeyLinks, "onTransaction", bound as never);
   const keys = getExtensionField<() => Record<string, (props: object) => boolean>>(KeyLinks, "addKeyboardShortcuts", bound as never)();
   const dispatch = view.dispatch.bind(view);
@@ -169,6 +174,25 @@ it("makes links of all the pasted keys in one step, at most fifty in one questio
   expect(find).not.toHaveBeenCalled();
   await paste(Array.from({ length: 60 }, (_, i) => `ABC-${i + 1}`).join(" "));
   expect(find.mock.calls.map(([keys]) => keys.length)).toEqual([50, 10]);
+});
+
+it("makes links of all the keys of a paragraph when the answers are slow", async () => {
+  const { type, shown, find, view } = open(p(text("See ")));
+  const now = find.getMockImplementation()!;
+  const answers: (() => void)[] = [];
+  find.mockImplementation(async (keys) => {
+    await new Promise<void>((resolve) => answers.push(resolve));
+    return now(keys);
+  });
+  await type("WEB-1, WEB-2 and WEB-3 ok");
+  for (const answer of answers) {
+    answer();
+    await settled();
+  }
+  expect(shown()).toBe("See [item-1], [item-2] and [item-3] ok");
+  // One turned back stays text there, also when another key after it becomes a link later.
+  undo(view.state);
+  expect(shown()).toBe("See [item-1], [item-2] and WEB-3 ok");
 });
 
 it("finds its place when somebody else writes meanwhile, and never touches a key changed since", async () => {

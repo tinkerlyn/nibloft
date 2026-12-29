@@ -21,6 +21,7 @@ import { ClockView, CountdownView, PomodoroView, ProgressView } from "./widgets/
 import { CarouselView, HabitView, QuoteView, WeatherView } from "./widgets/Extra";
 import { DRAWING_DEFAULT_HEIGHT, drawingHeight, intlLocale, reminderTime, t, videoSource } from "@nibloft/shared";
 import type { ItemMarks } from "@nibloft/shared/link-kinds";
+import { linkLabel } from "../lib/queries";
 import { formatMentionDate } from "../lib/reminders";
 import { randomId } from "../lib/browser";
 
@@ -125,8 +126,10 @@ export const PageLink = Node.create<{ live: boolean; source?: string; hrefFor: (
     return ["a[data-page-link]", "a.page-link[href]"].map((tag) => ({ tag, priority: 60, getAttrs: pastedPageLink }));
   },
   renderHTML({ node }) {
-    const { pageId, title } = copiedPageLink(node.attrs, this.options.titleFor);
+    const { pageId, title: known } = copiedPageLink(node.attrs, this.options.titleFor);
     const item = pageId ? this.options.items?.[pageId] : undefined;
+    // `titleFor` has the key in the title already: beside its key, an item has the title that the content came with.
+    const title = item ? (node.attrs.title ?? "") : known;
     return [
       "a",
       {
@@ -142,7 +145,9 @@ export const PageLink = Node.create<{ live: boolean; source?: string; hrefFor: (
     ];
   },
   renderText({ node }) {
-    return copiedPageLink(node.attrs, this.options.titleFor).title || t("common.untitled");
+    const { pageId, title } = copiedPageLink(node.attrs, this.options.titleFor);
+    const item = pageId ? this.options.items?.[pageId] : undefined;
+    return (item ? linkLabel(node.attrs.title ?? "", item.key) : title) || t("common.untitled");
   },
   addNodeView() {
     return this.options.live ? ReactNodeViewRenderer(PageLinkView, { as: "span" }) : null;

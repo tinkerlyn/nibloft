@@ -7,7 +7,8 @@ import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { writeContent } from "../src/collab.js";
 import { recordSnapshot } from "../src/history.js";
-import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { itemMarks } from "../src/item-links.js";
+import { Client, inviteUser, makeApp, setupAdmin, usePartialDatabases } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 import { body, line, text } from "./stored-links.js";
 
@@ -172,6 +173,29 @@ describe("keys written in a text", () => {
     expect((await byKeys(alice, "APP-1")).length).toBeLessThanOrEqual(1);
   });
 
+  it("find the same together as one by one, in databases read as a whole and in part", async () => {
+    // A column that counts all its rows together, with a prefix.
+    const bugs = ok(await boris.post("/api/databases", { workspaceId: await boris.personalWorkspace(), parentId: null, title: "Bugs" })).database.id;
+    ok(await boris.post(`/api/databases/${bugs}/properties`, { name: "No", type: "unique_id", config: { prefix: "BUG" } }));
+    const rows: string[] = [];
+    for (const title of ["One", "Two", "Three"]) rows.push(ok(await boris.post(`/api/databases/${bugs}/rows`, { title })).row.id);
+    for (const id of [rows[0]!, rows[2]!, secret]) ok(await boris.put(`/api/pages/${id}/shares`, { userId: await alice.id(), role: "viewer" }));
+    const keys = ["BUG-3", "WEB-1", "ACME-9", "BUG-2", "ACME-1", "BUG-1", "web-1", "TASK-1"];
+    const together = await byKeys(alice, ...keys);
+    expect(together.map(({ asked }) => asked)).toEqual(["BUG-3", "WEB-1", "ACME-1", "BUG-1", "web-1"]);
+    const alone = [];
+    for (const key of keys) alone.push(...(await byKeys(alice, key)));
+    expect(together).toEqual(alone);
+  });
+
+  it("may be asked for 120 times a minute by each account", async () => {
+    const ask = (who: Client) => who.get("/api/items/by-keys?keys=WEB-1");
+    for (const res of await Promise.all(Array.from({ length: 120 }, () => ask(alice)))) expect(res.statusCode).toBe(200);
+    const refused = await ask(alice);
+    expect([refused.statusCode, refused.json().error]).toEqual([429, "too_many_requests"]);
+    expect((await ask(boris)).statusCode).toBe(200);
+  });
+
   it("say nothing of an item somebody can't read", async () => {
     const [unreadable, unknown] = [await alice.get("/api/items/by-keys?keys=ACME-1"), await alice.get("/api/items/by-keys?keys=ACME-9")];
     expect([unreadable.statusCode, unreadable.body]).toEqual([200, unknown.body]);
@@ -250,6 +274,43 @@ describe("the key, title and status of an item somebody can't read", () => {
     const [task] = ok(await alice.get("/api/tasks")).tasks as { key: string; text: string }[];
     expect(task!.text).toBe("Do WEB-1 Fix login and");
     ok(await alice.post("/api/tasks/check", { pageId: page, key: task!.key, text: task!.text, checked: true, today: "2030-01-01" }));
+  });
+});
+
+describe.each([false, true])("a guest of the text and one item, with access to a part of a database %s", (on) => {
+  let gina: Client;
+  let row: string;
+  beforeEach(async () => {
+    usePartialDatabases(on);
+    gina = await inviteUser(app, boris, { name: "Gina", email: "gina@example.com", password: "gina-password" });
+    row = await hidden.add("Shared row");
+    for (const id of [page, row]) ok(await boris.put(`/api/pages/${id}/shares`, { userId: await gina.id(), role: "viewer" }));
+    await write(line(text("Today "), link(row), link(secret)));
+  });
+  afterEach(() => usePartialDatabases(false));
+
+  it("sees the key and the status of that item alone", async () => {
+    expect((await links(gina)).items).toEqual({ [row]: { key: "ACME-2", status: expect.objectContaining({ id: hidden.options[0]!.id }) } });
+    expect(itemMarks(app.db, await gina.id(), [row, secret, GONE])).toHaveProperty([row]);
+    expect(Object.keys(itemMarks(app.db, await gina.id(), [row, secret, GONE]))).toEqual([row]);
+  });
+
+  it("sees no key when the ID column is kept from them", async () => {
+    // Shown for the items of another project only.
+    const other = ok(await boris.post("/api/databases", { workspaceId: await boris.personalWorkspace(), parentId: null, title: "Areas" })).database.id;
+    const area = ok(await boris.post(`/api/databases/${other}/rows`, { title: "Area" })).row.id as string;
+    const column = ok(
+      await boris.post(`/api/databases/${hidden.items}/properties`, { name: "Area", type: "relation", config: { databaseId: other } }),
+    ).property;
+    const properties = { [hidden.ref]: { propertyId: column.id, isAnyOf: [area] } };
+    ok(await boris.put(`/api/databases/${hidden.items}/presentation`, { baseVersion: 0, document: { format: 1, layouts: [], properties } }));
+    recordSnapshot(app.db, page, { content: body(line(link(row))), authors: [await boris.id()], force: true });
+    const [version] = ok(await gina.get(`/api/pages/${page}/history`)).versions as { id: string }[];
+    expect((await links(gina)).pages.map(({ id }) => id)).toEqual([row]);
+    for (const url of ["links", "content", `history/${version!.id}`]) expect((await gina.get(`/api/pages/${page}/${url}`)).body, url).not.toContain("ACME-2");
+    expect((await gina.get("/api/search?q=today")).body).not.toContain("ACME-2");
+    expect(await byKeys(gina, "ACME-2")).toEqual([]);
+    expect((await boris.get(`/api/pages/${page}/links`)).body).toContain("ACME-2");
   });
 });
 

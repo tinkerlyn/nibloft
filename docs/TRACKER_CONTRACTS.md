@@ -573,7 +573,8 @@ Texts without marks (Markdown, search extracts, backlinks, mentions, reminders, 
 of the title. Markdown has `[WEB-12 Fix login](address of the page)`; `withPageLinks` makes it a `pageLink` again when the
 words are the key, the title or both, for the person who writes. The search index has the title alone.
 `GET /api/items/by-keys?keys=WEB-1,WEB-2` (up to 50, for the browser) answers `items`, `{ asked, page, item }`, for the keys
-that name one item for the person; a key of none, of a hidden one or of several is left out without a word. The web asks it
+that name one item for the person; a key of none, of a hidden one or of several is left out without a word. What the
+person can reach is looked up once for all the keys (`itemsOfKeys`), and an account may ask 120 times a minute. The web asks it
 about keys typed or pasted. "@" asks `GET /api/search?kind=row&rowTitles=1&q=`.
 The event `database` makes the web read the links of the open texts that link to one of its rows.
 
