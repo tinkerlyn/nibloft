@@ -38,6 +38,18 @@ export function requestChange(req: FastifyRequest): ChangeContext {
   return newOperation(req.mobilePrincipal ? "ipad" : "web", id);
 }
 
+/** The same operation as a copy: of a row, a page, a template, the gallery or the example content. */
+export const copying = (change: ChangeContext): ChangeContext => ({ ...change, source: "copy" });
+
+/** A command of the iPad is one operation, under the command's own id. */
+export function commandChange(actor: { userId: string }, command: { id: string; type: string }): ChangeContext {
+  const change = newOperation("ipad", actor.userId, { operationId: command.id });
+  return ["row.duplicate", "page.duplicate", "gallery.create"].includes(command.type) ? copying(change) : change;
+}
+
+/** The same operation as an import. The row says "import", also when a script or an automation started it. */
+export const importing = (change: ChangeContext): ChangeContext => ({ ...change, source: "import", executor: { type: "import", id: null } });
+
 /** What an automation does because of a change: one step further from the person, with the line it reacts to. */
 export function reactionTo(db: DbLike, rowId: string, operationId?: string): Pick<ChangeContext, "depth" | "causeId"> {
   const line = lineOf(db, rowId, operationId);

@@ -9,10 +9,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanOrphanFiles } from "../src/attachments.js";
 import * as documentTools from "../src/document-tools.js";
 import { attachments, auditEvents, automationRuns, filePageBodies, pageCreationKeys, pages, publicLinks, rowCreationEvents } from "../src/db/schema.js";
+import { newOperation } from "../src/change-context.js";
 import { fileStore, uploadsDir } from "../src/files.js";
 import { purgeCreationKeys } from "../src/page-creation.js";
 import { insertFilePageRecord } from "../src/file-pages.js";
 import { patchPolicy } from "../src/policy.js";
+import { recordChanges } from "../src/row-changes.js";
 import { storageUsage } from "../src/storage-quota.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { snapshot, pull } from "./fixtures/mobile-changes.js";
@@ -413,7 +415,7 @@ describe("File page HTTP creation", () => {
       for (let i = 0; i < 30; i++) {
         const attachment = { id: randomUUID(), filename: "a.pdf", mimeType: "application/pdf" as const, size: pdf.length, sha256 };
         const row = { workspaceId: workspace, parentId: db, kind: "row" as const, title: `Row ${i}`, userId, attachment };
-        insertFilePageRecord(tx, { ...row, id: randomUUID() });
+        recordChanges(tx, newOperation("web", userId), () => insertFilePageRecord(tx, { ...row, id: randomUUID() }));
         const page = { ...row, parentId, kind: "page" as const, attachment: { ...attachment, id: randomUUID() } };
         insertFilePageRecord(tx, { ...page, id: randomUUID() });
       }

@@ -13,12 +13,14 @@ import {
   writeInitialContent,
   type ProseMirrorNode,
 } from "../../../collab.js";
+import { requestChange } from "../../../change-context.js";
 import type { DbLike } from "../../../db/index.js";
 import { pages } from "../../../db/schema.js";
 import { finishHistoryRestore, getSnapshot, listVersions, prepareHistoryRestore, recordSnapshot, requireHistoryPage, shownSnapshot } from "../../../history.js";
 import { HttpError, notFound, parseBody } from "../../../http.js";
 import { getPageMeta } from "../../../pages.js";
 import { syncReminders } from "../../../reminders.js";
+import { recordChanges } from "../../../row-changes.js";
 import { secretKey } from "../../../secrets.js";
 import { recheckMobileAccess } from "../../access.js";
 import { mobileGeneration } from "../../commands/generation.js";
@@ -121,7 +123,8 @@ export function historyRoutes(app: FastifyInstance) {
           recordSnapshot(tx, page.id, { content: readContent(app.collab, tx, page.id), force: true });
           publish = replaceDocument(app, tx, page.id, snapshot.content as ProseMirrorNode);
           // Of the stored body: a live room gets the restore once this transaction is committed.
-          finishHistoryRestore(tx, page.id, user.id, snapshot, readContent(null, tx, page.id));
+          const content = readContent(null, tx, page.id);
+          recordChanges(tx, requestChange(req), () => finishHistoryRestore(tx, page.id, user.id, snapshot, content));
           // A body-only restore leaves the catalog frame intact. Still journal the touched page.
           if (page.title === snapshot.title)
             tx.run(sql`

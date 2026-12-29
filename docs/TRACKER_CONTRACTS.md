@@ -676,14 +676,28 @@ relation the other database. **Never the title of a row or the name of a person.
   and how it was. At the end the recorder compares that with how the row is then. So every write inside an operation is
   noted, by whichever function, and `recordChanges` inside another one is a part of the outer one. What the server
   tidies up in other rows runs in `tidying(source, …)`.
+- *An operation of many transactions* (the Notion import, which adds all rows first and fills them later) gives each of them
+  the same context and one map, `unfinished`. A new row then has its one line all the same: filling it writes no other,
+  unless somebody changed the row in between. Handlers of events are asked about it when it is complete (`finishRows`).
+  A row that was there before can get more than one line, if other rows are linked to it at different moments.
+- *What cells meant* is taken from the column as it is, and from how it was before the operation. So a deleted column still
+  has its name in the lines, and a deleted option too.
 - *The net*: triggers note what no operation announced, with the source `unknown` and no actor. They are SQL alone, and
   silent while an operation is recorded, so a change is never written down twice. In their lines there are the cells
   that changed, without `labels`, and **lists are whole**, before and after. As `operation` they write
   `randomblob(16)`: each line is an operation of its own. Texts over 1,000 characters they shorten like everybody else.
-  The functions that read the record even this out. What the net catches makes no event.
-- *Writing many linked rows without an operation is expensive*: the net then keeps the whole list of the other side once
-  per row. An import belongs in `recordChanges`, and works in its transaction: a second one inside makes each import into
-  the same database slower than the last.
+  The functions that read the record even this out. What the net catches makes no event. **Nothing of the server ends in
+  it**: `test/setup.ts` fails every test in which that happens, and `test/row-change-places.test.ts` lists every place
+  that changes rows and fails when there is a new one. In the record of a database there are still lines of it, from before
+  C9.4.
+- *Writing many linked rows*: an import belongs directly in `recordChanges`, which is its transaction (`immediate`). A
+  second one inside or around it makes each import into the same database slower than the last. It writes the other side
+  of its links once per row there, at the end (`syncTwinsOfNewRows`), and not once per imported row. So an item that two
+  lines of the file name, where it can have one project only, goes straight to the last one and takes no number in the first.
+- *What many rows cost*: one line per row, also when a column changes. With 20,000 rows that is 20,000 lines and 7 to 8 MB
+  for a changed type, a deleted option or a deleted column, and 3 to 4 s of work (5 to 8 s on a busy computer) in which the
+  server answers nobody else. Loops over rows prepare their `UPDATE` once: compiling it again for each row, with all the
+  triggers of `pages`, took about five times as long as everything else.
 - *Characters* are counted as SQLite's `length()` does (`textLength`), so an emoji is one and not two as in
   JavaScript. Otherwise a text the net keeps could be refused when it is read.
 - A change of order alone inside a list writes no line: nothing was added or removed. The recorder leaves the cell out,
@@ -700,7 +714,8 @@ relation the other database. **Never the title of a row or the name of a person.
 **Rules for events** (C22)
 
 - *An event only if somebody wants it.* At the end of the operation each handler is asked once per changed row, in the
-  transaction: a short look at the change and its own tables, nothing outside, no code of third-party plugins.
+  transaction: a short look at the change and its own tables, nothing outside, no code of third-party plugins. So the change
+  and its event are one transaction. *Not yet for the new rows of a Notion import*: see the known faults below.
 - `snapshot` holds the columns that handlers named, only for the row changed directly and never for the other side of
   a link.
 - `event_deliveries` has one line per event and interested handler: `state` (waiting, done, given up), `attempts`,
@@ -715,7 +730,8 @@ relation the other database. **Never the title of a row or the name of a person.
 - Ten attempts within a day (after 10 s, 1, 5 and 30 minutes, 1, 2, 4, 8 and 8 hours), then the line is given up and
   listed for administrators. A failing handler delays no other.
 - Events of one row arrive in their order; different rows don't wait for each other. So while one attempt waits for the
-  next, the later events of the same row wait too, for that handler only.
+  next, the later events of the same row wait too, for that handler only. *Not yet for the new rows of a Notion import*: see
+  the known faults below.
 - What a handler writes is an operation of its own, with the depth of its event plus one and `causeId` = `changeId`. A
   change with a depth of 5 is offered to nobody (`MAX_EVENT_DEPTH`). The server keeps count itself while a handler runs
   (`event-depth.ts`), so one that forgets to say it doesn't go on forever.
@@ -727,6 +743,42 @@ relation the other database. **Never the title of a row or the name of a person.
   plain pages, and work from outside (GitHub, P6.2). So the tables don't require a database, a row or a line of the
   record.
 
+**Known faults of events**: the new rows of a Notion import. It adds all rows first and fills them later, and asks handlers
+about a new row only when it is complete (`finishRows`). Until then only the memory of the server knows that somebody still
+has to be told. The record itself is right in both cases.
+
+- *The change and its event aren't one transaction there.* If the server stops during the import, also for an ordinary
+  restart or an update, the rows added so far are there with their lines, and no handler ever hears of them. The next import
+  fills them, which is at most a `row.changed`.
+- *The events of such a row can arrive out of order.* If somebody changes a new row while the import runs, `row.changed`
+  arrives before `row.created`. If they move it to the trash, `row.trashed` arrives and `row.created` never does.
+
+Nobody loses anything as long as no handler is registered. **The cure is a condition for registering the first handler that
+reacts to new rows** (C10.1 or C16.1). Two tests wait for it, marked `FAULT` in `test/notion-import.test.ts`.
+
+**Where each source is set**
+
+| Source | What | Set by |
+| --- | --- | --- |
+| `web`, `ipad`, `api`, `agent` | What a person, a script or an agent does with rows: cells, titles, new rows (from a row template and from a file too), trash and restore, an old version whose title comes back, undoing an import. **Changing a column too**: the rows whose cells change with its type, a deleted option or a deleted column have the source of whoever changed it, on both sides of a two-way relation | `requestChange(req)` for requests: the login or the token says which. `commandChange` for commands of the iPad, under the command's id. `withChangeOrigin` for its online actions (`mobile/access/operations.ts`), `newOperation("ipad", …)` for files it sends |
+| `automation`, `button`, `form`, `recurrence` | Steps and rows they make | `withChangeOrigin` around the requests that the server sends itself (`automations.ts`, `routes/automations.ts`, `routes/buttons.ts`, `recurrences.ts`), and the steps of the iPad (`mobile/parity/actions/execute.ts`) |
+| `plugin` | Whatever a plugin does through the API, and the timer | `withChangeOrigin` around the plugin's requests (`app.ts`), `mobile/personal/timer.ts`. `executor` names the plugin |
+| `import` | New rows from CSV, files, ZIP archives, PDFs, notebooks and whiteboards, and from Notion; also what a later Notion import changes in rows and columns that are there. `executor` is `import` for people, scripts and automations alike, `actorId` is who started it | `importing(change)`: `routes/databases.ts` (CSV), `routes/import-files.ts`, `routes/surfaces.ts`, `routes/notion.ts` |
+| `copy` | A duplicated row; the rows in a duplicated page, in a page made from a template or the gallery, and in the example content. `executor` stays: a token, a plugin | `copying(change)`: `routes/databases.ts`, `routes/pages.ts`, `routes/gallery.ts`, `routes/home.ts`. On the iPad `commandChange`, by the type of the command |
+| `other_side` | The row on the other side of a link, and the one that lost it | `tidying` in `syncTwin` and `syncTwinsOfNewRows` (`databases.ts`), and at the end of the Notion import |
+| `date_shift` | Dates of the rows that wait for a row | `tidying` in `subitems.ts` |
+| `column` | What the server does by itself because a column has a new meaning: numbers given, cells cut to one entry, the links of a kind completed, or removed when it is switched off | `tidying` in `link-kinds.ts`, `property-meanings.ts`, `item-keys.ts`, `database-mutations.ts` |
+| `github`, `repair` | Nothing so far. A plugin or a repair that writes rows inside the server passes its own | |
+| `unknown` | The net: only lines from before C9.4 | |
+
+`row.moved` isn't written so far: rows can't be moved to another database.
+
+**What isn't recorded, on purpose**: the order of rows (a drag would write a line that nobody wants to read), the text of
+a page (it has its versions), icon and cover, whether a page is locked, row templates, file annotations, search texts and
+"last edited". A database or a page that goes to the trash with rows in it writes no lines for them: they are as they were,
+and come back with it. The space a database is moved to isn't a change of its rows either. A file that gets another name in
+its cell isn't noted: the list holds the same file.
+
 **Decisions**
 
 - *`kind` says what happened, `source` how it came about.* The plan has "import", "copy" and "other side" in both lists.
@@ -735,7 +787,9 @@ relation the other database. **Never the title of a row or the name of a person.
   person, with the same actor, depth and cause. If a row is changed directly and tidied up in one operation, it has one
   line, with the direct source.
 - *More sources than the plan names.* With `form` and `recurrence` nobody with an account acts at that moment, `column`
-  is the plan's "changed column", and `unknown` is the net.
+  is the server's own work after a column changed, and `unknown` is the net.
+- *A changed column has the source of the person*, not `column`: they changed those cells, from the web, the iPad or by an
+  agent. Its rows share one operation, so a list can still show "changed the type of Size, 312 rows" as one entry.
 - *No kind for "deleted for good"*: the line would vanish with the row.
 - *Two lists mean removed and added; a list beside anything else is whole.* So one form is enough, and nobody has to
   know the column's type at that time.
@@ -766,19 +820,29 @@ Without that, e-mails and web requests that were waiting go out again.
 **Partial readers.** Nobody gets a line or an event as it is. An activity list is made for its reader: the role on the
 row; nothing before `historyStart`; each related row checked by itself. What they can't read is left out, an entry with
 nothing left isn't sent, and the line of a move doesn't name the former project. A target that no longer exists is
-shown to whole readers only. For events, rights are checked at delivery, on the row as it is then (`forPerson`). An earlier state is
-calculated on the server only and never sent.
+shown to whole readers only. For events, rights are checked at delivery, on the row as it is then (`forPerson`). An earlier
+state is calculated on the server only and never sent.
+
+*Deleted columns and options.* The record keeps their names. Once they are gone, nobody can tell whether they were hidden
+from this reader, so they count as hidden for everybody without a role on the whole database (`grants(databaseId)` isn't
+`true`), whatever that person could read before:
+
+- The cells of a deleted column, with its name and those of its options, go to whole readers only.
+- So does the name of a deleted option of a column that is still there. Others who are sent the column get the change without
+  that name.
+- A column or an option that is there and isn't sent to somebody is never named to them, whole reader or not. So the
+  reader of the record looks at the stored column to tell "deleted" from "not sent".
+
+The reader of the record (C9.2) has to do this: the functions of `row-change-log.ts` give what is stored. `eventForPerson` is
+stricter, and leaves both out for everybody.
 
 **iPad.** Gets neither. Its commands are recorded like changes on the web, with the source `ipad`. It loads the
 activity list online.
 
-**In use:** the change record, since C9.1: `row-changes.ts` (writing, the net), `row-change-log.ts` (reading, old lines),
-`change-context.ts` (who and by what) on the server. Announced so far are changes of cells and titles, new rows, CSV
-imports and "one entry only" on every way, automations, buttons, forms, recurring templates, plugins, the timer and every command of the
-iPad. The rest, for example trash, restore, copies, moves, changed columns and other imports on the web, is still left
-to the net (C9.4), **and so makes no event**. The delivery of events, since C22: `event-handlers.ts` (the question),
-`event-delivery.ts` (the worker, cleaning, the list of what was given up), `event-readers.ts` (what a person may know). No
-handler is registered yet.
+**In use:** the change record, since C9.1, and for every way of writing rows since C9.4 (the table above):
+`row-changes.ts` (writing, the net), `row-change-log.ts` (reading, old lines), `change-context.ts` (who and by what) on the
+server. The delivery of events, since C22: `event-handlers.ts` (the question), `event-delivery.ts` (the worker, cleaning,
+the list of what was given up), `event-readers.ts` (what a person may know). No handler is registered yet.
 
 **Filled in by** C9.1 (table, `recordChanges`, everyday ways of writing, the net), C22 (events, delivery), C9.2 (the
 list), C9.3 (time in status), C10.1 (watching), C9.4 (all other ways of writing), E3.1 (space features), C16.1

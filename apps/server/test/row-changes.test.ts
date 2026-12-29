@@ -488,7 +488,7 @@ describe("kinds of links", () => {
     const gone = await recorded(async () => ok(await boris.put(url("/structure"), { dependencies: false })));
     expect(gone).toHaveLength(3);
     for (const line of gone) expect(line).toMatchObject(by("column", gone));
-    expect(cellsOf(gone, a)).toMatchObject({ [waits.id]: [[b, c], []] });
+    expect(cellsOf(gone, a)).toMatchObject({ [waits.id]: [[b, c], [], { column: "Waits for", databaseId: items }] });
     const { properties } = ok(await boris.put(url("/structure"), { related: true }));
     const related = (properties as DatabaseProperty[]).find((p) => p.config.role === "related")!.id;
     await edit(a, { [related]: [b] });

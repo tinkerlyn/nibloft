@@ -21,6 +21,7 @@ import {
   viewFilterSchema,
   viewSortSchema,
   viewOwnerSchema,
+  type CellValue,
   type DatabaseData,
   type DatabaseProperty,
 } from "@nibloft/shared";
@@ -60,6 +61,7 @@ import {
   loadDatabase,
   loadDecided,
   syncTwin,
+  syncTwinsOfNewRows,
   toRow,
   canReadAs,
   columnsAsSent,
@@ -109,7 +111,7 @@ import {
 } from "../database-mutations.js";
 import { contentBudget, contentWrite } from "../mobile/parity/content-admin/requests.js";
 import { checkDatabaseExport, mobileExport } from "../mobile/parity/content-admin/interchange.js";
-import { requestChange } from "../change-context.js";
+import { copying, importing, requestChange } from "../change-context.js";
 import { recordChanges } from "../row-changes.js";
 
 /** Content-Disposition header of a download, with a non-ASCII-safe file name. */
@@ -505,7 +507,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   // Copies a row (cells, content, subpages, files) right after the original.
   app.post<{ Params: { id: string; rowId: string } }>("/:id/rows/:rowId/duplicate", async (req) => {
     const user = requireUser(req);
-    const id = await duplicateRow(db, app.collab, app.config.dataDir, user.id, req.params.id, req.params.rowId, {
+    const id = await duplicateRow(db, app.collab, app.config.dataDir, copying(requestChange(req)), user.id, req.params.id, req.params.rowId, {
       onFilesCopied: app.extractor.wake,
     });
     if (!fromAutomation(req)) {
@@ -533,10 +535,13 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       requireRow(db, user.id, req.params.id, id, "editor");
       requirePluginRequestDescendants(db, id);
     }
-    db.update(pages)
-      .set({ deletedAt: new Date(), deletedBy: user.id })
-      .where(and(inArray(pages.id, ids), eq(pages.parentId, req.params.id)))
-      .run();
+    recordChanges(db, requestChange(req), () =>
+      db
+        .update(pages)
+        .set({ deletedAt: new Date(), deletedBy: user.id })
+        .where(and(inArray(pages.id, ids), eq(pages.parentId, req.params.id)))
+        .run(),
+    );
     // Rows in the trash can't be edited any more: their open editors are cut off.
     app.collab.closePages(ids);
     return { ok: true };
@@ -627,8 +632,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         if (several) {
           throw new HttpError(400, "one_entry", t("error.importOneEntry", { row: plan.rows[several.row]!.title.slice(0, 80), name: several.column }));
         }
-        // The other sides of its links are written once per imported row: left to the net, each time with the whole list.
-        const change = { ...requestChange(req), source: "import" as const, executor: { type: "import" as const, id: null } };
+        const change = importing(requestChange(req));
         recordChanges(connection, change, () => {
           // This is the transaction. A second one inside it makes SQLite copy every page before it changes, and each
           // import into the same database slower than the last.
@@ -660,7 +664,11 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
           for (const { cells, claim } of reserved) cells.forEach(({ row }, at) => claims.set(row, [...(claims.get(row) ?? []), (rowId) => claim(at, rowId)]));
           let rowPosition = nextPosition(tx, database.workspaceId, database.id);
           const insert = preparePageInsert(tx, "row", database.workspaceId, user.id);
-          const imported: string[] = [];
+          const imported: { id: string; props: Record<string, CellValue> }[] = [];
+          // Both columns of a pair in one file ("Blocked by" and "Blocks"): rows can close a loop with one of the lines before,
+          // which the check only sees on both sides.
+          const filled = properties.filter((p) => p.type === "relation" && plan.rows.some((row) => row.values[p.id]));
+          const atOnce = filled.filter((p) => p.config.role && filled.some((other) => other.id !== p.id && other.id === p.config.twinPropertyId));
           for (const [index, row] of plan.rows.entries()) {
             const values = Object.fromEntries(Object.entries(row.values).map(([k, v]) => [newIds.get(k) ?? k, v]));
             const id = randomUUID();
@@ -670,16 +678,23 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
               if (err instanceof HttpError) err.message = `${row.title.slice(0, 80)}: ${err.message}`;
               throw err;
             }
-            imported.push(id);
+            imported.push({ id, props: values });
             insert({ id, parentId: database.id, title: row.title, icon: null, position: rowPosition++, props: values });
             for (const claim of claims.get(index) ?? []) claim(id);
-            for (const p of properties) if (p.type === "relation" && values[p.id]) syncTwin(tx, p, id, [], values[p.id] as string[]);
+            for (const p of atOnce) if (values[p.id]) syncTwin(tx, p, id, [], values[p.id] as string[]);
           }
+          syncTwinsOfNewRows(
+            tx,
+            database.id,
+            filled.filter((p) => !atOnce.includes(p)),
+            imported,
+          );
+          const ids = imported.map(({ id }) => id);
           try {
-            settleKeys(tx, database.id, imported);
+            settleKeys(tx, database.id, ids);
           } catch (err) {
             // The key of a project that another one has, or that isn't one.
-            const index = err instanceof InvalidDatabaseCell && err.rowId ? imported.indexOf(err.rowId) : -1;
+            const index = err instanceof InvalidDatabaseCell && err.rowId ? ids.indexOf(err.rowId) : -1;
             if (index >= 0) (err as Error).message = t("error.importKey", { line: lineOf(index), reason: (err as Error).message });
             throw err;
           }

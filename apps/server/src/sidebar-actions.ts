@@ -1,4 +1,5 @@
 import { t } from "@nibloft/shared";
+import type { ChangeContext } from "@nibloft/shared/row-events";
 import { and, eq, inArray, isNull, max, sql } from "drizzle-orm";
 import { hasLinkLine, linkChildPage, type Collab } from "./collab.js";
 import type { Db, DbLike } from "./db/index.js";
@@ -161,12 +162,14 @@ export function duplicatePage(
   db: Db,
   collab: Collab,
   dataDir: string,
+  change: ChangeContext,
   page: PageMeta,
   userId: string,
   options: Pick<CopyTarget, "rootId" | "commitCopy" | "onFilesCopied" | "beforeCommit"> = {},
 ) {
   return copyTree(db, collab, dataDir, page.id, {
     ...options,
+    change,
     workspaceId: page.workspaceId,
     parentId: page.parentId,
     position: page.position + 1,

@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import {
   CHANGE_SOURCES,
   RECORD_MAX_TEXT,
@@ -10,7 +11,7 @@ import {
 } from "@nibloft/shared/row-events";
 import type Database from "better-sqlite3";
 import { sql } from "drizzle-orm";
-import type { DbLike } from "./db/index.js";
+import type { Db, DbLike } from "./db/index.js";
 import { atLeastAsFar } from "./event-depth.js";
 import { eventHandlers } from "./event-handlers.js";
 
@@ -39,7 +40,10 @@ interface RowState {
 interface Recorder {
   client: Database.Database;
   write(operation: Operation): void;
+  announce(tx: DbLike, context: ChangeContext, rows: [rowId: string, line: { changeId: number; at: number }][]): boolean;
 }
+/** Rows made by an operation that isn't over yet, with the line each got: see `recordChanges`. */
+export type UnfinishedRows = Map<string, { changeId: number; at: number }>;
 interface Operation {
   recorder: Recorder;
   tx: DbLike;
@@ -48,10 +52,21 @@ interface Operation {
   source: ChangeSource;
   /** `before` is null for a row made in this operation. */
   rows: Map<string, { before: RowState | null; source: ChangeSource }>;
+  unfinished: UnfinishedRows | null;
+  /** Columns that this operation changed or deleted, as they were: what the cells meant until then. */
+  formerColumns: Map<string, StoredColumn>;
+}
+interface StoredColumn {
+  name: string;
+  type: string;
+  config: string;
 }
 
 /** Writes are synchronous, so there is one operation at a time. */
 let current: Operation | null = null;
+
+/** Told when the net catches a change. The tests listen (test/setup.ts): a way of writing that ends here is a gap. */
+export const net: { caught: ((rowId: string) => void) | null } = { caught: null };
 
 export const kindNumber = (kind: RowChangeKind) => ROW_CHANGE_KINDS.indexOf(kind);
 const sourceNumber = (source: ChangeSource) => CHANGE_SOURCES.indexOf(source);
@@ -71,14 +86,27 @@ function recorderOf(db: DbLike): Recorder {
  * Notes every row that `run` changes, in the savepoint of the change: if it fails, or is undone later, nothing is left.
  * An operation started within another one is a part of it. One that a handler of events starts is a reaction, also if its
  * context doesn't say so.
+ *
+ * With `immediate` it takes the write lock first, for what reads much before it writes. Large operations belong directly in
+ * it: with a transaction around, this is a second level, and SQLite copies each page before it changes it.
+ *
+ * `unfinished` is for an operation of many transactions, which adds a row in one and fills it in another (the Notion
+ * import). All of them get the same context and the same map. A new row then has its one line, like anywhere else: filling it
+ * writes no other, unless somebody changed the row in between. Events for the new rows wait for `finishRows`, and are lost if
+ * the server stops before ("Known faults of events" in the contracts).
  */
-export function recordChanges<T>(tx: DbLike, given: ChangeContext, run: () => T): T {
+export function recordChanges<T>(
+  tx: DbLike,
+  given: ChangeContext,
+  run: () => T,
+  { immediate = false, unfinished = null }: { immediate?: boolean; unfinished?: UnfinishedRows | null } = {},
+): T {
   const recorder = recorderOf(tx);
   if (current?.recorder === recorder) return run();
   const context = atLeastAsFar(given);
-  return recorder.client.transaction(() => {
+  const recorded = recorder.client.transaction(() => {
     const outer = current;
-    const operation: Operation = { recorder, tx, context, source: context.source, rows: new Map() };
+    const operation: Operation = { recorder, tx, context, source: context.source, rows: new Map(), unfinished, formerColumns: new Map() };
     current = operation;
     try {
       const result = run();
@@ -87,7 +115,21 @@ export function recordChanges<T>(tx: DbLike, given: ChangeContext, run: () => T)
     } finally {
       current = outer;
     }
-  })();
+  });
+  return immediate ? recorded.immediate() : recorded();
+}
+
+/** Of an operation with `unfinished` rows: they are complete, so handlers of events are asked about them. Empties the map. */
+export async function finishRows(db: Db, given: ChangeContext, unfinished: UnfinishedRows) {
+  const recorder = recorderOf(db);
+  const rows = [...unfinished];
+  unfinished.clear();
+  // In portions: the server answers others in between.
+  for (let i = 0; i < rows.length; i += 500) {
+    const wanted = recorder.client.transaction(() => recorder.announce(db, given, rows.slice(i, i + 500))).immediate();
+    if (!wanted) return;
+    await nextTurn();
+  }
 }
 
 /** What the server writes in other rows because of the change: part of the operation, with a source of its own. */
@@ -137,10 +179,9 @@ function prepareWriter(client: Database.Database) {
   const readRow = client.prepare<[string], RowState & { template: number }>(
     "SELECT title, props, parent_id AS databaseId, deleted_at AS deletedAt, template FROM pages WHERE id = ? AND kind = 'row'",
   );
-  const readColumn = client.prepare<[string], { name: string; type: string; config: string }>(
-    "SELECT name, type, config FROM database_properties WHERE id = ?",
-  );
+  const readColumn = client.prepare<[string], StoredColumn>("SELECT name, type, config FROM database_properties WHERE id = ?");
   const readTitleColumn = client.prepare<[string | null], string>("SELECT id FROM database_properties WHERE database_id = ? AND type = 'title'").pluck();
+  const readLatest = client.prepare<[string], number>("SELECT max(id) FROM row_changes WHERE row_id = ?").pluck();
   const insert = client.prepare(`
     INSERT INTO row_changes (at, operation, kind, source, depth, cause, actor_id, executor, database_id, row_id, cells)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -148,25 +189,61 @@ function prepareWriter(client: Database.Database) {
 
   const handlers = eventHandlers(client);
 
-  return ({ tx, context, rows }: Operation) => {
+  /** All stored cells of a row, its title among them. */
+  const cellReader = () => {
+    const titles = new Map<string | null, string>();
+    const titleOf = (databaseId: string | null) => {
+      let id = titles.get(databaseId);
+      if (id === undefined) titles.set(databaseId, (id = readTitleColumn.get(databaseId) ?? "title"));
+      return id;
+    };
+    const cellsOf = ({ title, props, databaseId }: RowState): Cells => ({ ...(JSON.parse(props ?? "{}") as Cells), [titleOf(databaseId)]: title });
+    return { titleOf, cellsOf };
+  };
+
+  const announce: Recorder["announce"] = (tx, context, rows) => {
+    const offer = handlers.askAboutRows(tx, context.depth);
+    if (!offer) return false;
+    const { cellsOf } = cellReader();
+    for (const [rowId, line] of rows) {
+      const row = readRow.get(rowId);
+      if (!row?.databaseId || row.template || row.deletedAt !== null) continue;
+      let all: Cells | undefined;
+      offer({
+        ...context,
+        ...line,
+        kind: "row.created",
+        databaseId: row.databaseId,
+        rowId,
+        cells: null,
+        before: null,
+        get after() {
+          return (all ??= cellsOf(row));
+        },
+      });
+    }
+    return true;
+  };
+
+  const write = ({ tx, context, rows, unfinished, formerColumns }: Operation) => {
     if (!rows.size) return;
     const offer = handlers.askAboutRows(tx, context.depth);
     const { operationId, depth, causeId, actorId, executor } = context;
     const at = Date.now();
     const operation = operationBytes(operationId);
     const by = executor && (executor.id === null ? executor.type : `${executor.type}:${executor.id}`);
-    const columns = new Map<string, { name: string; databaseId?: string; options?: Map<string, string> } | null>();
+    const columns = new Map<string, { name: string; databaseId?: string; options: Map<string, string> } | null>();
     const columnOf = (id: string) => {
       let column = columns.get(id);
       if (column === undefined) {
-        const stored = readColumn.get(id);
-        column = null;
-        if (stored) {
-          const config = JSON.parse(stored.config) as { databaseId?: string; options?: { id: string; name: string }[] };
-          column = { name: stored.name };
-          if (stored.type === "relation" && config.databaseId) column.databaseId = config.databaseId;
-          if (config.options) column.options = new Map(config.options.map((option) => [option.id, option.name]));
-        }
+        // Of a deleted column and a deleted option too; what is there now counts first.
+        const known = [formerColumns.get(id), readColumn.get(id)].flatMap((stored) => {
+          if (!stored) return [];
+          const { databaseId, options = [] } = JSON.parse(stored.config) as { databaseId?: string; options?: { id: string; name: string }[] };
+          return [{ name: stored.name, databaseId: stored.type === "relation" ? databaseId : undefined, options }];
+        });
+        const names = known.flatMap(({ options }) => options.map((option) => [option.id, option.name] as const));
+        column = known.length ? { name: known.at(-1)!.name, databaseId: known.flatMap((one) => one.databaseId ?? []).at(-1), options: new Map(names) } : null;
         columns.set(id, column);
       }
       return column;
@@ -179,7 +256,7 @@ function prepareWriter(client: Database.Database) {
       const names: Record<string, string> = {};
       for (const entry of [before, after].flat()) {
         if (typeof entry === "string") {
-          const name = column.options?.get(entry);
+          const name = column.options.get(entry);
           if (name !== undefined) names[entry] = name;
         } else if (entry && typeof entry === "object") {
           const file = entry as { id?: unknown; name?: unknown };
@@ -198,13 +275,7 @@ function prepareWriter(client: Database.Database) {
       ] as CellChange;
     };
 
-    const titles = new Map<string | null, string>();
-    const titleOf = (databaseId: string | null) => {
-      let id = titles.get(databaseId);
-      if (id === undefined) titles.set(databaseId, (id = readTitleColumn.get(databaseId) ?? "title"));
-      return id;
-    };
-    const cellsOf = ({ title, props, databaseId }: RowState): Cells => ({ ...(JSON.parse(props ?? "{}") as Cells), [titleOf(databaseId)]: title });
+    const { titleOf, cellsOf } = cellReader();
 
     for (const [rowId, { before, source }] of rows) {
       const after = readRow.get(rowId);
@@ -230,6 +301,8 @@ function prepareWriter(client: Database.Database) {
         }
         if (changed.length) cells = Object.fromEntries(changed);
         else if (kind === "row.changed") continue;
+        const made = unfinished?.get(rowId);
+        if (made && kind === "row.changed" && readLatest.get(rowId) === made.changeId) continue;
       }
       const kept = cells && Object.fromEntries(Object.entries(cells).map(([id, [was, is, ...labels]]) => [id, [shortened(was), shortened(is), ...labels]]));
       const line = insert.run(
@@ -245,6 +318,10 @@ function prepareWriter(client: Database.Database) {
         rowId,
         kept && JSON.stringify(kept),
       );
+      if (!before && unfinished) {
+        unfinished.set(rowId, { changeId: Number(line.lastInsertRowid), at });
+        continue;
+      }
       if (!offer) continue;
       let [all, earlier]: [Cells | undefined, Cells | undefined] = [undefined, undefined];
       offer({
@@ -265,6 +342,7 @@ function prepareWriter(client: Database.Database) {
       });
     }
   };
+  return { write, announce };
 }
 
 /** A value of `json_each` as JSON, a long text as its length. */
@@ -277,7 +355,7 @@ const jsonText = (text: string) => `CASE WHEN length(${text}) > ${RECORD_MAX_TEX
 export function installRowChangeRecorder(client: Database.Database) {
   // The tests of older migrations open a database from before the record.
   if (!client.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'row_changes'").get()) return;
-  const recorder: Recorder = { client, write: prepareWriter(client) };
+  const recorder: Recorder = { client, ...prepareWriter(client) };
   const operation = () => (current?.recorder === recorder ? current : null);
   /** 1: the recorder wants to know how the row was. */
   const touched = (rowId: string) => {
@@ -297,11 +375,18 @@ export function installRowChangeRecorder(client: Database.Database) {
     if (!rows.has(rowId)) rows.set(rowId, { before: null, source });
     return null;
   };
+  const columnWas = (id: string, name: string, type: string, config: string) => {
+    const { formerColumns } = operation()!;
+    if (!formerColumns.has(id)) formerColumns.set(id, { name, type, config });
+    return null;
+  };
+  client.function("nibloft_column_was", columnWas as never);
   client.function("nibloft_recorder", () => ((asked = recorder), null));
   client.function("nibloft_recording", () => (operation() ? 1 : 0));
   client.function("nibloft_row_touched", touched as never);
   client.function("nibloft_row_noted", noted as never);
   client.function("nibloft_row_made", made as never);
+  client.function("nibloft_net_caught", ((rowId: string) => (net.caught?.(rowId), null)) as never);
 
   const isRow = "NEW.kind = 'row' AND NEW.template = 0 AND NEW.parent_id IS NOT NULL";
   const watched = ["title", "props", "parent_id", "deleted_at"];
@@ -316,8 +401,12 @@ export function installRowChangeRecorder(client: Database.Database) {
       BEGIN SELECT nibloft_row_made(NEW.id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS row_change_noted AFTER UPDATE OF ${watched} ON main.pages WHEN ${updated} AND nibloft_recording() = 1
       BEGIN SELECT CASE nibloft_row_touched(NEW.id) WHEN 1 THEN nibloft_row_noted(NEW.id, OLD.title, OLD.props, OLD.parent_id, OLD.deleted_at) END; END;
+    CREATE TEMP TRIGGER IF NOT EXISTS row_change_column_changed AFTER UPDATE OF name, type, config ON main.database_properties WHEN nibloft_recording() = 1
+      BEGIN SELECT nibloft_column_was(OLD.id, OLD.name, OLD.type, OLD.config); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS row_change_column_deleted AFTER DELETE ON main.database_properties WHEN nibloft_recording() = 1
+      BEGIN SELECT nibloft_column_was(OLD.id, OLD.name, OLD.type, OLD.config); END;
     CREATE TEMP TRIGGER IF NOT EXISTS row_change_net_made AFTER INSERT ON main.pages WHEN ${isRow} AND nibloft_recording() = 0
-      BEGIN ${line} VALUES (${head}, ${kindNumber("row.created")}, ${unknown}, 0, NEW.parent_id, NEW.id, NULL); END;
+      BEGIN ${line} VALUES (${head}, ${kindNumber("row.created")}, ${unknown}, 0, NEW.parent_id, NEW.id, NULL); SELECT nibloft_net_caught(NEW.id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS row_change_net AFTER UPDATE OF ${watched} ON main.pages WHEN ${updated} AND nibloft_recording() = 0
       BEGIN
         ${line}
@@ -338,6 +427,7 @@ export function installRowChangeRecorder(client: Database.Database) {
             )) AS cells
           LIMIT 1
         ) WHERE cells IS NOT NULL OR kind <> ${kindNumber("row.changed")};
+        SELECT nibloft_net_caught(NEW.id) WHERE changes() > 0;
       END;
   `);
 }

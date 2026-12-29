@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { eq, inArray, or, sql } from "drizzle-orm";
 import * as Y from "yjs";
 import { calendarSources, type DatabaseProperty, type ViewConfig } from "@nibloft/shared";
+import type { ChangeContext } from "@nibloft/shared/row-events";
 import type { Db, DbLike } from "./db/index.js";
 import { madeInItsScope } from "./db/row-scopes.js";
 import { attachments, databaseProperties, databaseViews, pages } from "./db/schema.js";
@@ -20,9 +21,12 @@ import { assertUnlocked } from "./locks.js";
 import { CAN_CREATE_ROOT_PAGES, pageReader, requirePageRole, requireWorkspaceRole } from "./permissions.js";
 import { getPageMeta, listDescendants, type PageMeta } from "./pages.js";
 import { copyPresentation, databasesShownIn } from "./presentations.js";
+import { recordChanges } from "./row-changes.js";
 import { beginStorageWrites, consumeStorage, pageStorageWorkspace } from "./storage-quota.js";
 
 export interface CopyTarget {
+  /** Who copies and by which way, for the change record: a copied database can hold rows. */
+  change: ChangeContext;
   workspaceId: string;
   parentId: string | null;
   position: number;
@@ -232,7 +236,7 @@ export async function copyTree(
   const copied = new Set<string>();
   const newFileIds = files.map((f) => ids.get(f.id)!);
   const writeRows = () => {
-    const write = (tx: DbLike) => {
+    const writeCopy = (tx: DbLike) => {
       target.beforeCommit?.(tx);
       if (target.parentId) {
         const { page: liveParent } = requirePageRole(tx, target.userId, target.parentId, "editor");
@@ -391,6 +395,7 @@ export async function copyTree(
       target.onCreate?.(tx, ids.get(sourceId)!);
       if (!into) madeInItsScope(tx, ids.get(sourceId)!);
     };
+    const write = (tx: DbLike) => recordChanges(tx, target.change, () => writeCopy(tx));
     if (target.commitCopy) {
       return target.commitCopy(write, {
         filesCopied: owned.size > 0 || copied.size > 0,

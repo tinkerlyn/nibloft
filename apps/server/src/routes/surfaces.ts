@@ -3,10 +3,12 @@ import { z } from "zod";
 import { atLeast } from "@nibloft/shared";
 import { SURFACE_LIMITS } from "@nibloft/surface";
 import { currentTokenScope } from "../api-tokens.js";
+import { importing, requestChange } from "../change-context.js";
 import { forbidden, parseBody, requireUser } from "../http.js";
 import { assertUnlocked } from "../locks.js";
 import { requirePageRole } from "../permissions.js";
 import { recheckRequest } from "../request-credentials.js";
+import { recordChanges } from "../row-changes.js";
 import { secretKey } from "../secrets.js";
 import { importSingleSurface, parseSurfaceArchive, surfaceImportTarget } from "../surface-import.js";
 import { applySurfaceRequest, stageSurfaceRequest } from "../surface-ops.js";
@@ -30,7 +32,10 @@ export const surfaceRoutes: FastifyPluginAsync = async (app) => {
     const target = { workspaceId, parentId: parentId ?? null, userId: user.id };
     surfaceImportTarget(db, target);
     const parsed = parseSurfaceArchive(archive);
-    const page = db.transaction((tx) => recheckRequest(tx, req, () => importSingleSurface(tx, target, parsed)), { behavior: "immediate" });
+    const page = db.transaction(
+      (tx) => recheckRequest(tx, req, () => recordChanges(tx, importing(requestChange(req)), () => importSingleSurface(tx, target, parsed))),
+      { behavior: "immediate" },
+    );
     return reply.code(201).send({ pageId: page.id, pageType: page.pageType });
   });
 

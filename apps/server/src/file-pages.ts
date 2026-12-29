@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { t, type CellValue, type FileBody, type PageRole } from "@nibloft/shared";
+import { newOperation } from "./change-context.js";
 import type { Db, DbLike } from "./db/index.js";
 import { attachments, filePageBodies, pages } from "./db/schema.js";
 import { canAnnotate } from "./annotations.js";
@@ -9,6 +10,7 @@ import { settleKeys } from "./item-keys.js";
 import { nextPosition, type PageMeta } from "./pages.js";
 import { assertMayHaveChildren, assertPageTypeCreatable } from "./page-types.js";
 import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "./permissions.js";
+import { recordChanges } from "./row-changes.js";
 import { insertRow, requireDatabase } from "./row-creation.js";
 
 export interface StoredPdf {
@@ -143,7 +145,7 @@ export async function createFilePage(db: Db, dataDir: string, input: FilePageInp
       throw unavailableBody();
     return db.transaction((tx) => {
       assertFilePageDestination(tx, input);
-      return insertFilePageRecord(tx, input);
+      return recordChanges(tx, newOperation("web", input.userId), () => insertFilePageRecord(tx, input));
     });
   });
 }

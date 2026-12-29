@@ -9,6 +9,7 @@ import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import yauzl from "yauzl";
+import { newOperation } from "../src/change-context.js";
 import { openDb } from "../src/db/index.js";
 import {
   attachments,
@@ -684,6 +685,7 @@ it.each(["surface", "mixed"] as const)("round-trips a scoped %s ZIP with verifie
       workspaceId: target.shared,
       parentId: null,
       userId: target.owner,
+      change: newOperation("import", target.owner),
       // The mixed importer writes all Documents inside its publishing transaction, without a collaboration room.
       collab: undefined as never,
       limits: { maxFileBytes: 2 ** 20, maxTotalBytes: 2 ** 22, maxEntries: 100 },

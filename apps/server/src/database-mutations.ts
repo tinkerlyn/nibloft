@@ -24,7 +24,7 @@ import {
 } from "@nibloft/shared";
 import type { OptionBefore } from "@nibloft/shared/narrow-database";
 import { withStoredMeaning } from "@nibloft/shared/property-meanings";
-import { and, eq, max } from "drizzle-orm";
+import { and, eq, max, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { columnsByHand, settleControlled, startingColumns } from "./conditional-columns.js";
 import type { DbLike } from "./db/index.js";
@@ -42,6 +42,13 @@ import { workspaceScope } from "./policy.js";
 import { requireDatabase } from "./row-creation.js";
 import { storedPresentation } from "./stored-presentation.js";
 import { roleTwin } from "./subitems.js";
+
+/**
+ * A change of a column can write every row of a large database. Its statement is compiled once for all of them: with the
+ * triggers of `pages`, compiling takes several times as long as writing a row.
+ */
+const ROW = sql.placeholder("id");
+const PROPS = sql<Record<string, unknown>>`${sql.param(sql.placeholder("props"), pages.props)}`;
 
 type PluginTypeLookup = (pluginId: string, typeId: string) => unknown;
 
@@ -233,11 +240,12 @@ export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: s
         ...defaultPropertyConfig(target),
         ...(config ?? {}),
       });
+      const setCells = tx.update(pages).set({ props: PROPS }).where(eq(pages.id, ROW)).prepare();
       rows.forEach((r, i) => {
         const props = { ...(r.props ?? {}) } as Record<string, CellValue>;
         if (values[i] === null || ["created_time", "last_edited_time", "created_by", "last_edited_by", "unique_id"].includes(target)) delete props[prop.id];
         else props[prop.id] = values[i];
-        tx.update(pages).set({ props }).where(eq(pages.id, r.id)).run();
+        setCells.run({ id: r.id, props });
       });
       // Rows in the trash and row templates kept their cell: what it holds isn't a number this column gave.
       if (target === "unique_id") clearNumbers(tx, databaseId, prop.id);
@@ -249,6 +257,7 @@ export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: s
       // Removing select options clears the cells that used them.
       if (hasOptions(prop.type) && options) {
         const kept = new Set(options.map((o) => o.id));
+        const setCells = tx.update(pages).set({ props: PROPS }).where(eq(pages.id, ROW)).prepare();
         for (const r of listRowPages(tx, databaseId)) {
           const props = { ...(r.props ?? {}) } as Record<string, CellValue>;
           const v = props[prop.id];
@@ -257,7 +266,7 @@ export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: s
           if (JSON.stringify(next) === JSON.stringify(v)) continue;
           if (next === null || (Array.isArray(next) && next.length === 0)) delete props[prop.id];
           else props[prop.id] = next;
-          tx.update(pages).set({ props }).where(eq(pages.id, r.id)).run();
+          setCells.run({ id: r.id, props });
         }
       }
     }
@@ -279,11 +288,12 @@ export function deleteDatabaseProperty(db: DbLike, userId: string, databaseId: s
   // The columns of a kind of link go together: deleting one turns the kind off.
   const pair = roleTwin(properties, prop);
   db.transaction((tx) => {
+    const setCells = tx.update(pages).set({ props: PROPS }).where(eq(pages.id, ROW)).prepare();
     for (const r of listRowPages(tx, databaseId)) {
       if (!r.props || !(prop.id in r.props || (pair && pair.id in r.props))) continue;
       const { [prop.id]: _removed, ...rest } = r.props;
       if (pair) delete rest[pair.id];
-      tx.update(pages).set({ props: rest }).where(eq(pages.id, r.id)).run();
+      setCells.run({ id: r.id, props: rest });
     }
     tx.delete(databaseProperties).where(eq(databaseProperties.id, prop.id)).run();
     if (prop.config.numberBy) releaseKeyColumn(tx, prop.config.numberBy);

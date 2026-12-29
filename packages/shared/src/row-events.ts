@@ -33,7 +33,10 @@ export const CHANGE_SOURCES = [
   "other_side",
   /** Dates moved along with a row this one waits for. */
   "date_shift",
-  /** The column changed: another type, a deleted option, a deleted column. */
+  /**
+   * The server's own work after a column got a meaning or lost it: numbers, links of a kind. Another type, a deleted option and
+   * a deleted column have the source of whoever changed the column.
+   */
   "column",
   "copy",
   "repair",

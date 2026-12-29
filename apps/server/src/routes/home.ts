@@ -1,4 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
+import { copying, requestChange } from "../change-context.js";
 import { requireUser } from "../http.js";
 import { ensureHomePage, homePageOf, recentPages } from "../home.js";
 import { createDemo } from "../demo.js";
@@ -15,7 +16,7 @@ export const homeRoutes: FastifyPluginAsync = async (app) => {
     const pageId = ensureHomePage(db, user.id);
     if (first && app.config.demoPage !== false) {
       try {
-        await createDemo(db, app.config.dataDir, user.id);
+        await createDemo(db, app.config.dataDir, user.id, copying(requestChange(req)));
         return { pageId, examples: true };
       } catch (err) {
         req.log.error(err, "demo page not created");
@@ -28,7 +29,7 @@ export const homeRoutes: FastifyPluginAsync = async (app) => {
   app.get("/account-space", async (req) => ({ id: accountSpaceOf(db, requireUser(req).id) ?? null }));
 
   // The demo page again, on request (from the account page).
-  app.post("/demo", async (req) => ({ pageId: await createDemo(db, app.config.dataDir, requireUser(req).id) }));
+  app.post("/demo", async (req) => ({ pageId: await createDemo(db, app.config.dataDir, requireUser(req).id, copying(requestChange(req))) }));
 
   app.get<{ Querystring: { limit?: string } }>("/recent", async (req) => {
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 12));

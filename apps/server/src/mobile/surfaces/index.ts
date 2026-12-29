@@ -2,11 +2,13 @@ import { createPageInput, createRowInput, t, type PageRole } from "@nibloft/shar
 import { SURFACE_LIMITS } from "@nibloft/surface";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { requestChange } from "../../change-context.js";
 import { savedRow } from "../../database-reads.js";
 import type { DbLike } from "../../db/index.js";
 import { forbidden, HttpError, parseBody } from "../../http.js";
 import { declaredPageType } from "../../page-creation.js";
 import { getPageMeta, toSummary } from "../../pages.js";
+import { recordChanges } from "../../row-changes.js";
 import { secretKey } from "../../secrets.js";
 import { createOfflineSurfacePage, createOfflineSurfaceRow, dispatchSurfaceRowCreation, offlineSurfaceCreate } from "../../surface-creation.js";
 import { applySurfaceRequest, stageSurfaceRequest } from "../../surface-ops.js";
@@ -202,8 +204,7 @@ export const mobileArea: MobileArea = {
           const actor = writeActor(req);
           const intent = createIntent(req, body, actor, databaseId);
           const input = parseBody(createRowInput, body);
-          const { id, replayed } = createOfflineSurfaceRow(tx, intent, databaseId, input, true);
-          return { replayed, id };
+          return recordChanges(tx, requestChange(req), () => createOfflineSurfaceRow(tx, intent, databaseId, input, true));
         }, immediate);
         const response = await savedRow(req, databaseId, id, replayed);
         if (!replayed) await dispatchSurfaceRowCreation(app, req);

@@ -8,8 +8,10 @@ import { rowKeyText } from "@nibloft/shared/row-keys";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { makeTestTempDir, removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
-import { openDb, type Db } from "../src/db/index.js";
+import { newOperation } from "../src/change-context.js";
+import { openDb, type Db, type DbLike } from "../src/db/index.js";
 import { itemKeys } from "../src/db/schema.js";
+import { recordChanges } from "../src/row-changes.js";
 import { insertRow } from "../src/row-creation.js";
 import { Client, inviteUser, makeApp, setupAdmin, usePartialDatabases } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
@@ -525,10 +527,14 @@ describe("two connections to one database", () => {
     two.$client.close();
     removeTestTempDirSync(dir);
   });
+  const addRow = (tx: DbLike, keys?: Record<string, string> | "") =>
+    recordChanges(tx, newOperation("web", userId), () =>
+      insertRow(tx, { id: randomUUID(), databaseId: items, userId, values: { [project]: [web] }, ...(keys && { keys }) }),
+    );
   const insert = (on: Pick<Db, "transaction">, during?: () => void, wished: string | undefined = "WEB-7") =>
     on.transaction(
       (tx) => {
-        insertRow(tx, { id: randomUUID(), databaseId: items, userId, values: { [project]: [web] }, ...(wished && { keys: { Ref: wished } }) });
+        addRow(tx, wished && { Ref: wished });
         during?.();
       },
       { behavior: "immediate" },
@@ -542,7 +548,7 @@ describe("two connections to one database", () => {
       two.transaction((tx) => {
         tx.select().from(itemKeys).all();
         insert(one, undefined, "WEB-8");
-        insertRow(tx, { id: randomUUID(), databaseId: items, userId, values: { [project]: [web] }, keys: { Ref: "WEB-8" } });
+        addRow(tx, { Ref: "WEB-8" });
       }),
     ).toThrow(/locked/);
     expect(() => insert(two, undefined, "WEB-8")).toThrow("already used");

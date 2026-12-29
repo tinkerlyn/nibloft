@@ -3,12 +3,14 @@ import zlib from "node:zlib";
 import { eq } from "drizzle-orm";
 import * as Y from "yjs";
 import { localDay, type Locale } from "@nibloft/shared";
+import type { ChangeContext } from "@nibloft/shared/row-events";
 import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages, users } from "./db/schema.js";
 import { contentSearchText, encodeContent, saveDocumentContent, setProsemirrorJSON, type ProseMirrorNode } from "./collab.js";
 import { fileStore, holdFiles } from "./files.js";
 import { nextPosition } from "./pages.js";
 import { ownSpace } from "./own-space.js";
+import { recordChanges } from "./row-changes.js";
 import { beginStorageWrites, consumeStorage } from "./storage-quota.js";
 
 /**
@@ -127,7 +129,7 @@ function writePage(db: Db, values: typeof pages.$inferInsert, content?: N) {
 }
 
 /** Creates the demo page in the user's oldest own space; returns its id. */
-export async function createDemo(db: Db, dataDir: string, userId: string): Promise<string> {
+export async function createDemo(db: Db, dataDir: string, userId: string, change: ChangeContext): Promise<string> {
   const user = db.select({ name: users.name, locale: users.locale }).from(users).where(eq(users.id, userId)).get();
   if (!user) throw new Error("No such user");
   const ws = { id: ownSpace(db, userId) };
@@ -468,7 +470,7 @@ export async function createDemo(db: Db, dataDir: string, userId: string): Promi
       saveDocumentContent(tx, demoId, encodeContent(doc));
       return demoId;
     };
-    return db.transaction(write, { behavior: "immediate" });
+    return db.transaction((tx) => recordChanges(tx, change, () => write(tx)), { behavior: "immediate" });
   };
 
   return holdFiles(

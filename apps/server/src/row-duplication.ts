@@ -1,4 +1,5 @@
 import type { CellValue } from "@nibloft/shared";
+import type { ChangeContext } from "@nibloft/shared/row-events";
 import { eq } from "drizzle-orm";
 import type { Collab } from "./collab.js";
 import { listProperties, listsOfOwnedRows, syncTwin } from "./databases.js";
@@ -22,6 +23,7 @@ export function duplicateRow(
   db: Db,
   collab: Collab,
   dataDir: string,
+  change: ChangeContext,
   userId: string,
   databaseId: string,
   rowId: string,
@@ -30,6 +32,7 @@ export function duplicateRow(
   const database = requireRowDuplicate(db, userId, databaseId, rowId);
   return copyTree(db, collab, dataDir, rowId, {
     ...options,
+    change,
     workspaceId: database.workspaceId,
     parentId: databaseId,
     position: nextPosition(db, database.workspaceId, databaseId),
