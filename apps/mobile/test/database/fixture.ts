@@ -143,6 +143,8 @@ export function fakeProjection(frames: MobileDatabaseFrame[], pageLength = 100) 
       const storage = snapshots.get(selection.databaseId) ?? [];
       const marker = cursor?.position.split(":") ?? [];
       const offset = marker[0] === mode && marker[3] === "y" ? Number(marker[2]) : 0;
+      // Who has read these changes to their end is told that there are none, like by the server.
+      if (mode === "changes" && marker[0] === mode && marker[3] === "n" && Number(marker[1]) === seq) pending = [];
       await modeFault?.(mode, offset);
       if (!offset) active = { operations: mode === "projection" ? storage.map(upsert) : pending, batch: seq, generation: gen };
       const { operations, batch, generation } = active!;

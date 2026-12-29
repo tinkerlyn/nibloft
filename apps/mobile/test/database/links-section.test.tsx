@@ -8,6 +8,7 @@ import { DatabaseRowPage } from "../../src/database/DatabaseRowPage";
 import "../../src/database/links/LinkItemSheet";
 import { LinkKindsSheet } from "../../src/database/links/LinkKindsSheet";
 import type { DatabaseTransport } from "../../src/database/model";
+import { liveTiming } from "../../src/database/model/live";
 import type { DatabaseProperty, DatabaseRow, MobileDatabaseFrame } from "../../src/reuse/database";
 import { tIn } from "../../src/reuse/i18n";
 import { LINK_ROLES, type LinkRole } from "../../src/reuse/links";
@@ -72,14 +73,16 @@ vi.mock("../../src/document/read/DocumentReader", async () => ({
   useDocumentEditable: () => false,
 }));
 vi.mock("../../src/plugins/fallback/PluginPage", () => ({}));
-vi.mock("../../src/database/ProjectionAction", () => ({ ProjectionAction: () => null }));
+vi.mock("../../src/database/ProjectionAction", () => ({ ProjectionAction: () => null, ProjectionStatus: () => null }));
 vi.mock("../../src/database/cells", async () => {
   const { native } = await import("./native-tree");
   return { Cell: native("Cell"), CellEditor: native("Editor") };
 });
 
 const cleanup: (() => Promise<unknown>)[] = [];
+const { interval } = liveTiming;
 afterEach(async () => {
+  liveTiming.interval = interval;
   for (const close of cleanup.splice(0).reverse()) await close();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
@@ -135,6 +138,19 @@ async function mount(
     projection,
     schema,
     list,
+    /** Asks for changes as the page on screen does, only faster. The function waits until it has asked twice more. */
+    followed: () => {
+      liveTiming.interval = 20;
+      const lost = vi.fn();
+      const refresh = vi.spyOn(d.model as never as { foregroundRead: () => Promise<string> }, "foregroundRead");
+      cleanup.push(async () => expect(lost).not.toHaveBeenCalled());
+      cleanup.push(async () => stop());
+      const stop = d.model.followLive(selection, { allowed: () => true, lost });
+      return async () => {
+        const before = refresh.mock.settledResults.length;
+        await until(() => expect(refresh.mock.settledResults.length).toBeGreaterThan(before + 1));
+      };
+    },
     send,
     openRow,
     close,
@@ -334,13 +350,14 @@ describe("“Link item”", () => {
 
   it("keeps what was typed and chosen, and an open picker, when changes from elsewhere arrive", async () => {
     const f = await mount(linked);
+    const asked = f.followed();
     const arrives = async (id: string, title: string, values: Record<string, unknown>) => {
       const at = f.list.findIndex(({ row }) => row.id === id);
       f.list[at] = { ...f.list[at]!, row: { ...f.list[at]!.row, title, values: values as DatabaseRow["values"] } };
       // Whether it asks for the changes or for all of it.
       f.projection.snapshot(selection.databaseId, [f.schema(all), ...f.list]);
       f.projection.nextFrames([f.list[at]!]);
-      await act(async () => expect(await f.model.refresh(selection)).toBe("current"));
+      await asked();
     };
     await f.page("e");
     await f.press("Link item");
@@ -355,6 +372,13 @@ describe("“Link item”", () => {
     await f.until(() => expect(f.choices()).toContain("WEB 2, Title of a, new, Open"));
     expect([f.sheet(), f.find(t("links.search"), "Input")!.props.value]).toEqual([true, "title"]);
     expect(f.find(t("links.alsoSet"))!.props.accessibilityValue).toEqual({ text: "Done" });
+    // Nor when the server fails for a while.
+    f.projection.fault(() => {
+      throw new ConnectionError("server_error", { status: 503 });
+    });
+    await asked();
+    f.projection.fault();
+    expect([f.sheet(), f.find(t("links.search"), "Input")!.props.value]).toEqual([true, "title"]);
     // Done elsewhere: the status isn't asked for any more, and so not set either.
     await arrives("e", "Title e, new", { key: 6, status: "done", related: ["b"] });
     await f.until(() => expect(f.find(t("links.alsoSet"))).toBeUndefined());
@@ -464,6 +488,29 @@ describe("“Organise rows”", () => {
     );
     await act(async () => f.find(`Title a: ${t("linkKinds.problem.several")}`, "Text")!.props.onPress());
     expect([f.close.mock.calls.length, f.openRow.mock.calls]).toEqual([1, [["a"]]]);
+  });
+
+  it("keeps the kind, the open list of columns and the chosen one when changes from elsewhere arrive", async () => {
+    const set = vi.fn(async () => {});
+    const columns = [...plain, own("up", "Belongs to", { twinPropertyId: "down" }), own("down", "Holds", { twinPropertyId: "up" })];
+    const f = await mount({ a: {} }, { properties: columns, transport: answers(set) });
+    await f.kinds();
+    const asked = f.followed();
+    const renamed = async (name: string) => {
+      columns[columns.length - 1] = own("down", name, { twinPropertyId: "up" });
+      f.projection.snapshot(selection.databaseId, [f.schema(columns), ...f.list]);
+      f.projection.nextFrames([f.schema(columns)]);
+      await asked();
+    };
+    await f.press(t("linkKinds.adopt"));
+    await f.press(t("linkKinds.adoptColumn"));
+    await renamed("Contains");
+    await f.press("Belongs to");
+    await renamed("Has");
+    expect(f.headings()).toContain("Sub-items");
+    expect(f.find(t("linkKinds.adoptColumn"))!.props.accessibilityValue).toEqual({ text: "Belongs to" });
+    await f.press(t("linkKinds.adoptUse"));
+    await f.until(() => expect(set).toHaveBeenCalledWith(selection.databaseId, { adopt: { propertyId: "up", role: "parent" } }, expect.anything(), expect.anything()));
   });
 
   it("says when it isn't certain that the server did it, and asks again under the same name", async () => {

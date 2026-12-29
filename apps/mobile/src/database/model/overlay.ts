@@ -62,7 +62,8 @@ export function linkEdits(entries: readonly Entry[], propertyId: string, before:
     if (!Object.hasOwn(patch, field)) continue;
     const next = change ? changedLinks(cell, change) : linkEntries(patch[field]);
     for (const id of [...(change?.remove ?? []), ...cell]) if (!next.includes(id)) edits.set(id, { linked: false, at });
-    for (const id of next) if (change ? change.add?.includes(id) : !cell.includes(id)) edits.set(id, { linked: true, at });
+    // A list says what is there from now on, also of an entry that was taken out on the other row before.
+    for (const id of next) if (!change || change.add?.includes(id)) edits.set(id, { linked: true, at });
     cell = next;
   }
   return edits;

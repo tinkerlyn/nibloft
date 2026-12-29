@@ -130,11 +130,16 @@ describe("the section", () => {
 
   it("of somebody with one row shows what the server sent beside it, and says nothing of what it wasn't", async () => {
     const single = { databaseId: selection.databaseId, rowId: "me" };
-    const own = row("me", null, { related: ["a", "hidden"] });
+    const own = row("me", null, { related: ["a", "b", "c", "hidden"] });
+    const beside = (id: string, values: Rows[string], cellAccess?: Record<string, "redacted">) =>
+      ({ type: "relatedRow", databaseId: selection.databaseId, raw: { id, title: id.toUpperCase(), values, ...(cellAccess && { cellAccess }) }, label: { title: id.toUpperCase(), databaseId: selection.databaseId, icon: null } }) as MobileDatabaseFrame;
     const projection = fakeProjection([
       { type: "schema", databaseId: selection.databaseId, properties: [plain[0]!, ...section.map(link)], role: "editor" },
-      { type: "relatedSchema", databaseId: selection.databaseId, properties: [] },
-      { type: "relatedRow", databaseId: selection.databaseId, raw: { id: "a", title: "A", values: {} }, label: { title: "A", databaseId: selection.databaseId, icon: null } },
+      { type: "relatedSchema", databaseId: selection.databaseId, properties: [status] },
+      beside("a", {}),
+      beside("b", { status: "done" }),
+      // What a cell holds that was only sent in part says nothing of the item.
+      beside("c", { status: "done" }, { status: "redacted" }),
       own,
     ]);
     const local = await device({ ...projection.transport, supportsLinkChanges: () => true });
@@ -143,7 +148,10 @@ describe("the section", () => {
     const view = local.model.openView(single);
     cleanups.push(async () => view.close());
     const { links } = (await view.readRowWindow("me"))!;
-    expect(links!.filter(({ rows }) => rows.length)).toMatchObject([{ role: "related", rows: [{ id: "a", title: "A", done: null }] }]);
+    expect(links!.filter(({ rows }) => rows.length)).toMatchObject([
+      { role: "related", rows: [{ id: "a", title: "A", done: null }, { id: "b", done: true, status: { name: "Done" } }, { id: "c", title: "C", done: null }] },
+    ]);
+    expect(links!.find(({ role }) => role === "related")!.rows[2]!.status).toBeUndefined();
     expect(JSON.stringify(links)).not.toContain("hidden");
   });
 });
@@ -176,6 +184,57 @@ describe("linking without a connection", () => {
     await s.unlink("r4", "related", "a");
     expect((await s.groups("a")).related).toHaveLength(518);
     expect((await s.queue()).map(({ links }) => links)).toEqual([{ "p:related": { remove: ["r3"] } }, { "p:related": { remove: ["a"] } }]);
+  });
+
+  it.each(section)("“%s” taken away on one item and made again on the other shows on both", async (role) => {
+    const { twin } = LINK_ROLES[role];
+    for (const [first, then] of [["a", "b"], ["b", "a"]] as const) {
+      const s = await open({ a: { [role]: ["b"] }, b: {}, c: {} });
+      const kind = { a: role, b: twin };
+      await s.unlink(first, kind[first], then);
+      expect([await s.groups("a"), await s.groups("b")]).toEqual([{}, {}]);
+      await s.link(then, kind[then], first);
+      expect([await s.groups("a"), await s.groups("b")], `${first} first`).toEqual([{ [role]: ["b"] }, { [twin]: ["a"] }]);
+      // And away again, on the item where it was made last.
+      await s.unlink(then, kind[then], first);
+      expect([await s.groups("a"), await s.groups("b")]).toEqual([{}, {}]);
+    }
+  });
+
+  it("shows a sub-item that was moved away and back at one parent only", async () => {
+    const s = await open({ a: { children: ["x"] }, b: {}, x: {} });
+    await s.link("x", "parent", "b");
+    await s.link("a", "children", "x");
+    expect([await s.groups("a"), await s.groups("b"), await s.groups("x")]).toEqual([{ children: ["x"] }, {}, { parent: ["a"] }]);
+  });
+
+  it("keeps the copy on this iPad until the edit is queued", async () => {
+    const s = await open({ a: { related: ["b"] }, b: {}, c: {} });
+    const item = await s.item("a");
+    const protect = s.model.protectViewing.bind(s.model);
+    let held = 0;
+    vi.spyOn(s.model, "protectViewing").mockImplementation((selection) => {
+      const release = protect(selection);
+      held++;
+      return () => {
+        held--;
+        release();
+      };
+    });
+    const during: number[] = [];
+    for (const write of ["setCells", "createRow"] as const) {
+      const run = s.model[write].bind(s.model) as (...args: unknown[]) => Promise<string>;
+      vi.spyOn(s.model, write).mockImplementation(async (...args: unknown[]) => {
+        during.push(held);
+        const id = await run(...args);
+        during.push(held);
+        return id;
+      });
+    }
+    await linkItem(item, "related", "c");
+    await unlinkItem(item, "related", "b");
+    await linkNewItem(item, "related", randomUUID(), "New");
+    expect([during, held]).toEqual([[1, 1, 1, 1, 1, 1], 0]);
   });
 
   it("moves a sub-item or a duplicate that belongs to another item", async () => {

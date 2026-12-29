@@ -89,13 +89,9 @@ export function* reciprocalEdits(tx: ReadTransaction, state: ProjectionState, pr
       if (!current) continue;
       for (const prop of peers) {
         const name = prop.config.twinPropertyId!;
-        const before = linkEntries(prior?.row.values[name]);
         const now = linkEntries(current.row.values[name]);
-        for (const [id, { at }] of linkEdits(entries, name, prior?.row.values)) {
-          const linked = now.includes(id);
-          // Taken away without ever having been here: the link was made on the other row, and isn't sent either.
-          if (linked !== before.includes(id) || !linked) change(id, prop, target, { linked, at });
-        }
+        // Also what is again as the server has it: the other row can have an edit from before that says otherwise.
+        for (const [id, { at }] of linkEdits(entries, name, prior?.row.values)) change(id, prop, target, { linked: now.includes(id), at });
       }
     }
     for (const prop of peers) {

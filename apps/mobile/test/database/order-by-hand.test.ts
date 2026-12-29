@@ -14,9 +14,10 @@ import { forgetRelatedGroups } from "../../src/database/model/relatedGroupsStore
 import { selectionKey } from "../../src/database/model/selection";
 import { canOrder, placeInGap, stepsFor } from "../../src/database/ordering";
 import { rowMenu, type RowActions } from "../../src/database/rowActions";
-import { makeLayout, type WindowRow } from "../../src/database/table/window";
+import { makeLayout, Viewport, type WindowRow } from "../../src/database/table/window";
 import { foreignFilter } from "../../src/database/view-config/command";
 import { withoutGoneGroups } from "../../src/database/view-config/rebase";
+import { KeyedWindows } from "../../src/database/windows/keyed";
 import { commitRowMove } from "../../src/database/writes";
 import { tIn, type DatabaseViewInfo, type MobileDatabaseFrame, type MobileDatabaseGroups } from "../../src/reuse/database";
 import type { Replica, WriteTransaction } from "../../src/storage";
@@ -447,6 +448,69 @@ describe("rows of a table or list let go", () => {
     expect(rowSpotAt(source, blue.start * 40 + 5, 40)).toMatchObject({ group: "blue", row: false });
     expect(rowSpotAt(source, 45, 40)).toMatchObject({ group: "red", row: true });
     expect(groupLines(source, "gone")).toBeUndefined();
+  });
+});
+
+describe("a row whose cell was just edited", () => {
+  const places = (rows: Iterable<WindowRow>) => [...rows].map(({ row: { row, position } }) => [row.id, row.values.team ?? null, position?.index, position?.count]);
+
+  it("keeps its handle in an open table, and goes where it is put right after", async () => {
+    const s = await open({ type: "table", config: {}, rows: { a: {}, b: {}, c: {} } });
+    const table = new Viewport(s.view);
+    cleanups.push(async () => table.close());
+    const shown = async () => {
+      await table.settled();
+      return places([...table.getSnapshot().rows].sort(([a], [b]) => a - b).map(([, row]) => row));
+    };
+    const alone = vi.spyOn(s.view, "readRowWindow");
+    await s.model.setCells(selection, "c", { team: "red" });
+    await vi.waitFor(async () => expect(await shown()).toEqual([["a", null, 0, 3], ["b", null, 1, 3], ["c", "red", 2, 3]]));
+    // Only that row was read again.
+    expect(alone.mock.calls).toEqual([["c"]]);
+    // What others changed arrives right after it, twice: on another row, and on this one, whose own edit still waits.
+    s.projection.nextFrames([row("b", "a", { team: "blue" })]);
+    expect(await s.model.refresh(selection)).toBe("current");
+    await vi.waitFor(async () => expect(await shown()).toEqual([["a", null, 0, 3], ["b", "blue", 1, 3], ["c", "red", 2, 3]]));
+    const named = row("c", "b", {});
+    s.projection.nextFrames([{ ...named, row: { ...named.row, title: "Renamed" } }]);
+    expect(await s.model.refresh(selection)).toBe("current");
+    await vi.waitFor(async () => {
+      expect(await shown()).toEqual([["a", null, 0, 3], ["b", "blue", 1, 3], ["c", "red", 2, 3]]);
+      expect(table.getSnapshot().rows.get(2)!.row.row.title).toBe("Renamed");
+    });
+    // One by one again, and not the whole table.
+    expect(alone.mock.calls.map(([id]) => id)).toEqual(["c", "b", "c"]);
+    const { layout, rows, info } = table.getSnapshot();
+    const edited = rows.get(2)!.row;
+    expect(stepsFor(info!, edited)).toEqual(["top", "up"]);
+    // Dragged by its handle to the upper half of the first row.
+    const drop = rowDropPlace(layout!, rows, rowSpotAt(layout!, 5, 40)!, { id: "c", slot: 2 }, true);
+    expect(drop).toEqual({ place: { before: "a" } });
+    await commitRowMove(s.model, selection, info!, true, { rowId: "c", ...(drop as { place: { before: string } }) });
+    expect((await s.outbox()).map(({ command }) => command.payload)).toMatchObject([{ id: "c", values: { team: "red" } }, { id: "c", before: "a" }]);
+    // The table stays where it was, with "a" as its first line; scrolled up, it shows the row there.
+    await vi.waitFor(async () => expect(await shown()).toEqual([["a", null, 1, 3], ["b", "blue", 2, 3]]));
+    table.setRange({ start: 0, end: 10 });
+    await vi.waitFor(async () => expect(await shown()).toEqual([["c", "red", 0, 3], ["a", null, 1, 3], ["b", "blue", 2, 3]]));
+  });
+
+  it("keeps its place among the cards of its column", async () => {
+    const s = await open({ groups: async () => answer(["s1", "s2"]), rows: { a: { relation: ["s2"] }, x: { relation: ["s1"] }, b: { relation: ["s2"] } } });
+    const board = new KeyedWindows(s.view);
+    cleanups.push(async () => board.close());
+    board.setRange("s2", { start: 0, end: 10 });
+    const shown = async () => {
+      await board.settled();
+      return places(board.getSnapshot().rows.get("s2")?.values() ?? []);
+    };
+    await vi.waitFor(async () => expect(await shown()).toEqual([["a", null, 0, 2], ["b", null, 1, 2]]));
+    await s.model.setCells(selection, "b", { team: "blue" });
+    await vi.waitFor(async () => expect(await shown()).toEqual([["a", null, 0, 2], ["b", "blue", 1, 2]]));
+    // And when a change by somebody else arrives right after it.
+    s.projection.nextFrames([row("a", null, { relation: ["s2"], team: "red" })]);
+    expect(await s.model.refresh(selection)).toBe("current");
+    await vi.waitFor(async () => expect(await shown()).toEqual([["a", "red", 0, 2], ["b", "blue", 1, 2]]));
+    expect(await s.view.stepOf("b", "up", "s2")).toEqual({ place: { before: "a" }, index: 0, count: 2 });
   });
 });
 

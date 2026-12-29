@@ -869,8 +869,8 @@ the trash, and rows they may not read. **A write never removes those, and its an
 
 | Form | Who writes it | What it does |
 | --- | --- | --- |
-| Change: `{ add?, remove? }` (`LinkChange`, [`link-changes.ts`](../packages/shared/src/link-changes.ts)) | the web app everywhere, the iPad everywhere since C2.4, whoever knows what they add | Applies to the cell as it is stored. Two at once both land. |
-| List: `[ids]` or `null` | API scripts, assistants, CSV, automations, templates, the iPad with a server that takes no changes | Replaces the entries the writer is sent. The others stay, each after the entry it followed. |
+| Change: `{ add?, remove? }` (`LinkChange`, [`link-changes.ts`](../packages/shared/src/link-changes.ts)) | the web app everywhere, the iPad since C2.4 except for a new entry in a cell that takes one, whoever knows what they add | Applies to the cell as it is stored. Two at once both land. |
+| List: `[ids]` or `null` | API scripts, assistants, CSV, automations, templates, the iPad for a new entry in a cell that takes one ("Parent", "Duplicates") or with a server that takes no changes | Replaces the entries the writer is sent. The others stay, each after the entry it followed. |
 
 **On the server** both go through `linkWrites` (`link-writes.ts`), in `prepareRowEdit`, so every way of writing an existing
 row has them. It reads the cell in the turn that writes it. `cellEntries` says what somebody is sent of a cell, by
@@ -893,7 +893,8 @@ offline, and take out of one what a later one decided. Never read a list, change
 
 **On the iPad** a command with `{ add, remove }` needs no base and never conflicts (`operations.commands.linkChanges`). The
 section "Links", the cell editor (`linkChange` in `cells/advanced/registry.ts`) and a card dragged to another sprint write
-such commands. A list has a signed base, the cell *as the iPad's copy has it*: what somebody else linked meanwhile makes it
+such commands. **Not for a new entry in a cell that takes one**, as "Parent" and "Duplicates" are: that goes out as a list,
+and only taking the entry out is a change. A list has a signed base, the cell *as the iPad's copy has it*: what somebody else linked meanwhile makes it
 wait in "Changes not sent" instead of being lost. A row that goes to the trash is no such change: the server knows the base
 from before it, and the app is told of the trashed rows (`trashed`, asked for with `trashedLinks`).
 
@@ -902,7 +903,10 @@ it looks on this iPad, and `effect.links` says by field what is added and remove
 cell has no base, and it isn't compared with the server's. It waits for an earlier edit of the same cell, so that two drags
 sent again stay in order. A list written over a change that still waits becomes a change itself (`linksAfter`). An editor
 passes `links` to `DatabaseModel.setCells` beside the values. The other row shows a link at once: `reciprocalEdits` lays what
-the queue adds and removes over the rows named, by the same changes.
+the queue adds and removes over the rows named, by the same changes. Of a link that was edited on both rows, both show what
+was done last. The server ends there too, except with a list: an earlier edit of the *other* row can have changed the cell
+under its base, and then it waits in "Changes not sent", also when one person made both. *Example:* offline, "Sub-item C" on
+A and then "Parent B" on C. Known since C2.4, and not solved.
 
 ## Device frames and commands
 

@@ -1,7 +1,7 @@
 import type { ViewChange, ViewInfo } from "../model";
 import { isBoardCellKey } from "../model/board";
 import { isCalendarDayKey } from "../model/calendar";
-import type { Range, ViewReader, WindowRow } from "../table/window";
+import { readAgain, type Range, type ViewReader, type WindowRow } from "../table/window";
 
 /** The window key of every row, in order: a board shown without columns while the view's order is uncertain. */
 export const ALL_ROWS = "\u0001all";
@@ -163,12 +163,12 @@ export class KeyedWindows {
           if (!dirty.has(item.row.row.id)) continue;
           const window = await view.readRowWindow(item.row.row.id);
           if (stale()) return;
-          const row = window?.rows[0];
-          if (!window || !row) {
+          const again = window && readAgain(item, window);
+          if (!again) {
             this.invalidate({ rows: null, layout: true });
             return;
           }
-          column.set(index, { row, people: window.people, related: window.related });
+          column.set(index, again);
         }
       }
     }

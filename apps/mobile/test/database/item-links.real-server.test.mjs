@@ -166,6 +166,26 @@ it.each(roles)("“%s”: linked, seen and removed from both items without a con
   expect([await pad.notSent(), await both(), await s.web(A), await s.web(B)]).toEqual([[], [{}, {}], {}, {}]);
 }, 120_000);
 
+// Not for a link made again in a cell that takes one entry: that is a list on the cell as the server had it, which the
+// first edit has changed by then. It shows on both items, and waits in "Changes not sent" after the sync.
+it.each(roles.filter((role) => !LINK_ROLES[LINK_ROLES[role].twin].single))("“%s”: taken away on one item and made again on the other without a connection is there afterwards", async (role) => {
+  const s = await setup();
+  const { A, B } = s.rows;
+  const { twin } = LINK_ROLES[role];
+  ok(await s.change(A, role, [B]));
+  const pad = await s.ipad(s.admin, "one");
+  const linked = [{ [role]: ["B"] }, { [twin]: ["A"] }];
+  await s.offline(async () => {
+    await pad.unlink(A, role, B);
+    await pad.link(B, twin, A);
+    expect([s.titles(await pad.section(A)), s.titles(await pad.section(B))]).toEqual(linked);
+  });
+  await pad.sync();
+  expect(await pad.notSent()).toEqual([]);
+  expect([s.titles(await s.web(A)), s.titles(await s.web(B))]).toEqual(linked);
+  for (const row of [A, B]) expect(await pad.section(row)).toEqual(await s.web(row));
+}, 120_000);
+
 it("two iPads and a browser link the same items at once: all links stay, on all sides", async () => {
   const s = await setup();
   const [one, two] = [await s.ipad(s.admin, "one"), await s.ipad(s.admin, "two")];
