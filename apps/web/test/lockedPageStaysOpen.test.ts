@@ -159,6 +159,8 @@ vi.mock("../src/plugins/registry", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/plugins/registry")>()),
   usePlugins: () => ({ data: [] }),
 }));
+// The page here is no row.
+vi.mock("../src/database/rowPage", () => ({ useRowPage: () => ({ layout: null }) }));
 vi.mock("../src/editor/PageEditor", () => ({ PageEditor: () => null }));
 vi.mock("../src/editor/authorized-collab", () => ({
   authorizedCollab: () => ({ provider: view.provider, destroy() {} }),
