@@ -132,6 +132,9 @@ export function refreshGrantAccess(qc: QueryClient) {
     qc.invalidateQueries({ queryKey: keys.workspaces }),
     qc.resetQueries({ queryKey: teamWorkspacesKey }),
     qc.invalidateQueries({ queryKey: ["page"] }),
+    // Which rows, options and names one gets hangs on what one may open elsewhere.
+    qc.invalidateQueries({ queryKey: ["database"] }),
+    qc.invalidateQueries({ queryKey: ["database-row"] }),
     qc.invalidateQueries({ queryKey: ["file-info"] }),
     qc.invalidateQueries({ queryKey: ["presentation"] }),
     // The people and groups one sees are those one shares something with.

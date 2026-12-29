@@ -9,6 +9,7 @@ import {
   placeOf,
   rowInput,
   rowPlaceFields,
+  optionInput,
   selectOptionSchema,
   updatePropertyInput,
   updateViewInput,
@@ -123,7 +124,7 @@ const propertyUpdateConfig = z
       ctx.addIssue({ code: "custom", message: t("error.buttonSettingsInvalid") });
     }
   })
-  .pipe(z.union([buttonUpdateConfig, updatePropertyInput.shape.config.unwrap().extend({ options: z.array(z.union([selectOptionSchema, keptOption])).max(500).optional() })]));
+  .pipe(z.union([buttonUpdateConfig, updatePropertyInput.shape.config.unwrap().extend({ options: z.array(z.union([optionInput, keptOption])).max(500).optional() })]));
 
 // Checked by the server's handler with the document's own schema: a wrong one is refused alone, not with its batch, and
 // the web app, which loads this file at its start, does without that schema.

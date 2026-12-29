@@ -18,6 +18,7 @@ import type {
   DatabaseRow,
   DatabaseSummary,
   NewRowValues,
+  OptionInput,
   PropertyConfig,
   PropertyType,
   FoundRow,
@@ -31,6 +32,7 @@ import type {
 import { atLeast, changeWithout, isLinkChange, withRowPlaced, writtenCell } from "@nibloft/shared";
 import { isLinkColumn, linkedIds, linkedRowOf, type LinkedRow, type RowLinks, type SetStructure } from "@nibloft/shared/link-kinds";
 import type { SetPropertyMeaning } from "@nibloft/shared/property-meanings";
+import type { OptionBefore } from "@nibloft/shared/narrow-database";
 import type { PresentationState } from "@nibloft/shared/presentation";
 import { api, apiIfChanged, apiWithSource, createRow, jsonRowType } from "../lib/api";
 import { isQueuedAccessRefusal, observeQueuedPageAccess, sendOrQueue, useOfflineQueue, withQueuedChanges } from "../lib/offline";
@@ -350,6 +352,19 @@ export const cellMutation = (qc: QueryClient, id: string) =>
     },
   });
 
+/** The settings of a column as they are sent: null takes away what an option is offered for, and absent leaves it as it is. */
+export type ChangedConfig = Omit<PropertyConfig, "options"> & { options?: OptionInput[] };
+const settled = ({ options, ...config }: ChangedConfig): PropertyConfig => ({
+  ...config,
+  ...(options && { options: options.map(({ when, ...option }) => ({ ...option, ...(when && { when }) })) }),
+});
+
+/** New settings of a column. With options come those they were made from: the server deletes no other that is missing. */
+export const changeOf = (prop: DatabaseProperty, config: ChangedConfig) => ({
+  config,
+  ...(config.options && { optionsBefore: (prop.config.options ?? []).map(({ id, when }): OptionBefore => ({ id, ...(when && { when }) })) }),
+});
+
 /** Mutations of a database, with the local copy updated right away. */
 export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
   const qc = useQueryClient();
@@ -441,10 +456,13 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
   });
 
   const updateProperty = useMutation({
-    mutationFn: ({ propId, ...body }: { propId: string; name?: string; type?: PropertyType; config?: PropertyConfig; position?: number }) =>
+    mutationFn: ({ propId, ...body }: { propId: string; name?: string; type?: PropertyType; config?: ChangedConfig; optionsBefore?: OptionBefore[]; position?: number }) =>
       api<{ property: DatabaseProperty }>(`/databases/${id}/properties/${propId}`, { method: "PATCH", body }),
     onMutate: ({ propId, name, config }) =>
-      patch((d) => ({ ...d, properties: d.properties.map((p) => (p.id === propId ? { ...p, ...(name ? { name } : {}), ...(config ? { config } : {}) } : p)) })),
+      patch((d) => ({
+        ...d,
+        properties: d.properties.map((p) => (p.id === propId ? { ...p, ...(name ? { name } : {}), ...(config ? { config: settled(config) } : {}) } : p)),
+      })),
     // Type changes convert values on the server: reload everything.
     onSettled: refresh,
     onError: toastError,

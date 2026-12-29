@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { CellValue, DatabaseProperty, DatabaseRow, FoundRow, SelectOption } from "./databases.js";
+import { offeredOptions } from "./offered-options.js";
 import { LINK_ROLES, linkRoleSchema, statusGroupOf, type LinkRole } from "./property-meanings.js";
 import { rowKeyText } from "./row-keys.js";
 import { holdsUp, roleProperty, rowDone } from "./subitems.js";
@@ -78,12 +79,16 @@ export interface LinkedRow extends FoundRow {
   holdsUp?: true;
 }
 
+/** An option where it is only shown: in which rows it is offered is for those who read the column's settings. */
+const optionAsShown = ({ when: _, ...option }: SelectOption): SelectOption => option;
+
 /** `properties`: the columns the reader is sent of this row's database, so that nothing is told of any other. */
 export function linkedRowOf(properties: DatabaseProperty[], row: DatabaseRow): LinkedRow {
   const idColumn = properties.find((p) => p.type === "unique_id");
   const key = idColumn && rowKeyText(idColumn.config, row.values[idColumn.id], row.keys?.[idColumn.id]);
   const column = statusColumn(properties);
-  const status = column?.config.options?.find((option) => option.id === row.values[column.id]);
+  const option = column?.config.options?.find(({ id }) => id === row.values[column.id]);
+  const status = option && optionAsShown(option);
   return {
     id: row.id,
     title: row.title,
@@ -147,6 +152,8 @@ export function newLinkedValues(properties: DatabaseProperty[], from: Pick<Datab
 
 /** The column whose option a link shows. */
 export const statusColumn = <P extends Column>(properties: readonly P[]): P | undefined => properties.find(({ type }) => type === "status");
-/** What the status of a duplicate can be set to when it is marked as one: the options that say "done". */
-export const closingOptions = (properties: readonly Column[]): SelectOption[] =>
-  (statusColumn(properties)?.config.options ?? []).filter((option) => statusGroupOf(option) === "done");
+/** What the status of a duplicate can be set to when it is marked as one: the options offered in that row that say "done". */
+export const closingOptions = (properties: readonly Column[], values: DatabaseRow["values"]): SelectOption[] => {
+  const column = statusColumn(properties);
+  return column ? offeredOptions(column, { properties, values }).filter((option) => statusGroupOf(option) === "done") : [];
+};

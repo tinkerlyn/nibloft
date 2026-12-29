@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { FilterBar } from "../src/database/Filters";
 import { MakeExact, RowsPicker } from "../src/database/RowFilter";
 
+vi.mock("../src/lib/session", () => ({ getSessionUser: () => undefined }));
 vi.mock("../src/lib/capabilities", () => ({ useCapabilities: () => ({ creatable: ["document"] }) }));
 vi.mock("../src/lib/queries", () => ({ useUserDirectory: () => ({}) }));
 vi.mock("../src/plugins/registry", () => ({ usePluginPropertyTypes: () => [] }));

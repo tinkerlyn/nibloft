@@ -31,16 +31,14 @@ import {
   type DatabaseProperty,
   type DatabaseRow,
   type PropertyType,
-  type SelectOption,
   type ViewColumn,
   type ViewOwner,
 } from "@nibloft/shared";
 import { PropertyMenu } from "./PropertyMenu";
 import { PropertyIcon } from "./icons";
 import { Popover } from "./Popover";
-import { newOption } from "./OptionPicker";
 import { formatCalc, numberFormatOf, typeLabel } from "./format";
-import { useActiveView, useDatabase, useDatabaseActions, useDatabaseList } from "./hooks";
+import { changeOf, useActiveView, useDatabase, useDatabaseActions, useDatabaseList } from "./hooks";
 import { ViewBar, type Chrome } from "./ViewBar";
 import { BoardView } from "./BoardView";
 import { RowCards } from "./RowCards";
@@ -331,12 +329,8 @@ export function TableView({
     window.addEventListener("pointerup", onUp);
   }
 
-  const createOption = async (prop: DatabaseProperty, name: string): Promise<SelectOption> => {
-    const options = prop.config.options ?? [];
-    const o = newOption(name, options);
-    await actions!.updateProperty.mutateAsync({ propId: prop.id, config: { ...prop.config, options: [...options, o] } });
-    return o;
-  };
+  const changeOptions: RowHandlers["changeOptions"] = (prop, change) =>
+    actions!.updateProperty.mutateAsync({ propId: prop.id, ...changeOf(prop, { ...prop.config, options: change(prop.config.options ?? []) }) });
 
   const menuProp = menu && data.properties.find((p) => p.id === menu.propId);
   const allSelected = rows.length > 0 && rows.every((r) => selected.has(r.id));
@@ -378,10 +372,11 @@ export function TableView({
       dropRow(row, group, inTopHalf(e));
     },
     change: (rowId, propId, value, pluginId) => actions?.updateCell.mutate({ rowId, propId, value, pluginId }),
-    createOption,
+    changeOptions,
   };
   const shared: RowsProps = {
     databaseId: data.id,
+    properties: data.properties,
     people: data.people,
     related: data.related,
     rollupTargets: data.rollupTargets,
@@ -638,10 +633,10 @@ export function TableView({
             key={menuProp.id}
             prop={menuProp}
             properties={data.properties}
-            databaseId={data.id}
+            data={data}
             onRename={(name) => actions.updateProperty.mutate({ propId: menuProp.id, name })}
             onChangeType={(type) => actions.updateProperty.mutate({ propId: menuProp.id, type })}
-            onChangeConfig={(config) => actions.updateProperty.mutate({ propId: menuProp.id, config })}
+            onChangeConfig={(config) => actions.updateProperty.mutate({ propId: menuProp.id, ...changeOf(menuProp, config) })}
             onSetMeaning={(change) => actions.setMeaning.mutateAsync({ propId: menuProp.id, ...change })}
             onHide={
               menuProp.type === "title"

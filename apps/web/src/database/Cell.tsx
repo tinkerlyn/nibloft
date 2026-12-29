@@ -9,12 +9,13 @@ import {
   type CellInput,
   type CellValue,
   type DatabaseProperty,
+  type DatabaseRow,
+  type SelectOption,
   type DateValue,
   type FileValue,
   type FormulaResult,
   type RelatedRow,
   type RollupValue,
-  type SelectOption,
 } from "@nibloft/shared";
 import { holdsOne } from "@nibloft/shared/property-meanings";
 import { subscribeAuthorizationFence } from "../lib/offline-authorization";
@@ -31,6 +32,7 @@ import { DatabasePluginWorkspace } from "../plugins/resourceScope";
 import { formatCalc, formatDate, formatDateString, formatNumber, numberFormatOf, parseNumberInput } from "./format";
 import { pageTitle } from "../lib/tree";
 import { OptionChip, OptionPicker } from "./OptionPicker";
+import { notOffered, type ChangeOptions, type OfferedRow } from "./offers";
 // Not loaded when it is first opened: without a connection it could not be, and the page around the cell would go with it.
 import RelationPicker from "./RelationPicker";
 import { Popover } from "./Popover";
@@ -54,7 +56,10 @@ export interface CellProps {
   editable: boolean;
   onChange: (value: CellInput, pluginId?: string) => void;
   /** Absent: new options can't be added (a locked database). */
-  onCreateOption?: (name: string) => Promise<SelectOption>;
+  onOptions?: ChangeOptions;
+  /** Where some options are offered for some rows only (`offeredIn`): the database's columns, and the cells of the row. */
+  properties?: DatabaseProperty[];
+  rowValues?: DatabaseRow["values"];
   /** "table": compact, one line. "panel": property list of an opened row. */
   variant?: "table" | "panel";
   /** Address of an attached file (differs on public pages). */
@@ -260,7 +265,15 @@ function Display(props: CellProps) {
     case "select":
     case "status": {
       const o = prop.config.options?.find((x) => x.id === value);
-      return o ? <OptionChip option={o} status={prop.type === "status"} /> : null;
+      if (!o) return null;
+      return props.rowValues ? (
+        <div className={wrap}>
+          <OptionChip option={o} status={prop.type === "status"} />
+          <NotOffered {...props} options={[o]} />
+        </div>
+      ) : (
+        <OptionChip option={o} status={prop.type === "status"} />
+      );
     }
     case "multi_select":
       return (
@@ -269,6 +282,7 @@ function Display(props: CellProps) {
             const o = prop.config.options?.find((x) => x.id === id);
             return o ? <OptionChip key={id} option={o} /> : null;
           })}
+          {props.rowValues && <NotOffered {...props} options={(value as string[]).map((id) => prop.config.options?.find((x) => x.id === id))} />}
         </div>
       );
     case "person":
@@ -457,8 +471,23 @@ function InlineEditor({ prop, value, rowId, databaseId, onChange, onDone }: Cell
   );
 }
 
+const offeredRow = ({ properties, rowValues, related = {}, people }: CellProps): OfferedRow | undefined =>
+  properties && rowValues && { properties, values: rowValues, related, people };
+
+/** Beside a value on the row's page that isn't offered there any more, as after a move to another project. */
+function NotOffered({ options, ...props }: CellProps & { options: (SelectOption | undefined)[] }) {
+  const row = props.variant === "panel" ? offeredRow(props) : undefined;
+  const mark = row && options.flatMap((option) => (option && notOffered(option, row)) ?? []);
+  if (!mark?.length) return null;
+  return (
+    <span className="self-center text-xs text-neutral-500" data-not-offered>
+      {[...new Set(mark)].join(", ")}
+    </span>
+  );
+}
+
 function PopupEditor(props: CellProps) {
-  const { prop, value, onChange, onCreateOption } = props;
+  const { prop, value, onChange, onOptions } = props;
   if (prop.type === "select" || prop.type === "multi_select" || prop.type === "status") {
     const multi = prop.type === "multi_select";
     const selected = value === null || value === undefined ? [] : multi ? (value as string[]) : [value as string];
@@ -468,7 +497,8 @@ function PopupEditor(props: CellProps) {
         multi={multi}
         selected={selected}
         onChange={(ids) => onChange(multi ? (ids.length ? ids : null) : (ids[0] ?? null))}
-        onCreate={onCreateOption}
+        onOptions={onOptions}
+        row={offeredRow(props)}
       />
     );
   }

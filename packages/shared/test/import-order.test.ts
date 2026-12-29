@@ -25,6 +25,15 @@ test("views.ts and databases.ts can import the formats of the tracker work", () 
   // They will: exact filters, categories, row keys and meanings of columns. The other way round, loading the package would
   // fail with "Cannot access … before initialization".
   assert(loads("databases.ts").has("views.ts"));
-  for (const file of ["filter-operators.ts", "filter-tree.ts", "link-kinds.ts", "presentation.ts", "property-meanings.ts", "row-events.ts", "row-keys.ts"])
+  for (const file of [
+    "filter-operators.ts",
+    "filter-tree.ts",
+    "link-kinds.ts",
+    "offered-options.ts",
+    "presentation.ts",
+    "property-meanings.ts",
+    "row-events.ts",
+    "row-keys.ts",
+  ])
     for (const user of ["views.ts", "databases.ts", "index.ts"]) assert(!loads(file).has(user), `${file} loads ${user}`);
 });

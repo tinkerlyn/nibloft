@@ -6,6 +6,7 @@ import {
   groupRows,
   newRowValues,
   moveInput,
+  optionsOfBoard,
   type CellInput,
   type CellValue,
   type DatabaseData,
@@ -29,6 +30,7 @@ import { NewRowControl } from "./NewRowControl";
 import { ShowMoreRows } from "./progressive";
 import { usePrinting } from "../lib/print";
 import { GroupDropLine, GroupGrip, GroupHeader, GroupTitle, saveGroupOrder, useGroupDrag, useRowGroups } from "./grouping";
+import { toldApart } from "./offers";
 import { useRelatedGroups } from "./relatedGroups";
 import type { MoveChoice } from "./MoveCard";
 import { DROP_ITEM, DropLine, dropSpot, markDrop, orderSteps, saySorted, scrollWhileDragging, sortedBy, SortedNote, stepByKey } from "./ordering";
@@ -103,7 +105,12 @@ export function BoardView({
   const prop = boardGroupProp(data, view);
   const groupOrder = view.config.groupOrder;
   const columns = useRelatedGroups(data, view, ctx, "groupBy", prop);
-  const groups = useMemo(() => (prop ? groupRows(prop, rows, ctx, groupOrder, columns.related) : []), [prop, rows, ctx, groupOrder, columns.related]);
+  // Null: every option is a column, also without a card.
+  const offered = useMemo(() => (prop ? optionsOfBoard(ctx, view, prop) : null), [ctx, view, prop]);
+  const groups = useMemo(
+    () => (prop ? groupRows(prop, rows, ctx, groupOrder, columns.related, offered) : []),
+    [prop, rows, ctx, groupOrder, columns.related, offered],
+  );
   const subProp = data.properties.find((p) => p.id === view.config.subGroupBy && p.id !== prop?.id && canGroupBy(p.type));
   const laneRows = useRelatedGroups(data, view, ctx, "subGroupBy", subProp);
   const settable = viewEditable ?? (!!actions && editable && !data.locked);
@@ -202,12 +209,15 @@ export function BoardView({
       : []),
   ];
 
+  // Two projects can each have a "Done": side by side here, they say whose they are.
+  const apart = toldApart(prop.config.options ?? [], data);
   const header = (g: RowGroup, count: number) => (
     <header
       {...columnDrag.source(g.key)}
       className={`group/group-title flex min-h-6 items-center gap-1.5 px-1 py-0.5 ${columnDrag.enabled ? "cursor-grab active:cursor-grabbing" : ""}`}
     >
       <GroupTitle group={g} prop={prop} />
+      {apart.has(g.key) && <span className="min-w-0 truncate text-xs text-neutral-500">{apart.get(g.key)}</span>}
       <span className="text-xs text-neutral-400">{count}</span>
       {columnDrag.enabled && <GroupGrip inline className="ml-auto h-5" />}
     </header>

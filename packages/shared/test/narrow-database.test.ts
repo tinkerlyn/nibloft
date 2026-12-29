@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DatabaseProperty } from "../src/databases.js";
-import { namedInPart, narrowDatabase, type DatabasePart, type PartReader } from "../src/narrow-database.js";
+import { fromOlderOptions, namedInPart, narrowDatabase, withUnsentOptions, type DatabasePart, type PartReader } from "../src/narrow-database.js";
 import type { PresentationDocument, ShowWhen } from "../src/presentation.js";
 
 type Column = [id: string, type: string, config?: object];
@@ -10,7 +10,7 @@ const columns = (...list: Column[]) => list.map(([id, type, config = {}], positi
 const option = (id: string, when?: ShowWhen) => ({ id, name: `Option ${id}`, color: "gray", ...(when && { when }) });
 const project: Column = ["project", "relation", { databaseId: "projects" }];
 /** They can read project A, and know Ann. */
-const reader: PartReader = { row: (id) => id === "a", person: (id) => id === "ann", database: (id) => id === "open" };
+const reader: PartReader = { row: (id) => id === "a", person: (id) => id === "ann", database: (id) => id === "open", gone: (id) => id === "a" || id === "ann" };
 const inA = { propertyId: "project", isAnyOf: ["a"] };
 const inB = { propertyId: "project", isAnyOf: ["b"] };
 const narrow = (part: Partial<DatabasePart>) => narrowDatabase({ properties: [], document: null, rows: [], choosing: [], ...part }, reader);
@@ -84,12 +84,13 @@ test("options whose conditions lead back to their own column come to an end", ()
   assert.deepEqual(names(sent({ properties, rows: [row], choosing: [row] })), ["one", "two"]);
 });
 
-test("a condition over a column that is gone, or can't control anything, counts as met", () => {
-  const properties = columns(
-    ["note", "text"],
-    ["area", "select", { options: [option("x", { propertyId: "gone", isAnyOf: ["b"] }), option("y", { propertyId: "note", isAnyOf: ["b"] })] }],
-  );
-  assert.deepEqual(optionsOf(sent({ properties, rows: [{}], choosing: [{}] }), "area"), [option("x"), option("y")]);
+test("a condition over a column that is gone, or can't control anything, counts as met, for those who may know what it names", () => {
+  const over = (...isAnyOf: string[]) =>
+    columns(["note", "text"], ["area", "select", { options: [option("x", { propertyId: "gone", isAnyOf }), option("y", { propertyId: "note", isAnyOf })] }]);
+  assert.deepEqual(optionsOf(sent({ properties: over("a", "b"), rows: [{}], choosing: [{}] }), "area"), [option("x"), option("y")]);
+  // For the others it doesn't begin to exist because the column is gone.
+  assert.deepEqual(optionsOf(sent({ properties: over("b"), rows: [{}], choosing: [{}] }), "area"), []);
+  assert.deepEqual(optionsOf(sent({ properties: over("b"), rows: [{ area: "x" }], choosing: [{}] }), "area"), [option("x")]);
 });
 
 const withProperties = (properties: Record<string, ShowWhen>, layouts: PresentationDocument["layouts"] = []): PresentationDocument => ({
@@ -258,4 +259,35 @@ test("nothing given is changed", () => {
   const before = JSON.stringify([properties, document]);
   narrow({ properties, document, rows: [{ project: ["a"] }], choosing: [{ project: ["a"] }] });
   assert.equal(JSON.stringify([properties, document]), before);
+});
+
+test("a list made from an older one takes away only what its author had", () => {
+  const color = "gray" as const;
+  const one = (id: string, when?: ShowWhen) => ({ id, name: id, color, ...(when && { when }) });
+  const inBoth = { propertyId: "project", isAnyOf: ["a", "b"] };
+  const save = (
+    stored: ReturnType<typeof one>[],
+    had: ReturnType<typeof one>[],
+    given: (ReturnType<typeof one> | { when: null; id: string; name: string; color: "gray" })[],
+  ) => {
+    const { sent, saved } = fromOlderOptions(stored, given, had);
+    return withUnsentOptions(stored, sent, saved);
+  };
+  const now = [one("a", inA), one("b", inB), one("both", inBoth), one("all")];
+  const had = [one("a", inA), one("both", inA), one("all")];
+  // Left alone, what they had stays as it is now, and what they hadn't stays where it is.
+  assert.deepEqual(save(now, had, had), now);
+  assert.deepEqual(save(now, had, had.slice(1)), now.slice(1));
+  assert.deepEqual(save(now, had, []), [one("b", inB)]);
+  // A condition they changed keeps what they didn't know of; taken off, it is gone.
+  assert.deepEqual(
+    save(now, had, [one("a", inA), one("both", { propertyId: "project", isAnyOf: ["c"] }), one("all")])[2],
+    one("both", { propertyId: "project", isAnyOf: ["c", "b"] }),
+  );
+  assert.deepEqual(save(now, had, [one("a", inA), { ...one("both"), when: null }, one("all")])[2], one("both"));
+  // Without any conditions as well: somebody added one meanwhile.
+  assert.deepEqual(save([one("x"), one("new"), one("y")], [one("x"), one("y")], [one("y")]), [one("new"), one("y")]);
+  // Somebody took the condition off, or put one on, since: that stands.
+  assert.deepEqual(save([one("a")], [one("a", inA)], [one("a", inA)]), [one("a")]);
+  assert.deepEqual(save([one("a", inA)], [one("a")], [one("a")]), [one("a", inA)]);
 });

@@ -1,10 +1,11 @@
 import { memo, type DragEvent, type MouseEvent, type RefObject } from "react";
 import { Link } from "react-router-dom";
 import { ChevronDown, ChevronRight, GripVertical, Maximize2, Plus } from "lucide-react";
-import { t, type CellInput, type DatabaseData, type DatabaseProperty, type DatabaseRow, type SelectOption, type ViewColumn } from "@nibloft/shared";
+import { t, type CellInput, type DatabaseData, type DatabaseProperty, type DatabaseRow, type ViewColumn } from "@nibloft/shared";
 import { isTypedBody, pageIcon, TypeGlyph } from "../lib/icons";
 import { Cell, type CellProps } from "./Cell";
 import { BlockedMark } from "./blocked";
+import { offeredIn, type ChangeOptions } from "./offers";
 
 export interface ShownColumn {
   prop: DatabaseProperty;
@@ -31,7 +32,7 @@ export interface RowHandlers {
   dragOver: (e: DragEvent, row: DatabaseRow, group?: string) => void;
   drop: (e: DragEvent, row: DatabaseRow, group?: string) => void;
   change: (rowId: string, propId: string, value: CellInput, pluginId?: string) => void;
-  createOption: (prop: DatabaseProperty, name: string) => Promise<SelectOption>;
+  changeOptions: (prop: DatabaseProperty, change: Parameters<ChangeOptions>[0]) => Promise<unknown>;
 }
 
 /** A row's place among its sub-items (absent: a flat table). */
@@ -47,7 +48,7 @@ export interface RowLead {
 }
 
 /** What is the same for all the rows of a table. */
-export interface RowsProps extends Pick<DatabaseData, "people" | "related" | "rollupTargets"> {
+export interface RowsProps extends Pick<DatabaseData, "properties" | "people" | "related" | "rollupTargets"> {
   databaseId: string;
   columns: ShownColumn[];
   widths: Record<string, number>;
@@ -82,7 +83,7 @@ interface RowProps extends RowsProps, Partial<RowLead> {
   dropLine?: "before" | "after";
 }
 
-type TableCellProps = Omit<CellProps, "onChange" | "onCreateOption" | "rowHref"> & Pick<RowsProps, "structure" | "rowHref" | "fence" | "locale" | "on">;
+type TableCellProps = Omit<CellProps, "onChange" | "onOptions" | "rowHref"> & Pick<RowsProps, "structure" | "rowHref" | "fence" | "locale" | "on">;
 
 const TableCell = memo(function TableCell({ structure, rowHref, fence: _fence, locale: _locale, on, ...cell }: TableCellProps) {
   const { prop, rowId } = cell;
@@ -91,7 +92,7 @@ const TableCell = memo(function TableCell({ structure, rowHref, fence: _fence, l
       {...cell}
       rowHref={(id) => rowHref({ id } as DatabaseRow)}
       onChange={(value, pluginId) => on.current.change(rowId, prop.id, value, pluginId)}
-      onCreateOption={structure ? (name) => on.current.createOption(prop, name) : undefined}
+      onOptions={structure ? (change) => on.current.changeOptions(prop, change) : undefined}
     />
   );
 });
@@ -121,6 +122,7 @@ export const TableRow = memo(function TableRow(props: RowProps) {
       fence={props.fence}
       locale={props.locale}
       on={on}
+      {...offeredIn(prop, props.properties, row)}
     />
   );
   return (

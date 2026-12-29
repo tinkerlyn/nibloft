@@ -235,6 +235,37 @@ change it first, or keep what is there.
 A copied database has the arrangement too. If two people change the arrangement at the same time, the second one is asked
 whether to load the other's or to replace it.
 
+## Options for some projects only
+
+An option of a select, multi-select or status column can be offered in some rows only, so that each project has statuses
+of its own in one database. Open the column's menu and choose under **Offered depending on** the column that decides, for
+instance Project. Each option then has a line **Offered for: all**; click it and tick the projects. The deciding column is a
+select, status, multi-select, relation, person or checkbox.
+
+- **In a row** you choose among what is offered for its project, and the options offered for all.
+- **A board or filter menu** in a view filtered to exactly these projects, one or several, shows what they offer. Over all
+  projects, or with a filter on a title, all are there.
+- **Offered, not forbidden.** A row keeps the option it has. Move an item from Web to App, and it keeps its status, marked "not
+  offered for App"; App's board shows it in a column of its own as long as a card is in it. Imports, automations, the API and
+  assistants can set any option.
+- **A new option** that you type on an item of App is offered for App, once the column has such limits; *Create … for all* is
+  below it. If the name exists for another project, you can offer that one here too, or make a second one.
+- **Equal names** are fine: where both "Done" are listed together, each says what it is for.
+- **New rows** start with the first option offered of the category "To do", if the status column has such limits. A
+  status from a template, a form or a board column goes first.
+
+If you delete a project, its options are offered for "No project", that is nowhere, until you click that away or choose others.
+If you delete the deciding column, or give it a type that can't decide, the options are offered everywhere again; Nibloft first
+says how many that concerns. People who couldn't see an option, because it was only for a project they can't open, still
+don't see it. If the project is deleted for good as well, only the owners of the space see it, until they change or delete
+it. A copy of the database has only the options that whoever copies it can see. If the deciding column has limited options itself, options that depended on those take over their limits. Choosing another deciding column removes the limits, after a
+question.
+
+This is no protection: whoever can open the column's menu sees the options and what they are offered for, except for projects they can't
+open. Public pages show the options of the filtered project, and never what an option is offered for.
+
+The iPad app still offers all options. It keeps the limits when you edit the options there.
+
 ## Boards by relation
 
 A board can have the rows of another database as columns: a board of tasks by **Sprint**, by **Project**, or by **Parent

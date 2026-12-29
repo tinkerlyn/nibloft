@@ -45,7 +45,9 @@ vi.mock("@tanstack/react-query", async (importOriginal) => ({
     if (enabled) board.asked.push(property);
     const answer = enabled ? board.answers[property] : undefined;
     const pages =
-      typeof answer === "object" ? [{ rows: answer.rows, later: answer.later, nextCursor: null, writable: answer.writable ?? true } as unknown as RelatedGroupsPage] : undefined;
+      typeof answer === "object"
+        ? [{ rows: answer.rows, later: answer.later, nextCursor: null, writable: answer.writable ?? true } as unknown as RelatedGroupsPage]
+        : undefined;
     return {
       data: pages && { pages },
       isPending: !pages,
@@ -155,6 +157,36 @@ function drag(title: string, from: [string, string?], to: [string, string?], gap
 }
 /** The "+ New" of a column. */
 const add = (key: string, lane?: string) => elements(column(key, lane)).find(({ props }) => "prefill" in props);
+
+it("a board of one project has its options as columns, and any other that a card still has; one over all has all", () => {
+  const of = (id: string, name: string, project?: string) => ({
+    id,
+    name,
+    color: "gray" as const,
+    ...(project && { when: { propertyId: "project", isAnyOf: [project] } }),
+  });
+  const state = property("state", "select", {
+    options: [of("draft", "Draft", "app"), of("idea", "Idea", "web"), of("done", "Done", "app"), of("live", "Done", "web"), of("open", "Open")],
+  });
+  data = {
+    ...data,
+    properties: [property("name", "title"), property("project", "relation", { databaseId: "projects", single: true }), state],
+    rows: [row("A", { project: ["app"], state: "draft" }), row("Moved", { project: ["app"], state: "idea" })],
+    related: Object.fromEntries(["App", "Web"].map((title) => [title.toLowerCase(), { title, icon: null, databaseId: "projects" }])),
+  } as unknown as DatabaseData;
+  config = { groupBy: "state", filters: [{ propertyId: "project", operator: "contains", rowIds: ["app"] }] };
+  expect(shown()).toEqual([
+    ["draft", ["A"]],
+    ["idea", ["Moved"]],
+    ["done", []],
+    ["open", []],
+    ["", []],
+  ]);
+  data.rows = data.rows.slice(0, 1);
+  expect(shown().map(([key]) => key)).toEqual(["draft", "done", "open", ""]);
+  config = { groupBy: "state" };
+  expect(shown().map(([key]) => key)).toEqual(["draft", "idea", "done", "live", "open", ""]);
+});
 
 describe("a board by a relation", () => {
   it("has a column for a sprint without cards, in the order of the sprints", () => {
@@ -283,7 +315,11 @@ describe("a board by a relation", () => {
       config = { groupBy: "sprint", relatedGroups };
       board.answers = { sprint: first };
       const before = keys();
-      expect(before).toEqual([...(relatedGroups === "all" ? many.slice(0, 100) : used.filter(({ id }) => Number(id.slice(1)) < 100)).map(({ id }) => id), ...first.later, ""]);
+      expect(before).toEqual([
+        ...(relatedGroups === "all" ? many.slice(0, 100) : used.filter(({ id }) => Number(id.slice(1)) < 100)).map(({ id }) => id),
+        ...first.later,
+        "",
+      ]);
       board.answers = { sprint: { ...first, rows: many, more: false } };
       expect(keys().filter((key) => before.includes(key))).toEqual(before);
     }

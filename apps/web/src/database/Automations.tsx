@@ -261,11 +261,14 @@ function TargetValue({
     return (
       <Select className="py-2" value={value ?? ""} onChange={(e) => onChange(e.target.value || null)} aria-label={t("automation.to")}>
         <option value="">{t("automation.anyValue")}</option>
-        {options.map((o) => (
-          <option key={o.id} value={o.name}>
-            {t("automation.becomes", { value: o.name })}
-          </option>
-        ))}
+        {/* It is told by its name: of several called the same, any is meant. */}
+        {options
+          .filter((o, i) => options.findIndex(({ name }) => name === o.name) === i)
+          .map((o) => (
+            <option key={o.id} value={o.name}>
+              {t("automation.becomes", { value: o.name })}
+            </option>
+          ))}
       </Select>
     );
   return (

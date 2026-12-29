@@ -101,6 +101,10 @@ export const matrix: Line[] = [
     },
     routes: ["GET /api/databases/:id/rows/:rowId", "GET /api/databases/:id/properties", "GET /api/databases/:id/presentation"],
   },
+  {
+    place: "What options are offered for, for those who read every item and not every project",
+    expected: { a: "options with readable ids", points: "an option without its condition", writes: "nothing hidden is wiped" },
+  },
   { place: "Empty shared project", expected: { a: "opens, no rows", ended: 404, counts: "0", writes: "first item" }, pending: "C28.3" },
   {
     place: "Linked view on the project page",

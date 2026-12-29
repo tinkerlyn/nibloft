@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { atLeast, t, type DatabaseData, type DatabaseProperty, type DatabaseRow, type RelatedRow, type RowTemplate } from "@nibloft/shared";
-import { ApiError, about, cellValues, databasePath, id, json, markdown, named, nameIsFree, write, type Call, type ToolKit } from "./mcp-kit.js";
+import { ApiError, about, cellValues, databasePath, id, json, markdown, named, sameName, nameIsFree, write, type Call, type ToolKit } from "./mcp-kit.js";
 import { column } from "./mcp-columns.js";
 import { databaseOf } from "./mcp-views.js";
 
@@ -28,7 +28,10 @@ function assertPresets(properties: DatabaseProperty[], values: Record<string, un
   for (const [key, value] of Object.entries(values)) {
     const prop = column(properties, key);
     if (value === null || (prop.type !== "select" && prop.type !== "status" && prop.type !== "multi_select")) continue;
-    for (const option of [value].flat()) named(prop.config.options ?? [], String(option), `option of "${prop.name}"`, (o) => o.name);
+    const options = prop.config.options ?? [];
+    // Several with one name: the API takes the one offered in the row.
+    for (const option of [value].flat())
+      if (!options.some((o) => sameName(o.name, String(option)))) named(options, String(option), `option of "${prop.name}"`, (o) => o.name);
   }
 }
 

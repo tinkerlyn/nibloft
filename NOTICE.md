@@ -200,3 +200,5 @@ Newest last. Keep this list up to date with each significant change.
   assistants.
 - 2026-12-29: "Customise page" in the iPad app: sections, order and conditions of the pages of a database's rows, by
   dragging or without, also offline, with both versions to choose from when somebody else changed them in between.
+- 2026-12-29: options of a select, multi-select or status column can be offered for some projects only, on the web, on
+  boards, in filters and forms, on public pages, through the API and by AI assistants.

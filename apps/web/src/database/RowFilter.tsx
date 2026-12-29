@@ -30,6 +30,7 @@ export function RowsPicker({
   onChange,
   max = FILTER_MAX_ROWS,
   fixed,
+  gone,
 }: {
   data: DatabaseData;
   prop: DatabaseProperty;
@@ -38,6 +39,8 @@ export function RowsPicker({
   max?: number;
   /** Chosen rows that can't be taken off here. */
   fixed?: (id: string) => boolean;
+  /** What a chosen row is called that isn't there. */
+  gone?: string;
 }) {
   const qc = useQueryClient();
   const [query, setQuery] = useState("");
@@ -79,7 +82,7 @@ export function RowsPicker({
       )}
       <span className="min-w-0 flex-1 truncate">
         {key && <span className="mr-1.5 text-neutral-500 tabular-nums">{key}</span>}
-        {row ? pageTitle(row.title) : rowName(id, data)}
+        {row ? pageTitle(row.title) : gone && !data.related[id] ? gone : rowName(id, data)}
       </span>
       {ids.includes(id) && <Check size={14} className="shrink-0" />}
     </button>

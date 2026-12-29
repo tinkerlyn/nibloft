@@ -2,7 +2,7 @@ import { atLeast, COMPUTED_TYPES, type DatabaseProperty, type DatabaseRow, type 
 import { namedInPart, narrowDatabase } from "@nibloft/shared/narrow-database";
 import type { PresentationDocument } from "@nibloft/shared/presentation";
 import { eq } from "drizzle-orm";
-import { canReadAs, collectPeople, enrichRows, keepReadableRelations, listProperties, toRow, type CanRead } from "./databases.js";
+import { canReadAs, collectPeople, enrichRows, keepReadableRelations, listProperties, readableColumns, toRow, type CanRead } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { pages, users } from "./db/schema.js";
 import { notFound } from "./http.js";
@@ -45,7 +45,7 @@ export function narrowedTo(
       rows: seen.map(({ values }) => values),
       choosing: rows.flatMap(({ role, values, next = values }) => (atLeast(role, "editor") ? [next] : [])),
     },
-    { row: readable, person: (id) => !known || known.has(id), database: readable },
+    { row: readable, person: (id) => !known || known.has(id), database: readable, gone: (id) => canRead.knows(null, id, databaseId) },
   );
 }
 
@@ -68,7 +68,8 @@ export function narrowedToRow(db: DbLike, userId: string, databaseId: string, ro
 
 /**
  * The columns a change to a row is judged by: whoever has no role on the database chooses among what they are sent. An option
- * that isn't offered to them, or a column they don't get, is refused like one that doesn't exist.
+ * that isn't offered to them, or a column they don't get, is refused like one that doesn't exist. Somebody with a role on it
+ * can write any option by its id.
  */
 export function columnsToWrite(db: DbLike, userId: string, databaseId: string, rowId: string, properties: DatabaseProperty[], change: () => Record<string, unknown>) {
   if (atLeast(getPageRole(db, userId, databaseId), "viewer")) return properties;
@@ -93,7 +94,7 @@ export function readRow(db: DbLike, userId: string, databaseId: string, rowId: s
   // Before relations are cut down to what they can read: which options are offered depends on all of them.
   const part = canRead.grants(databaseId) === true ? null : narrowedTo(db, userId, databaseId, [{ values: row.values, role }], { canRead, properties: all });
   const { related, rollupTargets } = enrichRows(db, all, [row], canRead);
-  const properties = part ? namedTargets(all, part.properties, rollupTargets) : all;
+  const properties = part ? namedTargets(all, part.properties, rollupTargets) : readableColumns(db, databaseId, all, canRead);
   // Worked out with all columns, whatever is sent of them.
   row.values = forColumns(properties, row.values);
   row.keys = keysFor(properties, row.keys);

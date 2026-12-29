@@ -181,7 +181,7 @@ of body. A row directly shared with the caller can be read through the single-ro
 | Request | What it does |
 | --- | --- |
 | `GET /api/databases` | Databases you can read. |
-| `GET /api/databases/:id` | Its columns (`properties`: `id`, `name`, `type`, `config` with select options), views, and all rows. Beside it `presentation`, as below. |
+| `GET /api/databases/:id` | Its columns (`properties`: `id`, `name`, `type`, `config` with select options, see [Options for some rows](#options-for-some-rows)), views, and all rows. Beside it `presentation`, as below. |
 | `GET /api/databases/:id/presentation` | How the pages of its rows are arranged: `{ version, document }`, with `document` null for the standard page. With `?row=<id>`, somebody who can read that row and not the database gets the part that names nothing hidden from them, with `version` null. |
 | `PUT /api/databases/:id/presentation` | Saves the whole document: `{ "baseVersion", "document" }`, `document` null to go back to the standard page. For people who may change the columns. Columns that get a condition are hidden in the views that aren't filtered to its values, and come back when it is removed; one that somebody shows or hides in a view afterwards stays as they left it. Answers `409 presentation_changed` when somebody saved since `baseVersion`. Its form: [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md#the-presentation-document). |
 | `POST /api/databases/:id/presentation/preview` | What saving `{ "document" }` would do to the views, for the same people. Changes nothing. `{ "columns": [{ "propertyId", "hidden", "kept" }] }`, for each column whose condition is new or another one: how many views would hide it, and how many go on showing it because of their filters. |
@@ -223,6 +223,32 @@ the column holds: `parent`, `children`, `blockedBy`, `blocks`, `duplicates` ("Du
 
 The columns have their role in `config.role` and are written like any relation. A write that breaks a rule answers `400`:
 `self_link`, `link_loop` (sub-items, dependencies, duplicates) or `one_entry` (two entries where one is allowed).
+
+### Options for some rows
+
+An option in `config.options` of a select, multi-select or status column may have `when`, the rows it is offered in:
+
+```json
+{ "id": "draft", "name": "Draft", "color": "gray", "group": "todo",
+  "when": { "propertyId": "<Project column>", "isAnyOf": ["<row id of App>"] } }
+```
+
+`isAnyOf` holds option ids, ids of rows or people, or `"true"` / `"false"`, depending on the column. In a `PATCH` of the
+column, an option without `when` keeps the one it has, and `"when": null` offers it in all rows. `400 bad_option_condition`: the
+column can't decide, or a value doesn't exist or isn't readable for you. An option that is offered only for rows you can't read
+is left out, or comes without `when` where a row has it; it stays when you save the options without it. That is still so after
+the column or the project that `when` names was deleted; when nobody can tell any more whom it was for, owners of the space get
+the option.
+
+To delete an option that has a `when`, or take a value out of one, send the options as you read them along:
+`{ "config": { "options": [ … ] }, "optionsBefore": [ { "id": "draft", "when": { … } }, … ] }` (whole options are fine). Only options in
+`optionsBefore` are deleted when they are missing from the list: you may be sent more by now than when you read them. Without it the
+answer is `409 options_changed`, and nothing changes.
+
+`when` is what people choose from. Cells take any option, whatever it is offered for. Where several options have the name
+you write, the one offered in that row is taken; in a filter, the one offered for the other filters, else the first. Use the id to be exact. A new
+row without a status starts with the first option offered of the category "To do", if the column has any `when`; send
+`null` for none.
 
 ### Cell values
 

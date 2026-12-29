@@ -3,7 +3,7 @@
 **Work in progress: filled in as the packages land.** Nibloft is getting what a tracker for projects needs: keys such as
 `WEB-12`, page layouts, links between items, an activity list, projects shared on their own. That is built in many
 packages, several of which change the same format. This page fixes those formats before anything is built on them.
-**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C1.3, C1.6, C2.1, C2.2, C18.7, C28.1, C28.2.
+**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C1.3, C1.6, C2.1, C2.2, C18.7, C21, C28.1, C28.2.
 
 Codes such as C20 are the names of packages in the plan for this work, which isn't part of the repository. A
 **Decision** is a point the plan left open, or where the code or a limit speaks against the plan; the reason stands
@@ -11,6 +11,7 @@ with it. A package that has to deviate changes this page in the same pull reques
 
 - [Rules for all of them](#rules-for-all-of-them)
 - [Meanings of columns](#meanings-of-columns)
+- [Options for some rows only](#options-for-some-rows-only)
 - [The presentation document](#the-presentation-document)
 - [Row keys](#row-keys)
 - [The change record and events](#the-change-record-and-events)
@@ -24,6 +25,7 @@ with it. A package that has to deviate changes this page in the same pull reques
 | Format | Types and schemas | Stored in |
 | --- | --- | --- |
 | Meanings of columns | `@nibloft/shared/property-meanings` | the column's settings, `database_properties.config` |
+| Options for some rows only | `packages/shared/src/when-schema.ts`, `offered-options.ts` | the option, in the column's settings |
 | Presentation document | `@nibloft/shared/presentation` | table `database_presentations` |
 | Row keys | `@nibloft/shared/row-keys` | tables `id_counters` and `item_keys` (C1.1) |
 | Change record and events | `@nibloft/shared/row-events` | tables `row_changes` (C9.1) and `events` (C22) |
@@ -171,6 +173,115 @@ preview, and `next` in the same body. The route for meanings refuses `role` and 
 
 **Filled in by** C20 (`single`, `meaning`, the route, `rolesOf`), C1.2 (`numberBy`), C2.1 (link kinds), C21 (`when`),
 C24.1 (task databases), C11 (categories), E2 (`tracker.…`).
+
+## Options for some rows only
+
+**For.** An item of App offers App's statuses, a board of App has App's columns, and a board of all projects has all.
+
+**Shape.** One more field of an option in the column's settings (`selectOptionSchema`), for select, multi-select and status:
+
+```
+option  { id, name, color, group?, when? }
+when    { propertyId, isAnyOf: [ option, row or person ids; "true" or "false" for a checkbox ] }
+```
+
+It is the condition of the presentation document, with the same schema (`showWhenSchema`) and the same evaluation
+(`conditionHolds`). All options of a column name 3,000 values together at most (`OPTION_CONDITIONS_MAX`).
+
+**Offered, not forbidden.** `when` says what there is to choose, never what a cell may hold. A row keeps what it has, also
+after it moves to another project; imports, automations, the API and assistants may write any option. The picker keeps
+showing such a value, marked "not offered for App", and a board gives it a column where a card has it.
+
+**What is offered where** is one function, `offeredOptions(column, context)`, and nothing else decides it:
+
+| Context | Used for |
+| --- | --- |
+| `{ properties, values }` of a row | the picker, closing an item from the links |
+| the same of a draft | forms for new rows, `withStartingStatus` |
+| `offersOfView(ctx, config)` | the board's columns (`optionsOfBoard`) and the filter menus: what the view's filters leave for the controlling column in *every* row. Filters that aren't exact offer all |
+| `null` | all options, in their order: a step or trigger of an automation, whose row isn't known; the editor of the column |
+
+What only looks up a value that is there (cells, groups of a table, sorting, charts, exports) reads the options themselves.
+A column without any `when` behaves, and is sent, as if this didn't exist.
+
+**Rules**
+
+- *Absent is unchanged, `null` is everywhere.* A write that has an option without `when` leaves its condition alone, so
+  an app that knows nothing of it can't remove it. `when: null` removes it.
+- *Judged when it is new.* The server refuses (`400 bad_option_condition`) a controlling column that isn't of this database, can't control,
+  is the column itself or depends on it in a circle, and values that don't exist or that the person can't read, with the
+  same words. What the person was sent isn't judged again: a column must save after a project was deleted. An id that is
+  stored and wasn't sent to them gets the answer of one that doesn't exist.
+- *Names.* Several options may have one name, each for its own project; where they stand side by side, they say what for.
+  A name written to a cell means the one offered in that row, else the first (`namedOption`). An id is always exact.
+- *A new option* typed on an item of App is offered for App, but only in a column that has conditions already.
+- *The status a new row starts with*: the first one offered of the category "To do", in a status column with conditions
+  only. The server gives it, whichever way the row is made, imports excepted; a status that was sent, `null` too, or that a
+  template has, stays. A form that shows it before saving uses `withStartingStatus`, which lets it follow when the project
+  changes.
+
+**Decisions**
+
+- *One controlling column for each column in the editor.* It is chosen once, below the options, and is that of the first
+  condition; choosing another removes the conditions, after a question. The stored form names it in each option, so that
+  an editor for several needs no migration. A tool can store several today, and all of them are evaluated.
+- *A controlling column that is gone, or has a type that can't control:* the option is offered everywhere, as a page shows
+  a property whose condition lost its column. A condition on a relation or a person stays stored, and is shown to be cleaned
+  up; one on options or a checkbox is taken off (`settleOptions`). Who sees such an option: see the next heading.
+- *A value that is gone* (a deleted project): the option is offered for the others in its list, and nowhere when there is none:
+  App must not begin to offer what was left over from Web. The editor shows "No project" and takes it away with one click.
+
+**What is gone gives nothing away.** An option that carries a condition doesn't become visible to somebody because the thing
+that its condition names is gone: the controlling column deleted or of a type that can't control, the project in the trash,
+restored or deleted for good, the related database too, or an option that it depends on.
+
+- *The column is there:* as ever, the reader is asked about in the related database. While that is in the trash, those who
+  could open it are told.
+- *The column is gone:* each row or person that the condition names is asked about by itself. Who can open the project has the
+  option, now offered everywhere; for anybody else it is as before, as if it didn't exist.
+- *Nobody can say any more*, because the column is gone and the project was deleted for good, or because the database of the
+  projects was: only owners of the space get the option, to tidy up. For a project in the trash, only those owners who could open
+  it. While it exists, whoever can't open it doesn't get the option, owner of the items' space or not. Others get it where a row
+  has it, without its condition.
+- *A condition on options* can't be asked about once they are gone, so it is settled when they go (`settleOptions`): if one of
+  the options it named was offered everywhere, the limit ends; if all were limited themselves, their limit takes its place.
+  One on people is detached from its column when that is deleted or gets any other type: what it becomes later has no say.
+- *A new column is never the old one.* A device chooses the ids of its columns. Limits that still name a deleted column of
+  that id are detached first (`releaseOldLimits`).
+- *Filters of a view* that name an option become its name when the column becomes a text, except an option with a condition
+  that no row has: that filter keeps the id, and matches what it matched.
+- *Partial readers lose something:* whoever has one row, and can't read its project, could choose that project's options. Once the
+  column is gone they no longer can.
+- *Public pages* get an option whose limit is still stored only where a row that is published has it. Where the limit ended
+  because an option it named was offered everywhere, they get it like any other.
+- A new row starts with a status that its maker is sent, never with another.
+
+**Copies and files.** Copies replace ids of columns and rows inside the copy; a project outside stays. A copy carries only the
+options that its maker is sent (`copyTree`): one that they can't see isn't in it, nor in the order of its groups, and one that a row has comes
+without its condition. Nobody could tell later, in another space, who may know of the rest. A CSV has names only.
+
+**Partial readers** get what the table in [Access to rows](#access-to-rows) says. *Whole readers who can't read every project*
+get the same treatment here (`readableOptions`): of `when`, the values they can read; an option offered for hidden ones
+only when a row has it, and then without `when`. Nothing says that something is missing. When they save the column,
+what they weren't sent stays as it is (`withUnsentOptions`), its place included: the web, the API, MCP and `property.update` of a
+device go through `optionsToStore`. They can't delete or widen such an option.
+
+**Lists from before.** What somebody is sent can grow while they have a list open: a project is shared with them, or comes back
+from the trash. So a save says which options its list was made from, `optionsBefore` (`[{ id, when? }]`, next to `config`), and only
+those can go by being left out; a condition that is as it was then is no change (`fromOlderOptions`). It is the client's word and only ever
+narrows what the save may do. The web and MCP always send it. A device's base revision covers the options as they were sent, so
+an old list is a conflict there. A request without `optionsBefore` can't take away an option the person is sent with
+a condition, nor a value of one: `409 options_changed`. Other options go as in any column, so that the answer says nothing of hidden
+ones.
+
+**Public pages** never get `when`. A view that offers fewer options than the columns sent have says which in `optionGroups`
+(option ids). An option that no row has is sent if the view is filtered to what it is offered for, or if visitors can read
+a row of it.
+
+**iPad.** `when` is part of a column's settings in the frame, whose form is unchanged. Until C21.2 its pickers and boards offer
+all options; editing options keeps the conditions. A row made offline shows its starting status once the server has answered.
+
+**Filled in by** C21 (all but the iPad's screens), C21.2 (those).
 
 ## The presentation document
 

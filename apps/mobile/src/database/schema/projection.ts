@@ -11,6 +11,7 @@ import {
   type MobileDatabasePropertyRevisions,
   type PropertyConfig,
   type PropertyType,
+  type SelectOption,
 } from "../../reuse/database";
 import type { ReadTransaction } from "../../storage";
 import { equalValue } from "../../sync/editValues";
@@ -37,11 +38,17 @@ export function* propertyEntries(tx: ReadTransaction, databaseId: string, state:
   );
 }
 
-type SentOptions = readonly { id: string; name?: string; color?: string; group?: string }[];
-/** Settings as the server stores them: an option sent without a name keeps the one it has, and the meaning stays. */
+type SentOptions = readonly { id: string; name?: string; color?: string; group?: string; when?: SelectOption["when"] | null }[];
+/**
+ * Settings as the server stores them: an option sent without a name keeps the one it has, and one without `when` what it is
+ * offered for (null: everywhere from now on). The meaning stays.
+ */
 function storedConfig(sent: PropertyConfig, type: PropertyType, current: DatabaseProperty): PropertyConfig {
   const known = new Map((current.config.options ?? []).map((option) => [option.id, option]));
-  const options = (sent.options as SentOptions | undefined)?.map((option) => ({ ...known.get(option.id), ...option })) as PropertyConfig["options"];
+  const options = (sent.options as SentOptions | undefined)?.map((option) => {
+    const { when, ...stored } = { ...known.get(option.id), ...option };
+    return { ...stored, ...(when && { when }) };
+  }) as PropertyConfig["options"];
   const config = { ...sent, ...(options && { options: normalizeOptions(type, options) }) };
   return withStoredMeaning(config, type === current.type ? current.config : undefined);
 }

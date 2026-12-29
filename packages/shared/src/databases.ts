@@ -9,6 +9,7 @@ import { buttonConfigSchema } from "./buttons.js";
 import { MAX_LINKED_ROWS } from "./link-changes.js";
 import { propertyMeaningSettingsSchema, statusGroupOf } from "./property-meanings.js";
 import type { RowKeys } from "./row-keys.js";
+import { showWhenSchema } from "./when-schema.js";
 export { statusGroupOf };
 
 export const PROPERTY_TYPES = [
@@ -65,6 +66,8 @@ export const selectOptionSchema = z.object({
   color: z.enum(OPTION_COLORS).default("gray"),
   /** status: the category the option belongs to. */
   group: z.enum(STATUS_GROUPS).optional(),
+  /** Offered only in rows that meet this condition. Absent: in all. A cell may hold the option all the same (offered-options.ts). */
+  when: showWhenSchema.optional(),
 });
 export type SelectOption = z.infer<typeof selectOptionSchema>;
 
@@ -99,10 +102,20 @@ export function defaultStatusOptions(): SelectOption[] {
   ];
 }
 
+/** Of the values in all conditions of a column's options together: a device's command holds the whole list. */
+export const OPTION_CONDITIONS_MAX = 3000;
+
+const options = <T extends z.ZodType<{ when?: z.infer<typeof showWhenSchema> | null }>>(option: T) =>
+  z
+    .array(option)
+    .max(500)
+    .refine((list) => list.reduce((total, { when }) => total + (when?.isAnyOf.length ?? 0), 0) <= OPTION_CONDITIONS_MAX)
+    .optional();
+
 export const propertyConfigSchema = z
   .object({
     /** select / multi_select / status */
-    options: z.array(selectOptionSchema).max(500).optional(),
+    options: options(selectOptionSchema),
     /** currency: ISO 4217 code */
     currency: z.string().regex(/^[A-Z]{3}$/).optional(),
     /** number / currency / percent */
@@ -379,6 +392,8 @@ export interface DatabaseViewInfo {
   rowIds?: string[];
   /** On a public page: the related rows its relations are grouped by, in order. Those without a row of the view aren't among them. */
   relatedGroups?: Partial<Record<GroupAxis, string[]>>;
+  /** On a public page, of a board: the options that are columns also without a card, where these aren't all that are sent. */
+  optionGroups?: string[];
 }
 
 /** What `GET /api/databases/:id/groups` answers: rows a relation can be grouped by, some at a time. */
@@ -480,11 +495,29 @@ export const createPropertyInput = z.object({
   twoWay: z.boolean().optional(),
 });
 
+/**
+ * An option in a change to a column. Without `when`, its condition stays as it is: a client that doesn't know of conditions
+ * takes none away, and one that wasn't told of a part of them neither. Null: offered in all rows from now on.
+ */
+export const optionInput = selectOptionSchema.extend({ when: showWhenSchema.nullable().optional() });
+export type OptionInput = z.infer<typeof optionInput>;
+
 export const updatePropertyInput = z.object({
   name: z.string().trim().min(1).max(100).optional(),
   type: z.enum(PROPERTY_TYPES).optional(),
-  config: propertyConfigSchema.optional(),
+  config: propertyConfigSchema.extend({ options: options(optionInput) }).optional(),
   position: z.number().int().min(0).optional(),
+});
+
+/**
+ * The same as the web and the API send it. `optionsBefore`: the options as they were when the list in `config` was made from
+ * them. Only those can be deleted by leaving them out: others may have been shared with this person since.
+ */
+export const savePropertyInput = updatePropertyInput.extend({
+  optionsBefore: z
+    .array(z.object({ id: selectOptionSchema.shape.id, when: showWhenSchema.nullish() }))
+    .max(500)
+    .optional(),
 });
 
 export const rowInput = z.object({

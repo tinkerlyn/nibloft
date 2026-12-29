@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { atLeast, cellHasValue, type DatabaseData, type DatabaseProperty, type PropertiesView, type SelectOption } from "@nibloft/shared";
+import { atLeast, cellHasValue, type DatabaseData, type DatabaseProperty, type PropertiesView } from "@nibloft/shared";
 import { isLinkColumn, linkedIds } from "@nibloft/shared/link-kinds";
 import { arrangePage } from "@nibloft/shared/page-arrangement";
 import { api } from "../lib/api";
@@ -8,9 +8,9 @@ import { isLost } from "../lib/busy-read";
 import { isQueuedPageHeld, useOfflineQueue, withQueuedRow } from "../lib/offline";
 import { readMark, readSince } from "../lib/reads";
 import { Cell } from "./Cell";
-import { cellMutation, dbKey, rowFromDatabase, rowKey, rowQuery, useCellEdits, type RowData } from "./hooks";
+import { cellMutation, changeOf, dbKey, rowFromDatabase, rowKey, rowQuery, useCellEdits, type RowData } from "./hooks";
 import { PropertyIcon } from "./icons";
-import { newOption } from "./OptionPicker";
+import { offeredIn, type ChangeOptions } from "./offers";
 import { usePresentation } from "./presentation";
 import { HiddenProperties, PropertySections } from "./PropertySections";
 import { t } from "@nibloft/shared";
@@ -114,15 +114,13 @@ export function RowProperties({
   const editable = atLeast(role, "editor") && !locked;
   const showsLinks = !!data.links && ((data.links.editable && !locked) || linkedIds(properties, row.values).length > 0);
 
-  const createOption =
-    (prop: DatabaseProperty) =>
-    async (name: string): Promise<SelectOption> => {
-      const options = prop.config.options ?? [];
-      const o = newOption(name, options);
+  const changeOptions =
+    (prop: DatabaseProperty): ChangeOptions =>
+    async (change) => {
       const since = readMark();
       const { property } = await api<{ property: DatabaseProperty }>(`/databases/${databaseId}/properties/${prop.id}`, {
         method: "PATCH",
-        body: { config: { ...prop.config, options: [...options, o] } },
+        body: changeOf(prop, { ...prop.config, options: change(prop.config.options ?? []) }),
       });
       // Views of the database kept from before name the new option too.
       qc.setQueriesData<DatabaseData>(
@@ -131,7 +129,6 @@ export function RowProperties({
       );
       void qc.invalidateQueries({ queryKey: dbKey(databaseId), predicate: (q) => readSince(q.queryKey, since) });
       await qc.invalidateQueries({ queryKey: key });
-      return o;
     };
 
   const line = (p: DatabaseProperty, isHidden = false) => (
@@ -150,7 +147,8 @@ export function RowProperties({
           editable={editable}
           variant="panel"
           onChange={(value, pluginId) => update.mutate({ rowId, propId: p.id, value, pluginId })}
-          onCreateOption={createOption(p)}
+          onOptions={changeOptions(p)}
+          {...offeredIn(p, properties, row)}
         />
       </div>
     </div>

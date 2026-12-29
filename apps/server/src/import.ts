@@ -1,6 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, isNull, placeholder } from "drizzle-orm";
-import { OPTION_COLORS, type CellValue, type DatabaseProperty, type PropertyConfig, type PropertyType, type SelectOption } from "@nibloft/shared";
+import {
+  controllingColumn,
+  hasConditions,
+  namedOption,
+  OPTION_COLORS,
+  type CellValue,
+  type DatabaseProperty,
+  type OfferContext,
+  type PropertyConfig,
+  type PropertyType,
+  type SelectOption,
+} from "@nibloft/shared";
 import { holdsOne } from "@nibloft/shared/property-meanings";
 import { parseDate, parseNumber, TRUE_WORDS } from "./databases.js";
 import type { DbLike } from "./db/index.js";
@@ -107,8 +118,9 @@ export function planImport(
    * namedOnly: a second column of the same name and cells without a column name are ignored and named as such.
    * keepKeys: what the file says in ID columns are the keys its rows are to have. Otherwise these columns are ignored. Either
    * way, when it is said, such a column isn't taken for the title. Left out, the first column can be: the iPad app expects it.
+   * sent: the columns with the options this person gets. No other is found by its name.
    */
-  opts: { createColumns: boolean; namedOnly?: boolean; keepKeys?: boolean; canLink: (prop: DatabaseProperty) => boolean },
+  opts: { createColumns: boolean; namedOnly?: boolean; keepKeys?: boolean; sent?: DatabaseProperty[]; canLink: (prop: DatabaseProperty) => boolean },
 ): ImportPlan {
   const [header = [], ...lines] = csv;
   const byName = new Map(properties.map((p) => [p.name.trim().toLowerCase(), p]));
@@ -196,14 +208,19 @@ export function planImport(
     }
     return map.get(name.toLowerCase());
   };
+  const offeredByRow = new Set(properties.filter(hasConditions));
   /** Ids of a column's options, by name in lower case. */
   const optionIds = new Map<string, Map<string, string>>();
-  const option = (prop: DatabaseProperty, name: string) => {
+  /** Options with a condition are looked up for the row they are for (`offered`): several may have the same name. */
+  const option = (prop: DatabaseProperty, name: string, offered?: OfferContext) => {
+    const found = offered && namedOption(opts.sent?.find((p) => p.id === prop.id) ?? prop, name, offered);
+    if (found) return found.id;
     let list = plan.options.get(prop.id);
     if (!list) plan.options.set(prop.id, (list = [...(prop.config.options ?? [])]));
     let ids = optionIds.get(prop.id);
     // Reversed: of two options with the same name, the first one is kept.
-    if (!ids) optionIds.set(prop.id, (ids = new Map(list.map((o): [string, string] => [o.name.toLowerCase(), o.id]).reverse())));
+    if (!ids)
+      optionIds.set(prop.id, (ids = new Map((offeredByRow.has(prop) ? [] : list).map((o): [string, string] => [o.name.toLowerCase(), o.id]).reverse())));
     let id = ids.get(name.toLowerCase());
     if (!id) {
       const o = { id: randomUUID().slice(0, 8), name: name.slice(0, 100), color: OPTION_COLORS[list.length % OPTION_COLORS.length]! };
@@ -234,6 +251,7 @@ export function planImport(
     const values: Record<string, CellValue> = {};
     let rowTitle = "";
     const rest: string[] = [];
+    const later: { target: DatabaseProperty; raw: string }[] = [];
     // The cells the row has, and not the columns: a wide header above short rows is read once.
     for (let i = 0; i < line.length; i++) {
       const target = targets[i];
@@ -243,11 +261,18 @@ export function planImport(
       else if (target === "new") cells.get(i)!.push({ row: plan.rows.length, raw: cutAt(raw, 20000, names[i]!) });
       else if (target.type === "unique_id") {
         plan.keys.find(({ column }) => column === target)!.cells.push({ row: plan.rows.length, key: raw });
-      } else {
+      } else if (offeredByRow.has(target)) later.push({ target, raw });
+      else {
         const value = convert(target, raw);
         if (target.type === "title") rowTitle = String(value ?? "");
         else if (value !== null) values[target.id] = value;
       }
+    }
+    // Once the row is known, and those that the options of another depend on first.
+    const waits = ({ target }: { target: DatabaseProperty }) => later.some((other) => other.target.id === controllingColumn(target, properties));
+    for (const { target, raw } of [...later.filter((cell) => !waits(cell)), ...later.filter(waits)]) {
+      const value = convert(target, raw, { properties, values });
+      if (value !== null) values[target.id] = value;
     }
     if (rest.length) cells.get(restColumn!.index)!.push({ row: plan.rows.length, raw: cutAt(rest.join("\n"), 20000, restColumn!.name) });
     plan.rows.push({ title: rowTitle, values });
@@ -280,7 +305,7 @@ export function planImport(
     return ids.length ? ids : null;
   }
 
-  function convert(prop: DatabaseProperty, raw: string): CellValue {
+  function convert(prop: DatabaseProperty, raw: string, offered?: OfferContext): CellValue {
     switch (prop.type) {
       case "title":
         return cutAt(raw, 500, prop.name);
@@ -301,9 +326,9 @@ export function planImport(
       }
       case "select":
       case "status":
-        return option(prop, raw);
+        return option(prop, raw, offered);
       case "multi_select":
-        return split(raw).map((n) => option(prop, n));
+        return split(raw).map((n) => option(prop, n, offered));
       case "person": {
         const ids = split(raw)
           .map(personId)

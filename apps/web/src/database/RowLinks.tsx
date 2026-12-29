@@ -156,7 +156,7 @@ export function RowLinks({ databaseId, data, locked, template = false }: { datab
           first={open.role}
           anchor={open.from}
           // Offered while the item isn't done already.
-          closing={statusGroupOf(statusOf(data)) === "done" ? [] : closingOptions(properties)}
+          closing={statusGroupOf(statusOf(data)) === "done" ? [] : closingOptions(properties, row.values)}
           limit={MAX_LINKED_ROWS}
           creates={!template}
           actions={actions}

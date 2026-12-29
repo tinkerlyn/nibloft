@@ -174,6 +174,65 @@ it.each(["select", "multi_select", "status"])(
   60_000,
 );
 
+it("keeps in which rows options are offered through every change to them, and a new item gets its status from the server", async () => {
+  const w = await world();
+  const project = await w.column("relation", "Project", { databaseId: w.projects });
+  const [app, web] = await Promise.all(
+    ["App", "Web"].map(async (title) => ok(await w.browser.post(`/api/databases/${w.projects}/rows`, { title, values: {} })).row.id),
+  );
+  const when = (...isAnyOf) => ({ propertyId: project.id, isAnyOf });
+  const options = [
+    { id: "draft", name: "Draft", color: "gray", group: "todo", when: when(app) },
+    { id: "idea", name: "Idea", color: "gray", group: "todo", when: when(web, app) },
+    { id: "open", name: "Open", color: "gray", group: "todo" },
+    { id: "live", name: "Live", color: "gray", group: "done", when: when(web) },
+  ];
+  const { id } = await w.column("status", "Stage", { options });
+  const { model } = await w.open();
+  expect((await w.read(id)).config.options).toEqual(options);
+  w.offline();
+  const edit = async (make) => w.change(id, { config: { options: make((await w.read(id)).config.options) } });
+  await edit((list) => list.map((option) => (option.id === "draft" ? { ...option, name: "Sketch", color: "red" } : option)));
+  await edit((list) => movedOption("status", list, "idea", -1));
+  await edit((list) => list.map((option) => (option.id === "live" ? { ...option, group: "in_progress" } : option)));
+  await edit((list) => [...list, newOption("New", list, "new", "done")]);
+  await edit((list) => list.filter((option) => option.id !== "open"));
+  await w.change(id, { name: "State" });
+  const local = (await w.read(id)).config.options;
+  await w.online();
+  expect(await w.notSent()).toEqual([]);
+  const saved = (await w.properties()).find((property) => property.id === id).config.options;
+  expect(saved.map(({ id, name, when }) => [id, name, when])).toEqual([
+    ["idea", "Idea", when(web, app)],
+    ["draft", "Sketch", when(app)],
+    ["live", "Live", when(web)],
+    ["new", "New", undefined],
+  ]);
+  await model.refresh(w.selection);
+  expect((await w.read(id)).config.options).toEqual(saved);
+  expect(local).toEqual(saved);
+
+  // Offered everywhere from now on, and without a word on it: as it was.
+  w.offline();
+  await edit((list) => list.map(({ when: _when, ...option }) => (option.id === "live" ? { ...option, when: null } : option)));
+  const last = saved.map(({ when, ...option }) => (option.id === "live" || !when ? option : { ...option, when }));
+  expect((await w.read(id)).config.options).toEqual(last);
+  await w.online();
+  expect((await w.properties()).find((property) => property.id === id).config.options).toEqual(last);
+
+  // On a board by project.
+  const viewId = ok(await w.browser.post(w.db + "/views", { name: "Board", type: "board" })).view.id;
+  ok(await w.browser.patch(`${w.db}/views/${viewId}`, { config: { groupBy: project.id } }));
+  await model.refresh({ ...w.selection, viewId });
+  const view = model.openView(w.selection, { viewId });
+  const { info } = await view.read(0, 0);
+  view.close();
+  const made = await createDatabaseRow(model, w.selection, info, "me", 1, randomUUID, { group: app });
+  await w.online();
+  expect(await w.notSent()).toEqual([]);
+  expect([await w.cell(made, project.id), await w.cell(made, id)]).toEqual([[app], "idea"]);
+}, 60_000);
+
 it("switches on one entry only offline and keeps the first entry in each row that had more", async () => {
   const w = await world();
   const { id } = await w.column("person", "Assignee");

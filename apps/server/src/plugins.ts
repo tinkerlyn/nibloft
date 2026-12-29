@@ -37,7 +37,7 @@ import { insertAttachment } from "./attachments.js";
 import { readEmbeds, readSites, siteProvider, type EmbedProvider } from "./embeds.js";
 import type { Db, DbLike } from "./db/index.js";
 import { pluginUserData, pluginUserStore, plugins, users } from "./db/schema.js";
-import { listProperties, optionValueById, validateValues } from "./databases.js";
+import { columnsAsSent, listProperties, optionValueById, validateValues } from "./databases.js";
 import type { LiveEvents } from "./events.js";
 import { readModule, type ModuleParts } from "./modules.js";
 import { fileStore, streamToTemp } from "./files.js";
@@ -695,7 +695,7 @@ export class PluginManager {
     requirePlugins(this.db, workspaceScope(this.db, page.workspaceId), pluginId);
     const user = this.db.select().from(users).where(eq(users.id, userId)).get();
     if (!user || user.disabled) throw notFound();
-    const properties = listProperties(this.db, databaseId);
+    const properties = columnsAsSent(this.db, userId, databaseId);
     // A plugin may run for guests too: names and emails only resolve to people the user already sees.
     const cells = presetCells(this.db, user, properties, values, now, strict, knownUserIds(this.db, user));
     // Presets keep option names for row writes. Check them against the current columns so a removed option

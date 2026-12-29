@@ -58,7 +58,9 @@ function checkedConfig(result: ReturnType<typeof updatePropertyInput.safeParse>)
     throw new FormError("error.invalidInput");
   }
   if (!result.data.config?.button) throw new FormError("error.invalidInput");
-  return { name: result.data.name, config: { ...result.data.config, button: result.data.config.button } };
+  // A button has no options.
+  const { options: _, button, ...config } = result.data.config;
+  return { name: result.data.name, config: { ...config, button } };
 }
 
 export function changeButtonForm(current: DatabaseProperty, form: FormDraft | null) {

@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import type { CellValue } from "@nibloft/shared";
+import { withStartingStatus, type CellValue } from "@nibloft/shared";
 import type { ChangeContext } from "@nibloft/shared/row-events";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { queueRowCreation } from "./automations.js";
@@ -53,7 +53,7 @@ export function templateRowValues(
     else props[key] = value;
   }
   for (const property of inaccessibleRelations(tx, userId, properties, props)) delete props[property.id];
-  return props;
+  return withStartingStatus(properties, props, new Set([...Object.keys(props), ...Object.keys(values)]));
 }
 
 /** Stage optional template files, then use the same row write in the caller's transaction. */
@@ -88,9 +88,9 @@ export async function withStandardRowCreation<T>(
     onCreate(tx, copiedId) {
       if (!findRowTemplate(tx, databaseId, template.id)) throw notFound();
       const row = { ...input, id: copiedId };
-      const { properties, values, title } = prepareRow(tx, row);
+      const { properties, sent, values, title } = prepareRow(tx, row);
       const copy = tx.select({ props: pages.props, title: pages.title }).from(pages).where(eq(pages.id, copiedId)).get()!;
-      const props = templateRowValues(tx, userId, properties, copy.props as Record<string, CellValue> | null, values);
+      const props = templateRowValues(tx, userId, sent, copy.props as Record<string, CellValue> | null, values);
       checkRoleLinks(tx, databaseId, properties, copiedId, props);
       tx.update(pages)
         .set({ props, title: title ?? input.title ?? copy.title })

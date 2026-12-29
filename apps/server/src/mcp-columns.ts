@@ -9,16 +9,22 @@ import {
   hasOptions,
   statusGroupOf,
   t,
+  type DatabaseData,
   type DatabaseProperty,
   type DatabaseSummary,
+  type FoundRow,
+  type OptionInput,
   type PropertyConfig,
   type PropertyType,
+  type RelatedRow,
   type SelectOption,
   type StatusGroup,
 } from "@nibloft/shared";
+import type { ShowWhen } from "@nibloft/shared/presentation";
 import { featuresUsing } from "@nibloft/shared/property-meanings";
+import { canControl } from "@nibloft/shared/show-when";
 import { withLocale } from "./i18n.js";
-import { ApiError, about, databasePath, id, json, named, nameIsFree, write, type Call, type ToolKit } from "./mcp-kit.js";
+import { ApiError, about, databasePath, id, json, named, nameIsFree, sameName, write, type Call, type ToolKit } from "./mcp-kit.js";
 
 /** Columns and their options, for MCP. What a column means and the kinds of links have ways of their own and stay as they are. */
 
@@ -28,7 +34,24 @@ const COLUMN_TYPES = CREATABLE_TYPES.filter((type) => type !== "button" && type 
 const optionName = z.string().trim().min(1).max(100);
 const optionColor = z.enum(OPTION_COLORS);
 const optionGroup = z.enum(STATUS_GROUPS);
-const optionSpec = z.union([optionName, z.strictObject({ name: optionName, color: optionColor.optional(), group: optionGroup.optional() })]);
+const offeredFor = z
+  .strictObject({
+    column: z.string().describe("A select, status, multi-select, relation, person or checkbox column of this database, by name (or id)."),
+    values: z
+      .array(z.union([z.string().min(1).max(500), z.boolean()]))
+      .min(1)
+      .max(500)
+      .describe("Option names, ids or titles or keys of linked rows, ids of people, or true and false."),
+  })
+  .nullable()
+  .describe(
+    'The rows the option is offered in: {"column": "Project", "values": ["App"]} for those whose Project is App. null: all rows. It says what people choose from; rows keep any option they have, and tools can set any.',
+  );
+type OfferedFor = z.infer<typeof offeredFor>;
+const optionSpec = z.union([
+  optionName,
+  z.strictObject({ name: optionName, color: optionColor.optional(), group: optionGroup.optional(), offeredFor: offeredFor.optional() }),
+]);
 type OptionSpec = z.infer<typeof optionSpec>;
 
 const settings = {
@@ -73,7 +96,7 @@ export const columnSpec = {
     .max(100)
     .optional()
     .describe(
-      'select, multi_select, status: the options, as names or {"name", "color", "group"}. A status column needs a group for each; without options it starts with Not started, In progress and Done.',
+      'select, multi_select, status: the options, as names or {"name", "color", "group", "offeredFor"}. A status column needs a group for each; without options it starts with Not started, In progress and Done.',
     ),
   targetDatabaseId: z.string().min(1).optional().describe("relation columns: the database whose rows it links to (the same one is allowed)."),
   twoWay: z.boolean().optional().describe("relation columns: also add the other side, a column in the linked database."),
@@ -111,9 +134,31 @@ export const column = (properties: DatabaseProperty[], key: string) => named(pro
 
 const GROUP_COLORS = { todo: "gray", in_progress: "blue", done: "green" } as const satisfies Record<StatusGroup, string>;
 
+/** What an option is offered for, as the API stores it. */
+async function conditionOf(call: Call, properties: DatabaseProperty[], given: OfferedFor): Promise<ShowWhen | null> {
+  if (!given) return null;
+  const by = column(properties, given.column);
+  if (!canControl(by.type)) throw new ApiError(`Options can't be offered by "${by.name}", a ${by.type} column.`);
+  const idOf = async (value: string) => {
+    if (hasOptions(by.type)) return named(by.config.options ?? [], value, "option", (o) => o.name).id;
+    if (by.type !== "relation" || !by.config.databaseId) return value;
+    const { rows } = await call<{ rows: FoundRow[] }>("GET", `${databasePath(by.config.databaseId)}/rows/search?q=${encodeURIComponent(value)}`);
+    const found = rows.filter((row) => row.id === value || sameName(row.title, value) || (row.key && sameName(row.key, value)));
+    if (found.length > 1) throw new ApiError(`Several rows are named "${value}": give the id of one (${found.map((row) => row.id).join(", ")}).`);
+    return found[0]?.id ?? value;
+  };
+  const isAnyOf = await Promise.all(given.values.map((value) => idOf(String(value))));
+  return { propertyId: by.id, isAnyOf: [...new Set(isAnyOf)] };
+}
+
 /** A new option, coloured as the web app does: by its category in a status column, else the next colour. */
-function newOption(type: PropertyType, spec: OptionSpec, at: number): SelectOption {
-  const { name, color, group } = typeof spec === "string" ? { name: spec, color: undefined, group: undefined } : spec;
+async function newOption(call: Call, properties: DatabaseProperty[], type: PropertyType, spec: OptionSpec, at: number): Promise<SelectOption> {
+  const { offeredFor: given, ...plain } = typeof spec === "string" ? { name: spec } : spec;
+  const when = given && (await conditionOf(call, properties, given));
+  return { ...plainOption(type, plain, at), ...(when && { when }) };
+}
+
+function plainOption(type: PropertyType, { name, color, group }: Pick<SelectOption, "name"> & Partial<SelectOption>, at: number): SelectOption {
   if (type === "status") {
     if (!group) throw new ApiError(`The status option "${name}" needs a group: ${STATUS_GROUPS.join(", ")}.`);
     return { id: randomUUID().slice(0, 8), name, color: color ?? GROUP_COLORS[group], group };
@@ -122,12 +167,12 @@ function newOption(type: PropertyType, spec: OptionSpec, at: number): SelectOpti
   return { id: randomUUID().slice(0, 8), name, color: color ?? OPTION_COLORS[(at + 1) % OPTION_COLORS.length]! };
 }
 
-function assertDistinct(options: SelectOption[]) {
-  const seen = new Set<string>();
-  for (const { name } of options) {
-    const key = name.trim().toLowerCase();
-    if (seen.has(key)) throw new ApiError(`Two options can't both be named "${name}".`);
-    seen.add(key);
+/** `fresh`: ids of those whose names are new. Options may share a name where each is offered for rows of its own; others can't be told apart. */
+function assertDistinct(options: OptionInput[], fresh: ReadonlySet<string> = new Set(options.map(({ id }) => id))) {
+  for (const option of options) {
+    if (!fresh.has(option.id)) continue;
+    const other = options.find((o) => o.id !== option.id && sameName(o.name, option.name) && !(o.when && option.when));
+    if (other) throw new ApiError(`Two options can't both be named "${option.name}", unless each has "offeredFor".`);
   }
 }
 
@@ -135,7 +180,7 @@ function assertDistinct(options: SelectOption[]) {
 async function settingsOf(call: Call, type: PropertyType, given: Partial<ColumnSpec>, properties: DatabaseProperty[]): Promise<PropertyConfig> {
   const config: PropertyConfig = {};
   if (given.options) {
-    config.options = given.options.map((spec, at) => newOption(type, spec, at));
+    config.options = await Promise.all(given.options.map((spec, at) => newOption(call, properties, type, spec, at)));
     assertDistinct(config.options);
   }
   if (given.targetDatabaseId) config.databaseId = given.targetDatabaseId;
@@ -207,8 +252,18 @@ async function linkedDatabases(call: Call, properties: DatabaseProperty[]) {
 }
 
 /** Columns as tools take them: names instead of ids, and only the settings a column has. */
-export async function describeColumns(call: Call, properties: DatabaseProperty[]) {
+export async function describeColumns(call: Call, properties: DatabaseProperty[], related: Record<string, RelatedRow> = {}) {
   const linked = await linkedDatabases(call, properties);
+  const offered = ({ propertyId, isAnyOf }: ShowWhen) => {
+    const by = properties.find((p) => p.id === propertyId);
+    const values = isAnyOf.map((value) => {
+      if (by?.type === "relation") return { id: value, key: Object.values(related[value]?.keys ?? {})[0], title: related[value]?.title };
+      return by?.type === "checkbox" ? value === "true" : (by?.config.options?.find((o) => o.id === value)?.name ?? value);
+    });
+    // A column that is gone limits nothing any more: the option is offered in all rows.
+    return { column: by?.name ?? null, values };
+  };
+  const shared = (options: SelectOption[], { id: own, name }: SelectOption) => options.some((o) => o.id !== own && sameName(o.name, name));
   const nameIn = (list: DatabaseProperty[] | undefined, propertyId: string | null | undefined) => list?.find((p) => p.id === propertyId)?.name;
   return properties.map((p) => {
     const c = p.config;
@@ -219,7 +274,14 @@ export async function describeColumns(call: Call, properties: DatabaseProperty[]
       name: p.name,
       type: p.type,
       ...(hasOptions(p.type) && {
-        options: (c.options ?? []).map((o) => ({ name: o.name, color: o.color, ...(p.type === "status" && { group: statusGroupOf(o) }) })),
+        options: (c.options ?? []).map((o, _at, all) => ({
+          // Its name alone would not say which.
+          ...(shared(all, o) && { id: o.id }),
+          name: o.name,
+          color: o.color,
+          ...(p.type === "status" && { group: statusGroupOf(o) }),
+          ...(o.when && { offeredFor: offered(o.when) }),
+        })),
       }),
       ...(p.type === "relation" && {
         relation: target
@@ -259,7 +321,10 @@ export async function describeColumns(call: Call, properties: DatabaseProperty[]
 
 const describeColumn = async (call: Call, databaseId: string, propertyId: string) => {
   const properties = await columnsOf(call, databaseId);
-  return (await describeColumns(call, properties)).find((p) => p.id === propertyId);
+  // The titles of the rows its options are offered for come with the whole database only.
+  const byRow = properties.find((p) => p.id === propertyId)?.config.options?.some(({ when }) => properties.some((p) => p.id === when?.propertyId && p.type === "relation"));
+  const related = byRow ? (await call<{ database: DatabaseData }>("GET", databasePath(databaseId))).database.related : undefined;
+  return (await describeColumns(call, properties, related)).find((p) => p.id === propertyId);
 };
 
 const confirm = z
@@ -331,7 +396,7 @@ export function columnTools({ tool, call }: ToolKit) {
         await call("PATCH", `${databasePath(databaseId)}/properties/${encodeURIComponent(prop.id)}`, {
           ...(name ? { name } : {}),
           ...(retyped ? { type } : {}),
-          ...(set ? { config } : {}),
+          ...(set ? { config, ...(config.options && { optionsBefore: prop.config.options ?? [] }) } : {}),
         });
       });
       return json(await describeColumn(call, databaseId, prop.id));
@@ -343,18 +408,19 @@ export function columnTools({ tool, call }: ToolKit) {
     {
       title: "Change the options of a column",
       description:
-        "Adds, renames, recolours, orders and deletes the options of a select, multi-select or status column. Rows keep a renamed option; deleting one removes it from the rows that have it.",
+        "Adds, renames, recolours, orders and deletes the options of a select, multi-select or status column, and sets in which rows each is offered. Rows keep a renamed option, and one that isn't offered there any more; deleting one removes it from the rows that have it.",
       inputSchema: {
         databaseId: id("database"),
         column: z.string().describe("The column's name (or id)."),
-        add: z.array(optionSpec).max(100).optional().describe('New options, as names or {"name", "color", "group"} (status options need a group).'),
+        add: z.array(optionSpec).max(100).optional().describe('New options, as names or {"name", "color", "group", "offeredFor"} (status options need a group).'),
         change: z
           .array(
             z.strictObject({
-              option: z.string().describe("The option's present name."),
+              option: z.string().describe("The option's present name, or its id where several have that name."),
               name: optionName.optional(),
               color: optionColor.optional(),
               group: optionGroup.optional().describe("status columns: moves it to that group."),
+              offeredFor: offeredFor.optional(),
             }),
           )
           .max(100)
@@ -374,24 +440,39 @@ export function columnTools({ tool, call }: ToolKit) {
       await about(`Column "${prop.name}"`, async () => {
         if (!hasOptions(prop.type)) throw new ApiError(`A ${prop.type} column has no options.`);
         if (!add?.length && !change?.length && !remove?.length && !order?.length) throw new ApiError("Nothing to change: give add, change, delete or order.");
-        let options = [...(prop.config.options ?? [])];
+        let options: OptionInput[] = [...(prop.config.options ?? [])];
+        const renamed = new Set<string>();
         const option = (name: string) => named(options, name, "option", (o) => o.name);
         const gone = new Set(remove?.map((name) => option(name).id));
-        for (const { option: name, ...next } of change ?? []) {
+        for (const { option: name, offeredFor: given, ...next } of change ?? []) {
           const found = option(name);
+          const when = given === undefined ? undefined : await conditionOf(call, properties, given);
+          if (next.name || given !== undefined) renamed.add(found.id);
           if (next.group && prop.type !== "status") throw new ApiError("Only status options have a group.");
           options = options.map((o) =>
-            o.id === found.id ? { ...o, ...(next.name && { name: next.name }), ...(next.color && { color: next.color }), ...(next.group && { group: next.group }) } : o,
+            o.id === found.id
+              ? {
+                  ...o,
+                  ...(next.name && { name: next.name }),
+                  ...(next.color && { color: next.color }),
+                  ...(next.group && { group: next.group }),
+                  ...(when !== undefined && { when }),
+                }
+              : o,
           );
         }
         options = options.filter((o) => !gone.has(o.id));
-        for (const spec of add ?? []) options.push(newOption(prop.type, spec, options.length));
-        assertDistinct(options);
+        for (const spec of add ?? []) {
+          const made = await newOption(call, properties, prop.type, spec, options.length);
+          renamed.add(made.id);
+          options.push(made);
+        }
+        assertDistinct(options, renamed);
         if (order) {
           const first = order.map((name) => option(name));
           options = [...new Set([...first, ...options])];
         }
-        await call("PATCH", `${databasePath(databaseId)}/properties/${encodeURIComponent(prop.id)}`, { config: { ...prop.config, options } });
+        await call("PATCH", `${databasePath(databaseId)}/properties/${encodeURIComponent(prop.id)}`, { config: { ...prop.config, options }, optionsBefore: prop.config.options ?? [] });
       });
       return json(await describeColumn(call, databaseId, prop.id));
     },

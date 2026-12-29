@@ -25,7 +25,7 @@ import { databaseQuery } from "../database/hooks";
 import { PropertyIcon } from "../database/icons";
 import { wholePresentation } from "../database/presentation";
 import { HiddenProperties } from "../database/PropertySections";
-import { hiddenInDraft } from "./draft-columns";
+import { hiddenInDraft, offeredInDraft } from "./draft-columns";
 import { BUTTON_STYLES } from "./ButtonAction";
 import { copyText, randomId } from "../lib/browser";
 import { pageIcon } from "../lib/icons";
@@ -575,7 +575,9 @@ export function ColumnValues({
   const hidden = hiddenInDraft(newRowOf ? arranged : null, properties, values);
   const field = (p: DatabaseProperty) => {
     const hint = VALUE_HINTS[p.type];
-    const options = p.config.options?.map((o) => o.name).join(", ");
+    // For a row that is there already, any: which row it will be isn't known.
+    const offered = newRowOf ? offeredInDraft(p, properties, values) : (p.config.options ?? []);
+    const options = [...new Set(offered.map((o) => o.name))].join(", ");
     return (
       <div key={p.id} className="flex items-start gap-2">
         <span className="flex w-28 shrink-0 items-center gap-1 truncate pt-1.5 text-xs text-neutral-600 sm:w-36 dark:text-neutral-400">

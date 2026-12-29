@@ -30,6 +30,7 @@ import {
   liveRowsNamed,
   namedInFilters,
   namesOf,
+  readableColumns,
   readableGroups,
   toRow,
   type RecomputeDatabaseClock,
@@ -75,9 +76,11 @@ export function selectionLayout(
   { databaseId, rowId }: DatabaseSelection,
   role: PageRole,
   properties = listProperties(db, databaseId),
+  canRead = canReadAs(db, userId),
 ): { part: boolean; properties: DatabaseProperty[]; presentation: PresentationState } {
-  if (!rowId || readsWhole(db, userId, databaseId)) return { part: false, properties, presentation: storedPresentation(db, databaseId) };
-  const narrowed = narrowedToRow(db, userId, databaseId, rowId, role, { properties });
+  if (!rowId || readsWhole(db, userId, databaseId))
+    return { part: false, properties: readableColumns(db, databaseId, properties, canRead), presentation: storedPresentation(db, databaseId) };
+  const narrowed = narrowedToRow(db, userId, databaseId, rowId, role, { properties, canRead });
   return { part: true, properties: narrowed.properties, presentation: { version: null, document: narrowed.document } };
 }
 
@@ -240,12 +243,15 @@ export function projectDatabase(
   }
 
   const reader = canReadAs(db, userId);
-  // The former projects whose keys this copy gets because its reader may read them. The store checks them again, so that a
-  // key goes when the project does; for more of them than it can keep, no key is sent.
+  // The former projects whose keys this copy gets because its reader may read them, and those that conditions of options name
+  // whose column is gone. The store checks them again, so that a key goes when the project does; for more of them than it can
+  // keep, nothing is sent.
   const projects = new Set<string>();
   const canRead: CanRead = Object.assign((id: string) => reader(id), {
     row: reader.row,
     grants: reader.grants,
+    knows: (column: Pick<DatabaseProperty, "type" | "config"> | null, id: string, home: string) =>
+      !column && reader.page(id) ? canRead.page(id) : reader.knows(column, id, home),
     page(id: string) {
       if (projects.has(id)) return true;
       if (projects.size >= MAX_FORMER_PROJECTS || !reader.page(id)) return false;
@@ -274,7 +280,16 @@ export function projectDatabase(
         if (!permissions.has(id)) permissions.set(id, canRead.grants(id));
         return canRead(id);
       },
-      { row: canRead.row, grants: canRead.grants, page: canRead.page },
+      {
+        row: canRead.row,
+        grants: canRead.grants,
+        page: canRead.page,
+        knows: (column: Pick<DatabaseProperty, "type" | "config"> | null, id: string, home: string) => {
+          const databaseId = column?.config.databaseId;
+          if (databaseId && !permissions.has(databaseId)) permissions.set(databaseId, canRead.grants(databaseId));
+          return canRead.knows(column, id, home);
+        },
+      },
     ),
     {
       now: () => evaluatedAt,
@@ -305,8 +320,10 @@ export function projectDatabase(
     },
   );
   // Computed with all columns, whatever is sent of them. A slice only sends rows: a change of the layout has the whole copy compared.
-  const layout = slice ? null : selectionLayout(db, userId, selection, access.role, properties);
-  const published = layout?.part ? namedTargets(properties, layout.properties, result.rollupTargets) : properties;
+  const layout = slice ? null : selectionLayout(db, userId, selection, access.role, properties, canRead);
+  const published = layout?.part ? namedTargets(properties, layout.properties, result.rollupTargets) : (layout?.properties ?? properties);
+  // Which options are sent depends on the cells of all rows then, and a slice has only some.
+  let withheld = !!slice && readableColumns(db, databaseId, properties, canRead) !== properties;
   const sentColumns = new Set(published.map((p) => p.id));
   /** Of a related database: its columns as they are sent, by their ids. */
   const relatedColumns = (id: string) => new Map((result.relatedColumns ? result.relatedColumns(id) : targets.get(id)!.properties).map((p) => [p.id, p]));
@@ -340,7 +357,7 @@ export function projectDatabase(
     ...(access.database ? { database: access.database } : {}),
     ...(owner ? { linked: { ...owner, canEditViews: !!access.canEditViews, inherited } } : {}),
   });
-  for (const view of readableGroups(db, properties, views, canRead)) collected.push({ type: "view", view });
+  for (const view of readableGroups(db, databaseId, properties, views, canRead)) collected.push({ type: "view", view });
   if (layout) collected.push({ type: "presentation", databaseId, ...layout.presentation });
 
   // For the names in the editor of the arrangement. One row's page needs only the ids, and its copy doesn't hold the names.
@@ -351,6 +368,7 @@ export function projectDatabase(
   for (const [id, target] of targets) {
     const rawRows: DatabaseRow[] = [];
     const columns = relatedColumns(id);
+    withheld ||= target.properties.some((property) => columns.get(property.id) !== property);
     // The number of each row, whose key (SPR-12) finds it on the device too.
     const numbered = [...columns.values()].find((p) => p.type === "unique_id");
     if (numbered) for (const rowId of target.rows.keys()) requireField(target, rowId, numbered.id);
@@ -512,6 +530,6 @@ export function projectDatabase(
     sourceDetails,
     relatedDetails,
     tiedOrder,
-    bounded: !peopleProperties && !nestedRelation && !plugin && !clock.size && !relatedOrderTied,
+    bounded: !withheld && !peopleProperties && !nestedRelation && !plugin && !clock.size && !relatedOrderTied,
   };
 }

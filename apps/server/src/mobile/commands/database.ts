@@ -1,4 +1,5 @@
 import {
+  hasConditions,
   hasOptions,
   buttonConfigSchema,
   mergeButtonForm,
@@ -11,9 +12,10 @@ import {
   viewConfigSchema,
   type MobileDatabaseCommand,
   type MobileCommandTarget,
+  type DatabaseProperty,
   type MobileDatabasePropertyRevisions,
-  type PropertyConfig,
   type SelectOption,
+  type updatePropertyInput,
   type ViewOwner,
   type MobileCommandRevisionQuery,
   type MobileCommand,
@@ -21,6 +23,7 @@ import {
 import { presentationInput } from "@nibloft/shared/presentation";
 import { isDeepStrictEqual } from "node:util";
 import { and, eq, isNull, sql } from "drizzle-orm";
+import type { z } from "zod";
 import {
   createDatabaseProperty,
   createDatabaseView,
@@ -32,7 +35,18 @@ import {
   writePropertyDefinition,
 } from "../../database-mutations.js";
 import { rowSnapshot } from "../../automations.js";
-import { canReadAs, getRowPage, listProperties, liveRowOf, readableGroups, toProperty, toViewInfo, viewScope } from "../../databases.js";
+import {
+  canReadAs,
+  columnAsSent,
+  getRowPage,
+  listProperties,
+  liveRowOf,
+  readableColumns,
+  readableGroups,
+  toProperty,
+  toViewInfo,
+  viewScope,
+} from "../../databases.js";
 import type { DbLike } from "../../db/index.js";
 import { databaseProperties, databaseViews, pages } from "../../db/schema.js";
 import { HttpError, notFound } from "../../http.js";
@@ -84,7 +98,8 @@ const viewScopeKey = ({ databaseId, owner }: ViewTarget) => ["view", databaseId,
 function viewState({ tx, actor, revisions }: StateContext, target: ViewTarget) {
   const view = viewRow(tx, target);
   // As the device's copy has it. The revisions are of that too: their hashes would let a guess at the rest be checked.
-  const config = view && readableGroups(tx, listProperties(tx, target.databaseId), [toViewInfo(view)], canReadAs(tx, actor.userId))[0]!.config;
+  const config =
+    view && readableGroups(tx, target.databaseId, listProperties(tx, target.databaseId), [toViewInfo(view)], canReadAs(tx, actor.userId))[0]!.config;
   const versions = view
     ? new Map(
         tx
@@ -123,9 +138,12 @@ function ownCells(tx: DbLike, sessionId: string, propertyId: string, seen: numbe
   );
 }
 
-function propertyState({ tx, actor, revisions }: StateContext, target: Scoped) {
-  const row = propertyRow(tx, target);
-  const property = row && toProperty(row);
+/** `sent`: the columns as the device's copy has them, when they are known already. */
+function propertyState({ tx, actor, revisions }: StateContext, target: Scoped, sent?: ReadonlyMap<string, DatabaseProperty>) {
+  const row = sent ? undefined : propertyRow(tx, target);
+  const stored = row && toProperty(row);
+  // As the device's copy has it, for what it saw and what it takes away.
+  const property = sent?.get(target.id) ?? (stored && hasConditions(stored) ? columnAsSent(tx, actor.userId, target.databaseId, target.id) : stored);
   const versions = (id: string) =>
     tx.get<{ identity: number; definition: number; cells: number; epoch: number }>(sql`
       SELECT identity, definition, cells, type_epoch AS epoch FROM mobile_database_property_versions WHERE property_id = ${id}
@@ -193,11 +211,12 @@ export function propertyRevisions(ctx: StateContext, databaseId: string): Mobile
   const properties = listProperties(ctx.tx, databaseId, MAX_PROPERTIES + 1);
   // Commands refuse a database with more columns than this too.
   if (properties.length > MAX_PROPERTIES) return;
+  const sent = new Map(readableColumns(ctx.tx, databaseId, properties, canReadAs(ctx.tx, ctx.actor.userId)).map((property) => [property.id, property]));
   return {
     order: orderState(ctx, databaseId).snapshot().fields.order!.revision,
     properties: Object.fromEntries(
       properties.map(({ id }) => {
-        const { fields } = propertyState(ctx, { id, databaseId }).snapshot();
+        const { fields } = propertyState(ctx, { id, databaseId }, sent).snapshot();
         return [id, { property: fields.property!.revision, cells: fields.cells!.revision }];
       }),
     ),
@@ -343,8 +362,9 @@ function checkRowWork(tx: DbLike, databaseId: string, includeTrash = false) {
 }
 
 type SentConfig = NonNullable<Extract<MobileDatabaseCommand, { type: "property.update" }>["payload"]["config"]>;
+type UpdatedConfig = NonNullable<z.infer<typeof updatePropertyInput>["config"]>;
 /** Options sent without a name are ones the device may not see the name of: they keep the one they have. */
-function withStoredNames({ options, ...config }: SentConfig, stored: SelectOption[] = []): PropertyConfig {
+function withStoredNames({ options, ...config }: SentConfig, stored: SelectOption[] = []): UpdatedConfig {
   if (!options) return config;
   return {
     ...config,
@@ -352,7 +372,8 @@ function withStoredNames({ options, ...config }: SentConfig, stored: SelectOptio
       if ("name" in option) return option;
       const known = stored.find(({ id }) => id === option.id);
       if (!known) throw invalidCommand();
-      return { ...known, ...option };
+      const { when: _, ...kept } = known;
+      return { ...kept, ...option };
     }),
   };
 }
@@ -500,7 +521,8 @@ export const databaseHandlers: DatabaseHandlers = {
         updateDatabaseProperty(tx, actor.userId, databaseId, id, { name, type, config: known.data });
       }
     } else {
-      updateDatabaseProperty(tx, actor.userId, databaseId, id, { name, type, config });
+      // The base revision covers the options as they are sent: these are the ones the device had.
+      updateDatabaseProperty(tx, actor.userId, databaseId, id, { name, type, config }, state.property?.config.options);
     }
     recordDatabaseReceipt(ctx, command.id, databaseId, false);
     const updated = propertyState(ctx, command.payload);

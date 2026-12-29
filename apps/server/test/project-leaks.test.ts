@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { openBlockers, type DatabaseData, type DatabaseProperty, type DatabaseRow, type MobileDatabaseFrame, type PageRole } from "@nibloft/shared";
+import {
+  openBlockers,
+  type DatabaseData,
+  type DatabaseProperty,
+  type DatabaseRow,
+  type MobileDatabaseFrame,
+  type PageRole,
+  type SelectOption,
+} from "@nibloft/shared";
 import { arrangePage } from "@nibloft/shared/page-arrangement";
 import { eq } from "drizzle-orm";
 import fastify, { type FastifyInstance, type LightMyRequestResponse } from "fastify";
@@ -49,7 +57,7 @@ const ok = (answer: LightMyRequestResponse) => {
   return answer.json();
 };
 const byName = (properties: DatabaseProperty[], name: string) => properties.find((property) => property.name === name);
-const optionsOf = (properties: DatabaseProperty[], id: string) => properties.find((property) => property.id === id)?.config.options as { id: string }[];
+const optionsOf = (properties: DatabaseProperty[], id: string) => properties.find((property) => property.id === id)?.config.options as SelectOption[];
 
 describe("the accounts", () => {
   // The rights every line starts from: on the project, an item in it with a subpage, one shared alone, one elsewhere.
@@ -356,6 +364,22 @@ describe.each([
       ok(await client.O.patch(`/api/databases/${page.items}/rows/${page.alone}`, { values: { [column.area]: "used" } }));
     });
 
+    it("lets nobody with a part save the options they were sent, which are not all there are", async () => {
+      const { column, page, client } = tracker;
+      const stored = () => app.db.$client.prepare("SELECT config FROM database_properties WHERE id = ?").pluck().get(column.area);
+      const before = stored();
+      for (const [account, id] of [
+        ["S", page.alone],
+        ["E", page.inA],
+      ] as const) {
+        const options = optionsOf((await rowFor(account, id)).properties, column.area);
+        const answer = await client[account].patch(`/api/databases/${page.items}/properties/${column.area}`, { config: { options } });
+        const unknown = await client[account].patch(`/api/databases/${randomUUID()}/properties/${column.area}`, { config: { options } });
+        expect([answer.statusCode, answer.body], account).toEqual([404, unknown.body]);
+      }
+      expect(stored()).toBe(before);
+    });
+
     it("gives the answer to a change the same way", async () => {
       const { column, page } = tracker;
       for (const [account, id] of [
@@ -514,6 +538,56 @@ describe.each([
       withoutTrace(tracker, heard[0]!, "live");
       await save(document);
       stream.connection.disconnect();
+    });
+  });
+
+  describe(line("What options are offered for, for those who read every item and not every project"), () => {
+    const T = "T";
+    beforeAll(() => {
+      tracker.unshare(T, tracker.page.projects);
+      tracker.unshare(T, tracker.page.items);
+      tracker.share(T, tracker.page.items, "editor");
+    });
+    afterAll(() => {
+      tracker.unshare(T, tracker.page.items);
+      for (const id of [tracker.page.items, tracker.page.projects]) tracker.share(T, id, "viewer");
+    });
+    const inA = () => ({ propertyId: tracker.column.project, isAnyOf: [tracker.page.a] });
+
+    it("names readable projects alone, on the web and on a device", async () => {
+      const { page, column, client } = tracker;
+      const at = `/api/databases/${page.items}`;
+      const { database } = ok(await client.T.get(at));
+      const { frames } = await collect(deviceDatabase(app, await tracker.device(T)), { databaseId: page.items });
+      const schema = [...frames.values()].flatMap((frame) => (frame.type === "schema" ? frame.properties : []));
+      for (const answer of [database.properties, ok(await client.T.get(`${at}/properties`)).properties, schema]) {
+        const options = optionsOf(answer, column.area);
+        // Items they read use the others. Switched off, one project alone opens nothing of the projects.
+        const ofA = on ? [["of-a", inA()]] : [];
+        expect(options.map(({ id, when }) => [id, when])).toEqual([["everywhere", undefined], ...ofA, ["of-b", undefined], ["used", undefined]]);
+      }
+    });
+
+    it("keeps what they weren't told when they save the options", async () => {
+      const { page, column, client } = tracker;
+      const at = `/api/databases/${page.items}/properties`;
+      const stored = () =>
+        optionsOf(
+          app.db.$client
+            .prepare("SELECT id, json(config) AS config FROM database_properties")
+            .all()
+            .map((one) => ({ ...(one as DatabaseProperty), config: JSON.parse((one as { config: string }).config) })),
+          column.area,
+        );
+      const before = stored();
+      const options = optionsOf(ok(await client.T.get(at)).properties, column.area);
+      ok(await client.T.patch(`${at}/${column.area}`, { config: { options: options.filter(({ id }) => id !== "used") } }));
+      expect(
+        stored()
+          .map(({ id, when }) => [id, when])
+          .sort(),
+      ).toEqual(before.map(({ id, when }) => [id, when]).sort());
+      ok(await client.O.patch(`${at}/${column.area}`, { config: { options: before } }));
     });
   });
 
