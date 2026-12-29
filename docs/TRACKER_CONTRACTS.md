@@ -414,8 +414,8 @@ The app looks keys up in its own copy: `database_row_keys` (`apps/mobile/src/dat
 transaction that writes the row's frame and removed with it. It holds nothing that the frames don't, so search, the pickers
 and `/item/WEB-12` work without a connection. A row whose frame comes with fewer keys loses the others. Rows that are
 there as related rows only are found by the pickers, not by search. While the server answers, it has the last word on a link
-to an item: devices have the route above, with the browser's answer for the same person. While access to a part is off, a
-device may not notice through a left-behind key that a share of its project ended.
+to an item: devices have the route above, with the browser's answer for the same person. When a share of a
+project ends, the device loses its keys at the next refresh, with access to a part on or off.
 
 **Filled in by** C1.1 (tables, `settleKeys`), C1.2 (`numberBy`, `keys`, all places that show an ID), C1.3 (find by key,
 in use),
