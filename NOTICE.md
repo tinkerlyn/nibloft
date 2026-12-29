@@ -185,3 +185,5 @@ Newest last. Keep this list up to date with each significant change.
   sends filters of a view on a database row's page.
 - 2026-12-28: the pages of a database's rows can be customised on the web: the order of properties, sections, and one
   condition under which a section or property is shown, also on public pages, in tables and in forms for new rows.
+- 2026-12-28: boards can have the rows of a related database as columns and as rows of columns, empty ones included, and
+  cards can be dragged between them, or moved with a menu.

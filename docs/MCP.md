@@ -110,6 +110,11 @@ so instead of finding nothing. For exactly one row or several, whatever they are
 `value`: `{ "column": "Sprint", "operator": "contains", "rows": [{ "id": "…" }] }`. `get_database` shows it in the same form,
 with the title and key of each row you can read. A filter with a part the tools don't know is refused.
 
+A board newly grouped by a relation to another database has a column for every linked row, also without cards. `relatedGroups`
+in `create_view` and `update_view` changes that: `"all"`, `"used"` (those with cards, as when a board says nothing) or
+`{ "filters": […] }` with columns of the related database; `relatedSubGroups` does the same for `subGroupBy`. Anywhere
+else they are refused.
+
 - **Column types:** text, number, currency, percent, date, select, multi_select, status (with its three groups), checkbox,
   url, email, phone, person, file, relation (to a database you can read; with the other side as a column there, to one
   you can edit), rollup, formula, unique_id (an ID with a prefix), created_time, last_edited_time, created_by and
@@ -117,7 +122,7 @@ with the title and key of each row you can read. A filter with a part the tools 
 - **Settings:** currency and decimals, percent as a bar, dates with a time, the ID's prefix, a formula and how its number
   is shown, and what a rollup computes.
 - **Views:** table, board, list, gallery, calendar and timeline, with filters (and / or), sorts, groups, the columns
-  shown and their order, calculations, the date column and scale of calendars and timelines, and gallery cards.
+  shown and their order, which linked rows a board has columns for, calculations, the date column and scale of calendars and timelines, and gallery cards.
   `get_database` marks a view shown by a public link as `public`: changing it changes what visitors see.
 - **Row templates:** title, icon, preset cell values and text, and the default.
 

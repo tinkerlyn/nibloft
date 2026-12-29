@@ -27,6 +27,7 @@ import {
   liveRowOf,
   liveRowsNamed,
   namedInFilters,
+  readableGroups,
   toRow,
   type RecomputeDatabaseClock,
 } from "../../databases.js";
@@ -314,7 +315,7 @@ export function projectDatabase(
     ...(access.database ? { database: access.database } : {}),
     ...(owner ? { linked: { ...owner, canEditViews: !!access.canEditViews, inherited } } : {}),
   });
-  for (const view of views) collected.push({ type: "view", view });
+  for (const view of readableGroups(db, properties, views, canRead)) collected.push({ type: "view", view });
   if (layout) collected.push({ type: "presentation", databaseId, ...layout.presentation });
 
   const publishedPeople = new Map(Object.entries(collectPeople(db, published, rows, result.rollupTargets)));

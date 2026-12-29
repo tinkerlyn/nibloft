@@ -12,9 +12,11 @@ import {
   type DatabaseProperty,
   type DatabaseRow,
   type DatabaseViewInfo,
+  type RelatedGroupRows,
   type RowGroup,
   type ViewContext,
 } from "@nibloft/shared";
+import { RowGlyph } from "../lib/icons";
 import { OptionChip } from "./OptionPicker";
 import type { useDatabaseActions } from "./hooks";
 
@@ -22,7 +24,8 @@ const NONE: string[] = [];
 
 /**
  * The groups of a list, gallery or timeline (as a table's): the rows split by the view's "Group by" column (or, on a
- * board, by its "sub-group" column, the rows of columns), without the empty groups, in the view's order, and which ones
+ * board, by its "sub-group" column, the rows of columns), without the empty groups (unless `related` asks for those of a
+ * relation), in the view's order, and which ones
  * are folded. Folding is saved in the view when its settings can be changed, else it only lasts on this screen.
  * Groups are moved by hand (`move`) only when the view's settings can be changed.
  */
@@ -35,6 +38,7 @@ export function useRowGroups({
   viewEditable,
   by = "groupBy",
   exclude,
+  related,
 }: {
   data: DatabaseData;
   view: DatabaseViewInfo;
@@ -45,13 +49,17 @@ export function useRowGroups({
   by?: "groupBy" | "subGroupBy";
   /** A column the rows can't be grouped by here (a board's columns). */
   exclude?: string;
+  related?: RelatedGroupRows;
 }) {
   const folded = by === "groupBy" ? "collapsedGroups" : "collapsedSubGroups";
   const ordered = by === "groupBy" ? "groupOrder" : "subGroupOrder";
   const id = view.config[by];
   const prop = data.properties.find((p) => p.id === id && p.id !== exclude && canGroupBy(p.type));
   const order = view.config[ordered];
-  const groups = useMemo(() => (prop ? groupRows(prop, rows, ctx, order).filter((g) => g.rows.length) : null), [prop, rows, ctx, order]);
+  const groups = useMemo(
+    () => (prop ? groupRows(prop, rows, ctx, order, related).filter((g) => g.rows.length || (related?.empty && g.key)) : null),
+    [prop, rows, ctx, order, related],
+  );
   const [local, setLocal] = useState<{ view: string; keys: string[] } | null>(null);
   const saved = view.config[folded] ?? NONE;
   const keys = viewEditable && actions ? saved : local?.view === view.id ? local.keys : saved;
@@ -183,6 +191,23 @@ export function groupValues(ctx: ViewContext, prop: DatabaseProperty | undefined
   return initialValues(ctx, {}, { prop, key });
 }
 
+/** A group's name: its option, or its value; of a related row also the icon and the key. */
+export function GroupTitle({ group, prop }: { group: RowGroup; prop: DatabaseProperty }) {
+  if (group.option) return <OptionChip option={group.option} status={prop.type === "status"} />;
+  const row = group.related;
+  return (
+    <span className="min-w-0 truncate font-medium" title={row && group.label}>
+      {row && (row.icon || (row.pageType && row.pageType !== "document")) && (
+        <span className="mr-1">
+          <RowGlyph row={row} />
+        </span>
+      )}
+      {row?.key && <span className="mr-1.5 font-normal text-neutral-500 tabular-nums">{row.key}</span>}
+      {group.label}
+    </span>
+  );
+}
+
 /**
  * The title of a group: its arrow (to fold it), its value and how many rows it holds. With `drag`, the title can be
  * grabbed to move the group (its ⋮⋮ shows in the margin on the left, or `inline` where the margin is cut off).
@@ -220,7 +245,7 @@ export function GroupHeader({
         className="flex min-w-0 max-w-full items-center gap-1.5 rounded px-1 py-0.5 hover:bg-neutral-100 dark:hover:bg-neutral-800"
       >
         {open ? <ChevronDown size={14} className="shrink-0" /> : <ChevronRight size={14} className="shrink-0" />}
-        {group.option ? <OptionChip option={group.option} status={prop.type === "status"} /> : <span className="truncate font-medium">{group.label}</span>}
+        <GroupTitle group={group} prop={prop} />
         <span className="text-xs text-neutral-400">{group.rows.length}</span>
       </button>
     </div>

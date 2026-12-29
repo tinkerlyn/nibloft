@@ -799,6 +799,82 @@ describe.each([
     });
   });
 
+  describe(line("Groups of a board"), () => {
+    const ask = (account: Account, id: string, property: string) => searched(tracker, account).get(`/api/databases/${id}/groups?${new URLSearchParams({ property })}`);
+    const columnOf = async (name: string) => byName(ok(await tracker.client.O.get(`/api/databases/${tracker.page.items}/properties`)).properties, name)!.id;
+
+    it("are the readable projects, and the database is unknown to who doesn't have it", async () => {
+      const { page, column } = tracker;
+      const unknown = (await tracker.client.G.get(`/api/databases/${randomUUID()}/groups?property=${column.project}`)).body;
+      for (const [account, ids] of [
+        ...(["G", "E", "V"] as const).map((account) => [account, [page.a, page.empty]] as const),
+        ["H", [page.a]],
+        ["S", null],
+      ] as const) {
+        const answer = await ask(account, page.items, column.project);
+        if (!on || !ids) expect([answer.statusCode, answer.body], account).toEqual([404, unknown]);
+        else {
+          const { rows, nextCursor, writable } = ok(answer);
+          expect([rows.map(({ id }: { id: string }) => id).sort(), nextCursor, writable], account).toEqual([[...ids].sort(), null, false]);
+        }
+      }
+      for (const [account, id] of [
+        ["G", page.sprints],
+        ["S", page.projects],
+        ["G", page.notes],
+      ] as const)
+        expect((await ask(account, id, column.project)).body).toBe(unknown);
+    });
+
+    it("say nothing of a related database that is hidden, nor that there is one", async () => {
+      const sprint = await columnOf("Sprint");
+      for (const account of ["G", "E", "V", "H"] as const) {
+        const answer = await ask(account, tracker.page.items, sprint);
+        const invented = await ask(account, tracker.page.items, randomUUID());
+        if (!on) expect([answer.statusCode, answer.body]).toEqual([404, invented.body]);
+        // A column they are sent is one without rows; one they are not sent is unknown.
+        else if (answer.statusCode === 200) expect(answer.json()).toEqual({ rows: [], nextCursor: null, writable: false });
+        else expect([answer.statusCode, answer.json().error]).toEqual([400, invented.json().error]);
+      }
+    });
+  });
+
+  describe(line("A board grouped by items of the tracker: groups in order, folded, and the condition on them"), () => {
+    it("names only readable items, the same on the web and the device, and saving it there loses none", async () => {
+      const { page, column, client } = tracker;
+      const at = `/api/databases/${page.reports}`;
+      const items = byName(ok(await client.O.get(`${at}/properties`)).properties, "Items")!.id;
+      const board = ok(await client.O.post(`${at}/views`, { name: "Board", type: "board" })).view.id as string;
+      const list = [page.inB, page.plain, page.none];
+      const relatedGroups = { filters: [{ propertyId: column.ofB, operator: "contains", value: SECRET }] };
+      const config = { groupBy: items, groupOrder: list, collapsedGroups: list, relatedGroups };
+      try {
+        ok(await client.O.patch(`${at}/views/${board}`, { config }));
+        const own = on ? [page.plain] : [];
+        const expected = { groupBy: items, groupOrder: own, collapsedGroups: own };
+        const configOf = (views: { id: string; config: object }[]) => views.find(({ id }) => id === board)!.config;
+        for (const account of ["G", "E"] as const) {
+          expect(configOf(ok(await searched(tracker, account).get(at)).database.views), account).toEqual(expected);
+          const headers = await tracker.device(account);
+          const { frames } = await collect(deviceDatabase(app, headers), { databaseId: page.reports });
+          withoutTrace(tracker, JSON.stringify([...frames.values()]), `${account}: copy`);
+          expect(configOf([...frames.values()].flatMap((frame) => (frame.type === "view" ? [frame.view] : []))), account).toEqual(expected);
+          const query = new URLSearchParams({ id: board, kind: "view", databaseId: page.reports });
+          const revisions = await app.inject({ method: "GET", url: `/api/mobile/v1/commands/revisions?${query}`, headers });
+          // Changing views takes an editor.
+          expect(revisions.statusCode, account).toBe(account === "E" ? 200 : 404);
+          withoutTrace(tracker, revisions.body, `${account}: revisions`);
+        }
+        ok(await searched(tracker, "E").patch(`${at}/views/${board}`, { config: { ...expected, showPreview: true } }));
+        const after = configOf(ok(await client.O.get(at)).database.views) as typeof config;
+        expect(after).toMatchObject({ relatedGroups, showPreview: true });
+        expect([[...after.groupOrder].sort(), [...after.collapsedGroups].sort()]).toEqual([[...list].sort(), [...list].sort()]);
+      } finally {
+        ok(await client.O.delete(`${at}/views/${board}`));
+      }
+    });
+  });
+
   describe(line("The iPad: related rows after one of two shares ended"), () => {
     it("the copy starts anew, without the row", async () => {
       const { page, client } = tracker;
@@ -959,6 +1035,7 @@ describe.each([
         "PATCH /api/databases/:id/rows/:rowId",
         "POST /api/databases/:id/rows/delete",
         "GET /api/databases/:id/rows/search",
+        "GET /api/databases/:id/groups",
       ];
       expect(Object.keys(routes("x")).concat(single).sort()).toEqual([...registered].filter((route) => route.includes(" /api/databases/:id")).sort());
       const unknown = Object.values(routes(randomUUID()));

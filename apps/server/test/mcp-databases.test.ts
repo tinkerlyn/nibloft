@@ -715,6 +715,55 @@ describe("building a tracker through MCP alone", () => {
     await client.close();
   });
 
+  it("says and sets which linked rows a board has columns for, and refuses what it can't", async () => {
+    const client = await connect(await token(boris, [personal]));
+    const sprints = await done(client, "create_database", {
+      spaceId: personal,
+      title: "Sprints",
+      titleColumn: "Name",
+      columns: [{ name: "State", type: "select", options: ["Open", "Closed"] }],
+    });
+    const { id: databaseId } = await done(client, "create_database", {
+      spaceId: personal,
+      title: "Items",
+      columns: [
+        { name: "Sprint", type: "relation", targetDatabaseId: sprints.id },
+        { name: "Note", type: "text" },
+      ],
+    });
+    const open = { filters: [{ column: "State", operator: "is", value: "Open" }] };
+    const board = await done(client, "create_view", { databaseId, name: "Board", layout: "board", groupBy: "Sprint", relatedGroups: open });
+    expect(board).toMatchObject({ groupBy: "Sprint", relatedGroups: open });
+    const stored = async () => (await load(databaseId)).views.find(({ name }) => name === "Board")!.config;
+    const state = prop(await load(sprints.id), "State");
+    expect(await stored()).toMatchObject({ relatedGroups: { filters: [{ propertyId: state.id, operator: "is", value: optionId(state, "Open") }] } });
+    // Read and written back, it stays what it is; a change to something else leaves it.
+    const read = (await done(client, "get_database", { databaseId })).views.find((v: { name: string }) => v.name === "Board");
+    expect((await done(client, "update_view", { databaseId, view: "Board", relatedGroups: read.relatedGroups })).relatedGroups).toEqual(open);
+    expect((await done(client, "update_view", { databaseId, view: "Board", name: "Board" })).relatedGroups).toEqual(open);
+    expect((await done(client, "update_view", { databaseId, view: "Board", relatedGroups: "used" })).relatedGroups).toBe("used");
+
+    const before = await stored();
+    for (const [args, says] of [
+      [{ relatedSubGroups: "all" }, "goes with a relation column as subGroupBy"],
+      [{ groupBy: "Note", relatedGroups: "all" }, "goes with a relation column as groupBy"],
+      [{ relatedGroups: { filters: [{ column: "Note", operator: "is_empty" }] } }, 'No column "Note"'],
+      [{ relatedGroups: { filters: [{ column: "$blocked", operator: "checked" }] } }, "can't be filtered on"],
+      [{ layout: "table", relatedGroups: "all" }, "Only a board"],
+      [{ relatedGroups: { filters: [] } }, ""],
+      [{ relatedGroups: "some" }, ""],
+    ] as const)
+      expect(await refused(client, "update_view", { databaseId, view: "Board", ...args })).toContain(says);
+    expect(await stored()).toEqual(before);
+    // With another grouping it is gone. Grouped by another database anew, a board has a column for each of its rows.
+    expect(await done(client, "update_view", { databaseId, view: "Board", groupBy: "Note" })).not.toHaveProperty("relatedGroups");
+    expect(await stored()).not.toHaveProperty("relatedGroups");
+    expect(await done(client, "update_view", { databaseId, view: "Board", groupBy: "Sprint" })).toMatchObject({ relatedGroups: "all" });
+    const list = await done(client, "create_view", { databaseId, name: "List", layout: "table", groupBy: "Sprint" });
+    expect(list).not.toHaveProperty("relatedGroups");
+    await client.close();
+  });
+
   it("says that a relation filter takes a title when it is given a row's id", async () => {
     const client = await connect(await token(boris, [personal]));
     const projects = await done(client, "create_database", { spaceId: personal, title: "Projects", titleColumn: "Name" });

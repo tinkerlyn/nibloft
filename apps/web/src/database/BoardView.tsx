@@ -1,8 +1,8 @@
-import { useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState, type ComponentProps } from "react";
 import { useNavigate } from "react-router-dom";
-import { Plus } from "lucide-react";
+import { MoveRight, Plus } from "lucide-react";
 import {
-  canMoveBetweenGroups,
+  canGroupBy,
   groupRows,
   newRowValues,
   moveToGroup,
@@ -14,26 +14,64 @@ import {
   type ViewContext,
   orderedColumns,
   boardGroupProp,
+  takesDroppedRows,
 } from "@nibloft/shared";
 import { ReadOnlyCell } from "./Cell";
 import { BlockedMark } from "./blocked";
-import { OptionChip } from "./OptionPicker";
 import type { useDatabaseActions } from "./hooks";
 import { t } from "@nibloft/shared";
 import { RowTitle } from "../lib/icons";
 import { NewRowControl } from "./NewRowControl";
 import { ShowMoreRows } from "./progressive";
 import { usePrinting } from "../lib/print";
-import { GroupDropLine, GroupGrip, GroupHeader, groupValues, saveGroupOrder, useGroupDrag, useRowGroups } from "./grouping";
+import { GroupDropLine, GroupGrip, GroupHeader, GroupTitle, saveGroupOrder, useGroupDrag, useRowGroups } from "./grouping";
+import { useRelatedGroups } from "./relatedGroups";
+import type { MoveChoice } from "./MoveCard";
+
+const MoveCard = lazy(() => import("./MoveCard"));
 
 /** Cards shown at first in each column, and added each time it is scrolled to the bottom. */
 const CARDS_BATCH = 50;
 
 export const isEmpty = (v: CellValue | undefined) => v === null || v === undefined || v === "" || v === false || (Array.isArray(v) && !v.length);
 
+/** For a finger, that doesn't come near a card before it touches it. */
+const touch = () => !!globalThis.window?.matchMedia?.("(pointer: coarse)").matches;
+
 /**
- * Kanban: one column per value of a property; cards move between columns by drag and drop. Grouped ("sub-groups"),
- * the cards are also split by a second property, in rows of columns, and a card dragged to another row takes its value.
+ * A card. The button with the columns it can go to is only drawn once the pointer or the keyboard comes to the card: on a
+ * board of thousands of them, all those buttons would hold up its opening.
+ */
+export function BoardCard({ title, onMove, children, ...props }: ComponentProps<"article"> & { title: string; onMove?: (anchor: HTMLElement) => void }) {
+  const [met, setMet] = useState(touch);
+  const meet = onMove && !met ? () => setMet(true) : undefined;
+  return (
+    <article {...props} aria-label={title} tabIndex={onMove ? 0 : undefined} onPointerEnter={meet} onFocus={meet}>
+      {onMove && met && (
+        <button
+          data-print-hide
+          aria-label={t("board.moveCard", { name: title })}
+          title={t("board.moveTo")}
+          aria-haspopup="menu"
+          onClick={(e) => {
+            e.stopPropagation();
+            onMove(e.currentTarget);
+          }}
+          className="absolute top-1 right-1 rounded bg-white p-1 text-neutral-500 opacity-0 group-hover/card:opacity-100 hover:bg-neutral-100 focus-visible:opacity-100 pointer-coarse:p-2 pointer-coarse:opacity-100 dark:bg-neutral-800 dark:hover:bg-neutral-700"
+        >
+          <MoveRight size={14} />
+        </button>
+      )}
+      {children}
+    </article>
+  );
+}
+
+/**
+ * Kanban: one column per value of a property; cards move between columns by drag and drop, or with the menu on the card.
+ * Grouped ("sub-groups"), the cards are also split by a second property, in rows of columns, and a card dragged to another
+ * row takes its value: with that of the column, in one change. The rows of a related database are columns too, those
+ * without a card included (`useRelatedGroups`).
  */
 export function BoardView({
   data,
@@ -59,7 +97,10 @@ export function BoardView({
   const navigate = useNavigate();
   const prop = boardGroupProp(data, view);
   const groupOrder = view.config.groupOrder;
-  const groups = useMemo(() => (prop ? groupRows(prop, rows, ctx, groupOrder) : []), [prop, rows, ctx, groupOrder]);
+  const columns = useRelatedGroups(data, view, ctx, "groupBy", prop);
+  const groups = useMemo(() => (prop ? groupRows(prop, rows, ctx, groupOrder, columns.related) : []), [prop, rows, ctx, groupOrder, columns.related]);
+  const subProp = data.properties.find((p) => p.id === view.config.subGroupBy && p.id !== prop?.id && canGroupBy(p.type));
+  const laneRows = useRelatedGroups(data, view, ctx, "subGroupBy", subProp);
   const settable = viewEditable ?? (!!actions && editable && !data.locked);
   const lanes = useRowGroups({
     data,
@@ -70,6 +111,7 @@ export function BoardView({
     viewEditable: settable,
     by: "subGroupBy",
     exclude: prop?.id,
+    related: laneRows.related,
   });
   // Columns are moved by their title, and rows of columns by theirs, when the view's settings can be changed.
   const columnDrag = useGroupDrag(
@@ -80,6 +122,7 @@ export function BoardView({
   const sub = lanes.prop;
   const [dragging, setDragging] = useState<{ rowId: string; from: string; lane: string | null } | null>(null);
   const [over, setOver] = useState<string | null>(null);
+  const [moving, setMoving] = useState<{ row: DatabaseRow; from: string; lane: string | null; anchor: HTMLElement } | null>(null);
   // Cards shown per column (by group key, and row of columns), so that a column of thousands of rows stays light.
   const [shown, setShown] = useState<{ view: string; counts: Record<string, number> }>({ view: view.id, counts: {} });
   const counts = shown.view === view.id ? shown.counts : {};
@@ -89,8 +132,16 @@ export function BoardView({
   const cardProps = orderedColumns(data.properties, view.config.columns).filter(
     (c) => !c.col.hidden && c.prop.type !== "title" && c.prop.id !== prop?.id && c.prop.id !== sub?.id,
   );
-  const movable = editable && !!prop && canMoveBetweenGroups(prop.type);
-  const laneMovable = movable && !!sub && canMoveBetweenGroups(sub.type);
+  const movable = editable && !!prop && takesDroppedRows(prop.type) && columns.writable;
+  const laneMovable = movable && !!sub && takesDroppedRows(sub.type) && laneRows.writable;
+  // Where the view leaves out related rows, their cards aren't in any column (or row of columns).
+  const inLanes = useMemo(() => (laneRows.related?.only && lanes.groups ? new Set(lanes.groups.flatMap((g) => g.rows)) : null), [laneRows.related, lanes.groups]);
+  const countOf = (g: RowGroup) => (inLanes ? g.rows.filter((row) => inLanes.has(row)).length : g.rows.length);
+  const leftOut = useMemo(() => {
+    if (view.rowIds || !(columns.related?.only || inLanes) || columns.more || laneRows.more) return 0;
+    const inColumns = new Set(groups.flatMap((g) => g.rows));
+    return rows.filter((row) => !inColumns.has(row) || (inLanes && !inLanes.has(row))).length;
+  }, [view.rowIds, columns, laneRows.more, inLanes, groups, rows]);
 
   if (!prop) {
     return (
@@ -100,33 +151,45 @@ export function BoardView({
     );
   }
 
-  const drop = (to: string, lane: string | null) => {
-    setOver(null);
-    if (!dragging || !actions) return;
-    const row = data.rows.find((r) => r.id === dragging.rowId);
-    setDragging(null);
-    if (!row) return;
-    if (dragging.from !== to) actions.updateCell.mutate({ rowId: row.id, propId: prop.id, value: moveToGroup(prop, row.values[prop.id] ?? null, dragging.from, to) });
-    if (sub && laneMovable && lane !== null && dragging.lane !== null && dragging.lane !== lane)
-      actions.updateCell.mutate({ rowId: row.id, propId: sub.id, value: moveToGroup(sub, row.values[sub.id] ?? null, dragging.lane, lane) });
+  // Which columns there are isn't known yet: they would move about under the pointer.
+  if (columns.waiting || laneRows.waiting) return <div className="h-40" aria-busy data-board-waiting />;
+
+  /** To another column and another row of columns: one change, that is made whole or not at all. */
+  const moveCard = (rowId: string, from: { column: string; lane: string | null }, to: { column: string; lane: string | null }) => {
+    const row = data.rows.find((r) => r.id === rowId);
+    if (!row || !actions) return;
+    const values: Record<string, CellValue> = {};
+    if (from.column !== to.column) values[prop.id] = moveToGroup(prop, row.values[prop.id] ?? null, from.column, to.column);
+    if (sub && laneMovable && to.lane !== null && from.lane !== null && from.lane !== to.lane)
+      values[sub.id] = moveToGroup(sub, row.values[sub.id] ?? null, from.lane, to.lane);
+    if (Object.keys(values).length) actions.updateCell.mutate({ rowId, values });
   };
+  const drop = (column: string, lane: string | null) => {
+    setOver(null);
+    setDragging(null);
+    if (dragging) moveCard(dragging.rowId, { column: dragging.from, lane: dragging.lane }, { column, lane });
+  };
+  const moveChoices = ({ row, from, lane }: NonNullable<typeof moving>): MoveChoice[] => [
+    { prop, groups, from, more: columns.more, onMove: (column) => moveCard(row.id, { column: from, lane }, { column, lane }) },
+    ...(sub && laneMovable && lanes.groups && lane !== null
+      ? [{ prop: sub, groups: lanes.groups, from: lane, more: laneRows.more, onMove: (to: string) => moveCard(row.id, { column: from, lane }, { column: from, lane: to }) }]
+      : []),
+  ];
 
   const header = (g: RowGroup, count: number) => (
     <header
       {...columnDrag.source(g.key)}
       className={`group/group-title flex min-h-6 items-center gap-1.5 px-1 py-0.5 ${columnDrag.enabled ? "cursor-grab active:cursor-grabbing" : ""}`}
     >
-      {g.option ? <OptionChip option={g.option} status={prop?.type === "status"} /> : <span className="font-medium">{g.label}</span>}
+      <GroupTitle group={g} prop={prop} />
       <span className="text-xs text-neutral-400">{count}</span>
       {columnDrag.enabled && <GroupGrip inline className="ml-auto h-5" />}
     </header>
   );
 
   /** A column's cards, in a row of columns (`lane`) or on its own. */
-  const forColumn = (group: RowGroup, lane: RowGroup | null) => {
-    const prefill = newRowValues(ctx, view.config, { prop, key: group.key });
-    return { ...prefill, values: { ...prefill.values, ...(lane && laneMovable ? groupValues(ctx, sub, lane.key) : {}) } };
-  };
+  const forColumn = (group: RowGroup, lane: RowGroup | null) =>
+    newRowValues(ctx, view.config, [{ prop, key: group.key }, ...(lane && laneMovable ? [{ prop: sub!, key: lane.key }] : [])]);
 
   const column = (g: RowGroup, cards: DatabaseRow[], lane: RowGroup | null) => {
     const spot = lane ? `${lane.key}|${g.key}` : g.key;
@@ -153,8 +216,10 @@ export function BoardView({
         <GroupDropLine side={columnDrag.side(g.key)} axis="x" />
         {!lane && header(g, cards.length)}
         {(cards.length > limit ? cards.slice(0, limit) : cards).map((row) => (
-          <article
+          <BoardCard
             key={row.id}
+            title={row.title || t("common.untitled")}
+            onMove={movable && actions ? (anchor) => setMoving({ row, from: g.key, lane: lane?.key ?? null, anchor }) : undefined}
             draggable={movable}
             onDragStart={(e) => {
               e.dataTransfer.effectAllowed = "move";
@@ -168,11 +233,13 @@ export function BoardView({
               // Links inside the card (relations, files) keep their own behaviour.
               if (!(e.target as HTMLElement).closest("a")) navigate(rowHref(row));
             }}
-            aria-label={row.title || t("common.untitled")}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && e.target === e.currentTarget) navigate(rowHref(row));
+            }}
             data-prefetch={rowHref(row)}
-            className={`cursor-pointer rounded-md border border-neutral-200 bg-white p-2 shadow-sm hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-800 dark:hover:bg-neutral-700/70 ${dragging?.rowId === row.id ? "opacity-50" : ""}`}
+            className={`group/card relative cursor-pointer rounded-md border border-neutral-200 bg-white p-2 shadow-sm hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-800 dark:hover:bg-neutral-700/70 ${dragging?.rowId === row.id ? "opacity-50" : ""}`}
           >
-            <div className="font-medium">
+            <div className={`font-medium ${movable && actions ? "pointer-coarse:pr-8" : ""}`}>
               <BlockedMark rowId={row.id} className="mr-1 align-[-2px]" />
               <RowTitle row={row} />
             </div>
@@ -187,7 +254,7 @@ export function BoardView({
                   <ReadOnlyCell data={data} prop={c.prop} row={row} fileUrl={fileUrl} rowHref={(id) => rowHref({ id } as DatabaseRow)} />
                 </div>
               ))}
-          </article>
+          </BoardCard>
         ))}
         <ShowMoreRows shown={Math.min(limit, cards.length)} total={cards.length} onMore={() => showMore(spot)} />
         {movable && actions && (
@@ -209,42 +276,80 @@ export function BoardView({
     );
   };
 
+  const moreButton = "shrink-0 rounded-lg px-3 py-1.5 text-sm text-neutral-500 hover:bg-neutral-100 hover:text-neutral-800 dark:hover:bg-neutral-800 dark:hover:text-neutral-200";
+  const moreColumns = columns.more && (
+    <button type="button" data-print-hide data-more-columns onClick={columns.more} className={`${moreButton} self-start`}>
+      {t("board.moreColumns")}
+    </button>
+  );
+  const around = (
+    <>
+      {leftOut > 0 && (
+        <p data-left-out className="px-1.5 pb-1 text-sm text-neutral-500">
+          {t("board.leftOut", { count: leftOut })}
+        </p>
+      )}
+      {moving && (
+        <Suspense>
+          <MoveCard anchor={moving.anchor} choices={moveChoices(moving)} onClose={() => setMoving(null)} />
+        </Suspense>
+      )}
+    </>
+  );
+
   if (!lanes.groups || !sub) {
-    return <div className="thin-scroll flex gap-3 overflow-x-auto pb-2 text-sm">{groups.map((g) => column(g, g.rows, null))}</div>;
+    return (
+      <>
+        <div className="thin-scroll flex gap-3 overflow-x-auto pb-2 text-sm">
+          {groups.map((g) => column(g, g.rows, null))}
+          {moreColumns}
+        </div>
+        {around}
+      </>
+    );
   }
 
   // Rows of columns: the columns' titles once at the top, then each group with its own cards in every column.
   return (
-    <div className="thin-scroll overflow-x-auto pb-2 text-sm" data-board-groups>
-      <div className="w-max min-w-full">
-        <div className="flex gap-3 px-1.5">
-          {groups.map((g) => (
-            <div key={g.key} className="relative w-64 shrink-0" {...columnDrag.target(g.key)}>
-              <GroupDropLine side={columnDrag.side(g.key)} axis="x" />
-              {header(g, g.rows.length)}
-            </div>
-          ))}
-        </div>
-        {lanes.groups.map((lane) => {
-          const ids = new Set(lane.rows.map((r) => r.id));
-          const open = lanes.isOpen(lane);
-          return (
-            <section
-              key={lane.key}
-              aria-label={t("table.group", { name: lane.label })}
-              className="relative mt-2 border-t border-neutral-200 pt-1.5 dark:border-neutral-800"
-              data-group={lane.key}
-              {...laneDrag.target(lane.key)}
-            >
-              <GroupDropLine side={laneDrag.side(lane.key)} />
-              <div className="sticky left-0 w-fit max-w-[80vw] pb-1">
-                <GroupHeader group={lane} prop={sub} open={open} onToggle={() => lanes.toggle(lane.key)} drag={laneDrag} inline />
+    <>
+      <div className="thin-scroll overflow-x-auto pb-2 text-sm" data-board-groups>
+        <div className="w-max min-w-full">
+          <div className="flex gap-3 px-1.5">
+            {groups.map((g) => (
+              <div key={g.key} className="relative w-64 shrink-0" {...columnDrag.target(g.key)}>
+                <GroupDropLine side={columnDrag.side(g.key)} axis="x" />
+                {header(g, countOf(g))}
               </div>
-              {open && <div className="flex gap-3">{groups.map((g) => column(g, g.rows.filter((r) => ids.has(r.id)), lane))}</div>}
-            </section>
-          );
-        })}
+            ))}
+            {moreColumns}
+          </div>
+          {lanes.groups.map((lane) => {
+            const ids = new Set(lane.rows.map((r) => r.id));
+            const open = lanes.isOpen(lane);
+            return (
+              <section
+                key={lane.key}
+                aria-label={t("table.group", { name: lane.label })}
+                className="relative mt-2 border-t border-neutral-200 pt-1.5 dark:border-neutral-800"
+                data-group={lane.key}
+                {...laneDrag.target(lane.key)}
+              >
+                <GroupDropLine side={laneDrag.side(lane.key)} />
+                <div className="sticky left-0 w-fit max-w-[80vw] pb-1">
+                  <GroupHeader group={lane} prop={sub} open={open} onToggle={() => lanes.toggle(lane.key)} drag={laneDrag} inline />
+                </div>
+                {open && <div className="flex gap-3">{groups.map((g) => column(g, g.rows.filter((r) => ids.has(r.id)), lane))}</div>}
+              </section>
+            );
+          })}
+          {laneRows.more && (
+            <button type="button" data-print-hide data-more-lanes onClick={laneRows.more} className={`${moreButton} sticky left-0 mt-2`}>
+              {t("board.moreLanes")}
+            </button>
+          )}
+        </div>
       </div>
-    </div>
+      {around}
+    </>
   );
 }
