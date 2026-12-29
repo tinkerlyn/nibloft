@@ -2,6 +2,7 @@ import { readButton } from "../../forms/admin/draft";
 import type { DatabaseProperty, PropertyConfig } from "../../reuse/database";
 import { pageTitle, type Translate } from "../../sidebar/model";
 import type { NotSent, PageFrame, PropertyCommand } from "../../sync/types";
+import { offerNames } from "../offers";
 import { canWriteProperties } from "./choices";
 import { severalEntriesLines, typeLabel } from "./labels";
 import { cellsChanged, refusedProperty, severalEntries } from "./definition";
@@ -16,8 +17,10 @@ function formLines(form: NonNullable<PropertyConfig["button"]>["form"] | undefin
 }
 
 /** What a person would look at to tell two versions of a column apart. */
-function summary({ name, type, config }: Column, t: Translate) {
-  const options = config?.options?.map((option) => optionName(option, t)).join(", ");
+function summary({ name, type, config }: Column, offers: NotSent["offers"], t: Translate) {
+  const options = config?.options
+    ?.map((option) => optionName(option, t) + (option.when && offers ? ` (${offerNames(option.when, offers.properties, offers, t)})` : ""))
+    .join(", ");
   return (
     [
       name,
@@ -74,12 +77,12 @@ export function describePropertyFailure(record: NotSent, command: PropertyComman
       ? severalEntriesLines(several, t).join("\n")
       : button
         ? formLines(button.form).join("\n") || undefined
-        : payload && summary({ name: payload.name, type: payload.type, config }, t),
+        : payload && summary({ name: payload.name, type: payload.type, config }, record.offers, t),
     current: button
       ? formLines(current && readButton(current as DatabaseProperty)?.form).join("\n") || undefined
       : several
         ? undefined
-        : current && summary(current, t),
+        : current && summary(current, record.offers, t),
     message,
     canRetry: reason === "clock_skew" || conflicted || (!!several && canWriteProperties(source)),
     copyLabel: button ? ("mobileForm.copy" as const) : ("common.copy" as const),

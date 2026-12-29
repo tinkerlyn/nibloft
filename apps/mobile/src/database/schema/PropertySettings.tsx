@@ -28,6 +28,7 @@ import { FormulaEditor } from "./FormulaEditor";
 import { typeLabel } from "./labels";
 import { NumberPer } from "./NumberPer";
 import { OptionEditor } from "./OptionEditors";
+import { OptionOffers, useOffers } from "./OptionOffers";
 import { optionName } from "./options";
 import type { ProjectedProperty } from "./projection";
 import { useColumns } from "./useColumns";
@@ -60,7 +61,7 @@ type Screen =
   | { kind: "list" }
   /** Those that need a choice before they can be made. */
   | { kind: "relation" | "rollup" }
-  | { kind: "column"; id: string; option?: string; formula?: boolean; numberPer?: boolean };
+  | { kind: "column"; id: string; option?: string; offers?: boolean; formula?: boolean; numberPer?: boolean };
 type Picker = { label: string; value: string; options: readonly Choice[]; change: (value: string) => void };
 const list: Screen = { kind: "list" };
 /** Show a search field once a list is longer than this, as in components.md. */
@@ -77,6 +78,8 @@ function PropertySheet({ model, selection, info, online, send, visibility, openR
   const [query, setQuery] = useState("");
   const property = screen.kind === "column" ? columns?.properties.find(({ id }) => id === screen.id) : undefined;
   const option = screen.kind === "column" && screen.option ? property?.config.options?.find(({ id }) => id === screen.option) : undefined;
+  const offers = useOffers(property, columns);
+  const offersOf = screen.kind === "column" && screen.offers && offers.by && option?.name ? option : undefined;
   // A column that is gone leaves the list, or nothing if the sheet was opened for it.
   const gone = screen.kind === "column" && !!columns && !property;
   const first = screen.kind === "list" || gone || (screen.kind === "column" && screen.id === column && !option && !screen.formula && !screen.numberPer);
@@ -99,6 +102,7 @@ function PropertySheet({ model, selection, info, online, send, visibility, openR
   };
   const back = () => {
     if (picker) setPicker(undefined);
+    else if (screen.kind === "column" && offersOf) show({ kind: "column", id: screen.id, option: offersOf.id });
     else if (screen.kind === "column" && property && (option || screen.formula || screen.numberPer)) show({ kind: "column", id: screen.id });
     else if (first) close();
     else show(list);
@@ -119,7 +123,9 @@ function PropertySheet({ model, selection, info, online, send, visibility, openR
   const heading =
     picker?.label ??
     (option
-      ? optionName(option, t)
+      ? offersOf
+        ? t("option.offeredForLabel", { name: offersOf.name })
+        : optionName(option, t)
       : property
         ? property.name
         : t(screen.kind === "relation" ? "type.relation" : screen.kind === "rollup" ? "type.rollup" : "row.properties"));
@@ -164,9 +170,28 @@ function PropertySheet({ model, selection, info, online, send, visibility, openR
               />
             </>
           )}
-          <KeyboardAvoidingView behavior="padding" style={picker ? { display: "none" } : styles.sheet}>
+          {offersOf && property && columns && (
+            <View style={styles.sheet}>
+              {problem && (
+                <View style={styles.content}>
+                  <Note alert>{t(problem)}</Note>
+                </View>
+              )}
+              <OptionOffers
+                key={offersOf.id}
+                model={model}
+                databaseId={selection.databaseId}
+                online={online}
+                option={offersOf}
+                by={offers.by!}
+                columns={columns}
+                change={(make) => change(property.id, make)}
+              />
+            </View>
+          )}
+          <KeyboardAvoidingView behavior="padding" style={picker || offersOf ? { display: "none" } : styles.sheet}>
             <ScrollView
-              accessibilityElementsHidden={!!picker}
+              accessibilityElementsHidden={!!picker || !!offersOf}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="interactive"
               contentContainerStyle={styles.content}
@@ -195,6 +220,8 @@ function PropertySheet({ model, selection, info, online, send, visibility, openR
                     change={(make) => change(property.id, make)}
                     open={openPicker}
                     close={() => show({ kind: "column", id: property.id })}
+                    offeredFor={offers.offeredFor}
+                    openOffers={() => show({ kind: "column", id: property.id, option: option.id, offers: true })}
                   />
                 ) : screen.formula && property.type === "formula" ? (
                   <FormulaEditor
@@ -246,6 +273,7 @@ function PropertySheet({ model, selection, info, online, send, visibility, openR
                     openFormula={() => show({ kind: "column", id: property.id, formula: true })}
                     openNumberPer={() => show({ kind: "column", id: property.id, numberPer: true })}
                     openOption={(option) => show({ kind: "column", id: property.id, option })}
+                    offers={offers}
                   />
                 )
               ) : (

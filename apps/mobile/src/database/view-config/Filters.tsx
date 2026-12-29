@@ -26,6 +26,8 @@ import {
   RELATIVE_UNITS,
   VALUELESS_OPERATORS,
   operatorKey,
+  offeredOptions,
+  offersOfView,
   orderedOptions,
   THIS_PAGE,
   withFilterOperator,
@@ -41,6 +43,7 @@ import {
 } from "../../reuse/database";
 import type { ViewEditorOptions } from "../model/types";
 import type { Translate } from "../../sidebar/model";
+import { toldApart } from "../offers";
 import { optionName } from "../schema/options";
 import { foreignFilter } from "./command";
 import { Action, ChoiceField, Field, Heading, InputDraft, Note, styles, ValueButton, type OpenPicker } from "./controls";
@@ -93,6 +96,14 @@ export function Filters({ properties, options, rows: source, openRows, choose, c
   }
   const kindFor = (id: string): FilterKind =>
     id === PAGE_TYPE_FILTER_ID ? "page_type" : id === BLOCKED_FILTER_ID ? "blocked" : (options.filterKinds[id] ?? "text");
+  /** The options a view with these filters can have in its rows, and the one chosen. Those of one name say whose they are. */
+  const optionChoices = (prop: DatabaseProperty, chosen: string) => {
+    const offered = new Set(offeredOptions(prop, options.offers ? offersOfView({ properties, ...options.offers }, config) : null).map(({ id }) => id));
+    const listed = orderedOptions(prop).filter(({ id }) => offered.has(id) || id === chosen);
+    // Of a related database, what its options are offered for isn't known here.
+    const apart = toldApart(listed, properties, options.offers && options, t);
+    return listed.map((option) => ({ id: option.id, label: optionName(option, t) + (apart.has(option.id) ? ` (${apart.get(option.id)})` : "") }));
+  };
   const ruleFor = (propertyId: string): ViewFilter => ({
     propertyId,
     operator: firstOperator(
@@ -176,6 +187,7 @@ export function Filters({ properties, options, rows: source, openRows, choose, c
                       kind={kind}
                       rule={rule}
                       prop={prop}
+                      optionChoices={optionChoices}
                       pageTypes={pageTypes}
                       people={options.people}
                       today={today}
@@ -214,6 +226,7 @@ function FilterValue({
   kind,
   rule,
   prop,
+  optionChoices,
   people,
   pageTypes,
   today,
@@ -223,6 +236,7 @@ function FilterValue({
   kind: FilterKind;
   rule: ViewFilter;
   prop?: DatabaseProperty;
+  optionChoices: (prop: DatabaseProperty, chosen: string) => { id: string; label: string }[];
   people: Record<string, string>;
   pageTypes: string[];
   today: () => string;
@@ -244,7 +258,7 @@ function FilterValue({
       })),
     );
   if (kind === "select" || kind === "multi_select")
-    return choose(prop ? orderedOptions(prop).map((option) => ({ id: option.id, label: optionName(option, t) })) : []);
+    return choose(prop ? optionChoices(prop, value) : []);
   if (kind === "date") {
     if (rule.operator === "within") {
       const current = parseRelativePeriod(value) ?? { direction: "this", unit: "week", count: 1 };

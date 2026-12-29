@@ -222,7 +222,6 @@ async function menu({
   }
   const view = model.openView(scope);
   cleanup.push(async () => view.close());
-  const info = (await view.read(0, 0))!.info;
   const root = createRoot({
     nodeType: 1,
     tagName: "DIV",
@@ -234,21 +233,32 @@ async function menu({
   });
   const relatedRows = relatedRowsOf(model, scope, !!rows);
   const close = vi.fn();
-  await act(async () =>
+  const editorOptions = () => view.editorOptions();
+  const relatedColumns = (id: string) => model.relatedColumns(id, !!rows);
+  const draw = async () => {
+    const { info } = (await view.read(0, 0))!;
     root.render(
       <ViewControls
         info={info}
         creatable={[]}
         newId={() => "new"}
-        editorOptions={() => view.editorOptions()}
+        editorOptions={editorOptions}
         relatedRows={relatedRows}
-        relatedColumns={(id) => model.relatedColumns(id, !!rows)}
+        relatedColumns={relatedColumns}
         submit={async (action) => void (await model.changeView(scope, action))}
         open="menu"
         onClose={close}
       />,
-    ),
-  );
+    );
+  };
+  await act(draw);
+  /** Changes of others arrive while the sheet is open. */
+  const arrives = (...changes: MobileDatabaseFrame[]) =>
+    act(async () => {
+      projection.nextFrames(changes);
+      expect(await model.refresh(scope)).toBe("current");
+      await draw();
+    });
   cleanup.push(async () => act(async () => root.unmount()));
   if (section === "group") {
     await until(() =>
@@ -276,7 +286,7 @@ async function menu({
     const { config: set, unsetConfig } = (await sent())!.command.payload as { config?: object; unsetConfig?: string[] };
     return { ...(set && { set }), ...(unsetConfig && { unset: unsetConfig }) };
   };
-  return { ...local, asked, save, saveView, sent, close };
+  return { ...local, asked, save, saveView, sent, close, arrives };
 }
 /** What VoiceOver reads of the picker's rows, with the chosen ones marked. */
 const listed = () =>
@@ -579,4 +589,85 @@ it("changes nothing when the filter was only looked at, and says when the relate
   await press(t("common.save"));
   await until(() => expect(s.close).toHaveBeenCalled());
   expect(await s.sent()).toBeUndefined();
+});
+
+it("offers as values the options that the view can have in its rows, and names those of one name by their projects", async () => {
+  const option = (id: string, name: string, ...isAnyOf: string[]) => ({
+    id,
+    name,
+    color: "gray" as const,
+    ...(isAnyOf.length && { when: { propertyId: relation.id, isAnyOf } }),
+  });
+  const stage = property("stage", "select", "Stage", {
+    options: [option("a", "Done", "s1"), option("b", "Done", "s3"), option("c", "Open"), option("d", "Idea", "s3")],
+  });
+  const setup = { properties: [relation, stage], frames: [related("s1", "Sprint 1"), related("s3", "Autumn")] };
+  const stageIs = (value: string): ViewFilter => ({ propertyId: stage.id, operator: "eq", value });
+  const values = () => [...native.elements.values()].flatMap(({ props }) => (props.accessibilityRole === "radio" ? [childText(props.children)] : []));
+  const list = async () => {
+    await press(t("filter.value"));
+    await until(() => expect(values().length).toBeGreaterThan(0));
+    return values();
+  };
+  // Over all sprints, everything.
+  await menu({ ...setup, config: { filters: [stageIs("c")] } });
+  expect(await list()).toEqual([t("common.choose"), "Done (Sprint 1)", "Done (Autumn)", "Open", "Idea"]);
+});
+
+it("narrows the values to the rows the view is filtered to, and keeps the one that is set", async () => {
+  const when = { propertyId: relation.id, isAnyOf: ["s1"] };
+  const stage = property("stage", "select", "Stage", {
+    options: [
+      { id: "a", name: "First", color: "gray", when },
+      { id: "b", name: "Second", color: "gray", when: { ...when, isAnyOf: ["s3"] } },
+      { id: "c", name: "Third", color: "gray", when: { ...when, isAnyOf: ["s3"] } },
+    ],
+  });
+  const field = () =>
+    [...native.elements.values()].find(({ props }) => props.accessibilityLabel === t("filter.value") && props.accessibilityValue?.text === "Second");
+  await menu({
+    properties: [relation, stage],
+    frames: [related("s1", "Sprint 1"), related("s3", "Autumn")],
+    config: { filters: [{ propertyId: stage.id, operator: "eq", value: "b" }], simpleFilters: [is("s1")] },
+  });
+  await until(() => expect(field()).toBeDefined());
+  await act(async () => field()!.props.onPress!());
+  await until(() => expect(has("First")).toBe(true));
+  expect([has("Second"), has("Third")]).toEqual([true, false]);
+});
+
+it("keeps an open list of values, a typed text and what was chosen when changes of others arrive", async () => {
+  const when = { propertyId: relation.id, isAnyOf: ["s1"] };
+  const option = (id: string, name: string, condition = when) => ({ id, name, color: "gray" as const, when: condition });
+  const options = [option("a", "First"), option("b", "Second"), option("c", "Third", { ...when, isAnyOf: ["s3"] })];
+  const stage = property("stage", "select", "Stage", { options });
+  const note = property("note", "text", "Note");
+  const properties = [relation, stage, note];
+  const stored: ViewFilter[] = [
+    { propertyId: stage.id, operator: "eq", value: "a" },
+    { propertyId: note.id, operator: "contains", value: "old" },
+  ];
+  const s = await menu({ properties, frames: [related("s1", "Sprint 1"), related("s3", "Autumn")], config: { filters: stored, simpleFilters: [is("s1")] } });
+  const shown = (kind: string, value: string) =>
+    [...native.elements.values()].find(({ kind: type, props }) => type === kind && (props.accessibilityValue?.text ?? props.value) === value)?.props;
+  await until(() => expect(shown("input", "old")).toBeDefined());
+  await act(async () => shown("input", "old")!.onChangeText!("typed"));
+  await until(() => expect(shown("pressable", "First")).toBeDefined());
+  await act(async () => shown("pressable", "First")!.onPress!());
+  await until(() => expect(has("Second")).toBe(true));
+  // Somebody else adds an option, and changes the filters of this view.
+  await s.arrives(
+    {
+      type: "schema",
+      ...selection,
+      database: opened,
+      properties: [title, relation, { ...stage, config: { options: [...options, option("d", "Fourth")] } }, note],
+      role: "full",
+    },
+    { type: "view", view: { id: "view", type: "table", name: "Table", position: 0, config: { filters: [], simpleFilters: [is("s1")] } } },
+  );
+  expect([has("Second"), has("Third")]).toEqual([true, false]);
+  await press("Second");
+  await until(() => expect(shown("pressable", "Second")).toBeDefined());
+  expect(shown("input", "typed")).toBeDefined();
 });

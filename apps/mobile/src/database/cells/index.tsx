@@ -11,11 +11,12 @@ import { AdvancedCellContext } from "./advanced/context";
 import { encodeAdvancedDraft, mergeFileDraft, parseAdvancedDraft, readDateDraft, readRelationDraft } from "./advanced/draft";
 import { advancedCells, linkChange } from "./advanced/registry";
 import { popoverCells } from "./popover/content";
-import { PopoverCellEditor } from "./popover/PopoverCellEditor";
+import { PopoverCellEditor, type CreateOption } from "./popover/PopoverCellEditor";
 import { Cell as CoreCell, CoreCellEditor } from "./core/Cell";
 import type { CellDraftSlot } from "./core/drafts";
 import { DraftCellChanged, DraftRefusal, useCellDraftEditor } from "./core/useCellDraftEditor";
 import { editKind, editText, markLabel, parseCellText, type CellFormat } from "./core/value";
+import { offersIn } from "../offers";
 import { CellChanged, type RelatedRowDraft } from "../model";
 
 type CellProps = ComponentProps<typeof CoreCell> & {
@@ -78,7 +79,9 @@ type EditorProps = {
   retainDraft?: () => () => void;
   draftSlot?: CellDraftSlot;
   /** Adds a select option and returns its id; absent where the schema can't change. */
-  createOption?: (name: string) => Promise<string | undefined>;
+  createOption?: CreateOption;
+  /** The cells of the row and the columns, by which options are offered. */
+  offers?: ComponentProps<typeof PopoverCellEditor>["offers"];
   /** The cell as displayed. A popover editor keeps it in place and anchors to it. */
   display?: ReactNode;
 };
@@ -98,14 +101,30 @@ export function CellEditor(props: EditorProps) {
     }
   });
   if (popoverCells.has(props.prop.type) && !recovering) {
-    const { prop, value, format, rowTitle, editorRef, commit, cancel, retainDraft, createOption, display } = props;
-    return <PopoverCellEditor {...{ prop, value, format, rowTitle, editorRef, commit, cancel, retainDraft, createOption }}>{display}</PopoverCellEditor>;
+    const { prop, value, format, rowTitle, editorRef, commit, cancel, retainDraft, createOption, offers, display } = props;
+    return (
+      <PopoverCellEditor {...{ prop, value, format, rowTitle, editorRef, commit, cancel, retainDraft, createOption, offers }}>{display}</PopoverCellEditor>
+    );
   }
   return <DraftCellEditor {...props} />;
 }
 
 /** The sheet editor: text-like cells, files, settings, and a recovered draft of a popover cell. */
-export function DraftCellEditor({ prop, value, format, editorRef, rowId, rowTitle, commit, cancel, returnKey, tabKey, retainDraft, draftSlot }: EditorProps) {
+export function DraftCellEditor({
+  prop,
+  value,
+  format,
+  editorRef,
+  rowId,
+  rowTitle,
+  commit,
+  cancel,
+  returnKey,
+  tabKey,
+  retainDraft,
+  draftSlot,
+  offers,
+}: EditorProps) {
   const { t, dateOrder } = useAccountPresentation();
   const kind = editKind(prop, value);
   const advanced = advancedCells.has(prop.type);
@@ -210,6 +229,7 @@ export function DraftCellEditor({ prop, value, format, editorRef, rowId, rowTitl
   return (
     <CoreCellEditor
       {...{ prop, kind, label, spokenLabel, returnKey, input, change, error, recovered, submit, blur, showError }}
+      row={offers && offersIn(prop, offers.properties, offers.values, format)}
       close={cancel}
       cancel={cancelEdit}
     />

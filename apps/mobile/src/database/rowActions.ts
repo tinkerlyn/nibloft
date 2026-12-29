@@ -4,6 +4,7 @@ import { pageTypeGlyph } from "../design/tokens";
 import type { NativeMenuItem } from "../../modules/popover";
 import { createReason, reorderReason } from "./cells/core/value";
 import type { RelatedRowDraft, ViewInfo, ViewRow } from "./model";
+import type { CreateOption } from "./cells/popover/PopoverCellEditor";
 import type { CellDraftSlot } from "./cells/core/drafts";
 import { sortedBy, sortNames, STEP_LABELS, STEP_SYMBOLS, stepsFor } from "./ordering";
 import type { RowMove } from "./writes";
@@ -36,7 +37,7 @@ export type RowActions = {
   /** Moves a row one step, or to an end, among those of its group (a group's key, or a `boardCellKey`). */
   step?: (row: ViewRow, step: OrderStep, group?: string) => void;
   /** Adds an option to a select, status or multi-select property and returns its id. */
-  createOption?: (prop: DatabaseProperty) => ((name: string) => Promise<string | undefined>) | undefined;
+  createOption?: (prop: DatabaseProperty) => CreateOption | undefined;
 };
 
 /** “Add row below” omits PDFs because the file picker can only append a row. */

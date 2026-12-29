@@ -1,8 +1,9 @@
 import { canConfigureViews, canProjectViewEdits, projectViews, storedViews, viewEntries, viewLocks } from "../view-config/projection";
 import { readPresentation } from "../presentation/document";
 import { readFolds, sectionFoldsTable } from "../presentation/folds";
+import { offerPeople, readOfferRows } from "../schema/offerNames";
 import { shownSchema } from "../schema/projection";
-import { dependencyProps, filterKind, formulaCalcInput, holdsUp, rollupCalcInput, placeAfterStep, withRowPlaced, type GroupAxis, type OrderStep, type RowPlace } from "../../reuse/database";
+import { dependencyProps, filterKind, formulaCalcInput, hasConditions, holdsUp, rollupCalcInput, placeAfterStep, withRowPlaced, type GroupAxis, type OrderStep, type RowPlace } from "../../reuse/database";
 import type { CellValue, DatabaseProperty, DatabaseRow, DatabaseViewInfo, RelatedRow, ViewConfig, ViewContext } from "../../reuse/database";
 import type { Commit, ReadTransaction, Replica, Task } from "../../storage";
 import { Queue } from "../../storage/transaction";
@@ -112,6 +113,8 @@ type ViewState = {
   links: Map<string, string | null>;
   columns: Set<string>;
   layoutInputs: ReadonlySet<string>;
+  /** What the rows are called that options are offered for, where some are for some rows only. */
+  offerRows?: Record<string, RelatedRow>;
   overlay: Map<string, RowOverlay>;
   reciprocal: Reciprocal;
   rollupTargets: Record<string, DatabaseProperty | null>;
@@ -430,7 +433,8 @@ export class DatabaseView {
     if (!names || this.closed || !this.canRead()) return;
     return {
       people: active.context.people,
-      related: { ...related, ...names.named },
+      related: { ...related, ...active.offerRows, ...names.named },
+      offers: { rows, me: account, page: this.selection.owner?.pageId },
       hiddenRows: names.hidden,
       pageTypes: [...new Set(rows.map(({ pageType }) => pageType ?? "document"))],
       filterKinds: Object.fromEntries(properties.map((prop) => [prop.id, filterKind(prop, kind)])),
@@ -689,6 +693,9 @@ export class DatabaseView {
       active.position = new Map(active.manual.map((id, i) => [id, i]));
       active.compactRows = active.manual.map((id) => active.facts.get(id)?.row) as DatabaseRow[];
     }
+    if ((reset || changes.related.size) && context.schema.properties.some(hasConditions)) {
+      active.offerRows = yield* readOfferRows(tx, projection, this.selection.databaseId, context.schema.properties, context.related, this.account);
+    }
     if (active.at !== at) {
       for (const id of active.clockRows) changes.rows.add(id);
       rebuild ||= hasDateFilter(active.view);
@@ -815,6 +822,7 @@ export class DatabaseView {
         groupSummaries: layout.groupSummaries,
         rollupTargets: { ...ctx.rollupTargets },
         timeZone: ctx.timeZone,
+        ...(active.offerRows && { offerNames: { related: active.offerRows, people: offerPeople(ctx.properties, context.people) } }),
         partial: Boolean(active.partialRows.size || environment.staleDependencies.length),
       },
       rows,

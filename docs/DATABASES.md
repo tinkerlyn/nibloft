@@ -268,7 +268,10 @@ question.
 This is no protection: whoever can open the column's menu sees the options and what they are offered for, except for projects they can't
 open. Public pages show the options of the filtered project, and never what an option is offered for.
 
-The iPad app still offers all options. It keeps the limits when you edit the options there.
+The iPad app offers the same options as the web, also without a connection: in cells and on an item's page, in filters, and as
+columns of a board. If you change an item's project there, the options of the new one are offered at once. You set what an option
+is offered for in the column's settings, under the option. If somebody else changed the options before yours were sent, the iPad
+shows both versions under "Changes not sent".
 
 ## Boards by relation
 

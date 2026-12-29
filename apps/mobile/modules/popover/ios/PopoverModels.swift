@@ -72,6 +72,12 @@ struct ListSection: Decodable, Equatable {
   let items: [ListItem]
 }
 
+/// Something that can be done with the typed text, as JavaScript worked it out for that text.
+struct ListAction: Decodable, Equatable {
+  let id: String
+  let title: String
+}
+
 struct ListConfiguration: Decodable {
   let multiple: Bool
   let searchable: Bool
@@ -82,6 +88,8 @@ struct ListConfiguration: Decodable {
   /// A format with one `%@` for the search text, shown as the last row while the search text is new.
   let create: String?
   let createSymbol: String?
+  /// Shown instead of `create` while there is a text. Return does the first.
+  let actions: [ListAction]?
   let message: String?
   let footer: String?
   let more: String?

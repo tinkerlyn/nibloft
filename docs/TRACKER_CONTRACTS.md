@@ -281,10 +281,19 @@ ones.
 (option ids). An option that no row has is sent if the view is filtered to what it is offered for, or if visitors can read
 a row of it.
 
-**iPad.** `when` is part of a column's settings in the frame, whose form is unchanged. Until C21.2 its pickers and boards offer
-all options; editing options keeps the conditions. A row made offline shows its starting status once the server has answered.
+**iPad.** `when` is part of a column's settings in the frame, whose form is unchanged. The pickers, boards and filters use the
+functions above on the copy, so they answer as the web does, also offline.
 
-**Filled in by** C21 (all but the iPad's screens), C21.2 (those).
+- *Names.* The copy of a whole database names the rows and people that conditions name, as it does for the arrangement: only those
+  the person can read. An id without a name is shown as "No project". A copy of one row or a part has no conditions.
+- *Starting status.* The iPad works out the same one as the server (`withStartingStatus`) and shows it until the server's row is
+  there. It isn't sent: the server decides. While the row isn't sent, a change of its project brings the status along, unless
+  somebody chose one. That status is sent with the change; if the server refuses it, because the option was deleted meanwhile,
+  the change goes out again without it (`sync/followedStatus.ts`).
+- *Editing.* An option is sent with its condition, `when: null` ends it, and leaving it out keeps it. Of several edits that wait,
+  a condition that one of them ended stays ended.
+
+**Filled in by** C21, C21.2 (the iPad).
 
 ## The presentation document
 

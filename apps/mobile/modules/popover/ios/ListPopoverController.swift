@@ -6,6 +6,7 @@ final class ListPopoverController: PopoverContentController, UITableViewDataSour
   private enum Row {
     case item(ListItem)
     case create(String)
+    case action(ListAction)
     case more(String)
     case previous(String)
     case message(String)
@@ -137,11 +138,11 @@ final class ListPopoverController: PopoverContentController, UITableViewDataSour
       if !items.isEmpty { next.append((section.title, items)) }
     }
     var tail: [Row] = []
-    let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
     if let format = list.create, !typed.isEmpty {
       let exact = list.sections.flatMap(\.items).contains { popoverNormalized($0.title) == needle }
       if !list.filtersLocally || !exact { tail.append(.create(String(format: format, typed))) }
     }
+    if !typed.isEmpty { tail.append(contentsOf: (list.actions ?? []).map { .action($0) }) }
     if let previous = list.previous { tail.append(.previous(previous)) }
     if let more = list.more { tail.append(.more(more)) }
     if !tail.isEmpty { next.append((nil, tail)) }
@@ -179,7 +180,10 @@ final class ListPopoverController: PopoverContentController, UITableViewDataSour
       return nil
     }
     let creates = sections.flatMap(\.rows).contains { if case .create = $0 { return true } else { return false } }
-    if items.count == 1, let item = items.first, !item.selected {
+    if let action = list.actions?.first, !typed.isEmpty {
+      // The one listed option only contains the text: what the text stands for itself comes first.
+      act(action)
+    } else if items.count == 1, let item = items.first, !item.selected {
       choose(item)
     } else if creates {
       create()
@@ -201,7 +205,7 @@ final class ListPopoverController: PopoverContentController, UITableViewDataSour
     let row = sections[indexPath.section].rows[indexPath.row]
     if case .item(let item) = row, let fill = PopoverColor.parse(item.fill) {
       let cell = tableView.dequeueReusableCell(withIdentifier: ChipCell.reuse, for: indexPath) as! ChipCell
-      cell.configure(title: item.title, fill: fill, label: PopoverColor.parse(item.label) ?? .label)
+      cell.configure(title: item.title, fill: fill, label: PopoverColor.parse(item.label) ?? .label, hint: item.hint)
       cell.accessoryType = item.selected ? .checkmark : .none
       cell.accessibilityTraits = item.selected ? [.button, .selected] : .button
       return cell
@@ -228,6 +232,10 @@ final class ListPopoverController: PopoverContentController, UITableViewDataSour
       cell.accessibilityTraits = item.selected ? [.button, .selected] : .button
     case .create(let title):
       content.text = title
+      content.image = UIImage(systemName: list.createSymbol ?? "plus")
+      content.textProperties.color = .tintColor
+    case .action(let action):
+      content.text = action.title
       content.image = UIImage(systemName: list.createSymbol ?? "plus")
       content.textProperties.color = .tintColor
     case .more(let title), .previous(let title):
@@ -268,6 +276,7 @@ final class ListPopoverController: PopoverContentController, UITableViewDataSour
     switch sections[indexPath.section].rows[indexPath.row] {
     case .item(let item): choose(item)
     case .create: create()
+    case .action(let action): act(action)
     case .more: send?(["type": "more"])
     case .previous: send?(["type": "previous"])
     case .message: break
@@ -286,10 +295,16 @@ final class ListPopoverController: PopoverContentController, UITableViewDataSour
     rebuild()
   }
 
-  private func create() {
-    let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+  private var typed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+  private func create() { sendTyped(["type": "create"]) }
+
+  private func act(_ action: ListAction) { sendTyped(["type": "action", "id": action.id]) }
+
+  private func sendTyped(_ event: [String: Any]) {
+    let typed = typed
     guard !typed.isEmpty else { return }
-    send?(["type": "create", "text": typed])
+    send?(event.merging(["text": typed]) { _, text in text })
     if !list.multiple {
       finish?()
       return
@@ -319,6 +334,10 @@ private final class ChipCell: UITableViewCell {
   static let reuse = "chip"
   private let chip = UIView()
   private let label = UILabel()
+  /// What is said of the option in this row, below it: "not offered for App".
+  private let hint = UILabel()
+  private var chipEnds: NSLayoutConstraint!
+  private var hintEnds: NSLayoutConstraint!
 
   override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
     super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -329,8 +348,17 @@ private final class ChipCell: UITableViewCell {
     label.adjustsFontForContentSizeCategory = true
     label.numberOfLines = 2
     label.translatesAutoresizingMaskIntoConstraints = false
+    hint.font = .preferredFont(forTextStyle: .footnote)
+    hint.adjustsFontForContentSizeCategory = true
+    hint.textColor = .secondaryLabel
+    hint.numberOfLines = 0
+    hint.isHidden = true
+    hint.translatesAutoresizingMaskIntoConstraints = false
     chip.addSubview(label)
     contentView.addSubview(chip)
+    contentView.addSubview(hint)
+    chipEnds = chip.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10)
+    hintEnds = hint.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10)
     NSLayoutConstraint.activate([
       label.topAnchor.constraint(equalTo: chip.topAnchor, constant: 2),
       label.bottomAnchor.constraint(equalTo: chip.bottomAnchor, constant: -2),
@@ -339,16 +367,25 @@ private final class ChipCell: UITableViewCell {
       chip.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
       chip.trailingAnchor.constraint(lessThanOrEqualTo: contentView.layoutMarginsGuide.trailingAnchor),
       chip.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
-      chip.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10)
+      hint.topAnchor.constraint(equalTo: chip.bottomAnchor, constant: 4),
+      hint.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
+      hint.trailingAnchor.constraint(lessThanOrEqualTo: contentView.layoutMarginsGuide.trailingAnchor),
+      chipEnds
     ])
   }
 
   required init?(coder: NSCoder) { nil }
 
-  func configure(title: String, fill: UIColor, label color: UIColor) {
+  func configure(title: String, fill: UIColor, label color: UIColor, hint text: String?) {
     label.text = title
     label.textColor = color
     chip.backgroundColor = fill
-    accessibilityLabel = title
+    let marked = text?.isEmpty == false
+    hint.text = text
+    hint.isHidden = !marked
+    // One of them ends the cell: the other first lets go of it.
+    (marked ? chipEnds : hintEnds).isActive = false
+    (marked ? hintEnds : chipEnds).isActive = true
+    accessibilityLabel = [title, marked ? text : nil].compactMap { $0 }.joined(separator: ", ")
   }
 }

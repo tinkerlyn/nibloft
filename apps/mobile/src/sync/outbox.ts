@@ -43,6 +43,7 @@ import { ConnectionError } from "../connection/errors";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../storage";
 import { frameKey, purgeConfirmedPermanentDelete, readCatalogState, readFrames } from "./catalog";
 import { compareEdit, editedValues, equalValue, fieldValues, matchesIntent, projectedFields, stillAsSeen, type FieldValues } from "./editValues";
+import { dropFollower, refusedFollower } from "./followedStatus";
 import { dropPlace, forgetsPlace, rowPlace, withoutBase, withoutPlace } from "./rowPlace";
 import type { CommandContext, CommandDraft, CommandResults, JournalCommand, LocalEffect, NotSent, PageFrame, RevisionObservation, SyncServices, SyncTransport } from "./types";
 
@@ -1990,6 +1991,12 @@ export async function acknowledge(
           yield* dropPlace(tx, outboxChange(entry.command), entry, true);
           continue;
         }
+      }
+      const follower = hold ? undefined : refusedFollower(entry, outcome);
+      if (follower) {
+        holds.set(outcome.id, "adopted");
+        yield* dropFollower(tx, outboxChange(entry.command), entry, follower);
+        continue;
       }
       const regrouped = outcome.outcome === "conflicted" ? withoutGoneGroups(entry, outcome.current) : undefined;
       if (regrouped) {

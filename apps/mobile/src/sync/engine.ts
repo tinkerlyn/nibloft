@@ -67,6 +67,7 @@ import {
 import { canRetry, ConnectionError } from "../connection/errors";
 import { compareEdit, equalValue, fieldValues, matchesIntent } from "./editValues";
 import type { Replica, Task, WriteTransaction } from "../storage";
+import { withOfferNames } from "../database/schema/offerNames";
 import {
   applyChanges,
   fingerprintVersion,
@@ -501,9 +502,12 @@ export class SyncEngine {
           const catalog = yield* readCatalogState(tx);
           const frames = yield* readFrames(tx);
           const trashed = pendingTrashedPages(frames, entries);
-          return notSent(
-            entries.filter(({ command }) => !isTaskCommand(command) || (!catalog?.reset && !trashed.has(command.payload.pageId))),
-            frames,
+          return yield* withOfferNames(
+            tx,
+            notSent(
+              entries.filter(({ command }) => !isTaskCommand(command) || (!catalog?.reset && !trashed.has(command.payload.pageId))),
+              frames,
+            ),
           );
         });
 
@@ -1388,8 +1392,8 @@ export class SyncEngine {
       if (frozen() || replica.restoredFromBackup) throw new Error("Refresh the account before editing.");
       const relatedRowTargets = { ...effect.relatedRowTargets };
       const relatedRowCreates: string[] = [];
-      for (const { draft, context, guard } of rows) {
-        const id = yield* enqueueIn(tx, services, draft, {}, context, undefined, guard);
+      for (const { draft, effect = {}, context, guard } of rows) {
+        const id = yield* enqueueIn(tx, services, draft, effect, context, undefined, guard);
         relatedRowCreates.push(id);
         relatedRowTargets[id] = draft.payload.id;
       }

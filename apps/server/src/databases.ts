@@ -355,7 +355,7 @@ export type ProjectRow = (row: DatabaseRow, properties: DatabaseProperty[], data
 export const loadDatabase = (...input: Parameters<typeof loadDecided>): DatabaseData => loadDecided(...input).data;
 
 /** What the options of these columns are offered for. */
-const optionConditions = (properties: DatabaseProperty[]): ShowWhen[] => properties.flatMap((p) => (p.config.options ?? []).flatMap(({ when }) => when ?? []));
+export const optionConditions = (properties: DatabaseProperty[]): ShowWhen[] => properties.flatMap((p) => (p.config.options ?? []).flatMap(({ when }) => when ?? []));
 
 /** With what decides on the rows of a view (ViewContext). */
 export function loadDecided(db: Db, page: PageMeta, role: PageRole, canRead: CanRead, linked?: DatabaseData["linked"], project?: ProjectRow) {

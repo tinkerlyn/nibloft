@@ -369,6 +369,7 @@ export function TableView({
               returnKey={() => onKey("return")}
               tabKey={onKey}
               createOption={rowActions.createOption?.(prop)}
+              offers={{ properties: info.schema.properties, values: row.row.values }}
               display={cell}
             />
           ) : column.pinned ? (

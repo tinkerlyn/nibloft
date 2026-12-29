@@ -17,6 +17,7 @@ vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second o
 type NativeProps = {
   children?: ReactNode;
   accessibilityLabel?: string;
+  accessibilityState?: { checked?: boolean };
   accessibilityRole?: string;
   accessibilityValue?: { text: string };
   disabled?: boolean;
@@ -75,7 +76,10 @@ vi.mock("react-native", () => ({
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: record("safe") }));
 vi.mock("../../modules/shell", () => ({ NativeSheetContent: record("sheet"), NativeShellSymbol: () => null }));
 const t = (key: Parameters<typeof tIn>[1], vars?: Parameters<typeof tIn>[2]) => tIn("en", key, vars);
-vi.mock("../../src/account/preferences/AccountProvider", () => ({ useAccountPresentation: () => ({ scheme: "light", t }) }));
+vi.mock("../../src/account/preferences/AccountProvider", () => ({
+  useAccountPresentation: () => ({ scheme: "light", t }),
+  useAccountPreferences: () => ({ account: { id: "me", name: "Me" } }),
+}));
 vi.mock("../../src/plugins/usePluginCatalog", () => ({
   usePluginCatalog: () => [
     {
@@ -601,7 +605,9 @@ describe("Number per", () => {
     expect(says("3 rows · WEB-40 to WEB-42")).toBe(true);
     await saves();
     await settles(() => has(t("numberPer.title") + ", " + t("numberPer.all")));
-    expect(s.setMeaning.mock.calls).toEqual([[selection.databaseId, "ref", { numberBy: by, next: { web: 40 } }, { generation: expect.any(String), id: expect.any(String) }, expect.any(String)]]);
+    expect(s.setMeaning.mock.calls).toEqual([
+      [selection.databaseId, "ref", { numberBy: by, next: { web: 40 } }, { generation: expect.any(String), id: expect.any(String) }, expect.any(String)],
+    ]);
     expect(await s.commands()).toEqual([]);
     expect(s.send).toHaveBeenCalled();
   });
@@ -611,13 +617,21 @@ describe("Number per", () => {
     const s = await setting({
       refuse: [
         new ConnectionError("timeout", { delivery: "unknown" }),
-        new ConnectionError("api_error", { status: 409, serverCode: "project_keys_unfit", refusal: "The key of 1 row can't be used.", unfitKeys: { total: 1, rows } }),
+        new ConnectionError("api_error", {
+          status: 409,
+          serverCode: "project_keys_unfit",
+          refusal: "The key of 1 row can't be used.",
+          unfitKeys: { total: 1, rows },
+        }),
       ],
     });
     await choose(t("numberPer.title"), "Project");
     await saves();
     expect(says(t("mobileProperty.numberPerUnsure"))).toBe(true);
-    s.numbering.mockResolvedValue({ ...numbered, projects: [...numbered.projects, { id: "app", title: "App", key: "WEB", items: 0, given: 0, problem: "taken" }] });
+    s.numbering.mockResolvedValue({
+      ...numbered,
+      projects: [...numbered.projects, { id: "app", title: "App", key: "WEB", items: 0, given: 0, problem: "taken" }],
+    });
     await saves();
     await settles(() => says("App"));
     expect(says("The key of 1 row can't be used.")).toBe(true);
@@ -649,5 +663,176 @@ describe("Number per", () => {
     await press("ID, " + t("type.unique_id"));
     await element("input", t("property.prefix"));
     expect(has(t("numberPer.title") + ", " + t("numberPer.all"))).toBe(false);
+  });
+});
+
+describe("what options are offered for", () => {
+  const by = (propertyId: string, ...isAnyOf: string[]) => ({ propertyId, isAnyOf });
+  const option = (id: string, when?: ReturnType<typeof by>, name = id) => ({ id, name, color: "gray" as const, ...(when && { when }) });
+  const project = (id: string, name: string): MobileDatabaseFrame => ({
+    type: "relatedRow",
+    databaseId: target.databaseId,
+    raw: { id, title: name, values: {} },
+    label: { title: name, databaseId: target.databaseId, icon: null },
+  });
+  const projects = [project("app", "App"), project("web", "Web")];
+  const urgent = property("urgent", "checkbox", "Urgent");
+  const area = (...options: ReturnType<typeof option>[]) => property("area", "select", "Area", { options });
+  const search = {
+    supportsRowSearch: () => true,
+    rows: async () => ({ rows: [{ id: "web", title: "Web", icon: null, pageType: "document" as const }], more: false }),
+  };
+  const options = async (s: Awaited<ReturnType<typeof sheet>>) =>
+    (await s.commands()).at(-1)!.payload as { config: { options: { id: string; when?: unknown }[] } };
+  const checkbox = (name: string) =>
+    act(async () =>
+      vi.waitFor(() => {
+        const found = [...native.elements.values()].find(({ props }) => props.accessibilityRole === "checkbox" && props.accessibilityLabel === name);
+        expect(found, name).toBeDefined();
+      }, 5_000),
+    );
+
+  it("asks for the column that decides, then for the values of each option, and keeps each tap", async () => {
+    const s = await sheet([area(option("ui"), option("api")), urgent], [], "area");
+    expect(has("ui")).toBe(true);
+    await choose(t("option.offerBy"), "Urgent");
+    // Nothing is limited yet, so nothing is sent.
+    expect(await s.commands()).toEqual([]);
+    expect(says(t("option.offerHelp"))).toBe(true);
+    await press(`ui: ${t("option.offeredForAll")}`);
+    await press(t("option.offeredForAll"));
+    await checkbox(t("arrange.checked"));
+    await press(t("arrange.checked"));
+    await s.queues({ type: "property.update", payload: { id: "area", config: { options: [{ id: "ui", when: by("urgent", "true") }, { id: "api" }] } } });
+    expect((await options(s)).config.options[1]).not.toHaveProperty("when");
+    await press(t("common.back"));
+    await press(t("option.offeredFor", { names: "Urgent: checked" }));
+    // The last value taken off: offered everywhere again, and the column that decides stays.
+    await press(t("option.offerForAll"));
+    await press(t("common.back"));
+    await element("pressable", t("option.offeredForAll"));
+    await press(t("common.back"));
+    await element("pressable", `ui: ${t("option.offeredForAll")}`);
+    expect(find("pressable", t("option.offerBy"))?.accessibilityValue?.text).toBe("Urgent");
+  });
+
+  it("ends a limit with null, leaves the others alone, and keeps a value it can't name", async () => {
+    const s = await sheet(
+      [relation, area(option("ui", by("relation", "app")), option("api", by("relation", "app", "hidden")), option("css"))],
+      projects,
+      "area",
+      { online: true, server: search },
+    );
+    await press(`api: ${t("option.offeredFor", { names: "App, No related" })}`);
+    await press(t("option.offeredFor", { names: "App, No related" }));
+    await checkbox("Web");
+    await press("Web");
+    await s.queues({
+      payload: { config: { options: [{ id: "ui", when: by("relation", "app") }, { id: "api", when: by("relation", "app", "hidden", "web") }, { id: "css" }] } },
+    });
+    await press(t("common.back"));
+    await press(t("common.back"));
+    await press(`ui: ${t("option.offeredFor", { names: "App" })}`);
+    await press(t("option.offeredFor", { names: "App" }));
+    await press(t("option.offerForAll"));
+    await s.queues({ payload: { config: { options: [{ id: "ui", when: null }, { id: "api" }, { id: "css" }] } } });
+    await press(t("common.back"));
+    // Another edit before that is sent doesn't bring the limit back.
+    await type(t("option.name"), "Screens");
+    await s.queues({
+      payload: { config: { options: [{ id: "ui", name: "Screens", when: null }, { id: "api", when: by("relation", "app", "hidden", "web") }, { id: "css" }] } },
+    });
+    expect(await s.commands()).toHaveLength(1);
+  });
+
+  it("keeps the search, a tap and what others add when their changes arrive while the values are open", async () => {
+    const before = [relation, area(option("ui", by("relation", "app")), option("css"))];
+    const found = (id: string, title: string) => ({ id, title, icon: null, pageType: "document" as const });
+    const rows = async () => ({ rows: [found("web", "Web"), found("shop", "Shop")], more: false });
+    const s = await sheet(before, projects, "area", { online: true, server: { ...search, rows } });
+    await press(`ui: ${t("option.offeredFor", { names: "App" })}`);
+    await press(t("option.offeredFor", { names: "App" }));
+    await checkbox("Web");
+    await type(t("filter.searchRows"), "We", false);
+    const arrives = (...options: ReturnType<typeof option>[]) =>
+      act(async () => {
+        s.projection.nextFrames([
+          { type: "schema", ...selection, database: opened, properties: [title, relation, area(...options)].map((p, position) => ({ ...p, position })), role: "full" },
+          project("shop", "Shop"),
+        ]);
+        expect(await s.model.refresh(selection)).toBe("current");
+      });
+    // Drawn as each `act` ends, and the columns are read in their own time.
+    const chosen = async (...names: string[]) => {
+      const now = () =>
+        [...native.elements.values()]
+          .flatMap(({ props }) => (props.accessibilityRole === "checkbox" && props.accessibilityState?.checked ? [props.accessibilityLabel] : []))
+          .sort();
+      for (const start = Date.now(); now().join() !== names.join() && Date.now() - start < 5_000; )
+        await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(now()).toEqual(names);
+    };
+    await arrives(option("ui", by("relation", "app", "shop")), option("css"));
+    expect(find("input", t("filter.searchRows"))?.value).toBe("We");
+    await type(t("filter.searchRows"), "", false);
+    await chosen("App", "Shop");
+    await press("Web");
+    await s.queues({ payload: { config: { options: [{ id: "ui", when: by("relation", "app", "shop", "web") }, { id: "css" }] } } });
+    // The tap isn't sent yet, and stands over what comes next.
+    await arrives(option("ui", by("relation", "app", "shop")), option("css"), option("new"));
+    await chosen("App", "Shop", "Web");
+    expect(await s.commands()).toHaveLength(1);
+  });
+
+  it("asks before another column decides, and takes the limits away", async () => {
+    const s = await sheet([relation, urgent, area(option("ui", by("relation", "app")), option("css"))], projects, "area");
+    await choose(t("option.offerBy"), "Urgent");
+    expect(native.alert.mock.lastCall?.[1]).toBe(t("option.confirmOfferBy", { name: "Area" }));
+    expect(await s.commands()).toEqual([]);
+    await answer(t("mobileImport.continue"));
+    await s.queues({ payload: { config: { options: [{ id: "ui", when: null }, { id: "css" }] } } });
+    // The other one had none to take away.
+    expect((await options(s)).config.options[1]).not.toHaveProperty("when");
+    await element("pressable", `ui: ${t("option.offeredForAll")}`);
+  });
+
+  it("says how many options lose their limits with the column they depend on", async () => {
+    const two = [relation, area(option("ui", by("relation", "app")), option("css", by("relation", "web")), option("api"))];
+    await sheet(two, projects, "relation");
+    await press(t("property.delete"));
+    expect(native.alert.mock.lastCall?.[1]).toContain(t("option.limitsEnd", { count: 2, name: relation.name }));
+  });
+
+  it("asks nothing about limits where a type with options becomes another with options", async () => {
+    const kind = property("kind", "select", "Kind", { options: [option("bug")] });
+    await sheet([kind, area(option("ui", by("kind", "bug")))], [], "kind");
+    await choose(t("property.type"), t("type.multi_select"));
+    expect(native.alert.mock.lastCall?.[1]).not.toContain(t("option.limitsEnd", { count: 1, name: "Kind" }));
+    await choose(t("property.type"), t("type.text"));
+    expect(native.alert.mock.lastCall?.[1]).toContain(t("option.limitsEnd", { count: 1, name: "Kind" }));
+  });
+
+  it("shows a column that is gone, whose limits can only be taken away", async () => {
+    const s = await sheet([area(option("ui", by("deleted", "x")))], [], "area");
+    await press(`ui: ${t("option.offeredFor", { names: t("arrange.goneColumn") })}`);
+    await press(t("option.offeredFor", { names: t("arrange.goneColumn") }));
+    await press(t("option.offerForAll"));
+    await s.queues({ payload: { config: { options: [{ id: "ui", when: null }] } } });
+  });
+
+  it("writes nothing when a column is only opened, and adds nothing where no column can decide", async () => {
+    const s = await sheet([area(option("ui"))], [], "area");
+    await press("ui");
+    expect(has(t("option.offeredForAll"))).toBe(false);
+    await press(t("common.back"));
+    await element("pressable", "ui");
+    expect(has(t("option.offerBy"))).toBe(false);
+    expect(await s.commands()).toEqual([]);
+  });
+
+  it("isn't there for whoever can't edit the columns", async () => {
+    const s = await sheet([area(option("ui", by("urgent", "true"))), urgent], [], "area");
+    await s.render({ canEditCells: false });
+    expect(native.elements.size).toBe(0);
   });
 });

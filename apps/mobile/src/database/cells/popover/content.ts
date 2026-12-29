@@ -1,6 +1,8 @@
 import type { DateDraftPayload, PopoverConfiguration, PopoverListItem } from "../../../../modules/popover";
 import { optionChip } from "../../../design/tokens";
-import { orderedOptions, STATUS_GROUPS, statusGroupOf, type DatabaseProperty, type MessageKey } from "../../../reuse/database";
+import { conditionOfNewOption, STATUS_GROUPS, statusGroupOf, type DatabaseProperty, type MessageKey } from "../../../reuse/database";
+import { normalizeChoice } from "../../model/relationChoices";
+import { notOffered, offerNames, optionActions, optionsToChoose, type OfferRow } from "../../offers";
 import { optionName } from "../../schema/options";
 import type { DateDraft } from "../advanced/date";
 
@@ -27,18 +29,33 @@ export function nativeColor(color: string): string {
   return "#" + hex(Number(match[1])) + hex(Number(match[2])) + hex(Number(match[3])) + alpha;
 }
 
-/** Select, status and multi-select options as coloured chips. Status options are grouped by category, as on the web. */
-export function optionContent(prop: DatabaseProperty, selected: readonly string[], scheme: Scheme, t: T, canCreate: boolean): ListContent {
-  // One whose name isn't known here can't be chosen, only be there already.
-  const options = orderedOptions(prop).filter(({ id, name }) => name || selected.includes(id));
+/**
+ * Select, status and multi-select options as coloured chips. Status options are grouped by category, as on the web.
+ * `row`, in a column whose options are for some rows only: those offered there, and what it has already with a mark. What a
+ * typed name stands for depends on the row then, so the list is made for `query` here and not by the popover.
+ */
+export function optionContent(
+  prop: DatabaseProperty,
+  selected: readonly string[],
+  scheme: Scheme,
+  t: T,
+  canCreate: boolean,
+  row?: OfferRow,
+  query = "",
+): ListContent {
+  const all = optionsToChoose(prop, selected, row);
+  const needle = normalizeChoice(query.trim());
+  const options = row && needle ? all.filter((option) => normalizeChoice(optionName(option, t)).includes(needle)) : all;
   const item = (option: (typeof options)[number]): PopoverListItem => {
     const chip = optionChip[option.color ?? "gray"] ?? optionChip.gray;
+    const hint = notOffered(option, row, t);
     return {
       id: option.id,
       title: optionName(option, t),
       selected: selected.includes(option.id),
       fill: nativeColor(chip.fill[scheme]),
       label: nativeColor(chip.label[scheme]),
+      ...(hint && { hint }),
     };
   };
   const sections =
@@ -49,12 +66,25 @@ export function optionContent(prop: DatabaseProperty, selected: readonly string[
         })).filter((section) => section.items.length)
       : [{ items: options.map(item) }];
   const multiple = prop.type === "multi_select";
-  return {
+  const content = {
     multiple,
-    searchable: canCreate || options.length > searchThreshold,
+    searchable: canCreate || all.length > searchThreshold,
     searchPrompt: t(canCreate ? (multiple ? "option.searchMany" : "option.searchOne") : "search.button"),
-    filtersLocally: true,
+    filtersLocally: !row,
     sections,
+  };
+  if (row) {
+    const { actions } = canCreate ? optionActions(prop, selected, row, query, t) : { actions: [] };
+    const mine = conditionOfNewOption(prop, row.properties, row.values);
+    const none = mine ? t("option.noneOfferedFor", { name: offerNames(mine, row.properties, row, t) }) : t("option.noneOffered");
+    return {
+      ...content,
+      ...(actions.length && { actions: actions.map(({ id, title }) => ({ id, title })) }),
+      ...(!all.length && !needle && { message: none }),
+    };
+  }
+  return {
+    ...content,
     ...(canCreate && { create: t("option.create", { name: "%@" }) }),
     ...(!options.length && { message: t(canCreate ? "option.none" : "cell.empty") }),
   };

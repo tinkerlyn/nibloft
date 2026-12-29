@@ -210,3 +210,5 @@ Newest last. Keep this list up to date with each significant change.
   mark of blocked items, and "Organise rows".
 - 2026-12-29: on the iPad, a setting of a view that somebody changed and changed back can be changed again: it is no longer
   answered as a conflict each time.
+- 2026-12-29: the iPad app offers the options of an item's project, also offline: in pickers, filters, boards and new items; and
+  sets in a column's settings what an option is offered for.

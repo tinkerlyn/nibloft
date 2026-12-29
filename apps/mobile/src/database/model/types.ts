@@ -22,6 +22,7 @@ import type {
   MobileDatabasePage,
   PropertiesView,
   RelatedRow,
+  ViewContext,
 } from "../../reuse/database";
 
 export type DatabaseSelection = Readonly<
@@ -151,6 +152,8 @@ export type ViewInfo = {
   groupSummaries?: Record<string, Record<string, ViewSummary>>;
   rollupTargets: Record<string, DatabaseProperty | null>;
   timeZone?: string;
+  /** What the rows and people are called that options are offered for. Absent where every option is for all rows. */
+  offerNames?: OfferNames;
   partial: boolean;
 };
 
@@ -195,12 +198,17 @@ export type RelatedRowDraft = { id: string; title: string };
 /** A related database as the settings of a board need it: its name and what its rows can be filtered by. */
 export type RelatedColumns = { title: string; properties: DatabaseProperty[] };
 
+/** What the rows and people are called that conditions name. */
+export type OfferNames = { related: Record<string, RelatedRow>; people: Record<string, string> };
+
 export type ViewEditorOptions = {
   people: Record<string, string>;
   /** The rows that relations and filters name, as far as this iPad knows them. */
   related: Record<string, RelatedRow>;
   /** Named by a filter as the server sent it, without a title: rows this account can't see, or that are gone. */
   hiddenRows: readonly string[];
+  /** By which the options are found that are offered in a view with these filters. Absent: all are. */
+  offers?: Pick<ViewContext, "rows" | "me" | "page">;
   pageTypes: string[];
   filterKinds: Record<string, FilterKind>;
   calculationTypes: Record<string, PropertyType>;
