@@ -1,6 +1,8 @@
 import { placeBeside, placeInGap } from "../ordering";
 import type { RowPlace } from "../../reuse/database";
-import type { makeLayout, WindowRow } from "../table/window";
+import type { ViewInfo } from "../model";
+import { makeLayout, type WindowRow } from "../table/window";
+import { placeAmong, recount, withMoved, type Moved } from "./moved";
 
 type Source = ReturnType<typeof makeLayout>;
 /** Where a dragged row is among the lines of a table or a list. */
@@ -67,4 +69,69 @@ export function rowDropPlace(
   if (!tree && !gap) return;
   const place = placeBeside(dragged.id, target.row, spot.before);
   return place && { place };
+}
+
+/** The rows of each group by their place in it, from the lines on screen. */
+function listsOf(source: Source, rows: ReadonlyMap<number, WindowRow>) {
+  const lists = new Map<string | undefined, Map<number, WindowRow>>();
+  for (const [line, row] of rows) {
+    const place = source.slotAt(line);
+    if (place?.kind !== "row") continue;
+    const list = lists.get(place.group) ?? new Map<number, WindowRow>();
+    lists.set(place.group, list.set(place.offset, row));
+  }
+  return lists;
+}
+
+/**
+ * Where a row let go there is drawn until the copy has it. None when it stays, and in a tree also when it was let go beside a
+ * row of another parent: it stays under its own, and only the copy knows where.
+ */
+export function movedTo(
+  source: Source,
+  rows: ReadonlyMap<number, WindowRow>,
+  spot: RowSpot,
+  { item, slot, group }: { item: WindowRow; slot: number; group?: string },
+  tree: boolean,
+): Moved<string | undefined> | undefined {
+  const [at, from] = [source.slotAt(spot.slot), source.slotAt(slot)];
+  if (from?.kind !== "row") return;
+  const lists = listsOf(source, rows);
+  let gap = at?.kind === "row" ? at.offset + (spot.before ? 0 : 1) : 0;
+  let length = 1;
+  if (tree) {
+    const depth = (offset: number) => lists.get(group)?.get(offset)?.row.depth ?? -1;
+    const own = item.row.depth;
+    /** The first line after a row and its sub-items. */
+    const end = (offset: number) => {
+      do offset++;
+      while (depth(offset) > own);
+      return offset;
+    };
+    if (at?.kind !== "row" || depth(at.offset) !== own) return;
+    for (let offset = Math.min(at.offset, from.offset); offset < Math.max(at.offset, from.offset); offset++) if (depth(offset) < own) return;
+    if (!spot.before) gap = end(at.offset);
+    length = end(from.offset) - from.offset;
+  }
+  const place = placeAmong(lists.get(spot.group), gap, item.row.row.id, group === spot.group ? { at: from.offset, length } : undefined);
+  return place && { item, from: group, to: spot.group, at: from.offset, ...place, length };
+}
+
+type Lines = { info: ViewInfo; source: Source; rows: ReadonlyMap<number, WindowRow> };
+/** The lines of a table or a list with a row where it was let go. */
+export function withRow(lines: Lines, moved: Moved<string | undefined>): Lines {
+  const { info, source, rows } = lines;
+  const next = withMoved(listsOf(source, rows), moved);
+  if (!next) return lines;
+  const groups = moved.from === moved.to ? info.groups : recount(info.groups, moved.from, next.joins ? moved.to : undefined);
+  const folds = new Map(source.segments.flatMap(({ supplement }) => (supplement?.kind === "group" ? [[supplement.group.key, supplement.folded] as const] : [])));
+  const layout = groups === info.groups ? source : makeLayout({ ...info, groups }, folds);
+  const shown = new Map<number, WindowRow>();
+  for (const [group, list] of next.lists) {
+    for (const [offset, row] of list) {
+      const line = layout.positionOf(offset, group);
+      if (line >= 0) shown.set(line, row);
+    }
+  }
+  return { info: { ...info, groups }, source: layout, rows: shown };
 }

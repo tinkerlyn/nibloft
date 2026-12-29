@@ -83,6 +83,8 @@ export type WindowRow = {
 export function readAgain({ row: { position } }: WindowRow, { rows: [row], people, related }: ViewWindow): WindowRow | undefined {
   return row && { row: { ...row, ...(position && { position }) }, people, related };
 }
+/** Rows changed their places. The list follows the one that was at `from`, or with `show` only makes sure that `to` is in sight. */
+export type Anchor = { from: number; to: number; show?: boolean };
 type Snapshot = {
   info?: ViewInfo;
   layout?: ReturnType<typeof makeLayout>;
@@ -90,7 +92,7 @@ type Snapshot = {
   range: Range;
   ready: boolean;
   failed: boolean;
-  anchor?: { from: number; to: number };
+  anchor?: Anchor;
 };
 
 const emptyRows = new Map<number, WindowRow>();
@@ -110,6 +112,7 @@ export class Viewport {
   private running?: Promise<void>;
   private revision = 0;
   private anchorIndex = 0;
+  private moving = 0;
 
   constructor(private view: ViewReader) {
     this.stop = view.subscribe(this.invalidate);
@@ -149,6 +152,27 @@ export class Viewport {
     this.layoutChanged = true;
     this.revision++;
     this.schedule();
+  }
+
+  /**
+   * While somebody moves a row here, the list stays where it is, as the board does. It would follow the row on top, and
+   * a row put above that one would be out of sight. Call what comes back when the move has been read.
+   */
+  still(): () => void {
+    this.moving++;
+    let still = true;
+    return () => {
+      if (still) this.moving--;
+      still = false;
+    };
+  }
+
+  /** Scrolls to a row, if it is out of sight. */
+  async show(rowId: string, group?: string) {
+    const { view, revision } = this;
+    const offset = await view.indexOf?.(rowId, group);
+    const to = offset === undefined ? -1 : (this.snapshot.layout?.positionOf(offset, group) ?? -1);
+    if (to >= 0 && view === this.view && revision === this.revision) this.publish({ ...this.snapshot, anchor: { from: to, to, show: true } });
   }
 
   reload() {
@@ -216,7 +240,12 @@ export class Viewport {
     const previousIndex = this.anchorIndex;
     const previousRow = before.rows.get(previousIndex)?.row.row.id;
     const previousSlot = before.layout?.slotAt(previousIndex);
-    if (relayout && previousRow && previousSlot?.kind === "row" && view.indexOf) {
+    // Another view begins at its top, wherever the one before had been scrolled to.
+    const other = !!before.info && before.info.view?.id !== info.view?.id;
+    if (other) {
+      range = { start: 0, end: requested.end - requested.start };
+      anchor = { from: previousIndex, to: 0, show: true };
+    } else if (relayout && !this.moving && previousRow && previousSlot?.kind === "row" && view.indexOf) {
       const index = layout.positionOf(await view.indexOf(previousRow, previousSlot.group), previousSlot.group);
       if (this.closed || revision !== this.revision) return;
       if (requested === this.range && previousIndex === this.anchorIndex && index >= 0 && index !== previousIndex) {
@@ -262,7 +291,7 @@ export class Viewport {
         }
       }
     }
-    if (anchor && requested === this.range && previousIndex === this.anchorIndex) {
+    if (anchor && (other || (requested === this.range && previousIndex === this.anchorIndex))) {
       this.range = range;
       this.anchorIndex = anchor.to;
     } else anchor = undefined;

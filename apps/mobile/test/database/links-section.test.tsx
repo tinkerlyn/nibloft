@@ -303,15 +303,38 @@ describe("“Link item”", () => {
     await f.until(() => expect(f.sheet()).toBe(false));
     expect(await f.queue()).toMatchObject([{ type: "row.create", title: "Title c", values: { parent: ["e"] } }]);
     await f.until(() => expect(f.headings()).toContain("Sub-items, 0 of 1 done"));
-    // By a key it would move: that takes a tap.
+    // By a key it would move: that takes a tap, and the sheet says so.
+    const hint = t("links.chooseFromList");
     await f.press("Add a sub-item");
+    expect(f.says(hint)).toBe(false);
     await f.type("WEB-4");
     await f.until(() => expect(f.choices()).toEqual(["WEB 4, Title c, Done"]));
+    await f.until(() => expect(f.says(hint)).toBe(true));
     await f.enter();
     expect(f.sheet()).toBe(true);
+    expect(ui.said).toHaveBeenLastCalledWith(hint);
     await f.press("WEB 4, Title c, Done");
     await f.until(() => expect(f.sheet()).toBe(false));
     expect((await f.queue()).at(-1)).toMatchObject({ type: "row.setCells", id: "e" });
+  });
+
+  it("says to choose from the list where a key would make another item a duplicate, and nowhere else", async () => {
+    const f = await mount(linked);
+    const hint = t("links.chooseFromList");
+    await f.page("e");
+    await f.press("Link item");
+    await f.press("Duplicated by");
+    await f.type("web-3");
+    await f.until(() => expect(f.says(hint)).toBe(true));
+    await f.enter();
+    expect([f.sheet(), await f.queue()]).toEqual([true, []]);
+    await f.type("Title b");
+    await f.until(() => expect(f.says(hint)).toBe(false));
+    await f.press("Back");
+    await f.press("Duplicates");
+    await f.type("web-3");
+    await f.until(() => expect(f.choices()).toEqual(["WEB 3, Title b, Done"]));
+    expect(f.says(hint)).toBe(false);
   });
 
   it("says why a link is refused, keeps what was typed and leaves nothing behind", async () => {

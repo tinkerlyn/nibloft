@@ -103,6 +103,11 @@ function Target({
   if (!title || linked.some(hasKey) || (moves && keyed)) usual = undefined;
   else if (!moves && rows.length) usual = (keyed ?? rows[0]!).id;
 
+  // With a connection, the server has the last word on what a text means.
+  const answered = found.sure || !!found.short;
+  // Return leaves such an item where it is: without a word it would seem broken.
+  const held = answered && moves && !!keyed;
+
   const run = async (name: { text: string; spoken: string }, act: () => Promise<unknown>) => {
     if (busy) return;
     setBusy(true);
@@ -128,9 +133,8 @@ function Target({
     const row = rows.find(({ id }) => id === choice);
     if (row) void link(row);
     else if (choice === newItem) void create();
+    else if (held) AccessibilityInfo.announceForAccessibility(t("links.chooseFromList"));
   };
-  // With a connection, the server has the last word on what a text means.
-  const answered = found.sure || !!found.short;
   const latest = useRef(take);
   useEffect(() => {
     latest.current = take;
@@ -178,6 +182,7 @@ function Target({
           />
         )}
         {also && <Note>{also}</Note>}
+        {held && <Note>{t("links.chooseFromList")}</Note>}
         {full && <Note>{t("links.full", { max: MAX_LINKED_ROWS })}</Note>}
         {error && <Note alert>{error}</Note>}
       </View>

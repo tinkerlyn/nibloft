@@ -24,7 +24,7 @@ import { minimumTitleWidth, tableColumns } from "./columns";
 import { DatabaseKeys, type GridKeysHandle } from "./DatabaseKeys";
 import { nextCell, type GridKey, type GridPosition } from "./keyboard";
 import { RecyclingRows } from "./RecyclingRows";
-import type { makeLayout, Range, WindowRow } from "./window";
+import type { Anchor, makeLayout, Range, WindowRow } from "./window";
 
 export type RendererProps = {
   info: ViewInfo;
@@ -32,7 +32,7 @@ export type RendererProps = {
   rows: ReadonlyMap<number, WindowRow>;
   range: Range;
   onRange: (range: Range, anchorIndex?: number) => void;
-  anchor?: { from: number; to: number };
+  anchor?: Anchor;
   groupFold: (key: string, folded: boolean) => void;
   subItemFold: (id: string) => void;
   subItemFolded: ReadonlySet<string>;
@@ -443,8 +443,8 @@ export function TableView({
                 }, colors.fillSecondary[scheme])}
               </View>
               <RecyclingRows
-                source={source}
-                rows={rows}
+                source={drag.source}
+                rows={drag.rows}
                 range={range}
                 anchor={anchor}
                 editingRowId={editing?.rowId}

@@ -49,8 +49,8 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
         }}
         scrollEnabled={!drag.dragging}
         held={drag.held}
-        source={source}
-        rows={rows}
+        source={drag.source}
+        rows={drag.rows}
         range={range}
         anchor={anchor}
         editingRowId={editing?.rowId}
