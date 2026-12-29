@@ -5,7 +5,7 @@ import { api } from "../lib/api";
 import { pageIcon } from "../lib/icons";
 import { pageTitle } from "../lib/tree";
 import { useDatabase } from "../database/hooks";
-import { ColumnValues, PagePicker } from "../buttons/ButtonEditor";
+import { ColumnValues, PagePicker } from "../buttons/ColumnValues";
 import { Button, ErrorText } from "./ui";
 
 const targetKey = ["capture-target"] as const;

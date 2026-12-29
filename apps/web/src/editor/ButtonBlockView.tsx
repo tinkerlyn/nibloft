@@ -5,7 +5,7 @@ import { Settings2 } from "lucide-react";
 import { buttonConfigSchema, emptyButtonConfig, t, type ButtonConfig } from "@nibloft/shared";
 import { usePage } from "../lib/queries";
 import { ButtonAction } from "../buttons/ButtonAction";
-import { ButtonEditor } from "../buttons/ButtonEditor";
+import { ButtonEditor } from "../components/LateDialogs";
 
 const parse = (value: unknown): ButtonConfig => {
   const parsed = buttonConfigSchema.safeParse(value ?? {});

@@ -1,7 +1,7 @@
 import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { currentLocale, FormulaError, t, registerFormulaFunction, type ClientPluginInfo, type Locale } from "@nibloft/shared";
+import { currentLocale, t, type ClientPluginInfo, type Locale, type PluginFormulaFunction } from "@nibloft/shared";
 import { apiIfChanged, ApiError, beginApiOperation } from "../lib/api";
 import {
   acceptPluginList, personalPluginRefusal, pluginPolicy, pluginPolicySession, refreshWorkspacePluginDecision, subscribeClientPolicy,
@@ -258,8 +258,8 @@ function showDialog<T>(render: (close: (value?: T) => void) => React.ReactNode, 
 
 const renderers = new Map<string, React.ComponentType<PluginBlockProps>>();
 const loaded = new Map<string, Promise<void>>();
-const formulaStubs = new Map<string, () => void>();
-const formulaPlugins = new Map<string, string>();
+/** The formula functions of plugins, by their name in small letters. */
+const formulas = new Map<string, PluginFormulaFunction & { pluginId: string }>();
 /** Plugins whose browser code is on its way. */
 const arriving = new Set<string>();
 /** Where the policy of a space last let a plugin draw: see KeptPlugins. */
@@ -332,9 +332,11 @@ export function capturePluginAccess(id: string, workspaceId?: string | null, pag
   return current() ? current : () => false;
 }
 
-export function formulaPluginId(name: string) {
-  return formulaPlugins.get(name.toLowerCase());
-}
+/**
+ * The formula functions plugins add, for the formula editor (database/PropertyMenu.tsx), the only place of the app that
+ * reads formulas: the server computes them. What reads them isn't imported here, so that the app doesn't start with it.
+ */
+export const pluginFormulas = (): readonly (PluginFormulaFunction & { pluginId: string })[] => [...formulas.values()];
 
 /** Updates the app when contributions arrive, are replaced, or are turned off. */
 export const useAppPluginsVersion = () => React.useSyncExternalStore(subscribeToAppPlugins, () => revision);
@@ -756,9 +758,7 @@ export function setEnabledPlugins(ids: readonly string[]) {
     ]) {
       contributions.clear();
     }
-    for (const remove of formulaStubs.values()) remove();
-    formulaStubs.clear();
-    formulaPlugins.clear();
+    formulas.clear();
     enabledVersions.clear();
   }
   catalogueAccount = accountId;
@@ -781,26 +781,12 @@ function readKept() {
 function adoptList(plugins: PluginList["plugins"]) {
   for (const p of plugins) embeds.set(p.id, p.embeds ?? []);
   setEnabledPlugins(plugins.filter((p) => p.enabled).map((p) => p.id));
-  // Formula functions of plugins are computed by the server; the editor only needs to know them.
-  const names = new Set<string>();
-  formulaPlugins.clear();
+  formulas.clear();
+  // Of two with the same name, the first: the server refused the other.
   for (const p of plugins) for (const f of p.formulaFunctions) {
-    names.add(f.name);
-    if (formulaStubs.has(f.name)) {
-      formulaPlugins.set(f.name.toLowerCase(), p.id);
-      continue;
-    }
-    try {
-      const run = () => {
-        throw new FormulaError(t("formula.error.serverOnly", { name: f.name }));
-      };
-      formulaStubs.set(f.name, registerFormulaFunction(f.name, { min: f.min, max: f.max, help: f.help, run }));
-      formulaPlugins.set(f.name.toLowerCase(), p.id);
-    } catch {
-      // Same name as a built-in function: the server refused it too.
-    }
+    const name = f.name.toLowerCase();
+    if (!formulas.has(name)) formulas.set(name, { ...f, pluginId: p.id });
   }
-  for (const [name, remove] of formulaStubs) if (!names.has(name)) (remove(), formulaStubs.delete(name));
 }
 
 function loadClients(plugins: ClientPluginInfo[]) {

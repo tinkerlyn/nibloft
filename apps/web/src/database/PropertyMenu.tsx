@@ -1,4 +1,4 @@
-import { useContext, useRef, useState } from "react";
+import { useContext, useRef, useState, type ComponentProps } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRightLeft, EyeOff, Plus, Trash2, X } from "lucide-react";
 import {
@@ -40,9 +40,19 @@ import { ButtonEditor } from "../buttons/ButtonEditor";
 import { OfferBy, OfferedFor } from "./OptionConditions";
 import { newOption, statusGroupLabel } from "./OptionPicker";
 import { sideBySide } from "./offers";
-import { capturePluginAccess, formulaPluginId, pluginAvailableInWorkspace, useAppPluginsVersion } from "../plugins/registry";
+import { capturePluginAccess, pluginAvailableInWorkspace, pluginFormulas, useAppPluginsVersion } from "../plugins/registry";
 import { DatabasePluginWorkspace } from "../plugins/resourceScope";
-import { NumberPer } from "../components/LateDialogs";
+import NumberPer from "./NumberPer";
+import { Popover } from "./Popover";
+
+/** The settings of a column under its header. Loaded with the dialogs (dialogs.ts): the code that reads formulas is large. */
+export function ColumnMenu({ anchor, onClose, ...menu }: { anchor: HTMLElement; onClose: () => void } & ComponentProps<typeof PropertyMenu>) {
+  return (
+    <Popover anchor={anchor} onClose={onClose} width={menu.prop.type === "formula" ? 420 : 260}>
+      <PropertyMenu key={menu.prop.id} {...menu} />
+    </Popover>
+  );
+}
 
 /** Settings of a column: name, type, type options, hide, delete. */
 export function PropertyMenu({
@@ -505,6 +515,7 @@ function RollupSettings({
 }
 
 const FORMATS = ["number", "currency", "percent"] as const;
+const builtIn = new Set(Object.keys(FUNCTIONS).map((name) => name.toLowerCase()));
 
 /** Problem in a formula as typed, checked in the browser before saving. */
 function formulaProblem(expression: string, properties: DatabaseProperty[], functions: FormulaFunctionRegistry): string | null {
@@ -537,13 +548,16 @@ function FormulaEditor({
   const area = useRef<HTMLTextAreaElement>(null);
   const workspaceId = useContext(DatabasePluginWorkspace);
   useAppPluginsVersion();
+  // Those of the app itself come first: the server refuses a plugin's of the same name.
+  const added = pluginFormulas().filter((f) => !builtIn.has(f.name.toLowerCase()));
   const functions: FormulaFunctionRegistry = (name) => {
-    const pluginId = formulaPluginId(name);
-    if (!pluginId) return undefined;
-    if (!pluginAvailableInWorkspace(pluginId, workspaceId, databaseId)) throw new FormulaError(t("policy.pluginsOff"));
-    const canonical = Object.keys(FUNCTIONS).find((key) => key.toLowerCase() === name.toLowerCase());
-    const spec = canonical ? FUNCTIONS[canonical] : undefined;
-    return canonical && spec ? { name: canonical, spec } : undefined;
+    const spec = added.find((f) => f.name.toLowerCase() === name.toLowerCase());
+    if (!spec) return undefined;
+    if (!pluginAvailableInWorkspace(spec.pluginId, workspaceId, databaseId)) throw new FormulaError(t("policy.pluginsOff"));
+    const run = () => {
+      throw new FormulaError(t("formula.error.serverOnly", { name: spec.name }));
+    };
+    return { name: spec.name, spec: { ...spec, run } };
   };
   const problem = formulaProblem(expression, properties, functions);
   const save = () => {
@@ -613,8 +627,7 @@ function FormulaEditor({
       {help && (
         <ul className="max-h-48 space-y-1 overflow-y-auto rounded border border-neutral-200 p-2 text-xs dark:border-neutral-700">
           <li className="text-neutral-500">{t("formula.operators")}</li>
-          {Object.entries(FUNCTIONS).map(([name, f]) => {
-            const pluginId = formulaPluginId(name);
+          {[...Object.entries(FUNCTIONS).map(([name, { help }]) => ({ name, help, pluginId: undefined })), ...added].map(({ name, help, pluginId }) => {
             const allowed = pluginId ? capturePluginAccess(pluginId, workspaceId, databaseId) : () => true;
             if (!allowed()) return null;
             return (
@@ -626,7 +639,7 @@ function FormulaEditor({
                   }}
                   className="text-left font-mono hover:underline"
                 >
-                  {f.help}
+                  {help}
                 </button>
               </li>
             );

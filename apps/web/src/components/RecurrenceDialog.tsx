@@ -4,7 +4,7 @@ import { AlertCircle, Repeat } from "lucide-react";
 import { intlLocale, t, weekdayName, type PageDetail, type Recurrence, type RecurrenceRule } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useDatabase } from "../database/hooks";
-import { PagePicker } from "../buttons/ButtonEditor";
+import { PagePicker } from "../buttons/ColumnValues";
 import { Button, CancelButton, Modal, Select } from "./ui";
 
 export const recurrenceKey = (templateId: string) => ["recurrence", templateId] as const;

@@ -3,6 +3,8 @@ import type { Plugin } from "vite";
 /** Not the icons: which ones there are changes with the app's own code. */
 const isLibrary = (id: string) => id.includes("/node_modules/") && !id.includes("/node_modules/lucide-react/");
 
+const SHARED_INDEX = /\/packages\/shared\/src\/index\.ts$/;
+
 /**
  * Keeps the files a visit starts with few. Left alone, every bit of code that two screens share becomes a file of its
  * own: some twenty for the signed-in app, most of them under 2 kB. Without HTTP/2 a browser fetches six at a time, and
@@ -18,7 +20,11 @@ export function fewFiles(): Plugin {
     buildEnd() {
       const needs = (file: string) => {
         const found = new Set([...this.getModuleIds()].filter((id) => id.endsWith(file)));
-        for (const id of found) for (const needed of this.getModuleInfo(id)?.importedIds ?? []) found.add(needed);
+        for (const id of found) {
+          // It imports all of the package. What a part uses of that comes along with the modules that use it.
+          if (SHARED_INDEX.test(id)) continue;
+          for (const needed of this.getModuleInfo(id)?.importedIds ?? []) found.add(needed);
+        }
         return found;
       };
       publicPage = needs("/apps/web/src/pages/PublicPage.tsx");
@@ -27,6 +33,9 @@ export function fewFiles(): Plugin {
     config: () => ({
       build: {
         rolldownOptions: {
+          // Without this, whoever imports one thing of packages/shared starts with all of it. Its modules only define
+          // things, but for one that translates Zod's own messages (i18n/zod.ts), which the web app never shows.
+          treeshake: { moduleSideEffects: [{ test: /\/packages\/shared\/src\//, sideEffects: false }] },
           output: {
             // Each takes the dependencies of its modules along, so what the app starts with has to be taken first.
             // Never with `includeDependenciesRecursively: false`: that builds, but the editor then fails to start.
