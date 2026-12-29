@@ -422,8 +422,13 @@ a partial reader gets depends on the row* (C28.2): a column limited to another p
 value in it, and an option that a condition names for a row that uses it. Never keep the document of one row for another.
 
 **In the browser.** `GET /api/databases/:id` carries the document beside the database, as `presentation`. Otherwise the
-first row opened from a table would wait for another request (31 ms more on a connection with a delay of 50 ms). A row
-opened by its address asks for it at the same time as for its cells, which costs nothing. The event
+first row opened from a table would wait for another request (31 ms more on a connection with a delay of 50 ms). The page
+of a row, `GET /api/pages/:id`, carries it beside the page in the same way (what this person gets of it, and nothing when
+they aren't told the database): the layout decides what stands above the title, so a row opened by its address has its own
+header from the first moment. Its cells come later. Until then, an arranged page leaves out what stands under the title,
+the text too, and all of itself where only the cells tell which layout it has or whether its side column is empty
+(`waits` in `apps/web/src/database/rowPage.tsx`): nothing moves once it was shown. A row without an arrangement waits for
+nothing. The event
 `{ type: "presentation", pageId, databaseId }` tells of a change; a partial reader gets it, with the id of a row they can
 read, only when their part changed. Whole readers have one document for each database (`presentationKey`); a part
 (`version: null`) is kept by row and never shown on another (`apps/web/src/database/presentation.ts`).

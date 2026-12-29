@@ -237,7 +237,7 @@ it("leaves pages that are no rows alone", async () => {
 const seen = () => {
   const nodes = shown.all();
   const isVeiled = (node: TinyNode) => {
-    for (let at: TinyNode | null = node; at; at = at.parentNode as TinyNode | null) if (/\bopacity-0\b/.test(at.attributes.class ?? "")) return true;
+    for (let at: TinyNode | null = node; at; at = at.parentNode as TinyNode | null) if (/\bnt-waits\b/.test(at.attributes.class ?? "")) return true;
     return false;
   };
   const veiled = nodes.filter(
@@ -280,6 +280,22 @@ describe("opened by its address, with nothing known", () => {
     const kind = { id: "kind", name: "kind", type: "select", config: {}, position: 9 } as DatabaseProperty;
     await answer(row, { ...cells({ kind: "task" }), properties: [...properties, kind] });
     expect(seen()).toEqual(["cover", "icon", "TITLE", ...[...ids, "kind"].map((id) => `main ${id}`), "TEXT", "backlinks"]);
+  });
+
+  it("shows nothing before the cells where they decide whether there is a side column, which makes the page wider", async () => {
+    await visit();
+    const document = arranged();
+    for (const item of (document.layouts[0]!.tabs[0]!.side[0] as unknown as { items: { show: string }[] }).items) item.show = "filled";
+    await answer("/pages/p", { page: detail, presentation: { version: 4, document } });
+    expect(seen()).toEqual([]);
+    await answer(row, cells({ due: "x" }));
+    expect(seen()).toEqual(["cover", "icon beside", "TITLE", "main state", "TEXT", "backlinks", "side due"]);
+  });
+
+  it("shows the text at once for a row that hides its properties", async () => {
+    await visit();
+    await answer("/pages/p", { page: { ...detail, propertiesView: "hidden" }, presentation: { version: 4, document: arranged() } });
+    expect(seen()).toEqual(["cover", "icon beside", "TITLE", "TEXT", "backlinks"]);
   });
 
   it("waits for nothing without an arrangement", async () => {

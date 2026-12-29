@@ -2,7 +2,8 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { atLeast, cellHasValue, type DatabaseData, type DatabaseProperty, type PropertiesView } from "@nibloft/shared";
 import { isLinkColumn } from "@nibloft/shared/link-kinds";
-import { arrangePage, resolveLayout, type PageArrangement } from "@nibloft/shared/page-arrangement";
+import { arrangePage, isPropertiesSection, resolveLayout, type PageArrangement } from "@nibloft/shared/page-arrangement";
+import { conditionOf } from "@nibloft/shared/show-when";
 import type { PresentationDocument, PresentationLayout } from "@nibloft/shared/presentation";
 import { api } from "../lib/api";
 import { isLost } from "../lib/busy-read";
@@ -54,6 +55,16 @@ export function useRowPage(databaseId: string | null, rowId: string, { locked = 
   // Without conditions, the layout is the same for all rows.
   const depends = !!document?.layouts.some(({ when }) => when);
   const layout = data ? resolveLayout(document, data.properties, data.row.values) : depends ? null : resolveLayout(document, [], {});
+  const side = layout?.tabs.flatMap((tab) => tab.side) ?? [];
+  const sideKnown =
+    !side.length ||
+    (view === "all" &&
+      side.some(
+        (section) =>
+          isPropertiesSection(section) &&
+          !section.when &&
+          section.items.some(({ propertyId, show }) => show === "always" && !conditionOf(document!, propertyId)),
+      ));
   const [held, setHeld] = useState<{ document: PresentationDocument | null | undefined; layout: PresentationLayout | null }>({ document, layout });
   if ((held.document !== document || held.layout !== layout) && !(busy && held.document !== undefined)) setHeld({ document, layout });
   // For this visit of the page: another row starts without the hidden ones.
@@ -103,9 +114,10 @@ export function useRowPage(databaseId: string | null, rowId: string, { locked = 
     known: held.document !== undefined,
     /**
      * What an arranged page doesn't show yet, so that nothing on it moves: what stands under the title while its cells are on
-     * their way, or all of the page while they also decide which layout it has.
+     * their way, or all of the page while they also decide which layout it has, or
+     * whether anything stands in its side column (the page is wider with one).
      */
-    waits: !waiting ? null : depends ? ("page" as const) : view === "hidden" ? null : ("properties" as const),
+    waits: !waiting ? null : depends || (view !== "hidden" && !sideKnown) ? ("page" as const) : view === "hidden" ? null : ("properties" as const),
     /** The layout in use. Null: the standard page. */
     layout: held.layout,
     /** Null: no arrangement, one list. */

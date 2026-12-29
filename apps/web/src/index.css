@@ -49,6 +49,11 @@ body {
   }
 }
 
+/* What of an arranged row waits for its cells (database/rowPage.tsx). Transparent and not hidden: the title can have the focus. */
+.nt-waits {
+  opacity: 0;
+}
+
 /* A row's page with a side column (components/LayoutSlots.tsx): beside the main one where the pane is wide enough for both and
    something stands in it. Else it follows the main column, as on paper. The main column keeps its usual width, so the page
    grows by the side column and the gap. Three rows: what is above the text, the text, and what is below it, which takes the rest
@@ -60,7 +65,7 @@ body {
       grid-template: auto auto 1fr / minmax(0, 1fr) 18rem;
       column-gap: 3rem;
     }
-    .nt-columns-page:not(.max-w-none):has(> .nt-columns > [data-layout-column="side"] > :not(:empty)) {
+    .nt-columns-page:not(.max-w-none):has(> .nt-columns.nt-waits, > .nt-columns > [data-layout-column="side"] > :not(:empty)) {
       max-width: 69rem;
     }
     .nt-columns > * {

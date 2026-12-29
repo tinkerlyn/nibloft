@@ -1,5 +1,5 @@
 import { documentPalette } from "@nibloft/shared";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { headerOf } from "@nibloft/shared/page-arrangement";
@@ -232,15 +232,6 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
     observer.observe(el);
     return () => observer.disconnect();
   }, [databaseId]);
-  useEffect(() => {
-    const el = titleRef.current;
-    if (el) {
-      el.style.height = "auto";
-      el.style.height = `${el.scrollHeight}px`;
-    }
-    // Again when its font size changes with the pane's width.
-  }, [title, narrow, titleWidth]);
-
   async function save(patch: {
     title?: string;
     icon?: string | null;
@@ -316,6 +307,14 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
 
   // How the database arranges the pages of its rows. For other pages, and where that can't be known, as the standard page.
   const row = useRowPage(databaseId, page.id, { locked: page.locked, view: page.propertiesView });
+  useLayoutEffect(() => {
+    const el = titleRef.current;
+    if (el) {
+      el.style.height = "auto";
+      el.style.height = `${el.scrollHeight}px`;
+    }
+    // Again when its font size changes with the pane's width, and before the page is shown that waited for its layout.
+  }, [title, narrow, titleWidth, row.waits]);
   const header = headerOf(row.layout);
   const layout = documentLayout(row.layout);
   const cover = header.cover && row.waits !== "page" ? page.cover : null;
@@ -398,8 +397,8 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
       </header>
 
       {cover && <PageCover pageId={page.id} cover={cover} position={page.coverPosition} credit={page.coverCredit} editable={canEdit} onChange={save} />}
-      {/* Transparent and not hidden: an untitled row takes the focus meanwhile. */}
-      <div className={`${pageColumnClass({ ...page, cover, side: hasSideColumn(layout) })}${row.waits === "page" ? " opacity-0" : ""}`}>
+      {/* As wide as it will be with a side column (index.css), which moves the title. */}
+      <div className={`${pageColumnClass({ ...page, cover, side: hasSideColumn(layout) })}${row.waits === "page" ? " nt-waits" : ""}`}>
         <div className="flex flex-wrap items-end gap-1">
           {!page.home && header.icon !== "none" && !iconBeside && <IconPicker icon={page.icon} editable={canEdit} onChange={(icon) => save({ icon })} />}
           {canEdit && !page.cover && header.cover && <AddCoverButton pageId={page.id} onChange={save} />}
@@ -437,7 +436,7 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
         {page.template && !row.waits && <TemplateBanner page={page} canEdit={canEdit} />}
         <LayoutSlots
           layout={layout}
-          className={row.waits ? "opacity-0" : undefined}
+          className={row.waits ? "nt-waits" : undefined}
           parts={{ properties, links: properties, backlinks: page.home ? undefined : () => <Backlinks pageId={page.id} /> }}
           text={
             <>
