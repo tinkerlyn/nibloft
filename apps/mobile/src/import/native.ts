@@ -40,7 +40,10 @@ type ImportRuntime = {
   countUnfinished(): Promise<number>;
 };
 
-async function open(identity: AccountIdentity, engine: SyncEngine): Promise<ImportRuntime> {
+/** Loads the rows of a database again, for the tables that show it. */
+type RefreshDatabase = (databaseId: string) => Promise<unknown>;
+
+async function open(identity: AccountIdentity, engine: SyncEngine, refreshDatabase?: RefreshDatabase): Promise<ImportRuntime> {
   const journal = new ImportJournal(expoReplicaFiles, await directory(identity), accountKey(identity));
   const read = async (id: string, file: Source) => {
     const result = await connectionKeychain.readImportCsv(journal.directory(id), maxCsvBytes, file.size, file.hash ?? "");
@@ -54,9 +57,10 @@ async function open(identity: AccountIdentity, engine: SyncEngine): Promise<Impo
     submit: (...upload) => api.submit(...upload).finally(() => storageChanged(identity)),
     context: engine.onlineWriteContext,
     // Also called once a job or its undo has finished.
-    refresh: () => {
+    refresh: async (databaseId) => {
       storageChanged(identity);
-      return engine.sync();
+      const { phase } = await engine.sync();
+      if (databaseId && phase === "idle") await refreshDatabase?.(databaseId);
     },
     now: Date.now,
     key: (time) => uuid7(randomUUID(), time),
@@ -103,13 +107,13 @@ async function open(identity: AccountIdentity, engine: SyncEngine): Promise<Impo
   };
 }
 
-export function openImports(identity: AccountIdentity, engine: SyncEngine) {
+export function openImports(identity: AccountIdentity, engine: SyncEngine, refreshDatabase?: RefreshDatabase) {
   const key = accountKey(identity);
   const state = engine.getSnapshot();
   if (state.phase === "paused" && state.reason === "account_recovery") return Promise.reject(new Error("The import account has ended."));
   let runtime = active.get(key);
   if (!runtime) {
-    runtime = open(identity, engine).catch((error: unknown) => {
+    runtime = open(identity, engine, refreshDatabase).catch((error: unknown) => {
       active.delete(key);
       throw error;
     });

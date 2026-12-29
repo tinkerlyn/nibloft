@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { AppState } from "react-native";
 import { accountKey, type AccountConnection, type ServerProfile } from "../connection/types";
 import type { PageTree, SyncEngine } from "../sync";
+import { openAccountDatabaseModel } from "../sync/native";
 import { importOptions, sameDestination, type Destination } from "./destinations";
 import { openImports } from "./native";
 
@@ -29,7 +30,8 @@ export function useImports(
   useEffect(() => {
     let current = true;
     if (capability && engine) {
-      void openImports(account.identity, engine)
+      const { identity } = account;
+      void openImports(identity, engine, async (databaseId) => (await openAccountDatabaseModel(identity)).refreshForViewing({ databaseId }))
         .then((runtime) => {
           if (current) setOpened({ key, engine, runtime });
         })

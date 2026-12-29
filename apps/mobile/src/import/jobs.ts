@@ -83,7 +83,8 @@ type Journal = {
 
 type Operations = {
   context(): Promise<WriteContext | undefined>;
-  refresh(): Promise<unknown>;
+  /** With the database a CSV went into: its rows too. */
+  refresh(databaseId?: string): Promise<unknown>;
   submit(
     record: ImportRecord,
     signal: AbortSignal,
@@ -284,7 +285,7 @@ export class ImportJobs {
           const cleared = { ...record, reason: undefined, retryAt: undefined, retries: undefined, retryPaused: undefined };
           if ("csv" in answer) {
             await this.finish({ ...cleared, state: "done", csv: answer.csv });
-            this.refreshCatalog();
+            this.refreshCatalog(record.destination.databaseId);
           } else {
             await this.save({ ...cleared, state: "processing", job: answer.job, retryAt: this.api.now() + 1_500 });
           }
@@ -314,8 +315,8 @@ export class ImportJobs {
     }
   }
 
-  private refreshCatalog() {
-    void this.api.refresh().catch(() => undefined);
+  private refreshCatalog(databaseId?: string) {
+    void this.api.refresh(databaseId).catch(() => undefined);
   }
 
   private async refused(record: ImportRecord, error: unknown, signal: AbortSignal) {
