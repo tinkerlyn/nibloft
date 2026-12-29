@@ -30,7 +30,9 @@ export function PinnedProperties({ row }: { row: RowPage }) {
                 </div>
               )}
               {/* Room to type in, also where the value is short. */}
-              <div className="max-w-72 min-w-8 has-[input:not([type=checkbox])]:w-56">{row.cell(property)}</div>
+              <div className={property.type === "checkbox" ? "self-center pl-2" : "max-w-72 min-w-8 has-[input:not([type=checkbox])]:w-56"}>
+                {row.cell(property)}
+              </div>
             </div>
           );
         })}
