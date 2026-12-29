@@ -396,7 +396,7 @@ export function columnTools({ tool, call }: ToolKit) {
         await call("PATCH", `${databasePath(databaseId)}/properties/${encodeURIComponent(prop.id)}`, {
           ...(name ? { name } : {}),
           ...(retyped ? { type } : {}),
-          ...(set ? { config } : {}),
+          ...(set ? { config, ...(config.options && { optionsBefore: prop.config.options ?? [] }) } : {}),
         });
       });
       return json(await describeColumn(call, databaseId, prop.id));
@@ -472,7 +472,7 @@ export function columnTools({ tool, call }: ToolKit) {
           const first = order.map((name) => option(name));
           options = [...new Set([...first, ...options])];
         }
-        await call("PATCH", `${databasePath(databaseId)}/properties/${encodeURIComponent(prop.id)}`, { config: { ...prop.config, options } });
+        await call("PATCH", `${databasePath(databaseId)}/properties/${encodeURIComponent(prop.id)}`, { config: { ...prop.config, options }, optionsBefore: prop.config.options ?? [] });
       });
       return json(await describeColumn(call, databaseId, prop.id));
     },

@@ -116,6 +116,30 @@ export function readableOptions(
   return columns.some((column, at) => column !== properties[at]) ? columns : properties;
 }
 
+/** What somebody says they had of an option when they made the list they save. */
+export type OptionBefore = Pick<OptionInput, "id" | "when">;
+
+/**
+ * A list of options made from an older one, `had`: what they are sent by now and hadn't then counts as not sent, so that
+ * saving takes away nothing that they never saw. A condition they had and left alone is no change to the one there is now.
+ * `had` is their word, and only ever takes from what they are sent.
+ */
+export function fromOlderOptions(sent: readonly SelectOption[], saved: readonly OptionInput[], had: readonly OptionBefore[]) {
+  const older = new Map(had.map((option) => [option.id, option]));
+  return {
+    sent: sent.flatMap(({ when, ...option }): SelectOption[] => {
+      const was = older.get(option.id);
+      if (!was) return [];
+      const isAnyOf = when && was.when?.propertyId === when.propertyId ? when.isAnyOf.filter((id) => was.when!.isAnyOf.includes(id)) : [];
+      return [{ ...option, ...(when && isAnyOf.length && { when: { ...when, isAnyOf } }) }];
+    }),
+    saved: saved.map(({ when, ...option }): OptionInput => {
+      const untouched = !when ? when === undefined : sameCondition(older.get(option.id)?.when, when);
+      return untouched ? option : { ...option, when };
+    }),
+  };
+}
+
 /**
  * Options as somebody saved them who was sent `sent` of the `stored` ones: what they weren't told of stays. An option they
  * didn't get stays as it is, in its place. One saved without a condition, or with the one they got, keeps the one it has, and
@@ -142,7 +166,7 @@ export function withUnsentOptions(stored: readonly SelectOption[], sent: readonl
   for (const option of stored) {
     const at = list.findIndex(({ id }) => id === option.id);
     if (at >= 0) next = at + 1;
-    else if (option.when && !got.get(option.id)?.when) list.splice(next++, 0, option);
+    else if (!got.has(option.id) || (option.when && !got.get(option.id)!.when)) list.splice(next++, 0, option);
   }
   return list;
 }

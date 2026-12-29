@@ -509,6 +509,17 @@ export const updatePropertyInput = z.object({
   position: z.number().int().min(0).optional(),
 });
 
+/**
+ * The same as the web and the API send it. `optionsBefore`: the options as they were when the list in `config` was made from
+ * them. Only those can be deleted by leaving them out: others may have been shared with this person since.
+ */
+export const savePropertyInput = updatePropertyInput.extend({
+  optionsBefore: z
+    .array(z.object({ id: selectOptionSchema.shape.id, when: showWhenSchema.nullish() }))
+    .max(500)
+    .optional(),
+});
+
 export const rowInput = z.object({
   title: z.string().max(500).optional(),
   values: z.record(z.string(), z.unknown()).default({}),

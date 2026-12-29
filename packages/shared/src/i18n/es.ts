@@ -1678,6 +1678,7 @@ export const es: Catalogue = {
   "error.presentationReference": "La disposición menciona algo que no existe en esta base de datos. Vuelve a cargarla y elige de nuevo.",
   "error.unknownPlace": "La fila junto a la que colocarla ya no está.",
   "error.optionCondition": "Las opciones mencionan algo que no existe en esta base de datos o dependen unas de otras en círculo. Vuelve a cargar la página y elige de nuevo.",
+  "error.optionsChanged": "Las opciones de esta columna han cambiado desde que las cargaste. Vuelve a cargar la página y haz el cambio de nuevo.",
   "error.unknownProperty": "Columna desconocida.",
   "error.unknownRow": "Fila desconocida para «{name}».",
   "error.unknownSetting": "Ajuste desconocido: {key}.",

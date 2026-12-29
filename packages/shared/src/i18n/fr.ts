@@ -1680,6 +1680,7 @@ export const fr: Messages = {
   "error.presentationReference": "La disposition mentionne un élément absent de cette base de données. Rechargez-la et choisissez à nouveau.",
   "error.unknownPlace": "La ligne à côté de laquelle la placer n’est plus là.",
   "error.optionCondition": "Les options mentionnent un élément absent de cette base de données ou dépendent les unes des autres en boucle. Rechargez la page et choisissez à nouveau.",
+  "error.optionsChanged": "Les options de cette colonne ont changé depuis que vous les avez chargées. Rechargez la page et refaites votre modification.",
   "error.unknownProperty": "Colonne inconnue.",
   "error.unknownRow": "Ligne inconnue pour « {name} ».",
   "error.unknownSetting": "Réglage inconnu : {key}.",

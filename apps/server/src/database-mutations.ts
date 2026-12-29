@@ -22,6 +22,7 @@ import {
   type updatePropertyInput,
   type updateViewInput,
 } from "@nibloft/shared";
+import type { OptionBefore } from "@nibloft/shared/narrow-database";
 import { withStoredMeaning } from "@nibloft/shared/property-meanings";
 import { and, eq, max } from "drizzle-orm";
 import type { z } from "zod";
@@ -34,7 +35,7 @@ import { addKeys, clearNumbers, settleKeys } from "./item-keys.js";
 import { releaseKeyColumn } from "./numbering.js";
 import { tidying } from "./row-changes.js";
 import { assertUnlocked } from "./locks.js";
-import { optionsToStore, settleOptions } from "./option-conditions.js";
+import { optionsToStore, releaseOldLimits, settleOptions } from "./option-conditions.js";
 import { requirePageRole } from "./permissions.js";
 import { requirePluginRequestPage, requirePlugins } from "./plugin-policy.js";
 import { workspaceScope } from "./policy.js";
@@ -117,6 +118,7 @@ export function createDatabaseProperty(
       .where(eq(databaseProperties.databaseId, databaseId))
       .get()?.max ?? -1) + 1;
   db.transaction((tx) => {
+    releaseOldLimits(tx, databaseId, id);
     tx.insert(databaseProperties)
       .values({
         id,
@@ -150,10 +152,11 @@ export function writePropertyDefinition(db: DbLike, id: string, changes: Partial
 
 /**
  * Filters name options by id. When the column's cells become the options' names, so do the values of its filters, in
- * every view: "is not Draft" would otherwise be true of the rows it leaves out.
+ * every view: "is not Draft" would otherwise be true of the rows it leaves out. One with a condition that no row has stays an
+ * id: no cell gets its name, and those who aren't sent the option would read it here.
  */
-function nameFilteredOptions(db: DbLike, databaseId: string, prop: DatabaseProperty) {
-  const names = new Map(prop.config.options?.map((o) => [o.id, o.name]));
+function nameFilteredOptions(db: DbLike, databaseId: string, prop: DatabaseProperty, used: ReadonlySet<unknown>) {
+  const names = new Map(prop.config.options?.flatMap((o) => (!o.when || used.has(o.id) ? [[o.id, o.name] as const] : [])));
   const named = (f: ViewFilter): ViewFilter => ({ ...f, ...(f.propertyId === prop.id && { value: names.get(String(f.value)) ?? f.value }) });
   for (const { id, config } of db.select({ id: databaseViews.id, config: databaseViews.config }).from(databaseViews).where(eq(databaseViews.databaseId, databaseId)).all()) {
     const { filters, simpleFilters } = config as ViewConfig;
@@ -163,7 +166,7 @@ function nameFilteredOptions(db: DbLike, databaseId: string, prop: DatabasePrope
   }
 }
 
-export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: string, propertyId: string, input: z.infer<typeof updatePropertyInput>) {
+export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: string, propertyId: string, input: z.infer<typeof updatePropertyInput>, optionsBefore?: readonly OptionBefore[]) {
   requireDatabase(db, userId, databaseId, "editor", { structure: true });
   const properties = listProperties(db, databaseId);
   const prop = properties.find((p) => p.id === propertyId);
@@ -192,7 +195,7 @@ export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: s
   const { options: saved, ...settings } = input.config ?? {};
   // Between columns with options, the options there are carry over with the type.
   const own = saved && !(input.type && input.type !== prop.type && hasOptions(prop.type));
-  const options = own ? optionsToStore(db, userId, databaseId, properties, prop, saved) : undefined;
+  const options = own ? optionsToStore(db, userId, databaseId, properties, prop, saved, optionsBefore) : undefined;
   // What a column means has a way of its own (`setPropertyMeaning`), and ends with its type.
   const config: PropertyConfig | undefined =
     input.config && withStoredMeaning({ ...settings, ...(options && { options }) }, input.type && input.type !== prop.type ? undefined : prop.config);
@@ -240,7 +243,7 @@ export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: s
       if (target === "unique_id") clearNumbers(tx, databaseId, prop.id);
       set.type = target;
       set.config = converted;
-      if (hasOptions(prop.type) && !hasOptions(target)) nameFilteredOptions(tx, databaseId, prop);
+      if (hasOptions(prop.type) && !hasOptions(target)) nameFilteredOptions(tx, databaseId, prop, new Set(former.flatMap(({ values }) => values[prop.id] as string | string[] | null)));
     } else if (config) {
       set.config = options ? { ...config, options: normalizeOptions(prop.type, options) } : config;
       // Removing select options clears the cells that used them.

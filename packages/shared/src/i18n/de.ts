@@ -1684,6 +1684,7 @@ export const de: Catalogue = {
   "error.presentationReference": "Die Anordnung nennt etwas, das es in dieser Datenbank nicht gibt. Lade sie neu und wähle noch einmal.",
   "error.unknownPlace": "Die Zeile, neben die sie kommen soll, ist nicht mehr da.",
   "error.optionCondition": "Die Optionen nennen etwas, das es in dieser Datenbank nicht gibt, oder hängen im Kreis voneinander ab. Lade die Seite neu und wähle noch einmal.",
+  "error.optionsChanged": "Die Optionen dieser Spalte haben sich geändert, seit du sie geladen hast. Lade die Seite neu und mach deine Änderung noch einmal.",
   "error.unknownProperty": "Unbekannte Spalte.",
   "error.unknownRow": "Unbekannte Zeile für „{name}“.",
   "error.unknownSetting": "Unbekannte Einstellung: {key}.",

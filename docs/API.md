@@ -240,6 +240,11 @@ is left out, or comes without `when` where a row has it; it stays when you save 
 the column or the project that `when` names was deleted; when nobody can tell any more whom it was for, owners of the space get
 the option.
 
+To delete an option that has a `when`, or take a value out of one, send the options as you read them along:
+`{ "config": { "options": [ … ] }, "optionsBefore": [ { "id": "draft", "when": { … } }, … ] }` (whole options are fine). Only options in
+`optionsBefore` are deleted when they are missing from the list: you may be sent more by now than when you read them. Without it the
+answer is `409 options_changed`, and nothing changes.
+
 `when` is what people choose from. Cells take any option, whatever it is offered for. Where several options have the name
 you write, the one offered in that row is taken; in a filter, the one offered for the other filters, else the first. Use the id to be exact. A new
 row without a status starts with the first option offered of the category "To do", if the column has any `when`; send

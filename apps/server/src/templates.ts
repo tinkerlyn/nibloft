@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { eq, inArray, or, sql } from "drizzle-orm";
 import * as Y from "yjs";
-import { calendarSources, type DatabaseProperty } from "@nibloft/shared";
+import { calendarSources, type DatabaseProperty, type ViewConfig } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { madeInItsScope } from "./db/row-scopes.js";
 import { attachments, databaseProperties, databaseViews, pages } from "./db/schema.js";
@@ -13,6 +13,7 @@ import { copySurface } from "./surface-store.js";
 import { newUnreservedPageId } from "./page-ids.js";
 import { insertFilePageBody } from "./file-pages.js";
 import { notFound } from "./http.js";
+import { canReadAs, readableColumns, readableGroups, toProperty, toViewInfo } from "./databases.js";
 import { copyKeys, settleKeys } from "./item-keys.js";
 import { releaseKeyColumn } from "./numbering.js";
 import { assertUnlocked } from "./locks.js";
@@ -122,6 +123,9 @@ function collectReferences(node: ProseMirrorNode, ids: Set<string>) {
  * Copies a page with everything under it: subpages, databases (columns, views, rows, row templates), content and
  * attached files. Every id inside the copy (pages, columns, views, files) is replaced by the new one, wherever it
  * appears: links between pages, cells, view settings, file links. Links to pages outside the copy are kept.
+ *
+ * Of options that are offered for some rows only, a copy has those its maker is sent (`readableColumns`): nobody could tell
+ * later, in another space, who may know of the others.
  *
  * With `into`, the root's content goes into that existing page (applying a template), and its subpages under it.
  * Returns the id of the copy's root.
@@ -291,8 +295,18 @@ export async function copyTree(
           })
           .run();
       }
+      const canRead = canReadAs(tx, target.userId);
+      const carried = new Map<string, DatabaseProperty>();
+      /** Databases of which options stay behind. */
+      const narrowed = new Map<string, DatabaseProperty[]>();
+      for (const id of databases) {
+        const columns = props.filter((prop) => prop.databaseId === id).map(toProperty);
+        const sent = readableColumns(tx, id, columns, canRead);
+        for (const column of sent) carried.set(column.id, column);
+        if (sent !== columns) narrowed.set(id, columns);
+      }
       for (const prop of props) {
-        const config = { ...(prop.config as Record<string, unknown>) };
+        const config = { ...(carried.get(prop.id)!.config as Record<string, unknown>) };
         // A two-way relation to a database left out of the copy stays one-way.
         if (typeof config.twinPropertyId === "string" && !ids.has(config.twinPropertyId)) config.twinPropertyId = null;
         tx.insert(databaseProperties)
@@ -314,13 +328,15 @@ export async function copyTree(
       for (const v of views) {
         // A linked view's views go with its page: copied with it, left behind when it isn't copied.
         if (v.ownerPageId && !ids.has(v.ownerPageId)) continue;
+        const columns = narrowed.get(v.databaseId);
+        const config = columns ? readableGroups(tx, v.databaseId, columns, [toViewInfo(v)], canRead)[0]!.config : (v.config as ViewConfig);
         tx.insert(databaseViews)
           .values({
             id: ids.get(v.id)!,
             databaseId: ids.get(v.databaseId) ?? v.databaseId,
             name: v.name,
             type: v.type,
-            config: remap(v.config),
+            config: remap({ ...config }),
             position: v.position,
             ownerPageId: v.ownerPageId ? ids.get(v.ownerPageId)! : null,
             ownerBlockId: v.ownerBlockId,

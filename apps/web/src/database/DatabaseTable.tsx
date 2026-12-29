@@ -38,7 +38,7 @@ import { PropertyMenu } from "./PropertyMenu";
 import { PropertyIcon } from "./icons";
 import { Popover } from "./Popover";
 import { formatCalc, numberFormatOf, typeLabel } from "./format";
-import { useActiveView, useDatabase, useDatabaseActions, useDatabaseList } from "./hooks";
+import { changeOf, useActiveView, useDatabase, useDatabaseActions, useDatabaseList } from "./hooks";
 import { ViewBar, type Chrome } from "./ViewBar";
 import { BoardView } from "./BoardView";
 import { RowCards } from "./RowCards";
@@ -330,7 +330,7 @@ export function TableView({
   }
 
   const changeOptions: RowHandlers["changeOptions"] = (prop, change) =>
-    actions!.updateProperty.mutateAsync({ propId: prop.id, config: { ...prop.config, options: change(prop.config.options ?? []) } });
+    actions!.updateProperty.mutateAsync({ propId: prop.id, ...changeOf(prop, { ...prop.config, options: change(prop.config.options ?? []) }) });
 
   const menuProp = menu && data.properties.find((p) => p.id === menu.propId);
   const allSelected = rows.length > 0 && rows.every((r) => selected.has(r.id));
@@ -636,7 +636,7 @@ export function TableView({
             data={data}
             onRename={(name) => actions.updateProperty.mutate({ propId: menuProp.id, name })}
             onChangeType={(type) => actions.updateProperty.mutate({ propId: menuProp.id, type })}
-            onChangeConfig={(config) => actions.updateProperty.mutate({ propId: menuProp.id, config })}
+            onChangeConfig={(config) => actions.updateProperty.mutate({ propId: menuProp.id, ...changeOf(menuProp, config) })}
             onSetMeaning={(change) => actions.setMeaning.mutateAsync({ propId: menuProp.id, ...change })}
             onHide={
               menuProp.type === "title"

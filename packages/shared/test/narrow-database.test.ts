@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DatabaseProperty } from "../src/databases.js";
-import { namedInPart, narrowDatabase, type DatabasePart, type PartReader } from "../src/narrow-database.js";
+import { fromOlderOptions, namedInPart, narrowDatabase, withUnsentOptions, type DatabasePart, type PartReader } from "../src/narrow-database.js";
 import type { PresentationDocument, ShowWhen } from "../src/presentation.js";
 
 type Column = [id: string, type: string, config?: object];
@@ -259,4 +259,35 @@ test("nothing given is changed", () => {
   const before = JSON.stringify([properties, document]);
   narrow({ properties, document, rows: [{ project: ["a"] }], choosing: [{ project: ["a"] }] });
   assert.equal(JSON.stringify([properties, document]), before);
+});
+
+test("a list made from an older one takes away only what its author had", () => {
+  const color = "gray" as const;
+  const one = (id: string, when?: ShowWhen) => ({ id, name: id, color, ...(when && { when }) });
+  const inBoth = { propertyId: "project", isAnyOf: ["a", "b"] };
+  const save = (
+    stored: ReturnType<typeof one>[],
+    had: ReturnType<typeof one>[],
+    given: (ReturnType<typeof one> | { when: null; id: string; name: string; color: "gray" })[],
+  ) => {
+    const { sent, saved } = fromOlderOptions(stored, given, had);
+    return withUnsentOptions(stored, sent, saved);
+  };
+  const now = [one("a", inA), one("b", inB), one("both", inBoth), one("all")];
+  const had = [one("a", inA), one("both", inA), one("all")];
+  // Left alone, what they had stays as it is now, and what they hadn't stays where it is.
+  assert.deepEqual(save(now, had, had), now);
+  assert.deepEqual(save(now, had, had.slice(1)), now.slice(1));
+  assert.deepEqual(save(now, had, []), [one("b", inB)]);
+  // A condition they changed keeps what they didn't know of; taken off, it is gone.
+  assert.deepEqual(
+    save(now, had, [one("a", inA), one("both", { propertyId: "project", isAnyOf: ["c"] }), one("all")])[2],
+    one("both", { propertyId: "project", isAnyOf: ["c", "b"] }),
+  );
+  assert.deepEqual(save(now, had, [one("a", inA), { ...one("both"), when: null }, one("all")])[2], one("both"));
+  // Without any conditions as well: somebody added one meanwhile.
+  assert.deepEqual(save([one("x"), one("new"), one("y")], [one("x"), one("y")], [one("y")]), [one("new"), one("y")]);
+  // Somebody took the condition off, or put one on, since: that stands.
+  assert.deepEqual(save([one("a")], [one("a", inA)], [one("a", inA)]), [one("a")]);
+  assert.deepEqual(save([one("a", inA)], [one("a")], [one("a")]), [one("a", inA)]);
 });

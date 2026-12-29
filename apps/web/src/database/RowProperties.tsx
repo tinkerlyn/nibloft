@@ -8,7 +8,7 @@ import { isLost } from "../lib/busy-read";
 import { isQueuedPageHeld, useOfflineQueue, withQueuedRow } from "../lib/offline";
 import { readMark, readSince } from "../lib/reads";
 import { Cell } from "./Cell";
-import { cellMutation, dbKey, rowFromDatabase, rowKey, rowQuery, useCellEdits, type RowData } from "./hooks";
+import { cellMutation, changeOf, dbKey, rowFromDatabase, rowKey, rowQuery, useCellEdits, type RowData } from "./hooks";
 import { PropertyIcon } from "./icons";
 import { offeredIn, type ChangeOptions } from "./offers";
 import { usePresentation } from "./presentation";
@@ -120,7 +120,7 @@ export function RowProperties({
       const since = readMark();
       const { property } = await api<{ property: DatabaseProperty }>(`/databases/${databaseId}/properties/${prop.id}`, {
         method: "PATCH",
-        body: { config: { ...prop.config, options: change(prop.config.options ?? []) } },
+        body: changeOf(prop, { ...prop.config, options: change(prop.config.options ?? []) }),
       });
       // Views of the database kept from before name the new option too.
       qc.setQueriesData<DatabaseData>(

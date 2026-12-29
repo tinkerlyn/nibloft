@@ -104,6 +104,18 @@ it("asks again for the people and groups one sees when one's access changed", as
   expect(qc.getQueryState(keys.groups)?.isInvalidated).toBe(true);
 });
 
+it("reads databases again when one's access changed: other rows, options and names may be shown", async () => {
+  const qc = new QueryClient();
+  clients.push(qc);
+  const keysOf = [
+    ["database", "db"],
+    ["database-row", "row"],
+  ];
+  for (const key of keysOf) qc.setQueryData(key, {});
+  await refreshGrantAccess(qc);
+  for (const key of keysOf) expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+});
+
 it("clears stale sharing data and prevents an in-flight directory read from restoring it", async () => {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(qc);

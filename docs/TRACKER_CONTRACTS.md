@@ -239,21 +239,40 @@ restored or deleted for good, the related database too, or an option that it dep
   could open it are told.
 - *The column is gone:* each row or person that the condition names is asked about by itself. Who can open the project has the
   option, now offered everywhere; for anybody else it is as before, as if it didn't exist.
-- *Nobody can say any more*, because the column is gone and the project too, or in the trash, or because
-  the database of the projects was deleted for good: only owners of the space get the option, to tidy up. Others get it
-  where a row has it, without its condition.
+- *Nobody can say any more*, because the column is gone and the project was deleted for good, or because the database of the
+  projects was: only owners of the space get the option, to tidy up. For a project in the trash, only those owners who could open
+  it. While it exists, whoever can't open it doesn't get the option, owner of the items' space or not. Others get it where a row
+  has it, without its condition.
 - *A condition on options* can't be asked about once they are gone, so it is settled when they go (`settleOptions`): if one of
   the options it named was offered everywhere, the limit ends; if all were limited themselves, their limit takes its place.
-- *Public pages* get such an option only where a row that is published has it.
+  One on people is detached from its column when that is deleted or gets any other type: what it becomes later has no say.
+- *A new column is never the old one.* A device chooses the ids of its columns. Limits that still name a deleted column of
+  that id are detached first (`releaseOldLimits`).
+- *Filters of a view* that name an option become its name when the column becomes a text, except an option with a condition
+  that no row has: that filter keeps the id, and matches what it matched.
+- *Partial readers lose something:* whoever has one row, and can't read its project, could choose that project's options. Once the
+  column is gone they no longer can.
+- *Public pages* get an option whose limit is still stored only where a row that is published has it. Where the limit ended
+  because an option it named was offered everywhere, they get it like any other.
 - A new row starts with a status that its maker is sent, never with another.
 
-**Copies and files.** Copies replace ids of columns and rows inside the copy; a project outside stays. A CSV has names only.
+**Copies and files.** Copies replace ids of columns and rows inside the copy; a project outside stays. A copy carries only the
+options that its maker is sent (`copyTree`): one that they can't see isn't in it, nor in the order of its groups, and one that a row has comes
+without its condition. Nobody could tell later, in another space, who may know of the rest. A CSV has names only.
 
 **Partial readers** get what the table in [Access to rows](#access-to-rows) says. *Whole readers who can't read every project*
 get the same treatment here (`readableOptions`): of `when`, the values they can read; an option offered for hidden ones
 only when a row has it, and then without `when`. Nothing says that something is missing. When they save the column,
 what they weren't sent stays as it is (`withUnsentOptions`), its place included: the web, the API, MCP and `property.update` of a
 device go through `optionsToStore`. They can't delete or widen such an option.
+
+**Lists from before.** What somebody is sent can grow while they have a list open: a project is shared with them, or comes back
+from the trash. So a save says which options its list was made from, `optionsBefore` (`[{ id, when? }]`, next to `config`), and only
+those can go by being left out; a condition that is as it was then is no change (`fromOlderOptions`). It is the client's word and only ever
+narrows what the save may do. The web and MCP always send it. A device's base revision covers the options as they were sent, so
+an old list is a conflict there. A request without `optionsBefore` can't take away an option the person is sent with
+a condition, nor a value of one: `409 options_changed`. Other options go as in any column, so that the answer says nothing of hidden
+ones.
 
 **Public pages** never get `when`. A view that offers fewer options than the columns sent have says which in `optionGroups`
 (option ids). An option that no row has is sent if the view is filtered to what it is offered for, or if visitors can read

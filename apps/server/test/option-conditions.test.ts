@@ -4,7 +4,7 @@ import { and, eq } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createApiToken } from "../src/api-tokens.js";
-import { databaseProperties, pagePermissions, pages } from "../src/db/schema.js";
+import { databaseProperties, databaseViews, pagePermissions, pages } from "../src/db/schema.js";
 import { Client, inviteUser, makeApp, setupAdmin, usePartialDatabases } from "./helpers.js";
 import { collect, deviceDatabase } from "./mobile-database-fixture.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
@@ -56,7 +56,9 @@ const stored = (id: string) =>
       .where(and(eq(databaseProperties.id, id), eq(databaseProperties.databaseId, items)))
       .get()!.config as DatabaseProperty["config"]
   ).options!;
-const save = (id: string, options: object[], client = owner) => client.patch(at(`/properties/${id}`), { config: { options } });
+/** As the web saves: with the options the list was made from, those they are sent now if nothing else is said. */
+const save = async (id: string, options: object[], client = owner, optionsBefore?: object[]) =>
+  client.patch(at(`/properties/${id}`), { config: { options }, optionsBefore: optionsBefore ?? (await sent(id, client)) });
 const ids = (options: { id: string }[]) => options.map(({ id }) => id);
 const cells = (id: string) => app.db.select().from(pages).where(eq(pages.id, id)).get()!.props as Record<string, unknown>;
 
@@ -97,6 +99,12 @@ beforeEach(async () => {
   share(p.app, "viewer");
   share(p.web, "viewer");
 });
+
+/** A database with its rows, as moving it to another space leaves it. */
+const moveTo = (workspaceId: string, id: string) => {
+  app.db.update(pages).set({ workspaceId, parentId: null }).where(eq(pages.id, id)).run();
+  app.db.update(pages).set({ workspaceId }).where(eq(pages.parentId, id)).run();
+};
 
 const clean = (body: string) => {
   expect(body).not.toContain(SECRET);
@@ -359,36 +367,142 @@ describe("somebody who edits the items, and can't read one of the projects", () 
   });
 
   it("wipes nothing with a command of an iPad", async () => {
-    const headers = bearer((await signInDevice(new Client(app), nina)).access_token);
-    const incarnation = ok(await app.inject({ url: "/api/mobile/v1/catalog/snapshot", headers })).watermark.incarnation;
-    const revision = ok(
-      await app.inject({ url: `/api/mobile/v1/commands/revisions?${new URLSearchParams({ id: c.status, kind: "property", databaseId: items })}`, headers }),
-    );
+    const { revision, update } = await ipad();
     clean(JSON.stringify(revision));
     const before = stored(c.status);
-    const update = async (options: object[], id = uuid()) =>
-      app.inject({
-        method: "POST",
-        url: "/api/mobile/v1/commands",
-        headers,
-        payload: {
-          incarnation,
-          commands: [
-            {
-              id,
-              type: "property.update",
-              payload: { id: c.status, databaseId: items, config: { options } },
-              base: { property: revision.fields.property.revision },
-              dependsOn: [],
-            },
-          ],
-        },
-      });
     const options = (await sent(c.status, nina)).map(({ when: _, ...rest }) => rest);
     const answer = await update([{ ...options[0]!, name: "Online" }, ...options.slice(1)]);
     expect(ok(answer).outcomes[0].outcome, answer.body).toBe("applied");
     clean(answer.body);
     expect(stored(c.status)).toEqual(before.map((one) => (one.id === "idea" ? { ...one, name: "Online" } : one)));
+    // One that they have they can delete.
+    const removed = await (await ipad()).update(options.slice(1), ["property", "cells"]);
+    expect(ok(removed).outcomes[0].outcome, removed.body).toBe("applied");
+    expect(stored(c.status)).toEqual(before.slice(1));
+  });
+});
+
+describe("a list of options from before they could read more", () => {
+  /** What Nina loads first, what happens before she saves, and what must still be there. */
+  const cases: [string, () => Promise<unknown>, () => Promise<unknown>, string[]][] = [
+    [
+      "a project was shared with them",
+      async () => {},
+      async () => app.db.insert(pagePermissions).values({ pageId: p.secret, userId: ninaId, role: "viewer" }).run(),
+      ["mole", "both"],
+    ],
+    [
+      "a project came back from the trash",
+      async () => ok(await owner.delete(`/api/pages/${p.app}`)),
+      async () => ok(await owner.post(`/api/pages/${p.app}/restore`)),
+      ["draft", "both"],
+    ],
+    [
+      "an option of a project they can't read was offered everywhere",
+      async () => {},
+      async () => ok(await save(c.status, [{ ...stored(c.status)[3]!, when: null }, ...stored(c.status).filter(({ id }) => id !== "mole")])),
+      ["mole"],
+    ],
+  ];
+  let used: Record<string, string>;
+  beforeEach(async () => {
+    used = {};
+    for (const id of ["mole", "draft"]) used[id] = await row(items, `Has ${id}`, { [c.project]: [id === "mole" ? p.secret : p.app] });
+    // Written by hand, so that no item shows the option before.
+    app.db
+      .delete(pagePermissions)
+      .where(and(eq(pagePermissions.pageId, p.secret), eq(pagePermissions.userId, ninaId)))
+      .run();
+  });
+  const useThem = () => {
+    for (const [id, item] of Object.entries(used))
+      app.db
+        .update(pages)
+        .set({ props: { ...cells(item), [c.status]: id } })
+        .where(eq(pages.id, item))
+        .run();
+  };
+  const kept = () => {
+    expect(cells(used.mole!)[c.status]).toBe("mole");
+    expect(cells(used.draft!)[c.status]).toBe("draft");
+  };
+  const renamed = (options: SelectOption[]) => options.map((one) => (one.id === "open" ? { ...one, name: "Ready" } : one));
+
+  it.each(cases)("deletes nothing on the web: %s", async (_, before, meanwhile, hidden) => {
+    await before();
+    const had = await sent(c.status, nina);
+    expect(ids(had)).not.toEqual(expect.arrayContaining(hidden));
+    await meanwhile();
+    useThem();
+    const now = stored(c.status);
+    ok(await save(c.status, renamed(had), nina, had));
+    expect(stored(c.status)).toEqual(renamed(now));
+    kept();
+    // What they had they can delete, and what they limited anew keeps what they didn't know of.
+    const both = had.find(({ id }) => id === "both");
+    ok(
+      await save(
+        c.status,
+        had.filter(({ id }) => id !== "live").map((one) => (one === both ? { ...one, when: by(c.project, p.web) } : one)),
+        nina,
+        had,
+      ),
+    );
+    expect(ids(stored(c.status))).toEqual(ids(now).filter((id) => id !== "live"));
+    if (both) expect(stored(c.status).find(({ id }) => id === "both")!.when!.isAnyOf).toEqual([p.web, p.secret]);
+    kept();
+  });
+
+  it("deletes nothing in a column without conditions either", async () => {
+    const had = await sent(c.area, nina);
+    ok(await save(c.area, [...stored(c.area), option("new")]));
+    ok(await save(c.area, had.slice(1), nina, had));
+    expect(ids(stored(c.area))).toEqual(["other", "new"]);
+    // Together with what is kept there would be too many.
+    const many = Array.from({ length: 499 }, (_, i) => option(`o${i}`));
+    expect((await save(c.area, many, nina, [])).statusCode).toBe(400);
+    expect(ids(stored(c.area))).toEqual(["other", "new"]);
+  });
+
+  it.each(cases.slice(0, 2))("asks a script that doesn't say what it had to load them again: %s", async (_, before, meanwhile) => {
+    await before();
+    const had = await sent(c.status, nina);
+    await meanwhile();
+    useThem();
+    const now = stored(c.status);
+    const answer = await nina.patch(at(`/properties/${c.status}`), { config: { options: renamed(had) } });
+    expect([answer.statusCode, answer.json().error]).toEqual([409, "options_changed"]);
+    expect(stored(c.status)).toEqual(now);
+    kept();
+    // Nothing is missing from a new one.
+    ok(await nina.patch(at(`/properties/${c.status}`), { config: { options: renamed(await sent(c.status, nina)) } }));
+    expect(stored(c.status)).toEqual(renamed(now));
+  });
+
+  it("tells a script nothing of hidden options: the others are deleted as in any column", async () => {
+    ok(await save(c.labels, [option("bug"), option("seo", null), option("dig", by(c.project, p.secret), undefined, `${SECRET} label`)]));
+    ok(await nina.patch(at(`/properties/${c.labels}`), { config: { options: [option("bug")] } }));
+    expect(ids(stored(c.labels))).toEqual(["bug", "dig"]);
+  });
+
+  it("says nothing of what they claim to have had and weren't sent", async () => {
+    const before = stored(c.status);
+    const had = await sent(c.status, nina);
+    clean((await save(c.status, had, nina, [...before, option("made up")])).body);
+    expect(stored(c.status)).toEqual(before);
+  });
+
+  it.each(cases)("is a conflict for an iPad: %s", async (_, before, meanwhile) => {
+    await before();
+    const had = await sent(c.status, nina);
+    const { update } = await ipad();
+    await meanwhile();
+    useThem();
+    const now = stored(c.status);
+    const answer = await update(renamed(had).map(({ when: _when, ...rest }) => rest));
+    expect(ok(answer).outcomes[0].outcome, answer.body).toBe("conflicted");
+    expect(stored(c.status)).toEqual(now);
+    kept();
   });
 });
 
@@ -572,6 +686,57 @@ describe("when what the condition of a hidden option names is gone", () => {
     expect(ids(await sent(c.status))).toHaveLength(6);
   });
 
+  it("isn't told to the owner of the items' space either while the project exists", async () => {
+    const space = await nina.personalWorkspace();
+    moveTo(space, items);
+    token = createApiToken(app.db, ninaId, { name: "Script", workspaceIds: [space], readOnly: false, expiresInDays: null }).token;
+    ok(await nina.put(`/api/pages/${items}/public-link`, { wholeDatabases: true }));
+    link = (ok(await nina.get(`/api/pages/${items}/public-link`)).link.url as string).split("/").at(-1)!;
+    await nowhere();
+    ok(await nina.delete(at(`/properties/${c.project}`)));
+    await nowhere();
+    await trash(p.secret);
+    await nowhere();
+    // Gone for good, nobody can tell any more, and somebody has to tidy up.
+    await forever(p.secret);
+    expect(ids(await sent(c.status, nina))).toContain("mole");
+  });
+
+  it("is told to nobody by a new column with the id of the deleted one", async () => {
+    ok(await nina.delete(at(`/properties/${c.project}`)));
+    const { command } = await ipad();
+    for (const [type, config] of [
+      ["checkbox", {}],
+      ["select", { options: [option(p.app)] }],
+      ["relation", { databaseId: items }],
+    ] as const) {
+      const answer = await command("property.create", { id: c.project, databaseId: items, name: "Again", type, config });
+      expect(ok(answer).outcomes[0].outcome, answer.body).toBe("applied");
+      clean(answer.body);
+      await nowhere();
+      expect(ids(await sent(c.status, nina))).toEqual(["idea", "draft", "open", "both", "live"]);
+      ok(await nina.delete(at(`/properties/${c.project}`)));
+    }
+    // On the web the server gives the id.
+    const made = ok(await nina.post(at("/properties"), { id: c.project, name: "Again", type: "checkbox" })).property;
+    expect(made.id).not.toBe(c.project);
+    await nowhere();
+    expect(ids(await sent(c.status))).toHaveLength(6);
+  });
+
+  it("isn't named in the filters of a view when its column becomes a text", async () => {
+    await row(items, "One", { [c.project]: [p.app], [c.status]: "draft" });
+    const filter = (value: string) => ({ propertyId: c.status, operator: "is_not", value });
+    const filters = ["mole", "draft", "open", "live"].map(filter);
+    ok(await owner.patch(at(`/views/${view}`), { config: { filters, simpleFilters: [filter("mole")] } }));
+    await change(c.status, { name: "Stage", type: "text" });
+    expect((await nina.get(at())).body).not.toContain(SECRET);
+    const { config } = app.db.select().from(databaseViews).where(eq(databaseViews.id, view)).get()!;
+    // What a cell has as a text now, and what is for every item, by name; of the others no cell has any.
+    expect((config as ViewConfig).filters!.map(({ value }) => value)).toEqual(["mole", "draft", "open", "live"]);
+    expect((config as ViewConfig).simpleFilters!.map(({ value }) => value)).toEqual(["mole"]);
+  });
+
   describe("by another option that they can't see", () => {
     const deep = () => option("deep", by(c.status, "mole"), undefined, `${SECRET} area`);
     beforeEach(async () => {
@@ -629,6 +794,13 @@ describe("when what the condition of a hidden option names is gone", () => {
     ["deleted", () => nina.delete(at(`/properties/${c.lead}`))],
     ["turned into a text", () => owner.patch(at(`/properties/${c.lead}`), { type: "text" })],
     ["turned into a select", () => owner.patch(at(`/properties/${c.lead}`), { type: "select" })],
+    ...["select", "multi_select", "status", "checkbox"].map((type): [string, () => Promise<LightMyRequestResponse>] => [
+      `turned into a text and that into a ${type}`,
+      async () => {
+        ok(await owner.patch(at(`/properties/${c.lead}`), { type: "text" }));
+        return owner.patch(at(`/properties/${c.lead}`), { type });
+      },
+    ]),
   ])("is told to nobody who doesn't know the person it was for, when the column is %s", async (_, end) => {
     const stranger = await (await inviteUser(app, owner, { name: "Sam", email: "sam@example.com", password: "motdepasse-sam", locale: "en" })).id();
     write(c.area, [option("plain"), option("deep", by(c.lead, stranger), undefined, `${SECRET} area`), option("mine", by(c.lead, ninaId))]);
@@ -644,6 +816,31 @@ const uuid = () => {
   const clock = Date.now().toString(16).padStart(12, "0");
   const entropy = randomBytes(9).toString("hex");
   return `${clock.slice(0, 8)}-${clock.slice(8)}-7${entropy.slice(0, 3)}-8${entropy.slice(3, 6)}-${entropy.slice(6)}`;
+};
+
+/** Nina's iPad, with what it saw of the status column. */
+const ipad = async () => {
+  const headers = bearer((await signInDevice(new Client(app), nina)).access_token);
+  const incarnation = ok(await app.inject({ url: "/api/mobile/v1/catalog/snapshot", headers })).watermark.incarnation;
+  const saw = await app.inject({
+    url: `/api/mobile/v1/commands/revisions?${new URLSearchParams({ id: c.status, kind: "property", databaseId: items })}`,
+    headers,
+  });
+  const revision = ok(saw);
+  const command = (type: string, payload: object, base = {}) =>
+    app.inject({
+      method: "POST",
+      url: "/api/mobile/v1/commands",
+      headers,
+      payload: { incarnation, commands: [{ id: uuid(), type, payload, base, dependsOn: [] }] },
+    });
+  const update = (options: object[], fields = ["property"]) =>
+    command(
+      "property.update",
+      { id: c.status, databaseId: items, config: { options } },
+      Object.fromEntries(fields.map((field) => [field, revision.fields[field].revision])),
+    );
+  return { revision, command, update };
 };
 
 const tool = async (name: string, input: object, token: string) => {
@@ -686,6 +883,43 @@ describe("a copy", () => {
       option("b", by(own("Project").id, p.app), "todo"),
       option("c", undefined, "done"),
     ]);
+  });
+
+  it("has only the options that its maker is sent, also where they own it", async () => {
+    const space = await nina.personalWorkspace();
+    const folder = await owner.createPage(ws, "Folder");
+    app.db.insert(pagePermissions).values({ pageId: folder, userId: ninaId, role: "editor" }).run();
+    ok(await owner.post(`/api/pages/${items}/move`, { parentId: folder }));
+    await row(items, "Shown", { [c.project]: [p.secret], [c.labels]: ["dig"] });
+    ok(await save(c.area, [option("plain"), option("deep", by(c.status, "mole", "open")), option("far", by(c.status, "mole"), undefined, `${SECRET} area`)]));
+    ok(await owner.patch(at(`/views/${view}`), { config: { groupBy: c.status, groupOrder: ["mole", "live", "open"], collapsedGroups: ["mole", "live"] } }));
+    const made = ok(await nina.post(`/api/pages/${items}/duplicate`)).page.id as string;
+    moveTo(space, made);
+    items = made;
+    const columns = app.db.select().from(databaseProperties).where(eq(databaseProperties.databaseId, made)).all();
+    const own = (name: string) => columns.find((column) => column.name === name)!;
+    const optionsIn = (name: string) => (own(name).config as DatabaseProperty["config"]).options!;
+    expect(optionsIn("Status")).toEqual([
+      option("idea", by(own("Project").id, p.web), "todo"),
+      option("draft", by(own("Project").id, p.app), "todo"),
+      option("open", undefined, "todo"),
+      option("both", by(own("Project").id, p.app), "in_progress"),
+      option("live", by(own("Project").id, p.web), "done"),
+    ]);
+    expect(optionsIn("Area")).toEqual([option("plain"), option("deep", by(own("Status").id, "open"))]);
+    // One that an item uses stays, and says no more of its project than before.
+    expect(optionsIn("Labels").map(({ id, when }) => [id, !!when])).toEqual([
+      ["bug", false],
+      ["seo", true],
+      ["dig", false],
+    ]);
+    const { config } = app.db.select().from(databaseViews).where(eq(databaseViews.databaseId, made)).get()!;
+    expect(config).toMatchObject({ groupOrder: ["live", "open"], collapsedGroups: ["live"] });
+    // Not even once nobody can tell any more.
+    ok(await nina.delete(at(`/properties/${own("Project").id}`)));
+    ok(await owner.delete(`/api/pages/${p.secret}`));
+    ok(await owner.delete(`/api/pages/${p.secret}/permanent`));
+    expect(ids(await sent(own("Status").id, nina))).toEqual(["idea", "draft", "open", "both", "live"]);
   });
 });
 
@@ -803,5 +1037,8 @@ describe("an assistant", () => {
       options: ["a", { name: "b", offeredFor: { column: "Status", values: ["open"] } }],
     });
     expect(answer.error, answer.text).toBe(false);
+    answer = await call("update_options", { databaseId: items, column: "Part", delete: ["b"] });
+    expect(answer.error, answer.text).toBe(false);
+    expect(answer.text).not.toContain('"b"');
   });
 });

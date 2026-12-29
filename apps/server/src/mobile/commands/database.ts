@@ -521,7 +521,8 @@ export const databaseHandlers: DatabaseHandlers = {
         updateDatabaseProperty(tx, actor.userId, databaseId, id, { name, type, config: known.data });
       }
     } else {
-      updateDatabaseProperty(tx, actor.userId, databaseId, id, { name, type, config });
+      // The base revision covers the options as they are sent: these are the ones the device had.
+      updateDatabaseProperty(tx, actor.userId, databaseId, id, { name, type, config }, state.property?.config.options);
     }
     recordDatabaseReceipt(ctx, command.id, databaseId, false);
     const updated = propertyState(ctx, command.payload);

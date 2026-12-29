@@ -1662,6 +1662,7 @@ export const en = {
   "error.presentationReference": "The arrangement names something this database doesn't have. Load it again and choose anew.",
   "error.unknownPlace": "The row to put it beside is no longer here.",
   "error.optionCondition": "The options name something this database doesn't have, or depend on each other in a circle. Load the page again and choose anew.",
+  "error.optionsChanged": "This column's options have changed since you loaded them. Load the page again and make your change anew.",
   "error.unknownProperty": "Unknown column.",
   "error.unknownRow": "Unknown row for “{name}”.",
   "error.unknownSetting": "Unknown setting: {key}.",

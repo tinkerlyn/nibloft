@@ -258,7 +258,7 @@ If you delete a project, its options are offered for "No project", that is nowhe
 If you delete the deciding column, or give it a type that can't decide, the options are offered everywhere again; Nibloft first
 says how many that concerns. People who couldn't see an option, because it was only for a project they can't open, still
 don't see it. If the project is deleted for good as well, only the owners of the space see it, until they change or delete
-it. If the deciding column has limited options itself, options that depended on those take over their limits. Choosing another deciding column removes the limits, after a
+it. A copy of the database has only the options that whoever copies it can see. If the deciding column has limited options itself, options that depended on those take over their limits. Choosing another deciding column removes the limits, after a
 question.
 
 This is no protection: whoever can open the column's menu sees the options and what they are offered for, except for projects they can't

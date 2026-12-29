@@ -1466,7 +1466,9 @@ export function canReadAs(db: DbLike, userId: string): CanRead {
       if (found) return found.kind === "whole" || found.rows.has(id);
       if (related && exists(related)) return seesTrashed(related);
       // The condition is all there is to go by.
-      return page(id) || (!exists(id) && isUser(id) ? knowsPerson(id) : owns(home));
+      if (page(id)) return true;
+      if (exists(id)) return seesTrashed(id) && owns(home);
+      return isUser(id) ? knowsPerson(id) : owns(home);
     },
     grants: (databaseId: string) => {
       const found = access(databaseId);

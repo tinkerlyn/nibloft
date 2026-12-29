@@ -1675,6 +1675,7 @@ export const it: Catalogue = {
   "error.presentationReference": "La disposizione indica qualcosa che non esiste in questo database. Ricaricala e scegli di nuovo.",
   "error.unknownPlace": "La riga accanto a cui metterla non c’è più.",
   "error.optionCondition": "Le opzioni indicano qualcosa che non esiste in questo database o dipendono in circolo l'una dall'altra. Ricarica la pagina e scegli di nuovo.",
+  "error.optionsChanged": "Le opzioni di questa colonna sono cambiate da quando le hai caricate. Ricarica la pagina e rifai la modifica.",
   "error.unknownProperty": "Colonna sconosciuta.",
   "error.unknownRow": "Riga sconosciuta per «{name}».",
   "error.unknownSetting": "Impostazione sconosciuta: {key}.",

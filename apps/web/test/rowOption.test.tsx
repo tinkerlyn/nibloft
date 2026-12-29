@@ -23,10 +23,12 @@ it("keeps what a colleague changed in a column while the answer to an option add
   const column = (...names: string[]) => ({ id: "tag", name: "Tag", type: "select", config: { options: names.map(option) }, position: 0 }) as DatabaseProperty;
   let server = column("a");
   let reads = 0;
+  let sent: unknown;
   let answer!: (property: DatabaseProperty) => void;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (_url: string, init: RequestInit) => {
+      if (init.method === "PATCH") sent = JSON.parse(String(init.body));
       if (init.method === "PATCH") return new Promise((resolve) => (answer = (property) => resolve(Response.json({ property }))));
       reads++;
       const row = { id: "r", title: "", icon: null, values: { tag: "a" } };
@@ -50,6 +52,8 @@ it("keeps what a colleague changed in a column while the answer to an option add
   reads = 0;
   let done = add("b");
   await settled();
+  // The server deletes no option that this list doesn't know of.
+  expect(sent).toEqual({ config: { options: [option("a"), option("b")] }, optionsBefore: [{ id: "a" }] });
   answer((server = column("a", "b")));
   await done;
   await settled();

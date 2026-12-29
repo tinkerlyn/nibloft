@@ -8,7 +8,7 @@ import {
   updateRowInput,
   placeRowInput,
   placeOf,
-  updatePropertyInput,
+  savePropertyInput,
   updateViewInput,
   createViewInput,
   atLeast,
@@ -307,9 +307,9 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
 
   app.patch<{ Params: { id: string; propId: string } }>("/:id/properties/:propId", async (req) => {
     const user = requireUser(req);
-    const input = parseBody(updatePropertyInput, req.body);
+    const { optionsBefore, ...input } = parseBody(savePropertyInput, req.body);
     // A new type or fewer options rewrite cells: in the change record, the person and the way they did it.
-    return recordChanges(db, requestChange(req), () => updateDatabaseProperty(db, user.id, req.params.id, req.params.propId, input));
+    return recordChanges(db, requestChange(req), () => updateDatabaseProperty(db, user.id, req.params.id, req.params.propId, input, optionsBefore));
   });
 
   // What a column means for Nibloft and "one entry only": the rows there are get checked first.
