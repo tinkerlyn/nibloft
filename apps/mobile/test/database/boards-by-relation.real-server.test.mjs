@@ -577,6 +577,43 @@ it("lets somebody order and fold the columns they may read, whatever others do w
   ]);
 });
 
+it.each([false, true])("asks before a filter on the columns goes that somebody isn't sent and others changed (a part shared: %s)", async (partial) => {
+  const s = await setup({ partial });
+  const where = (value) => ({ filters: [{ propertyId: s.state.id, operator: "is", value }] });
+  const save = (value) => s.save({ config: { groupBy: s.sprint.id, relatedGroups: where(value) } });
+  ok(await s.admin.post(`/api/databases/${s.tasks}/views`, { name: "Another", type: "table" }));
+  await save("open");
+  const ada = await inviteUser(s.app, s.admin, { name: "Ada", email: "ada@example.test", password: "boards-passphrase" });
+  ok(await s.admin.put(`/api/pages/${s.tasks}/shares`, { userId: await ada.id(), role: "editor" }));
+  if (partial) ok(await s.admin.put(`/api/pages/${s.ids["Sprint 1"]}/shares`, { userId: await ada.id(), role: "viewer" }));
+  const device = await s.ipad(ada, "ada");
+  s.offline();
+  await device.change({ relatedGroups: "all" });
+  await save("closed");
+  await s.online(device);
+  const [held] = await device.engine.readNotSent();
+  expect([held.reason, (await s.stored()).relatedGroups]).toEqual(["conflicted", where("closed")]);
+  expect(JSON.stringify(await device.replica.read("SELECT * FROM sync_outbox"))).not.toContain(s.state.id);
+  await device.model.reapplyView(held.command.id);
+  await device.sync();
+  await isEmpty(device);
+  expect((await s.stored()).relatedGroups).toBe("all");
+
+  // The same before the whole view goes.
+  await save("open");
+  await device.sync();
+  s.offline();
+  await device.model.changeView(s.selection, { kind: "delete", id: s.view });
+  await save("closed");
+  await s.online(device);
+  const [removal] = await device.engine.readNotSent();
+  expect([removal.reason, (await s.stored()).relatedGroups]).toEqual(["conflicted", where("closed")]);
+  await device.model.reapplyView(removal.command.id);
+  await device.sync();
+  await isEmpty(device);
+  expect(ok(await s.admin.get(`/api/databases/${s.tasks}`)).database.views.map(({ name }) => name)).toEqual(["Another"]);
+});
+
 it("shows somebody only the columns they may read, and none of a database they have no role in", async () => {
   const s = await setup({ partial: true });
   await s.save({

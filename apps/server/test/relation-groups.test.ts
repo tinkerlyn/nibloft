@@ -1,8 +1,10 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   groupRows,
   moveToGroup,
   subItemProps,
+  viewConfigSchema,
   type DatabaseData,
   type DatabaseProperty,
   type RelatedGroups,
@@ -333,6 +335,141 @@ describe("the groups a view puts in order and folds", () => {
         await save(config);
       }
     }
+  });
+
+  /** Somebody's device: what its copy would hold of the view, and a command that starts from that. */
+  async function deviceOf(person: Client) {
+    const anon = new Client(app);
+    const headers = bearer((await signInDevice(anon, person)).access_token);
+    const get = async (path: string) => ok(await anon.request("GET", `/api/mobile/v1/${path}`, undefined, headers));
+    const { incarnation } = (await get("catalog/snapshot")).watermark;
+    type Seen = { fields: Record<string, { value: unknown; revision: string }> };
+    const seen = (): Promise<Seen> => get(`commands/revisions?${new URLSearchParams({ id: view, kind: "view", databaseId: tasks })}`);
+    const send = async (type: string, more: object, base: object) => {
+      const command = { id: commandId(), type, payload: { id: view, databaseId: tasks, ...more }, base, dependsOn: [] };
+      return ok(await anon.post("/api/mobile/v1/commands", { incarnation, commands: [command] }, headers)).outcomes[0];
+    };
+    return {
+      seen,
+      change: (from: Seen, config: object) =>
+        send("view.update", { config }, Object.fromEntries(Object.keys(config).map((key) => [`config:${key}`, from.fields[`config:${key}`]!.revision]))),
+      remove: (from: Seen) => send("view.delete", {}, { view: from.fields.view!.revision }),
+    };
+  }
+  /** Ada may change the tasks. She reads no sprint, or one of them where a part of a database can be shared. */
+  const partReader = async (part: boolean) => {
+    usePartialDatabases(part);
+    const ada = await guest("Ada");
+    await give(ada, tasks, "editor");
+    if (part) await give(ada, s.one, "viewer");
+    ok(await owner.post(`/api/databases/${tasks}/views`, { name: "Another", type: "table" }));
+    return deviceOf(ada);
+  };
+  const where = (value: string) => ({ filters: [{ propertyId: state.id, operator: "is" as const, value }] });
+  const storedConfig = async () => (await read()).views.find(({ id }) => id === view)?.config;
+
+  for (const part of [false, true])
+    for (const [axis, related] of [["groupBy", "relatedGroups"], ["subGroupBy", "relatedSubGroups"]] as const)
+      it(`ask before a filter on them goes that somebody isn't sent and others changed (${axis}, ${part ? "part" : "none"} of the rows shared)`, async () => {
+        const device = await partReader(part);
+        const board = axis === "groupBy" ? { groupBy: sprint.id } : { groupBy: project.id, subGroupBy: sprint.id };
+        for (const [before, after] of [[where("open"), where("closed")], [undefined, where("open")]] as const) {
+          for (const mine of ["all", "used"]) {
+            await save({ ...board, ...(before && { [related]: before }) });
+            const seen = await device.seen();
+            expect(seen.fields[`config:${related}`]!.value).toBeNull();
+            await save({ ...board, [related]: after });
+            const refused = await device.change(seen, { [related]: mine });
+            expect(refused).toMatchObject({ outcome: "conflicted", current: { fields: { [`config:${related}`]: { value: null } } } });
+            expect(JSON.stringify(refused)).not.toContain(state.id);
+            expect(await storedConfig()).toEqual({ ...board, [related]: after });
+            // "Apply mine" starts from what is there now.
+            expect(await device.change(await device.seen(), { [related]: mine })).toMatchObject({ outcome: "applied" });
+            expect(await storedConfig()).toEqual({ ...board, [related]: mine });
+          }
+        }
+        // What the server keeps for them needs no question.
+        await save({ ...board, [related]: where("open") });
+        const seen = await device.seen();
+        await save({ ...board, [related]: where("closed") });
+        expect(await device.change(seen, { showPreview: true })).toMatchObject({ outcome: "applied" });
+        expect(await storedConfig()).toEqual({ ...board, [related]: where("closed"), showPreview: true });
+      });
+
+  it.each([false, true])("ask before a view goes, or its order with a new grouping, when a hidden part of it changed (a part shared: %s)", async (part) => {
+    const device = await partReader(part);
+    const board = { groupBy: sprint.id, groupOrder: [s.two, s.three, s.one], collapsedGroups: [s.two] };
+    const regroup = { groupBy: project.id, groupOrder: [], collapsedGroups: [] };
+    for (const change of [{ relatedGroups: where("open") }, { groupOrder: [s.three, s.two, s.one] }, { collapsedGroups: [s.three] }]) {
+      await save(board);
+      const seen = await device.seen();
+      await save({ ...board, ...change });
+      expect((await device.seen()).fields.view!.value).toEqual(seen.fields.view!.value);
+      expect(await device.remove(seen)).toMatchObject({ outcome: "conflicted" });
+      if (!("relatedGroups" in change)) expect(await device.change(seen, regroup)).toMatchObject({ outcome: "conflicted" });
+      expect(await storedConfig()).toEqual({ ...board, ...change });
+    }
+    // Another order of what they see leaves the rest where it is, whatever changed there.
+    await save(board);
+    const seen = await device.seen();
+    await save({ ...board, groupOrder: [s.three, s.two, s.one] });
+    expect(await device.change(seen, { groupOrder: part ? [s.one, ""] : [""] })).toMatchObject({ outcome: "applied" });
+    expect((await storedConfig())!.groupOrder!.filter((id) => id === s.two || id === s.three)).toEqual([s.three, s.two]);
+    expect(await device.change(await device.seen(), regroup)).toMatchObject({ outcome: "applied" });
+    await save(board);
+    expect(await device.remove(await device.seen())).toMatchObject({ outcome: "applied" });
+    expect(await storedConfig()).toBeUndefined();
+  });
+
+  it("ask nobody who reads them all about a view that is again as it was, also with a row in the trash", async () => {
+    ok(await owner.post(`/api/databases/${tasks}/views`, { name: "Another", type: "table" }));
+    const device = await deviceOf(owner);
+    const board = { groupBy: sprint.id, groupOrder: [s.two, s.three, s.one], collapsedGroups: [s.two], relatedGroups: where("open") };
+    await save(board);
+    ok(await owner.delete(`/api/pages/${s.two}`));
+    const toAndFro = async () => {
+      const seen = await device.seen();
+      await save({ groupBy: sprint.id });
+      await save(board);
+      return seen;
+    };
+    expect(await device.change(await toAndFro(), { groupBy: project.id, groupOrder: [], collapsedGroups: [], relatedGroups: "all" })).toMatchObject({ outcome: "applied" });
+    await save(board);
+    expect(await device.remove(await toAndFro())).toMatchObject({ outcome: "applied" });
+  });
+
+  it("are the only settings of a view that somebody isn't sent whole", async () => {
+    const device = await partReader(true);
+    const [row, amount] = [{ propertyId: sprint.id, operator: "contains" as const, value: null, rowIds: [s.two] }, await column(tasks, "Amount", "number")];
+    const day = await column(tasks, "Day", "date");
+    const config: Required<ViewConfig> = {
+      columns: [{ propertyId: sprint.id }, { propertyId: amount.id, hidden: true }],
+      calculations: { [amount.id]: "sum" },
+      filters: [row],
+      filterMode: "or",
+      simpleFilters: [row],
+      sorts: [{ propertyId: sprint.id, direction: "asc" }],
+      groupBy: sprint.id,
+      collapsedGroups: [s.two],
+      groupOrder: [s.two, s.one],
+      relatedGroups: where("open"),
+      subGroupBy: sprint.id,
+      collapsedSubGroups: [s.two],
+      subGroupOrder: [s.two, s.one],
+      relatedSubGroups: where("open"),
+      dateProperty: day.id,
+      calendarMode: "week",
+      timelineScale: "week",
+      showPreview: false,
+      cardSize: "small",
+    };
+    // A setting that is added belongs here too: is it sent whole?
+    expect(Object.keys(config).sort()).toEqual(Object.keys(viewConfigSchema.shape).sort());
+    await save(config);
+    const stored = (await storedConfig()) as Record<string, unknown>;
+    const { fields } = await device.seen();
+    const narrowed = Object.keys(config).filter((key) => !isDeepStrictEqual((fields[`config:${key}`]!.value as { value: unknown } | null)?.value, stored[key]));
+    expect(narrowed.sort()).toEqual(["collapsedGroups", "collapsedSubGroups", "groupOrder", "relatedGroups", "relatedSubGroups", "subGroupOrder"]);
   });
 
   it("leave out a row in the trash until it is back", async () => {

@@ -663,7 +663,7 @@ describe("settings of a view", () => {
       effect: { sentAnew: true },
       base_values: { [order]: { value: ["a", "c"] } },
     });
-    // The server doesn't answer so about a list that is again as it was: nothing went away.
+    // The same to this person, who isn't sent all of it: somebody changed the rest.
     expect(again({ [order]: { value: ["a", "b", "c"] } })).toBeUndefined();
     for (const theirs of [{ value: ["c", "a"] }, { value: ["a", "b", "c", "d"] }, { value: [] }, null]) expect(again({ [order]: theirs })).toBeUndefined();
     expect(again({ "config:sorts": { value: [] } })).toBeUndefined();

@@ -1252,6 +1252,22 @@ it("takes a view setting that was removed and put back as unchanged, and a view 
   expect(await remove()).toMatchObject([{ outcome: "applied" }]);
 });
 
+it("doesn't take what was seen of a deleted view for a new one with the same id and the same settings", async () => {
+  const db = await database();
+  const id = randomUUID();
+  const create = () => applied(command("view.create", { id, databaseId: db, name: "Board", type: "board" }));
+  await create();
+  const old = await viewRevision(id, db);
+  ok(await owner.delete(web(db, `/views/${id}`)));
+  await create();
+  const now = await viewRevision(id, db);
+  expect(now.fields.view!.value).toEqual(old.fields.view!.value);
+  const rename = (state: MobileCommandTarget) => outcomes([command("view.update", { id, databaseId: db, name: "Mine" }, bases(state, "name"))]);
+  expect(await rename(old)).toMatchObject([{ outcome: "conflicted", current: { fields: { name: { value: "Board" } } } }]);
+  expect(await outcomes([command("view.delete", { id, databaseId: db }, bases(old, "view"))])).toMatchObject([{ outcome: "conflicted" }]);
+  expect(await rename(now)).toMatchObject([{ outcome: "applied" }]);
+});
+
 it("returns a property conflict before selecting base fields for a retyped option edit", async () => {
   const db = await database();
   const field = await property(db, { name: "Status", type: "select", config: { options: [] } });
