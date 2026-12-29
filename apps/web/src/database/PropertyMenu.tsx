@@ -20,8 +20,12 @@ import {
   calcFunctionsFor,
   formulaReferences,
   parseFormula,
+  controllingColumn,
+  hasConditions,
   type FormulaFunctionRegistry,
+  type DatabaseData,
   type DatabaseProperty,
+  type OptionInput,
   type OptionColor,
   type PropertyConfig,
   type PropertyType,
@@ -30,10 +34,12 @@ import { canHoldOne, featuresUsing, type SetPropertyMeaning, type SeveralEntries
 import { ApiError } from "../lib/api";
 import { toastError } from "../components/Toasts";
 import { colorLabel, CURRENCIES, OPTION_CLASSES, typeLabel } from "./format";
-import { useDatabase } from "./hooks";
+import { useDatabase, type ChangedConfig } from "./hooks";
 import { pageTitle } from "../lib/tree";
 import { ButtonEditor } from "../buttons/ButtonEditor";
+import { OfferBy, OfferedFor } from "./OptionConditions";
 import { newOption, statusGroupLabel } from "./OptionPicker";
+import { sideBySide } from "./offers";
 import { capturePluginAccess, formulaPluginId, pluginAvailableInWorkspace, useAppPluginsVersion } from "../plugins/registry";
 import { DatabasePluginWorkspace } from "../plugins/resourceScope";
 
@@ -43,7 +49,7 @@ const NumberPer = lazy(() => import("./NumberPer"));
 export function PropertyMenu({
   prop,
   properties,
-  databaseId,
+  data,
   onRename,
   onChangeType,
   onChangeConfig,
@@ -54,14 +60,15 @@ export function PropertyMenu({
   prop: DatabaseProperty;
   /** Every column of the database (rollups pick one of its relations). */
   properties: DatabaseProperty[];
-  databaseId: string;
+  data: DatabaseData;
   onRename: (name: string) => void;
   onChangeType: (type: PropertyType) => void;
-  onChangeConfig: (config: PropertyConfig) => void;
+  onChangeConfig: (config: ChangedConfig) => void;
   onSetMeaning: (change: SetPropertyMeaning) => Promise<unknown>;
   onHide?: () => void;
   onDelete: () => void;
 }) {
+  const databaseId = data.id;
   const [name, setName] = useState(prop.name);
   const [buttonEditor, setButtonEditor] = useState(false);
   // The two columns of a kind of link go together.
@@ -207,7 +214,7 @@ export function PropertyMenu({
           {t("property.includeTime")}
         </label>
       )}
-      {hasOptions(prop.type) && <OptionsEditor prop={prop} onChange={onChangeConfig} />}
+      {hasOptions(prop.type) && <OptionsEditor prop={prop} data={data} onChange={onChangeConfig} />}
 
       <div className="border-t border-neutral-200 pt-1 dark:border-neutral-700">
         {onHide && (
@@ -299,12 +306,17 @@ function OneEntryOnly({ prop, pauses, onSetMeaning }: { prop: DatabaseProperty; 
 }
 
 /** Options of a select, multi-select or status column: color, name, delete; a status's by category. */
-function OptionsEditor({ prop, onChange }: { prop: DatabaseProperty; onChange: (config: PropertyConfig) => void }) {
-  const options = prop.config.options ?? [];
+function OptionsEditor({ prop, data, onChange }: { prop: DatabaseProperty; data: DatabaseData; onChange: (config: ChangedConfig) => void }) {
+  // Those of the same name next to each other: what they are offered for tells them apart.
+  const options = sideBySide(prop.config.options ?? []);
   const status = prop.type === "status";
-  const set = (next: SelectOption[]) => onChange({ ...prop.config, options: next });
-  const patch = (id: string, change: Partial<SelectOption>) => set(options.map((x) => (x.id === id ? { ...x, ...change } : x)));
-  const row = (o: SelectOption) => (
+  const set = (next: OptionInput[]) => onChange({ ...prop.config, options: next });
+  const stored = prop.config.options ?? [];
+  const patch = (id: string, change: Partial<OptionInput>) => set(stored.map((x) => (x.id === id ? { ...x, ...change } : x)));
+  // Stays while the last condition is taken off and another one chosen.
+  const [chosen, setChosen] = useState(() => controllingColumn(prop, data.properties));
+  const by = controllingColumn(prop, data.properties) ?? chosen;
+  const line = (o: SelectOption) => (
     <div key={o.id} className="flex items-center gap-1">
       <select
         aria-label={t("option.colorOf", { name: o.name })}
@@ -348,12 +360,21 @@ function OptionsEditor({ prop, onChange }: { prop: DatabaseProperty; onChange: (
       <button
         title={t("option.delete")}
         className="text-neutral-400 hover:text-red-600"
-        onClick={() => confirm(t("option.confirmDelete", { name: o.name })) && set(options.filter((x) => x.id !== o.id))}
+        onClick={() => confirm(t("option.confirmDelete", { name: o.name })) && set(stored.filter((x) => x.id !== o.id))}
       >
         <X size={14} />
       </button>
     </div>
   );
+  const row = (o: SelectOption) =>
+    by ? (
+      <div key={o.id}>
+        {line(o)}
+        <OfferedFor option={o} by={by} data={data} onChange={(when) => patch(o.id, { when })} />
+      </div>
+    ) : (
+      line(o)
+    );
   return (
     <div>
       <span className="mb-0.5 block text-xs text-neutral-500">{t("property.options")}</span>
@@ -367,7 +388,7 @@ function OptionsEditor({ prop, onChange }: { prop: DatabaseProperty; onChange: (
                     title={t("status.addOption")}
                     aria-label={`${t("status.addOption")} (${statusGroupLabel(g)})`}
                     className="rounded p-0.5 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-                    onClick={() => set([...options, newOption(t("status.newOption"), options, g)])}
+                    onClick={() => set([...stored, newOption(t("status.newOption"), stored, g)])}
                   >
                     <Plus size={12} />
                   </button>
@@ -378,6 +399,17 @@ function OptionsEditor({ prop, onChange }: { prop: DatabaseProperty; onChange: (
           : options.map(row)}
         {!status && !options.length && <p className="px-1 text-xs text-neutral-500">{t("option.help")}</p>}
       </div>
+      {options.length > 0 && (
+        <OfferBy
+          prop={prop}
+          data={data}
+          by={by}
+          onChange={(id) => {
+            setChosen(id);
+            if (hasConditions(prop)) set(stored.map((option) => ({ ...option, when: null })));
+          }}
+        />
+      )}
     </div>
   );
 }

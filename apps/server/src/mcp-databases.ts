@@ -26,7 +26,7 @@ export function databaseReadTools(kit: ToolKit) {
         title: database.title,
         role: database.role,
         locked: database.locked || undefined,
-        columns: await describeColumns(call, database.properties),
+        columns: await describeColumns(call, database.properties, database.related),
         views: await Promise.all(database.views.map((view) => describeView(call, database, view))),
         templates: await describeTemplates(kit, database),
         rowCount: database.rows.length,

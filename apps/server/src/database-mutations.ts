@@ -28,12 +28,13 @@ import type { z } from "zod";
 import { columnsByHand, settleControlled, startingColumns } from "./conditional-columns.js";
 import type { DbLike } from "./db/index.js";
 import { databaseProperties, databaseViews, pages } from "./db/schema.js";
-import { canReadAs, checkFormula, convertColumn, findView, keepUnreadGroups, listProperties, listRowPages, needsPageError, readableGroups, toRow, toViewInfo, viewScope, wholeOrNothing } from "./databases.js";
+import { canReadAs, checkFormula, columnAsSent, convertColumn, findView, keepUnreadGroups, listProperties, listRowPages, needsPageError, readableGroups, toRow, toViewInfo, viewScope, wholeOrNothing } from "./databases.js";
 import { HttpError, notFound } from "./http.js";
 import { addKeys, clearNumbers, settleKeys } from "./item-keys.js";
 import { releaseKeyColumn } from "./numbering.js";
 import { tidying } from "./row-changes.js";
 import { assertUnlocked } from "./locks.js";
+import { optionsToStore } from "./option-conditions.js";
 import { requirePageRole } from "./permissions.js";
 import { requirePluginRequestPage, requirePlugins } from "./plugin-policy.js";
 import { workspaceScope } from "./policy.js";
@@ -91,7 +92,7 @@ export function createDatabaseProperty(
   // Kinds of links are switched on, and a column is made one, with PUT /:id/structure.
   delete config.role;
   delete config.shiftDependents;
-  if (config.options) config.options = normalizeOptions(input.type, config.options);
+  if (config.options) config.options = normalizeOptions(input.type, optionsToStore(db, userId, databaseId, listProperties(db, databaseId), { id }, config.options));
   let twin: { databaseId: string; id: string } | null = null;
   if (input.type === "relation") {
     if (!config.databaseId) throw new HttpError(400, "relation_target", t("error.relationTarget"));
@@ -140,9 +141,7 @@ export function createDatabaseProperty(
     }
     if (input.type === "unique_id") tidying("column", () => settleKeys(tx, databaseId));
   });
-  return {
-    property: listProperties(db, databaseId).find((p) => p.id === id),
-  };
+  return { property: columnAsSent(db, userId, databaseId, id) };
 }
 
 export function writePropertyDefinition(db: DbLike, id: string, changes: Partial<typeof databaseProperties.$inferInsert>) {
@@ -188,11 +187,16 @@ export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: s
     if (!input.config.role) delete input.config.role;
     if (input.config.shiftDependents === undefined) delete input.config.shiftDependents;
   }
-  // What a column means has a way of its own (`setPropertyMeaning`), and ends with its type.
-  if (input.config) input.config = withStoredMeaning(input.config, input.type && input.type !== prop.type ? undefined : prop.config);
-  // So is a plugin column's type.
+  // A plugin column's type stays what it is.
   if (input.config && prop.type === "plugin") input.config = { ...input.config, plugin: prop.config.plugin };
-  if (input.config && prop.type === "rollup") checkRollupConfig(db, userId, properties, input.config, prop.config);
+  const { options: saved, ...settings } = input.config ?? {};
+  // Between columns with options, the options there are carry over with the type.
+  const own = saved && !(input.type && input.type !== prop.type && hasOptions(prop.type));
+  const options = own ? optionsToStore(db, userId, databaseId, properties, prop, saved) : undefined;
+  // What a column means has a way of its own (`setPropertyMeaning`), and ends with its type.
+  const config: PropertyConfig | undefined =
+    input.config && withStoredMeaning({ ...settings, ...(options && { options }) }, input.type && input.type !== prop.type ? undefined : prop.config);
+  if (config && prop.type === "rollup") checkRollupConfig(db, userId, properties, config, prop.config);
   if (input.config?.expression?.trim() && prop.type === "formula" && input.config.expression !== prop.config.expression) {
     checkFormula(properties, prop.id, input.config.expression);
   }
@@ -222,9 +226,9 @@ export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: s
       if (prop.config.numberBy) addKeys(tx, [prop], former, wholeOrNothing(() => true));
       const current = former.map(({ keys, values }) => keys?.[prop.id] ?? values[prop.id]!);
       const target = input.type as PropertyType;
-      const { values, config } = convertColumn(current, prop, target, {
+      const { values, config: converted } = convertColumn(current, prop, target, {
         ...defaultPropertyConfig(target),
-        ...(input.config ?? {}),
+        ...(config ?? {}),
       });
       rows.forEach((r, i) => {
         const props = { ...(r.props ?? {}) } as Record<string, CellValue>;
@@ -235,13 +239,13 @@ export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: s
       // Rows in the trash and row templates kept their cell: what it holds isn't a number this column gave.
       if (target === "unique_id") clearNumbers(tx, databaseId, prop.id);
       set.type = target;
-      set.config = config;
+      set.config = converted;
       if (hasOptions(prop.type) && !hasOptions(target)) nameFilteredOptions(tx, databaseId, prop);
-    } else if (input.config) {
-      set.config = input.config.options ? { ...input.config, options: normalizeOptions(prop.type, input.config.options) } : input.config;
+    } else if (config) {
+      set.config = options ? { ...config, options: normalizeOptions(prop.type, options) } : config;
       // Removing select options clears the cells that used them.
-      if (hasOptions(prop.type) && input.config.options) {
-        const kept = new Set(input.config.options.map((o) => o.id));
+      if (hasOptions(prop.type) && options) {
+        const kept = new Set(options.map((o) => o.id));
         for (const r of listRowPages(tx, databaseId)) {
           const props = { ...(r.props ?? {}) } as Record<string, CellValue>;
           const v = props[prop.id];
@@ -259,9 +263,7 @@ export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: s
     if (input.type === "unique_id") settleKeys(tx, databaseId);
     if (set.type) settleControlled(tx, userId, databaseId, [prop.id]);
   });
-  return {
-    property: listProperties(db, databaseId).find((p) => p.id === prop.id),
-  };
+  return { property: columnAsSent(db, userId, databaseId, prop.id) };
 }
 
 export function deleteDatabaseProperty(db: DbLike, userId: string, databaseId: string, propertyId: string) {
@@ -319,7 +321,7 @@ export function updateDatabaseView(db: DbLike, userId: string, databaseId: strin
     .set({
       ...(input.name ? { name: input.name } : {}),
       ...(input.type ? { type: input.type } : {}),
-      ...(config ? { config: { ...keepUnreadGroups(db, listProperties(db, databaseId), toViewInfo(view), config, canReadAs(db, userId)) } } : {}),
+      ...(config ? { config: { ...keepUnreadGroups(db, databaseId, listProperties(db, databaseId), toViewInfo(view), config, canReadAs(db, userId)) } } : {}),
       ...(input.position !== undefined ? { position: input.position } : {}),
     })
     .where(eq(databaseViews.id, view.id))
@@ -350,7 +352,7 @@ export function createDatabaseView(db: DbLike, userId: string, databaseId: strin
     .values({ ...view, ownerPageId: owner?.pageId ?? null, ownerBlockId: owner?.blockId ?? null })
     .run();
   const { databaseId: _databaseId, ...made } = view;
-  return { view: readableGroups(db, listProperties(db, databaseId), [made], canReadAs(db, userId))[0]! };
+  return { view: readableGroups(db, databaseId, listProperties(db, databaseId), [made], canReadAs(db, userId))[0]! };
 }
 
 export function deleteDatabaseView(db: DbLike, userId: string, databaseId: string, viewId: string) {

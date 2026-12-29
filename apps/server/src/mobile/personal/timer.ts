@@ -5,6 +5,7 @@ import {
   mobileCommandIdSchema,
   readTimerRunKey,
   t,
+  withStartingStatus,
   type CellValue,
   type MobileCommandTarget,
   type MobilePersonalCommand,
@@ -225,7 +226,7 @@ function matchesSavedLog(app: FastifyInstance, tx: DbLike, userId: string, comma
     if (row.databaseId !== record.databaseId) return false;
     const planned = prepareRow(tx, { ...row, id: record.rowId });
     const defaults = template ? tx.select({ props: pages.props }).from(pages).where(eq(pages.id, template)).get()?.props : undefined;
-    const values = template ? templateRowValues(tx, userId, planned.properties, (defaults ?? null) as Record<string, CellValue> | null, planned.values) : planned.values;
+    const values = template ? templateRowValues(tx, userId, planned.properties, (defaults ?? null) as Record<string, CellValue> | null, planned.values) : withStartingStatus(planned.properties, planned.values);
     const stored = saved.props as Record<string, CellValue> | null;
     const unordered = new Set(planned.properties.filter(({ type }) => type === "multi_select" || type === "person" || type === "relation").map(({ id }) => id));
     const valueHash = (key: string, value: CellValue | undefined) =>

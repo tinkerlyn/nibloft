@@ -17,12 +17,15 @@ import {
   groupRows,
   hasOptions,
   isActiveFilter,
+  isOffered,
   namedRows,
   needsPage,
   viewFilters,
   localDay,
+  offersOfView,
   openBlockers,
   orderedColumns,
+  orderedOptions,
   PAGE_TYPE_FILTER_ID,
   parseFormula,
   relatedGroupsOf,
@@ -33,12 +36,15 @@ import {
   type DatabaseRow,
   type DatabaseViewInfo,
   type PublicLinkDatabase,
+  type SelectOption,
   type ViewConfig,
   type ViewContext,
   type ViewFilter,
+  type ViewOffers,
   type ViewOwner,
 } from "@nibloft/shared";
 import { arrangePage, type ArrangedSection } from "@nibloft/shared/page-arrangement";
+import { canControl } from "@nibloft/shared/show-when";
 import type { ProseMirrorNode } from "./collab.js";
 import type { Db, DbLike } from "./db/index.js";
 import { databaseViews, pages, publicLinks, users } from "./db/schema.js";
@@ -285,6 +291,8 @@ interface EvaluatedView {
   columns: Set<string>;
   /** By the relation columns it is grouped by. */
   groups: Record<string, RelatedKeys>;
+  /** What its filters say of the options offered in it. */
+  offers: ViewOffers;
 }
 
 /** The related rows that are groups of a view, in order. `only`: a row in none of them isn't shown. */
@@ -360,7 +368,7 @@ function evaluateViews(db: Db, link: PublicLink, databaseId: string, reachable: 
     // A row in none of the columns a board shows isn't on it.
     const inGroups = (row: DatabaseRow) => Object.entries(groups).every(([id, { ids, only }]) => !only || !cellIds(row, id).length || cellIds(row, id).some((key) => ids.has(key)));
     const columns = shownColumns(view, properties);
-    views.set(view.id, { view, rowIds: shown.filter(inGroups).map((r) => r.id), columns, groups });
+    views.set(view.id, { view, rowIds: shown.filter(inGroups).map((r) => r.id), columns, groups, offers: offersOfView({ ...ctx, page }, view.config) });
   }
   cache.delete(key);
   cache.set(key, { version, views });
@@ -385,13 +393,13 @@ function rowsOf(views: EvaluatedView[]): Published {
 
 /**
  * A column's settings without what they would tell of the others: a formula names the columns it reads, a meaning what the
- * column is used for, an ID column where its keys come from. Without its key a row then shows the
- * number alone: the prefix the column had before would make up a key. With `named` (the values of its cells), without the options that no published row has.
+ * column is used for, an ID column where its keys come from, and an option what it is offered for. Without its key a row then shows the
+ * number alone: the prefix the column had before would make up a key. `tells`: which options visitors get; all of them without it.
  */
-function publicProperty(p: DatabaseProperty, named?: ReadonlySet<unknown>): DatabaseProperty {
+function publicProperty(p: DatabaseProperty, tells: (option: SelectOption) => boolean = () => true): DatabaseProperty {
   const { button: _button, expression: _expression, meaning: _meaning, numberBy, ...config } = p.config;
   if (numberBy) delete config.prefix;
-  if (named && config.options) config.options = config.options.filter((o) => named.has(o.id));
+  if (config.options) config.options = config.options.filter(tells).map(({ when: _when, ...option }) => option);
   return { ...p, config };
 }
 
@@ -634,6 +642,8 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
     // What a visitor gets of the columns is cut down here (`publicProperty`), whatever part of the rows is published.
     grants: (databaseId: string) => inScope(databaseId),
     page: (id: string) => inScope(id),
+    // Nobody tells a visitor what an option is offered for.
+    knows: () => false,
     visitor: true as const,
   });
 
@@ -652,14 +662,30 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
     return kept;
   };
   type Cells = { values: DatabaseRow["values"] }[];
-  const named = (rows: Cells, id: string) => (link.wholeDatabases ? undefined : valuesIn(rows, id));
+  /**
+   * Whether a visitor may get to know an option that no row has: one for some rows only is told of where they can read a row
+   * that it is offered for. `all`: the columns of its database.
+   */
+  const isTold = ({ when }: SelectOption, all: DatabaseProperty[], rows: Cells): boolean => {
+    const column = when && all.find((p) => p.id === when.propertyId);
+    if (!column || !canControl(column.type)) return true;
+    const { databaseId } = column.config;
+    if (column.type === "relation") return !!databaseId && canRead(databaseId) && when.isAnyOf.some((id) => canRead.row(databaseId, id));
+    const values = valuesIn(rows, column.id);
+    return column.type === "checkbox" || when.isAnyOf.some((id) => values.has(id));
+  };
+  const named = (rows: Cells, id: string, all: DatabaseProperty[]) => {
+    const used = valuesIn(rows, id);
+    return (option: SelectOption) => used.has(option.id) || (link.wholeDatabases && isTold(option, all, rows));
+  };
   /** Columns as visitors get them: their place says nothing of those left out. */
-  const columnsIn = (properties: DatabaseProperty[], rows: Cells) => properties.map((p, position) => ({ ...publicProperty(p, named(rows, p.id)), position }));
+  const columnsIn = (properties: DatabaseProperty[], rows: Cells, all: DatabaseProperty[]) =>
+    properties.map((p, position) => ({ ...publicProperty(p, named(rows, p.id, all)), position }));
   const targetsIn = (properties: DatabaseProperty[], targets: DatabaseData["rollupTargets"], rows: Cells) =>
     Object.fromEntries(
       properties
         .filter((p) => p.id in targets)
-        .map((p) => [p.id, targets[p.id] ? { ...publicProperty(targets[p.id]!, named(rows, p.id)), name: "", position: 0 } : null]),
+        .map((p) => [p.id, targets[p.id] ? { ...publicProperty(targets[p.id]!, named(rows, p.id, [])), name: "", position: 0 } : null]),
     );
   const only = (values: DatabaseRow["values"], columns: (id: string) => boolean) =>
     Object.fromEntries(Object.entries(values).flatMap(([id, value]) => (columns(id) ? [[id, publicCell(value)]] : [])));
@@ -683,7 +709,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
       document && arrangePage({ document, properties: all, elsewhere: (id) => !shown.has(id), values: stored, gone: false, hasValue }).sections;
     return {
       ...(sections && { sections }),
-      properties: columnsIn(properties, cells),
+      properties: columnsIn(properties, cells, all),
       values: cells[0]!.values,
       keys: onlyKeys(row.keys, (id) => shown.has(id)),
       related: relatedIn(cells, related),
@@ -749,13 +775,25 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
     const columns = columnsIn(
       properties.filter((p) => !nowhere(p.id)),
       rows,
+      all,
     );
-    // A board has a column for each option, those without a row too: not where some row has one that isn't shown.
-    for (const { view } of views) {
+    // A board has a column for each option, those without a row too: not where some row has one that isn't shown. Of a board of
+    // one project, those that this project offers.
+    const offered = new Map<string, { column: DatabaseProperty; ids: string[] }>();
+    for (const { view, offers } of views) {
       const group = view.type === "board" ? boardGroupProp({ properties: all }, view) : undefined;
       const column = columns.find((p) => p.id === group?.id);
-      if (column && !rows.some((row) => hidden.get(row.id)!.has(column.id))) column.config = publicProperty(group!).config;
+      if (!column || !hasOptions(column.type) || rows.some((row) => hidden.get(row.id)!.has(column.id))) continue;
+      const options = orderedOptions(group!).filter((o) => isOffered(o, offers) && (!o.when || offers.only(o.when.propertyId) || isTold(o, all, rows)));
+      offered.set(view.id, { column, ids: options.map(({ id }) => id) });
+      const sent = new Set([...column.config.options!, ...options].map(({ id }) => id));
+      column.config = publicProperty(group!, ({ id }) => sent.has(id)).config;
     }
+    /** Only where the options that are sent aren't those of the board. */
+    const optionGroups = (viewId: string): Pick<DatabaseViewInfo, "optionGroups"> => {
+      const { column, ids } = offered.get(viewId) ?? {};
+      return column && ids!.length < column.config.options!.length ? { optionGroups: ids } : {};
+    };
     const ctx: ViewContext = { properties: columns, rows, people: {}, related, rollupTargets };
     const byId = new Map(rows.map((r) => [r.id, r]));
     return {
@@ -768,7 +806,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
       views: views.map(({ view, rowIds, groups }, position) => {
         const shown = rowIds.flatMap((id) => byId.get(id) ?? []);
         const config = publicConfig(view, all, { ...ctx, rows: shown }, inScope);
-        return { ...view, position, config, rowIds: shown.map((r) => r.id), ...publicGroups(config, groups, shown) };
+        return { ...view, position, config, rowIds: shown.map((r) => r.id), ...publicGroups(config, groups, shown), ...optionGroups(view.id) };
       }),
       rows,
       people: {},

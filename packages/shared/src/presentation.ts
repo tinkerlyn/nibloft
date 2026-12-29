@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { showWhenSchema, type ShowWhen } from "./when-schema.js";
+
+export { showWhenSchema, type ShowWhen };
 
 /**
  * How the pages of a database's rows look: layouts, their sections, and the conditions under which a property is shown.
@@ -17,13 +20,6 @@ export const PRESENTATION_MAX_PINNED = 15;
 const id = z.string().min(1).max(64);
 const name = z.string().max(100);
 const distinct = (ids: readonly string[]) => new Set(ids).size === ids.length;
-
-/**
- * One condition over one column: it holds when the cell contains at least one of these. Ids of options, rows or people; for a
- * checkbox "true" or "false". An empty cell never meets it.
- */
-export const showWhenSchema = z.strictObject({ propertyId: id, isAnyOf: z.array(id).min(1).max(500).refine(distinct) });
-export type ShowWhen = z.infer<typeof showWhenSchema>;
 
 /** When a property of a section is shown. "filled": only with a value. Its condition, if it has one, comes first. */
 export const PROPERTY_SHOW = ["always", "filled", "never"] as const;

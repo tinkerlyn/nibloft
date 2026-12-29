@@ -16,7 +16,9 @@ afterEach(() => vi.unstubAllGlobals());
 function menu(type: DatabaseProperty["type"], config: PropertyConfig = {}, others: DatabaseProperty[] = []) {
   const prop: DatabaseProperty = { id: "p", name: "Assignee", type, config, position: 1 };
   const calls = { onChangeType: vi.fn(), onDelete: vi.fn() };
-  const props = { prop, properties: [prop, ...others], rows: [], onRename: vi.fn(), onChangeConfig: vi.fn(), onSetMeaning: vi.fn(async () => {}), ...calls };
+  const properties = [prop, ...others];
+  const data = { id: "db", properties, rows: [], related: {}, people: {} };
+  const props = { prop, properties, data, onRename: vi.fn(), onChangeConfig: vi.fn(), onSetMeaning: vi.fn(async () => {}), ...calls };
   let tree: ReactNode;
   function Menu() {
     return (tree = PropertyMenu(props as unknown as Parameters<typeof PropertyMenu>[0]));

@@ -43,7 +43,8 @@ it("keeps what a colleague changed in a column while the answer to an option add
       <RowProperties databaseId="db" rowId="r" />
     </QueryClientProvider>,
   );
-  const add = (cell.props as CellProps).onCreateOption!;
+  const change = (cell.props as CellProps).onOptions!;
+  const add = (name: string) => change((options) => [...options, option(name)]);
   const names = () => qc.getQueryData<DatabaseData>(dbKey("db"))!.properties[0]!.config.options!.map((o) => o.name);
 
   reads = 0;

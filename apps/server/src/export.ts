@@ -314,7 +314,7 @@ export async function exportPagesZip(
   };
   /** Anew for each read: between them the export waits, and access may end. */
   const canReadDatabases = (): CanRead => {
-    const { row, grants, page } = canReadAs(db, userId);
+    const { row, grants, page, knows } = canReadAs(db, userId);
     const opens = (id: string) => {
       const given = grants(id);
       if (!given) return false;
@@ -322,7 +322,7 @@ export async function exportPagesZip(
       checkReferences();
       return true;
     };
-    return Object.assign(opens, { row, grants, page });
+    return Object.assign(opens, { row, grants, page, knows });
   };
   const readsBlock = canReadSynced(db, userId);
   const canReadBlock = (id: string) => {

@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { BlockedMark, BlockersContext, blockersOf } from "../src/database/blocked";
 import { AddFilterMenu, FilterBar } from "../src/database/Filters";
 
+vi.mock("../src/lib/session", () => ({ getSessionUser: () => undefined }));
 vi.mock("../src/lib/capabilities", () => ({ useCapabilities: () => ({ creatable: ["document"] }) }));
 vi.mock("../src/lib/queries", () => ({ useUserDirectory: () => ({}) }));
 vi.mock("../src/plugins/registry", () => ({ usePluginPropertyTypes: () => [] }));

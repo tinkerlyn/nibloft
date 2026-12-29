@@ -11,7 +11,7 @@ import {
   type SpaceOf,
 } from "@nibloft/shared/property-meanings";
 import { and, eq, sql } from "drizzle-orm";
-import { listProperties, liveRowOf } from "./databases.js";
+import { columnAsSent, listProperties, liveRowOf } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { databaseProperties, pages } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
@@ -87,7 +87,7 @@ export function setPropertyMeaning(db: DbLike, userId: string, databaseId: strin
     }
   };
   tidying("column", () => db.transaction(write));
-  return { property: listProperties(db, databaseId).find((p) => p.id === prop.id)! };
+  return { property: columnAsSent(db, userId, databaseId, prop.id)! };
 }
 
 /**

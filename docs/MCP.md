@@ -65,7 +65,7 @@ Agents that only know OAuth connect as Claude does above.
 | `update_page`, `move_page`, `trash_page` | Renames, moves or trashes the frame, including for typed pages. A typed page is a leaf and cannot be a move destination. Use the database to reorder rows. |
 | `create_database` | A new database with the columns asked for. File, Notebook and Whiteboard pages cannot be its parent. |
 | `add_column`, `update_column`, `delete_column` | Adds, renames, retypes, sets up and deletes [columns](#shaping-databases). |
-| `update_options` | Adds, renames, recolours, orders and deletes the options of a select, multi-select or status column. |
+| `update_options` | Adds, renames, recolours, orders and deletes the options of a select, multi-select or status column, and sets in which rows each is offered. |
 | `create_view`, `update_view`, `delete_view` | Views of a database: layout, filters, sorts, groups, shown columns. |
 | `create_row_template`, `update_row_template`, `delete_row_template` | Row templates, their preset values and text, and which one new rows start from. |
 | `add_database_row`, `update_database_row` | Adds a Document, Notebook or Whiteboard row with the supplied cells, subject to the creation switch. Markdown is for Documents. `keys` gives a new row a key of your choice, such as `{ "Ref": "WEB-7" }`, under the [same rules as in the API](API.md#wished-keys). Cell updates work on all row types, including File. `update_database_row` also takes `after` or `before`, the id or key of the row to put it beside (`after: null`: before all rows), alone or with `values`, in one change: the [order by hand](DATABASES.md#order-by-hand). |
@@ -110,6 +110,12 @@ with `"confirm": true` goes ahead.
 
 An ID column that counts by project has `numberPer`: the relation, the column the keys come from and the prefix of rows
 without a project.
+
+An option can be offered in some rows only: `"offeredFor": { "column": "Project", "values": ["App"] }` in `add_column`,
+`update_column` and `update_options`, `null` for all rows again. `values` are option names, titles, keys or ids of linked
+rows, ids of people, or true and false. `get_database` shows it in the same form. It is what people choose from: the
+row tools can set any option. Two options may share a name if each has `offeredFor`; `get_database` then shows their ids, to be used
+instead of the name.
 
 A filter on a relation takes the title of the linked row, or a part of it, as in the app. Given a row's id, the tools say
 so instead of finding nothing. For exactly one row or several, whatever they are called, a filter has `rows` instead of a

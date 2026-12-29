@@ -1,25 +1,35 @@
 import { dayIn } from "./recurrence.js";
 import { z } from "zod";
-import type { CellValue, DatabaseProperty, DatabaseRow, DateValue, FileValue, FoundRow, PropertyType, RelatedRow, RollupValue, SelectOption, ViewConfig } from "./databases.js";
+import type { CellValue, DatabaseProperty, DatabaseRow, DatabaseViewInfo, DateValue, FileValue, FoundRow, PropertyType, RelatedRow, RollupValue, SelectOption, ViewConfig } from "./databases.js";
 import type { FormulaResult } from "./formula.js";
 import { dateTimeFormat, intlLocale, t, tIn, type Locale } from "./i18n/index.js";
 import { daysIntoWeek } from "./dates.js";
+import {
+  columnsBehindOptions,
+  columnsForOptions,
+  conditionOfNewOption,
+  conditionOfRow,
+  controllingColumn,
+  hasConditions,
+  isOffered,
+  namedOption,
+  offeredOptions,
+  orderedOptions,
+  withStartingStatus,
+  type OfferContext,
+  type ViewOffers,
+} from "./offered-options.js";
 import { BLOCKED_FILTER_ID, FILTER_OPERATORS, THIS_PAGE, type FilterOperator } from "./filter-operators.js";
 import type { CellInput } from "./link-changes.js";
 import { holdsOne } from "./property-meanings.js";
 import { rowKeyText } from "./row-keys.js";
+import { canControl } from "./show-when.js";
 import { dependencyProps, openBlockers } from "./subitems.js";
 
 // Kept here, not imported from databases.ts, which imports this module.
 const hasOptions = (type: PropertyType) => type === "select" || type === "multi_select" || type === "status";
 const isSingleOption = (type: PropertyType) => type === "select" || type === "status";
-const STATUS_ORDER = ["todo", "in_progress", "done"] as const;
-/** A column's options in display order: as arranged, and for a status column by category first. */
-export function orderedOptions(prop: Pick<DatabaseProperty, "type" | "config">): SelectOption[] {
-  const options = prop.config.options ?? [];
-  if (prop.type !== "status") return options;
-  return STATUS_ORDER.flatMap((g) => options.filter((o) => (o.group ?? "todo") === g));
-}
+export { columnsBehindOptions, columnsForOptions, conditionOfNewOption, conditionOfRow, controllingColumn, hasConditions, isOffered, namedOption, offeredOptions, orderedOptions, withStartingStatus, type OfferContext, type ViewOffers };
 
 /** Filters, sorts and groups of database views. Applied in the browser, on rows the reader can already see. */
 
@@ -813,9 +823,17 @@ function groupKeysOf(prop: DatabaseProperty, row: DatabaseRow, ctx: ViewContext)
  * Groups the (already filtered and sorted) rows by a column. Select columns list all their options,
  * in order, so empty groups can still receive rows; other groups follow their natural order,
  * unless the view puts them in its own (`order`, groups moved by hand). With `related`, the groups of a relation follow the
- * order of these rows; the others come after them, by title.
+ * order of these rows; the others come after them, by title. With `offered` (`optionsOfBoard`), any other option is a group only
+ * if a row has it.
  */
-export function groupRows(prop: DatabaseProperty, rows: DatabaseRow[], ctx: ViewContext, order?: string[] | null, related?: RelatedGroupRows): RowGroup[] {
+export function groupRows(
+  prop: DatabaseProperty,
+  rows: DatabaseRow[],
+  ctx: ViewContext,
+  order?: string[] | null,
+  related?: RelatedGroupRows,
+  offered: ReadonlySet<string> | null = null,
+): RowGroup[] {
   const groups = new Map<string, RowGroup>();
   const empty: RowGroup = { key: "", label: viewText(ctx, "group.none", { name: prop.name.toLowerCase() }), rows: [] };
   if (hasOptions(prop.type)) {
@@ -835,6 +853,7 @@ export function groupRows(prop: DatabaseProperty, rows: DatabaseRow[], ctx: View
     }
   }
   let list = [...groups.values()];
+  if (offered) list = list.filter((g) => g.rows.length || !g.option || offered.has(g.key));
   if (DATE_TYPES.includes(prop.type)) list.sort((a, b) => (a.key < b.key ? -1 : 1));
   else if (NUMBER_TYPES.includes(prop.type)) list.sort((a, b) => Number(a.key) - Number(b.key));
   else if (!hasOptions(prop.type) && prop.type !== "checkbox")
@@ -943,6 +962,61 @@ function requiredFilters(ctx: Pick<ViewContext, "properties" | "rows">, config: 
   return config.filterMode !== "or" || advanced.length === 1 ? [...simple, ...advanced] : simple;
 }
 
+/** What an active filter says about every row it lets through: one of these values is in the cell. Null when it says nothing so exact. */
+function valuesLeft(f: ViewFilter, prop: DatabaseProperty, ctx: Pick<ViewContext, "me" | "page">): string[] | null {
+  const op = f.operator;
+  if (prop.type === "checkbox") return op === "checked" ? ["true"] : op === "unchecked" ? ["false"] : null;
+  if (op === "is_empty") return [];
+  if (op !== (isSingleOption(prop.type) ? "is" : "contains")) return null;
+  // A title is no exact filter: other rows can have it, or get it.
+  if (prop.type === "relation") return f.rowIds ? (namedRows(f, ctx.page) ?? []) : null;
+  if (f.value === "me" && prop.type === "person") return ctx.me ? [ctx.me] : [];
+  return [String(f.value)];
+}
+
+/**
+ * The options that are columns of a board also without a card: those offered in it. Null: all of them. A visitor of a public
+ * page is told by the server, where its settings leave some out.
+ */
+export function optionsOfBoard(ctx: Parameters<typeof offersOfView>[0], view: Pick<DatabaseViewInfo, "config" | "optionGroups">, prop: DatabaseProperty): ReadonlySet<string> | null {
+  if (view.optionGroups) return new Set(view.optionGroups);
+  return hasConditions(prop) ? new Set(offeredOptions(prop, offersOfView(ctx, view.config)).map(({ id }) => id)) : null;
+}
+
+/**
+ * For the options offered in a view: the values its filters leave for a column, in every row it can show. A view of one
+ * project offers what that project does; one of several, or of all, what any of them does.
+ */
+export function offersOfView(ctx: Pick<ViewContext, "properties" | "rows" | "me" | "page">, config: FilterConfig): ViewOffers {
+  const left = new Map<string, string[] | null>();
+  const work = (id: string): string[] | null => {
+    const prop = ctx.properties.find((p) => p.id === id);
+    if (!prop || !canControl(prop.type)) return null;
+    const valuesOf = (f: ViewFilter) => (f.propertyId === id ? valuesLeft(f, prop, ctx) : null);
+    const sets = requiredFilters(ctx, config).flatMap((f) => {
+      const values = valuesOf(f);
+      return values ? [values] : [];
+    });
+    const either = config.filterMode === "or" ? (config.filters ?? []).filter((f) => isActiveFilter(f, ctx)) : [];
+    if (either.length > 1) {
+      const values = either.map(valuesOf);
+      if (!values.includes(null)) sets.push([...new Set(values.flatMap((ids) => ids!))]);
+    }
+    if (!sets.length) return null;
+    if (isSingleOption(prop.type) || prop.type === "checkbox" || holdsOne(prop)) return sets.reduce((a, b) => a.filter((value) => b.includes(value)));
+    // Several entries, one of each list at least. A list that holds all of another says nothing more than that one.
+    const narrower = (a: string[], b: string[]) => a.length < b.length && a.every((value) => b.includes(value));
+    return [...new Set(sets.filter((set) => !sets.some((other) => narrower(other, set))).flat())];
+  };
+  return {
+    properties: ctx.properties,
+    only(id) {
+      if (!left.has(id)) left.set(id, work(id));
+      return left.get(id)!;
+    },
+  };
+}
+
 export function newRowValues(
   ctx: Pick<ViewContext, "properties" | "rows" | "me" | "page" | "weekStartsOn" | "timeZone"> & { related?: Record<string, { title: string }> },
   config: { filters?: ViewFilter[]; filterMode?: "and" | "or"; simpleFilters?: ViewFilter[] },
@@ -965,6 +1039,8 @@ export function newRowValues(
     const prop = ctx.properties.find((p) => p.id === f.propertyId)!;
     const op = f.operator;
     if (isSingleOption(prop.type) && op === "is") values[prop.id] = f.value as string;
+    // Said in so many words: the server gives a row without a status the one it starts with.
+    else if (prop.type === "status" && op === "is_empty" && hasConditions(prop)) values[prop.id] = null;
     else if (prop.type === "multi_select" && op === "contains") values[prop.id] = pushUnique(values[prop.id] as string[] | undefined, f.value as string);
     else if (prop.type === "person" && op === "contains") {
       const id = f.value === "me" ? ctx.me : (f.value as string);

@@ -1,4 +1,5 @@
-import type { PresentationDocument, ShowWhen } from "./presentation.js";
+import type { PresentationDocument } from "./presentation.js";
+import type { ShowWhen } from "./when-schema.js";
 
 /** Conditions of the presentation document, for one row. Without a schema, and nothing that databases.ts can't import. */
 

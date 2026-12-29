@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, GripVertical, Plus, SlidersHorizontal } from "lucide-react";
 import { intlLocale, t, type DatabaseData, type DatabaseProperty } from "@nibloft/shared";
@@ -39,18 +39,14 @@ import { canControl, conditionOf } from "@nibloft/shared/show-when";
 import { Button, ErrorText, Modal, Select } from "../components/ui";
 import { api, ApiError } from "../lib/api";
 import { randomId } from "../lib/browser";
-import { useUserDirectory } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
-import { rowName } from "./Filters";
 import { dbKey, useDatabase } from "./hooks";
 import { PropertyIcon } from "./icons";
-import { OptionChip } from "./OptionPicker";
 import { keepPresentation, presentationKey, wholePresentation } from "./presentation";
 import { sectionName } from "./PropertySections";
 import { ReadState } from "./ReadState";
-import { RowsPicker } from "./RowFilter";
+import { useValueName, WhenValues } from "./WhenValues";
 
-const MAX_VALUES = 500;
 const box = "rounded border border-neutral-200 bg-transparent px-2 py-1.5 outline-none focus:border-neutral-400 dark:border-neutral-700 dark:bg-neutral-900";
 const iconButton =
   "flex shrink-0 items-center justify-center rounded p-1.5 text-neutral-500 hover:bg-neutral-100 disabled:opacity-30 aria-expanded:bg-neutral-100 dark:hover:bg-neutral-800 dark:aria-expanded:bg-neutral-800";
@@ -541,22 +537,6 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
   );
 }
 
-function useValueName(data: DatabaseData) {
-  const users = useUserDirectory();
-  return (property: DatabaseProperty, value: string): string => {
-    switch (property.type) {
-      case "relation":
-        return rowName(value, data);
-      case "person":
-        return users.data?.find(({ id }) => id === value)?.name ?? data.people[value] ?? t("cell.unknownUser");
-      case "checkbox":
-        return t(value === "true" ? "arrange.checked" : "arrange.unchecked");
-      default:
-        return property.config.options?.find(({ id }) => id === value)?.name ?? t("arrange.goneValue");
-    }
-  };
-}
-
 /** "when Project is Web or Nibloft" */
 function WhenText({ data, when }: { data: DatabaseData; when: ShowWhen }) {
   const nameOf = useValueName(data);
@@ -645,11 +625,13 @@ function Condition({
       {when && usable && (
         <div role="group" aria-label={`${property.name}: ${t("arrange.isAnyOf")}`}>
           <p className={`mb-1 ${note}`}>{t("arrange.isAnyOf")}</p>
-          <Values
+          <WhenValues
             key={property.id}
             data={data}
             property={property}
             when={when}
+            // Put there by somebody who can read it: it isn't lost by somebody who can't.
+            fixed={(id) => !data.related[id]}
             onChange={(isAnyOf) => {
               if (property.type === "relation") onRows(isAnyOf);
               onChange({ ...when, isAnyOf });
@@ -658,62 +640,6 @@ function Condition({
         </div>
       )}
       <p className={note}>{t("arrange.guidance")}</p>
-    </div>
-  );
-}
-
-function Values({
-  data,
-  property,
-  when: { propertyId, isAnyOf },
-  onChange,
-}: {
-  data: DatabaseData;
-  property: DatabaseProperty;
-  when: ShowWhen;
-  onChange: (values: string[]) => void;
-}) {
-  const users = useUserDirectory(property.type === "person").data ?? [];
-  const nameOf = useValueName(data);
-  if (property.type === "relation")
-    return (
-      <RowsPicker
-        data={data}
-        prop={property}
-        filter={{ propertyId, operator: "contains", rowIds: isAnyOf }}
-        max={MAX_VALUES}
-        // Put there by somebody who can read it: it isn't lost by somebody who can't.
-        fixed={(id) => !data.related[id]}
-        onChange={({ rowIds = [] }) => onChange(rowIds)}
-      />
-    );
-  const toggle = (value: string) => onChange(isAnyOf.includes(value) ? isAnyOf.filter((entry) => entry !== value) : [...isAnyOf, value]);
-  const options = property.config.options ?? [];
-  const all: { value: string; label: ReactNode }[] =
-    property.type === "checkbox"
-      ? ["true", "false"].map((value) => ({ value, label: nameOf(property, value) }))
-      : property.type === "person"
-        ? users.map(({ id, name }) => ({ value: id, label: name }))
-        : options.map((option) => ({ value: option.id, label: <OptionChip option={option} status={property.type === "status"} /> }));
-  // Those of people who left and of options deleted since stay until they are taken off.
-  const others = isAnyOf.filter((value) => !all.some((entry) => entry.value === value)).map((value) => ({ value, label: nameOf(property, value) }));
-  return (
-    <div className="flex max-h-48 flex-wrap gap-1 overflow-y-auto p-0.5">
-      {[...all, ...others].map(({ value, label }) => (
-        <label
-          key={value}
-          className={`flex max-w-full cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 ${isAnyOf.includes(value) ? "border-blue-500 bg-blue-50 dark:bg-blue-950/40" : "border-neutral-200 dark:border-neutral-700"}`}
-        >
-          <input
-            type="checkbox"
-            className="accent-blue-600"
-            checked={isAnyOf.includes(value)}
-            disabled={!isAnyOf.includes(value) && isAnyOf.length >= MAX_VALUES}
-            onChange={() => toggle(value)}
-          />
-          <span className="min-w-0 truncate">{label}</span>
-        </label>
-      ))}
     </div>
   );
 }

@@ -3,6 +3,9 @@ import { createPortal } from "react-dom";
 
 const OVERLAYS = ".nt-pop, .nt-plugin-dialog:not([hidden])";
 
+/** Escape presses that have closed a popover: the one below it hears the same press, sometimes after it is gone. */
+const taken = new WeakSet<Event>();
+
 /** Floating panel anchored under an element. Closes on outside click and Escape. */
 export function Popover({
   anchor,
@@ -67,11 +70,12 @@ export function Popover({
       if (e.defaultPrevented) onDown(e);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || taken.has(e)) return;
       const pops = document.querySelectorAll(OVERLAYS);
       if (openedLater(pops[pops.length - 1] ?? null)) return;
       // Only this popover closes, not a dialog it sits in.
       e.preventDefault();
+      taken.add(e);
       onClose();
     };
     document.addEventListener("mousedown", onDown);

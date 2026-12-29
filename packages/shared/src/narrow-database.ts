@@ -1,6 +1,7 @@
-import { cellHasValue, COMPUTED_TYPES, hasOptions, type CellValue, type DatabaseProperty, type SelectOption } from "./databases.js";
+import { cellHasValue, COMPUTED_TYPES, hasOptions, type CellValue, type DatabaseProperty, type OptionInput, type SelectOption } from "./databases.js";
 import { FormulaError, formulaReferences, parseFormula } from "./formula.js";
 import { canControl, conditionHolds, isKnownSection, type PresentationDocument, type PresentationSection, type ShowWhen } from "./presentation.js";
+import { hasConditions } from "./offered-options.js";
 import type { PropertyMeaningSettings } from "./property-meanings.js";
 
 /**
@@ -37,9 +38,7 @@ export interface PartReader {
   database(id: string): boolean;
 }
 
-/** "Offered for" comes with C21. Until then no option has it. */
-type ConditionalOption = SelectOption & { when?: ShowWhen };
-const optionsOf = (property: DatabaseProperty): readonly ConditionalOption[] => property.config.options ?? [];
+const optionsOf = (property: DatabaseProperty): readonly SelectOption[] => property.config.options ?? [];
 
 /** The sections of all layouts, without those of a kind this version doesn't know. */
 export const sectionsOf = (document: PresentationDocument | null) =>
@@ -65,9 +64,90 @@ export function namedInPart({ properties, document }: Pick<DatabasePart, "proper
   };
 }
 
+/**
+ * The options of a database for somebody who may read all of its rows, and not every project that an option is offered for. One
+ * that is offered only for what they can't read is left out, unless a row has it: then it comes without its condition. Any
+ * other names only what they can read. `used`: the options in the cells of all rows they get. `knows`: whether they may be told
+ * of a row or person that a condition names. The same columns are given back when nothing is kept from them.
+ */
+export function readableOptions(
+  properties: DatabaseProperty[],
+  knows: (column: DatabaseProperty, id: string) => boolean,
+  used: (propertyId: string) => ReadonlySet<string>,
+): DatabaseProperty[] {
+  const byId = new Map(properties.map((property) => [property.id, property]));
+  const settled = new Map<string, { sent: SelectOption[]; hidden: Set<string>; changed: boolean }>();
+  const settle = (property: DatabaseProperty) => {
+    const known = settled.get(property.id);
+    if (known) return known;
+    const result = { sent: [] as SelectOption[], hidden: new Set<string>(), changed: false };
+    // First, so that conditions that lead back to this column come to an end.
+    settled.set(property.id, result);
+    let inUse: ReadonlySet<string> | undefined;
+    for (const option of optionsOf(property)) {
+      const { when, ...rest } = option;
+      const column = when && byId.get(when.propertyId);
+      const ids = !column || !canControl(column.type) ? null : when!.isAnyOf.filter((id) => isTold(column, id));
+      if (!ids || ids.length === when!.isAnyOf.length) {
+        result.sent.push(option);
+        continue;
+      }
+      result.changed = true;
+      if (ids.length) result.sent.push({ ...option, when: { ...when!, isAnyOf: ids } });
+      else if ((inUse ??= used(property.id)).has(option.id)) result.sent.push(rest);
+      else result.hidden.add(option.id);
+    }
+    return result;
+  };
+  const isTold = (column: DatabaseProperty, id: string) => {
+    if (column.type === "relation" || column.type === "person") return knows(column, id);
+    return column.type === "checkbox" || !settle(column).hidden.has(id);
+  };
+  const columns = properties.map((property) => {
+    if (!hasConditions(property)) return property;
+    const { sent, changed } = settle(property);
+    return changed ? { ...property, config: { ...property.config, options: sent } } : property;
+  });
+  return columns.some((column, at) => column !== properties[at]) ? columns : properties;
+}
+
+/**
+ * Options as somebody saved them who was sent `sent` of the `stored` ones: what they weren't told of stays. An option they
+ * didn't get stays as it is, in its place. One saved without a condition, or with the one they got, keeps the one it has, and
+ * in one they changed the values stay that they can't read. An option that is gone from their list was deleted, except one that
+ * is offered only for what they can't read.
+ */
+export function withUnsentOptions(stored: readonly SelectOption[], sent: readonly SelectOption[], saved: readonly OptionInput[]): SelectOption[] {
+  const before = new Map(stored.map((option) => [option.id, option]));
+  const got = new Map(sent.map((option) => [option.id, option]));
+  const list = saved.map(({ when, ...option }): SelectOption => {
+    const was = before.get(option.id);
+    const shown = got.get(option.id);
+    // They don't have it, and name it all the same: from an earlier list, or by a guess.
+    if (was && !shown) return was;
+    if (!was?.when) return when ? { ...option, when } : option;
+    if (when === undefined || sameCondition(shown!.when, when)) return { ...option, when: was.when };
+    if (!when) return option;
+    if (when.propertyId !== was.when.propertyId) return { ...option, when };
+    const told = new Set(shown!.when?.isAnyOf);
+    const kept = was.when.isAnyOf.filter((id) => !told.has(id) && !when.isAnyOf.includes(id));
+    return { ...option, when: { ...when, isAnyOf: [...when.isAnyOf, ...kept] } };
+  });
+  let next = 0;
+  for (const option of stored) {
+    const at = list.findIndex(({ id }) => id === option.id);
+    if (at >= 0) next = at + 1;
+    else if (option.when && !got.get(option.id)?.when) list.splice(next++, 0, option);
+  }
+  return list;
+}
+
+const sameCondition = (a: ShowWhen | null | undefined, b: ShowWhen | null | undefined) =>
+  !a || !b ? !a && !b : a.propertyId === b.propertyId && a.isAnyOf.length === b.isAnyOf.length && a.isAnyOf.every((id) => b.isAnyOf.includes(id));
+
 export function narrowDatabase({ properties, document, rows, choosing }: DatabasePart, reader: PartReader) {
   const byId = new Map(properties.map((property) => [property.id, property]));
-  const sent = new Map<string, ConditionalOption[]>();
+  const sent = new Map<string, SelectOption[]>();
   /** Options they get no trace of, by column. Others that aren't sent may still be named in a condition: only their names are missing. */
   const concealed = new Map<string, Set<string>>();
 
@@ -93,7 +173,7 @@ export function narrowDatabase({ properties, document, rows, choosing }: Databas
   function narrowOptions(property: DatabaseProperty) {
     const known = sent.get(property.id);
     if (known) return known;
-    const kept: ConditionalOption[] = [];
+    const kept: SelectOption[] = [];
     const hidden = new Set<string>();
     // First, so that conditions that lead back to this column come to an end.
     sent.set(property.id, kept);

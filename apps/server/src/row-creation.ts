@@ -1,9 +1,9 @@
 import { eq } from "drizzle-orm";
-import { linkedRow, type CellValue, type DatabaseProperty, type KnownPageType, type PageRole, type RowPlace } from "@nibloft/shared";
+import { hasConditions, linkedRow, withStartingStatus, type CellValue, type DatabaseProperty, type KnownPageType, type PageRole, type RowPlace } from "@nibloft/shared";
 import { holdsOne } from "@nibloft/shared/property-meanings";
 import type { DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
-import { listProperties, listRowPages, optionValueById, syncTwin, validateValues } from "./databases.js";
+import { columnsAsSent, listProperties, listRowPages, optionValueById, syncTwin, validateValues } from "./databases.js";
 import { HttpError, notFound } from "./http.js";
 import { settleKeys } from "./item-keys.js";
 import { linkWrites } from "./link-writes.js";
@@ -30,17 +30,24 @@ export function findProperty(properties: DatabaseProperty[], key: string): Datab
   return properties.find((p) => p.id === key) ?? properties.find((p) => p.name.toLowerCase() === key.toLowerCase());
 }
 
-/** Cell values keyed by column names and with option names, as scripts write them, turned into ids. */
-export function valuesByIds(properties: DatabaseProperty[], values: Record<string, unknown>, idsOnly = false): Record<string, unknown> {
+/**
+ * Cell values keyed by column names and with option names, as scripts write them, turned into ids. `inRow`: the cells of the row
+ * with these values. Several options may have the same name: the one offered for the row is meant.
+ */
+export function valuesByIds(
+  properties: DatabaseProperty[],
+  values: Record<string, unknown>,
+  idsOnly = false,
+  inRow: (values: Record<string, unknown>) => Record<string, unknown> = (values) => values,
+): Record<string, unknown> {
   const out: Record<string, unknown> = Object.create(null);
+  const later: [DatabaseProperty, unknown][] = [];
   for (const [key, value] of Object.entries(values)) {
     const prop = idsOnly ? properties.find((p) => p.id === key) : findProperty(properties, key);
-    if (!prop) {
-      out[key] = value;
-      continue;
-    }
-    out[prop.id] = optionValueById(prop, value);
+    out[prop?.id ?? key] = prop ? optionValueById(prop, value) : value;
+    if (prop && hasConditions(prop)) later.push([prop, value]);
   }
+  for (const [prop, value] of later) out[prop.id] = optionValueById(prop, value, { properties, values: inRow(out) });
   return out;
 }
 
@@ -127,8 +134,11 @@ export function prepareRow(db: DbLike, input: NewRow) {
   const { page: database } = requireDatabase(db, input.userId, input.databaseId, "editor");
   if (input.keys) requireKeyWishes(db, input.userId, database.id);
   const properties = listProperties(db, database.id);
-  const valuesById = valuesByIds(properties, input.values, input.pageType === "file");
-  if (input.links) Object.assign(valuesById, linkedByView(db, input, properties, valuesById, input.links));
+  // Names are looked up among the options this person is sent: no other is told from one that doesn't exist.
+  const sent = columnsAsSent(db, input.userId, database.id);
+  const idsOnly = input.pageType === "file";
+  const links = input.links && linkedByView(db, input, properties, valuesByIds(sent, input.values, idsOnly), input.links);
+  const valuesById = Object.assign(valuesByIds(sent, input.values, idsOnly, (values) => ({ ...links, ...values })), links);
   checkRelationAccess(db, input.userId, properties, valuesById);
   // Before validateValues: an unknown account is refused exactly like one without access (no way to tell them apart).
   assertChoosablePeople(db, input.userId, database.id, properties, valuesById, null);
@@ -139,7 +149,8 @@ export function prepareRow(db: DbLike, input: NewRow) {
 
 /** The row and all its effects belong to the caller's transaction. */
 export function insertRow(tx: DbLike, input: NewRow, prepared = prepareRow(tx, input)) {
-  const { database, properties, values, title } = prepared;
+  const { database, properties, title } = prepared;
+  const values = withStartingStatus(properties, prepared.values);
   const page = tx
     .insert(pages)
     .values({
@@ -194,8 +205,14 @@ export function prepareRowEdit(
   const current = db.select({ props: pages.props }).from(pages).where(eq(pages.id, rowId)).get();
   const stored = (current?.props ?? null) as Record<string, CellValue> | null;
   const linksOf = (columns: DatabaseProperty[], given: Record<string, unknown>) => linkWrites(db, userId, columns, stored ?? {}, given);
-  const theirs = columnsToWrite(db, userId, databaseId, rowId, properties, () => linksOf(properties, valuesByIds(properties, input.values, idsOnly)).result());
-  const byId = valuesByIds(theirs, input.values, idsOnly);
+  /** The row as the change leaves it. */
+  const inRow = (given: Record<string, unknown>) => ({ ...stored, ...linksOf(properties, given).result() });
+  const theirs = columnsToWrite(db, userId, databaseId, rowId, properties, () =>
+    linksOf(properties, valuesByIds(properties, input.values, idsOnly, inRow)).result(),
+  );
+  // Names are looked up among the options this person is sent, also where they may read the whole database.
+  const sent = theirs === properties ? columnsAsSent(db, userId, databaseId) : theirs;
+  const byId = valuesByIds(sent, input.values, idsOnly, inRow);
   checkRelationAccess(db, userId, theirs, byId);
   const links = linksOf(theirs, byId);
   assertChoosablePeople(db, userId, databaseId, theirs, byId, stored);

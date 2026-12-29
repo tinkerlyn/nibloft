@@ -61,6 +61,9 @@ import {
   syncTwin,
   toRow,
   canReadAs,
+  columnsAsSent,
+  optionValueById,
+  readableColumns,
   databaseVersion,
   needsPageError,
   ordersByFormulas,
@@ -70,7 +73,7 @@ import { databaseCsv, databaseJson, exportRows, safeName } from "../export.js";
 import { rowLinks, savedRow, TABLE_WITHOUT } from "../database-reads.js";
 import { formulasWithheld, requireFormulas, turnNow } from "../formula-turns.js";
 import { IMPORT_MAX_ROWS, parseCsvLines, planImport, preparePageInsert, type ImportPlan } from "../import.js";
-import { t } from "@nibloft/shared";
+import { offersOfView, t } from "@nibloft/shared";
 import { fromAutomation, rowSnapshot } from "../automations.js";
 import { requirePluginRequestDescendants } from "../plugin-policy.js";
 import { assertUnlocked } from "../locks.js";
@@ -83,7 +86,6 @@ import {
   requireRow,
   prepareRowEdit,
   writeRowEdit,
-  valuesByIds,
 } from "../row-creation.js";
 import { creationReceipt, declaredPageType, findCreation, readCreationKey, recordCreation } from "../page-creation.js";
 import { readRow } from "../narrowing.js";
@@ -241,14 +243,21 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
           if (!prop) throw new HttpError(400, "unknown_property", t("error.unknownColumnName", { name: key }));
           return prop.id;
         };
+        const sent = readableColumns(db, page.id, properties, canRead);
+        // Of options with the same name, the one offered for what the other filters ask for is meant.
+        const offers = offersOfView(
+          { properties, rows: [], me: userId, page: found?.page },
+          { filters: input.filters?.map((f) => ({ ...f, propertyId: findProperty(properties, f.propertyId)?.id ?? f.propertyId })), filterMode: input.filterMode },
+        );
         // Options may be named too ("Done" for its id).
         const filters =
           input.filters?.map((f) => {
             // "Is blocked" is there with dependencies only: else it is refused like an unknown column.
             if (f.propertyId === PAGE_TYPE_FILTER_ID || (f.propertyId === BLOCKED_FILTER_ID && dependencyProps(properties))) return f;
             const propertyId = idOf(f.propertyId);
-            const multi = properties.find((p) => p.id === propertyId)?.type === "multi_select";
-            const named = typeof f.value === "string" ? valuesByIds(properties, { [propertyId]: multi ? [f.value] : f.value })[propertyId] : f.value;
+            const prop = sent.find((p) => p.id === propertyId)!;
+            const multi = prop.type === "multi_select";
+            const named = typeof f.value === "string" ? optionValueById(prop, multi ? [f.value] : f.value, offers) : f.value;
             const value = multi && Array.isArray(named) ? named[0] : named;
             return { ...f, propertyId, value: value as typeof f.value };
           }) ?? view?.config.filters;
@@ -273,7 +282,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         const start = Number(input.cursor ?? 0);
         const slice = rows.slice(start, start + input.limit);
         const next = start + input.limit < rows.length ? String(start + input.limit) : null;
-        return { properties, rows: slice, total: rows.length, nextCursor: next, people, related };
+        return { properties: sent, rows: slice, total: rows.length, nextCursor: next, people, related };
       },
       { without: ["text"] },
     );
@@ -284,7 +293,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   app.get<{ Params: { id: string } }>("/:id/properties", async (req) => {
     const user = requireUser(req);
     const { page } = requireDatabase(db, user.id, req.params.id, "viewer");
-    return { title: page.title, properties: listProperties(db, page.id) };
+    return { title: page.title, properties: columnsAsSent(db, user.id, page.id) };
   });
 
   app.post<{ Params: { id: string } }>("/:id/properties", async (req) => {
@@ -335,7 +344,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const input = parseBody(setStructureInput, req.body);
     requireDatabase(db, user.id, req.params.id, "editor", { structure: true });
     recordChanges(db, requestChange(req), () => setStructure(db, user.id, req.params.id, input));
-    return { properties: listProperties(db, req.params.id) };
+    return { properties: columnsAsSent(db, user.id, req.params.id) };
   });
 
   // --- Rows ---
@@ -736,6 +745,7 @@ function planCsv(db: DbLike, userId: string, databaseId: string, input: z.infer<
       // The iPad app shows before the import which columns it makes and which it leaves out.
       namedOnly: true,
       keepKeys: input.keepKeys,
+      sent: columnsAsSent(db, userId, databaseId),
       canLink,
     },
   );

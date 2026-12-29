@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import type { CellValue } from "@nibloft/shared";
+import { withStartingStatus, type CellValue } from "@nibloft/shared";
 import type { ChangeContext } from "@nibloft/shared/row-events";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { queueRowCreation } from "./automations.js";
@@ -53,7 +53,7 @@ export function templateRowValues(
     else props[key] = value;
   }
   for (const property of inaccessibleRelations(tx, userId, properties, props)) delete props[property.id];
-  return props;
+  return withStartingStatus(properties, props, new Set([...Object.keys(props), ...Object.keys(values)]));
 }
 
 /** Stage optional template files, then use the same row write in the caller's transaction. */

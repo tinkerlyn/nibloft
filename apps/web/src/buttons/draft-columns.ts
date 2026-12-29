@@ -1,4 +1,4 @@
-import { cellFromText, type DatabaseProperty } from "@nibloft/shared";
+import { cellFromText, hasConditions, isOffered, orderedOptions, type DatabaseProperty, type SelectOption } from "@nibloft/shared";
 import type { PresentationDocument } from "@nibloft/shared/presentation";
 import { canControl, hiddenProperties } from "@nibloft/shared/show-when";
 
@@ -12,6 +12,20 @@ export function hiddenInDraft(
   texts: Readonly<Record<string, string>>,
 ): Set<string> {
   if (!document) return new Set();
+  const { cells, unknown } = draftCells(properties, texts);
+  const known = Object.fromEntries(Object.entries(document.properties).filter(([id, when]) => !unknown.has(when.propertyId) && !texts[id]?.trim()));
+  return hiddenProperties({ properties: known }, properties, cells);
+}
+
+/** The options offered in a new row with these texts, in display order. What depends on a text that isn't known yet is offered. */
+export function offeredInDraft(property: DatabaseProperty, properties: readonly DatabaseProperty[], texts: Readonly<Record<string, string>>): SelectOption[] {
+  if (!hasConditions(property)) return orderedOptions(property);
+  const { cells, unknown } = draftCells(properties, texts);
+  return orderedOptions(property).filter((option) => (option.when && unknown.has(option.when.propertyId)) || isOffered(option, { properties, values: cells }));
+}
+
+/** The cells that these texts will make, by ids, as far as conditions ask for them, and the columns of which that can't be said. */
+function draftCells(properties: readonly DatabaseProperty[], texts: Readonly<Record<string, string>>) {
   const cells: Record<string, unknown> = {};
   const unknown = new Set<string>();
   for (const property of properties) {
@@ -30,6 +44,5 @@ export function hiddenInDraft(
       else cells[property.id] = ids;
     }
   }
-  const known = Object.fromEntries(Object.entries(document.properties).filter(([id, when]) => !unknown.has(when.propertyId) && !texts[id]?.trim()));
-  return hiddenProperties({ properties: known }, properties, cells);
+  return { cells, unknown };
 }

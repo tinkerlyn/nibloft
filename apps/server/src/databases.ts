@@ -43,6 +43,8 @@ import {
   type PropertyConfig,
   type PropertyType,
   type SelectOption,
+  namedOption,
+  type OfferContext,
   type ViewConfig,
   type ViewOwner,
 } from "@nibloft/shared";
@@ -68,10 +70,11 @@ import { databaseAccess, getChain, getPageRole, isTrashed, requirePageRole, type
 import { pluginFormulaPolicy, requirePluginRequestPage, withPluginFormulaScope } from "./plugin-policy.js";
 import { effectivePolicy, workspaceScope } from "./policy.js";
 import { tidying } from "./row-changes.js";
+import { knownUserIds } from "./users.js";
 import type { PageMeta } from "./pages.js";
 import { currentLocale, t } from "@nibloft/shared";
 import { linkedRowOf, type LinkedRow } from "@nibloft/shared/link-kinds";
-import { conditionsOf, narrowDatabase } from "@nibloft/shared/narrow-database";
+import { conditionsOf, narrowDatabase, readableOptions } from "@nibloft/shared/narrow-database";
 import type { ShowWhen } from "@nibloft/shared/presentation";
 import { holdsOne } from "@nibloft/shared/property-meanings";
 import { rowKeyText, type RowKeys } from "@nibloft/shared/row-keys";
@@ -96,12 +99,13 @@ export function listProperties(db: DbLike, databaseId: string, limit = -1): Data
     .sort((a, b) => a.position - b.position);
 }
 
-/** An option name in a value from the API or a preset, turned into its id for validation. */
-export function optionValueById(prop: DatabaseProperty, value: unknown): unknown {
+/**
+ * An option name in a value from the API or a preset, turned into its id for validation. Of several with that name, the one
+ * that is offered there (`namedOption`).
+ */
+export function optionValueById(prop: DatabaseProperty, value: unknown, context: OfferContext | null = null): unknown {
   const option = (v: unknown) =>
-    typeof v === "string"
-      ? ((prop.config.options?.find((o) => o.id === v) ?? prop.config.options?.find((o) => o.name.toLowerCase() === v.toLowerCase()))?.id ?? v)
-      : v;
+    typeof v === "string" ? ((prop.config.options?.find((o) => o.id === v) ?? namedOption(prop, v, context))?.id ?? v) : v;
   return isSingleOption(prop.type) ? option(value) : prop.type === "multi_select" && Array.isArray(value) ? value.map(option) : value;
 }
 
@@ -332,6 +336,8 @@ export type CanRead = ((databaseId: string) => boolean) & {
    * what gives them that part. Whoever has a part gets the columns narrowed to it (`narrowRelated`).
    */
   grants: (databaseId: string) => boolean | string;
+  /** Whether they may be told of what a condition on a column names: a row of the related database, or a person. */
+  knows: (column: Pick<DatabaseProperty, "type" | "config">, id: string) => boolean;
   /** Whether they may read this one page: the project that a key left behind names (`mayKnowFormerKey`). */
   page: (pageId: string) => boolean;
   /** Somebody with a public link, whatever `grants` says: a key left behind by a former project isn't for them (`addKeys`). */
@@ -339,20 +345,24 @@ export type CanRead = ((databaseId: string) => boolean) & {
 };
 /** For a reader who may read all rows of a database or none of them. */
 export const wholeOrNothing = (reads: (databaseId: string) => boolean): CanRead =>
-  Object.assign((databaseId: string) => reads(databaseId), { row: (databaseId: string) => reads(databaseId), grants: reads, page: reads });
+  Object.assign((databaseId: string) => reads(databaseId), { row: (databaseId: string) => reads(databaseId), grants: reads, page: reads, knows: ({ config }: Pick<DatabaseProperty, "config">) => reads(config.databaseId ?? "") });
 /** `databaseId`: of a related row; the asker knows that of the others. */
 export type ProjectRow = (row: DatabaseRow, properties: DatabaseProperty[], databaseId?: string) => void;
 
 export const loadDatabase = (...input: Parameters<typeof loadDecided>): DatabaseData => loadDecided(...input).data;
 
+/** What the options of these columns are offered for. */
+const optionConditions = (properties: DatabaseProperty[]): ShowWhen[] => properties.flatMap((p) => (p.config.options ?? []).flatMap(({ when }) => when ?? []));
+
 /** With what decides on the rows of a view (ViewContext). */
 export function loadDecided(db: Db, page: PageMeta, role: PageRole, canRead: CanRead, linked?: DatabaseData["linked"], project?: ProjectRow) {
-  const properties = listProperties(db, page.id);
-  const rows = listRowPages(db, page.id).map((r) => toRow(r, properties));
-  const views = readableGroups(db, properties, linked ? ensureLinkedViews(db, page.id, linked) : listViews(db, page.id), canRead);
+  const all = listProperties(db, page.id);
+  const properties = readableColumns(db, page.id, all, canRead);
+  const rows = listRowPages(db, page.id).map((r) => toRow(r, all));
+  const views = readableGroups(db, page.id, all, linked ? ensureLinkedViews(db, page.id, linked) : listViews(db, page.id), canRead);
   if (views.some((v) => v.type === "gallery")) addImagePreviews(db, rows);
-  const { related, rollupTargets, undecided } = enrichRows(db, properties, rows, canRead, { project });
-  const conditions = conditionsOf(storedPresentation(db, page.id).document);
+  const { related, rollupTargets, undecided } = enrichRows(db, all, rows, canRead, { project });
+  const conditions = [...conditionsOf(storedPresentation(db, page.id).document), ...optionConditions(properties)];
   Object.assign(related, namedInFilters(db, properties, views, canRead, related, linked?.pageId, conditions));
   const people = collectPeople(db, properties, rows, rollupTargets);
   const templates = listRowTemplates(db, page.id);
@@ -364,7 +374,7 @@ export function loadDecided(db: Db, page: PageMeta, role: PageRole, canRead: Can
 /**
  * The rows that filters of views name by their ids, with their titles, and the page the views lie on if a relation can
  * name it: those of them this reader can read, without those in `known`. A filter that names another one doesn't say
- * whether it is hidden, in the trash or gone. `conditions`: of the arrangement of the rows' pages, for its editor.
+ * whether it is hidden, in the trash or gone. `conditions`: of the arrangement of the rows' pages and of options, for their editors.
  * `numbered` hears of the number of each, and of its column as this reader gets it.
  */
 export function namedInFilters(
@@ -419,16 +429,24 @@ export function namedInFilters(
 /**
  * Views with what their settings say of groups, as this reader may know it. Grouped by a relation, the groups put in order
  * or folded are rows of another database: of those the reader can't read, and those that are gone, nothing is said. Which
- * rows are groups is told by conditions on the columns of that database, for those who read all of it.
+ * rows are groups is told by conditions on the columns of that database, for those who read all of it. Grouped by options,
+ * nothing is said of those they aren't sent (`readableColumns`).
  */
-export function readableGroups(db: DbLike, properties: DatabaseProperty[], views: DatabaseViewInfo[], canRead: CanRead): DatabaseViewInfo[] {
+export function readableGroups(db: DbLike, databaseId: string, properties: DatabaseProperty[], views: DatabaseViewInfo[], canRead: CanRead): DatabaseViewInfo[] {
+  const sent = readableColumns(db, databaseId, properties, canRead);
   return views.map((view) => {
     const config = { ...view.config };
     for (const axis of ["groupBy", "subGroupBy"] as const) {
-      const prop = properties.find((p) => p.id === config[axis] && p.type === "relation");
-      if (!prop) continue;
-      const databaseId = prop.config.databaseId;
+      const at = properties.findIndex((p) => p.id === config[axis]);
+      const prop = properties[at];
       const { order, collapsed, related } = GROUP_SETTINGS[axis];
+      if (prop && sent[at] !== prop) {
+        const got = new Set(sent[at]!.config.options!.map(({ id }) => id));
+        const hidden = new Set(prop.config.options!.flatMap(({ id }) => (got.has(id) ? [] : [id])));
+        for (const list of [order, collapsed] as const) if (config[list]?.length) config[list] = config[list].filter((id) => !hidden.has(id));
+      }
+      if (prop?.type !== "relation") continue;
+      const databaseId = prop.config.databaseId;
       if (typeof config[related] === "object" && !(databaseId && canRead.grants(databaseId) === true)) delete config[related];
       const named = [...new Set([...(config[order] ?? []), ...(config[collapsed] ?? [])])].filter((id) => id && databaseId && canRead.row(databaseId, id));
       const live = new Set(named.length ? db.select({ id: pages.id }).from(pages).where(liveRowsNamed(databaseId!, named)).all().map(({ id }) => id) : []);
@@ -457,8 +475,8 @@ function withKept(before: string[], saved: string[], known: ReadonlySet<string>)
  * Settings saved by somebody, with what `readableGroups` kept from them: they didn't take it out. Conditions on the rows of
  * one database go when the view is grouped by another: a device sends the grouping alone, and doesn't know of them.
  */
-export function keepUnreadGroups(db: DbLike, properties: DatabaseProperty[], stored: DatabaseViewInfo, saved: ViewConfig, canRead: CanRead): ViewConfig {
-  const sent = readableGroups(db, properties, [stored], canRead)[0]!.config;
+export function keepUnreadGroups(db: DbLike, databaseId: string, properties: DatabaseProperty[], stored: DatabaseViewInfo, saved: ViewConfig, canRead: CanRead): ViewConfig {
+  const sent = readableGroups(db, databaseId, properties, [stored], canRead)[0]!.config;
   const config = { ...saved };
   for (const axis of ["groupBy", "subGroupBy"] as const) {
     const { order, collapsed, related } = GROUP_SETTINGS[axis];
@@ -636,6 +654,9 @@ export function databaseVersion(db: DbLike, page: Pick<PageMeta, "id">, role: Pa
     );
     const props = listProperties(db, databaseId);
     parts.push(props);
+    // Which options they get also depends on what they may read of the databases these are offered by.
+    const sent = readableColumns(db, databaseId, props, canRead);
+    if (sent !== props) parts.push(sent);
     if (props.some((p) => p.type === "formula")) {
       formulas = true;
       const owner = db.select({ workspaceId: pages.workspaceId }).from(pages).where(eq(pages.id, databaseId)).get();
@@ -791,7 +812,7 @@ export function enrichRows(
       const whole = canRead.grants(databaseId) === true;
       // Formulas of either database may read these rows' relations.
       if (!whole || properties.some((p) => p.type === "formula") || props.some((p) => p.type === "formula")) keepReadableRelations(db, props, targetRows, canRead);
-      const published = whole ? props : narrowRelated(db, databaseId, props, targetRows, canRead);
+      const published = whole ? readableColumns(db, databaseId, props, canRead) : narrowRelated(db, databaseId, props, targetRows, canRead);
       const columns = relatedFormulas(derived, databaseId, props, parseCached);
       if (columns.size) {
         const environment = evaluationEnvironment(db, timeZone, now, relatedEvaluation?.personName);
@@ -957,6 +978,30 @@ export function enrichRows(
   }
   return { related, rollupTargets, undecided, columnsFor, relatedColumns };
 }
+
+/**
+ * The columns of a database for somebody who may read all of its rows: without the options that are only for projects they
+ * can't read (`readableOptions`). Every answer that holds columns, for a reader of the whole, comes through here. Not before
+ * rows are computed or filtered: that takes all options.
+ */
+export function readableColumns(db: DbLike, databaseId: string, properties: DatabaseProperty[], canRead: CanRead): DatabaseProperty[] {
+  return readableOptions(properties, canRead.knows, (propertyId) => usedOptions(db, databaseId, propertyId));
+}
+
+/** The columns of a database, or one of them, in the answer to somebody with a role on it. */
+export const columnsAsSent = (db: DbLike, userId: string, databaseId: string) => readableColumns(db, databaseId, listProperties(db, databaseId), canReadAs(db, userId));
+export const columnAsSent = (db: DbLike, userId: string, databaseId: string, id: string) => columnsAsSent(db, userId, databaseId).find((p) => p.id === id);
+
+/** The options in the cells of a column, in all rows that aren't in the trash, row templates too. */
+const usedOptions = (db: DbLike, databaseId: string, propertyId: string): Set<string> =>
+  new Set(
+    db
+      .all<{ id: string }>(
+        sql`SELECT DISTINCT j.value AS id FROM ${pages} p, json_each(p.props, ${`$."${propertyId}"`}) j
+            WHERE p.parent_id = ${databaseId} AND p.kind = 'row' AND p.deleted_at IS NULL`,
+      )
+      .map(({ id }) => id),
+  );
 
 /** The columns of a related database for somebody who may read these rows of it and not all. No cell of theirs is changed there, so an option they don't use isn't sent. */
 function narrowRelated(db: DbLike, databaseId: string, properties: DatabaseProperty[], rows: DatabaseRow[], canRead: CanRead) {
@@ -1243,7 +1288,12 @@ export function convertColumn(rowValues: CellValue[], from: DatabaseProperty, to
       }
       return o.id;
     };
-    const values = texts.map((t) => {
+    // Options with equal names, each for its own project, can't be told apart by their texts.
+    const known = new Set(options.map((o) => o.id));
+    const byId = hasOptions(from.type) && byName.size < options.length;
+    const values = texts.map((t, i) => {
+      const ids = byId ? [rowValues[i] ?? []].flat().filter((id): id is string => typeof id === "string" && known.has(id)) : [];
+      if (ids.length && (toType === "multi_select" || ids.length === 1)) return toType === "multi_select" ? ids : ids[0]!;
       const parts = (toType === "multi_select" ? t.split(",") : [t]).map((p) => p.trim()).filter(Boolean);
       if (!parts.length) return null;
       return toType === "multi_select" ? [...new Set(parts.map(ensure))] : ensure(parts[0]);
@@ -1372,6 +1422,22 @@ export function canReadAs(db: DbLike, userId: string): CanRead {
     return found;
   };
   const pageRoles = new Map<string, boolean>();
+  // A database that is gone, or in the trash and theirs to see, keeps nobody from tidying up the conditions that name its rows.
+  const goneDatabases = new Map<string, boolean>();
+  const isGone = (databaseId: string) => {
+    let gone = goneDatabases.get(databaseId);
+    if (gone === undefined) goneDatabases.set(databaseId, (gone = !getChain(db, databaseId).length || getPageRole(db, userId, databaseId, { includeTrashed: true }) !== null));
+    return gone;
+  };
+  // Null: they know everybody.
+  let people: Set<string> | null | undefined;
+  const knowsPerson = (id: string) => {
+    if (people === undefined) {
+      const user = db.select({ id: users.id, role: users.role }).from(users).where(eq(users.id, userId)).get();
+      people = user ? knownUserIds(db, user) : new Set();
+    }
+    return !people || people.has(id);
+  };
   return Object.assign((databaseId: string) => access(databaseId) !== null, {
     page: (pageId: string) => {
       let found = pageRoles.get(pageId);
@@ -1382,6 +1448,12 @@ export function canReadAs(db: DbLike, userId: string): CanRead {
     row: (databaseId: string, rowId: string) => {
       const found = access(databaseId);
       return !!found && (found.kind === "whole" || found.rows.has(rowId));
+    },
+    knows: ({ type, config: { databaseId } }: Pick<DatabaseProperty, "type" | "config">, id: string) => {
+      if (type === "person") return knowsPerson(id);
+      if (!databaseId) return true;
+      const found = access(databaseId);
+      return found ? found.kind === "whole" || found.rows.has(id) : isGone(databaseId);
     },
     grants: (databaseId: string) => {
       const found = access(databaseId);

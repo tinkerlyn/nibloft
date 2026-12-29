@@ -30,6 +30,8 @@ import {
   localDay,
   daysIntoWeek,
   weekStartDay,
+  offeredOptions,
+  offersOfView,
   orderedOptions,
   parseRelativePeriod,
   relativePeriodBounds,
@@ -49,6 +51,8 @@ import { formatDateString, parseNumberInput } from "./format";
 import { useCapabilities } from "../lib/capabilities";
 import { PageTypeIcon, pageTypeLabel } from "../page-types/PageTypeIcon";
 import { useUserDirectory } from "../lib/queries";
+import { getSessionUser } from "../lib/session";
+import { toldApart } from "./offers";
 
 const RowsPicker = lazy(() => import("./RowFilter").then((m) => ({ default: m.RowsPicker })));
 const MakeExact = lazy(() => import("./RowFilter").then((m) => ({ default: m.MakeExact })));
@@ -229,6 +233,7 @@ export function FilterBar({
           <SimpleFilterChip
             key={`${i}-${f.propertyId}`}
             data={data}
+            config={config}
             prop={prop}
             filter={f}
             editable={editable}
@@ -280,6 +285,7 @@ const chipClass = (active: boolean) =>
 
 function SimpleFilterChip({
   data,
+  config,
   prop,
   filter,
   editable,
@@ -291,6 +297,7 @@ function SimpleFilterChip({
   onToAdvanced,
 }: {
   data: DatabaseData;
+  config: ViewConfig;
   prop: FilterField;
   filter: ViewFilter;
   editable: boolean;
@@ -324,7 +331,7 @@ function SimpleFilterChip({
           </div>
           {!VALUELESS_OPERATORS.includes(filter.operator) && (
             <div className="px-1 pb-1">
-              <FieldValue data={data} prop={prop} kind={kind} filter={filter} onChange={onChange} />
+              <FieldValue data={data} config={config} prop={prop} kind={kind} filter={filter} onChange={onChange} />
             </div>
           )}
         </Popover>
@@ -597,7 +604,7 @@ export function AdvancedFilterEditor({
             </select>
             <div className="order-last min-w-0 basis-full pl-15.5 empty:hidden sm:order-none sm:flex-1 sm:basis-0 sm:pl-0 sm:empty:block">
               {prop && !VALUELESS_OPERATORS.includes(f.operator) && (
-                <FieldValue compact data={data} prop={prop} kind={kind} filter={f} onChange={(next) => replace(i, next)} />
+                <FieldValue compact data={data} config={config} prop={prop} kind={kind} filter={f} onChange={(next) => replace(i, next)} />
               )}
             </div>
             <button
@@ -639,6 +646,7 @@ function FieldValue({
   onChange,
   compact,
   data,
+  config,
 }: {
   prop: FilterField;
   kind: FilterKind;
@@ -646,12 +654,14 @@ function FieldValue({
   onChange: (filter: ViewFilter) => void;
   compact?: boolean;
   data: DatabaseData;
+  /** Of the view: what else it is filtered on says which options are offered. */
+  config: ViewConfig;
 }) {
   const setValue = (value: ViewFilter["value"]) => onChange({ ...filter, value });
   if (prop.type === "blocked") return null;
   if (prop.type === "page_type") return <PageTypeValue data={data} value={filter.value} onChange={setValue} />;
   if (prop.type === "relation" && isExactFilter(filter)) return <RowsValue data={data} prop={prop} filter={filter} onChange={onChange} compact={compact} />;
-  const value = <FilterValue prop={prop} kind={kind} filter={filter} onChange={setValue} compact={compact} />;
+  const value = <FilterValue data={data} config={config} prop={prop} kind={kind} filter={filter} onChange={setValue} compact={compact} />;
   if (prop.type !== "relation") return value;
   return (
     <>
@@ -796,13 +806,29 @@ function DebouncedInput({ value, onChange, numeric }: { value: string; onChange:
   );
 }
 
+/** The options to filter on: those offered in the view, and the one that is chosen. */
+function filterOptions(prop: DatabaseProperty, chosen: unknown, data: DatabaseData, config: ViewConfig) {
+  const offered = new Set(
+    offeredOptions(prop, offersOfView({ properties: data.properties, rows: data.rows, me: getSessionUser()?.id, page: data.linked?.pageId }, config)).map(
+      ({ id }) => id,
+    ),
+  );
+  const options = orderedOptions(prop).filter(({ id }) => offered.has(id) || id === chosen);
+  const apart = toldApart(options, data);
+  return options.map(({ id, name }) => ({ value: id, label: apart.has(id) ? `${name} (${apart.get(id)})` : name }));
+}
+
 function FilterValue({
+  data,
+  config,
   prop,
   kind,
   filter,
   onChange,
   compact,
 }: {
+  data: DatabaseData;
+  config: ViewConfig;
   prop: DatabaseProperty;
   kind: FilterKind;
   filter: ViewFilter;
@@ -823,7 +849,7 @@ function FilterValue({
     </select>
   );
 
-  if (kind === "select" || kind === "multi_select") return select(orderedOptions(prop).map((o) => ({ value: o.id, label: o.name })));
+  if (kind === "select" || kind === "multi_select") return select(filterOptions(prop, value, data, config));
   if (kind === "people") return select([{ value: "me", label: t("filter.me") }, ...(users.data ?? []).map((u) => ({ value: u.id, label: u.name }))]);
   if (kind === "date") {
     if (filter.operator === "within") return <RelativeDateValue value={filter.value} onChange={onChange} compact={compact} />;

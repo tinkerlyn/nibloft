@@ -1,15 +1,15 @@
 import { atLeast, t, type PageRole } from "@nibloft/shared";
 import { conditionsOf, sectionsOf } from "@nibloft/shared/narrow-database";
 import { canControl, type PresentationDocument, type PresentationPreview, type PresentationState } from "@nibloft/shared/presentation";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { conditionEffects, settleViews } from "./conditional-columns.js";
-import { listProperties, liveRowOf } from "./databases.js";
+import { columnsAsSent } from "./databases.js";
 import type { DbLike } from "./db/index.js";
-import { databasePresentations, databaseViews, pages } from "./db/schema.js";
+import { databasePresentations, databaseViews } from "./db/schema.js";
 import { HttpError } from "./http.js";
 import { narrowedToRow } from "./narrowing.js";
-import { getPageRole, pageReader } from "./permissions.js";
-import { assertChoosablePeople } from "./person-cells.js";
+import { checkConditionValues } from "./option-conditions.js";
+import { getPageRole } from "./permissions.js";
 import { requireDatabase, requireRow } from "./row-creation.js";
 import { storedPresentation } from "./stored-presentation.js";
 
@@ -72,7 +72,7 @@ function checkReferences(db: DbLike, userId: string, databaseId: string, documen
   const known = stored ? referencesOf(stored) : new Map<string, Reference>();
   const added = [...referencesOf(document)].flatMap(([key, reference]) => (known.has(key) ? [] : [reference]));
   if (!added.length) return;
-  const properties = listProperties(db, databaseId);
+  const properties = columnsAsSent(db, userId, databaseId);
   const byId = new Map(properties.map((property) => [property.id, property]));
   const values = new Map<string, string[]>();
   for (const reference of added) {
@@ -89,22 +89,7 @@ function checkReferences(db: DbLike, userId: string, databaseId: string, documen
   for (const [id, ids] of values) {
     const property = byId.get(id);
     if (!property) throw refuse();
-    if (property.type === "checkbox") {
-      if (ids.some((value) => value !== "true" && value !== "false")) throw refuse();
-    } else if (property.type === "person") {
-      for (let i = 0; i < ids.length; i += 100) assertChoosablePeople(db, userId, databaseId, [property], { [id]: ids.slice(i, i + 100) }, null);
-    } else if (property.type === "relation") {
-      const target = property.config.databaseId;
-      const live = target
-        ? db
-            .select({ id: pages.id })
-            .from(pages)
-            .where(and(inArray(pages.id, ids), liveRowOf(target)))
-            .all()
-        : [];
-      const readable = pageReader(db, userId, ids);
-      if (live.length !== ids.length || !ids.every(readable)) throw refuse();
-    } else if (ids.some((value) => !property.config.options?.some((option) => option.id === value))) throw refuse();
+    checkConditionValues(db, userId, databaseId, property, ids, refuse);
   }
 }
 

@@ -18,6 +18,7 @@ import type {
   DatabaseRow,
   DatabaseSummary,
   NewRowValues,
+  OptionInput,
   PropertyConfig,
   PropertyType,
   FoundRow,
@@ -350,6 +351,13 @@ export const cellMutation = (qc: QueryClient, id: string) =>
     },
   });
 
+/** The settings of a column as they are sent: null takes away what an option is offered for, and absent leaves it as it is. */
+export type ChangedConfig = Omit<PropertyConfig, "options"> & { options?: OptionInput[] };
+const settled = ({ options, ...config }: ChangedConfig): PropertyConfig => ({
+  ...config,
+  ...(options && { options: options.map(({ when, ...option }) => ({ ...option, ...(when && { when }) })) }),
+});
+
 /** Mutations of a database, with the local copy updated right away. */
 export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
   const qc = useQueryClient();
@@ -441,10 +449,13 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
   });
 
   const updateProperty = useMutation({
-    mutationFn: ({ propId, ...body }: { propId: string; name?: string; type?: PropertyType; config?: PropertyConfig; position?: number }) =>
+    mutationFn: ({ propId, ...body }: { propId: string; name?: string; type?: PropertyType; config?: ChangedConfig; position?: number }) =>
       api<{ property: DatabaseProperty }>(`/databases/${id}/properties/${propId}`, { method: "PATCH", body }),
     onMutate: ({ propId, name, config }) =>
-      patch((d) => ({ ...d, properties: d.properties.map((p) => (p.id === propId ? { ...p, ...(name ? { name } : {}), ...(config ? { config } : {}) } : p)) })),
+      patch((d) => ({
+        ...d,
+        properties: d.properties.map((p) => (p.id === propId ? { ...p, ...(name ? { name } : {}), ...(config ? { config: settled(config) } : {}) } : p)),
+      })),
     // Type changes convert values on the server: reload everything.
     onSettled: refresh,
     onError: toastError,
