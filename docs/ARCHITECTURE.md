@@ -340,6 +340,14 @@ the same list, naming the routes and places that go away when an administrator s
 - `page-types/registry.ts` maps type strings to lazy authenticated and public bodies. `TypedPage.tsx` picks the body and
   keeps the shared `SurfaceFrame.tsx` visible during loading or fallback. The frame handles title and icon, row properties,
   comments, navigation and actions. File and Notebook bodies are registered here.
+- `components/LayoutSlots.tsx` places the parts of a page (a row's properties and links, backlinks, comments) around its
+  text, from a layout in the format of the presentation document. `PagePage.tsx` and `SurfaceFrame.tsx` each stay the
+  host of their page: they bring the parts and keep the title, bar and menus. Both use a standard layout for now,
+  whatever the database has stored, and the properties read the stored sections and conditions themselves
+  (`RowProperties.tsx`, which gets the sections to draw; what no section lists stands with the layout's last one of
+  properties). The text has one place that React never gives another parent nor moves, or the editor would connect again
+  and lose the cursor and what can be undone; a tab without the text hides that place with CSS. Public pages don't use
+  it yet.
 - `surface/ink/` handles pointer input, sample capture, outlines, rendering and erasing. `surface/notebook/` contains
   sheet layout, controls, thumbnails and print. In `surface/sync/`, `engine.ts` coordinates pulls and writes over
   `transport.ts`, `model.ts` projects the gesture journal over committed reads, `storage.ts` persists them in IndexedDB

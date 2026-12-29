@@ -1,11 +1,12 @@
 import type { DatabaseProperty, PageDetail } from "@nibloft/shared";
-import type { PresentationDocument, PresentationState, ShowWhen } from "@nibloft/shared/presentation";
+import type { PresentationDocument, PresentationSection, PresentationState, ShowWhen } from "@nibloft/shared/presentation";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
 import golden from "../../../packages/shared/test/fixtures/page-arrangement.json";
 import { ColumnValues } from "../src/buttons/ColumnValues";
+import { ALL_PROPERTIES } from "../src/components/LayoutSlots";
 import { useArrangePage } from "../src/database/ArrangeItem";
 import { rowKey, type RowData } from "../src/database/hooks";
 import { keepPresentation, presentationQuery } from "../src/database/presentation";
@@ -167,6 +168,54 @@ it("has the links of an item in their own section, whatever the arrangement says
   expect(html).not.toMatch(/Link item|Remove link/);
   expect(linked({}, null, false)).not.toContain("data-links");
   expect(linked({}, null, true)).toContain("Link item");
+});
+
+it("draws the sections of the page's layout it is given: each property once, and what no section lists with the last one", () => {
+  const link = column("Blocked by", "relation", { databaseId: "db", role: "blockedBy", twinPropertyId: "Blocks" });
+  const data = {
+    row: { id: "r", title: "", icon: null, values: { Project: "app", "Blocked by": ["o"] } },
+    properties: [...properties, link],
+    role: "viewer",
+    people: {},
+    related: {},
+    rollupTargets: {},
+    links: { rows: [{ id: "o", title: "Search", icon: null, pageType: "document", key: "WEB-2", done: false, holdsUp: true }], editable: false },
+  };
+  const links = { id: "links", kind: "links", title: "", folded: false } as const;
+  const [plan, rest] = [section("a", "Plan", [item("Due")]), section("b", "Rest", [item("Notes")])] as PresentationSection[];
+  const stored = document([plan!, rest!], { Browser: web });
+  /** `side`: what the layout has in its second column. The page draws each column on its own. */
+  const drawn = (arranged: PresentationDocument | null, main: PresentationSection[], side: PresentationSection[] = []) => {
+    qc.setQueryData(rowKey("r"), data as unknown as RowData);
+    keepPresentation(qc, "db", { version: 1, document: arranged });
+    const layout = { id: "l", name: "", tabs: [{ id: "t", name: "", main, side }] };
+    return [main, side].map((sections) => {
+      const html = renderToStaticMarkup(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <RowProperties databaseId="db" rowId="r" layout={layout} sections={sections} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      return [...html.matchAll(/<span class="truncate">([^<]*)<\/span><\/button>|<i>([^<]*)<\/i>|(data-links=)|(1 hidden property)/g)].map(
+        ([, title, name, linked, hidden]) => (title ? `# ${title}` : (name ?? (linked ? "links" : hidden))),
+      );
+    });
+  };
+  const more = ["# More", "Project", "New", "1 hidden property"];
+  // The standard layout, one of the two alone, and the other order.
+  expect(drawn(null, [ALL_PROPERTIES, links])).toEqual([["Project", "Browser", "Due", "Notes", "New", "links"], []]);
+  expect(drawn(stored, [ALL_PROPERTIES, links])).toEqual([["# Plan", "Due", "# Rest", "Notes", ...more, "links"], []]);
+  expect(drawn(stored, [ALL_PROPERTIES])).toEqual([["# Plan", "Due", "# Rest", "Notes", ...more], []]);
+  expect(drawn(stored, [links])).toEqual([["links"], []]);
+  expect(drawn(stored, [links, ALL_PROPERTIES])).toEqual([["links", "# Plan", "Due", "# Rest", "Notes", ...more], []]);
+  // Sections one by one: in one column, also with the links between them, and in two.
+  expect(drawn(stored, [rest!, links, plan!])).toEqual([["# Rest", "Notes", "links", "# Plan", "Due", ...more], []]);
+  expect(drawn(stored, [plan!, links], [rest!])).toEqual([
+    ["# Plan", "Due", "links"],
+    ["# Rest", "Notes", ...more],
+  ]);
+  expect(drawn(stored, [plan!, rest!], [links])).toEqual([["# Plan", "Due", "# Rest", "Notes", ...more], ["links"]]);
 });
 
 it("starts folded where the arrangement says so", () => {

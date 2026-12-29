@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { atLeast, cellHasValue, type DatabaseData, type DatabaseProperty, type PropertiesView } from "@nibloft/shared";
 import { isLinkColumn, linkedIds } from "@nibloft/shared/link-kinds";
-import { arrangePage } from "@nibloft/shared/page-arrangement";
+import { arrangePage, isPropertiesSection, layoutSections } from "@nibloft/shared/page-arrangement";
+import type { PresentationLayout, PresentationSection } from "@nibloft/shared/presentation";
+import { ALL_PROPERTIES, STANDARD_DOCUMENT } from "../components/LayoutSlots";
 import { api } from "../lib/api";
 import { isLost } from "../lib/busy-read";
 import { isQueuedPageHeld, useOfflineQueue, withQueuedRow } from "../lib/offline";
@@ -38,6 +40,9 @@ export function PropertyLabel({ prop }: { prop: DatabaseProperty }) {
  * Property list shown above the content of a database row opened as a page. `view` (chosen per row in its page menu)
  * shows them all, only those with a value, or none, of what the arrangement of the database's rows leaves
  * (`arrangePage`). Without an arrangement they stand in one list, in the database's order.
+ *
+ * A page can have several of these, each with some `sections` of its `layout`. What no section lists ("More") and the hidden ones
+ * are with the last section of properties in the layout, on whichever tab or side that is.
  */
 export function RowProperties({
   databaseId,
@@ -45,6 +50,8 @@ export function RowProperties({
   locked = false,
   view = "all",
   template = false,
+  layout = STANDARD_DOCUMENT,
+  sections = layoutSections(layout),
 }: {
   databaseId: string;
   rowId: string;
@@ -52,6 +59,9 @@ export function RowProperties({
   view?: PropertiesView;
   /** A row template of the database, not one of its rows. */
   template?: boolean;
+  layout?: PresentationLayout;
+  /** Those of the layout to draw here, in their order. Only properties and links are. */
+  sections?: readonly PresentationSection[];
 }) {
   const qc = useQueryClient();
   const workspaceId = usePluginResourceWorkspace(databaseId, true);
@@ -102,7 +112,7 @@ export function RowProperties({
     });
   // One that is being filled in among the hidden ones stays there until that is done, though it may show above by now.
   const heldBelow = edited?.hidden && !arranged?.hidden.some(({ propertyId }) => propertyId === edited.propertyId) ? edited.propertyId : null;
-  const sections = arranged?.sections.flatMap((section) => {
+  const filled = arranged?.sections.flatMap((section) => {
     const propertyIds = section.propertyIds.filter((id) => id !== heldBelow && (id === edited?.propertyId || wanted(byId.get(id)!)));
     return propertyIds.length ? [{ ...section, propertyIds }] : [];
   });
@@ -112,7 +122,7 @@ export function RowProperties({
   const listed = properties.filter(wanted);
   // A row locked on its own keeps its cells too.
   const editable = atLeast(role, "editor") && !locked;
-  const showsLinks = !!data.links && ((data.links.editable && !locked) || linkedIds(properties, row.values).length > 0);
+  const hasLinks = !!data.links && ((data.links.editable && !locked) || linkedIds(properties, row.values).length > 0);
 
   const changeOptions =
     (prop: DatabaseProperty): ChangeOptions =>
@@ -153,28 +163,38 @@ export function RowProperties({
       </div>
     </div>
   );
+  const blocks: ReactNode[] = [];
+  const last = layoutSections(layout).findLast(isPropertiesSection);
+  const linksSection = sections.find(({ kind }) => kind === "links");
+  for (const section of sections) {
+    if (section === linksSection && hasLinks)
+      blocks.push(<RowLinks key={`links ${rowId}`} databaseId={databaseId} data={data} locked={locked} template={template} />);
+    if (!isPropertiesSection(section)) continue;
+    const rest = section.id === last?.id;
+    for (const one of filled ?? [])
+      if (one.id === null ? rest : section === ALL_PROPERTIES || one.id === section.id)
+        // Each on its own: links can stand between two of them, and come or go without building the next one anew.
+        blocks.push(
+          <PropertySections key={`section ${one.id}`} databaseId={databaseId} sections={[one]}>
+            {(id) => line(byId.get(id)!)}
+          </PropertySections>,
+        );
+    if (rest && !filled) blocks.push(...listed.map((p) => line(p)));
+    if (rest && hidden.length)
+      blocks.push(
+        <HiddenProperties key="hidden" count={hidden.length} open={opened === rowId} onToggle={() => setOpened(opened === rowId ? null : rowId)}>
+          {hidden.map((p) => line(p, true))}
+        </HiddenProperties>,
+      );
+  }
   // With every property empty and "only those with a value", no line is left under the title.
   return (
     <DatabasePluginWorkspace.Provider value={workspaceId ?? null}>
       <div
-        className={
-          showsLinks || (sections ? sections.length + hidden.length : listed.length)
-            ? "mt-4 space-y-0.5 border-b border-neutral-200 pb-4 text-sm dark:border-neutral-800"
-            : ""
-        }
+        className={blocks.length ? "mt-4 space-y-0.5 border-b border-neutral-200 pb-4 text-sm dark:border-neutral-800" : ""}
         aria-label={t("row.properties")}
       >
-        {sections ? (
-          <PropertySections databaseId={databaseId} sections={sections}>
-            {(id) => line(byId.get(id)!)}
-          </PropertySections>
-        ) : (
-          listed.map((p) => line(p))
-        )}
-        <HiddenProperties count={hidden.length} open={opened === rowId} onToggle={() => setOpened(opened === rowId ? null : rowId)}>
-          {hidden.map((p) => line(p, true))}
-        </HiddenProperties>
-        {showsLinks && <RowLinks key={rowId} databaseId={databaseId} data={data} locked={locked} template={template} />}
+        {blocks}
       </div>
     </DatabasePluginWorkspace.Provider>
   );
