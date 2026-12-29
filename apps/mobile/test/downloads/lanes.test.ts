@@ -76,8 +76,17 @@ it("waits longer after each failure, a minute at most, says so after three, and 
 
 it("does not stay closed when the clock is put back", () => {
   const { clock, lanes: all } = lanes();
+  clock.now = 1_000_000_000;
   for (let i = 0; i < MOBILE_DOCUMENT_SNAPSHOTS_PER_MINUTE; i++) all.take("texts");
   clock.now -= 86_400_000;
+  expect(all.next("texts")).toBe(0);
+  // Nor after a refusal: what the server said counts from the new time, at most.
+  all.failed("texts", throttled(30_000));
+  clock.now -= 3_600_000;
+  expect(all.next("texts")).toBe(clock.now + 30_000);
+  clock.now += 29_000;
+  expect(all.next("texts")).toBe(clock.now + 1_000);
+  clock.now += 1_000;
   expect(all.next("texts")).toBe(0);
 });
 

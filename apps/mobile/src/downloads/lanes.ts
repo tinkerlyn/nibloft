@@ -30,6 +30,8 @@ const perMinute: Record<Lane, number> = {
 const window = 61_000;
 const firstPause = 2_000;
 const longestPause = 60_000;
+/** A bulk answer that came this fast leaves room for twice as many pages in the next. */
+const quick = 5_000;
 /** Failures in a row after which the download says that something is the matter. */
 const troubled = 3;
 
@@ -40,7 +42,8 @@ export class LaneClosed extends Error {}
 export const isPassing = (error: unknown): error is ConnectionError =>
   error instanceof ConnectionError && (["throttled", "offline", "timeout", "server_error"].includes(error.code) || error.details.status === 429);
 
-type State = { made: number[]; until: number; failures: number; refused: boolean };
+/** Closed for `pause`, which ends at `until`. `fits`: how many pages go in one request, after one took too long. */
+type State = { made: number[]; until: number; pause: number; failures: number; refused: boolean; fits: number };
 
 export class Lanes {
   private lanes = new Map<Lane, State>();
@@ -49,7 +52,7 @@ export class Lanes {
 
   private state(lane: Lane) {
     let state = this.lanes.get(lane);
-    if (!state) this.lanes.set(lane, (state = { made: [], until: 0, failures: 0, refused: false }));
+    if (!state) this.lanes.set(lane, (state = { made: [], until: 0, pause: 0, failures: 0, refused: false, fits: Infinity }));
     return state;
   }
 
@@ -57,7 +60,8 @@ export class Lanes {
   next(lane: Lane, paced = true) {
     const state = this.state(lane);
     const now = this.now();
-    // A clock put back must not close a lane for the time it was put back by.
+    // A clock put back must not close a lane for the time it was put back by. The pause then starts again, at most.
+    state.until = Math.min(state.until, now + state.pause);
     state.made = state.made.filter((at) => at > now - window && at <= now);
     const pace = paced && state.made.length >= perMinute[lane] ? state.made[state.made.length - perMinute[lane]]! + window : 0;
     const at = Math.max(pace, state.until);
@@ -75,13 +79,30 @@ export class Lanes {
     state.refused = false;
   }
 
-  /** Closes the lane after a passing error: for as long as the server says, or for twice as long as the last time. */
+  /** How many of at most `most` pages go in the lane's next request. */
+  batch(lane: Lane, most: number) {
+    return Math.min(most, this.state(lane).fits);
+  }
+
+  /** A request for `pages` pages was answered after `took` ms. */
+  delivered(lane: Lane, pages: number, took: number) {
+    const state = this.state(lane);
+    if (took < quick && pages >= state.fits) state.fits *= 2;
+  }
+
+  /** A request for `pages` pages took too long: half of them next time, so that any connection gets on. */
+  tooLong(lane: Lane, pages: number) {
+    this.state(lane).fits = Math.max(1, Math.floor(pages / 2));
+  }
+
+  /** Closes the lane after a failed request: for as long as the server says, or for twice as long as the last time. */
   failed(lane: Lane, error: ConnectionError) {
     const state = this.state(lane);
     state.failures++;
     state.refused = error.code === "throttled" || error.details.status === 429;
     const pause = Math.min(longestPause, firstPause * 2 ** Math.min(state.failures - 1, 10));
-    state.until = this.now() + (error.details.retryAfterMs !== undefined ? Math.max(1_000, error.details.retryAfterMs) : pause);
+    state.pause = error.details.retryAfterMs !== undefined ? Math.max(1_000, error.details.retryAfterMs) : pause;
+    state.until = this.now() + state.pause;
   }
 
   /** The connection is back, or somebody asked to try again. What the server refused stays closed for its time. */

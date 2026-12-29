@@ -118,6 +118,8 @@ const currentAsset = `NOT (${missingPdf})
 
 const concurrency = 3;
 const metadataBatchSize = 48;
+/** How long a page that somebody opens waits for a bulk request on its way, before that is given up. */
+const readerPatience = 3_000;
 /** The background jobs that go together in one request, and how many fit. */
 const together = { texts: MOBILE_DOCUMENT_SNAPSHOTS_MAX, lists: MOBILE_ASSET_MANIFEST_BATCH_MAX } as const;
 const chunkSize = 1024 * 1024;
@@ -251,6 +253,7 @@ export class DownloadQueue {
     if (released && !this.plan?.pinned.has(released)) {
       for (const controller of this.pageJobs.get(released) ?? []) controller.abort();
     }
+    this.readersChanged?.();
     this.invalid = true;
     this.wake();
   });
@@ -294,8 +297,8 @@ export class DownloadQueue {
   private laneOpens = Infinity;
   /** Pages a bulk answer can't carry: they are asked for by themselves. */
   private readonly notInBulk = new Set<string>();
-  /** The server refused a bulk request as such: it is older than the app. Pages are asked for by themselves, slowly. */
-  private bulkRefused = false;
+  /** While a bulk request is on its way: somebody opened a page or closed one. */
+  private readersChanged?: () => void;
   private reconnected = false;
   private statusListeners = new Set<() => void>();
   private documentAccessVersions = new Map<string, number>();
@@ -593,7 +596,6 @@ export class DownloadQueue {
     this.pause = this.networkPause();
     if (wasOffline && !this.pause) {
       this.lanes.reopen();
-      this.bulkRefused = false;
       this.reconnected = true;
     }
     if (!this.pause) for (const [id, mode] of this.readers.current) if (mode === "auto") this.refreshDue.set(id, 0);
@@ -910,8 +912,8 @@ export class DownloadQueue {
       }
       for (const kind of ["texts", "lists"] as const) {
         const jobs = bulk[kind];
-        for (let offset = 0; offset < jobs.length && !interrupted() && !this.bulkRefused && !this.lanes.next(kind); offset += together[kind])
-          await this.together(kind, jobs.slice(offset, offset + together[kind]), data, signal);
+        while (jobs.length && !interrupted() && !this.lanes.next(kind))
+          await this.together(kind, jobs.splice(0, this.lanes.batch(kind, together[kind])), data, signal);
       }
       if (!interrupted()) await this.workers(assets, data, signal, (job) => this.work(job, data, signal));
       this.invalid = true;
@@ -932,7 +934,7 @@ export class DownloadQueue {
     const mode = data.readers?.get(id);
     const paced = mode !== "auto" && mode !== "load";
     if (job.kind === "asset") return { lane: "files", paced };
-    const bulk = paced && !!this.services.wire.bulk && !this.bulkRefused;
+    const bulk = paced && !!this.services.wire.bulk;
     if (job.kind === "manifest") return { lane: bulk ? "lists" : "list", paced };
     if (job.kind === "body" && job.kindOfBody === "document") return { lane: bulk && !this.notInBulk.has(id) ? "texts" : paced && this.services.wire.bulk ? "alone" : "text", paced };
     return { paced };
@@ -952,7 +954,16 @@ export class DownloadQueue {
   private async together(lane: keyof typeof together, jobs: FetchJob[], data: DownloadData, signal: AbortSignal) {
     const bulk = this.services.wire.bulk!;
     const batch: MetadataWrite[] = [];
+    // A slow connection can need most of a minute for one answer. A page that somebody opens doesn't wait for that long.
+    const request = new AbortController();
+    const stop = () => request.abort();
+    signal.addEventListener("abort", stop);
+    let patience: ReturnType<typeof setTimeout> | undefined;
+    this.readersChanged = () => {
+      if (this.readerWaits(data)) patience ??= setTimeout(stop, readerPatience);
+    };
     const gathering: Bulk["gathering"] = new Gathering(jobs.length, async (requests) => {
+      const sent = this.services.now();
       const checkAtDispatch = () => {
         for (const { beforeSend } of requests) beforeSend?.checkAtDispatch?.();
         this.lanes.take(lane);
@@ -961,23 +972,30 @@ export class DownloadQueue {
       const beforeSend = Object.assign(() => undefined, { checkAtDispatch });
       try {
         const answers: Map<string, Body | AssetIdentity[] | Error> =
-          lane === "texts" ? await bulk.documents(requests, signal, beforeSend) : await bulk.manifests(requests, signal, beforeSend);
+          lane === "texts" ? await bulk.documents(requests, request.signal, beforeSend) : await bulk.manifests(requests, request.signal, beforeSend);
         this.lanes.answered(lane);
+        this.lanes.delivered(lane, requests.length, this.services.now() - sent);
         return answers;
       } catch (error) {
         if (signal.aborted) throw error;
-        // What is wrong with one page stands beside its ID in an answer, so this is about the request.
-        if (error instanceof ConnectionError && [400, 403, 404, 405].includes(error.details.status ?? 0)) {
-          this.bulkRefused = true;
-          throw new LaneClosed();
-        }
-        if (!isPassing(error)) throw error;
-        // It says nothing about any of the pages.
+        if (request.signal.aborted) throw new LaneClosed();
+        // What is wrong with one page stands beside its ID in an answer, so a refusal here is about the request. A page
+        // must not take it for its own: a 403 or 404 there locks its unsent text.
+        const refused = error instanceof ConnectionError && [400, 403, 404, 405].includes(error.details.status ?? 0);
+        if (!refused && !isPassing(error)) throw error;
         this.lanes.failed(lane, error);
+        if (error.code === "timeout") {
+          this.lanes.tooLong(lane, requests.length);
+          // One page alone takes too long: it waits as after any failure of its own, and the others go first.
+          if (requests.length === 1) throw error;
+        }
         throw new LaneClosed();
       }
     });
     const results = await Promise.allSettled(jobs.map((job) => this.work(job, data, signal, batch, { lane, gathering })));
+    clearTimeout(patience);
+    this.readersChanged = undefined;
+    signal.removeEventListener("abort", stop);
     for (const result of results) if (result.status === "rejected") throw result.reason;
     await this.saveMetadata(batch, data, signal);
   }

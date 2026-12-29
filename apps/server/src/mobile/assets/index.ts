@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import {
   MOBILE_ASSET_DOWNLOADS_PER_MINUTE,
@@ -120,6 +121,8 @@ export const mobileArea: MobileArea = {
         const cellCache: ManifestCellCache = new Map();
         const results = [];
         for (const { pageId, after } of pages) {
+          // Other requests get their turn between two pages. Access is checked for all of them again at the end.
+          if (results.length) await setImmediate();
           try {
             results.push(await manifestPage(req, incarnation, pageId, after, cellCache, (file) => identifyAsset(req, reply, file)));
           } catch (error) {

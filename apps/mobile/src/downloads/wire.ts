@@ -330,6 +330,8 @@ export function downloadWire(
           const response = await account.request(`${mobileApiPrefix}/documents/snapshots`, {
             method: "POST",
             body: { incarnation, documents },
+            // Up to 2.8 MB, which a slow connection doesn't carry in the few seconds other requests have.
+            timeoutMs: 60_000,
             signal,
             beforeSend,
           });

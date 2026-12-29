@@ -25,9 +25,13 @@ thousands of pages, so the queue asks for them together and at a pace of its own
 - A `429` closes the lane for the time the server says. It is nothing the page is to blame for: no page is marked, and no
   other job asks meanwhile. Other passing errors (offline, timeout, 5xx) of a bulk request close it for 2 seconds, then 4, up
   to a minute. After three in a row the pages say that something is the matter. The queue wakes itself when a lane opens.
-- A page that somebody opens interrupts the pass: requests on their way finish, then the page goes first.
-- A server that refuses a bulk request as such is older than the app. Pages are then asked for by themselves, six texts a
-  minute, until the connection has been away or the app starts again.
+- A page that somebody opens interrupts the pass: requests on their way have three seconds to finish, then the
+  page goes first.
+- A bulk request for texts has 60 seconds, because its answer can be 2.8 MB. After one that took too long the next asks for
+  half as many pages, down to one, and for more again when answers come within 5 seconds. A text that takes too long even
+  by itself waits as after any failure of its own, and the others go first.
+- A refusal of a whole bulk request (400, 403, 404, 405) is a failure of the request, like a 5xx. It is never passed on to
+  the pages: as a page's own answer a 403 or 404 locks its unsent text.
 - When the connection is back, what failed for that reason is asked for at once, not after the wait it had come to.
 - Only an open page's single snapshots count in the account's `DocumentRequestBudget`, because only they share the
   server's allowance with typed text.

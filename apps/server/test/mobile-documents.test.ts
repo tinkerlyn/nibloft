@@ -353,6 +353,25 @@ it("answers for every page of a bulk read as the single read does, and hides a p
   expect(caughtUp.documents).toMatchObject([{ id: page, update: "AAA" }]);
 });
 
+it("ends a bulk read when the device is signed out in the middle of it", async () => {
+  const text = docFrom();
+  append(text, "Read before");
+  seedBody(text);
+  const second = await owner.createPage(space, "Second");
+  const userId = await owner.id();
+  const { collab } = app;
+  const read = collab.documentRoomState.bind(collab);
+  // Right after the first page was read, before the second.
+  const spy = vi.spyOn(collab, "documentRoomState").mockImplementationOnce((id) => {
+    queueMicrotask(() => revokeDevices(app.db, null, { userId }, "user_revoked"));
+    return read(id);
+  });
+  const reply = await bulk([{ id: page }, { id: second }]);
+  expect(spy).toHaveBeenCalledTimes(1);
+  expect(reply.statusCode).toBe(401);
+  expect(reply.body).not.toContain(b64(encode(text)));
+});
+
 it("bounds a bulk read by its pages and bytes, and returns what is left for later", async () => {
   refused(await bulk([]), 400, "invalid_input");
   refused(await bulk([{ id: page }, { id: page }]), 400, "invalid_input");

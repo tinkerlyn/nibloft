@@ -44,8 +44,11 @@ function ok(response) {
   return response.json();
 }
 
-/** A database of `rows` rows with a text each, and an iPad signed in to it. */
-async function setup(rows) {
+/**
+ * A database of `rows` rows with a text each, and an iPad signed in to it. `link`: the bytes its connection carries in a
+ * second. What doesn't fit in the time a request has, times out.
+ */
+async function setup(rows, { text = (i) => "Text of row " + i, link = Infinity } = {}) {
   const local = await startConnectionServers();
   cleanup.push(local.close);
   const root = makeTestTempDir("nibloft-keep-offline-");
@@ -58,7 +61,7 @@ async function setup(rows) {
   const rowIds = [];
   for (let i = 0; i < rows; i++) {
     const { row } = ok(await browser.post(`/api/databases/${database.id}/rows`, { title: "Row " + i }));
-    await writeContent(instance.app.collab, instance.app.db, row.id, paragraph("Text of row " + i));
+    await writeContent(instance.app.collab, instance.app.db, row.id, paragraph(text(i)));
     rowIds.push(row.id);
   }
 
@@ -99,6 +102,12 @@ async function setup(rows) {
               ? JSON.parse(input.body).pages.map(({ pageId }) => pageId)
               : [url.searchParams.get("pageId")]
             : [];
+      const took = (response.body.length / link) * 1000;
+      if (took) vi.setSystemTime(Date.now() + Math.min(took, input.timeoutMs));
+      if (took > input.timeoutMs) {
+        log.push({ at, path, status: "timeout", asked, later: [] });
+        throw new ConnectionError("timeout");
+      }
       const later = path === "/documents/snapshots" && response.status === 200 ? JSON.parse(response.body).later : [];
       log.push({ at, path, status: response.status, asked, later });
       return response;
@@ -190,6 +199,19 @@ async function setup(rows) {
     stored: async () => (await f.replica.read("SELECT count(*) AS n FROM download_pages WHERE kind = 'document' AND manifest = 1 AND version IS NOT NULL"))[0].n,
   };
 }
+
+it("finishes long texts on a slow connection, with fewer in a request", async () => {
+  // 40 texts of 60 KB at a quarter of a megabit: a full request would need a minute and a half.
+  const f = await setup(40, { text: (i) => ("row " + i + " ").repeat(9_000).slice(0, 60_000), link: 31_000 });
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  f.log.length = 0;
+  await f.queue.pin({ kind: "page", id: f.database.id }, true);
+  const seconds = await f.until(() => f.readiness()?.status === "ready", 600);
+  const texts = f.log.filter(({ path }) => path === "/documents/snapshots");
+  console.info(`40 long texts, slow connection: ${seconds} s, requests for ${texts.map(({ asked, status }) => `${asked.length} (${status})`).join(", ")}`);
+  expect(texts.filter(({ status }) => status === "timeout").length).toBeLessThanOrEqual(2);
+  expect(await f.stored()).toBeGreaterThanOrEqual(40);
+}, 180_000);
 
 const refusals = (log) => log.filter(({ status }) => status === 429);
 /** How often each page was asked for on a route. */

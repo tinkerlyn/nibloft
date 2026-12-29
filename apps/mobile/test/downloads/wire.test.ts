@@ -157,13 +157,13 @@ it("records each single Document snapshot in the account's budget as it leaves, 
 
 /** A wire whose requests are answered by `answer`, with what was asked. */
 function bulkWire(answer: (path: string, body: any) => unknown) {
-  const asked: { path: string; body: any }[] = [];
+  const asked: { path: string; body: any; timeoutMs?: number }[] = [];
   const account = {
     async request(url: string, options: RequestOptions) {
       await options.beforeSend?.();
       options.beforeSend?.checkAtDispatch?.();
       const path = url.split("/").slice(-2).join("/");
-      asked.push({ path, body: options.body });
+      asked.push({ path, body: options.body, timeoutMs: options.timeoutMs });
       return { status: 200, data: answer(path, options.body) };
     },
   };
@@ -193,6 +193,8 @@ it("reads many Documents in one request, each with its own answer", async () => 
   const requests = ids.map((id) => pageRequest(id, id === "a" ? { previous: bytes } : id === "gone" ? { previous: Uint8Array.of(9, 9, 9) } : {}));
   const answers = await bulk.documents(requests, signal);
   expect(asked).toHaveLength(1);
+  // An answer can be megabytes.
+  expect(asked[0]!.timeoutMs).toBe(60_000);
   expect(asked[0]!.body.documents.map((entry: { id: string; stateVector?: string }) => [entry.id, !!entry.stateVector])).toEqual(ids.map((id) => [id, id === "a"]));
   expect(answers.get("a")).toMatchObject({ version: "4", dependencies: [], requiredAssets: [] });
   // Asked for by itself, it is read whole or says what is the matter.
