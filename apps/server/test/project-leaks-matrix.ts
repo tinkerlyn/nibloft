@@ -462,6 +462,11 @@ export const matrix: Line[] = [
     routes: ["GET /api/mobile/v1/database/projection", "GET /api/mobile/v1/database/changes", "GET /api/mobile/v1/database/membership"],
   },
   {
+    // Of the whole tracker, for somebody who can't read every project: ids are sent (docs/TRACKER_CONTRACTS.md), names are not.
+    place: "The iPad: names of the projects that conditions of the layout name",
+    expected: { b: "no name", none: "no name", ended: "no name" },
+  },
+  {
     place: "The iPad: related rows after one of two shares ended",
     expected: {
       a: "yes",

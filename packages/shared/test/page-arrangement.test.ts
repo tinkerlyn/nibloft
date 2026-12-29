@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PROPERTY_TYPES, type PropertyType } from "../src/databases.js";
 import { arrangePage, type ArrangeInput } from "../src/page-arrangement.js";
-import { presentationDocumentSchema, type PresentationDocument, type PresentationSection, type ShowWhen } from "../src/presentation.js";
+import { presentationDocumentSchema, type PresentationDocument, type PresentationSection, type PropertyShow, type ShowWhen } from "../src/presentation.js";
+import golden from "./fixtures/page-arrangement.json" with { type: "json" };
 
+/** What the web's row page and the iPad's are tested with too, so that the same document and row give the same page on both. */
+const properties = golden.columns as { id: string; type: PropertyType }[];
 const column = (id: string, type: PropertyType = "text") => ({ id, type });
 const on = (propertyId: string, ...isAnyOf: string[]): ShowWhen => ({ propertyId, isAnyOf });
-const section = (id: string, items: (string | [string, "always" | "filled" | "never"])[], extra: object = {}) => ({
+const section = (id: string, items: (string | [string, PropertyShow])[], extra: object = {}) => ({
   id,
   kind: "properties" as const,
   title: id,
@@ -32,7 +35,16 @@ function shown(input: ArrangeInput) {
   };
 }
 
-const properties = [column("name", "title"), column("kind", "select"), column("steps"), column("budget", "number"), column("done", "checkbox")];
+test("the pages that the web and the iPad are tested with", () => {
+  for (const { name, document, values, shows, hidden } of golden.pages) {
+    const page = arrangePage({ document: document as PresentationDocument | null, properties, values });
+    const lines = page.sections.flatMap(({ id, title, headed, folded, propertyIds }) => [
+      ...(headed ? [`# ${title || (id === null ? "More" : "Properties")}`] : []),
+      ...(folded ? [] : propertyIds),
+    ]);
+    assert.deepEqual([lines, page.hidden.map(({ propertyId }) => propertyId)], [shows, hidden], name);
+  }
+});
 
 test("without a document every column but the title shows, in one list without a heading", () => {
   for (const document of [null, undefined, doc([])])
@@ -70,21 +82,11 @@ test("a section has a heading once it isn't the only one, has a title or is fold
 });
 
 test("every type of controlling column decides", () => {
-  const cases: [PropertyType, string, unknown, unknown[]][] = [
-    ["select", "bug", "bug", ["idea", null, undefined]],
-    ["status", "open", "open", ["closed", null]],
-    ["multi_select", "web", ["ios", "web"], [["ios"], [], null, undefined]],
-    ["relation", "row-1", ["row-2", "row-1"], [["row-2"], [], undefined]],
-    ["person", "ann", ["ann"], [["ben"], [], null]],
-    ["checkbox", "true", true, [false, null, undefined]],
-    ["checkbox", "false", false, [true]],
-    ["checkbox", "false", undefined, [true]],
-  ];
-  for (const [type, id, met, others] of cases) {
-    const input = { document: doc([], { steps: on("by", id) }), properties: [column("by", type), column("steps")] };
-    assert.deepEqual(shown({ ...input, values: { by: met } }), { sections: [[null, "by", "steps"]], hidden: {} }, `${type} ${id}`);
+  for (const { type, id, met, others } of golden.controlling) {
+    const input = { document: doc([], { steps: on("by", id) }), properties: [column("by", type as PropertyType), column("steps")] };
+    assert.deepEqual(shown({ ...input, values: met }), { sections: [[null, "by", "steps"]], hidden: {} }, `${type} ${id}`);
     for (const value of others)
-      assert.deepEqual(shown({ ...input, values: { by: value } }), { sections: [[null, "by"]], hidden: { steps: "condition" } }, `${type} ${String(value)}`);
+      assert.deepEqual(shown({ ...input, values: value }), { sections: [[null, "by"]], hidden: { steps: "condition" } }, `${type} ${JSON.stringify(value)}`);
   }
 });
 
@@ -156,28 +158,16 @@ test("the first layout whose condition holds is used, else the one without, else
 });
 
 test("'when filled' knows every type of column", () => {
-  const list = { kind: "list", values: [] };
-  const filled: Partial<Record<PropertyType, unknown>> = {
-    number: 0,
-    currency: 0,
-    percent: 0,
-    checkbox: true,
-    multi_select: ["a"],
-    relation: ["a"],
-    person: ["a"],
-    created_by: ["a"],
-    last_edited_by: ["a"],
-    file: [{ id: "a", name: "a" }],
-    date: { start: "2026-12-28" },
-    formula: { kind: "number", value: 0 },
-    rollup: { kind: "list", values: ["a"] },
-    unique_id: 0,
-  };
-  const empty: Partial<Record<PropertyType, unknown[]>> = { checkbox: [false], formula: [{ kind: "text", value: "" }], rollup: [list], text: [""] };
+  const filled: Record<string, unknown> = golden.filled;
+  const empty: Record<string, unknown[]> = golden.empty;
+  assert.deepEqual(
+    Object.keys(filled),
+    PROPERTY_TYPES.filter((type) => type !== "title"),
+  );
   for (const type of PROPERTY_TYPES) {
     if (type === "title") continue;
     const input = { document: doc([layout("l", [section("s", [["it", "filled"]])])]), properties: [column("it", type)] };
-    assert.deepEqual(shown({ ...input, values: { it: filled[type] ?? "a" } }), { sections: [["s", "it"]], hidden: {} }, type);
+    assert.deepEqual(shown({ ...input, values: { it: filled[type] } }), { sections: [["s", "it"]], hidden: {} }, type);
     for (const value of [null, undefined, [], ...(empty[type] ?? [])])
       // A button is an action, never empty.
       assert.deepEqual(shown({ ...input, values: { it: value } }).hidden, type === "button" ? {} : { it: "empty" }, `${type} ${JSON.stringify(value)}`);
@@ -200,6 +190,12 @@ test("a column being edited stays where it is, whatever hides it, and the others
 test("a column with a place elsewhere is neither shown nor counted, and still decides", () => {
   const document = doc([layout("l", [section("s", ["steps", "budget"])])], { budget: on("kind", "bug"), done: on("kind", "bug") });
   const elsewhere = (id: string) => id === "budget" || id === "kind";
-  assert.deepEqual(shown({ document, properties, elsewhere, values: { kind: "bug" } }), { sections: [["s", "steps"], [null, "done"]], hidden: {} });
+  assert.deepEqual(shown({ document, properties, elsewhere, values: { kind: "bug" } }), {
+    sections: [
+      ["s", "steps"],
+      [null, "done"],
+    ],
+    hidden: {},
+  });
   assert.deepEqual(shown({ document, properties, elsewhere, values: {} }), { sections: [["s", "steps"]], hidden: { done: "condition" } });
 });

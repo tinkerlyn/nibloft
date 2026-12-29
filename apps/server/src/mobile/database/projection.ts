@@ -15,7 +15,8 @@ import {
   type PageRole,
   type ViewOwner,
 } from "@nibloft/shared";
-import type { PresentationState } from "@nibloft/shared/presentation";
+import { conditionsOf } from "@nibloft/shared/narrow-database";
+import type { PresentationState, ShowWhen } from "@nibloft/shared/presentation";
 import { sql } from "drizzle-orm";
 import {
   canReadAs,
@@ -28,6 +29,7 @@ import {
   liveRowOf,
   liveRowsNamed,
   namedInFilters,
+  namesOf,
   readableGroups,
   toRow,
   type RecomputeDatabaseClock,
@@ -37,7 +39,7 @@ import type { DbLike } from "../../db/index.js";
 import { pages } from "../../db/schema.js";
 import { notFound } from "../../http.js";
 import { formerKeys, onlyKeys } from "../../item-keys.js";
-import { keysFor, namedTargets, narrowedToRow } from "../../narrowing.js";
+import { keysFor, knownTo, namedTargets, narrowedToRow } from "../../narrowing.js";
 import { requirePageRole } from "../../permissions.js";
 import { readsWhole } from "../../presentations.js";
 import { requireDatabase, requireRow } from "../../row-creation.js";
@@ -133,6 +135,15 @@ function relatedInputs(target: Target, visible: (id: string, databaseId: string 
     for (const id of needed) visit(id);
     return { raw: { id: row.id, title: row.title, values, ...(row.keys && { keys: row.keys }), cellAccess }, visited };
   };
+}
+
+/** The names of the people that conditions name, of those this person knows. */
+function conditionPeople(db: DbLike, userId: string, properties: DatabaseProperty[], conditions: readonly ShowWhen[]): Record<string, string> {
+  const columns = properties.filter((p) => p.type === "person");
+  const ids = conditions.flatMap((when) => (columns.some((p) => p.id === when.propertyId) ? when.isAnyOf : []));
+  if (!ids.length) return {};
+  const known = knownTo(db, userId);
+  return namesOf(db, known ? ids.filter((id) => known.has(id)) : ids);
 }
 
 interface ProjectionSlice {
@@ -332,7 +343,11 @@ export function projectDatabase(
   for (const view of readableGroups(db, properties, views, canRead)) collected.push({ type: "view", view });
   if (layout) collected.push({ type: "presentation", databaseId, ...layout.presentation });
 
-  const publishedPeople = new Map(Object.entries(collectPeople(db, published, rows, result.rollupTargets)));
+  // For the names in the editor of the arrangement. One row's page needs only the ids, and its copy doesn't hold the names.
+  const conditions = rowId || !layout ? [] : conditionsOf(layout.presentation.document);
+  const publishedPeople = new Map(
+    Object.entries({ ...conditionPeople(db, userId, properties, conditions), ...collectPeople(db, published, rows, result.rollupTargets) }),
+  );
   for (const [id, target] of targets) {
     const rawRows: DatabaseRow[] = [];
     const columns = relatedColumns(id);
@@ -375,13 +390,16 @@ export function projectDatabase(
     if (schema?.type === "relatedSchema") schema.properties = [...schema.properties, column];
     else collected.push({ type: "relatedSchema", databaseId, properties: [column] });
   }
-  // The rows that filters name, and the page the views lie on if a relation can name it, for their titles. A slice doesn't send them: `projectDelta` leaves a change of one to the whole.
+  // The rows that filters and conditions name, and the page the views lie on if a relation can name it, for their titles. A slice doesn't send them: `projectDelta` leaves a change of one to the whole.
   if (!slice) {
     const numbers = new Map<string, { column: DatabaseProperty; number: CellValue }>();
-    const named = Object.entries(
-      namedInFilters(db, properties, views, canRead, result.related, owner?.pageId, [], (id, column, number) => numbers.set(id, { column, number })),
-    );
+    const keepNumber = (id: string, column: DatabaseProperty, number: CellValue) => numbers.set(id, { column, number });
+    const byFilters = namedInFilters(db, properties, views, canRead, result.related, owner?.pageId, [], keepNumber);
+    const named = Object.entries(byFilters);
     if (relatedCount + named.length > MAX_ROWS) tooLarge();
+    // The conditions hold by the ids alone: where there is no room for the titles, the copy goes without them.
+    const byConditions = Object.entries(namedInFilters(db, properties, [], canRead, { ...result.related, ...byFilters }, undefined, conditions, keepNumber));
+    if (relatedCount + named.length + byConditions.length <= MAX_ROWS) named.push(...byConditions);
     for (const [id, { keys, ...label }] of named) {
       relatedDetails.set(id, { shape: "[]" });
       const numbered = numbers.get(id);

@@ -5,6 +5,7 @@ import { eq } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { databasePresentations, databaseViews } from "../src/db/schema.js";
+import { MAX_ROWS } from "../src/mobile/database/limits.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { collect, deviceDatabase, responsePage } from "./mobile-database-fixture.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
@@ -99,7 +100,7 @@ it("puts the document into every copy of the database, null when there is none, 
   const standard = { type: "presentation", databaseId: made.db, version: 0, document: null };
   expect(frameOf((await collect(read, placement)).frames)).toEqual(standard);
   const copy = await collect(read, { databaseId: made.db });
-  const document = shownFor(made.open, made.secret);
+  const document = shownFor(made.open);
   ok(await browser(0, document));
   const { changes, cursor } = responsePage(await read("changes", { databaseId: made.db }, copy.page.cursor));
   /** The column with the condition stands in both views as hidden, and leaves them again. */
@@ -113,6 +114,65 @@ it("puts the document into every copy of the database, null when there is none, 
   const back = responsePage(await read("changes", { databaseId: made.db }, cursor)).changes;
   expect(rest(back)).toEqual([{ op: "upsert", key: "presentation", frame: { type: "presentation", databaseId: made.db, version: 2, document: null } }]);
   expect(viewIn(back)).toEqual([[], []]);
+});
+
+it("sends the names of what conditions name: of the rows the person can read, and of the people they know", async () => {
+  const stranger = await inviteUser(app, owner, { name: "Stranger", email: "stranger@example.test", password: "stranger-password" });
+  const id = await stranger.id();
+  const person = ok(await owner.post(`/api/databases/${made.db}/properties`, { name: "Lead", type: "person" })).property.id as string;
+  ok(await owner.put(`/api/pages/${made.db}/shares`, { userId: id, role: "viewer" }));
+  const document: PresentationDocument = {
+    ...shownFor(made.open, made.secret),
+    layouts: [{ id: "l", name: "", tabs: [{ id: "t", name: "", main: [], side: [] }], when: { propertyId: person, isAnyOf: [id] } }],
+  };
+  ok(await browser(0, document));
+  ok(await owner.delete(`/api/pages/${made.db}/shares/${id}`));
+  ok(await owner.put(`/api/pages/${made.db}/shares`, { userId: await member.id(), role: "viewer" }));
+
+  const titles = (frames: Map<string, MobileDatabaseFrame>) =>
+    [...frames.values()].flatMap((frame) => (frame.type === "relatedRow" ? [frame.label.title] : [])).sort();
+  const names = (frames: Map<string, MobileDatabaseFrame>) => [...frames.values()].flatMap((frame) => (frame.type === "person" ? [frame.name] : []));
+  const read = deviceDatabase(app, headers);
+  const whole = await collect(read, { databaseId: made.db });
+  expect(titles(whole.frames)).toEqual(["Open", "Secret"]);
+  expect(names(whole.frames)).toContain("Stranger");
+  // The copy of one row evaluates its conditions by the ids.
+  expect(titles((await collect(read, { databaseId: made.db, rowId: made.item })).frames)).toEqual(["Open"]);
+
+  // They read all items, one of the projects, and don't know the person.
+  const theirs = await collect(deviceDatabase(app, partial), { databaseId: made.db });
+  expect(frameOf(theirs.frames)).toMatchObject({ document });
+  expect(titles(theirs.frames)).not.toContain("Secret");
+  expect(JSON.stringify([...theirs.frames.values()])).not.toContain("Stranger");
+
+  // Only the condition names this project, no item is in it.
+  ok(await owner.patch(`/api/pages/${made.secret}`, { title: "Renamed" }));
+  const { changes } = responsePage(await read("changes", { databaseId: made.db }, whole.page.cursor));
+  expect(changes.flatMap((change) => (change.op === "upsert" && change.frame.type === "relatedRow" ? [change.frame.label.title] : []))).toEqual(["Renamed"]);
+});
+
+it("goes without the names of what conditions name where they would make the copy too large, and has them when there is room", async () => {
+  const { workspaceId } = made;
+  const projects = ok(await owner.get(`/api/databases/${made.db}`)).database.properties.find((p: { id: string }) => p.id === made.project).config.databaseId;
+  const insert = app.db.$client.prepare(
+    "INSERT INTO pages (id, workspace_id, parent_id, kind, title, props, position, created_at, updated_at) VALUES (?, ?, ?, 'row', ?, '{}', ?, ?, ?)",
+  );
+  const date = Date.now();
+  const linked = Array.from({ length: MAX_ROWS - 1 }, () => randomUUID());
+  app.db.$client.transaction(() => linked.forEach((id, i) => insert.run(id, workspaceId, projects, `Project ${i}`, 100 + i, date, date)))();
+  const link = (ids: string[]) => app.db.$client.prepare("UPDATE pages SET props = ? WHERE id = ?").run(JSON.stringify({ [made.project]: ids }), made.item);
+  // As many linked rows as a copy may have, and a condition that names one more.
+  link([made.open, ...linked]);
+  const document = shownFor(made.secret);
+  ok(await browser(0, document));
+  const copy = async () => {
+    const { frames } = await collect(deviceDatabase(app, headers), { databaseId: made.db });
+    const related = [...frames.values()].flatMap((frame) => (frame.type === "relatedRow" ? [frame.raw.id] : []));
+    return { document: (frameOf(frames) as { document: unknown }).document, count: related.length, named: related.includes(made.secret) };
+  };
+  expect(await copy()).toEqual({ document, count: MAX_ROWS, named: false });
+  link(linked);
+  expect(await copy()).toEqual({ document, count: MAX_ROWS, named: true });
 });
 
 it("gives somebody with one row their part, and nothing at all when a hidden part changes", async () => {

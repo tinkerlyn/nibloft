@@ -4,6 +4,7 @@ import { seedSurface } from "../../ink/sync/create";
 import { changeButtonForm, FormError, formPayload, type FormEdit } from "../../forms/admin/draft";
 import { canConfigureForms } from "../../forms/admin/projection";
 import { readPresentation, writePresentation } from "../presentation/document";
+import { writeFold } from "../presentation/folds";
 import { isViewCommand, viewField, viewIntent, type ViewCommand } from "../view-config/command";
 import { writeView, type ViewAction } from "../view-config/writes";
 import { COMPUTED_TYPES, hasOptions, holdsOne, SEVERAL_ENTRIES_MAX, valueSchema, type DatabaseProperty, type PropertiesView, type PropertyConfig, type SeveralEntries } from "../../reuse/database";
@@ -38,7 +39,7 @@ import { selectionKey } from "./selection";
 import type { CellEdits, DatabaseSchema, DatabaseSelection, DatabaseTransport, RelatedRowDraft, RowCreate, RowFrame } from "./types";
 import { DatabaseView, type RowTitle, type ViewOptions } from "./view";
 
-export type { DatabaseSelection, DatabaseTransport, ViewChange, ViewInfo, ViewRow, ViewWindow, CellMark, RelatedRowDraft, RowCreate, CellEdits } from "./types";
+export type { DatabaseSelection, DatabaseTransport, ViewChange, ViewInfo, ViewRow, ViewWindow, CellMark, RelatedRowDraft, RowArrangement, RowCreate, CellEdits } from "./types";
 export type { ViewOptions, ViewWork } from "./view";
 export type { CopyState, CopyStop } from "./copyState";
 
@@ -185,6 +186,15 @@ export class DatabaseModel {
          ON CONFLICT(database_id, workspace_id) DO UPDATE SET view = excluded.view`,
         [workspaceId, selection.databaseId, view],
       );
+    });
+  }
+
+  /** On this iPad only, for the pages of all rows of the database. */
+  foldSection(selection: DatabaseSelection, section: string, folded: boolean) {
+    const { replica, canRead } = this;
+    return replica.write(function* (tx) {
+      if (!canRead() || !(yield* readableProjection(tx, selectionKey(selection)))) throw new Error("The database is unavailable.");
+      yield* writeFold(tx, selection.databaseId, section, folded);
     });
   }
 

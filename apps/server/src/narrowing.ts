@@ -114,7 +114,8 @@ export function namedTargets(all: DatabaseProperty[], sent: DatabaseProperty[], 
   });
 }
 
-function knownTo(db: DbLike, userId: string) {
+/** The people this person knows. Null: everybody. */
+export function knownTo(db: DbLike, userId: string) {
   const user = db.select({ id: users.id, role: users.role }).from(users).where(eq(users.id, userId)).get();
   return user ? knownUserIds(db, user) : new Set<string>();
 }

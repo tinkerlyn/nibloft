@@ -213,8 +213,11 @@ the values of its condition. Before you save, the dialog says in how many views 
 view yourself, and it stays that way there, whatever is changed in the arrangement later. The form of a button that adds
 a row, and the values for quick capture, leave out what the new row wouldn't show.
 
-A copied database has the arrangement too. The iPad app still shows the properties in the order of the columns. If two
-people change the arrangement at the same time, the second one is asked whether to load the other's or to replace it.
+The iPad app shows the pages the same way, also without a connection. There a folded section stays folded on that iPad, for
+all rows of the database, as it does in a browser. Customising is done on the web for now.
+
+A copied database has the arrangement too. If two people change the arrangement at the same time, the second one is asked
+whether to load the other's or to replace it.
 
 ## Boards by relation
 

@@ -1,5 +1,7 @@
 import type { MobileCommandTarget } from "../../reuse/contracts";
 import type { FilterKind, MobileDatabaseMembership, MobileDatabasePeople, MobileDatabaseRows, PropertyType } from "../../reuse/database";
+import type { PresentationDocument } from "../../reuse/presentation";
+import type { SectionFolds } from "../presentation/folds";
 import type { ViewTarget } from "../view-config/command";
 import type {
   CalcResult,
@@ -121,10 +123,15 @@ export type ViewInfo = {
 
 export type RowProperties = { workspaceId: string; view: PropertiesView; canChange: boolean };
 
+/** How the row's page is arranged, with changes made here, and what is folded on this iPad. `document` null: the standard page. */
+export type RowArrangement = { document: PresentationDocument | null; folds: SectionFolds };
+
 export type ViewWindow = {
   /** A row page can use a narrower grant than the cached source database. */
   rowOrigin?: { individual: boolean; databaseCached: boolean; databaseHasRow: boolean };
   rowProperties?: RowProperties;
+  /** Of a row's page. */
+  arrangement?: RowArrangement;
   info: ViewInfo;
   rows: ViewRow[];
   people: Record<string, string>;

@@ -139,3 +139,38 @@ it("retains a settled cell's signed revision when migrating a queued dependent e
     await removeTestTempDir(root);
   }
 });
+
+it("adds the folded sections to a replica in use, and keeps its databases, choices and queued edits", async () => {
+  const root = await mkdtemp(join(tmpdir(), "nibloft-folds-upgrade-"));
+  const files = nodeFiles(root);
+  const position = replicaMigrations.findIndex(({ id }) => id === 508);
+  const tables = ["database_selections", "database_row_properties", "sync_outbox"];
+  try {
+    const previous = await new ReplicaManager(nodeSql, files, replicaMigrations.slice(0, position)).open(testIdentity);
+    const kept = async (replica: typeof previous) => Promise.all(tables.map((table) => replica.read(`SELECT * FROM ${table}`)));
+    let before;
+    try {
+      await previous.write(function* (tx) {
+        yield* tx.run({ table: "database_selections" }, "INSERT INTO database_selections(key, database_id) VALUES ('old', 'd')");
+        yield* tx.run({ table: "database_row_properties" }, "INSERT INTO database_row_properties VALUES ('d', 'w', 'filled')");
+        yield* tx.run(
+          { table: "sync_outbox" },
+          "INSERT INTO sync_outbox(sequence,id,command,effect,generation,session,state,base_values) VALUES (NULL,'c1','{\"id\":\"c1\",\"type\":\"row.setCells\"}','{}','g','s','queued','{}')",
+        );
+      });
+      before = await kept(previous);
+    } finally {
+      await previous.close();
+    }
+    const current = await new ReplicaManager(nodeSql, files).open(testIdentity);
+    try {
+      expect(await kept(current)).toEqual(before);
+      expect(before.map((rows) => rows.length)).toEqual([1, 1, 1]);
+      expect(await current.read("SELECT * FROM database_section_folds")).toEqual([]);
+    } finally {
+      await current.close();
+    }
+  } finally {
+    await removeTestTempDir(root);
+  }
+});

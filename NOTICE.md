@@ -193,3 +193,5 @@ Newest last. Keep this list up to date with each significant change.
   items, switches on numbering by project, and keeps the keys of a CSV file.
 - 2026-12-29: cards in a board column and rows in a group of a list or table can be put in order by hand, by dragging, with a
   menu or with the keyboard; all views without a sort show the same order, and sorted ones say what they are sorted by.
+- 2026-12-29: the iPad app shows the pages of a database's rows as they are customised on the web, also offline: the order of
+  properties, sections that fold, conditions, and how many properties are hidden.

@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
+import golden from "../../../packages/shared/test/fixtures/page-arrangement.json";
 import { ColumnValues } from "../src/buttons/ButtonEditor";
 import { useArrangePage } from "../src/database/ArrangeItem";
 import { rowKey, type RowData } from "../src/database/hooks";
@@ -50,10 +51,10 @@ let qc: QueryClient;
 beforeEach(() => {
   qc = new QueryClient();
 });
-const page = (values: object, arranged: PresentationDocument | null | undefined, view: "all" | "filled" = "all") => {
+const page = (values: object, arranged: PresentationDocument | null | undefined, view: "all" | "filled" = "all", columns = properties) => {
   qc.setQueryData(rowKey("r"), {
     row: { id: "r", title: "", icon: null, values },
-    properties,
+    properties: columns,
     role: "editor",
     people: {},
     related: {},
@@ -77,6 +78,17 @@ it("is one plain list without an arrangement, without anything of one", () => {
   // Each line right under the list, as ever.
   expect(html).toMatch(/^<div class="mt-4 space-y-0\.5 border-b [^"]*" aria-label="Properties"><div class="flex items-start gap-2"><div title="Project"/);
   expect(outline(page({ Browser: "x" }, null, "filled"))).toEqual(["Browser"]);
+});
+
+it.each(golden.pages)("shows what the iPad shows: $name", ({ document, values, shows, hidden }) => {
+  const html = page(
+    values,
+    document as PresentationDocument | null,
+    "all",
+    golden.columns.map(({ id, type }) => column(id, type)),
+  );
+  expect(outline(html)).toEqual(shows);
+  expect(html.match(/(\d+) hidden propert/)?.[1]).toBe(hidden.length ? String(hidden.length) : undefined);
 });
 
 it("waits for the arrangement, and shows the standard page when it can't be had", () => {
