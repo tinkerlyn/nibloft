@@ -511,6 +511,57 @@ export const moveRowInput = z.object({
   after: z.string().min(1).max(64).nullable(),
 });
 
+/**
+ * A place in the database's manual order, the one order that all views without a sort show: right after a row, right
+ * before one, or before all of them (`after: null`). To be the first of a group is to be right before its first row:
+ * before all rows, it would also pass those of the other groups.
+ */
+export type RowPlace = { after: string | null } | { before: string };
+export const rowPlaceFields = { after: moveRowInput.shape.after.optional(), before: moveRowInput.shape.after.unwrap().optional() };
+type PlaceFields = { after?: string | null; before?: string };
+export const placeOf = ({ after, before }: PlaceFields): RowPlace | undefined =>
+  before !== undefined ? { before } : after !== undefined ? { after } : undefined;
+export const onePlace = ({ after, before }: PlaceFields) => after === undefined || before === undefined;
+
+/** What the move route takes: one place. */
+export const placeRowInput = z.object(rowPlaceFields).refine((input) => onePlace(input) && !!placeOf(input));
+
+/** Changes of a row: its cells, its place, or both at once. */
+export const updateRowInput = rowInput.extend(rowPlaceFields).refine(onePlace);
+
+/**
+ * The place at `index` between rows that somebody sees, of a group or a whole view, without the row that is moved: right
+ * after the one above it, or right before the first one. Between two rows of the one order it is between them in every
+ * view, whatever rows the others show. None where there are no rows: the row keeps the place it has.
+ */
+export function placeAt(rows: readonly { id: string }[], index: number): RowPlace | undefined {
+  const above = rows[index - 1];
+  if (above) return { after: above.id };
+  return rows[0] && { before: rows[0].id };
+}
+
+export const ORDER_STEPS = ["top", "up", "down", "bottom"] as const;
+export type OrderStep = (typeof ORDER_STEPS)[number];
+/** Where a step takes a row among those of its group, as somebody sees them; none when it is there already. */
+export function placeAfterStep(rows: readonly { id: string }[], rowId: string, step: OrderStep): { place: RowPlace; index: number } | undefined {
+  const at = rows.findIndex(({ id }) => id === rowId);
+  const index = { top: 0, up: at - 1, down: at + 1, bottom: rows.length - 1 }[step];
+  if (at < 0 || index === at || index < 0 || index >= rows.length) return;
+  return { place: placeAt(rows.filter(({ id }) => id !== rowId), index)!, index };
+}
+
+/** Rows in the manual order, once one of them is put in another place. The same list when it, or the row beside it, isn't there. */
+export function withRowPlaced<Row extends { id: string }>(rows: Row[], rowId: string, place: RowPlace): Row[] {
+  const target = "before" in place ? place.before : place.after;
+  const row = rows.find(({ id }) => id === rowId);
+  if (!row || target === rowId) return rows;
+  const others = rows.filter((other) => other !== row);
+  const at = target === null ? 0 : others.findIndex(({ id }) => id === target);
+  if (at < 0) return rows;
+  others.splice(target === null || "before" in place ? at : at + 1, 0, row);
+  return others;
+}
+
 export const updateViewInput = z.object({
   name: z.string().trim().min(1).max(100).optional(),
   type: z.enum(VIEW_TYPES).optional(),

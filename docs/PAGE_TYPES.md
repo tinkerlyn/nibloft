@@ -545,7 +545,7 @@ template. A copy containing any typed descendant fails before writing when its c
 | `400 not_trashed` | A restore or permanent delete was requested for a record with no trash mark of its own. |
 | `400 validation` | A malformed ordinary `Idempotency-Key`, or a non-Document type requested with a template or initial Document content. |
 | `400 database_parent` | A JSON page or database create or a page move used a database as its parent. Use the row create route for a database. |
-| `400 unknown_row` | `after` does not identify another live row in this database. |
+| `400 unknown_place` | `after` or `before` does not identify another live row in this database that the caller can read. |
 | `401 unauthorized`, `401 bad_token` | Authentication is missing or invalid. |
 | `403 token_read_only`, `403 token_not_allowed` | The token cannot perform the operation. |
 | `404 not_found` | The page, row or related resource is missing or the caller lacks access. |

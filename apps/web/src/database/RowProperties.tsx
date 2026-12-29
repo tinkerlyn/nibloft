@@ -60,7 +60,7 @@ export function RowProperties({
   const withEdits = useCellEdits(databaseId);
   // Values on their way to the server, or changed offline, show until the server has them.
   const laid =
-    withEdits || pending ? (d: RowData) => ({ ...d, row: withQueuedRow(databaseId, withEdits ? withEdits(d.row, d.properties) : d.row) }) : undefined;
+    withEdits || pending ? (d: RowData) => ({ ...d, row: withQueuedRow(databaseId, withEdits ? withEdits.row(d.row, d.properties) : d.row) }) : undefined;
   const q = useQuery({
     ...rowQuery(databaseId, rowId),
     // Opened from a view of its database: what that view has shows until the answer.

@@ -53,14 +53,14 @@ export function nestRows(shown: DatabaseRow[], all: DatabaseRow[], parentPropId:
     const id = ids(r, parentPropId)[0];
     return id && id !== r.id ? byId.get(id) : undefined;
   };
-  // Each row is placed where its first matching row (itself or a sub-item) comes in the view.
-  const order = new Map<string, number>();
+  // A row comes where the view has it, whatever comes with it: it can be moved past the sub-items of others, and its own.
+  // One that is only shown for its sub-items comes where the first of them is.
+  const order = new Map(shown.map((r, i) => [r.id, i]));
   const matching = new Set(shown.map((r) => r.id));
   shown.forEach((r, i) => {
-    let cur: DatabaseRow | undefined = r;
-    for (let depth = 0; cur && depth <= MAX_CHAIN_DEPTH; depth++) {
-      const at = order.get(cur.id);
-      if (at !== undefined && at <= i) break;
+    let cur = parentOf(r);
+    for (let depth = 1; cur && depth <= MAX_CHAIN_DEPTH; depth++) {
+      if (order.has(cur.id)) break;
       order.set(cur.id, i);
       cur = parentOf(cur);
     }

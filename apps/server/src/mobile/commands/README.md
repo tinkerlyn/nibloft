@@ -64,7 +64,7 @@ A field in `base` takes the revision string from the last observed value or `{ c
 | `page.rename` | `id`, `title` | `title` |
 | `page.move` | `id`, `parentId`, optional `workspaceId`, optional sibling `index` | `location` |
 | `row.create` | `id`, `databaseId`, optional `title`, `pageType`, initial `values`, `links` and `after` | `{}` |
-| `row.setCells` | `id`, `databaseId`, nonempty `values` by column ID, optional `exactBases: true` | One `p:<columnId>` for each supplied value |
+| `row.setCells` | `id`, `databaseId`, `values` by column ID, optional `exactBases: true`, optional place `after` (a row ID, or null for before all rows) or `before` (a row ID). `values` is nonempty unless there is a place | One `p:<columnId>` for each supplied value, none for the place |
 | `inbox.capture` | New `id` and the browser capture fields `text`, `title`, `url`, `now` | `{}` |
 
 | Sidebar command | Payload | Base | Browser route |
@@ -189,6 +189,16 @@ For `row.setCells`, a `{ commandId }` base must resolve to the current field rev
 On first delivery, a two-way relation edit requires the exact revision even when an older client omitted `exactBases`. The server identifies reciprocal properties from the live schema after checking for a saved receipt. A lost reply can therefore replay its original receipt without changing a newer browser value. Other directly signed cells use the timestamp comparison by default.
 
 When discovery advertises `operations.commands.exactCellBases`, a `row.setCells` command can set `payload.exactBases` to true to require an exact comparison for every supplied cell. The iPad requests this check for signed bases left after skipping matching cells, for edits that depend on a skipped cell’s signed revision, and for direct signed edits to a two-way relation. A concurrent change then conflicts even if the device clock is ahead.
+
+When discovery advertises `operations.commands.rowPlace`, a `row.setCells` command can also put the row in the manual order, right
+`after` or right `before` another live row of the database (not both, and not with `fileUploadId`). Older servers refuse the
+fields. The place needs no revision, so it can be queued offline: it is applied to the order as it is on arrival, and the
+last one to arrive holds. Cells and place are applied together or not at all, as one operation of the change record. With
+`values: {}` and `base: {}` only the place changes, also on a row locked by itself. It needs an editor of the whole database.
+A target that is in Trash, in another database, unreadable, unknown or the row itself answers `refused: unknown_place`, and the
+cells are not applied either: send them again in a new command without the place, or with another row to go beside.
+Once a device's copy of the database has the new order, `settledCommands` names the command. Until then, lay the place over the
+copy with `withRowPlaced` from `@nibloft/shared`.
 
 With `operations.assets.fileCellUpload`, a `row.setCells` command for one Files cell can also supply
 `payload.fileUploadId` from a [private device preparation](../assets/README.md#files-cells). Include the

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { t, type CellValue, type DatabaseData, type DatabaseRow, type PageDetail } from "@nibloft/shared";
+import { placeOf, t, withRowPlaced, type CellValue, type DatabaseData, type DatabaseRow, type PageDetail } from "@nibloft/shared";
 import { api, ApiError, apiWithSource, clearApiCooldowns, isOfflineError, isOnline } from "./api";
 import { randomId } from "./browser";
 import {
@@ -233,6 +233,13 @@ export function resolveQueuedRefusal(refusal: QueuedRefusal, retry: boolean) {
   void flush();
 }
 
+type Body = Parameters<typeof placeOf>[0];
+
+/** The cells of a row without the place they were changed with. */
+function withoutPlace({ after: _after, before: _before, ...body }: Record<string, unknown>) {
+  return Object.keys((body.values as object | undefined) ?? {}).length ? body : null;
+}
+
 function enqueue(owner: string, change: Omit<QueuedChange, "id">) {
   const journal = readJournal(owner);
   if (isHeld(journal, change.path)) throw accessDenied();
@@ -241,7 +248,10 @@ function enqueue(owner: string, change: Omit<QueuedChange, "id">) {
   // Keep the entry stable while it may be in flight.
   if (last && !flushing && !last.refusal && !change.refusal && last.path === change.path && last.pluginId === change.pluginId) {
     const values = last.body.values && change.body.values ? { values: { ...(last.body.values as object), ...(change.body.values as object) } } : {};
-    changes[changes.length - 1] = { ...last, id: randomId(), body: { ...last.body, ...change.body, ...values } };
+    // A row has one place: a later one takes that of the earlier one, whichever row either of them names.
+    const { after, before, ...rest } = last.body;
+    const earlier = placeOf(change.body) ? {} : placeOf({ after, before } as Body);
+    changes[changes.length - 1] = { ...last, id: randomId(), body: { ...rest, ...earlier, ...change.body, ...values } };
   } else changes.push({ ...change, id: randomId() });
   write(owner, { ...journal, changes, sessionStamp: sessionStamp() });
 }
@@ -452,7 +462,14 @@ export function flush(checkAccess = false): Promise<void> {
             await checkQueuedPlugin(verifiedWorkspace, change.pluginId);
             if (!allowed() || verified !== resource() || !readJournal(owner).changes.includes(change)) break;
           }
-          await api(path, { method: change.method, body: change.body });
+          try {
+            await api(path, { method: change.method, body: change.body });
+          } catch (e) {
+            // The row beside it went away meanwhile. That is no reason to lose the cells: they are saved, and the row stays where it is.
+            const cells = e instanceof ApiError && e.code === "unknown_place" && withoutPlace(change.body);
+            if (!cells || !allowed()) throw e;
+            await api(path, { method: change.method, body: cells });
+          }
           refusal = undefined;
         } catch (e) {
           if (!allowed()) break;
@@ -473,7 +490,8 @@ export function flush(checkAccess = false): Promise<void> {
           }
           const code = policyMessage(e.code) ? e.code : e.status === 429 ? "too_many_requests" : undefined;
           if (code) refusal = { code, retryAt: e.retryAt };
-          else if (held) {
+          // A place that is gone stays gone: there is nothing to keep it for.
+          else if (held && e.code !== "unknown_place") {
             // A live edit grant does not make an invalid or otherwise refused draft safe to drop.
             deferred.add(pageId);
             continue;
@@ -556,7 +574,12 @@ export function withQueuedChanges(data: DatabaseData): DatabaseData {
   const changes = journal.changes.filter(({ path }) => !isHeld(journal, path) && draftAvailable(path));
   const titleProp = data.properties.find((p) => p.type === "title")?.id;
   // Removing the held row also closes any open cell editor that copied an overlay into its own input state.
-  const rows = data.rows.filter((row) => !held.has(row.id)).map((row) => overlayRow(changes, data.id, row, titleProp));
+  let rows = data.rows.filter((row) => !held.has(row.id)).map((row) => overlayRow(changes, data.id, row, titleProp));
+  for (const { path, body } of changes) {
+    const [, databaseId, rowId] = ROW_PATH.exec(path) ?? [];
+    const place = placeOf(body as Body);
+    if (databaseId === data.id && rowId && place) rows = withRowPlaced(rows, rowId, place);
+  }
   return { ...data, rows };
 }
 

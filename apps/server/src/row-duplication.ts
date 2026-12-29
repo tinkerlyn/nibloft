@@ -7,7 +7,8 @@ import { pages } from "./db/schema.js";
 import { notFound } from "./http.js";
 import { isOwnToRow, settleKeys } from "./item-keys.js";
 import { nextPosition } from "./pages.js";
-import { inaccessibleRelations, placeRow, requireDatabase, requireRow } from "./row-creation.js";
+import { inaccessibleRelations, requireDatabase, requireRow } from "./row-creation.js";
+import { placeRow } from "./row-order.js";
 import { copyTree, type CopyTarget } from "./templates.js";
 
 export function requireRowDuplicate(db: DbLike, userId: string, databaseId: string, rowId: string) {
@@ -48,7 +49,7 @@ export function duplicateRow(
         const targets = props[p.id];
         if (p.type === "relation" && Array.isArray(targets)) syncTwin(tx, p, id, [], targets as string[]);
       }
-      placeRow(tx, databaseId, id, rowId);
+      placeRow(tx, databaseId, id, { after: rowId });
       settleKeys(tx, databaseId, [id]);
     },
   });

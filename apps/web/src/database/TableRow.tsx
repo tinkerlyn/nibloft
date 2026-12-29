@@ -21,14 +21,15 @@ export const gutterClass = (editable: boolean) => (editable ? "w-8 shrink-0" : "
 
 /** What a row does, by the table that shows it. */
 export interface RowHandlers {
-  openMenu: (e: MouseEvent, rowId: string) => void;
+  /** `group`: the key of the group the row is shown in; with several values, a row is in several. */
+  openMenu: (e: MouseEvent, rowId: string, group?: string) => void;
   addBelow: (row: DatabaseRow) => void;
   toggleSelected: (rowId: string) => void;
   toggleFold: (rowId: string) => void;
   /** The row being dragged, or null at the end. */
-  drag: (rowId: string | null) => void;
-  dragOver: (e: DragEvent, row: DatabaseRow) => void;
-  drop: (e: DragEvent, row: DatabaseRow) => void;
+  drag: (rowId: string | null, group?: string, handle?: HTMLElement) => void;
+  dragOver: (e: DragEvent, row: DatabaseRow, group?: string) => void;
+  drop: (e: DragEvent, row: DatabaseRow, group?: string) => void;
   change: (rowId: string, propId: string, value: CellValue, pluginId?: string) => void;
   createOption: (prop: DatabaseProperty, name: string) => Promise<SelectOption>;
 }
@@ -55,8 +56,8 @@ export interface RowsProps extends Pick<DatabaseData, "people" | "related" | "ro
   structure: boolean;
   /** Whether there is a menu, with the buttons in the margin. */
   menu: boolean;
-  /** The view sorts the rows: they can't be moved. */
-  sorted: boolean;
+  /** The rows can be dragged: to another place, or in a sorted view to another group. */
+  movable: boolean;
   rowHref: (row: DatabaseRow) => string;
   fileUrl?: (id: string) => string;
   /** Rows can be blocked by others: there is a place for the mark, so that its coming and going leaves the title's cell as it is. */
@@ -74,6 +75,7 @@ export interface RowsProps extends Pick<DatabaseData, "people" | "related" | "ro
 
 interface RowProps extends RowsProps, Partial<RowLead> {
   row: DatabaseRow;
+  group?: string;
   selected: boolean;
   /** The open menu acts on it. */
   highlighted: boolean;
@@ -99,7 +101,9 @@ const TableCell = memo(function TableCell({ structure, rowHref, fence: _fence, l
  * stay the same objects from one drawing of the table to the next, and what only a handler needs through `on`.
  */
 export const TableRow = memo(function TableRow(props: RowProps) {
-  const { row, columns, widths, editable, structure, menu, sorted, rowHref, on, selected, highlighted, dropLine, depth, context } = props;
+  const { row, columns, widths, editable, structure, menu, rowHref, on, group, selected, highlighted, dropLine, depth, context } = props;
+  // One that is only there for its sub-items has the place of the first of them here, not its own.
+  const movable = props.movable && !context;
   const cell = ({ prop }: ShownColumn) => (
     <TableCell
       prop={prop}
@@ -123,9 +127,9 @@ export const TableRow = memo(function TableRow(props: RowProps) {
     <div
       role="row"
       data-row-id={row.id}
-      onContextMenu={(e) => on.current.openMenu(e, row.id)}
-      onDragOver={(e) => on.current.dragOver(e, row)}
-      onDrop={(e) => on.current.drop(e, row)}
+      onContextMenu={(e) => on.current.openMenu(e, row.id, group)}
+      onDragOver={(e) => on.current.dragOver(e, row, group)}
+      onDrop={(e) => on.current.drop(e, row, group)}
       title={context ? t("subItems.context") : undefined}
       className={`group relative flex border-b border-neutral-200 dark:border-neutral-800 ${highlighted ? "bg-blue-50/60 dark:bg-blue-950/30" : ""} ${context ? "text-neutral-400 dark:text-neutral-500" : ""}`}
     >
@@ -148,20 +152,20 @@ export const TableRow = memo(function TableRow(props: RowProps) {
           )}
           <button
             type="button"
-            title={editable && sorted ? t("table.rowHandleSorted") : editable ? t("table.rowHandle") : t("rowMenu.label")}
+            title={movable ? t("table.rowHandle") : editable && !context ? t("table.rowHandleSorted") : t("rowMenu.label")}
             aria-label={t("rowMenu.label")}
             aria-haspopup="menu"
-            draggable={editable && !sorted}
+            draggable={movable}
             onDragStart={(e) => {
-              on.current.drag(row.id);
+              on.current.drag(row.id, group, e.currentTarget);
               e.dataTransfer.effectAllowed = "move";
               e.dataTransfer.setData("text/plain", row.title);
               const el = e.currentTarget.closest("[role=row]");
               if (el) e.dataTransfer.setDragImage(el, 40, 16);
             }}
             onDragEnd={() => on.current.drag(null)}
-            onClick={(e) => on.current.openMenu(e, row.id)}
-            className={`flex h-6 w-4 items-center justify-center rounded text-neutral-400 hover:bg-neutral-100 hover:text-neutral-600 dark:hover:bg-neutral-800 dark:hover:text-neutral-300 ${editable && !sorted ? "cursor-grab active:cursor-grabbing" : ""}`}
+            onClick={(e) => on.current.openMenu(e, row.id, group)}
+            className={`flex h-6 w-4 items-center justify-center rounded text-neutral-400 hover:bg-neutral-100 hover:text-neutral-600 dark:hover:bg-neutral-800 dark:hover:text-neutral-300 ${movable ? "cursor-grab active:cursor-grabbing" : ""}`}
           >
             <GripVertical size={15} />
           </button>

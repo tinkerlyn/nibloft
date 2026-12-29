@@ -1152,6 +1152,30 @@ describe.each([
         }
     });
 
+    it("says nothing of the order by hand: a place beside a hidden row is refused like one beside a row that never was", async () => {
+      const { page, column, client } = tracker;
+      const before = ok(await client.O.get(`/api/databases/${page.items}`)).database.rows.map(({ id }: { id: string }) => id);
+      for (const account of partial) {
+        const answers = new Set<string>();
+        for (const row of [page.inA, page.alone])
+          for (const target of [page.plain, page.inB, page.two, page.template, randomUUID(), null])
+            for (const place of target ? [{ after: target }, { before: target }] : [{ after: null }])
+              for (const values of [{}, { [column.estimate]: 1 }]) {
+                const answer = await searched(tracker, account).patch(`/api/databases/${page.items}/rows/${row}`, { values, ...place });
+                answers.add(`${answer.statusCode} ${answer.body}`);
+              }
+        expect([...answers], account).toEqual([expect.stringMatching(/^404 /)]);
+      }
+      // Nor can one tell from a move of a hidden row between two that they see.
+      const seen = async () => (await searched(tracker, "G").get(`/api/databases/${page.items}/rows/${page.inA}`)).body;
+      const shown = await seen();
+      ok(await client.O.patch(`/api/databases/${page.items}/rows/${page.inB}`, { after: page.inA }));
+      expect(await seen()).toBe(shown);
+      const at = before.indexOf(page.inB);
+      ok(await client.O.patch(`/api/databases/${page.items}/rows/${page.inB}`, { after: before[at - 1] ?? null }));
+      expect(ok(await client.O.get(`/api/databases/${page.items}`)).database.rows.map(({ id }: { id: string }) => id)).toEqual(before);
+    });
+
     it("does answer them for the owner", async () => {
       // On a database of its own: nothing above was unknown for another reason.
       const { client, page } = tracker;

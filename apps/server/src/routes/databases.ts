@@ -4,9 +4,10 @@ import { z } from "zod";
 import {
   createDatabaseInput,
   createPropertyInput,
-  rowInput,
   createRowInput,
-  moveRowInput,
+  updateRowInput,
+  placeRowInput,
+  placeOf,
   updatePropertyInput,
   updateViewInput,
   createViewInput,
@@ -40,6 +41,7 @@ import { parseItemKey } from "@nibloft/shared/row-keys";
 import { recheckRequest } from "../request-credentials.js";
 import { commitFileCellUploads, isFileCellCommit, prepareFileCellUpload } from "../file-cell-uploads.js";
 import { duplicateRow } from "../row-duplication.js";
+import { placeRow } from "../row-order.js";
 import { writeInitialContent, type ProseMirrorNode } from "../collab.js";
 import { recordAgentVersion } from "../history.js";
 import { markdownBody, parseMarkdown } from "../markdown-in.js";
@@ -76,7 +78,7 @@ import { dispatchStandardRowCreation, standardRowTemplate, withStandardRowCreati
 import {
   canWriteRelation,
   findProperty,
-  placeRow,
+  checkPlace,
   requireDatabase,
   requireRow,
   prepareRowEdit,
@@ -448,21 +450,33 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       }
       return { ...(await savedRow(req, req.params.id, req.params.rowId)), fileUploadsCommitted: true };
     }
-    const input = parseBody(rowInput, req.body);
+    const input = parseBody(updateRowInput, req.body);
     const { page: row } = requireRow(db, user.id, req.params.id, req.params.rowId, "editor");
-    // A row locked on its own keeps its cells too.
     assertPageTypeUnspecified(req.body);
+    const place = placeOf(input);
+    if (place) checkPlace(db, user.id, req.params.id, place);
+    if (place && !Object.keys(input.values).length && input.title === undefined) {
+      // Its place alone: nothing of the row itself changes.
+      db.transaction((tx) => placeRow(tx, req.params.id, req.params.rowId, place));
+      return savedRow(req, req.params.id, req.params.rowId);
+    }
+    // A row locked on its own keeps its cells too.
     assertUnlocked(row);
     const edit = prepareRowEdit(db, user.id, req.params.id, req.params.rowId, input);
     const snapshot = rowSnapshot(db, req.params.id, req.params.rowId);
     const change = requestChange(req);
-    const write = () => recordChanges(db, change, () => writeRowEdit(db, user.id, req.params.id, req.params.rowId, edit));
+    const write = () =>
+      recordChanges(db, change, () => {
+        writeRowEdit(db, user.id, req.params.id, req.params.rowId, edit);
+        if (place) placeRow(db, req.params.id, req.params.rowId, place);
+      });
     // Through a relation, a rollup or formula of another row may read this cell (sub-items adding up in their parent),
     // and the answer holds this row alone.
     const has = (...types: string[]) => edit.properties.some((p) => types.includes(p.type));
     // A row given to this one can leave another row of this database.
     const lists = edit.properties.filter((p) => p.id in edit.values && p.config.databaseId !== req.params.id);
-    if ((has("relation") && has("rollup", "formula")) || listsOfOwnedRows(db, lists).length) write();
+    // Nor does it hold the order of the rows.
+    if (place || (has("relation") && has("rollup", "formula")) || listsOfOwnedRows(db, lists).length) write();
     else app.liveEvents.answeredTo(req, req.params.id, write);
     const after = rowSnapshot(db, req.params.id, req.params.rowId);
     if (snapshot && after && !fromAutomation(req))
@@ -492,10 +506,10 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   // Changes the manual order of the rows (used by views without a sort).
   app.post<{ Params: { id: string; rowId: string } }>("/:id/rows/:rowId/move", async (req) => {
     const user = requireUser(req);
-    const { after } = parseBody(moveRowInput, req.body);
-    requireDatabase(db, user.id, req.params.id, "editor");
+    const place = placeOf(parseBody(placeRowInput, req.body))!;
     requireRow(db, user.id, req.params.id, req.params.rowId, "editor");
-    db.transaction((tx) => placeRow(tx, req.params.id, req.params.rowId, after));
+    checkPlace(db, user.id, req.params.id, place);
+    db.transaction((tx) => placeRow(tx, req.params.id, req.params.rowId, place));
     return { ok: true };
   });
 
