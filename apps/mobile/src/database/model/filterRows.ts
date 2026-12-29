@@ -152,28 +152,16 @@ export type FilterNames = {
   hidden: string[];
 };
 
-/**
- * What the rows are called that the filters of the views name: also those chosen here and not sent yet, by the title they
- * had then, and those renamed here in a copy of their own.
- */
-export function* readFilterNames(
+/** What rows are called: `wanted` by their databases. Beside `related`, those chosen here and those of databases kept whole on this iPad. */
+export function* namesOf(
   tx: ReadTransaction,
-  key: string,
-  properties: readonly DatabaseProperty[],
+  source: ProjectionState,
+  wanted: ReadonlyMap<string, ReadonlySet<string>>,
   related: Record<string, RelatedRow>,
+  chosen: Record<string, RelatedRow>,
   account: string,
-): Task<FilterNames | undefined> {
-  const source = yield* readableProjection(tx, key);
-  if (!source) return;
-  const saved = yield* storedViews(tx, key);
-  const entries = yield* viewEntries(tx, source);
+): Task<Record<string, RelatedRow>> {
   const named: Record<string, RelatedRow> = {};
-  const wanted = new Map<string, Set<string>>();
-  for (const f of projectViews(saved, entries, false).flatMap((view) => viewFilters(view.config))) {
-    const databaseId = properties.find(({ id }) => id === f.propertyId)?.config.databaseId;
-    if (databaseId) for (const id of f.rowIds ?? []) wanted.set(databaseId, (wanted.get(databaseId) ?? new Set()).add(id));
-  }
-  const chosen = Object.assign({}, ...entries.map(({ effect }) => effect.view?.named)) as Record<string, RelatedRow>;
   for (const [databaseId, ids] of wanted) {
     for (const id of ids) if (!related[id] && chosen[id]?.databaseId === databaseId) named[id] = chosen[id];
     const { state } = yield* wholeCopy(tx, source, databaseId);
@@ -190,6 +178,31 @@ export function* readFilterNames(
       named[row.id] = { ...related[row.id], title: row.title, icon: row.icon, pageType: row.pageType, databaseId, ...(row.keys && { keys: row.keys }) };
     }
   }
+  return named;
+}
+
+/**
+ * What the rows are called that the filters of the views name: also those chosen here and not sent yet, by the title they
+ * had then, and those renamed here in a copy of their own.
+ */
+export function* readFilterNames(
+  tx: ReadTransaction,
+  key: string,
+  properties: readonly DatabaseProperty[],
+  related: Record<string, RelatedRow>,
+  account: string,
+): Task<FilterNames | undefined> {
+  const source = yield* readableProjection(tx, key);
+  if (!source) return;
+  const saved = yield* storedViews(tx, key);
+  const entries = yield* viewEntries(tx, source);
+  const wanted = new Map<string, Set<string>>();
+  for (const f of projectViews(saved, entries, false).flatMap((view) => viewFilters(view.config))) {
+    const databaseId = properties.find(({ id }) => id === f.propertyId)?.config.databaseId;
+    if (databaseId) for (const id of f.rowIds ?? []) wanted.set(databaseId, (wanted.get(databaseId) ?? new Set()).add(id));
+  }
+  const chosen = Object.assign({}, ...entries.map(({ effect }) => effect.view?.named)) as Record<string, RelatedRow>;
+  const named = yield* namesOf(tx, source, wanted, related, chosen, account);
   const sent = new Set(saved.flatMap((view) => viewFilters(view.config).flatMap((f) => f.rowIds ?? [])));
   return { named, hidden: [...sent].filter((id) => !related[id] && !named[id]) };
 }

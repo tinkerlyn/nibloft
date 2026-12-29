@@ -21,6 +21,8 @@ export type SheetProps = {
   detents?: "mediumLarge" | "large" | "form";
   /** Unsaved input: swiping down doesn't dismiss, so Cancel can ask first. */
   dirty?: boolean;
+  /** Something in the content is being dragged: the sheet leaves the touch to it. */
+  holdsStill?: boolean;
   /** Content scrolls (the default) or fills the sheet as is (a list that scrolls itself). */
   scroll?: boolean;
   contentStyle?: StyleProp<ViewStyle>;
@@ -44,6 +46,7 @@ export function Sheet({
   primary,
   detents = "form",
   dirty = false,
+  holdsStill = false,
   scroll = true,
   contentStyle,
   grouped = false,
@@ -64,6 +67,7 @@ export function Sheet({
           prefersLargeDetent={fontScale >= 1.8}
           detents={detents}
           modalInPresentation={dirty}
+          holdsStill={holdsStill}
           acceptsSubmit={!!primary}
           onAccessibilityEscape={onCancel}
           onSheetCommand={command}

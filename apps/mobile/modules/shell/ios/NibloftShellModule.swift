@@ -164,6 +164,7 @@ public final class NibloftShellModule: Module {
       Prop("prefersLargeDetent") { (view: SheetContentView, value: Bool) in view.prefersLargeDetent = value }
       Prop("acceptsSubmit") { (view: SheetContentView, value: Bool) in view.acceptsSubmit = value }
       Prop("detents") { (view: SheetContentView, value: String?) in view.detents = value ?? "mediumLarge" }
+      Prop("holdsStill") { (view: SheetContentView, value: Bool) in view.holdsStill = value }
       Prop("modalInPresentation") { (view: SheetContentView, value: Bool) in view.modalInPresentation = value }
     }
     View(SheetBarView.self) {

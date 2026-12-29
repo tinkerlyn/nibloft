@@ -198,3 +198,5 @@ Newest last. Keep this list up to date with each significant change.
 - 2026-12-29: links between rows are added and removed one by one, so that two people linking at once don't undo each other,
   and links to rows in the trash are kept when the cell is changed, on the web, in the iPad app, through the API and by AI
   assistants.
+- 2026-12-29: "Customise page" in the iPad app: sections, order and conditions of the pages of a database's rows, by
+  dragging or without, also offline, with both versions to choose from when somebody else changed them in between.

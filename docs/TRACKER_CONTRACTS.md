@@ -295,12 +295,16 @@ The server checks the document with its schema when it carries the command out: 
 app's start files, and a wrong document is refused alone, not with everything sent along with it. What the change is
 based on stands in `base.presentation`, as in every other command, not in the payload: a revision that stands for the
 version, or `{ commandId }` of the earlier command. So a second change made offline names the first one and needs no
-guess at the version it will have. On a conflict it appears in "Not sent". The page of a row is arranged on the device,
+guess at the version it will have. On a conflict it appears in "Not sent", with the present document to choose from;
+several changes made on top of each other are one entry there, the last, with the reason of the first. Somebody who may
+still read the database but no longer change it keeps theirs there too. The page of a row is arranged on the device,
 by `arrangePage` and the document of that row's copy, with the changes made there, so a changed value applies at once and
 offline. The hidden columns of views are the server's: they follow when the new arrangement has been sent. Copies of a
-whole database also carry the names of the rows and people that conditions name.
+whole database also carry the names of the rows and people that conditions name. The editor
+(`apps/mobile/src/database/presentation`) takes the same steps as the web's, `arrange-page.ts` in the shared package, and
+asks the preview route while there is a connection.
 
-**Filled in by** C3.1 (table, route, frame, command), C3.2 (`properties`, conditions), C6.1 (the page on the iPad), C4.2 (header), C4.3 (tabs,
+**Filled in by** C3.1 (table, route, frame, command), C3.2 (`properties`, conditions), C6.1 (the page on the iPad), C6.3 (the editor there), C4.2 (header), C4.3 (tabs,
 sections), C5 (several layouts, `view`), C7 (pages outside databases: a space as a second kind of owner).
 
 ## Row keys

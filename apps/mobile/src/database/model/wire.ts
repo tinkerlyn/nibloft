@@ -1,5 +1,6 @@
 import { mobileCommandRevisionSchema } from "../../reuse/contracts";
 import { numberingPreviewSchema, mobileDatabaseMembershipSchema, mobileDatabaseMembershipTag, mobileDatabasePeopleSchema, mobileDatabaseRowsSchema } from "../../reuse/database";
+import type { PresentationPreview } from "../../reuse/presentation";
 import { presentationRevisionQuery } from "../presentation/command";
 import { viewRevisionQuery } from "../view-config/command";
 import { mobileApiPrefix, type ConnectionClient } from "../../connection/client";
@@ -9,6 +10,18 @@ import { readDatabasePage } from "./selection";
 import type { DatabaseTransport } from "./types";
 
 const propertyRoute = (databaseId: string, propertyId: string) => `/api/databases/${encodeURIComponent(databaseId)}/properties/${encodeURIComponent(propertyId)}`;
+
+function presentationPreview(data: unknown): PresentationPreview {
+  const { columns } = record(data);
+  if (!Array.isArray(columns)) throw new ConnectionError("malformed");
+  return {
+    columns: columns.map((column) => {
+      const { propertyId, hidden, kept } = record(column);
+      if (typeof propertyId !== "string" || typeof hidden !== "number" || typeof kept !== "number") throw new ConnectionError("malformed");
+      return { propertyId, hidden, kept };
+    }),
+  };
+}
 
 export function databaseTransport(connection: ConnectionClient, identity: AccountIdentity): DatabaseTransport {
   let pin: { session: string; account: Awaited<ReturnType<ConnectionClient["pinAccount"]>> } | undefined;
@@ -99,6 +112,16 @@ export function databaseTransport(connection: ConnectionClient, identity: Accoun
       const response = await pin.account.request(mobileApiPrefix + presentationRevisionQuery(databaseId), { maxResponseBytes: 64 * 1024, signal, beforeSend });
       if (response.notModified) throw new ConnectionError("malformed");
       return mobileCommandRevisionSchema.parse(response.data);
+    },
+    async presentationPreview(databaseId, document, session, signal) {
+      if (!pin || pin.session !== session) throw new ConnectionError("cancelled");
+      const response = await pin.account.request(`/api/databases/${encodeURIComponent(databaseId)}/presentation/preview`, {
+        method: "POST",
+        body: { document },
+        maxResponseBytes: 256 * 1024,
+        signal,
+      });
+      return presentationPreview(response.notModified ? undefined : response.data);
     },
     async session(signal, beforeSend) {
       const account = await connection.pinAccount(identity);

@@ -222,7 +222,15 @@ view yourself, and it stays that way there, whatever is changed in the arrangeme
 a row, and the values for quick capture, leave out what the new row wouldn't show.
 
 The iPad app shows the pages the same way, also without a connection. There a folded section stays folded on that iPad, for
-all rows of the database, as it does in a browser. Customising is done on the web for now.
+all rows of the database, as it does in a browser. **Customise page** is in the menu beside *Properties* there. Touch and
+hold a handle to drag, or tap it to choose the section; with VoiceOver, use the actions *Move up*, *Move down* and *Move
+to…*; with a keyboard, open a property or section and press the arrow keys. Links to other rows aren't in the list there
+either, and stand under "More" on the iPad's page.
+
+A change made without a connection shows at once on that iPad, and is sent later. Tables hide the columns with new
+conditions once it is. If somebody else changed the arrangement before that, or the change can't be saved for another
+reason, it waits in "Not sent": **Compare and choose** shows your arrangement and the present one, and you use yours,
+change it first, or keep what is there.
 
 A copied database has the arrangement too. If two people change the arrangement at the same time, the second one is asked
 whether to load the other's or to replace it.

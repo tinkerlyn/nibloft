@@ -114,7 +114,11 @@ export const unsentCommand =
   `state IN ('queued', 'sent') OR (state = 'not_sent' AND (reason IS NOT 'conflicted' OR ${propertyCommandSql} OR ${presentationCommandSql}
     OR json_extract(command, '$.type') IN ('comment.edit', 'view.create', 'view.update', 'view.delete', 'page.setCover', 'page.setIcon')
     OR json_extract(command, '$.type') GLOB 'savedSearch.*'))`;
-export const notSentFilter = "(state = 'not_sent' OR (state = 'sent' AND reason = 'clock_skew')) AND json_extract(effect, '$.timer.log.promptSession') IS NULL";
+// An arrangement that wasn't sent is part of one made on top of it, which has everything of it: only the last one is reviewed.
+export const notSentFilter = `(state = 'not_sent' OR (state = 'sent' AND reason = 'clock_skew')) AND json_extract(effect, '$.timer.log.promptSession') IS NULL
+  AND NOT (${presentationCommandSql} AND EXISTS (
+    SELECT 1 FROM (SELECT json_extract(command, '$.dependsOn[0]') AS former FROM sync_outbox WHERE state = 'not_sent' AND ${presentationCommandSql})
+    WHERE former = sync_outbox.id))`;
 
 export const pendingSyncWork = {
   owner: "R02",
@@ -127,9 +131,17 @@ export const pendingSyncWork = {
   ],
 };
 
+/** The first of the arrangements that weren't sent and that this one was made on top of: the others only follow from it. */
+export function arrangementCause(entries: readonly Entry[], entry: Entry): Entry {
+  const former = entries.find(({ id, state }) => state === "not_sent" && entry.command.dependsOn.includes(id));
+  return former ? arrangementCause(entries, former) : entry;
+}
+
 export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent[] {
   const trash = new Set(frames.find((frame) => frame.type === "sidebar")?.trash?.pages.map(({ id }) => id));
+  const continued = new Set(entries.flatMap(({ state, command }) => (state === "not_sent" && isPresentationCommand(command) ? command.dependsOn : [])));
   return entries.flatMap((entry) => {
+    if (continued.has(entry.id) && isPresentationCommand(entry.command)) return [];
     if ((entry.state !== "not_sent" && !(pending(entry) && entry.reason === "clock_skew")) || entry.effect.timer?.log?.promptSession !== undefined) return [];
     if (isTaskCommand(entry.command) && !frames.some((frame) => frame.type === "page" && frame.id === entry.effect.personal?.pageId)) return [];
     const receiptTarget = entry.receipt && "current" in entry.receipt ? entry.receipt.current : undefined;
@@ -138,6 +150,7 @@ export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent
       ...projectedFields(frames, targetId(entry.command)),
       ...entry.review_values,
     };
+    const { reason, receipt } = isPresentationCommand(entry.command) ? arrangementCause(entries, entry) : entry;
     const task = isTaskCommand(entry.command) ? entry.effect.task : undefined;
     const date = current.date;
     const taskDates =
@@ -155,8 +168,8 @@ export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent
     return [
       {
         command: isTaskCommand(entry.command) || entry.command.type === "timer.log" ? { ...entry.command, id: entry.id } : entry.command,
-        reason: entry.reason!,
-        outcome: entry.receipt,
+        reason: reason!,
+        outcome: receipt,
         values: compareEdit(entry.command, entry.base_values, current),
         ...(isTaskCommand(entry.command) && typeof current.taskText === "string" && { currentTaskText: current.taskText }),
         ...(taskDates && { taskDates }),
@@ -391,7 +404,10 @@ export function* discardNotSent(tx: WriteTransaction, id: string): Task<boolean>
   const [entry] = yield* tx.all<{ command: string; reason: string }>(`SELECT command, reason FROM sync_outbox WHERE id = ? AND state = 'not_sent' AND ${visibleCommand}`, [id]);
   if (!entry || JSON.parse(entry.command).type === "gallery.create") return false;
   if (entry.reason === "timer_log_generation_changed") yield* releaseTimerRun(tx, id);
-  const result = yield* tx.run(outboxChange(JSON.parse(entry.command) as JournalCommand), "DELETE FROM sync_outbox WHERE id = ? AND state = 'not_sent'", [id]);
+  const command = JSON.parse(entry.command) as JournalCommand;
+  const result = yield* tx.run(outboxChange(command), "DELETE FROM sync_outbox WHERE id = ? AND state = 'not_sent'", [id]);
+  // The arrangements that this one was made on top of go with it: they aren't listed (see `notSentFilter`).
+  if (isPresentationCommand(command)) for (const former of command.dependsOn) yield* discardNotSent(tx, former);
   return result.changes > 0;
 }
 

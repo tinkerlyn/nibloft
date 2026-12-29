@@ -18,6 +18,7 @@ const roles = ["owner", "administrator", "member", "guest direct", "guest group"
 const sameAnswer = new Set([
   "GET /api/pages/:id/history/:versionId",
   "POST /api/databases/:id/import/keys",
+  "POST /api/databases/:id/presentation/preview",
   "GET /api/databases/:id/properties/:propId/numbering",
   "PUT /api/databases/:id/properties/:propId/meaning",
   "GET /api/items/by-key/:key",
@@ -32,8 +33,8 @@ afterEach(async () => {
 it("matches the route inventory to the registry and records each online policy", async () => {
   app = await makeApp();
   await app.ready();
-  expect(contentInventory).toHaveLength(30);
-  expect(admittedContent.size).toBe(25);
+  expect(contentInventory).toHaveLength(31);
+  expect(admittedContent.size).toBe(26);
   expect(contentInventory.filter(({ deviceBehavior }) => deviceBehavior !== "—").map(({ browser }) => browser)).toEqual([
     "POST /api/databases/:id/rows",
     "GET /api/databases/:id/export",
@@ -257,6 +258,9 @@ it.each(roles)(
           break;
         case "POST /api/databases/:id/import/keys":
           legacyBody = deviceBody = { csv: "Name,ID\nValue,TASK-9\nOther,TASK-5" };
+          break;
+        case "POST /api/databases/:id/presentation/preview":
+          legacyBody = deviceBody = { document: { format: 1, layouts: [], properties: {} } };
           break;
         case "GET /api/databases/:id/properties/:propId/numbering":
           suffix = "?" + new URLSearchParams(numberBy);

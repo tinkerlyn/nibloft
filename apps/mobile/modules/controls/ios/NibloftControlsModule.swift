@@ -10,7 +10,8 @@ public final class NibloftControlsModule: Module {
 
     View(ControlsSegmentedView.self) {
       ViewName("SegmentedControl")
-      Events("onIntrinsicSize", "onChange")
+      // Not "onChange": React Native's own views have that one, and a debug build refuses the clash.
+      Events("onIntrinsicSize", "onChoose")
       Prop("labels") { (view: ControlsSegmentedView, labels: [String]) in view.setLabels(labels) }
       Prop("selectedIndex") { (view: ControlsSegmentedView, index: Int) in view.setSelectedIndex(index) }
       Prop("enabled") { (view: ControlsSegmentedView, enabled: Bool) in view.control.isEnabled = enabled }
@@ -26,7 +27,7 @@ public final class NibloftControlsModule: Module {
 
     View(ControlsStepperView.self) {
       ViewName("Stepper")
-      Events("onIntrinsicSize", "onChange")
+      Events("onIntrinsicSize", "onStep")
       Prop("value") { (view: ControlsStepperView, value: Double) in view.setValue(value) }
       Prop("minimumValue") { (view: ControlsStepperView, value: Double) in view.stepper.minimumValue = value }
       Prop("maximumValue") { (view: ControlsStepperView, value: Double) in view.stepper.maximumValue = value }
@@ -105,7 +106,7 @@ class ControlsHostView: ExpoView {
 
 final class ControlsSegmentedView: ControlsHostView {
   let control = UISegmentedControl()
-  let onChange = EventDispatcher()
+  let onChoose = EventDispatcher()
   private var selected = UISegmentedControl.noSegment
 
   let onIntrinsicSize = EventDispatcher()
@@ -160,7 +161,7 @@ final class ControlsSegmentedView: ControlsHostView {
     let index = control.selectedSegmentIndex
     guard index != UISegmentedControl.noSegment else { return }
     selected = index
-    onChange(["index": index])
+    onChoose(["index": index])
   }
 }
 
@@ -310,7 +311,7 @@ final class ControlsMenuButtonView: ControlsHostView {
 
 final class ControlsStepperView: ControlsHostView {
   let stepper = UIStepper()
-  let onChange = EventDispatcher()
+  let onStep = EventDispatcher()
   private var value: Double = 0
 
   let onIntrinsicSize = EventDispatcher()
@@ -332,7 +333,7 @@ final class ControlsStepperView: ControlsHostView {
 
   @objc private func changed() {
     value = stepper.value
-    onChange(["value": value])
+    onStep(["value": value])
   }
 }
 

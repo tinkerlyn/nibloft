@@ -1,6 +1,6 @@
 import type { MobileCommandTarget } from "../../reuse/contracts";
 import type { FilterKind, MobileDatabaseMembership, MobileDatabasePeople, MobileDatabaseRows, PropertyType } from "../../reuse/database";
-import type { PresentationDocument } from "../../reuse/presentation";
+import type { PresentationDocument, PresentationPreview } from "../../reuse/presentation";
 import type { SectionFolds } from "../presentation/folds";
 import type { ViewTarget } from "../view-config/command";
 import type {
@@ -56,6 +56,8 @@ export type DatabaseTransport = {
   /** Sent at once and never queued. `write` names it: the same again is answered and not done twice. */
   setMeaning?(databaseId: string, propertyId: string, change: SetPropertyMeaning, write: { generation: string; id: string }, session: string): Promise<void>;
   presentationRevision?(databaseId: string, session: string, signal?: AbortSignal, beforeSend?: BeforeSend): Promise<MobileCommandTarget & { incarnation: string }>;
+  /** In how many views the columns with new conditions go away. Changes nothing. */
+  presentationPreview?(databaseId: string, document: PresentationDocument, session: string, signal?: AbortSignal): Promise<PresentationPreview>;
   viewRevisions?(view: ViewTarget, session: string, signal: AbortSignal, beforeSend?: BeforeSend): Promise<MobileCommandTarget & { incarnation: string }>;
   page(
     selection: DatabaseSelection,

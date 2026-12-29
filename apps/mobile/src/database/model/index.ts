@@ -3,11 +3,13 @@ import { seedDocument } from "../../document/drafts";
 import { seedSurface } from "../../ink/sync/create";
 import { changeButtonForm, FormError, formPayload, type FormEdit } from "../../forms/admin/draft";
 import { canConfigureForms } from "../../forms/admin/projection";
+import { readArrangement } from "../presentation/arrangement";
 import { readPresentation, writePresentation } from "../presentation/document";
 import { writeFold } from "../presentation/folds";
+import { ArrangementPreview } from "../presentation/preview";
 import { isViewCommand, viewField, viewIntent, type ViewCommand } from "../view-config/command";
 import { writeView, type ViewAction } from "../view-config/writes";
-import { COMPUTED_TYPES, hasOptions, holdsOne, SEVERAL_ENTRIES_MAX, valueSchema, type DatabaseProperty, type PropertiesView, type PropertyConfig, type SeveralEntries } from "../../reuse/database";
+import { COMPUTED_TYPES, hasOptions, holdsOne, SEVERAL_ENTRIES_MAX, valueSchema, type DatabaseProperty, type PropertiesView, type PropertyConfig, type RelatedRow, type SeveralEntries } from "../../reuse/database";
 import type { PresentationDocument } from "../../reuse/presentation";
 import { readRowProperties } from "./rowProperties";
 import { ConnectionError } from "../../connection/errors";
@@ -123,6 +125,8 @@ export class DatabaseModel {
   readonly rowSearch: RowSearch;
   /** "Number per project" of an ID column, which only the server can set up. */
   readonly numbering: Numbering;
+  /** What new conditions of "Customise page" would do to the views. */
+  readonly arrangementPreview: ArrangementPreview;
   private readonly views = new Set<DatabaseView>();
   private readonly running = new Map<string, {
     controller: AbortController;
@@ -142,6 +146,7 @@ export class DatabaseModel {
     this.people = new PeopleDirectories(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
     this.rowSearch = new RowSearch(dependencies.transport, this.canRead);
     this.numbering = new Numbering(dependencies.transport, this.canRead, async () => dependencies.sync.onlineWriteContext?.(), dependencies.newId);
+    this.arrangementPreview = new ArrangementPreview(dependencies.transport, this.canRead);
     this.memberships = new ViewMemberships(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
   }
 
@@ -687,10 +692,34 @@ export class DatabaseModel {
   }
 
   /** `from`: the document that was read and edited. Throws `PresentationChanged` when it is no longer the present one. */
-  changePresentation(databaseId: string, from: PresentationDocument | null, document: PresentationDocument | null, supersedes?: string) {
+  changePresentation(
+    databaseId: string,
+    from: PresentationDocument | null,
+    document: PresentationDocument | null,
+    supersedes?: string,
+    /** Rows chosen for its conditions: this iPad's copy names them only once the server has them. */
+    named?: Record<string, RelatedRow>,
+  ) {
     const { sync } = this.dependencies;
     if (!sync.enqueuePresentation) throw new Error("Presentation commands are unavailable.");
-    return writePresentation(sync.enqueuePresentation.bind(sync), databaseId, from, document, this.canRead, supersedes);
+    return writePresentation(sync.enqueuePresentation.bind(sync), databaseId, from, document, this.canRead, supersedes, named);
+  }
+
+  /** For the editor "Customise page". `heldId`: a change in "Not sent" that is reviewed. */
+  async readArrangement(databaseId: string, heldId?: string) {
+    if (!this.canRead() || this.replica.restoredFromBackup) return;
+    const arrangement = await this.replica.readSnapshot((tx) => readArrangement(tx, databaseId, this.dependencies.accountId, heldId));
+    if (this.canRead()) return arrangement;
+  }
+
+  subscribeArrangement(listener: () => void) {
+    const stop = [this.subscribeColumns(listener), this.people.subscribe(listener)];
+    return () => stop.forEach((end) => end());
+  }
+
+  /** Takes the arrangement away that wasn't sent: the one the server has stays. */
+  discardArrangement(heldId: string) {
+    return this.dependencies.sync.discardNotSent?.(heldId) ?? Promise.resolve(false);
   }
 
   async reapplyView(id: string) {
