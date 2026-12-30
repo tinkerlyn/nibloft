@@ -39,7 +39,7 @@ export const STANDARD_DOCUMENT = standard("links", "text", "backlinks", "activit
 /** The same for a page whose body fills the window. It has no panel. */
 export const STANDARD_SURFACE = standard("links", "backlinks", "comments", "activity", "text");
 
-const DRAWN: ReadonlySet<string> = new Set(["text", "comments", "backlinks", "activity"] satisfies SingleKind[]);
+const DRAWN: ReadonlySet<string> = new Set(["text", "comments", "backlinks", "activity", "view", "plugin"] satisfies KnownSection["kind"][]);
 /**
  * Whether the pages draw a section, one that isn't of the row's columns (properties, links). A tab with nothing but others isn't
  * offered. Who gives the pages a part for one more kind (`LayoutParts`) adds it here.

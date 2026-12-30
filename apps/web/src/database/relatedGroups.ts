@@ -14,18 +14,18 @@ import {
 } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { hasPageAccessLoss } from "../lib/offline-authorization";
-import { relatedGroupsKey } from "./hooks";
+import { relatedGroupsKey, sectionQuery } from "./hooks";
 
 /** As many as the server gives at once. */
 const PAGE = 100;
 
-const groupsQuery = (databaseId: string, prop: DatabaseProperty | undefined, viewId: string, chosen: RelatedGroups | undefined) => {
+const groupsQuery = ({ id: databaseId, linked }: DatabaseData, prop: DatabaseProperty | undefined, viewId: string, chosen: RelatedGroups | undefined) => {
   const target = prop?.config.databaseId ?? "";
   return infiniteQueryOptions({
     // The setting too: with another one the view has other groups.
     queryKey: [...relatedGroupsKey(databaseId), target, prop?.id ?? "", viewId, JSON.stringify(chosen)] as const,
     queryFn: async ({ pageParam, signal }) => {
-      const asked = new URLSearchParams({ property: prop!.id, viewId, ...(pageParam && { cursor: pageParam }) });
+      const asked = new URLSearchParams({ property: prop!.id, viewId, ...sectionQuery({ linked }), ...(pageParam && { cursor: pageParam }) });
       const page = await api<RelatedGroupsPage>(`/databases/${databaseId}/groups?${asked}`, { signal });
       // Kept for use without a connection, from before one of them was lost.
       return { ...page, rows: hasPageAccessLoss(target) ? [] : page.rows.filter(({ id }) => !hasPageAccessLoss(id)) };
@@ -62,7 +62,7 @@ export function useRelatedGroups(
   const chosen = relation && relatedGroupsOf(view, axis);
   const isPublic = !!view.rowIds;
   const own = relation?.config.databaseId === data.id;
-  const query = useInfiniteQuery({ ...groupsQuery(data.id, relation, view.id, chosen), enabled: !!relation && !own && !isPublic });
+  const query = useInfiniteQuery({ ...groupsQuery(data, relation, view.id, chosen), enabled: !!relation && !own && !isPublic });
   const [shown, setShown] = useState({ of: "", count: PAGE });
   const of = `${view.id} ${relation?.id}`;
   const count = shown.of === of ? shown.count : PAGE;

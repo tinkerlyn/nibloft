@@ -151,8 +151,9 @@ export function findView(db: DbLike, userId: string, databaseId: string, viewId:
     .from(databaseViews)
     .where(and(eq(databaseViews.id, viewId), eq(databaseViews.databaseId, databaseId)))
     .get();
-  if (v?.ownerPageId) requirePageRole(db, userId, v.ownerPageId, "viewer");
-  return v && { view: toViewInfo(v), page: v.ownerPageId };
+  const host = v?.ownerPageId ? requirePageRole(db, userId, v.ownerPageId, "viewer").page : null;
+  // Made for a section of the pages of a database's rows: which of them is "this page" is only known there (`shownInSection`).
+  return v && { view: toViewInfo(v), page: host?.kind === "database" ? null : v.ownerPageId };
 }
 
 /**
@@ -357,12 +358,12 @@ export const loadDatabase = (...input: Parameters<typeof loadDecided>): Database
 /** What the options of these columns are offered for. */
 export const optionConditions = (properties: DatabaseProperty[]): ShowWhen[] => properties.flatMap((p) => (p.config.options ?? []).flatMap(({ when }) => when ?? []));
 
-/** With what decides on the rows of a view (ViewContext). */
-export function loadDecided(db: Db, page: PageMeta, role: PageRole, canRead: CanRead, linked?: DatabaseData["linked"], project?: ProjectRow) {
+/** With what decides on the rows of a view (ViewContext). `shown`: the views of a section. */
+export function loadDecided(db: Db, page: PageMeta, role: PageRole, canRead: CanRead, linked?: DatabaseData["linked"], project?: ProjectRow, shown?: DatabaseViewInfo[]) {
   const all = listProperties(db, page.id);
   const properties = readableColumns(db, page.id, all, canRead);
   const rows = listRowPages(db, page.id).map((r) => toRow(r, all));
-  const views = readableGroups(db, page.id, all, linked ? ensureLinkedViews(db, page.id, linked) : listViews(db, page.id), canRead);
+  const views = readableGroups(db, page.id, all, shown ?? (linked ? ensureLinkedViews(db, page.id, linked) : listViews(db, page.id)), canRead);
   if (views.some((v) => v.type === "gallery")) addImagePreviews(db, rows);
   const { related, rollupTargets, undecided } = enrichRows(db, all, rows, canRead, { project });
   const conditions = [...conditionsOf(storedPresentation(db, page.id).document), ...optionConditions(properties)];

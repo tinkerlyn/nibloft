@@ -199,6 +199,11 @@ export interface ViewContext {
   /** The page the view lies on, for THIS_PAGE. Without one, a filter that names it lets no row through. */
   page?: string | null;
   /**
+   * For a view that is a section of `page` (`viewSectionSchema`): the relation in which its rows name that page. It holds beside
+   * whatever filters the view has. A column that is gone, or no relation any more, lets no row through.
+   */
+  within?: string;
+  /**
    * Whether a limit kept a cell from having the value a filter asks for. Given where the filters decide who gets a row:
    * then no condition on that cell is met. The app shows such a row like one with an empty cell, and the reason in it.
    */
@@ -667,6 +672,8 @@ function compareText(a: string, b: string, locale: string) {
   return comparator.compare(a, b);
 }
 
+const namesPage = (propertyId: string): ViewFilter => ({ propertyId, operator: "contains", rowIds: [THIS_PAGE] });
+
 /** Prepare the same filter and sort predicates for a whole view or individual rows. */
 export function prepareView(ctx: ViewContext, config: ViewOrderConfig, now = new Date()) {
   const properties = new Map(ctx.properties.map((p) => [p.id, p]));
@@ -692,6 +699,7 @@ export function prepareView(ctx: ViewContext, config: ViewOrderConfig, now = new
     return (r: DatabaseRow) => !ctx.undecided?.(r, f.propertyId) && matches(r);
   };
   const simple = (config.simpleFilters ?? []).flatMap((f) => makeFilter(f) ?? []);
+  if (ctx.within) simple.unshift(properties.get(ctx.within)?.type === "relation" ? exactFilter(namesPage(ctx.within), ctx.page) : () => false);
   const filters = (config.filters ?? []).flatMap((f) => makeFilter(f) ?? []);
   const sorted = new Set<string>();
   const sorts = (config.sorts ?? []).flatMap((s) => {
@@ -1060,9 +1068,10 @@ const pushUnique = <T>(list: T[] | undefined, item: T): T[] => (list?.includes(i
 type FilterConfig = { filters?: ViewFilter[]; filterMode?: "and" | "or"; simpleFilters?: ViewFilter[] };
 
 /** The filters every row of the view passes. */
-function requiredFilters(ctx: Pick<ViewContext, "properties" | "rows">, config: FilterConfig): ViewFilter[] {
+function requiredFilters(ctx: Pick<ViewContext, "properties" | "rows" | "within">, config: FilterConfig): ViewFilter[] {
   const advanced = (config.filters ?? []).filter((f) => isActiveFilter(f, ctx));
   const simple = (config.simpleFilters ?? []).filter((f) => isActiveFilter(f, ctx));
+  if (ctx.within && ctx.properties.some(({ id, type }) => id === ctx.within && type === "relation")) simple.unshift(namesPage(ctx.within));
   // With "or", a single matching filter is enough: don't guess which one. Simple filters always all apply.
   return config.filterMode !== "or" || advanced.length === 1 ? [...simple, ...advanced] : simple;
 }
@@ -1093,7 +1102,7 @@ export function optionsOfBoard(ctx: Parameters<typeof offersOfView>[0], view: Pi
  * For the options offered in a view: the values its filters leave for a column, in every row it can show. A view of one
  * project offers what that project does; one of several, or of all, what any of them does.
  */
-export function offersOfView(ctx: Pick<ViewContext, "properties" | "rows" | "me" | "page">, config: FilterConfig): ViewOffers {
+export function offersOfView(ctx: Pick<ViewContext, "properties" | "rows" | "me" | "page" | "within">, config: FilterConfig): ViewOffers {
   const left = new Map<string, string[] | null>();
   const work = (id: string): string[] | null => {
     const prop = ctx.properties.find((p) => p.id === id);
@@ -1124,7 +1133,7 @@ export function offersOfView(ctx: Pick<ViewContext, "properties" | "rows" | "me"
 }
 
 export function newRowValues(
-  ctx: Pick<ViewContext, "properties" | "rows" | "me" | "page" | "weekStartsOn" | "timeZone"> & { related?: Record<string, { title: string }> },
+  ctx: Pick<ViewContext, "properties" | "rows" | "me" | "page" | "within" | "weekStartsOn" | "timeZone"> & { related?: Record<string, { title: string }> },
   config: { filters?: ViewFilter[]; filterMode?: "and" | "or"; simpleFilters?: ViewFilter[] },
   /** The group it was added to; on a board with two groupings, the column and the row of columns. */
   group?: { prop: DatabaseProperty; key: string } | { prop: DatabaseProperty; key: string }[],

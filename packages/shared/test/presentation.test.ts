@@ -37,7 +37,7 @@ const full: PresentationDocument = {
           name: "Overview",
           main: [
             { id: "s1", title: "Steps", folded: false, kind: "text" },
-            { id: "s2", title: "", folded: true, when, kind: "view", databaseId: "db", viewId: "v" },
+            { id: "s2", title: "", folded: true, when, kind: "view", databaseId: "db", viewId: "v", within: "r" },
             { id: "s3", title: "", folded: false, kind: "plugin", pluginId: "timer", name: "log", fallback: "The timer is off." },
           ],
           side: [

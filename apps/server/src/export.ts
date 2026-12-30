@@ -121,7 +121,7 @@ export function exportJson(prop: DatabaseProperty, value: CellValue, data: Datab
 const cellOf = (prop: DatabaseProperty, row: DatabaseRow): CellValue => (prop.type === "title" ? row.title : (row.values[prop.id] ?? null));
 
 /** Rows of a database, filtered and sorted like a view when one is given: as that reader sees it, on the page it lies on. */
-export function exportRows(data: DatabaseData, viewId?: string, reader: Pick<ViewContext, "me" | "page" | "undecided"> = {}): DatabaseRow[] {
+export function exportRows(data: DatabaseData, viewId?: string, reader: Pick<ViewContext, "me" | "page" | "within" | "undecided"> = {}): DatabaseRow[] {
   const view = viewId ? data.views.find((v) => v.id === viewId) : undefined;
   return view ? applyView({ ...data, ...reader }, view.config, new Date(turnNow())) : data.rows;
 }

@@ -734,7 +734,7 @@ it("keeps the tabs of the web and what stands in them, and says on which one a s
 
 it("keeps all layouts with their rules and sections, and changes the one for all other items", async () => {
   const later = [
-    { id: "items", kind: "view", title: "Items", folded: false, databaseId: "elsewhere", viewId: "view" },
+    { id: "items", kind: "view", title: "Items", folded: false, databaseId: "elsewhere", viewId: "view", within: "relation" },
     { id: "calls", kind: "plugin", title: "", folded: false, pluginId: "calls", name: "calls", fallback: "Calls" },
     { id: "someday", kind: "of-a-later-version", title: "", folded: false, anything: 1 },
   ];

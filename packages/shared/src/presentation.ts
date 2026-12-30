@@ -45,7 +45,15 @@ export const propertiesSectionSchema = z.strictObject({
   kind: z.literal("properties"),
   items: z.array(z.strictObject({ propertyId: id, show: z.enum(PROPERTY_SHOW) })).max(500),
 });
-export const viewSectionSchema = z.strictObject({ ...section, kind: z.literal("view"), databaseId: id, viewId: id });
+export const viewSectionSchema = z.strictObject({
+  ...section,
+  kind: z.literal("view"),
+  databaseId: id,
+  viewId: id,
+  /** A relation of the shown database: only its rows that name the row whose page this is. Absent: all rows of the view. */
+  within: id.optional(),
+});
+export type ViewSection = z.infer<typeof viewSectionSchema>;
 export const pluginSectionSchema = z.strictObject({
   ...section,
   kind: z.literal("plugin"),

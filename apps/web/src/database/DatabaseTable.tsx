@@ -33,13 +33,12 @@ import {
   type DatabaseRow,
   type PropertyType,
   type ViewColumn,
-  type ViewOwner,
 } from "@nibloft/shared";
 import { ColumnMenu } from "../components/LateDialogs";
 import { PropertyIcon } from "./icons";
 import { Popover } from "./Popover";
 import { formatCalc, numberFormatOf, typeLabel } from "./format";
-import { changeOf, useActiveView, useDatabase, useDatabaseActions, useDatabaseList } from "./hooks";
+import { changeOf, useActiveView, useDatabase, useDatabaseActions, useDatabaseList, type ShownAt } from "./hooks";
 import { ViewBar, type Chrome } from "./ViewBar";
 import { BoardView } from "./BoardView";
 import { RowCards } from "./RowCards";
@@ -70,7 +69,7 @@ import { orderSteps, saySorted, scrollWhileDragging, sortedBy, SortedNote, type 
 const rowPage = (row: DatabaseRow) => `/page/${row.id}`;
 
 /** Table view of a database the user is signed in to. */
-export function DatabaseTable({ id, compact, owner, chrome }: { id: string; compact?: boolean; owner?: ViewOwner | null; chrome?: Chrome }) {
+export function DatabaseTable({ id, compact, owner, chrome }: { id: string; compact?: boolean; owner?: ShownAt | null; chrome?: Chrome }) {
   const db = useDatabase(id, owner);
   const actions = useDatabaseActions(id, owner);
   const workspaceId = usePluginResourceWorkspace(id, true);
@@ -106,7 +105,7 @@ export function DatabaseViews(props: ViewProps) {
   // A linked view's views are its page's: the page's editors may change them, whatever the database's lock.
   const viewsEditable = data.linked ? !!actions && data.linked.canEditViews : structure;
   const me = useSession().user?.id ?? null;
-  const ctx: ViewContext = useMemo(() => ({ ...data, me, page: data.linked?.pageId }), [data, me]);
+  const ctx: ViewContext = useMemo(() => ({ ...data, me, page: data.linked?.pageId, within: data.linked?.section?.within }), [data, me]);
   // On a public page the server has filtered and sorted the rows, by columns that may not be published.
   const rows = useMemo(() => {
     if (!view?.rowIds) return applyView(ctx, view?.config ?? {});

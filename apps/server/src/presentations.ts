@@ -1,15 +1,27 @@
+import { randomUUID } from "node:crypto";
 import { atLeast, t, type PageRole } from "@nibloft/shared";
 import { conditionsOf, sectionsOf } from "@nibloft/shared/narrow-database";
-import { canControl, type PresentationDocument, type PresentationPreview, type PresentationState } from "@nibloft/shared/presentation";
-import { and, eq } from "drizzle-orm";
+import { layoutSections, resolveLayout } from "@nibloft/shared/page-arrangement";
+import type { DatabaseViewInfo, ViewOwner } from "@nibloft/shared";
+import {
+  canControl,
+  isKnownSection,
+  type PresentationDocument,
+  type PresentationPreview,
+  type PresentationSection,
+  type PresentationState,
+  type ViewSection,
+} from "@nibloft/shared/presentation";
+import { conditionOf } from "@nibloft/shared/show-when";
+import { and, eq, sql } from "drizzle-orm";
 import { conditionEffects, settleViews } from "./conditional-columns.js";
-import { columnsAsSent } from "./databases.js";
+import { columnsAsSent, getRowPage, listProperties, toRow, toViewInfo } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { databasePresentations, databaseViews } from "./db/schema.js";
-import { HttpError } from "./http.js";
+import { HttpError, notFound } from "./http.js";
 import { narrowedToRow } from "./narrowing.js";
 import { checkConditionValues } from "./option-conditions.js";
-import { getPageRole } from "./permissions.js";
+import { getPageRole, requirePageRole } from "./permissions.js";
 import { requireDatabase, requireRow } from "./row-creation.js";
 import { storedPresentation } from "./stored-presentation.js";
 
@@ -19,8 +31,87 @@ import { storedPresentation } from "./stored-presentation.js";
  * somebody gets, and one checks what is saved.
  */
 
+const isView = (section: PresentationSection): section is ViewSection => isKnownSection(section) && section.kind === "view";
+
+/** Whether somebody can open a database: asked once for each. One that is in the trash or gone is open to nobody. */
+function openFor(db: DbLike, userId: string) {
+  const known = new Map<string, boolean>();
+  return (databaseId: string) => {
+    let opens = known.get(databaseId);
+    if (opens === undefined) known.set(databaseId, (opens = readsWhole(db, userId, databaseId)));
+    return opens;
+  };
+}
+type Opens = ReturnType<typeof openFor>;
+
+/** Without the sections that show a database they can't open, nor the tabs with nothing else. Nothing says that something is left out. */
+function withoutClosed(document: PresentationDocument | null, opens: Opens): PresentationDocument | null {
+  const told = (section: PresentationSection) => !isView(section) || opens(section.databaseId);
+  if (!document || sectionsOf(document).every(told)) return document;
+  return {
+    ...document,
+    layouts: document.layouts.map((layout) => {
+      const tabs = layout.tabs.flatMap((tab) => {
+        const [main, side] = [tab.main.filter(told), tab.side.filter(told)];
+        return main.length + side.length || !(tab.main.length + tab.side.length) ? [{ ...tab, main, side }] : [];
+      });
+      return { ...layout, tabs: tabs.length ? tabs : [{ id: layout.tabs[0]!.id, name: "", main: [], side: [] }] };
+    }),
+  };
+}
+
 /**
- * What of a database's document a person gets: all of it, or with `row` what somebody gets who may read that row and has no
+ * A document as somebody saves it, with the sections of the stored one that they weren't told of: they didn't take them out. Each
+ * comes after the nearest one that stood before it and is still there, in its tab, or in the one before when that was deleted.
+ * With a layout that is gone, or for the standard page, they go too. Whoever isn't told of a section or tab may use its id for one
+ * of theirs, knowing or not: theirs is saved as they made it, and the hidden one is still there, under a new id.
+ */
+function withClosed(stored: PresentationDocument | null, saved: PresentationDocument, opens: Opens): PresentationDocument {
+  const told = withoutClosed(stored, opens);
+  if (!stored || told === stored) return saved;
+  const layouts = saved.layouts.map((layout) => {
+    const was = stored.layouts.find(({ id }) => id === layout.id);
+    if (!was) return layout;
+    const taken = new Set(layoutSections(layout).map(({ id }) => id));
+    const toldTabs = new Map(told!.layouts.find(({ id }) => id === layout.id)!.tabs.map((tab) => [tab.id, tab]));
+    const tabs = layout.tabs.map((tab) => ({ ...tab, main: [...tab.main], side: [...tab.side] }));
+    let last = 0;
+    for (const old of was.tabs) {
+      const hidden = (section: PresentationSection) => isView(section) && !opens(section.databaseId);
+      const toldTab = toldTabs.get(old.id);
+      const same = tabs.findIndex(({ id }) => id === old.id);
+      let at = toldTab ? same : -1;
+      if (at < 0 && [...old.main, ...old.side].some(hidden)) {
+        // One they knew was deleted by them. Any other comes back.
+        if (toldTab) at = last;
+        else tabs.splice((at = Math.min(last + 1, tabs.length)), 0, { ...old, ...(same >= 0 && { id: randomUUID() }), main: [], side: [] });
+      }
+      if (at < 0) continue;
+      // It stood for a layout with nothing for them, without its name.
+      if (toldTab?.name === "" && at === same && !tabs[at]!.name) tabs[at]!.name = old.name;
+      last = at;
+      for (const column of ["main", "side"] as const) {
+        const list = tabs[at]![column];
+        let next = 0;
+        for (const section of old[column]) {
+          const found = hidden(section) ? -1 : list.findIndex(({ id }) => id === section.id);
+          if (found >= 0) next = found + 1;
+          else if (hidden(section)) {
+            const { when, ...kept } = section as ViewSection;
+            const rest = taken.has(kept.id) ? { ...kept, id: randomUUID() } : kept;
+            // What a condition asks about can't have one itself, and now it may.
+            list.splice(next++, 0, when && !conditionOf(saved, when.propertyId) ? { ...rest, when } : rest);
+          }
+        }
+      }
+    }
+    return { ...layout, tabs };
+  });
+  return { ...saved, layouts };
+}
+
+/**
+ * What of a database's document a person gets: all they can open of it, or with `row` what somebody gets who may read that row and has no
  * role on the database. Whether they may is the caller's to check. `stored`: another state than the present one.
  */
 export function presentationFor(
@@ -30,8 +121,8 @@ export function presentationFor(
   row: { id: string; role: PageRole } | null,
   stored = storedPresentation(db, databaseId),
 ): PresentationState {
-  if (!row) return stored;
   const { document } = stored;
+  if (!row) return { version: stored.version, document: withoutClosed(document, openFor(db, userId)) };
   return { version: null, document: document && narrowedToRow(db, userId, databaseId, row.id, row.role, { document }).document };
 }
 
@@ -44,7 +135,69 @@ export function readPresentation(db: DbLike, userId: string, databaseId: string,
   return presentationFor(db, userId, databaseId, part && { id: part.page.id, role: part.role });
 }
 
-type Reference = ["column" | "conditional" | "controls", string] | ["value", string, string] | ["view", string, string];
+/** The view a section shows, for somebody who gets that section on a page they can read. */
+export interface ShownView {
+  section: ViewSection;
+  /** Undefined: it was deleted. */
+  view: DatabaseViewInfo | undefined;
+  /** Null: one of the database's own. */
+  owner: ViewOwner | null;
+}
+
+/**
+ * What a section on the page of a row shows of the database `databaseId`: for readers of the page whose layout, as they get it, has
+ * that section. Everything else is answered like something that doesn't exist. Whether they may read the shown database is the
+ * caller's to check.
+ */
+export function shownInSection(db: DbLike, userId: string, databaseId: string, at: { page: string; section: string }): ShownView {
+  const { page } = requirePageRole(db, userId, at.page, "viewer");
+  if (page.kind !== "row" || !page.parentId) throw notFound();
+  const { document } = readPresentation(db, userId, page.parentId, page.id);
+  const isIt = (section: PresentationSection): section is ViewSection => isView(section) && section.id === at.section && section.databaseId === databaseId;
+  let found = (document?.layouts ?? []).flatMap((layout) => layoutSections(layout).filter(isIt));
+  if (found.length > 1) {
+    // Layouts made through the API may have the same ids: that of the row is meant.
+    const properties = listProperties(db, page.parentId);
+    const row = getRowPage(db, page.parentId, page.id);
+    const own = row && resolveLayout(document, properties, toRow(row, properties).values);
+    const inOwn = own ? layoutSections(own).filter(isIt) : [];
+    if (inOwn.length) found = inOwn;
+  }
+  const [section] = found;
+  if (!section) throw notFound();
+  const view = db
+    .select()
+    .from(databaseViews)
+    .where(and(eq(databaseViews.id, section.viewId), eq(databaseViews.databaseId, databaseId)))
+    .get();
+  // On another page, it may be one that not everybody here may know of.
+  if (view?.ownerPageId && view.ownerPageId !== page.parentId) return { section, view: undefined, owner: null };
+  return {
+    section,
+    view: view && toViewInfo(view),
+    owner: view?.ownerPageId && view.ownerBlockId ? { pageId: view.ownerPageId, blockId: view.ownerBlockId } : null,
+  };
+}
+
+/**
+ * Views made for sections belong to the database whose pages they are on. One that no section shows any more is kept for a while, as
+ * one whose block left its page (`purgeOrphanViews`): somebody may bring the section back.
+ */
+function settleSectionViews(db: DbLike, databaseId: string, document: PresentationDocument | null) {
+  const shown = JSON.stringify(sectionsOf(document).flatMap((section) => (section.kind === "view" ? [section.viewId] : [])));
+  const isShown = sql`${databaseViews.id} IN (SELECT value FROM json_each(${shown}))`;
+  const own = eq(databaseViews.ownerPageId, databaseId);
+  db.update(databaseViews)
+    .set({ orphanedAt: null })
+    .where(and(own, isShown, sql`${databaseViews.orphanedAt} IS NOT NULL`))
+    .run();
+  db.update(databaseViews)
+    .set({ orphanedAt: Date.now() })
+    .where(and(own, sql`NOT ${isShown}`, sql`${databaseViews.orphanedAt} IS NULL`))
+    .run();
+}
+
+type Reference = ["within", string, string] | ["column" | "conditional" | "controls", string] | ["value", string, string] | ["view", string, string];
 
 /** Everything in the database that a document names. */
 function referencesOf(document: PresentationDocument): Map<string, Reference> {
@@ -59,6 +212,7 @@ function referencesOf(document: PresentationDocument): Map<string, Reference> {
   for (const section of sectionsOf(document)) {
     if (section.kind === "properties") for (const { propertyId } of section.items) add(["column", propertyId]);
     if (section.kind === "view") add(["view", section.databaseId, section.viewId]);
+    if (section.kind === "view" && section.within) add(["within", section.databaseId, section.within]);
   }
   return found;
 }
@@ -79,7 +233,9 @@ function checkReferences(db: DbLike, userId: string, databaseId: string, documen
     const [kind, id] = reference;
     const property = byId.get(id);
     if (kind === "view") {
-      if (!canShowView(db, userId, id, reference[2])) throw refuse();
+      if (!canShowView(db, userId, id, reference[2], databaseId)) throw refuse();
+    } else if (kind === "within") {
+      if (!readsWhole(db, userId, id) || !namesRowsOf(db, id, reference[2], databaseId)) throw refuse();
     } else if (kind === "value") {
       const list = values.get(id);
       if (list) list.push(reference[2]);
@@ -93,14 +249,19 @@ function checkReferences(db: DbLike, userId: string, databaseId: string, documen
   }
 }
 
-function canShowView(db: DbLike, userId: string, databaseId: string, viewId: string): boolean {
+/** Whether a column of the database `shownId` is a relation to `databaseId`. */
+const namesRowsOf = (db: DbLike, shownId: string, propertyId: string, databaseId: string) =>
+  listProperties(db, shownId).some(({ id, type, config }) => id === propertyId && type === "relation" && config.databaseId === databaseId);
+
+/** One of the database's own, or made for a section of the pages of `hostId`. Not one that lies on some other page: its name and filters are for the readers of that. */
+function canShowView(db: DbLike, userId: string, databaseId: string, viewId: string, hostId: string): boolean {
   if (!readsWhole(db, userId, databaseId)) return false;
   const view = db
     .select({ hostId: databaseViews.ownerPageId })
     .from(databaseViews)
     .where(and(eq(databaseViews.id, viewId), eq(databaseViews.databaseId, databaseId)))
     .get();
-  return !!view && (!view.hostId || readsWhole(db, userId, view.hostId));
+  return !!view && (!view.hostId || view.hostId === hostId);
 }
 
 /**
@@ -116,30 +277,35 @@ export function savePresentation(
   requireDatabase(db, userId, databaseId, "editor", { structure: true });
   const stored = storedPresentation(db, databaseId);
   if (stored.version !== input.baseVersion) throw new HttpError(409, "presentation_changed", t("error.presentationChanged"), { version: stored.version });
-  if (input.document) checkReferences(db, userId, databaseId, input.document, stored.document);
-  const next = { version: stored.version + 1, document: input.document, changedBy: userId, changedAt: new Date() };
+  const opens = openFor(db, userId);
+  if (input.document) checkReferences(db, userId, databaseId, input.document, withoutClosed(stored.document, opens));
+  const document = input.document && withClosed(stored.document, input.document, opens);
+  const next = { version: stored.version + 1, document, changedBy: userId, changedAt: new Date() };
   db.insert(databasePresentations)
     .values({ databaseId, ...next })
     .onConflictDoUpdate({ target: databasePresentations.databaseId, set: next })
     .run();
   settleViews(db, userId, databaseId, stored.document, next.document);
-  return { version: next.version, document: next.document };
+  settleSectionViews(db, databaseId, next.document);
+  return { version: next.version, document: input.document };
 }
 
 /** What saving the document would do to the database's views. For those who may save it; changes nothing. */
 export function previewPresentation(db: DbLike, userId: string, databaseId: string, document: PresentationDocument): PresentationPreview {
   requireDatabase(db, userId, databaseId, "editor", { structure: true });
   const stored = storedPresentation(db, databaseId).document;
-  checkReferences(db, userId, databaseId, document, stored);
+  checkReferences(db, userId, databaseId, document, withoutClosed(stored, openFor(db, userId)));
   return { columns: conditionEffects(db, userId, databaseId, stored, document) };
 }
 
-/** The databases whose views stand on the pages of this one's rows. */
-export function databasesShownIn(db: DbLike, databaseId: string): string[] {
-  return sectionsOf(storedPresentation(db, databaseId).document).flatMap((section) => (section.kind === "view" ? [section.databaseId] : []));
-}
+/** The databases whose views stand on the pages of the rows, in a document as somebody gets it. */
+export const databasesShownIn = (document: PresentationDocument | null): string[] =>
+  sectionsOf(document).flatMap((section) => (section.kind === "view" ? [section.databaseId] : []));
 
-/** The document of a copied database, its ids replaced by `remap`. The copy starts its own versions, and "standard" isn't copied. */
+/**
+ * The document of a copied database, its ids replaced by `remap`. The copy starts its own versions, and "standard" isn't copied. A
+ * section stays behind that shows a database the person can't open, or rows that name a page of the original: no row names one of the copy.
+ */
 export function copyPresentation(
   db: DbLike,
   userId: string,
@@ -147,9 +313,17 @@ export function copyPresentation(
   targetId: string,
   remap: (document: PresentationDocument) => PresentationDocument,
 ) {
-  const { document } = storedPresentation(db, sourceId);
-  if (!document) return;
-  db.insert(databasePresentations)
-    .values({ databaseId: targetId, version: 1, document: remap(document), changedBy: userId, changedAt: new Date() })
-    .run();
+  const told = withoutClosed(storedPresentation(db, sourceId).document, openFor(db, userId));
+  if (!told) return;
+  const copy = remap(told);
+  const stays = (section: PresentationSection) => !isView(section) || !section.within || namesRowsOf(db, section.databaseId, section.within, targetId);
+  const document = {
+    ...copy,
+    layouts: copy.layouts.map((layout) => ({
+      ...layout,
+      tabs: layout.tabs.map((tab) => ({ ...tab, main: tab.main.filter(stays), side: tab.side.filter(stays) })),
+    })),
+  };
+  db.insert(databasePresentations).values({ databaseId: targetId, version: 1, document, changedBy: userId, changedAt: new Date() }).run();
+  settleSectionViews(db, targetId, document);
 }

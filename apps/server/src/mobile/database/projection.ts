@@ -43,9 +43,8 @@ import { notFound } from "../../http.js";
 import { formerKeys, onlyKeys } from "../../item-keys.js";
 import { keysFor, knownTo, namedTargets, narrowedToRow } from "../../narrowing.js";
 import { requirePageRole } from "../../permissions.js";
-import { readsWhole } from "../../presentations.js";
+import { presentationFor, readsWhole } from "../../presentations.js";
 import { requireDatabase, requireRow } from "../../row-creation.js";
-import { storedPresentation } from "../../stored-presentation.js";
 import { clockProperties } from "./formula-clock.js";
 import { MAX_BYTES, MAX_DATABASES, MAX_FORMER_PROJECTS, MAX_PROPERTIES, MAX_RELATION_VALUES, MAX_ROWS, MAX_VIEWS, tooLarge } from "./limits.js";
 
@@ -80,7 +79,7 @@ export function selectionLayout(
   canRead = canReadAs(db, userId),
 ): { part: boolean; properties: DatabaseProperty[]; presentation: PresentationState } {
   if (!rowId || readsWhole(db, userId, databaseId))
-    return { part: false, properties: readableColumns(db, databaseId, properties, canRead), presentation: storedPresentation(db, databaseId) };
+    return { part: false, properties: readableColumns(db, databaseId, properties, canRead), presentation: presentationFor(db, userId, databaseId, null) };
   const narrowed = narrowedToRow(db, userId, databaseId, rowId, role, { properties, canRead });
   return { part: true, properties: narrowed.properties, presentation: { version: null, document: narrowed.document } };
 }

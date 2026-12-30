@@ -366,7 +366,7 @@ header   { icon: above | beside | none, cover: true | false, pinned: [ propertyI
 section  { id, kind, title, folded, when?, … }
   properties                                         items: [ { propertyId, show: always | filled | never } ]
   text, links, comments, files, backlinks, activity  nothing more
-  view                                               databaseId, viewId
+  view                                               databaseId, viewId, within?
   plugin                                             pluginId, name, fallback
 ```
 
@@ -395,7 +395,7 @@ section  { id, kind, title, folded, when?, … }
 - In a layout, a property stands in one section at most, and the text in one. Properties in no section appear in the
   last section, "More".
 - *Tabs and sections* (C4.3). A layout has 1 to 20 tabs. With one, the page has no row of tabs. The kinds are `properties`, `text`,
-  `links`, `comments`, `backlinks` and `activity` (C9.2); `files`, `view` and `plugin` are stored, and nothing shows them yet. The text stands
+  `links`, `comments`, `backlinks`, `activity` (C9.2), `view` and `plugin`; `files` is stored, and nothing shows it yet. The text stands
   in a layout at most once. The editor also gives a page one section of links, comments, backlinks and activity at most; the API takes more.
   - **A layout that names the `text` says everything that is on the page.** What it leaves out isn't shown, except that a
     layout always has one section of properties: without one, "More" stands at the top of the text's tab.
@@ -477,8 +477,29 @@ columns hidden.
   again, and a device with an old version could overwrite a newer document.
 - *A space has several layouts without a condition* (C7), because there a page chooses its layout by id. The rule "one at
   most" holds for databases; C7 loosens the schema for a space.
-- *Left open:* who owns the view that a `view` section shows. Somebody with a part of the database gets no views of
-  the database itself, so C5 decides whether it is stored with the project's page.
+- *A `view` section* (C5) shows one view of a database on the page of each row. `within` is a relation of the shown database that leads
+  to the rows of this one: only rows that name the page in it are shown, and a new one names it from the start. It is kept in the
+  section and not among the view's filters, so the same layout works on every page, and nobody can take it off with a filter. Without
+  `within` all rows of the view are there. With one whose column is gone there are none, never all.
+  - *Who owns the view.* `viewId` is either one of the shown database's own views, which is then the same in both places, or a view that
+    belongs to the section: its owner is the database whose layout it is (`ownerPageId`) and the section (`ownerBlockId`). A view
+    that lies on any other page is refused, and never shown: its name and filters are for the readers of that page. Whoever may
+    change the layout may change such a view on any of the pages. Between "Add" and saving the layout, and after the section is
+    taken out, it counts as left behind (`orphaned_at`) and is deleted after 30 days, as those of linked views are.
+  - *Who sees it.* `presentationFor` leaves out the sections whose database the reader can't open, and the tabs that then have nothing
+    else. Nothing tells them that there was one. When such a person saves the layout, `withClosed` puts back what they weren't
+    told, in its place. What they save is judged by what they were told: ids of the hidden are answered like ids that don't exist, and
+    one they use for something of theirs leaves the hidden section there, under a new id. One limit: somebody who got the access between opening the editor and saving counts as told, and takes the section out.
+  - *Reading it.* `GET /api/databases/:id?page=…&section=…` answers for the page, the section and the database together
+    (`shownInSection`), and like something that doesn't exist when one of them isn't for the reader. `ViewContext.within` is the
+    condition; the web, exports and groups of a relation use it.
+  - *Somebody with one project alone* has no role on the database of items, and so gets no section until C28.3. It can build on
+    `shownInSection`: page, section and `within` say which rows are meant.
+  - *Not there:* on public pages, on row templates (no row names one), and on the iPad, which skips them and keeps
+    them when it saves (C5.2, C6.4). Its copy of the document too has only those whose database the person can open.
+- *A `plugin` section* (C5) has a title, the id of a plugin, which of its sections it is (`name`) and the sentence to show without it (`fallback`). It is accepted and kept
+  everywhere. Until plugins can show something there (E4), the web shows the title and that sentence, or that it isn't available. "Customise page"
+  lists one that is there and doesn't offer to add one.
 - *Pages whose body fills the window* (files, notebooks, whiteboards) have a bar with icon and title instead of a header: pinned
   properties and the side column stand in their details, one below the other, and `icon` and `cover` say nothing there. With tabs,
   the body fills the text's tab, and that tab's other sections are the details.

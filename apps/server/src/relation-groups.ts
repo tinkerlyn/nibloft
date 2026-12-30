@@ -31,6 +31,7 @@ import { pages } from "./db/schema.js";
 import { requireFormulas, turnNow } from "./formula-turns.js";
 import { HttpError, notFound } from "./http.js";
 import { narrowedTo } from "./narrowing.js";
+import type { ShownView } from "./presentations.js";
 import { databaseAccess } from "./permissions.js";
 import { canWriteRelation, findProperty } from "./row-creation.js";
 
@@ -74,13 +75,20 @@ export function relationGroups(
   databaseId: string,
   access: ReturnType<typeof groupsAccess>,
   input: { property: string; viewId?: string; cursor: number },
+  /** On the page of a row: the section that shows the view. */
+  shown?: ShownView,
 ): RelatedGroupsPage {
   const canRead = canReadAs(db, userId);
   const prop = findProperty(columnsFor(db, userId, databaseId, access, canRead), input.property);
   if (!prop) throw new HttpError(400, "unknown_property", t("error.unknownColumnName", { name: input.property }));
   if (prop.type !== "relation") throw new HttpError(400, "not_a_relation", t("error.notARelation", { name: prop.name }));
   // The views belong to the whole database.
-  const found = input.viewId && access.kind === "whole" ? findView(db, userId, databaseId, input.viewId) : undefined;
+  const found =
+    input.viewId && access.kind === "whole"
+      ? shown
+        ? shown.view?.id === input.viewId && { view: shown.view }
+        : findView(db, userId, databaseId, input.viewId)
+      : undefined;
   if (input.viewId && !found) throw notFound();
   const axis = found && axisOf(found.view, prop);
   const target = prop.config.databaseId;

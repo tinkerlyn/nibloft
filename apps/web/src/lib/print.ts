@@ -118,7 +118,9 @@ export async function printPage(options: PrintOptions, allowed = captureContentA
   setPrinting(true);
   await nextFrame();
   await nextFrame();
-  await imagesLoaded(document.querySelector("main") ?? document.body, 3000);
+  const page = document.querySelector("main") ?? document.body;
+  await rowsLoaded(page, 3000);
+  await imagesLoaded(page, 3000);
   try {
     flushSync(checkAuthorization);
     if (allowed() && before === lossGeneration()) window.print();
@@ -126,6 +128,12 @@ export async function printPage(options: PrintOptions, allowed = captureContentA
     // window.print() returns once the dialog is closed (most browsers); afterprint may not come on all of them.
     setPrinting(false);
   }
+}
+
+/** Waits for the views on the page that are only read now (database/ViewSlot.tsx), for at most `ms`. */
+async function rowsLoaded(root: Element, ms: number) {
+  const until = Date.now() + ms;
+  while (root.querySelector("[data-print-wait]") && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
 }
 
 /** Waits for the images of an element to load (lazy ones are asked to load now), for at most `ms`. */

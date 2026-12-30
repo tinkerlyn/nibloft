@@ -331,7 +331,7 @@ describe("opened by its address, with nothing known", () => {
 });
 
 describe("with tabs", () => {
-  const plain = (kind: string, more: object = {}) => ({ id: kind, kind, title: "", folded: false, ...more });
+  const plain = (kind: string) => ({ id: kind, kind, title: "", folded: false });
   const tab = (id: string, name: string, main: object[], side: object[] = []) => ({ id, name, main, side });
   const tabbed = (...tabs: object[]) => ({ format: 1, layouts: [{ id: "l", name: "", tabs }], properties: {} }) as unknown as PresentationDocument;
   const report = tab("r", "Report", [list("Steps", "notes"), plain("text")]);
@@ -517,9 +517,8 @@ describe("with tabs", () => {
     });
   });
 
-  it.each(["files", "view", "plugin", "of a newer version"])("offers no tab that has only sections nothing draws: %s", async (kind) => {
-    const more = { databaseId: "db", viewId: "v", pluginId: "jira", name: "x", fallback: "" };
-    const unseen = tab("x", "Unseen", [plain(kind, more)]);
+  it.each(["files", "of a newer version"])("offers no tab that has only sections nothing draws: %s", async (kind) => {
+    const unseen = tab("x", "Unseen", [plain(kind)]);
     await start("/page/p", tabbed(report, unseen, work));
     expect(names()).toEqual(["*Report", "Work"]);
     // Asked for by its address too; it is stored all the same, and offered once it has something else.
@@ -531,7 +530,7 @@ describe("with tabs", () => {
     const kindOf = { id: "kind", name: "kind", type: "select", config: {}, position: 9 } as DatabaseProperty;
     client.setQueryData(rowKey("p"), { ...cells({ kind: "task" }), properties: [...properties, kindOf] });
     const never = { ...list("Never", "due"), when: { propertyId: "kind", isAnyOf: ["bug"] } };
-    await save(tabbed(report, tab("w", "Work", [list("Plan", "state", "kind")]), { ...unseen, main: [never, plain(kind, more)] }));
+    await save(tabbed(report, tab("w", "Work", [list("Plan", "state", "kind")]), { ...unseen, main: [never, plain(kind)] }));
     expect(names()).toEqual(["*Report", "Work"]);
     await press("Work");
     expect(shown.having("data-hidden-properties").length).toBe(1);

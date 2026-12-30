@@ -7,6 +7,7 @@ import {
   addSection,
   addSingle,
   addTab,
+  addView,
   arrangedHeader,
   arrangedLayout,
   arrangedSections,
@@ -20,10 +21,12 @@ import {
   foldSection,
   heirOf,
   inLayout,
+  isListed,
   layoutAlone,
   limitLayout,
   limitProperty,
   limitSection,
+  listedAt,
   missingKinds,
   moveLayout,
   moveProperty,
@@ -39,8 +42,8 @@ import {
   ruleCanHold,
   ruledLayouts,
   ruleIsTaken,
-  sectionsAt,
   setHeader,
+  setWithin,
   showProperty,
   startDocument,
   stepInPlaces,
@@ -52,15 +55,17 @@ import {
   unplaced,
   withLayoutAlone,
   withoutColumns,
-  type EditedSection,
+  type ListedSection,
   type PageColumn,
   type Place,
+  type PluginSection,
   type SingleKind,
   type Step,
+  type ViewSection,
 } from "@nibloft/shared/arrange-page";
 import { isLinkColumn } from "@nibloft/shared/link-kinds";
 import { conditionsOf } from "@nibloft/shared/narrow-database";
-import { isPropertiesSection, resolveLayout, type PropertiesSection } from "@nibloft/shared/page-arrangement";
+import { isPropertiesSection, layoutSections, resolveLayout, type PropertiesSection } from "@nibloft/shared/page-arrangement";
 import {
   layoutHeaderSchema,
   PRESENTATION_MAX_BYTES,
@@ -83,7 +88,8 @@ import { Button, ErrorText, Modal, Select } from "../components/ui";
 import { api, ApiError } from "../lib/api";
 import { randomId } from "../lib/browser";
 import { pageTitle } from "../lib/tree";
-import { dbKey, useDatabase } from "./hooks";
+import { AddView, ViewChoice } from "./ArrangeView";
+import { dbKey, useDatabase, useDatabaseList } from "./hooks";
 import { PropertyIcon } from "./icons";
 import { LayoutPreview } from "./LayoutPreview";
 import { keepPresentation, presentationKey, wholePresentation } from "./presentation";
@@ -139,7 +145,6 @@ const KIND_NAMES = {
   backlinks: "arrange.backlinks",
   activity: "arrange.activity",
 } as const satisfies Record<SingleKind, string>;
-const editedName = (section: EditedSection) => (isPropertiesSection(section) ? sectionName(section) : t(KIND_NAMES[section.kind]));
 /** What the editor starts with: every section of the page is in it, in each layout. */
 const starting = (document: PresentationDocument | null, data: DatabaseData) => {
   if (!document) return startDocument(arranged(data), randomId);
@@ -222,6 +227,16 @@ function Editor({
     focus.current = null;
   }, [draft]);
 
+  const databases = useDatabaseList().data;
+  // The place where a view is being chosen (`placeKey`).
+  const [choosing, setChoosing] = useState<string | null>(null);
+  const editedName = (section: ListedSection): string => {
+    if (isPropertiesSection(section)) return sectionName(section);
+    if (section.kind === "plugin") return section.title || (section as PluginSection).pluginId;
+    if (section.kind !== "view") return t(KIND_NAMES[section.kind]);
+    const shown = databases?.find(({ id }) => id === (section as ViewSection).databaseId);
+    return section.title || (shown ? pageTitle(shown.title) : t("arrange.view"));
+  };
   const known = { ...data, related: { ...chosen, ...data.related } };
   const nameOfValue = useValueName(known);
   const sections = arrangedSections(draft);
@@ -250,8 +265,8 @@ function Editor({
   const placeName = (document: PresentationDocument, { tab, column }: Place) =>
     several ? `${nameOfTab(document, tab)} · ${t(COLUMN_NAMES[column])}` : t(COLUMN_NAMES[column]);
   /** The links stay on the page, but there is nothing to say of them in a database without a column for them. */
-  const listed = (section: EditedSection) => section.kind !== "links" || linkNames.length > 0;
-  const cardsAt = (document: PresentationDocument, place: Place) => sectionsAt(document, place).filter(listed);
+  const listed = (section: ListedSection) => section.kind !== "links" || linkNames.length > 0;
+  const cardsAt = (document: PresentationDocument, place: Place) => listedAt(document, place).filter(listed);
   const missing = missingKinds(draft).filter((kind) => kind !== "links" || linkNames.length > 0);
   const pin = (id: string, before: string | null) => pinProperty(draft, arranged(data), id, before, { max: PRESENTATION_MAX_PINNED, newId: randomId });
 
@@ -634,13 +649,7 @@ function Editor({
         <details open={ruled.length > 0}>
           <summary className="cursor-pointer rounded text-neutral-500">{t("arrange.preview")}</summary>
           <div className="pt-2">
-            <LayoutPreview
-              document={whole}
-              layout={layout}
-              data={known}
-              rowId={rowId}
-              nameOf={(section) => (section.kind in KIND_NAMES ? t(KIND_NAMES[section.kind as SingleKind]) : "")}
-            />
+            <LayoutPreview document={whole} layout={layout} data={known} rowId={rowId} nameOf={(section) => (isListed(section) ? editedName(section) : "")} />
           </div>
         </details>
       </section>
@@ -736,11 +745,11 @@ function Editor({
   );
 
   /** Where a section stands. A side column is too narrow for the text. */
-  const placeChoice = (section: EditedSection, place: Place) => {
+  const placeChoice = (section: ListedSection, place: Place) => {
     const { id } = section;
     // Properties go to the others, which are above the text as a rule. The rest goes last.
     const to = (next: Place, key: string) => {
-      const others = sectionsAt(draft, next);
+      const others = listedAt(draft, next);
       const before = isPropertiesSection(section) ? others[others.findLastIndex(isPropertiesSection) + 1]?.id : undefined;
       moveTo(placeSection(draft, id, next, before), { kind: "section", id }, key);
     };
@@ -786,8 +795,81 @@ function Editor({
   const cardClass = (id: string) =>
     `rounded-lg border border-neutral-200 p-2 dark:border-neutral-800 ${mark("section", id)} ${dragged?.kind === "section" && dragged.id === id ? "opacity-50" : ""}`;
 
+  const removeButton = (id: string, name: string, place: Place) => (
+    <button
+      type="button"
+      aria-label={t("arrange.removeSection", { name })}
+      title={t("arrange.removeSection", { name })}
+      className={iconButton}
+      onClick={() => {
+        focus.current = `kind-${placeKey(place)}`;
+        setDraft(deleteSection(draft, id));
+      }}
+    >
+      <X size={14} aria-hidden />
+    </button>
+  );
+
+  /** A view of a database, or what a plugin shows: a page can have several of them. */
+  const viewCard = (section: ViewSection | PluginSection, place: Place) => {
+    const { id, when } = section;
+    const name = editedName(section);
+    const details = `details-${id}`;
+    return (
+      <section key={id} aria-label={name} data-view-card={section.kind} className={cardClass(id)} {...dropZone("section", id)}>
+        <div className="flex items-center gap-1">
+          {grip({ kind: "section", id }, name)}
+          <input
+            value={section.title}
+            maxLength={100}
+            data-focus={`title-${id}`}
+            placeholder={name}
+            aria-label={t("arrange.sectionName")}
+            className={`${box} min-w-0 flex-1 border-transparent! font-medium hover:border-neutral-200! focus:border-neutral-400! dark:hover:border-neutral-700!`}
+            onChange={(event) => setDraft(renameSection(draft, id, event.target.value))}
+          />
+          <button
+            type="button"
+            aria-label={t("arrange.settings", { name })}
+            title={t("arrange.settings", { name })}
+            aria-expanded={open === id}
+            aria-controls={details}
+            className={iconButton}
+            onClick={() => setOpen(open === id ? null : id)}
+          >
+            <SlidersHorizontal size={15} aria-hidden />
+          </button>
+          {removeButton(id, name, place)}
+        </div>
+        <div className="space-y-2 pl-8">
+          {when && <WhenText data={known} when={when} />}
+          {section.kind === "view" ? (
+            <ViewChoice
+              section={section}
+              stored={base.document?.layouts.flatMap(layoutSections).find((one): one is ViewSection => one.id === id && one.kind === "view")}
+              rowId={rowId ?? data.rows[0]?.id}
+              hostId={data.id}
+              onWithin={(propertyId) => setDraft(setWithin(draft, id, propertyId))}
+            />
+          ) : (
+            <p className={note}>{t("arrange.pluginHelp", { name: section.pluginId })}</p>
+          )}
+          {open === id && (
+            <div id={details} className="space-y-3 border-l border-neutral-200 py-1 pl-3 dark:border-neutral-700">
+              <div className="flex flex-wrap items-center gap-2">
+                {placeChoice(section, place)}
+                {steps({ kind: "section", id })}
+              </div>
+              {condition(when, (next) => setDraft(limitSection(draft, id, next)))}
+            </div>
+          )}
+        </div>
+      </section>
+    );
+  };
+
   /** A section that the page has once: there is nothing in it to order. */
-  const singleCard = (section: EditedSection & { kind: SingleKind }, place: Place) => {
+  const singleCard = (section: ListedSection & { kind: SingleKind }, place: Place) => {
     const { id, kind } = section;
     const name = editedName(section);
     return (
@@ -796,20 +878,7 @@ function Editor({
           {grip({ kind: "section", id }, name)}
           <h4 className="min-w-0 flex-1 truncate px-2 font-medium">{name}</h4>
           {steps({ kind: "section", id }, name)}
-          {kind !== "text" && (
-            <button
-              type="button"
-              aria-label={t("arrange.removeSection", { name })}
-              title={t("arrange.removeSection", { name })}
-              className={iconButton}
-              onClick={() => {
-                focus.current = `kind-${placeKey(place)}`;
-                setDraft(deleteSection(draft, id));
-              }}
-            >
-              <X size={14} aria-hidden />
-            </button>
-          )}
+          {kind !== "text" && removeButton(id, name, place)}
         </div>
         <div className="space-y-2 pl-8">
           <p className={note} {...(kind === "links" && { "data-links-place": true })}>
@@ -915,7 +984,24 @@ function Editor({
           <h3 className="font-medium">{t(COLUMN_NAMES[column])}</h3>
           {column === "side" && tab === tabs[0]!.id && <p className={note}>{t("arrange.sideHelp")}</p>}
         </div>
-        {cardsAt(draft, place).map((section) => (isPropertiesSection(section) ? sectionCard(section, place) : singleCard(section, place)))}
+        {cardsAt(draft, place).map((section) => {
+          if (isPropertiesSection(section)) return sectionCard(section, place);
+          return section.kind === "view" || section.kind === "plugin" ? viewCard(section, place) : singleCard(section, place);
+        })}
+        {choosing === key && !full && (
+          <AddView
+            host={data}
+            databases={databases}
+            onCancel={() => {
+              focus.current = `kind-${key}`;
+              setChoosing(null);
+            }}
+            onAdd={(view) => {
+              setChoosing(null);
+              moveTo(addView(draft, place, view), { kind: "section", id: view.id }, `grip-${view.id}`);
+            }}
+          />
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
@@ -931,19 +1017,21 @@ function Editor({
           >
             <Plus size={15} aria-hidden /> {t("arrange.addSection")}
           </Button>
-          {missing.length > 0 && !full && (
+          {!full && (
             <Select
               className="py-1!"
               aria-label={t("arrange.addKind")}
               data-focus={`kind-${key}`}
               value=""
               onChange={(event) => {
+                if (event.target.value === "view") return setChoosing(key);
                 const next = addSingle(draft, randomId, event.target.value as SingleKind, place);
-                const { id } = sectionsAt(next, place).at(-1)!;
+                const { id } = listedAt(next, place).at(-1)!;
                 moveTo(next, { kind: "section", id }, `grip-${id}`);
               }}
             >
               <option value="">{t("arrange.addKind")}</option>
+              <option value="view">{t("arrange.addView")}</option>
               {missing.map((kind) => (
                 <option key={kind} value={kind}>
                   {t(KIND_NAMES[kind])}

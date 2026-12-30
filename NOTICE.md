@@ -242,3 +242,5 @@ Newest last. Keep this list up to date with each significant change.
   a row just added to a table is typed at once.
 - 2026-12-30: a database can have several page layouts, each for the rows with certain values, such as one for bugs and one for features,
   chosen in "Customise page" on the web. Changing the value changes the page at once; the iPad app shows the matching layout.
+- 2026-12-30: the page of a database's row can show a view of another database, such as the items of a project, chosen in "Customise
+  page" on the web. Whoever can't open that database sees nothing of it. The iPad app leaves such a section out and keeps it.

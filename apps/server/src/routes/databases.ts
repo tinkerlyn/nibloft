@@ -68,6 +68,7 @@ import {
   columnsAsSent,
   optionValueById,
   readableColumns,
+  readableGroups,
   databaseVersion,
   needsPageError,
   ordersByFormulas,
@@ -95,7 +96,7 @@ import { creationReceipt, declaredPageType, findCreation, readCreationKey, recor
 import { readRow } from "../narrowing.js";
 import { groupsAccess, relationGroups } from "../relation-groups.js";
 import { publishedViewIds } from "../public-views.js";
-import { presentationFor, previewPresentation, readPresentation, savePresentation } from "../presentations.js";
+import { databasesShownIn, presentationFor, previewPresentation, readPresentation, savePresentation, shownInSection } from "../presentations.js";
 import { setStructure } from "../link-kinds.js";
 import { previewNumbering } from "../numbering.js";
 import { setPropertyMeaning, setTaskColumns } from "../property-meanings.js";
@@ -107,6 +108,7 @@ import {
   createDatabaseView,
   deleteDatabaseProperty,
   deleteDatabaseView,
+  mayEditViews,
   updateDatabaseProperty,
   updateDatabaseView,
 } from "../database-mutations.js";
@@ -125,7 +127,11 @@ const groupsInput = z.object({
   property: z.string().min(1).max(200),
   viewId: z.string().min(1).max(100).optional(),
   cursor: z.coerce.number().int().min(0).default(0),
+  page: z.string().min(1).max(100).optional(),
+  section: z.string().min(1).max(100).optional(),
 });
+/** Asked for a section on the page of a row (`page` and `section`). */
+const sectionInput = z.object({ page: z.string().min(1).max(100), section: z.string().min(1).max(100) });
 
 const queryInput = z.object({
   viewId: z.string().min(1).optional(),
@@ -197,28 +203,47 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     return { database };
   });
 
-  // `page` and `block`: shown in a linked view, with that block's own views.
-  app.get<{ Params: { id: string }; Querystring: { page?: string; block?: string } }>("/:id", async (req, reply) => {
+  // `page` and `block`: shown in a linked view, with that block's own views. `page` and `section`: on the page of a row, as a section
+  // of its layout, with the view that shows.
+  app.get<{ Params: { id: string }; Querystring: { page?: string; block?: string; section?: string } }>("/:id", async (req, reply) => {
     requireUser(req);
     const owner = req.query.page && req.query.block ? parseBody(viewOwnerSchema, { pageId: req.query.page, blockId: req.query.block }) : undefined;
+    const place = req.query.page && req.query.section ? parseBody(sectionInput, req.query) : undefined;
     const { version, database, presentation } = await app.reads.member(
       req,
-      (userId) => ({ ...requireDatabase(db, userId, req.params.id, "viewer"), host: owner && requirePageRole(db, userId, owner.pageId, "viewer") }),
-      ({ page, role, host }, userId) => {
+      (userId) => ({
+        ...requireDatabase(db, userId, req.params.id, "viewer"),
+        host: owner && requirePageRole(db, userId, owner.pageId, "viewer"),
+        shown: place && shownInSection(db, userId, req.params.id, place),
+      }),
+      ({ page, role, host, shown }, userId) => {
         const canRead = canReadAs(db, userId);
         const linked: DatabaseData["linked"] =
-          owner && host && { ...owner, canEditViews: (atLeast(role, "editor") || atLeast(host.role, "editor")) && !host.page.locked };
+          place && shown
+            ? {
+                pageId: place.page,
+                blockId: place.section,
+                canEditViews: mayEditViews(db, userId, page.id, shown.owner),
+                section: { shared: !shown.owner, ...(shown.section.within && { within: shown.section.within }) },
+              }
+            : owner && host && { ...owner, canEditViews: (atLeast(role, "editor") || atLeast(host.role, "editor")) && !host.page.locked };
+        const views = shown && (shown.view ? [shown.view] : []);
         // The app asks again now and then: answered "not modified" in a few queries while nothing changed.
         let version = databaseVersion(db, page, role, canRead);
-        if (linked) version = `${version.slice(0, -1)}:${createHash("sha1").update(JSON.stringify(linked)).digest("base64url").slice(0, 10)}"`;
+        if (linked) version = `${version.slice(0, -1)}:${createHash("sha1").update(JSON.stringify([linked, shown?.view?.id])).digest("base64url").slice(0, 10)}"`;
         // Whoever may change the views is told which ones a public link shows.
-        const publicViews = atLeast(role, "editor") || linked?.canEditViews ? publishedViewIds(db, page.id, linked) : [];
+        const publicViews = (atLeast(role, "editor") || linked?.canEditViews ? publishedViewIds(db, page.id, shown ? null : linked) : []).filter(
+          (id) => !views || views.some((view) => view.id === id),
+        );
         if (publicViews.length) version = `${version.slice(0, -1)}:${createHash("sha1").update(publicViews.join()).digest("base64url").slice(0, 10)}"`;
         // Sent along, so that the first row opened from a table doesn't wait for another request.
         const presentation = presentationFor(db, userId, page.id, null);
         if (presentation.version) version = `${version.slice(0, -1)}:${presentation.version}"`;
+        // Which sections they get also depends on what they can open.
+        const sections = databasesShownIn(presentation.document);
+        if (sections.length) version = `${version.slice(0, -1)}:${createHash("sha1").update(sections.join()).digest("base64url").slice(0, 10)}"`;
         if (req.headers["if-none-match"] === version) return { version };
-        const database = { ...loadDatabase(db, page, role, canRead, linked), ...(publicViews.length && { publicViews }) };
+        const database = { ...loadDatabase(db, page, role, canRead, linked, undefined, views), ...(publicViews.length && { publicViews }) };
         // Formulas that took too long this time may not the next: the answer isn't one to keep.
         return { version: formulasWithheld() === "long" ? undefined : version, database, presentation };
       },
@@ -382,7 +407,10 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     return app.reads.member(
       req,
       (userId) => groupsAccess(db, userId, req.params.id),
-      (access, userId) => relationGroups(db, userId, req.params.id, access, input),
+      (access, userId) => {
+        const { page, section } = input;
+        return relationGroups(db, userId, req.params.id, access, input, page && section ? shownInSection(db, userId, req.params.id, { page, section }) : undefined);
+      },
       { without: ["text"] },
     );
   });
@@ -576,8 +604,10 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
 
   // --- Export / import ---
 
-  app.get<{ Params: { id: string }; Querystring: { viewId?: string; format?: string; sep?: string } }>("/:id/export", async (req, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { viewId?: string; format?: string; sep?: string; page?: string; section?: string } }>("/:id/export", async (req, reply) => {
     requireUser(req);
+    // From a section on the page of a row: the rows it shows there.
+    const place = req.query.page && req.query.section ? parseBody(sectionInput, req.query) : undefined;
     const mobile = mobileExport(req, reply);
     const { data, rows } = await app.reads.member(
       req,
@@ -587,7 +617,12 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         const { data, undecided } = loadDecided(db, page, role, canReadAs(db, userId));
         // A linked view's view is exported as well. A view that isn't there, or that one can't read, is not found.
         let owner: string | null = null;
-        if (req.query.viewId && !data.views.some((v) => v.id === req.query.viewId)) {
+        const shown = place && shownInSection(db, userId, page.id, place);
+        if (place && shown) {
+          if (!shown.view || shown.view.id !== req.query.viewId) throw notFound();
+          data.views = readableGroups(db, page.id, listProperties(db, page.id), [shown.view], canReadAs(db, userId));
+          owner = place.page;
+        } else if (req.query.viewId && !data.views.some((v) => v.id === req.query.viewId)) {
           const extra = findView(db, userId, page.id, req.query.viewId);
           if (!extra) throw notFound();
           data.views.push(extra.view);
@@ -596,7 +631,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         // A file with the wrong rows would say nothing of it.
         const view = data.views.find((v) => v.id === req.query.viewId);
         if (view && ordersByFormulas(data.properties, data.rollupTargets, view.config)) requireFormulas();
-        return { data, rows: exportRows(data, req.query.viewId, { me: userId, page: owner, undecided }) };
+        return { data, rows: exportRows(data, req.query.viewId, { me: userId, page: owner, within: shown?.section.within, undecided }) };
       },
       { without: ["text"] },
     );

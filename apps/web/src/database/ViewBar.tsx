@@ -54,7 +54,7 @@ import { TemplatesMenu } from "./TemplatesMenu";
 import { LinkKinds } from "./LinkKinds";
 import { PropertyIcon } from "./icons";
 import { AddFilterMenu, FilterBar, newFilter, type FilterFocus } from "./Filters";
-import type { useDatabaseActions } from "./hooks";
+import { sectionQuery, type useDatabaseActions } from "./hooks";
 import { api } from "../lib/api";
 import { toast, toastError } from "../components/Toasts";
 import { useIsMobile } from "../lib/mobile";
@@ -114,6 +114,9 @@ export function ViewBar({
   const [menu, setMenu] = useState<{ kind: "view" | "add" | "filter" | "sort" | "group" | "date" | "props" | "more" | "templates"; anchor: HTMLElement } | null>(null);
   const close = () => setMenu(null);
   const [groupFilter, setGroupFilter] = useState<{ axis: GroupAxis; anchor: HTMLElement } | null>(null);
+  // A section on a page shows one view, chosen in "Customise page".
+  const single = !!data.linked?.section;
+  const place = single ? `&${new URLSearchParams(sectionQuery(data))}` : "";
   const exportEvents = contentLinkEvents(captureContentAccess(data.id), close);
   const [automations, setAutomations] = useState(false);
   const [taskList, setTaskList] = useState<HTMLElement | null>(null);
@@ -212,7 +215,7 @@ export function ViewBar({
             <ViewIcon type={v.type} /> <span className="max-w-40 truncate">{v.name}</span>
           </button>
         ))}
-        {editable && (
+        {editable && !single && (
           <button
             data-print-hide
             aria-label={t("view.add")}
@@ -313,13 +316,13 @@ export function ViewBar({
               <ListTodo size={14} /> {t("taskList.use")}…
             </button>
           )}
-          <a className={menuItem} href={`/api/databases/${data.id}/export?viewId=${view.id}`} download {...exportEvents}>
+          <a className={menuItem} href={`/api/databases/${data.id}/export?viewId=${view.id}${place}`} download {...exportEvents}>
             <Download size={14} /> {t("view.exportCsv")}
           </a>
-          <a className={menuItem} href={`/api/databases/${data.id}/export?viewId=${view.id}&sep=semicolon`} download {...exportEvents}>
+          <a className={menuItem} href={`/api/databases/${data.id}/export?viewId=${view.id}&sep=semicolon${place}`} download {...exportEvents}>
             <Download size={14} /> {t("view.exportExcel")}
           </a>
-          <a className={menuItem} href={`/api/databases/${data.id}/export?format=json`} download {...exportEvents}>
+          <a className={menuItem} href={`/api/databases/${data.id}/export?format=json${single ? `&viewId=${view.id}${place}` : ""}`} download {...exportEvents}>
             <Download size={14} /> {t("view.exportJson")}
           </a>
           {editable && atLeast(data.role, "editor") && (
@@ -338,7 +341,7 @@ export function ViewBar({
 
       {menu?.kind === "view" && actions && (
         <Popover anchor={menu.anchor} onClose={close} width={240}>
-          <ViewMenu view={view} canDelete={data.views.length > 1} actions={actions} onDuplicated={onSelect} onClose={close} />
+          <ViewMenu view={view} single={single} canDelete={data.views.length > 1} actions={actions} onDuplicated={onSelect} onClose={close} />
         </Popover>
       )}
       {menu?.kind === "add" && actions && (
@@ -523,12 +526,15 @@ export function ViewBar({
 
 function ViewMenu({
   view,
+  single,
   canDelete,
   actions,
   onDuplicated,
   onClose,
 }: {
   view: DatabaseViewInfo;
+  /** Neither copied nor deleted here. */
+  single: boolean;
   canDelete: boolean;
   actions: Actions;
   onDuplicated: (id: string) => void;
@@ -554,8 +560,8 @@ function ViewMenu({
           {view.type === type && <span className="ml-auto text-blue-600">✓</span>}
         </button>
       ))}
-      <div className="my-1 border-t border-neutral-200 dark:border-neutral-700" />
-      <button
+      {!single && <div className="my-1 border-t border-neutral-200 dark:border-neutral-700" />}
+      {!single && <button
         className={menuItem}
         onClick={async () => {
           onClose();
@@ -564,8 +570,8 @@ function ViewMenu({
         }}
       >
         <Copy size={14} /> {t("view.duplicate")}
-      </button>
-      {canDelete && (
+      </button>}
+      {canDelete && !single && (
         <button
           className={`${menuItem} text-red-600`}
           onClick={() => {
