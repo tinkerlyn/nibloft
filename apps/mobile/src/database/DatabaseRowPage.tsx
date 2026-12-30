@@ -42,6 +42,7 @@ import { BacklinksSection } from "./page/BacklinksSection";
 import { itemContents, itemLayout, type ItemPart } from "./page/contents";
 import { ItemCover } from "./page/ItemCover";
 import { ItemPage, itemPageTop, type ItemText, type PartPlace } from "./page/ItemPage";
+import { ViewSection, type ShownRows } from "./page/ViewSection";
 
 const ArrangeSheet = lazy(async () => ({ default: (await import("./presentation/ArrangeSheet")).ArrangeSheet }));
 
@@ -77,6 +78,8 @@ type Props = {
       openPage?: (id: string, databaseId?: string) => void;
       /** Shows the comments of the page beside it. */
       openComments?: () => void;
+      /** For the rows of other databases, which sections show. */
+      shownRows?: ShownRows;
     }
 );
 
@@ -127,6 +130,12 @@ export function DatabaseRowPage(props: Props) {
   const rest = useRef<string>(undefined);
   const [commenting, setCommenting] = useState(false);
   const [linking, setLinking] = useState(false);
+  /** How many cells are open in the views that sections show. */
+  const [inViews, setInViews] = useState(0);
+  const editsInView = useCallback(() => {
+    setInViews((count) => count + 1);
+    return () => setInViews((count) => count - 1);
+  }, []);
   const foreground = { color: colors.labelPrimary[scheme] };
   const secondary = { color: colors.labelSecondary[scheme] };
   const bodyGranted = origin?.databaseHasRow || (!props.openFull && props.pages?.has(rowId));
@@ -212,7 +221,7 @@ export function DatabaseRowPage(props: Props) {
   const busy = !!editedProperty && !reasonOf(editedProperty);
   const values = Object.fromEntries(properties.map((prop) => [prop.id, cellValue(row, prop)]));
   // Sections that change places while somebody edits would take the field away: a new arrangement waits for the end of it.
-  if (!(busy || commenting || linking) || !held.current) {
+  if (!(busy || commenting || linking || inViews) || !held.current) {
     const document = window.arrangement?.document ?? null;
     const layout = resolveLayout(document, properties, values);
     const absent = layout ? layoutSections(layout).filter((section) => !isPropertiesSection(section) && !sectionApplies(section, properties, values)) : [];
@@ -497,7 +506,7 @@ export function DatabaseRowPage(props: Props) {
     );
   }
 
-  const { comments, discovery, openPage, openComments } = props;
+  const { comments, discovery, openPage, openComments, shownRows } = props;
   const pageLayout = itemLayout(stored, absent);
   // What fills the window has its title alone, as on the web.
   const look = canvas ? { icon: "none", cover: false } : headerOf(stored);
@@ -508,7 +517,7 @@ export function DatabaseRowPage(props: Props) {
     hidden: hidden.length,
     // Whoever puts the properties away puts the links away with them.
     links: !off && !!links && (links.some(({ rows }) => rows.length > 0) || (fromSource && !scoped && !writeReason(window.info, canEdit))),
-    draws: (kind) => (kind === "text" ? !!text : kind === "comments" ? !!comments : kind === "activity" ? model.activity.supported() : !!discovery),
+    draws: (kind) => (kind === "text" ? !!text : kind === "comments" ? !!comments : kind === "activity" ? model.activity.supported() : kind === "view" ? !!shownRows : !!discovery),
     folds,
     kept: busy || linking ? rest.current : undefined,
     edited: editing?.propertyId ?? tapped?.propertyId,
@@ -537,6 +546,25 @@ export function DatabaseRowPage(props: Props) {
           open={(id, databaseId) => openPage?.(id, databaseId)}
         />
       );
+    if (part.kind === "view")
+      return shownRows ? (
+        <ViewSection
+          identity={identity}
+          section={part.section}
+          host={databaseId}
+          pageId={rowId}
+          title={pages?.get(part.section.databaseId)?.title}
+          folded={part.folded}
+          onFold={onFold}
+          waits={!!place.waits}
+          online={online}
+          outdated={outdated}
+          weekStartsOn={weekStartsOn}
+          rows={shownRows}
+          send={send}
+          onEditing={editsInView}
+        />
+      ) : null;
     if (part.kind === "activity")
       return (
         <ActivitySection
@@ -620,7 +648,7 @@ export function DatabaseRowPage(props: Props) {
       header={header}
       draw={draw}
       text={text}
-      busy={!!editing || commenting}
+      busy={!!editing || commenting || inViews > 0}
       onChoose={(tab) => {
         leave();
         void model.rememberTab(selection, { id: tab.id, name: tab.name }).catch(() => undefined);

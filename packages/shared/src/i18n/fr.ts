@@ -4727,6 +4727,7 @@ export const fr: Messages = {
   "mobileActivity.asOf": "État du {date}. Il n’est peut-être plus à jour.",
   "mobileActivity.failed": "Impossible de charger l’activité.",
   "mobileActivity.needsConnection": "L’activité s’affichera ici dès qu’il y aura une connexion.",
+  "mobileView.sectionNeedsConnection": "La vue s’affichera ici dès qu’il y aura une connexion.",
   "mobileActivity.olderNeedsConnection": "Il faut une connexion pour voir ce qui est plus ancien.",
   "mobileActivity.showComment": "Afficher le commentaire",
   "mobileItem.notHere": "Pas sur cet iPad",

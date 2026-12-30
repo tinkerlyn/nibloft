@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ActivityPage } from "./activity.js";
-import { OPTION_COLORS, PROPERTY_TYPES, STATUS_GROUPS, type CellValue, type DatabaseProperty, type DatabaseRow, type DatabaseViewInfo, type RelatedRow } from "./databases.js";
+import { OPTION_COLORS, PROPERTY_TYPES, STATUS_GROUPS, type CellValue, type DatabaseProperty, type DatabaseRow, type DatabaseViewInfo, type RelatedRow, type ViewConfig } from "./databases.js";
 import type { EvaluationInput, EvaluationRelatedDatabase, EvaluationRow } from "./database-evaluation.js";
 import type { Locale } from "./i18n/index.js";
 import type { PageRole } from "./pages.js";
@@ -8,6 +8,7 @@ import { mobileCatalogClockSchema } from "./mobile-catalog.js";
 import type { PresentationState } from "./presentation.js";
 import { FOUND_ROWS } from "./relation-filter.js";
 import { CHANGE_EXECUTORS, CHANGE_SOURCES, ROW_CHANGE_KINDS } from "./row-events.js";
+import { VIEW_TYPES } from "./views.js";
 
 export const MOBILE_DATABASE_MAX_LIMIT = 500;
 export const mobileDatabaseCursorSchema = z.strictObject({
@@ -60,8 +61,11 @@ export const mobileDatabaseGroupsQuery = z.strictObject({
   databaseId: z.string().min(1).max(100),
   property: z.string().min(1).max(200),
   viewId: z.string().min(1).max(100).optional(),
+  /** The view is shown in a section of the page of a row, as in `mobileDatabaseSectionQuery`. */
+  page: z.string().min(1).max(100).optional(),
+  section: z.string().min(1).max(100).optional(),
   cursor: z.coerce.number().int().min(0).default(0),
-});
+}).refine(({ page, section }) => !!page === !!section);
 const groupId = z.string().min(1).max(100);
 export const mobileDatabaseGroupsSchema = z.object({
   rows: z.array(z.object({ id: groupId, title: z.string(), icon: z.string().nullable(), pageType: z.string(), key: z.string().max(200).optional() })),
@@ -70,6 +74,30 @@ export const mobileDatabaseGroupsSchema = z.object({
   writable: z.boolean(),
 });
 export type MobileDatabaseGroups = z.infer<typeof mobileDatabaseGroupsSchema>;
+
+/**
+ * The view that a section on the page of a row shows, for a device that has the rows of the database already: what
+ * `GET /api/databases/:id?page=…&section=…` answers the same account, without the rows. A view made for a section belongs to the
+ * database whose pages have it, and isn't among those that the copy of the shown database has.
+ */
+export const mobileDatabaseSectionQuery = z.strictObject({
+  databaseId: z.string().min(1).max(100),
+  page: z.string().min(1).max(100),
+  section: z.string().min(1).max(100),
+});
+export const mobileDatabaseSectionSchema = z.object({
+  /** Null: it was deleted. */
+  view: z
+    .object({
+      id: groupId,
+      name: z.string(),
+      type: z.enum(VIEW_TYPES),
+      config: z.custom<ViewConfig>((value) => !!value && typeof value === "object" && !Array.isArray(value)),
+      position: z.number(),
+    })
+    .nullable(),
+});
+export type MobileDatabaseSection = z.infer<typeof mobileDatabaseSectionSchema>;
 
 /**
  * The activity of a row, as `GET /api/pages/:id/activity` answers a browser and a device alike. A device reads the answer

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { NativeSegmented, type NativeMenuItem } from "../../modules/popover";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
@@ -17,9 +17,11 @@ type Props = {
   insert(id: string): void;
   moreMenu: string;
   showPanel(id: string): void;
+  /** In the place of the views, where there is one alone. */
+  lead?: ReactNode;
 };
 
-export function DatabaseToolbar({ info, scale, selectView, addView, rowChoices, disabledReason, insert, moreMenu, showPanel }: Props) {
+export function DatabaseToolbar({ info, scale, selectView, addView, rowChoices, disabledReason, insert, moreMenu, showPanel, lead }: Props) {
   const { scheme, t } = useAccountPresentation();
   const inset = usePageInsetStyle();
   const [row, setRow] = useState(0);
@@ -44,6 +46,7 @@ export function DatabaseToolbar({ info, scale, selectView, addView, rowChoices, 
   return (
     <View style={[styles.controls, inset, { borderColor: colors.separator[scheme] }]}>
       <View style={styles.row} onLayout={({ nativeEvent }) => setRow(nativeEvent.layout.width)}>
+        {lead && <View style={styles.views}>{lead}</View>}
         {!!views.length && (
           <View style={styles.views}>
             {segmented ? (

@@ -1,11 +1,13 @@
 // A database page with its table and its list as they are drawn, over a replica: where the rows are on the screen when one is
 // put elsewhere by hand, when another view is chosen, and when others change the rows above.
-import { act, Profiler } from "react";
+import { act, Profiler, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DatabasePage } from "../../src/database/DatabasePage";
+import { DatabasePage, DatabaseView } from "../../src/database/DatabasePage";
+import { databaseRowHeight } from "../../src/database/table/columns";
 import { liveTiming } from "../../src/database/model/live";
 import { optionChip } from "../../src/design/tokens";
 import type { DatabaseTransport } from "../../src/database/model";
+import { space } from "../../src/design/tokens";
 import type { MobileDatabaseFrame, ViewConfig } from "../../src/reuse/database";
 import { LINK_ROLES, type LinkRole } from "../../src/reuse/links";
 import { page } from "../downloads/fixtures";
@@ -14,7 +16,7 @@ import { nativeRoot, type Element } from "./native-tree";
 
 vi.setConfig({ testTimeout: 30_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
-const ui = vi.hoisted(() => ({ open: vi.fn(), alert: vi.fn() }));
+const ui = vi.hoisted(() => ({ open: vi.fn(), alert: vi.fn(), toolbar: vi.fn() }));
 const size = vi.hoisted(() => ({ width: 800, height: 500 }));
 vi.mock("react", async () => {
   const { createRequire } = await import("node:module");
@@ -93,14 +95,19 @@ vi.mock("../../src/database/table/DatabaseKeys", async () => {
   return { DatabaseKeys: View };
 });
 vi.mock("../../src/database/CopyNotice", () => ({ CopyNotice: () => null }));
-vi.mock("../../src/database/DatabaseToolbar", () => ({ DatabaseToolbar: () => null }));
+vi.mock("../../src/database/DatabaseToolbar", () => ({
+  DatabaseToolbar: ({ lead, ...props }: { lead?: ReactNode }) => {
+    ui.toolbar(props);
+    return lead ?? null;
+  },
+}));
 vi.mock("../../src/database/ProjectionAction", () => ({
   ProjectionAction: () => null,
   ProjectionStatus: () => null,
   useProjection: () => ({ message: "common.loading" }),
 }));
-vi.mock("../../src/database/schema/PropertySettings", () => ({ canEditProperties: () => false, PropertySettings: () => null }));
-vi.mock("../../src/database/view-config/ViewControls", () => ({ ViewControls: () => null }));
+vi.mock("../../src/database/schema/PropertySettings", () => ({ canEditProperties: () => true, PropertySettings: () => null }));
+vi.mock("../../src/database/view-config/ViewControls", async () => ({ ViewControls: (await import("./native-tree")).native("ViewControls") }));
 vi.mock("../../src/forms/admin/FormControls", () => ({ FormControls: () => null }));
 vi.mock("../../src/database/board/BoardView", () => ({ BoardView: () => null }));
 vi.mock("../../src/database/calendar/CalendarView", () => ({ CalendarView: () => null }));
@@ -137,7 +144,7 @@ async function open(views: Views, rows: Rows, properties = [title, team]) {
   ];
   const projection = fakeProjection(frames);
   const catalog = [{ ...page(selection.databaseId), kind: "database" as const, role: "full" as const }];
-  const d = await device({ ...projection.transport, supportsRowPlace: () => true } as DatabaseTransport, undefined, { catalog });
+  const d = await device({ ...projection.transport, supportsRowPlace: () => true } as DatabaseTransport, undefined, { catalog, viewCommands: true });
   cleanup.push(d.close);
   expect(await follow(d.model)).toBe("current");
   ui.open.mockResolvedValue(d.model);
@@ -177,13 +184,27 @@ async function open(views: Views, rows: Rows, properties = [title, team]) {
         }}
       >
         <DatabasePage
-          {...{ identity, ...selection, title: "Rows", online: false, weekStartsOn: 1, viewId, send }}
+          {...{ identity, ...selection, title: "Rows", online: false, weekStartsOn: 1, viewId, send, viewCommands: true }}
           selectView={vi.fn()}
           openRow={vi.fn()}
           inspectRow={vi.fn()}
           canEditRow={() => true}
         />
       </Profiler>,
+    );
+    await settle();
+  };
+  /** On the page of a row, whose pane is 1000 points high. */
+  const section = async (viewId: string) => {
+    await tree.render(
+      <DatabaseView
+        {...{ identity, ...selection, title: "Rows", online: false, weekStartsOn: 1, viewId, send, viewCommands: true, selection, model: d.model, failed: false }}
+        selectView={vi.fn()}
+        openRow={vi.fn()}
+        inspectRow={vi.fn()}
+        canEditRow={() => true}
+        section={inSection}
+      />,
     );
     await settle();
   };
@@ -197,7 +218,9 @@ async function open(views: Views, rows: Rows, properties = [title, team]) {
   return {
     ...d,
     projection,
+    tree,
     view,
+    section,
     settle,
     shown,
     texts: (text: string) => tree.container.all().filter((element) => element.kind === "Text" && element.text === text),
@@ -360,5 +383,45 @@ describe("where a view is scrolled to", () => {
     await s.menu(second!, "order:bottom");
     await s.settle();
     expect(s.shown().at(-1)).toBe(second);
+  });
+});
+
+const inSection = { at: { page: "web" }, paneHeight: async () => 1000, onEditing: () => () => undefined };
+
+describe("as a section on the page of a row", () => {
+  it.each(["table", "list"] as const)("a %s is as high as its rows, and has neither the title of its database nor anything to open", async (type) => {
+    const s = await open({ v: { type } }, many(3));
+    await s.section("v");
+    const all = s.tree.container.all();
+    expect(s.shown().filter(Boolean)).toHaveLength(3);
+    expect(all.filter(({ text }) => text === opened.title)).toEqual([]);
+    expect(all.filter(({ props }) => props.accessibilityLabel === "view.sectionFull")).toEqual([]);
+    const lines = type === "table" ? 4 : 3;
+    expect(all.some(({ kind, props }) => kind === "View" && props.style?.height === lines * databaseRowHeight(1) + space[1])).toBe(true);
+  });
+
+  it("offers nothing that would set up the view or its database, which the database's own page does", async () => {
+    const s = await open({ v: {} }, many(3));
+    const offered = () => {
+      const { addView, moreMenu } = ui.toolbar.mock.lastCall![0] as { addView?: unknown; moreMenu: string };
+      const controls = s.tree.container.all().some(({ kind }) => kind === "ViewControls");
+      return { controls, add: !!addView, menu: (JSON.parse(moreMenu) as { id: string }[]).map(({ id }) => id) };
+    };
+    await s.view("v");
+    expect(offered()).toMatchObject({ controls: true, add: true, menu: expect.arrayContaining(["settings", "create", "properties", "tasks"]) });
+    await s.section("v");
+    expect(offered()).toEqual({ controls: false, add: false, menu: [] });
+  });
+
+  it("is of limited height with many rows, opens in full to what the page leaves, and closes again", async () => {
+    const s = await open({ v: {} }, many(40));
+    await s.section("v");
+    const heights = () => s.tree.container.all().flatMap(({ props }) => ([448, 872].includes(props.style?.height) ? [props.style.height] : []));
+    const press = (label: string) => act(async () => s.tree.container.all().find(({ props }) => props.accessibilityLabel === label)!.props.onPress());
+    expect(heights()).toEqual([448]);
+    await press("view.sectionFull");
+    expect(heights()).toEqual([872]);
+    await press("view.sectionLess");
+    expect(heights()).toEqual([448]);
   });
 });

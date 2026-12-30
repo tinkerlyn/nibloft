@@ -59,6 +59,7 @@ import { readFilterRows, RowSearch } from "./filterRows";
 import { findKeyedItems, readLinkedItems, readRowNames, type FoundItem, type LinkedItem, type RowName } from "./linkedItems";
 import { Numbering } from "./numbering";
 import { RowActivity } from "./rowActivity";
+import { SectionViews } from "./sectionViews";
 import { PeopleDirectories } from "./people";
 import { readRelationChoices, type RelationQuery } from "./relationChoices";
 import { selectionKey } from "./selection";
@@ -67,7 +68,7 @@ import type { CellEdits, DatabaseSchema, DatabaseSelection, DatabaseTransport, R
 import { DatabaseView, type RowTitle, type ViewOptions } from "./view";
 
 export type { DatabaseSelection, DatabaseTransport, ViewChange, ViewInfo, ViewRow, ViewWindow, CellMark, RelatedRowDraft, RowBlockers, RowArrangement, RowCreate, CellEdits } from "./types";
-export type { ViewOptions, ViewWork } from "./view";
+export type { ShownAt, ViewOptions, ViewWork } from "./view";
 export type { CopyState, CopyStop } from "./copyState";
 export { LinkRefused } from "./links";
 export type { FoundItem, LinkedItem, RowName } from "./linkedItems";
@@ -179,6 +180,8 @@ export class DatabaseModel {
   readonly relatedGroups: RelatedGroupAnswers;
   /** Who changed what in a row, from the server. */
   readonly activity: RowActivity;
+  /** The views that sections on the pages of rows show. */
+  readonly sectionViews: SectionViews;
   /** The server's rows of related databases that aren't all on this iPad, for the filter menu. */
   readonly rowSearch: RowSearch;
   /** "Number per project" of an ID column, which only the server can set up. */
@@ -212,6 +215,7 @@ export class DatabaseModel {
     this.memberships = new ViewMemberships(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
     this.relatedGroups = new RelatedGroupAnswers(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
     this.activity = new RowActivity(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
+    this.sectionViews = new SectionViews(replica, dependencies.transport, this.canRead);
     this.live = new LiveCopies({
       ready: () => this.canRead() && (dependencies.refreshWhileOnline?.() ?? true),
       ask: async (selection, controller, allowed) => {

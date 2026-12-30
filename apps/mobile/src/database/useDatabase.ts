@@ -38,11 +38,11 @@ export function useViewport(model: DatabaseModel | undefined, selection: Databas
   const viewport = opened && opened.model === model && opened.selection === selection ? opened.viewport : undefined;
   const current = useRef<{ model: DatabaseModel; selection: DatabaseSelection; viewport: Viewport } | undefined>(undefined);
   const viewRef = useRef<ReturnType<DatabaseModel["openView"]> | undefined>(undefined);
-  const { viewId, weekStartsOn, folded } = options;
+  const { viewId, weekStartsOn, folded, section } = options;
   // Keep the store and its last authorized window while a different saved view opens.
   useEffect(() => {
     if (!model) return;
-    const view = model.openView(selection, { viewId, weekStartsOn, fallbackToFirst: true });
+    const view = model.openView(selection, { viewId, weekStartsOn, section, fallbackToFirst: !section });
     viewRef.current = view;
     const previous = current.current;
     if (previous?.model === model && previous.selection === selection) previous.viewport.replace(view);
@@ -55,10 +55,10 @@ export function useViewport(model: DatabaseModel | undefined, selection: Databas
     return () => {
       view.close();
     };
-  }, [model, selection, viewId, weekStartsOn]);
+  }, [model, selection, viewId, weekStartsOn, section]);
   useEffect(() => {
     if (folded) viewRef.current?.setFolded(folded);
-  }, [folded, model, selection, viewId, weekStartsOn]);
+  }, [folded, model, selection, viewId, weekStartsOn, section]);
   useEffect(
     () => () => {
       current.current?.viewport.close();

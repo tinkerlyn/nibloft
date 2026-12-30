@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectionError } from "../../src/connection/errors";
 import type { DatabaseTransport } from "../../src/database/model";
 import { ActivityFeed } from "../../src/database/model/rowActivity";
-import { purgeDatabasePage } from "../../src/database/model/purge";
+import { clearDatabaseProjections, clearSelection, purgeDatabasePage } from "../../src/database/model/purge";
+import { selectionKey } from "../../src/database/model/selection";
 import type { ActivityEntry, ActivityFilter, ActivityPage } from "../../src/reuse/activity";
 import { mobileDatabaseFrameKey } from "../../src/reuse/database";
 import { purgeReplicaDerivedData } from "../../src/storage/base/purge";
@@ -280,6 +281,15 @@ describe("what is kept goes", () => {
     expect(await again.kept()).toEqual([]);
   });
 
+  it("when the copy the row is in is cleared, or all of them are", async () => {
+    const w = await loaded();
+    await w.replica.write((tx) => clearSelection(tx, selectionKey(selection)));
+    expect(await w.kept()).toEqual([]);
+    const again = await loaded();
+    await again.replica.write((tx) => clearDatabaseProjections(tx));
+    expect(await again.kept()).toEqual([]);
+  });
+
   it.each([403, 404])("when the server answers %i", async (status) => {
     const w = await loaded();
     w.answer(async () => {
@@ -305,5 +315,18 @@ describe("what is kept goes", () => {
     go();
     await w.until(() => expect(feed.getSnapshot().loading).toBe(false));
     expect([await w.kept(), feed.getSnapshot().list]).toEqual([[], undefined]);
+  });
+
+  it("nor what comes for one that was cleared and is there again", async () => {
+    const w = await world({ one: [changed("a")] });
+    let go!: () => void;
+    w.answer(() => new Promise<void>((done) => (go = done)));
+    const loading = w.model.activity.load(selection, "one", { filter: "all" }, new AbortController().signal);
+    await w.until(() => expect(w.asked).toHaveLength(1));
+    await w.replica.write((tx) => clearSelection(tx, selectionKey(selection)));
+    await w.refresh();
+    w.answer(undefined);
+    go();
+    expect([await loading, await w.kept()]).toEqual([undefined, []]);
   });
 });

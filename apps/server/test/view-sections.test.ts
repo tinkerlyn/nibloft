@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
-import type { DatabaseData, DatabaseProperty } from "@nibloft/shared";
+import { mobileDatabaseSectionSchema, type DatabaseData, type DatabaseProperty } from "@nibloft/shared";
 import type { PresentationDocument, PresentationSection, PresentationState, ViewSection } from "@nibloft/shared/presentation";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { purgeOrphanViews } from "../src/databases.js";
 import { databasePresentations, databaseProperties, databaseViews } from "../src/db/schema.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
 /** A view of a database as a section of the pages of another one's rows: the items of a project on the project's page. */
 
@@ -439,4 +440,101 @@ it("is never on a public page", async () => {
     expect(statusCode).toBe(200);
     for (const name of ["Secret work", "Hidden items", "Fix the menu", items.id]) expect(body).not.toContain(name);
   }
+});
+
+describe("an iPad", () => {
+  /** What a device of the same person gets. */
+  const device = async (who: Client) => {
+    const anon = new Client(app);
+    const headers = bearer((await signInDevice(anon, who)).access_token);
+    return (path: string) => anon.request("GET", path, undefined, headers);
+  };
+  const asked = (page: string, section = "v", databaseId = items.id) =>
+    `/api/mobile/v1/database/section?${new URLSearchParams({ databaseId, page, section })}`;
+
+  it("gets the view the browser of the same person gets, and is refused in the same words", async () => {
+    const own = ok(await owned("own")).view.id;
+    const gone = ok(await owned("gone")).view.id;
+    ok(
+      await put(
+        boris,
+        doc(["one", [single("text"), view()], [view({ id: "own", viewId: own }), view({ id: "gone", viewId: gone }), view({ id: "all", within: undefined })]]),
+      ),
+    );
+    app.db.delete(databaseViews).where(eq(databaseViews.id, gone)).run();
+    const vera = await person("Vera");
+    await share(items.id, vera, "viewer");
+    // One project and all items.
+    const gil = await person("Gil");
+    await share(items.id, gil, "viewer");
+    await share(web, gil, "viewer");
+    const stranger = await person("Sam");
+    const loose = await boris.createPage(space, "Loose");
+    const answers: string[] = [];
+    for (const [who, pages] of [
+      [boris, [web, shop]],
+      [alice, []],
+      [eve, []],
+      [vera, []],
+      [gil, [web]],
+      [stranger, []],
+    ] as const) {
+      const on = await device(who);
+      for (const page of [web, shop, loose, randomUUID()])
+        for (const section of ["v", "own", "gone", "all", "text", "nothing"]) {
+          const [here, there] = [await on(asked(page, section)), await shown(who, page, section)];
+          expect(here.statusCode, `${page} ${section}`).toBe(there.statusCode);
+          expect(here.statusCode === 200).toBe(pages.some((one) => one === page) && !["text", "nothing"].includes(section));
+          if (here.statusCode !== 200) {
+            expect(here.body).toBe(there.body);
+            continue;
+          }
+          const { database } = there.json() as { database: DatabaseData };
+          const answer = mobileDatabaseSectionSchema.parse(here.json());
+          expect(answer).toEqual(here.json());
+          expect(answer).toEqual({ view: database.views[0] ?? null });
+          answers.push(section);
+        }
+      expect((await on(asked(web, "v", projects.id))).statusCode).toBe(404);
+      expect((await on(asked(web, "v", randomUUID()))).statusCode).toBe(404);
+    }
+    expect(answers).toHaveLength(12);
+    expect(ok(await new Client(app).get("/api/mobile/discovery")).operations.database.sections).toBe(true);
+  });
+
+  it("is given the groups of a view made for the section, on that page alone", async () => {
+    const own = ok(await owned("v")).view.id;
+    ok(await boris.patch(`/api/databases/${items.id}/views/${own}`, { config: { groupBy: project.id } }));
+    ok(await put(boris, doc(["t", [single("text"), view({ viewId: own })]])));
+    const gil = await person("Gil");
+    await share(items.id, gil, "viewer");
+    await share(web, gil, "viewer");
+    const ask = { property: project.id, viewId: own };
+    for (const [who, page, status] of [
+      [boris, web, 200],
+      [gil, web, 200],
+      [gil, shop, 404],
+      [alice, web, 404],
+    ] as const) {
+      const query = { ...ask, page, section: "v" };
+      const here = await (await device(who))(`/api/mobile/v1/database/groups?${new URLSearchParams({ databaseId: items.id, ...query })}`);
+      const there = await who.get(`/api/databases/${items.id}/groups?${new URLSearchParams(query)}`);
+      expect([here.statusCode, here.body]).toEqual([status, there.body]);
+    }
+    const half = await (await device(boris))(`/api/mobile/v1/database/groups?${new URLSearchParams({ databaseId: items.id, ...ask, page: web })}`);
+    expect(half.statusCode).toBe(400);
+  });
+
+  it("asks at most 120 times a minute", async () => {
+    ok(await put(boris, doc(["t", [single("text"), view()]])));
+    const on = await device(boris);
+    vi.useFakeTimers({ toFake: ["Date"], now: Math.ceil(Date.now() / 60_000) * 60_000 });
+    try {
+      const statuses: number[] = [];
+      for (let i = 0; i < 121; i++) statuses.push((await on(asked(web))).statusCode);
+      expect([new Set(statuses.slice(0, 120)), statuses[120]]).toEqual([new Set([200]), 429]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -436,7 +436,11 @@ screen: which tabs are offered, what stands on each and where. `DatabaseRowPage`
   tab and the folds. The activity (`ActivitySection.tsx`, `model/rowActivity.ts`) is loaded that way, and again when the row's
   copy or its comments change; nothing asks at intervals. The last list is kept for the time without a connection, with a
   sentence that says how old it is. A comment in it opens in the comments on the page, or beside the page (`discussion/asked.ts`).
-- *A new arrangement* waits while a property is edited, a comment written or an item linked. Whoever types in the text goes along with
+- *A view of a database* (`page/ViewSection.tsx`) is `DatabaseView`, the one of the database's own page, in its section mode: without title and
+  settings, and as high as its rows, 448 points at most, or what the page leaves in full. Its rows are those of the one copy
+  of that database. `ViewOptions.section` (`ShownAt` in `model/view.ts`) names the page and the relation, and the shared
+  `prepareView` keeps the rows to it. `model/sectionViews.ts` finds the view, or asks for one that was made for the section.
+- *A new arrangement* waits while a property is edited, here or in a view, a comment written or an item linked. Whoever types in the text goes along with
   it to its new tab.
 - *A new kind of section* needs its name in `DrawnKind` and a part in `ItemPart` (`contents.ts`), and a case in `draw`
   (`DatabaseRowPage.tsx`). Until then it is skipped, and a tab with nothing else isn't offered.

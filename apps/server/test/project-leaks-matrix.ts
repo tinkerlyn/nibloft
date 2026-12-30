@@ -83,7 +83,7 @@ export const matrix: Line[] = [
     place: "The database with its rows",
     expected: { ...hidden, points: "cell without it", moved: "no", ended: 404, counts: "the tag of the answer: readable only" },
     pending: "C28.3",
-    routes: ["GET /api/databases/:id"],
+    routes: ["GET /api/databases/:id", "GET /api/mobile/v1/database/section"],
   },
   {
     place: "The same for S, and for a row shared alone elsewhere",

@@ -1,5 +1,9 @@
-import { hitTarget } from "../../design/tokens";
+import { hitTarget, space, typography } from "../../design/tokens";
 import { orderedColumns, type DatabaseProperty, type ViewColumn } from "../../reuse/database";
+
+/** Of a line in a table or list, by the size of the text. */
+export const databaseRowHeight = (scale: number) =>
+  Math.max(hitTarget.min, Math.ceil(typography.contentBody.size * scale * (scale >= 1.6 ? 2.35 : 1.45) + space[3]));
 
 /** The grip that a row is dragged by. */
 export const gripWidth = 24;

@@ -49,6 +49,7 @@ vi.mock("../../src/database/ProjectionAction", () => ({
   useProjection: () => ({ message: "common.loading" }),
 }));
 vi.mock("../../src/database/page/BacklinksSection", () => ({ BacklinksSection: "Backlinks" }));
+vi.mock("../../src/database/page/ViewSection", () => ({ ViewSection: "ShownView" }));
 vi.mock("../../src/database/page/ItemCover", () => ({ ItemCover: "Cover" }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({
   useAccountPresentation: () => ({ scheme: "light", locale: "en", t: (key: Parameters<typeof tIn>[1]) => tIn("en", key) }),

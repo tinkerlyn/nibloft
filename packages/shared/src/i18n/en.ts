@@ -4675,6 +4675,7 @@ export const en = {
   "mobileActivity.asOf": "As of {date}. This may be out of date.",
   "mobileActivity.failed": "The activity couldn’t be loaded.",
   "mobileActivity.needsConnection": "The activity shows here once there is a connection.",
+  "mobileView.sectionNeedsConnection": "The view shows here once there is a connection.",
   "mobileActivity.olderNeedsConnection": "Older entries need a connection.",
   "mobileActivity.showComment": "Show the comment",
   "mobileItem.notHere": "Not on this iPad",

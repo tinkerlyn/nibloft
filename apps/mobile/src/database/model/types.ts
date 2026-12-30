@@ -1,6 +1,6 @@
 import type { ActivityFilter, ActivityPage } from "../../reuse/activity";
 import type { MobileCommandTarget } from "../../reuse/contracts";
-import type { FilterKind, MobileDatabaseGroups, MobileDatabaseMembership, MobileDatabasePeople, MobileDatabaseRows, PropertyType } from "../../reuse/database";
+import type { FilterKind, MobileDatabaseGroups, MobileDatabaseMembership, MobileDatabasePeople, MobileDatabaseRows, MobileDatabaseSection, PropertyType } from "../../reuse/database";
 import type { PresentationDocument, PresentationPreview } from "../../reuse/presentation";
 import type { LinkGroup, SetStructure } from "../../reuse/links";
 import type { SectionFolds } from "../presentation/folds";
@@ -61,7 +61,10 @@ export type DatabaseTransport = {
   rows?(databaseId: string, text: string, session: string, signal?: AbortSignal): Promise<MobileDatabaseRows>;
   /** The server advertises `operations.database.groups`: the rows of a related database a board has columns for. */
   supportsGroups?(): boolean;
-  groups?(ask: { databaseId: string; property: string; viewId: string; cursor?: string }, session: string, signal?: AbortSignal): Promise<MobileDatabaseGroups>;
+  groups?(ask: { databaseId: string; property: string; viewId: string; cursor?: string; page?: string; section?: string }, session: string, signal?: AbortSignal): Promise<MobileDatabaseGroups>;
+  /** The server advertises `operations.database.sections`: the view that a section on the page of a row shows. */
+  supportsSections?(): boolean;
+  section?(ask: { databaseId: string; page: string; section: string }, session: string, signal?: AbortSignal): Promise<MobileDatabaseSection>;
   /** The server advertises `operations.database.activity`: who changed what in a row, as the browser of the same person gets it. */
   supportsActivity?(): boolean;
   activity?(ask: { rowId: string; filter: ActivityFilter; cursor: string | null }, session: string, signal?: AbortSignal): Promise<ActivityPage>;
@@ -127,6 +130,8 @@ export type ViewGroup = { key: string; label: string; count: number; related?: R
 export type ViewSummary = { value: CalcResult | null; partial: boolean };
 export type ViewInfo = {
   schema: DatabaseSchema;
+  /** Shown in a section of this page. `within`: the relation in which its rows name the page. */
+  shownAt?: { page: string; within?: string };
   view: DatabaseViewInfo | null;
   views: readonly DatabaseViewInfo[];
   /**
