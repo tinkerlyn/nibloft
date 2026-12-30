@@ -91,9 +91,9 @@ vi.mock("../../modules/popover", () => ({
 vi.mock("react-native", () => ({
   StyleSheet: { create: (rules: object) => rules, hairlineWidth: 1 },
   useWindowDimensions: () => ({ fontScale: 1 }),
-  View: ({ children, onLayout, style }: { children: ReactNode; onLayout?: () => void; style?: { flex?: number; flexGrow?: number } }) => {
+  View: ({ children, onLayout, style }: { children: ReactNode; onLayout?: () => void; style?: { flex?: number; flexWrap?: string } }) => {
     if (onLayout && style?.flex === 1) ui.resize(onLayout);
-    if (onLayout && style?.flexGrow === 1) ui.resizePicker(onLayout);
+    if (onLayout && style?.flexWrap === "wrap") ui.resizePicker(onLayout);
     return children;
   },
   Text: () => null,

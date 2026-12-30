@@ -5,7 +5,8 @@ import type { NotSent, PageFrame, PropertyCommand } from "../../sync/types";
 import { offerNames } from "../offers";
 import { canWriteProperties } from "./choices";
 import { severalEntriesLines, typeLabel } from "./labels";
-import { cellsChanged, refusedProperty, severalEntries } from "./definition";
+import { heldReason } from "../refusals";
+import { cellsChanged, isPropertyConflict, refusedProperty, severalEntries } from "./definition";
 import { optionName } from "./options";
 
 type Column = Partial<Pick<DatabaseProperty, "name" | "type" | "config">>;
@@ -37,7 +38,7 @@ function summary({ name, type, config }: Column, offers: NotSent["offers"], t: T
 }
 
 export function describePropertyFailure(record: NotSent, command: PropertyCommand, source: PageFrame | undefined, t: Translate) {
-  const { values, reason, outcome, propertyName } = record;
+  const { reason, outcome, propertyName } = record;
   const several = severalEntries(record);
   const current = source ? asColumn(refusedProperty(record)) : undefined;
   const payload = command.type === "property.create" || command.type === "property.update" ? command.payload : undefined;
@@ -52,24 +53,18 @@ export function describePropertyFailure(record: NotSent, command: PropertyComman
     "properties.reorder": "mobileProperty.reorder",
   } as const;
   const key = action[command.type];
-  const isPresent = command.type === "properties.reorder" ? values.order?.current !== undefined : !!current;
-  const conflicted = command.type !== "property.create" && reason === "conflicted" && isPresent && canWriteProperties(source);
-  const message =
-    outcome?.outcome === "refused" && outcome.reason === "validation"
-      ? outcome.message
-      : t(
-          reason === "conflicted"
-            ? cellsChanged(record)
-              ? "mobileProperty.cellsChanged"
-              : "mobileProperty.conflict"
-            : reason === "locked" || (reason === "access_changed" && source?.locked)
-              ? "error.pageLocked"
-              : reason === "clock_skew"
-                ? "mobileAccount.checkClock"
-                : reason === "dependency_failed"
-                  ? "mobileView.dependencyFailed"
-                  : "mobileSidebar.editFailed",
-        );
+  const conflict = command.type !== "property.create" && isPropertyConflict(reason);
+  const deleted = conflict && command.type !== "properties.reorder" && refusedProperty(record) === null;
+  const editable = canWriteProperties(source);
+  const conflicted = conflict && !deleted && editable;
+  const why = () => {
+    if (deleted) return "mobileProperty.deleted";
+    // Whose change it was no longer matters to someone who can't answer it.
+    if (conflict && !editable) return source?.locked ? "error.pageLocked" : "mobileSidebar.noPermission";
+    if (reason === "conflicted" && command.type !== "property.create") return cellsChanged(record) ? "mobileProperty.cellsChanged" : "mobileProperty.conflict";
+    return heldReason(reason, source?.locked);
+  };
+  const message = outcome?.outcome === "refused" && outcome.reason === "validation" ? outcome.message : t(why());
   return {
     title: source ? pageTitle(source, t) : t(button ? "button.form" : "common.untitled"),
     label: [key && !button && t(key), name].filter(Boolean).join(": ") || t(button ? "button.form" : "row.properties"),
@@ -84,7 +79,7 @@ export function describePropertyFailure(record: NotSent, command: PropertyComman
         ? undefined
         : current && summary(current, record.offers, t),
     message,
-    canRetry: reason === "clock_skew" || conflicted || (!!several && canWriteProperties(source)),
+    canRetry: reason === "clock_skew" || conflicted || (!!several && editable),
     copyLabel: button ? ("mobileForm.copy" as const) : ("common.copy" as const),
     copyText: button ? JSON.stringify(button.form, null, 2) : config && JSON.stringify({ name: payload?.name, config }, null, 2),
   };

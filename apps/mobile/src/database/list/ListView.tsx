@@ -18,6 +18,7 @@ import { rowMenu } from "../rowActions";
 import { tableColumns } from "../table/columns";
 import { RecyclingRows } from "../table/RecyclingRows";
 import type { RendererProps } from "../table/TableView";
+import { failureKey } from "../refusals";
 import { advancedCells } from "../cells/advanced/registry";
 
 export function ListView({ info, source, rows, range, anchor, onRange, groupFold, subItemFold, subItemFolded, rowActions, scale, configure }: RendererProps) {
@@ -190,7 +191,7 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
                             ? undefined
                             : () => {
                                 if (prop.type === "checkbox")
-                                  void rowActions.commit(id, prop, value !== true).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
+                                  void rowActions.commit(id, prop, value !== true).catch((error: unknown) => Alert.alert(t(failureKey(error))));
                                 else setEditing({ rowId: id, propertyId: prop.id });
                               }
                         }

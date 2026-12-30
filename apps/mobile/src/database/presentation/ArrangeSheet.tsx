@@ -30,10 +30,12 @@ import {
   type PresentationDocument,
   type ShowWhen,
 } from "../../reuse/presentation";
+import type { MessageKey } from "../../reuse/i18n";
 import { equalValue, type FieldValue } from "../../sync/editValues";
 import { nativePageId } from "../../sync/native";
 import type { Translate } from "../../sidebar/model";
 import type { DatabaseModel } from "../model";
+import { failureKey } from "../refusals";
 import { Action, Field, Note, SettingsGroup, SettingsRow, SwitchRow, ValueButton, type Choice } from "../view-config/controls";
 import type { Arrangement } from "./arrangement";
 import { ArrangeList } from "./ArrangeList";
@@ -117,7 +119,7 @@ function Editor({ model, databaseId, online, send, close, heldId, arrangement }:
   const [screen, setScreen] = useState<Screen>(heldId ? { kind: "review" } : list);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<MessageKey>();
   // Rows chosen here, by their titles: the copy names them only once the server has this.
   const [chosen, setChosen] = useState<Record<string, RelatedRow>>({});
   const names: Names = useMemo(
@@ -149,7 +151,7 @@ function Editor({ model, databaseId, online, send, close, heldId, arrangement }:
 
   const save = async (document: PresentationDocument | null, from = base) => {
     setBusy(true);
-    setFailed(false);
+    setFailed(undefined);
     const write = () => model.changePresentation(databaseId, from, document && onTopOf(document, from, properties), heldId, chosen);
     try {
       try {
@@ -164,7 +166,7 @@ function Editor({ model, databaseId, online, send, close, heldId, arrangement }:
       close();
     } catch (error) {
       // Somebody was faster: theirs is read by now, and the choice stands below.
-      if (!(error instanceof PresentationChanged)) setFailed(true);
+      if (!(error instanceof PresentationChanged)) setFailed(online ? failureKey(error) : "mobileProperty.refresh");
       setBusy(false);
     }
   };
@@ -266,7 +268,7 @@ function Editor({ model, databaseId, online, send, close, heldId, arrangement }:
   const apply = t("arrange.apply", { count });
 
   const effectLines = inList ? effectsText(effects, draft, names, t) : [];
-  const notes = shown.kind !== "review" && (!editable || (changed && dirty) || problem || repair || failed || effectLines.length > 0) && (
+  const notes = shown.kind !== "review" && (!editable || (changed && dirty) || problem || repair || !!failed || effectLines.length > 0) && (
     <View style={[own.notes, { borderColor: colors.separator[scheme] }]}>
       {!editable && <Note alert>{t("mobileArrange.unavailable")}</Note>}
       {changed && dirty && (
@@ -280,7 +282,7 @@ function Editor({ model, databaseId, online, send, close, heldId, arrangement }:
       )}
       {problem && <Note alert={problem === "arrange.tooLarge"}>{t(problem)}</Note>}
       {!problem && repair && <Note>{t("mobileArrange.repair")}</Note>}
-      {failed && <Note alert>{t(online ? "mobileSidebar.editFailed" : "mobileProperty.refresh")}</Note>}
+      {failed && <Note alert>{t(failed)}</Note>}
       {effectLines.length > 0 && (
         <ScrollView style={own.effects} accessibilityLiveRegion="polite">
           {effectLines.map((line) => (
@@ -429,7 +431,7 @@ function Editor({ model, databaseId, online, send, close, heldId, arrangement }:
               keep={() => void giveUp()}
             />
           )}
-          {shown.kind === "review" && failed && <Note alert>{t(online ? "mobileSidebar.editFailed" : "mobileProperty.refresh")}</Note>}
+          {shown.kind === "review" && failed && <Note alert>{t(failed)}</Note>}
           {shown.kind === "property" && (
             <>
               <MoveKeys move={(by) => moveTo(stepped(shown, by), shown)} />

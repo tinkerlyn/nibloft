@@ -49,7 +49,8 @@ function* wholeCopy(tx: ReadTransaction, source: ProjectionState, databaseId: st
   return { withdrawn: !!state?.fence };
 }
 
-function* wholeRows(tx: ReadTransaction, state: ProjectionState, databaseId: string, account: string): Task<Omit<FilterRows, "complete"> | undefined> {
+/** The rows of a database that is all on this iPad, in its order, as changed here. */
+export function* wholeRows(tx: ReadTransaction, state: ProjectionState, databaseId: string, account: string): Task<Omit<FilterRows, "complete"> | undefined> {
   const [schema] = yield* frameBodies(tx, state.key, ["schema"]);
   if (schema?.type !== "schema") return;
   const numbered = idColumn(schema.properties);
@@ -112,7 +113,7 @@ export function* changedRows(
 }
 
 /** The rows of the related database that this copy names, in cells and in filters. */
-function* namedRows(tx: ReadTransaction, source: ProjectionState, databaseId: string): Task<Omit<FilterRows, "complete">> {
+export function* namedRows(tx: ReadTransaction, source: ProjectionState, databaseId: string): Task<Omit<FilterRows, "complete">> {
   const related = yield* tx.all<{ body: string }>(
     "SELECT body FROM database_frames WHERE selection = ? AND kind IN ('relatedRow', 'relatedSchema') AND source = ?",
     [source.key, databaseId],

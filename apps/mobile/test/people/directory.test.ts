@@ -134,8 +134,8 @@ describe("Changes not sent", () => {
   it("names the row and the person property and says why the server refused the person", () => {
     const shown = describeDatabaseFailure(failure(person), undefined, t);
     expect(shown).toMatchObject({ title: "Shared row", label: "Owner", message: tIn("en", "mobileDatabase.personUnavailable") });
-    expect(describeDatabaseFailure(failure(text), undefined, t)?.message).toBe(tIn("en", "mobileSidebar.editFailed"));
-    expect(describeDatabaseFailure(failure(person, false), undefined, t)?.message).toBe(tIn("en", "mobileSidebar.editFailed"));
+    expect(describeDatabaseFailure(failure(text), undefined, t)?.message).toBe(tIn("en", "mobileSidebar.notAccepted"));
+    expect(describeDatabaseFailure(failure(person, false), undefined, t)?.message).toBe(tIn("en", "mobileSidebar.notAccepted"));
   });
 });
 

@@ -40,6 +40,7 @@ import { RecyclingRows } from "../table/RecyclingRows";
 import type { RendererProps } from "../table/TableView";
 import type { Slot, WindowRow } from "../table/window";
 import { timelineArrows, type BarSpot, type TimelineArrow } from "./arrows";
+import { failureKey } from "../refusals";
 import { barBox, RESIZABLE_BAR, timelineLayout, WIDE_BAR } from "./layout";
 
 type Props = RendererProps & {
@@ -96,7 +97,7 @@ function Timeline({
   const scale: TimelineScale = configure ? (config.timelineScale ?? "week") : localScale;
   const setScale = (next: TimelineScale) => {
     if (next === scale) return;
-    if (configure) void configure({ timelineScale: next }).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
+    if (configure) void configure({ timelineScale: next }).catch((error: unknown) => Alert.alert(t(failureKey(error))));
     else setLocalScale(next);
   };
   const metrics = timelineLayout(width, scale, fontScale);
@@ -127,7 +128,7 @@ function Timeline({
     void rowActions
       .commit(rowId, prop, next)
       .then(() => AccessibilityInfo.announceForAccessibility(t("mobileTimeline.moved", { title, dates: datesText(next) })))
-      .catch(() => Alert.alert(t("mobileSidebar.editFailed")));
+      .catch((error: unknown) => Alert.alert(t(failureKey(error))));
   };
   /** Dates in full for VoiceOver ("Monday, December 14, 2026"), shorter on screen ("Dec 14, 2026"). */
   const datesText = (value: DateValue | null | undefined, spoken = true) => {
@@ -243,7 +244,7 @@ function Timeline({
                   deps.blockedBy,
                   waits.filter((w) => w !== other),
                 )
-                .catch(() => Alert.alert(t("mobileSidebar.editFailed"))),
+                .catch((error: unknown) => Alert.alert(t(failureKey(error)))),
           });
       }
     }

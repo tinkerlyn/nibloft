@@ -17,11 +17,22 @@ import { ConnectionError } from "../../connection/errors";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../../storage";
 import type { SyncEngine } from "../../sync/engine";
 import { equalValue, type FieldValue } from "../../sync/editValues";
-import type { Entry } from "../../sync/outbox";
+import { reviewed, type Entry } from "../../sync/outbox";
 import type { CommandDraft, LocalEffect, NotSent, PageFrame, RowCommandWrite } from "../../sync/types";
 import { visibleReceiptTarget } from "../../sync/view";
 import { canConfigureProperties, canWriteProperties, readPropertyChoices } from "../schema/choices";
-import { isPropertyCommand, maxProperties, parsePropertyInput, propertyDefinition, PropertyEditError, refusedProperty, severalEntries } from "../schema/definition";
+import { EditRefused } from "../refusals";
+import {
+  isPropertyCommand,
+  isPropertyConflict,
+  maxProperties,
+  parsePropertyInput,
+  PropertyChangedAgain,
+  propertyDefinition,
+  PropertyEditError,
+  refusedProperty,
+  severalEntries,
+} from "../schema/definition";
 import { newOption, rebasedConfig } from "../schema/options";
 import { projectColumns, propertyEntries, shownSchema, type ProjectedProperty } from "../schema/projection";
 import { readOfferNames } from "../schema/offerNames";
@@ -90,13 +101,14 @@ function cleanValues(properties: DatabaseProperty[], input: CellEdits, changes: 
   const values: CellEdits = {};
   for (const [id, value] of Object.entries(input)) {
     const prop: ProjectedProperty | undefined = properties.find((p) => p.id === id);
-    if (!prop || prop.pending || COMPUTED_TYPES.includes(prop.type)) throw new Error("This property cannot be edited.");
+    if (!prop || prop.pending || COMPUTED_TYPES.includes(prop.type))
+      throw new EditRefused("mobileDatabase.propertyReadOnly", "This property cannot be edited.");
     const parsed = changes[id] && prop.type === "relation" ? linkEntries(value) : valueSchema(prop.type).parse(value);
     if ((prop.type === "select" || prop.type === "status") && parsed !== null && !prop.config.options?.some((option) => option.id === parsed)) {
-      throw new Error("This option is no longer available.");
+      throw new EditRefused("mobileDatabase.optionGone", "This option is no longer available.");
     }
     if (prop.type === "multi_select" && Array.isArray(parsed) && parsed.some((value) => !prop.config.options?.some((option) => option.id === value))) {
-      throw new Error("This option is no longer available.");
+      throw new EditRefused("mobileDatabase.optionGone", "This option is no longer available.");
     }
     values[id] =
       (parsed === "" && prop.type !== "title") || (Array.isArray(parsed) && !parsed.length)
@@ -232,7 +244,7 @@ export class DatabaseModel {
       const frames = yield* frameBodies(tx, state.key, ["schema", frameKey("row", rowId)]);
       const schema = frames.find((entry) => entry.type === "schema");
       const current = schema && (yield* readRowProperties(tx, schema, rowId));
-      if (!current?.canChange || current.workspaceId !== workspaceId) throw new Error("The database access changed.");
+      if (!current?.canChange || current.workspaceId !== workspaceId) throw new EditRefused("mobileDatabase.changedMeanwhile", "The database access changed.");
       if (!frames.some((frame) => frame.type === "row")) {
         const overlays = yield* rowCommands(tx, selection.databaseId, state, [rowId]);
         if (!rowCreates(overlays).length) throw new Error("The row is unavailable.");
@@ -647,6 +659,7 @@ export class DatabaseModel {
       if (!(error instanceof PropertyEditError)) throw error;
       const keys = {
         unavailable: "mobileForm.unavailable", changed: "mobileForm.changed", base: "mobileForm.refresh", waiting: "mobileForm.refresh", limit: "mobileForm.limit",
+        related: "mobileProperty.relatedGone", deleted: "mobileProperty.deleted",
       } as const;
       throw new FormError(keys[error.reason]);
     }
@@ -764,19 +777,24 @@ export class DatabaseModel {
     return option.id;
   }
 
-  /** Applies a refused change again, on top of the column as it is now and as the person has just seen it. */
+  /**
+   * Applies a refused change again, on top of the column as it is now and as the person has just seen it. If it isn't what they
+   * saw, nothing is changed: the record keeps the column as it is now, and `PropertyChangedAgain` brings it for another choice.
+   */
   async replacePropertyFailure(record: NotSent) {
     const { command, values } = record;
     // Refused with the rows that have several: the answer is to keep the first entry in each.
     const several = command.type === "property.setMeaning" && !!severalEntries(record);
-    if (!isPropertyCommand(command) || command.type === "property.create" || (record.reason !== "conflicted" && !several)) {
-      throw new Error("Review the current property before submitting.");
+    if (!isPropertyCommand(command) || command.type === "property.create" || (!isPropertyConflict(record.reason) && !several)) {
+      throw new EditRefused("mobileSidebar.notAccepted", "Review the current property before submitting.");
     }
     const selection = { databaseId: command.type === "properties.reorder" ? command.payload.id : command.payload.databaseId };
     const release = await this.retainForViewing(selection);
     try {
-      if ((await this.refreshForViewing(selection)) !== "current") throw new Error("The property is unavailable.");
-      const properties = (await this.replica.readSnapshot((tx) => this.schemaSource(tx, selection)))?.schema.properties ?? [];
+      if ((await this.refreshForViewing(selection)) !== "current") throw new PropertyEditError("unavailable", "The property is unavailable.");
+      const source = await this.replica.readSnapshot((tx) => this.schemaSource(tx, selection));
+      if (!source) throw new PropertyEditError("unavailable", "This database does not permit property changes.");
+      const { properties } = source.schema;
       if (command.type === "properties.reorder") {
         const wanted = command.payload.propertyIds.filter((id) => properties.some((property) => property.id === id));
         const order = [...wanted, ...properties.flatMap(({ id }) => (wanted.includes(id) ? [] : [id]))];
@@ -789,7 +807,14 @@ export class DatabaseModel {
         await this.dependencies.sync.discardNotSent?.(command.id);
         return;
       }
-      if (!expected || (!several && !equalValue(propertyDefinition(expected) as FieldValue, refusedProperty(record)))) throw new Error("The property changed again.");
+      const present = expected ? (propertyDefinition(expected) as FieldValue) : null;
+      if (!expected || (!several && !equalValue(present, refusedProperty(record)))) {
+        await this.replica.write(function* (tx) {
+          yield* reviewed(tx, command.id, { property: present });
+        });
+        if (!expected) throw new PropertyEditError("deleted", "The property was deleted.");
+        throw new PropertyChangedAgain({ ...record, values: { ...record.values, property: { ...record.values.property!, current: present } } });
+      }
       let action: PropertyAction;
       if (command.type === "property.delete") action = { kind: "delete", expected };
       else if (command.type === "property.setMeaning") action = { kind: "meaning", expected, change: { single: command.payload.single, keep: several ? "first" : command.payload.keep } };
@@ -818,7 +843,7 @@ export class DatabaseModel {
 
   changeView(selection: DatabaseSelection, action: ViewAction, supersedes?: string) {
     const { sync } = this.dependencies;
-    if (!sync.enqueueViews) throw new Error("View commands are unavailable.");
+    if (!sync.enqueueViews) throw new EditRefused("mobileView.unavailable", "View commands are unavailable.");
     return writeView(sync.enqueueViews.bind(sync), selection, action, this.viewCommandsAvailable, supersedes);
   }
 
@@ -862,7 +887,8 @@ export class DatabaseModel {
   async reapplyView(id: string) {
     const { sync } = this.dependencies;
     const item = (await sync.readNotSent()).find(({ command }) => command.id === id);
-    if (!item || !isViewCommand(item.command) || !sync.discardNotSent) throw new Error("The edit is no longer available for review.");
+    if (!item || !isViewCommand(item.command) || !sync.discardNotSent)
+      throw new EditRefused("mobileSidebar.heldGone", "The edit is no longer available for review.");
     const { command } = item;
     const { databaseId, owner } = command.payload;
     const selection = owner ? { databaseId, owner } : { databaseId };
@@ -875,7 +901,7 @@ export class DatabaseModel {
   }
 
   private async reviewView(selection: DatabaseSelection, id: string, command: ViewCommand) {
-    if ((await this.refresh(selection, true)) !== "current") throw new Error("The placement is unavailable.");
+    if ((await this.refresh(selection, true)) !== "current") throw new EditRefused("mobileDatabase.unavailableHere", "The placement is unavailable.");
     const view = this.openView(selection);
     let views;
     try {
@@ -883,12 +909,12 @@ export class DatabaseModel {
     } finally {
       view.close();
     }
-    if (!views) throw new Error("The placement is unavailable.");
+    if (!views) throw new EditRefused("mobileDatabase.unavailableHere", "The placement is unavailable.");
     const { id: viewId } = command.payload;
     const { discardNotSent } = this.dependencies.sync;
     const exists = views.some(({ id }) => id === viewId);
     if ((command.type === "view.create" && exists) || (command.type === "view.delete" && !exists)) {
-      if (!(await discardNotSent?.(id))) throw new Error("The edit is no longer available for review.");
+      if (!(await discardNotSent?.(id))) throw new EditRefused("mobileSidebar.heldGone", "The edit is no longer available for review.");
       return;
     }
     if (command.type === "view.create") {
@@ -900,7 +926,7 @@ export class DatabaseModel {
       const { name, type, position, config, unsetConfig } = command.payload;
       const compare = views.find(({ id }) => id === viewId);
       if (compare && Object.entries(viewIntent(command)).every(([field, value]) => equalValue(value, viewField(compare, field)))) {
-        if (!(await discardNotSent?.(id))) throw new Error("The edit is no longer available for review.");
+        if (!(await discardNotSent?.(id))) throw new EditRefused("mobileSidebar.heldGone", "The edit is no longer available for review.");
         return;
       }
       await this.changeView(selection, { kind: "update", id: viewId, patch: { name, type, position, config, unsetConfig } }, id);
@@ -914,11 +940,12 @@ export class DatabaseModel {
 
   private async prepareRelatedRow(selection: DatabaseSelection, propertyId: string, row: RelatedRowDraft) {
     const choices = await this.readRelationChoices(selection, propertyId, { ids: [] });
-    if (!choices?.canCreate || selection.rowId) throw new Error("The related database does not permit new rows.");
+    if (!choices?.canCreate || selection.rowId) throw new EditRefused("mobileDatabase.readOnly", "The related database does not permit new rows.");
     return this.prepareRowCreate({ databaseId: choices.databaseId }, row, [
       function* (tx) {
         const source = yield* readRelationChoices(tx, selection, propertyId, { ids: [] });
-        if (!source?.canCreate || source.databaseId !== choices.databaseId) throw new Error("The related database access changed.");
+        if (!source?.canCreate || source.databaseId !== choices.databaseId)
+          throw new EditRefused("mobileDatabase.changedMeanwhile", "The related database access changed.");
       },
     ]);
   }
@@ -943,7 +970,7 @@ export class DatabaseModel {
     function checkPluginDefaults() {
       const catalog = plugins?.();
       if (pluginProperties.some((prop) => !canWritePluginCell(prop, values[prop.id], catalog))) {
-        throw new Error("This plugin property cannot be edited.");
+        throw new EditRefused("mobileDatabase.propertyReadOnly", "This plugin property cannot be edited.");
       }
     }
     const cells = cleanValues(schema.properties, values);
@@ -997,11 +1024,12 @@ export class DatabaseModel {
     } = {},
   ): Promise<string> {
     if (selection.rowId && selection.rowId !== rowId) throw new Error("This row is outside the database selection.");
-    if (place && (selection.rowId || !this.supportsRowPlace())) throw new Error("Rows can't be put in order here.");
+    if (place && (selection.rowId || !this.supportsRowPlace())) throw new EditRefused("mobileDatabase.reorderUnavailable", "Rows can't be put in order here.");
     const beside = place && ("before" in place ? place.before : place.after);
     if (beside === rowId) throw new Error("A row can't be put beside itself.");
     const { state, schema, frame, entries, optionCommands, besideCreate } = await this.writeInputs(selection, rowId, beside);
-    if (!frame && !entries.some(({ command }) => command.type === "row.create")) throw new Error("The row is unavailable offline.");
+    if (!frame && !entries.some(({ command }) => command.type === "row.create"))
+      throw new EditRefused("mobileDatabase.rowGone", "The row is unavailable offline.");
     const values = cleanValues(schema.properties, input, this.supportsLinkChanges() ? changes : undefined);
     const pluginProperties = schema.properties.filter((prop) => prop.type === "plugin" && Object.hasOwn(values, prop.id));
     if (!Object.keys(values).length && !place) throw new Error("Supply at least one cell to edit.");
@@ -1050,7 +1078,7 @@ export class DatabaseModel {
         if (observed) {
           const [observedClock, observedBirth] = observed.revision.split(".").map(Number);
           if (!Number.isSafeInteger(observedClock) || !Number.isSafeInteger(observedBirth) || (birth !== undefined && birth !== observedBirth))
-            throw new Error("The row changed. Refresh it before editing.");
+            throw new EditRefused("mobileDatabase.changedMeanwhile", "The row changed. Refresh it before editing.");
           base[field] = observed.revision;
           // A skipped cell has a signed observation, but no server receipt field.
           // Keep it exact even after the earlier proof expires or is compacted.
@@ -1062,7 +1090,7 @@ export class DatabaseModel {
         }
       }
       if (!base[field] && !Object.hasOwn(originals, field)) {
-        if (!frame) throw new Error("The row is unavailable offline.");
+        if (!frame) throw new EditRefused("mobileDatabase.rowGone", "The row is unavailable offline.");
         originals[field] = id === title?.id ? frame.row.title : ((frame.row.values[id] ?? null) as FieldValue);
       }
     }
@@ -1077,7 +1105,7 @@ export class DatabaseModel {
       if (checkAdvancedChoices && next.length > 1 && holdsOne(property)) throw new Error("This column takes one entry.");
       if (property.type === "person") {
         if (checkAdvancedChoices && (next as string[]).some((id) => !choosable.has(id) && !(saved as string[] | null)?.includes(id))) {
-          throw new Error("The selected person is unavailable.");
+          throw new EditRefused("mobileDatabase.personUnavailable", "The selected person is unavailable.");
         }
         return [];
       }
@@ -1090,7 +1118,7 @@ export class DatabaseModel {
       selection.rowId &&
       schema.properties.some((property) => ["date", "person", "file", "relation"].includes(property.type) && Object.hasOwn(values, property.id))
     ) {
-      throw new Error("Advanced cells require access to the database.");
+      throw new EditRefused("mobileDatabase.sharedRow", "Advanced cells require access to the database.");
     }
     const creates: RowCommandWrite<"row.create">[] = [];
     if (relatedRows?.rows.length) {
@@ -1113,7 +1141,7 @@ export class DatabaseModel {
         // An empty column of a board: the server named its row to this account, and nothing else here does.
         const missing = ids.filter((id) => !choices?.rows.some((row) => row.id === id));
         const named = yield* namedInGroups(tx, selectionKey(selection), property.config.databaseId ?? "", missing);
-        if (named.length !== missing.length) throw new Error("The related row is unavailable.");
+        if (named.length !== missing.length) throw new EditRefused("mobileDatabase.rowGone", "The related row is unavailable.");
         Object.assign(prerequisites, choices?.prerequisites);
       }
       return prerequisites;
@@ -1148,7 +1176,7 @@ export class DatabaseModel {
     if (additions.length) {
       checks.push(function* (tx) {
         for (const id of Object.keys(yield* verifyChoices(tx))) {
-          if (!dependsOn.has(id)) throw new Error("The related row changed.");
+          if (!dependsOn.has(id)) throw new EditRefused("mobileDatabase.changedMeanwhile", "The related row changed.");
         }
       });
     }
@@ -1171,7 +1199,7 @@ export class DatabaseModel {
         const live = overlayRow(schema.properties, liveFrame?.type === "row" ? liveFrame : undefined, overlay?.entries ?? [], accountId);
         for (const prop of pluginProperties) {
           if (!expected || !Object.hasOwn(expected, prop.id) || !canWritePluginCell(prop, input[prop.id], catalog)) {
-            throw new Error("This plugin property cannot be edited.");
+            throw new EditRefused("mobileDatabase.propertyReadOnly", "This plugin property cannot be edited.");
           }
           const actual = live?.row.values[prop.id] ?? null;
           if (!sameCell(actual, expected[prop.id])) throw new RatingConflict(actual);
@@ -1227,13 +1255,13 @@ export class DatabaseModel {
   private writeInputs(selection: DatabaseSelection, id: string, beside?: string | null) {
     const key = selectionKey(selection);
     const { replica } = this;
-    if (!this.canRead() || replica.restoredFromBackup) throw new Error("The database is unavailable offline.");
+    if (!this.canRead() || replica.restoredFromBackup) throw new EditRefused("mobileDatabase.unavailableHere", "The database is unavailable offline.");
     return replica.readSnapshot(function* (tx) {
       const state = yield* readableProjection(tx, key);
-      if (!state) throw new Error("The database is unavailable offline.");
+      if (!state) throw new EditRefused("mobileDatabase.unavailableHere", "The database is unavailable offline.");
       const bodies = yield* frameBodies(tx, key, ["schema", frameKey("row", id)]);
       const stored = bodies.find((frame): frame is DatabaseSchema => frame.type === "schema");
-      if (!stored || !writable(stored)) throw new Error("This database does not permit edits.");
+      if (!stored || !writable(stored)) throw new EditRefused("mobileDatabase.readOnly", "This database does not permit edits.");
       const { schema, entries: definitions } = yield* shownSchema(tx, selection.databaseId, state, stored);
       const frame = bodies.find((frame): frame is RowFrame => frame.type === "row");
       const [overlay] = yield* rowCommands(tx, selection.databaseId, state, [id]);
@@ -1242,7 +1270,8 @@ export class DatabaseModel {
         const [other] = yield* rowCommands(tx, selection.databaseId, state, [beside]);
         besideCreate = other?.entries.find((entry) => pending(entry) && entry.command.type === "row.create")?.id;
         const [known] = yield* frameBodies(tx, key, [frameKey("row", beside)]);
-        if (!known && !other?.entries.some((entry) => entry.command.type === "row.create")) throw new Error("The row beside it is unavailable.");
+        if (!known && !other?.entries.some((entry) => entry.command.type === "row.create"))
+          throw new EditRefused("mobileDatabase.rowGone", "The row beside it is unavailable.");
       }
       return { state, schema, frame, entries: overlay?.entries ?? [], besideCreate, optionCommands: (values: CellEdits) => optionPrerequisites(stored, definitions, values) };
     });
@@ -1261,23 +1290,24 @@ export class DatabaseModel {
         current.session !== state.session ||
         current.generation !== state.generation
       )
-        throw new Error("The database access changed.");
+        throw new EditRefused("mobileDatabase.changedMeanwhile", "The database access changed.");
       // Its place isn't part of a locked row.
       if (draft.type === "row.setCells" && Object.keys(draft.payload.values).length) {
         const [row] = yield* tx.all<{ locked: number | null }>("SELECT json_extract(frame, '$.locked') AS locked FROM sync_frames WHERE key = ?", [
           "page:" + draft.payload.id,
         ]);
-        if (row?.locked) throw new Error("This row is locked.");
+        if (row?.locked) throw new EditRefused("error.pageLocked", "This row is locked.");
       }
       if (current.position !== state.position) {
         const [stored] = yield* frameBodies(tx, state.key, ["schema"]);
         const live = stored?.type === "schema" && writable(stored) ? (yield* shownSchema(tx, databaseId, current, stored)).schema : undefined;
-        if (!live || !sameCell(live.properties, schema.properties)) throw new Error("The database properties changed.");
+        if (!live || !sameCell(live.properties, schema.properties))
+          throw new EditRefused("mobileDatabase.changedMeanwhile", "The database properties changed.");
         if (draft.type === "row.setCells") {
           const [frame] = yield* frameBodies(tx, state.key, [frameKey("row", draft.payload.id)]);
           const [overlay] = yield* rowCommands(tx, draft.payload.databaseId, current, [draft.payload.id]);
           if (frame?.type !== "row" && !overlay?.entries.some((entry) => entry.command.type === "row.create" && pending(entry))) {
-            throw new Error("The row is unavailable offline.");
+            throw new EditRefused("mobileDatabase.rowGone", "The row is unavailable offline.");
           }
         }
       }

@@ -6,6 +6,7 @@ import type { DatabaseModel, DatabaseSelection, RelatedRowDraft, RowCreate, View
 import type { NewOption } from "./offers";
 import type { PageFrame } from "../sync/types";
 import type { PluginCatalog } from "../plugins/fallback/catalog";
+import { EditRefused } from "./refusals";
 import { canConfigureProperties } from "./schema/choices";
 
 export function canEditCatalogRow(frame: Pick<PageFrame, "locked" | "role"> | undefined) {
@@ -30,7 +31,8 @@ export async function commitDatabaseCell(
 ) {
   const reason =
     prop.type === "plugin" ? writeReason(info, canEdit) : (scopedCellReason(prop.type, !!selection.rowId) ?? cellWriteReason(info, canEdit, prop, previous));
-  if (reason || (prop.type === "plugin" && expected === undefined)) throw new Error("This cell cannot be edited.");
+  if (reason || (prop.type === "plugin" && expected === undefined))
+    throw new EditRefused(reason ?? "mobileDatabase.propertyReadOnly", "This cell cannot be edited.");
   const release = model.protectViewing?.(selection);
   try {
     const values = { [prop.id]: value };
@@ -65,12 +67,11 @@ export async function commitRowMove(
   { rowId, writes = [], place }: RowMove,
 ) {
   // The order belongs to the database: a row that is locked itself can still be put elsewhere in it.
-  if (place && writeReason(info)) throw new Error("Rows can't be put in order here.");
+  if (place && writeReason(info)) throw new EditRefused("mobileDatabase.reorderUnavailable", "Rows can't be put in order here.");
   for (const { prop, previous } of writes) {
-    if (
-      prop.type === "plugin" ? writeReason(info, canEdit) : (scopedCellReason(prop.type, !!selection.rowId) ?? cellWriteReason(info, canEdit, prop, previous))
-    )
-      throw new Error("This cell cannot be edited.");
+    const reason =
+      prop.type === "plugin" ? writeReason(info, canEdit) : (scopedCellReason(prop.type, !!selection.rowId) ?? cellWriteReason(info, canEdit, prop, previous));
+    if (reason) throw new EditRefused(reason, "This cell cannot be edited.");
   }
   if (!writes.length && !place) return;
   const plugins = writes.filter(({ prop }) => prop.type === "plugin");

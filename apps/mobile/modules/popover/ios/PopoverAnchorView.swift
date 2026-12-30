@@ -231,6 +231,14 @@ final class MenuButtonView: ExpoView {
     button.scalesLargeContentImage = true
     addInteraction(UILargeContentViewerInteraction())
     addSubview(button)
+    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: MenuButtonView, _: UITraitCollection) in
+      view.applySymbol()
+    }
+    applySymbol()
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
     applySymbol()
   }
 
@@ -280,16 +288,19 @@ final class MenuButtonView: ExpoView {
       configuration.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15))
       configuration.imagePlacement = symbol == "chevron.down" ? .trailing : .leading
       configuration.imagePadding = 4
+      // The size React Native draws, to the half point: its hidden copy of the title reserves the width. The preferred font
+      // grows more, and a font scaled by the metrics is rounded up, so both would cut the title beside free room.
+      let size = UIFontMetrics(forTextStyle: .subheadline).scaledValue(for: 15, compatibleWith: traitCollection)
+      let font = UIFont.systemFont(ofSize: size)
       configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
         var attributes = incoming
-        attributes.font = UIFont.preferredFont(forTextStyle: .subheadline)
+        attributes.font = font
         return attributes
       }
       configuration.titleLineBreakMode = symbol == "chevron.down" ? .byTruncatingTail : .byWordWrapping
       configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
     }
     button.configuration = configuration
-    button.titleLabel?.adjustsFontForContentSizeCategory = true
     button.titleLabel?.numberOfLines = symbol == "chevron.down" ? 1 : 0
   }
 }

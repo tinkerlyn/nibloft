@@ -25,21 +25,23 @@ import {
   type DatabaseViewInfo,
   type FoundRow,
   type GroupAxis,
+  type MessageKey,
   type RelatedRow,
   type ViewConfig,
   type ViewSort,
 } from "../../reuse/database";
-import { equalValue } from "../../sync/editValues";
+import { equalValue, type FieldValues } from "../../sync/editValues";
 import { boardGroupProperty, boardSubGroupProperty } from "../model/board";
 import { calendarProperty, calendarPropertyTypes } from "../model/calendar";
 import { boardRelation } from "../model/relatedGroups";
 import type { RelatedColumns, ViewEditorOptions, ViewInfo } from "../model/types";
-import { isNativeView, nativeViewTypes, viewField, viewIntent, type NativeViewType, type ViewPatch } from "./command";
+import { failureKey } from "../refusals";
+import { isNativeView, nativeViewTypes, viewField, viewIntent, withFields, type NativeViewType, type ViewPatch } from "./command";
 import { Action, ChoiceField, Field, Heading, InputDraft, InputValidity, Note, SettingsGroup, SettingsRow, styles, type Choice, type OpenPicker } from "./controls";
 import { editorToday, Filters, rowName, type FilterSetting } from "./Filters";
 import type { RelatedRows } from "./relatedRows";
 import { RowsPicker } from "./RowsPicker";
-import type { ViewAction } from "./writes";
+import { ViewChanged, type ViewAction } from "./writes";
 
 type Mode = "layout" | "menu" | "rename" | "create" | "filter" | "sort" | "group" | "date" | "columns" | "calculations";
 type Picker = { label: string; value: string; options: readonly Choice[]; change: (value: string) => void };
@@ -95,7 +97,10 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
   const { scheme, t } = useAccountPresentation();
   const { fontScale } = useWindowDimensions();
   const [mode, setMode] = useState(initial);
-  const [base] = useState(info.view);
+  /** The view as it was when these settings were opened: a save says that it starts from this. The menu shows it as it is now. */
+  const [read, setRead] = useState(info.view);
+  const live = info.views.find(({ id }) => id === read?.id) ?? read;
+  const base = mode === "menu" ? live : read;
   const [picker, setPicker] = useState<Picker>();
   const [loaded, setOptions] = useState<ViewEditorOptions>();
   /** The condition whose rows are being chosen. */
@@ -110,7 +115,9 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
   const [name, setName] = useState(base?.name ?? "");
   const [type, setType] = useState<NativeViewType>("table");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<MessageKey>();
+  /** Fields that hold what is typed start anew when another version is loaded. */
+  const [version, setVersion] = useState(0);
   const [invalid, setInvalid] = useState<ReadonlySet<string>>(() => new Set());
   const markInvalid = useCallback((id: string, value: boolean) => {
     setInvalid((prior) => {
@@ -149,14 +156,35 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
     else if (filtering) setFiltering(undefined);
     else close();
   };
+  /** Somebody else changed the same setting while the sheet was open. */
+  function chooseVersion(action: Extract<ViewAction, { kind: "update" }>, { current }: ViewChanged) {
+    Alert.alert(t("mobileView.conflict"), t("mobileView.chooseVersion"), [
+      { text: t("common.cancel"), style: "cancel" },
+      { text: t("mobileView.loadTheirs"), onPress: () => loadTheirs(current) },
+      { text: t("mobileView.useMine"), onPress: () => void run({ ...action, expected: { ...action.expected, ...current } }) },
+    ]);
+  }
+  function loadTheirs(current: FieldValues) {
+    if (!base) return;
+    const theirs = withFields(live ?? base, current);
+    setRead(theirs);
+    setDraft({});
+    setName(theirs.name);
+    setInvalid(new Set());
+    setPicker(undefined);
+    setRowsOf(undefined);
+    setFiltering(undefined);
+    setVersion((prior) => prior + 1);
+  }
   const run = async (action: ViewAction) => {
     setBusy(true);
-    setError(false);
+    setError(undefined);
     try {
       await submit(action);
       close();
-    } catch {
-      setError(true);
+    } catch (error) {
+      if (error instanceof ViewChanged && action.kind === "update") chooseVersion(action, error);
+      else setError(failureKey(error));
     } finally {
       setBusy(false);
     }
@@ -168,11 +196,11 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
       (result) => {
         if (active) {
           setOptions(result);
-          setError(!result);
+          setError(result ? undefined : "mobileDatabase.loadFailed");
         }
       },
       () => {
-        if (active) setError(true);
+        if (active) setError("mobileDatabase.loadFailed");
       },
     );
     return () => {
@@ -230,7 +258,9 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
 
   const changeMode = (next: Mode) => {
     setDraft({});
-    setError(false);
+    setError(undefined);
+    setRead(live);
+    setName(live?.name ?? "");
     setMode(next);
   };
   const viewIndex = info.views.findIndex(({ id }) => id === base?.id);
@@ -417,10 +447,10 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
           >
             {error && (
               <Text accessibilityRole="alert" style={{ color: colors.labelPrimary[scheme] }}>
-                {t("mobileSidebar.editFailed")}
+                {t(error)}
               </Text>
             )}
-            <InputValidity.Provider value={markInvalid}>
+            <InputValidity.Provider key={version} value={markInvalid}>
               {mode === "menu" && base && (
                 <>
                   <Heading>{base.name}</Heading>

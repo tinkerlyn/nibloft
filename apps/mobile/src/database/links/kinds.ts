@@ -1,6 +1,7 @@
 import { holdsOne, spokenKey, type MessageKey } from "../../reuse/database";
 import { LINK_ROLES, type LinkedRow, type LinkGroup, type LinkRole } from "../../reuse/links";
 import { LinkRefused } from "../model/links";
+import { failureKey } from "../refusals";
 import type { ViewRow } from "../model/types";
 
 type T = (key: MessageKey, values?: Record<string, string | number>) => string;
@@ -25,7 +26,7 @@ export function itemName({ key, title }: { key?: string; title: string }, t: T):
 export const blockedNote = ({ blockers }: Pick<ViewRow, "blockers">, t: T): string | undefined => blockers && blockedText(blockers, t).spoken;
 
 /** Why an edit of links wasn't taken here. */
-export const refusalText = (error: unknown, t: T) => (error instanceof LinkRefused ? t(error.label, { name: error.column }) : t("mobileSidebar.editFailed"));
+export const refusalText = (error: unknown, t: T) => (error instanceof LinkRefused ? t(error.label, { name: error.column }) : t(failureKey(error)));
 
 /** The name of a group in the section. */
 export const groupName = (role: LinkRole, t: T) => t(role === "children" ? "subItems.title" : `links.${role}`);

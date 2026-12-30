@@ -11,6 +11,7 @@ import type { ViewInfo } from "../model";
 import { cardMoveWrites } from "../model/board";
 import { canOrder, sortedBy } from "../ordering";
 import { useSortedDrop } from "../OrderNote";
+import { failureKey } from "../refusals";
 import type { RowActions } from "../rowActions";
 import { gripWidth } from "../table/columns";
 import type { makeLayout, WindowRow } from "../table/window";
@@ -83,7 +84,7 @@ export function useRowDrag({ info: readInfo, source: readSource, rows: readRows,
   const [marks] = useState(() => new MarkStore());
   const [toast, saySorted] = useSortedDrop(sorts);
   const dragged = useRef<Dragged | undefined>(undefined);
-  const failed = () => Alert.alert(t("mobileSidebar.editFailed"));
+  const failed = (error: unknown) => Alert.alert(t(failureKey(error)));
 
   const regroupReason = ({ row }: WindowRow) =>
     !regroups ||

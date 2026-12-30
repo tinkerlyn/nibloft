@@ -56,6 +56,19 @@ export function viewField(view: DatabaseViewInfo, field: string): FieldValue {
   return Object.hasOwn(config, setting) ? ({ value: config[setting as keyof ViewConfig] } as FieldValue) : null;
 }
 
+/** The view with some of its fields as `viewField` gives them. */
+export function withFields(view: DatabaseViewInfo, fields: FieldValues): DatabaseViewInfo {
+  const next = { ...view, config: { ...view.config } };
+  const own = next as unknown as Record<string, FieldValue>;
+  const config = next.config as Record<string, unknown>;
+  for (const [field, value] of Object.entries(fields)) {
+    if (!field.startsWith("config:")) own[field] = value;
+    else if (value === null) delete config[field.slice("config:".length)];
+    else config[field.slice("config:".length)] = (value as { value: unknown }).value;
+  }
+  return next;
+}
+
 /** Whether this app can work out what a saved condition says. What a view shows with one it can't isn't guessed. */
 export function knownFilter(filter: unknown): boolean {
   const parsed = viewFilterSchema.safeParse(filter);

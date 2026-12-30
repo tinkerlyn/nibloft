@@ -4,6 +4,7 @@ import { canMoveBetweenGroups, type DatabaseProperty } from "../reuse/database";
 import { cellValue, cellWriteReason, writeReason } from "./cells/core/value";
 import type { ViewInfo } from "./model";
 import { cardMoveWrites } from "./model/board";
+import { failureKey } from "./refusals";
 import type { RowActions, RowMenuItem } from "./rowActions";
 import type { WindowRow } from "./table/window";
 
@@ -39,7 +40,7 @@ export function groupMenu({ t, scheme, info, prop, item: { row }, group, rowActi
           if (!target) return;
           void rowActions.move!({ rowId: row.row.id, writes: cardMoveWrites(row.row, { prop, from: group, to: target.key }) }).then(
             () => AccessibilityInfo.announceForAccessibility(t("mobileBoard.moved", { name: target.label })),
-            () => Alert.alert(t("mobileSidebar.editFailed")),
+            (error: unknown) => Alert.alert(t(failureKey(error))),
           );
         },
       ),

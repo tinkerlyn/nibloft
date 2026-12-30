@@ -1,4 +1,6 @@
 import type { NotSent, PropertyCommand } from "../../sync/types";
+import type { MessageKey } from "../../reuse/i18n";
+import { EditRefused } from "../refusals";
 import {
   calcFunctionsFor,
   createPropertyInput,
@@ -19,12 +21,29 @@ export const isPropertyCommand = <C extends { type: string }>(command: C): comma
   propertyCommands.some((type) => type === command.type);
 export const propertyDatabase = (command: PropertyCommand) => (command.type === "properties.reorder" ? command.payload.id : command.payload.databaseId);
 
-export class PropertyEditError extends Error {
+const propertyProblems = {
+  unavailable: "mobileProperty.unavailable",
+  changed: "mobileProperty.changed",
+  base: "mobileProperty.refresh",
+  waiting: "mobileProperty.waiting",
+  limit: "mobileForm.limit",
+  related: "mobileProperty.relatedGone",
+  deleted: "mobileProperty.deleted",
+} as const satisfies Record<string, MessageKey>;
+
+export class PropertyEditError extends EditRefused {
   constructor(
-    readonly reason: "unavailable" | "changed" | "base" | "limit" | "waiting",
+    readonly reason: keyof typeof propertyProblems,
     message: string,
   ) {
-    super(message);
+    super(propertyProblems[reason], message);
+  }
+}
+
+/** A held change of a column that is to be replaced, but the column isn't as the person saw it. `record`: with the column as it is now. */
+export class PropertyChangedAgain extends EditRefused {
+  constructor(readonly record: NotSent) {
+    super("mobileProperty.changedAgain", "The property changed again.");
   }
 }
 /** A column to make. */
@@ -117,8 +136,11 @@ export const severalEntries = ({ outcome }: Pick<NotSent, "outcome">): SeveralEn
 /** Whether a change was refused only because values in the column's cells are others than the person saw. */
 export const cellsChanged = ({ outcome }: Pick<NotSent, "outcome">) =>
   outcome?.outcome === "conflicted" && !!outcome.current.fields.cells && !outcome.current.fields.property;
-/** The column as the server has it, from a refused change. */
-export const refusedProperty = (record: NotSent) => (cellsChanged(record) ? record.values.property?.base : record.values.property?.current);
+/** The column as the server has it, from a refused change: null if it was deleted, undefined if that isn't known yet. */
+export const refusedProperty = ({ outcome, values: { property } }: NotSent) =>
+  property?.current === undefined && cellsChanged({ outcome }) ? property?.base : property?.current;
+/** A change that waits because the column is, or may be, another one than the person saw. */
+export const isPropertyConflict = (reason: string) => reason === "conflicted" || reason === "edit_base_requires_review";
 
 /** A name for a new column that no other one has, as on the web. */
 export function uniqueName(properties: readonly Pick<DatabaseProperty, "name">[], base: string) {

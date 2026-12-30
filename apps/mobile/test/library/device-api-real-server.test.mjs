@@ -546,7 +546,7 @@ it("places a new saved search before its echo and distinguishes local duplicates
     const held = await d.engine.readNotSent();
     expect(held.map(({ reason }) => reason)).toEqual(["validation", "dependency_failed", "target_deleted"]);
     expect(held.map((record) => describeNotSent(record, { pages: new Map() }, (key) => key).message)).toEqual([
-      "mobileSidebar.editFailed",
+      "mobileSidebar.notAccepted",
       "mobileDiscovery.searchDependency",
       "mobileDiscovery.searchDeleted",
     ]);

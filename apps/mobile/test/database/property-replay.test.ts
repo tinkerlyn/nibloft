@@ -296,6 +296,23 @@ it("records the intended property name and offers Replace only for a conflicted 
   expect(describe({ ...create(), id: "create-command" }, "conflicted").canRetry).toBe(false);
 });
 
+it("says why a change to a column can't be replaced: the column is gone, or this person can't change it any more", () => {
+  const base = propertyDefinition(formula);
+  const command = { ...update, dependsOn: [], id: "update-command" };
+  const describe = (present: ReturnType<typeof propertyDefinition> | null, source = page(selection.databaseId), reason = "conflicted") => {
+    const values = compareEdit(command, { property: base }, { property: present });
+    const catalog = { pages: new Map([[selection.databaseId, source]]), spaces: new Map(), siblings: new Map() };
+    const { message, canRetry } = describeNotSent({ command, reason, values, outcome: null }, catalog, (key) => key);
+    return [message, canRetry];
+  };
+  const theirs = { ...base, name: "Browser name" };
+  expect(describe(null)).toEqual(["mobileProperty.deleted", false]);
+  expect(describe(theirs, { ...page(selection.databaseId), role: "viewer" })).toEqual(["mobileSidebar.noPermission", false]);
+  expect(describe(theirs, { ...page(selection.databaseId), locked: true })).toEqual(["error.pageLocked", false]);
+  // Its base is unknown to the server: the choice is the same as after a conflict.
+  expect(describe(theirs, undefined, "edit_base_requires_review")).toEqual(["mobileSidebar.reviewEditBase", true]);
+});
+
 it("shows the server's validation message on a refused property draft", () => {
   const command = { ...update, dependsOn: [], id: "refused-command" };
   const message = "A linked column cannot be edited.";

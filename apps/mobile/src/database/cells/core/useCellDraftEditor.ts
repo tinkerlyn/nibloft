@@ -3,6 +3,7 @@ import { AccessibilityInfo, Alert, AppState } from "react-native";
 import { useAccountPresentation } from "../../../account/preferences/AccountProvider";
 import type { CellValue, MessageKey } from "../../../reuse/database";
 import { createEditSession } from "./editSession";
+import { EditRefused } from "../../refusals";
 import type { CellDraft, CellDraftSlot, DraftInput } from "./drafts";
 
 export class DraftRefusal extends Error {
@@ -182,7 +183,7 @@ export function useCellDraftEditor({
           try {
             await commit(next, reason === "replace", input, base !== undefined ? (current ?? null) : undefined);
           } catch (error) {
-            if (error instanceof DraftRefusal) refusal = error.label;
+            if (error instanceof DraftRefusal || error instanceof EditRefused) refusal = error.label;
             if (error instanceof DraftCellChanged) changed = true;
             throw error;
           }

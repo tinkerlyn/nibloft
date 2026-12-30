@@ -15,6 +15,7 @@ import type { NotSent } from "../sync";
 import { isDiscussionCommand, type DiscussionCommand } from "../sync/personal/commands";
 import { isInboxCommand } from "../reminders/model";
 import { isTimerCommand } from "../plugins/timer/core/wire";
+import { heldReason } from "../database/refusals";
 import { breadcrumb, pageTitle, type Translate, type indexCatalog } from "./model";
 
 type Catalog = ReturnType<typeof indexCatalog>;
@@ -208,7 +209,7 @@ export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Cata
             ? t("mobileSidebar.reviewEditBase")
             : command.type === "page.move"
               ? t("mobileSidebar.moveFailed")
-              : t("mobileSidebar.editFailed");
+              : t(heldReason(reason));
   return { title, label, intent, current, message, canRetry: true, copyText: undefined };
 }
 
