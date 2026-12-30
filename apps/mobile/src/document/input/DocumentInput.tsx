@@ -1,7 +1,7 @@
 import { useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { useColorScheme, type StyleProp, type ViewStyle } from "react-native";
 import { NativeDocumentInput, type NativeDocumentInputHandle } from "../../../modules/document-input";
-import { blockColor, colors, radius, space, tw, typography, layout } from "../../design/tokens";
+import { blockColor, colors, optionChip, radius, space, tw, typography, layout } from "../../design/tokens";
 import { t, type MessageKey } from "../../reuse/i18n";
 import { blockSpace, headingGap, itemSpace } from "../read/spacing";
 import type { BlockRef, Delivery, InputEvent, Selection, Snapshot } from "./protocol";
@@ -70,7 +70,7 @@ export function inputLabels(): Record<string, string> {
 export interface DocumentInputHandle {
   deliver(message: Delivery): Promise<void>;
   command(command: string): Promise<void>;
-  /** Puts a node (as JSON) in place of the "@" with this number and the word after it (`MentionQuery`). */
+  /** Puts a node (as JSON) in place of the "@" with this number and the word after it, or of a key (`MentionQuery`). */
   insertInline(id: number, inline: string): Promise<void>;
   /** Whether the list for the "@" shows choices, and so takes the arrow keys, Return, Tab and Escape (`listKey`). */
   setListOpen(open: boolean): Promise<void>;
@@ -167,6 +167,8 @@ export function DocumentInput({ ref, initial, onEvent, style, readOnly = false, 
         // The read view's, so a page does not jump when it changes between reading and editing.
         spaceAbove: { heading1: headingGap[1], heading2: headingGap[2], heading3: headingGap[3], item: itemSpace, block: blockSpace },
         palette: Object.fromEntries(Object.entries(blockColor).map(([name, pair]) => [name, { text: pair.text[theme], background: pair.background[theme] }])),
+        // The status of a linked item.
+        options: Object.fromEntries(Object.entries(optionChip).map(([name, { label, fill }]) => [name, { text: label[theme], background: fill[theme] }])),
       }),
     [theme],
   );

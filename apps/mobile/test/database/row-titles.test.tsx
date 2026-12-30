@@ -7,7 +7,6 @@ import { DatabaseModel } from "../../src/database/model";
 import { mobileDatabaseFrameKey } from "../../src/reuse/database";
 import { encodeScene, restoreScene } from "../../src/scenes/state";
 import { historyEntries, useRowTitles } from "../../src/shell/useRowTitles";
-import { RowTitles } from "../../src/document/pageTitles";
 import type { Target } from "../../src/sidebar/model";
 import { markReset } from "../../src/sync/catalog";
 import type { PageFrame } from "../../src/sync/types";
@@ -130,25 +129,6 @@ it("labels a full-page row tab, VoiceOver and the toolbar, including a row opene
   });
   await ui.show(openBeside(opened(), target(receipt.row.id)));
   await vi.waitFor(() => expect(ui.titles.toolbar).toBe(receipt.row.title));
-});
-
-it("names the rows that links in a text point to, in one read, and again after a rename or a loss of access", async () => {
-  const { model, server, replica } = await fixture();
-  await download(model);
-  await replica.write((tx) => tx.run({ table: "sync_frames" }, "INSERT INTO sync_frames VALUES (?, ?)", ["page:" + database.id, JSON.stringify(database)]));
-  const read = vi.spyOn(model, "readRowTitles");
-  const titles = new RowTitles(identity);
-  cleanups.push(async () => stop());
-  const stop = titles.follow();
-  const asked = () => [invoice.row.id, receipt.row.id, "elsewhere"].map((id) => titles.title(id));
-  expect(asked()).toEqual([undefined, undefined, undefined]);
-  await vi.waitFor(() => expect(asked()).toEqual([invoice.row.title, receipt.row.title, null]));
-  expect(read).toHaveBeenCalledTimes(1);
-  server.nextFrames([namedRow(invoice.row.id, "Edited in browser")]);
-  await model.refresh(selection);
-  await vi.waitFor(() => expect(asked()).toEqual(["Edited in browser", receipt.row.title, null]));
-  await replica.write((tx) => markReset(tx, "grants_changed"));
-  await vi.waitFor(() => expect(asked()).toEqual([null, null, null]));
 });
 
 it("updates the title after a local rename without reopening the tab", async () => {

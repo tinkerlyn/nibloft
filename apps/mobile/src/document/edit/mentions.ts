@@ -1,5 +1,6 @@
 import type { Attributes, InlineAtomName } from "../../reuse/document";
 import { currentDateOrder } from "../../reuse/i18n";
+import { spokenKey } from "../../reuse/database";
 import { normalizeSearchText as fold } from "../../reuse/search";
 import type { PageKind } from "../../reuse/sidebar";
 import { formatMentionDate, parseNaturalDate, reminderTime, type DateOrder } from "../../reuse/tasks";
@@ -7,7 +8,7 @@ import { formatMentionDate, parseNaturalDate, reminderTime, type DateOrder } fro
 /**
  * What "@" offers in a Document and what each choice puts in the text: the web's list (`mentionItems` in
  * apps/web/src/editor/commands.tsx) with the web's attributes (`insertUserMention`, `insertDate`, `insertPageLink` in
- * nodes.ts), from what this iPad has. Database rows are left out: the web asks the server's search for them.
+ * nodes.ts), from what this iPad has.
  */
 
 /** An inline node as the document model takes it (`insertInline`). */
@@ -33,10 +34,14 @@ export const pageLink = (pageId: string): InlineNode => ({ name: "pageLink", att
 export type MentionChoice = {
   /** Stable while the list changes under a highlighted entry. */
   readonly key: string;
-  readonly kind: "person" | "group" | "page" | "date";
+  readonly kind: "person" | "group" | "page" | "row" | "date";
   readonly title: string;
   /** Pages: which one, for its symbol. */
   readonly pageId?: string;
+  /** Database rows: the type of page, for its symbol, and the key and the database, as they are read and as VoiceOver reads them. */
+  readonly pageType?: string | null;
+  readonly hint?: string;
+  readonly spoken?: string;
   /** A date that also reminds the person who chose it. */
   readonly reminds?: true;
   /** The node to insert, made when it is chosen: with a new `id`, and the reminder's moment as it is then. */
@@ -47,10 +52,21 @@ export type MentionChoice = {
 export type MentionDirectory = { readonly users: readonly { id: string; name: string }[]; readonly groups: readonly { id: string; name: string }[] };
 export type MentionPages = ReadonlyMap<string, { readonly title: string; readonly kind?: PageKind; readonly pageType?: string | null }>;
 
+/** A row as `ItemSearch` finds it. Not imported from there: the web's tests use this file, and that leads to the whole app. */
+export type MentionRow = {
+  readonly id: string;
+  readonly title: string;
+  readonly database?: string;
+  readonly pageType: string | null;
+  readonly item?: { readonly key: string };
+};
+
 export type MentionSources = {
   /** Undefined until it was read once. */
   directory?: MentionDirectory;
   pages?: MentionPages;
+  /** The database rows found for what was typed (`ItemSearch`). */
+  rows?: readonly MentionRow[];
   /** The page being edited, which is not offered. */
   pageId: string;
   /** The person who writes. */
@@ -64,8 +80,19 @@ export type MentionSources = {
 /** The web's numbers of people, groups and pages, with something typed after the "@" and without. */
 const LIMITS = { typed: { people: 5, groups: 3 }, empty: { people: 3, groups: 2 }, pages: 12 };
 
+/** The rows of databases that were found, but for the page itself: "WEB-12 · Work" says which one each is. */
+export function rowChoices(rows: readonly MentionRow[] | undefined, pageId: string, untitled: string): MentionChoice[] {
+  return (rows ?? []).flatMap(({ id, title, item, database, pageType }): MentionChoice[] => {
+    if (id === pageId) return [];
+    const where = database?.trim();
+    const hint = [item?.key, where].filter(Boolean).join(" · ");
+    const spoken = [item && spokenKey(item.key), where].filter(Boolean).join(", ");
+    return [{ key: `row:${id}`, kind: "row", title: title.trim() || untitled, pageType, ...(hint && { hint, spoken }), node: () => pageLink(id) }];
+  });
+}
+
 /** What to offer for the text after "@", in the web's order: a date that was typed first, today's date last. */
-export function mentionChoices(query: string, { directory, pages, pageId, userId, untitled, now, locale, dateOrder }: MentionSources): MentionChoice[] {
+export function mentionChoices(query: string, { directory, pages, rows, pageId, userId, untitled, now, locale, dateOrder }: MentionSources): MentionChoice[] {
   const wanted = fold(query);
   const typed = !!query.trim();
   const limits = typed ? LIMITS.typed : LIMITS.empty;
@@ -103,5 +130,5 @@ export function mentionChoices(query: string, { directory, pages, pageId, userId
       },
     ];
   };
-  return typed ? [...dates(query), ...people, ...groups, ...found] : [...people, ...groups, ...found, ...dates("today")];
+  return typed ? [...dates(query), ...people, ...groups, ...found, ...rowChoices(rows, pageId, untitled)] : [...people, ...groups, ...found, ...dates("today")];
 }

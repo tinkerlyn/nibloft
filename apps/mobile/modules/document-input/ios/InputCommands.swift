@@ -65,11 +65,11 @@ extension DocumentInputView: UITextPasteDelegate {
     // Code is plain text.
     let code = selected?.acrossBlocks == false && selected.flatMap { coordinates.index(of: $0.from.block) }.map { projection.blocks[$0].kind } == .codeBlock
     if !readOnly && range.length > 0 && !code { items += Self.formatCommands.map { command(named: $0) } }
-    let chip = linkChip(at: range) != nil
+    let chip = linkChip(at: range)
     let link = linkHref(at: range) != nil
-    if chip || link { items.append(command(named: "openLink")) }
+    if chip != nil || link { items.append(command(named: "openLink")) }
     if !readOnly && link && takesItems(at: range) { items.append(command(named: "showAsChip")) }
-    if !readOnly && chip { items.append(command(named: "showAsLink")) }
+    if !readOnly, let chip, !chip.page { items.append(command(named: "showAsLink")) }
     return items
   }
 
@@ -79,8 +79,10 @@ extension DocumentInputView: UITextPasteDelegate {
     return UIMenu(children: (items.isEmpty ? [] : [UIMenu(title: "", options: .displayInline, children: items)]) + suggestedActions)
   }
 
-  /// A tapped link (read-only, where UIKit makes links tappable) is followed by JavaScript.
+  /// A tapped link (read-only, where UIKit makes links tappable) is followed by JavaScript, as is a tapped chip or link to a page.
   func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
+    if readOnly, case .textAttachment = textItem.content, let chip = linkChip(at: NSRange(location: textItem.range.location, length: 0)),
+       let url = URL(string: chip.href) { return openLinkAction(url) }
     guard case .link(let url) = textItem.content else { return defaultAction }
     return openLinkAction(url)
   }
@@ -90,7 +92,7 @@ extension DocumentInputView: UITextPasteDelegate {
   func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem, defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
     let place = NSRange(location: textItem.range.location, length: 0)
     if case .textAttachment = textItem.content, let chip = linkChip(at: place), let url = URL(string: chip.href) {
-      let link = readOnly ? [] : [UIAction(title: labels["showAsLink"], image: UIImage(systemName: "link")) { [weak self] _ in
+      let link = readOnly || chip.page ? [] : [UIAction(title: labels["showAsLink"], image: UIImage(systemName: "link")) { [weak self] _ in
         self?.submit(.showLinkAs("link"), range: chip.place)
       }]
       return .init(preview: nil, menu: UIMenu(children: linkActions(url) + link))

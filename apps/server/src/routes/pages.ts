@@ -91,6 +91,7 @@ import {
   trashPage,
   verifyRestoreFiles,
 } from "../sidebar-actions.js";
+import { contentBudget } from "../mobile/parity/content-admin/requests.js";
 import { mobilePageTemplateReceipt, mobileTemplateApplication } from "../mobile/parity/content-admin/templates.js";
 import { expectSharingRole, sharingAudit, sharingLookupAndInviteLimit, sharingReceipt, sharingWrite } from "../mobile/parity/sharing/write.js";
 import { activeTeamRole, grantRestrictedTeam, groupScopeForWorkspace, requireTeamPageShareRecipient } from "../team-workspaces.js";
@@ -263,8 +264,9 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
 
   // What the links in its text show, in one go: the titles of the pages, and the keys and states of items. What people are
   // typing is included. `ids`: for these pages instead, of links written since.
-  app.get<{ Params: { id: string }; Querystring: { ids?: string } }>("/:id/links", async (req): Promise<LinkedPages> => {
+  app.get<{ Params: { id: string }; Querystring: { ids?: string } }>("/:id/links", async (req, reply): Promise<LinkedPages> => {
     const user = requireUser(req);
+    contentBudget(req, reply);
     const { page } = requirePageRole(db, user.id, req.params.id, "viewer");
     assertDocumentBody(page);
     const { ids: named } = parseBody(linksQuery, req.query);

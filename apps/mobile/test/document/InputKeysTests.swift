@@ -520,4 +520,125 @@ do {
     expect(sent.map(\.type) == ["refused"] && sent[0].reason == .tooLarge, "A paste of \(long.count + 1) characters sent \(sent.map(\.type))")
   }
 }
+
+// A key (WEB-12) the caret is at is told to JavaScript, which offers its item, and the choice goes in its place.
+do {
+  var sent: [NativeEvent] = []
+  /// Where the caret was told to be, and "edits" for each batch.
+  var order: [String] = []
+  func open(_ blocks: String, readOnly: Bool = false) -> DocumentInputView {
+    let view = DocumentInputView()
+    view.onInputEvent.handler = { payload in
+      let event = try! JSONDecoder().decode(NativeEvent.self, from: Data((payload["json"] as! String).utf8))
+      if let caret = event.selectionIntent?.selection.to.offset { order.append("\(caret)") } else if event.type == "edits" { order.append("edits") }
+      if event.type != "selection" && event.type != "timing" { sent.append(event) }
+    }
+    view.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+    view.layoutIfNeeded()
+    view.setReadOnly(readOnly)
+    view.install("{\"revision\":0,\"blocks\":[\(blocks)]}")
+    view.textViewDidBeginEditing(view.input)
+    sent = []
+    return view
+  }
+  func line(_ text: String, _ ref: String = "a", _ kind: String = "paragraph") -> String { "{\"ref\":\"\(ref)\",\"kind\":\"\(kind)\",\"runs\":[{\"text\":\"\(text)\"}]}" }
+  func tap(_ view: DocumentInputView, _ offset: Int) {
+    view.input.selectedRange = NSRange(location: offset, length: 0)
+    view.textViewDidChangeSelection(view.input)
+  }
+  /// The key told with the caret at an offset of a line.
+  func key(_ text: String, _ caret: Int, kind: String = "paragraph", readOnly: Bool = false) -> String? {
+    let view = open(line(text, "a", kind), readOnly: readOnly)
+    tap(view, caret)
+    expect(sent.allSatisfy { $0.type == "mention" && $0.mention?.key == true } && sent.count < 2, "At \(caret) of \(text) it sent \(sent)")
+    return sent.first?.mention?.query
+  }
+
+  // In the key, right after it and behind the character that ends it; not before it, and not further on.
+  expect((0...12).map { key("See WEB-12, now", $0) != nil } == (0...12).map { (5...11).contains($0) }, "A key is told of at the wrong places")
+  for text in ["WEB-12", "(WEB-12)", "“WEB-12”", "a—WEB-12?", "x\\u2028WEB-12"] {
+    expect(key(text, (text.replacingOccurrences(of: "\\u2028", with: "\n") as NSString).range(of: "WEB-12").upperBound) == "WEB-12", "No key in \(text)")
+  }
+  // Something else, as on the web.
+  for (text, caret) in [("x/WEB-12", 8), ("WEB-12-b", 6), ("@WEB-12", 7), ("covid-19", 8), ("WEB-0", 5), ("WEB12", 5), ("WEB-", 4), ("aWEB-12b", 7), ("TOOLONGPREFIX-1", 15)] {
+    expect(key(text, caret) == nil, "\(text) is told as a key")
+  }
+  expect(key("WEB-12", 6, kind: "codeBlock") == nil && key("WEB-12", 6, readOnly: true) == nil, "A key in code, or in a text nobody can edit, is told")
+  for mark in [#"{"type":"code"}"#, #"{"type":"link","href":"https://example.org/"}"#] {
+    let view = open("{\"ref\":\"a\",\"kind\":\"paragraph\",\"runs\":[{\"text\":\"WEB\"},{\"text\":\"-12\",\"marks\":[\(mark)]}]}")
+    tap(view, 6)
+    expect(sent.isEmpty, "A key in \(mark) is told")
+  }
+
+  // Typed: each digit goes on with the same number, a space behind it changes nothing, and the next letter ends it.
+  let view = open(line("See "))
+  tap(view, 4)
+  var (revision, length) = (0, 4)
+  func type(_ text: String) {
+    view.input.insertText(text)
+    for event in sent.filter({ $0.type == "edits" }) {
+      for member in event.edits! {
+        let caret = "{\"block\":\"a\",\"offset\":\(length + text.utf16.count)}"
+        view.deliver("{\"type\":\"acks\",\"acks\":[{\"sequence\":\(member.sequence),\"status\":\"applied\",\"patch\":{\"base\":\(revision),\"revision\":\(revision + 1),\"operations\":[{\"type\":\"replaceRuns\",\"block\":\"a\",\"range\":{\"from\":\(length),\"to\":\(length)},\"runs\":[{\"text\":\"\(text)\"}]}]},\"selection\":{\"from\":\(caret),\"to\":\(caret)}}]}")
+        revision += 1
+        length += text.utf16.count
+      }
+    }
+    sent.removeAll { $0.type == "edits" }
+  }
+  for letter in "WEB-12" { type(String(letter)) }
+  expect(sent.map { $0.mention?.query } == ["WEB-1", "WEB-12"] && Set(sent.map { $0.mention?.id }).count == 1, "Typing a key told \(sent)")
+  type(" ")
+  expect(sent.count == 2 && !view.listOpen, "The space behind the key told \(sent.dropFirst(2))")
+  let id = sent[1].mention!.id
+  // Someone else writes before it: it is the same key, further on, and the choice still goes there.
+  view.deliver("{\"type\":\"remote\",\"patch\":{\"base\":\(revision),\"revision\":\(revision + 1),\"operations\":[{\"type\":\"replaceRuns\",\"block\":\"a\",\"range\":{\"from\":0,\"to\":0},\"runs\":[{\"text\":\"I \"}]}]}}")
+  revision += 1
+  length += 2
+  expect(sent.allSatisfy { $0.mention?.id == id }, "A change before the key ended it: \(sent)")
+  sent = []
+  view.insertInline(id, "{}")
+  let edit = sent.last?.edits?.first?.edit
+  expect(edit?.type == .insertInline && edit?.expected == "WEB-12" && edit?.range?.from.offset == 6 && edit?.range?.to.offset == 12, "The choice sent \(sent)")
+  expect(sent.first?.type == "mention" && sent.first?.mention == nil, "The offer stays after the choice")
+  expect(view.input.text == "I See WEB-12 ", "The view shows \(view.input.text ?? "")")
+  // The link in its place, with the caret behind the space. Backspace is asked for before the caret is told to be anywhere
+  // else: the controller gives the key back only while it is there (`unlinkKey`).
+  let link = "{\"text\":\"\u{fffc}\",\"atom\":{\"kind\":\"known\",\"label\":\"WEB-12 Fix\",\"href\":\"/page/p1\",\"page\":true}}"
+  let behind = "{\"block\":\"a\",\"offset\":8}"
+  order = []
+  view.deliver("{\"type\":\"acks\",\"acks\":[{\"sequence\":\(sent.last!.edits![0].sequence),\"status\":\"applied\",\"patch\":{\"base\":\(revision),\"revision\":\(revision + 1),\"operations\":[{\"type\":\"replaceRuns\",\"block\":\"a\",\"range\":{\"from\":6,\"to\":12},\"runs\":[\(link)]}]},\"selection\":{\"from\":\(behind),\"to\":\(behind)}}]}")
+  expect(order.last == "8", "After the choice the caret was told at \(order)")
+  order = []
+  view.input.deleteBackward()
+  let back = sent.last?.edits?.first?.edit
+  expect(order == ["edits"] && back?.type == .delete && back?.range?.from.offset == 7 && back?.range?.to.offset == 8, "Backspace after the link sent \(order), \(String(describing: back))")
+
+  // Not while the text doesn't have the keyboard.
+  let left = open(line("WEB-12"))
+  tap(left, 6)
+  left.textViewDidEndEditing(left.input)
+  expect(sent.count == 2 && sent[1].mention == nil, "Leaving the text keeps the offer: \(sent)")
+}
+
+// A link to an item: what is drawn, what VoiceOver reads, and what can be done with it.
+do {
+  let title = String(repeating: "A long title ", count: 20)
+  func atom(_ rest: String) -> String { "{\"text\":\"\u{fffc}\",\"atom\":{\"kind\":\"known\",\(rest)}}" }
+  let item = atom("\"label\":\"WEB-12 \(title)\",\"href\":\"/page/p1\",\"page\":true,\"spoken\":\"WEB 12, Fix, Doing\",\"item\":{\"key\":\"WEB-12\",\"status\":{\"name\":\"Doing\",\"color\":\"blue\",\"group\":\"in_progress\"}}")
+  let chip = atom("\"label\":\"site\",\"href\":\"https://example.org/\"")
+  let view = DocumentInputView()
+  view.frame = CGRect(x: 0, y: 0, width: 400, height: 600)
+  view.layoutIfNeeded()
+  view.install("{\"revision\":0,\"blocks\":[{\"ref\":\"a\",\"kind\":\"bullet\",\"depth\":2,\"runs\":[\(item),{\"text\":\" and \"},\(chip)]}]}")
+  let drawn = view.input.textStorage.attribute(.attachment, at: 0, effectiveRange: nil) as! NSTextAttachment
+  expect(drawn.accessibilityLabel == "WEB 12, Fix, Doing", "VoiceOver reads \(drawn.accessibilityLabel ?? "nothing")")
+  let width = drawn.image?.size.width ?? 0
+  expect(width > 100 && width < 350, "The link is \(width) wide in a line of 400")
+  func menu(_ offset: Int) -> [String] {
+    view.editMenuItems(for: NSRange(location: offset, length: 0)).compactMap { ($0 as? UICommand)?.propertyList as? String }
+  }
+  expect(menu(0) == ["openLink"] && menu(1) == ["openLink"], "The menu of a link to a page has \(menu(0))")
+  expect(menu(6) == ["openLink", "showAsLink"], "The menu of a chip has \(menu(6))")
+}
 print("ok")

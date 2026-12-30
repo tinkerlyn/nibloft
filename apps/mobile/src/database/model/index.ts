@@ -53,6 +53,7 @@ import { ViewMemberships } from "./membership";
 import { boardRelation, RelatedGroupAnswers } from "./relatedGroups";
 import { namedInGroups } from "./relatedGroupsStore";
 import { readFilterRows, RowSearch } from "./filterRows";
+import { findKeyedItems, readLinkedItems, readRowNames, type FoundItem, type LinkedItem, type RowName } from "./linkedItems";
 import { Numbering } from "./numbering";
 import { PeopleDirectories } from "./people";
 import { readRelationChoices, type RelationQuery } from "./relationChoices";
@@ -65,6 +66,7 @@ export type { DatabaseSelection, DatabaseTransport, ViewChange, ViewInfo, ViewRo
 export type { ViewOptions, ViewWork } from "./view";
 export type { CopyState, CopyStop } from "./copyState";
 export { LinkRefused } from "./links";
+export type { FoundItem, LinkedItem, RowName } from "./linkedItems";
 
 type Dependencies = {
   accountId: string;
@@ -559,22 +561,25 @@ export class DatabaseModel {
     if (this.canRead()) return result;
   }
 
-  /** The titles of those pages that are rows of databases kept here, in one read. */
-  async readRowTitles(ids: readonly string[]): Promise<Map<string, string>> {
-    if (!ids.length || !this.canRead() || this.replica.restoredFromBackup) return new Map();
-    const rows = await this.replica.readSnapshot(function* (tx) {
-      return yield* tx.all<{ id: string; title: string | null }>(
-        `SELECT j.value AS id, max(f.body ->> '$.row.title') AS title
-         FROM json_each(?) j CROSS JOIN sync_catalog c CROSS JOIN database_selections s
-         CROSS JOIN database_frames f ON f.selection = s.key AND f.kind = 'row' AND f.subject = j.value
-         WHERE c.singleton = 1 AND c.reset IS NULL AND NOT EXISTS (SELECT 1 FROM sync_recovery)
-           AND s.state IS NOT NULL AND s.session = c.session AND s.generation = c.watermark ->> 'incarnation'
-           AND EXISTS (SELECT 1 FROM sync_frames d WHERE d.key = 'page:' || f.source)
-         GROUP BY j.value`,
-        [JSON.stringify(ids)],
-      );
-    });
-    return new Map(this.canRead() ? rows.map(({ id, title }) => [id, title ?? ""]) : []);
+  /** What this iPad knows of those of these pages that are rows of databases kept here; undefined while nothing may be read. */
+  readLinkedItems(ids: readonly string[]): Promise<Map<string, LinkedItem> | undefined> {
+    return this.readItems((tx) => readLinkedItems(tx, ids, this.dependencies.accountId));
+  }
+
+  /** The titles of all rows kept here, for the "@" of a text. */
+  async readRowNames(): Promise<RowName[]> {
+    return (await this.readItems((tx) => readRowNames(tx, this.dependencies.accountId))) ?? [];
+  }
+
+  /** The rows here that a key names, and `longer` whose key begins with it. */
+  async findKeyedItems(text: string, longer = 0): Promise<FoundItem[]> {
+    return (await this.readItems((tx) => findKeyedItems(tx, text, this.dependencies.accountId, longer))) ?? [];
+  }
+
+  private async readItems<T>(read: (tx: ReadTransaction) => Task<T>): Promise<T | undefined> {
+    if (!this.canRead() || this.replica.restoredFromBackup) return;
+    const result = await this.replica.readSnapshot(read);
+    return this.canRead() ? result : undefined;
   }
 
   subscribeRelationChoices(listener: () => void) {

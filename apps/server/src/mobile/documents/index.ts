@@ -51,7 +51,7 @@ const bulkScope = {
 export const mobileArea: MobileArea = {
   describe: () => ({
     operations: {
-      documents: { snapshot: true, snapshots: true, updates: true, strictUpdates: true, changes: true, liveRead: true, presence: true, livePath: DEVICE_COLLAB_PATH },
+      documents: { snapshot: true, snapshots: true, updates: true, strictUpdates: true, changes: true, links: true, liveRead: true, presence: true, livePath: DEVICE_COLLAB_PATH },
     },
   }),
   routes: async (app) => {

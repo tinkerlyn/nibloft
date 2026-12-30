@@ -1,13 +1,14 @@
 import { createContext, memo, useContext, type ReactNode } from "react";
 import { Alert, Linking, StyleSheet, Text, type TextStyle } from "react-native";
-import { colors, blockColor as blockColorTokens, tw, typography, type Scheme } from "../../design/tokens";
+import { colors, blockColor as blockColorTokens, optionChip, tw, typography, type Scheme } from "../../design/tokens";
 import { formatMentionDate } from "../../reuse/tasks";
 import { displayHref } from "../../reuse/content";
+import { statusGroupOf, type SelectOption } from "../../reuse/database";
 import type { tIn } from "../../reuse/i18n";
 import { documentPlugin } from "../../plugins/fallback/document";
 import type { PluginCatalog } from "../../plugins/fallback/catalog";
 import type { cardPreviews } from "./cardPreview";
-import { linkTarget, pageLinkLabel, type LinkTarget, type PageTitles, type Prose, type Span } from "./model";
+import { itemSpoken, linkTarget, pageLinkLabel, type LinkTarget, type PageItems, type PageTitles, type Prose, type Span } from "./model";
 
 export type Translate = (key: Parameters<typeof tIn>[1], values?: Parameters<typeof tIn>[2]) => string;
 
@@ -20,6 +21,8 @@ export type Reader = {
   pageId: string;
   /** What this iPad calls a page: a Document names the pages it links to by their IDs alone. */
   pageTitle?: PageTitles;
+  /** The key and status of an item a link leads to. */
+  pageItem?: PageItems;
   /** Opens a page of this account in the same pane, at a block of it if one is named. Absent where no shell can navigate. */
   openPage?: (pageId: string, block?: string) => void;
   /** Opens an item by the address with its key (/item/WEB-12). Absent where no shell can navigate. */
@@ -77,6 +80,15 @@ function decoration(underline: boolean, strike: boolean): TextStyle["textDecorat
   return underline && strike ? "underline line-through" : underline ? "underline" : strike ? "line-through" : "none";
 }
 
+const statusSign = { todo: "○", in_progress: "◐", done: "●" };
+
+/** The status of a linked item, small and in its colour, after the title. */
+function ItemStatus({ status, scheme }: { status: SelectOption; scheme: Scheme }) {
+  // Without the chip's fill: behind a piece of a line of text it would be a square block as tall as the line.
+  const color = optionChip[status.color].label[scheme];
+  return <Text style={[styles.status, { color }]}>{`  ${statusSign[statusGroupOf(status)]}\u00a0${status.name}`}</Text>;
+}
+
 function spanText(span: Span, reader: Reader, key: number, inherited: Inherited): ReactNode {
   const { scheme } = reader;
   switch (span.kind) {
@@ -113,15 +125,26 @@ function spanText(span: Span, reader: Reader, key: number, inherited: Inherited)
     }
     case "page": {
       const pageId = span.pageId;
+      const title = pageLinkLabel(span, reader.pageTitle, reader.t);
+      const item = pageId && typeof reader.pageTitle?.(pageId) === "string" ? reader.pageItem?.(pageId) : undefined;
       return (
         <Text
           key={key}
           accessibilityRole="link"
           onPress={pageId && reader.openPage ? () => reader.openPage!(pageId) : undefined}
           onLongPress={held}
+          accessibilityLabel={item && itemSpoken(item, title)}
           style={[styles.page, { textDecorationColor: colors.separatorStrong[scheme] }]}
         >
-          {pageLinkLabel(span, reader.pageTitle, reader.t)}
+          {item ? (
+            <>
+              <Text style={{ color: colors.labelSecondary[scheme] }}>{item.key}</Text>
+              {` ${title}`}
+              {item.status && <ItemStatus status={item.status} scheme={scheme} />}
+            </>
+          ) : (
+            title
+          )}
         </Text>
       );
     }
@@ -230,6 +253,7 @@ export const ProseText = memo(function ProseText({ prose, token, header, style }
 
 const styles = StyleSheet.create({
   page: { fontWeight: "500", textDecorationLine: "underline" },
+  status: { fontWeight: "400", fontSize: Math.round(typography.contentBody.size * 0.75), textDecorationLine: "none" },
   user: { fontWeight: "500" },
   chip: { fontWeight: "500" },
   math: { fontFamily: mono },

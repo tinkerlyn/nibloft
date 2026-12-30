@@ -255,6 +255,18 @@ describe("the key, title and status of an item somebody can't read", () => {
       (await new Client(app).request("GET", `/api/mobile/v1/content/pages/${page}/history/${version!.id}`, undefined, device)).body,
       Object.values(await unzip((await alice.get(`/api/pages/${page}/export`)).rawPayload)).join(),
     ];
+    // The device asks the browser's route, for links to items that its own copies don't hold, and gets the browser's answer.
+    const onDevice = (path: string) => new Client(app).request("GET", path, undefined, device);
+    for (const query of ["", `?ids=${item},${secret},${GONE}`]) {
+      const answer = await onDevice(`/api/pages/${page}/links${query}`);
+      expect(ok(answer)).toEqual(await links(alice, query));
+      expect(answer.body).toContain("WEB-1");
+      others.push(answer.body);
+    }
+    const [unreadable, gone] = [await onDevice(`/api/pages/${secret}/links?ids=${item}`), await onDevice(`/api/pages/${GONE}/links?ids=${item}`)];
+    expect([unreadable.statusCode, unreadable.body]).toEqual([404, gone.body]);
+    // Looking a typed key up stays with the copies on the device.
+    ok(await onDevice("/api/items/by-keys?keys=WEB-1"), 403);
     for (const answer of others) for (const word of ["ACME", "Takeover", "Clandestine"]) expect(answer).not.toContain(word);
     for (const q of ["Takeover", "ACME-1", "Clandestine"]) expect(ok(await alice.get(`/api/search?q=${q}`)).results).toEqual([]);
 

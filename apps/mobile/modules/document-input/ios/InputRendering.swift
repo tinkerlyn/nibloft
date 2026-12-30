@@ -59,6 +59,8 @@ struct InputAppearance: Decodable {
   var codeTop: CGFloat
   var spaceAbove: SpaceAbove
   var palette: [String: Palette]
+  /// The colours of a status, by the name of its colour.
+  var options: [String: Palette]?
 }
 
 /// Every user-visible string, localized in JavaScript: Swift holds no text of its own.
@@ -266,7 +268,7 @@ struct InputRenderer {
     let result = NSMutableAttributedString(string: "")
     for run in runs {
       var attrs = attributes(block, marks: run.marks ?? [])
-      if let atom = run.atom { attrs[.attachment] = inlineAtom(atom, attributes: attrs) }
+      if let atom = run.atom { attrs[.attachment] = inlineAtom(atom, attributes: attrs, in: block) }
       let text = block.kind == .codeBlock ? run.text.replacingOccurrences(of: "\u{2028}", with: "\n") : run.text
       result.append(NSAttributedString(string: text, attributes: attrs))
     }
@@ -295,16 +297,27 @@ struct InputRenderer {
     return result
   }
 
-  /// A mention, date, page link, chip or equation: its label in a rounded box, one character wide in the text.
-  private func inlineAtom(_ atom: InputAtom, attributes: [NSAttributedString.Key: Any]) -> NSTextAttachment {
+  /// A mention, date, page link, chip or equation: its label in a rounded box, one character wide in the text. An item has
+  /// its key before the title, paler, and its status after it. No box is wider than a line.
+  private func inlineAtom(_ atom: InputAtom, attributes: [NSAttributedString.Key: Any], in block: InputBlock) -> NSTextAttachment {
     let font = attributes[.font] as? UIFont ?? self.font(appearance?.body)
     let opaque = atom.kind == .opaque
-    let text = NSAttributedString(string: atom.label, attributes: [
-      .font: font, .foregroundColor: opaque ? secondary : (attributes[.foregroundColor] as? UIColor ?? label),
+    let line = NSMutableParagraphStyle()
+    line.lineBreakMode = .byTruncatingTail
+    let text = NSMutableAttributedString(string: atom.label, attributes: [
+      .font: font, .foregroundColor: opaque ? secondary : (attributes[.foregroundColor] as? UIColor ?? label), .paragraphStyle: line,
     ])
+    if let key = atom.item?.key, atom.label.hasPrefix(key) {
+      text.addAttribute(.foregroundColor, value: secondary, range: NSRange(location: 0, length: key.utf16.count))
+    }
     let padding: CGFloat = 4
+    let room = max(60, width - 2 - leading(block) - calloutPadding * CGFloat(block.callouts?.count ?? 0)) - padding * 2
+    let status = atom.item?.status.map { StatusChip($0, renderer: self, beside: font) }
+    let statusWidth = status.map { min($0.width, room / 2) } ?? 0
+    let gap = status == nil ? 0 : ceil(font.pointSize * 0.35)
     let textSize = text.size()
-    let size = CGSize(width: ceil(textSize.width) + padding * 2, height: ceil(font.lineHeight))
+    let textWidth = min(ceil(textSize.width), room - statusWidth - gap)
+    let size = CGSize(width: textWidth + gap + statusWidth + padding * 2, height: ceil(font.lineHeight))
     let background = fill
     let image = UIGraphicsImageRenderer(size: size).image { _ in
       let box = UIBezierPath(roundedRect: CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5), cornerRadius: 4)
@@ -316,11 +329,12 @@ struct InputRenderer {
         background.setFill()
         box.fill()
       }
-      text.draw(at: CGPoint(x: padding, y: (size.height - textSize.height) / 2))
+      text.draw(in: CGRect(x: padding, y: (size.height - textSize.height) / 2, width: textWidth, height: textSize.height))
+      status?.draw(in: CGRect(x: padding + textWidth + gap, y: 0, width: statusWidth, height: size.height))
     }
     let attachment = NSTextAttachment(image: image)
     attachment.bounds = CGRect(x: 0, y: font.descender, width: size.width, height: size.height)
-    attachment.accessibilityLabel = opaque ? "\(atom.label), \(labels["protected"])" : atom.label
+    attachment.accessibilityLabel = opaque ? "\(atom.label), \(labels["protected"])" : atom.spoken ?? atom.label
     return attachment
   }
 
@@ -336,6 +350,53 @@ struct InputRenderer {
     attachment.bounds = CGRect(origin: .zero, size: size)
     attachment.accessibilityLabel = labels["divider"]
     return attachment
+  }
+}
+
+/// The status of a linked item: its name in its colour, after a circle that is empty, half full or full.
+private struct StatusChip {
+  let group: InputAtomItem.Status.Group
+  let text: NSAttributedString
+  let color: UIColor
+  let background: UIColor
+  let font: UIFont
+  var circle: CGFloat { ceil(font.pointSize * 0.7) }
+  var padding: CGFloat { ceil(font.pointSize * 0.4) }
+  var width: CGFloat { padding * 2 + circle + ceil(font.pointSize * 0.3) + ceil(text.size().width) }
+
+  init(_ status: InputAtomItem.Status, renderer: InputRenderer, beside: UIFont) {
+    let colours = renderer.appearance?.options?[status.color]
+    group = status.group
+    color = renderer.color(colours?.text, fallback: renderer.label)
+    background = renderer.color(colours?.background, fallback: renderer.fill)
+    font = .systemFont(ofSize: beside.pointSize * 0.75)
+    let line = NSMutableParagraphStyle()
+    line.lineBreakMode = .byTruncatingTail
+    text = NSAttributedString(string: status.name, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: line])
+  }
+
+  func draw(in place: CGRect) {
+    let height = min(place.height - 2, ceil(font.lineHeight) + 2)
+    let box = CGRect(x: place.minX, y: place.midY - height / 2, width: place.width, height: height)
+    background.setFill()
+    UIBezierPath(roundedRect: box, cornerRadius: height / 2).fill()
+    let ring = CGRect(x: box.minX + padding, y: box.midY - circle / 2, width: circle, height: circle).insetBy(dx: 0.75, dy: 0.75)
+    color.setStroke()
+    color.setFill()
+    let outline = UIBezierPath(ovalIn: ring)
+    outline.lineWidth = 1.5
+    outline.stroke()
+    switch group {
+    case .todo: break
+    case .inProgress:
+      // The left half, as ◐ in the reading view.
+      let half = UIBezierPath(arcCenter: CGPoint(x: ring.midX, y: ring.midY), radius: ring.width / 2, startAngle: .pi / 2, endAngle: -.pi / 2, clockwise: true)
+      half.fill()
+    case .done: outline.fill()
+    }
+    let start = box.minX + padding + circle + ceil(font.pointSize * 0.3)
+    let size = text.size()
+    text.draw(in: CGRect(x: start, y: box.midY - size.height / 2, width: max(0, box.maxX - padding - start), height: size.height))
   }
 }
 

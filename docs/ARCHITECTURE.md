@@ -123,7 +123,8 @@ A link to a page (`pageLink`; the code still reads a `pageMention` too, which no
 as the page's id alone, in the Yjs document, in the JSON and in older versions: whoever may read a text may read all of it, and not every page it links to. Whatever
 writes a text drops the title of such a link (`encodeContent`, `withPageTitles`), and whatever shows one asks for the
 titles its reader may see, once for the whole text: `documentPageTitles` in `permissions.ts` on the server,
-`GET /api/pages/:id/links` for the web's editor, the device's own catalog on the iPad. Only the search index has the
+`GET /api/pages/:id/links` for the web's editor, the device's own catalog and
+database copies on the iPad, which asks the same route for items it does not have. Only the search index has the
 titles as text, and a search reads what it found again with the titles of the person searching. Links stored with a
 title by version 0.4 and before are cleaned by `page-links.ts` in the background after the upgrade, and at once when
 their page is opened or changed. A page is cleaned in one go, with its older versions: about a second for 3.6 MB with 30

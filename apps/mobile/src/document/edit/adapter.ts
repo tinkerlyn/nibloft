@@ -8,6 +8,7 @@ import {
   plainText,
   sliceRuns,
   styleOf,
+  type Atom,
   type Block,
   type BlockKind,
   type Callout,
@@ -31,6 +32,8 @@ import {
 export interface Describe {
   /** A mention, date, page link, link chip or inline equation. */
   atom(inline: Pick<Extract<Inline, { kind: "inline-atom" }>, "name" | "attrs">): string;
+  /** Where a link to a page leads, and what it shows of an item beside the label. */
+  link?(inline: Pick<Extract<Inline, { kind: "inline-atom" }>, "name" | "attrs">): Omit<Atom, "kind" | "label"> | undefined;
   /** Inline content the model protects, inside the text block that holds it. */
   opaque(inline: Extract<Inline, { kind: "opaque-inline" }>, block: Extract<ModelBlock, { kind: "text-block" }>): string;
   /** A block the input cannot edit: the read view's name for it, an SF Symbol and up to three lines of its text. */
@@ -180,7 +183,8 @@ function chipLink({ name, attrs }: { name: string; attrs: { readonly href?: unkn
 }
 
 export const markKey = (mark: Mark) => (mark.type === "link" ? `link:${mark.href}` : "color" in mark ? `${mark.type}:${mark.color}` : mark.type);
-const runKey = (run: Run) => (run.atom ? `\u0000${run.atom.kind}:${run.atom.label}:${run.atom.href ?? ""}` : (run.marks ?? []).map(markKey).join("|"));
+const atomKey = ({ kind, label, href, page, item, spoken }: Atom) => JSON.stringify([kind, label, href, page, item?.key, item?.status?.name, item?.status?.color, item?.status?.group, spoken]);
+const runKey = (run: Run) => (run.atom ? `\u0000${atomKey(run.atom)}` : (run.marks ?? []).map(markKey).join("|"));
 
 /** Runs with adjacent text of the same marks merged: the form flattening produces, for comparing displays. */
 export function normalizeRuns(runs: readonly Run[]): Run[] {
@@ -242,7 +246,7 @@ function inlineRuns(block: Extract<ModelBlock, { kind: "text-block" }>, describe
         previousText = false;
         break;
       case "inline-atom":
-        runs.push({ text: atom, atom: { kind: "known", label: describe.atom(part), ...chipLink(part) } });
+        runs.push({ text: atom, atom: { kind: "known", label: describe.atom(part), ...chipLink(part), ...describe.link?.(part) } });
         previousText = false;
         break;
       case "opaque-inline":

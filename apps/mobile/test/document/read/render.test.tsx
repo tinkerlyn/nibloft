@@ -238,6 +238,21 @@ it("resolves subpage links against the live catalog even when the downloaded blo
   expect(links(undefined)).toEqual(["…", "…"]);
 });
 
+it("shows a link to an item with its key, title and status, and never a title that nobody can vouch for", () => {
+  const blocks = readBlocks({ type: "doc", content: [{ type: "paragraph", content: [{ type: "pageLink", attrs: { pageId: ids.page, title: "Stored" } }] }] });
+  const status = { id: "s", name: "Doing", color: "blue" as const, group: "in_progress" as const };
+  const link = (title: string | null | false | undefined, item?: { key: string; status?: typeof status }) =>
+    all(render(blocks, { pageTitle: () => title, pageItem: () => item }).tree, (host) => host.props.accessibilityRole === "link")[0]!;
+  const shown = link("Fix login", { key: "WEB-12", status });
+  expect(text([shown])).toBe("WEB-12 Fix login  ◐\u00a0Doing");
+  expect(shown.props.accessibilityLabel).toBe("WEB 12, Fix login, Doing");
+  expect(text([link("Fix login", { key: "WEB-12" })])).toBe("WEB-12 Fix login");
+  // One this person can't read looks like one that is gone, and so does what a key would have told.
+  expect(text([link(null, { key: "WEB-12", status })])).toBe("🔒 Page not found");
+  expect(text([link(false, { key: "WEB-12", status })])).toBe("Not on this iPad");
+  expect(text([link(undefined, { key: "WEB-12", status })])).toBe("…");
+});
+
 it("opens a child database from a body containing only its card and follows catalog renames", () => {
   const blocks = readBlocks({ type: "doc", content: [{ type: "databaseBlock", attrs: { pageId: ids.database } }] });
   for (const title of ["Document hub", "Archive"]) {

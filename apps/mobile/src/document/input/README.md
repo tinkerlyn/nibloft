@@ -195,7 +195,9 @@ A run is text with marks (bold, italic, underline, strike, code, link,
 highlight, colour) or an atom: `{ text: "\uFFFC", atom: { kind, label } }`.
 U+FFFC is valid only as a whole atom run, and `applyPatch` refuses it anywhere
 else. A known atom (mention, date, page link) is drawn as its label in a filled
-box and deleted as one character. An opaque atom is drawn with a dashed outline
+box and deleted as one character. A link to a page has `page` and its address as
+`href`; one to an item also `item { key, status? }`, drawn as the key, the title
+and the status, and `spoken`, what VoiceOver reads. An opaque atom is drawn with a dashed outline
 and sits under a protected span, so edits touching it are refused.
 
 A divider is one character drawn as a rule. A card is one character for a
@@ -298,8 +300,8 @@ lines to format are more than one update holds). A refusal
 can carry the `name` of the block in the way: a card's label, or how its text
 starts. Events add
 `open { block }` from a card, `openLink { href }` from Open Link or a tap on a
-link or a link chip, `mention { mention? }` while an "@" and a word stand
-before the caret, `listKey { key }` for the keys the open list takes,
+link, a link chip or a link to a page, `mention { mention? }` while an "@" and a word stand
+before the caret or the caret is at a [key](../edit/README.md#the--list), `listKey { key }` for the keys the open list takes,
 `disclose { block, open }` from the arrow of a toggle, once everything typed before
 is answered, `find { active, block? }` as the system's find bar comes and goes, and
 `scroll { offset }` when scrolling settles. Deliveries add

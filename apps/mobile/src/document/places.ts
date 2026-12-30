@@ -22,8 +22,13 @@ export function placeOf(locator: SearchLocator | undefined, visit?: number): Pla
   return { ...(block && { block }), ...(find && { find }), ...(task !== undefined && { task }), ...(visit !== undefined && { visit }) };
 }
 
-/** What opens a page, at a block of it if one is named. */
-export const pageAt = (id: string, block?: string) => ({ type: "page" as const, id, ...(block && { locator: { pageId: id, block } }) });
+/** What opens a page, at a block of it if one is named. `databaseId`: the database a row opens in. */
+export const pageAt = (id: string, block?: string, databaseId?: string) => ({
+  type: "page" as const,
+  id,
+  ...(block && { locator: { pageId: id, block } }),
+  ...(databaseId && { databaseId }),
+});
 
 /** An element's ref: its Yjs ID, as the Document model and the search index write it. */
 export const elementRef = (element: Y.XmlElement) =>
@@ -89,7 +94,7 @@ function inlineText(block: Y.XmlElement, pageTitle?: PageTitles): string {
       }
       if (!(child instanceof Y.XmlElement)) return "";
       const attrs = child.getAttributes() as Record<string, unknown>;
-      if (typeof attrs.pageId === "string" && attrs.pageId) return pageTitle?.(attrs.pageId) ?? "";
+      if (typeof attrs.pageId === "string" && attrs.pageId) return pageTitle?.(attrs.pageId) || "";
       return ["title", "name", "date", "latex"].map((name) => (typeof attrs[name] === "string" ? attrs[name] : "")).join("");
     })
     .join("");

@@ -25,7 +25,7 @@ export function copyRules(describe: Describe, { issuer, pageTitle }: { issuer?: 
     repeat: (rule) => (parseTaskRepeat(rule) ? rule : null),
     page: (href) => PAGE_PATH.exec(origin && href.startsWith(`${origin}/`) ? href.slice(origin.length) : href)?.[1] ?? null,
     pageAddress: (pageId) => `${origin}/page/${pageId}`,
-    pageTitle: (pageId) => pageTitle?.(pageId) ?? undefined,
+    pageTitle: (pageId) => pageTitle?.(pageId) || undefined,
     // As the web's editor shows a page link where nothing but HTML is.
     label: (name, attrs) => (name === "pageLink" ? `📄 ${label(name, attrs)}` : label(name, attrs)),
     opaque: (inline, block) => describe.opaque(inline, block),

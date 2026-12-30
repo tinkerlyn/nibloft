@@ -3,6 +3,8 @@ import { documentAttachmentId } from "../../downloads/attachment";
 import type { ProseMirrorNode } from "../../reuse/discovery";
 import { emojiIcon } from "../../icons/display";
 import { linkCards, safeHref } from "../../reuse/content";
+import { spokenKey } from "../../reuse/database";
+import type { ItemMark } from "../../reuse/links";
 import { itemKeyOf } from "../../search/itemLinks";
 
 /**
@@ -223,23 +225,35 @@ export function codeLanguageLabel(language: string | null): string | null {
   return Object.hasOwn(codeLanguages, language) ? codeLanguages[language]! : language;
 }
 
-/** A page's title on this iPad: null for a page it does not have, undefined while that is not known. */
-export type PageTitles = (pageId: string) => string | null | undefined;
+/**
+ * What a page is called for this reader: null for one that is gone or not for them, undefined while that is being looked
+ * up, and false where neither this iPad nor the server can say, as without a connection.
+ */
+export type PageTitles = (pageId: string) => string | null | undefined | false;
+/** The key and status of an item a text links to. */
+export type PageItems = (pageId: string) => ItemMark | undefined;
 
 /**
- * What a link to a page is shown as: the title this iPad has for the page, or that it has none. A link that names no page
- * keeps its words.
+ * What a link to a page is shown as: the title this iPad has for the page, after the key of an item, or that it has none. A
+ * link that names no page keeps its words.
  */
 export function pageLinkLabel(
   { pageId, title }: { pageId: string | null; title: string },
   pageTitle: PageTitles | undefined,
-  t: (key: "common.untitled" | "page.notFound") => string,
+  t: (key: "common.untitled" | "page.notFound" | "mobileItem.notHere") => string,
+  pageItem?: PageItems,
 ): string {
   if (!pageId && title.trim()) return title.trim();
   const current = pageId ? pageTitle?.(pageId) : null;
   if (current === undefined) return "…";
+  if (current === false) return t("mobileItem.notHere");
+  const key = current !== null && pageId ? pageItem?.(pageId)?.key : undefined;
+  if (key) return `${key} ${current!.trim() || t("common.untitled")}`;
   return current === null ? `🔒 ${t("page.notFound")}` : current.trim() || t("common.untitled");
 }
+
+/** A link to an item as VoiceOver reads it: the key, the title and the status. */
+export const itemSpoken = ({ key, status }: ItemMark, title: string) => [spokenKey(key), title, status?.name].filter(Boolean).join(", ");
 
 /**
  * Plain text of inline content, for labels, summaries and the table of contents. `pageLabel`: what a link to a page is

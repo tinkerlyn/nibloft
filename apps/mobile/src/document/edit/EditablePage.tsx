@@ -11,7 +11,7 @@ import type { PageKind } from "../../reuse/sidebar";
 import { flushDocumentDrafts, openDocumentDrafts, openDocumentEditing } from "../../sync/native";
 import { PaneHeightContext } from "../../tabs/PaneScroll";
 import type { DocumentDrafts } from "../drafts";
-import { usePageTitles } from "../pageTitles";
+import { useLinkedPages } from "../linkedPages";
 import type { Place } from "../places";
 import { typeStyle } from "../read/Prose";
 import { DocumentEditor } from "./DocumentEditor";
@@ -19,7 +19,7 @@ import type { DocumentEditing } from "./editing";
 
 type Props = {
   pageId: string;
-  pages: ReadonlyMap<string, { title: string; kind?: PageKind; pageType?: string | null; role?: PageRole; locked?: boolean }> | undefined;
+  pages: ReadonlyMap<string, { title: string; kind?: PageKind; parentId?: string | null; pageType?: string | null; role?: PageRole; locked?: boolean }> | undefined;
   /** The editor fills its parent instead of the rest of the pane below the page's cover and title. */
   fill?: boolean;
   queue: DownloadQueue | undefined;
@@ -117,7 +117,7 @@ export function EditablePage({ pageId, pages, fill, queue, place, read }: Props)
     };
   }, [identity, queue, pageId, opening]);
 
-  const pageTitle = usePageTitles(pages);
+  const links = useLinkedPages(pageId, pages);
   const editing = choice?.kind === "editor" ? choice.editing : undefined;
   // The editor's labels follow the account's language, date order, catalog titles and plugins.
   useEffect(() => {
@@ -125,10 +125,11 @@ export function EditablePage({ pageId, pages, fill, queue, place, read }: Props)
       t: presentation.t,
       locale: presentation.locale,
       dateOrder: presentation.dateOrder,
-      pageTitle,
+      pageTitle: links.title,
+      pageItem: links.item,
       pluginName: (name) => plugins?.find((plugin) => plugin.blocks.includes(name))?.name,
     });
-  }, [editing, presentation, pageTitle, plugins]);
+  }, [editing, presentation, links, plugins]);
 
   const pane = useContext(PaneHeightContext);
   const [top, setTop] = useState(0);
@@ -148,7 +149,7 @@ export function EditablePage({ pageId, pages, fill, queue, place, read }: Props)
   return frame(
     <>
       {choice.recovered && <RecoveredText pageId={pageId} drafts={choice.drafts} recovered={choice.recovered} />}
-      <DocumentEditor pageId={pageId} editing={choice.editing} pages={pages} pageTitle={pageTitle} flush={flush} locked={locked} place={place} readView={read(false)} />
+      <DocumentEditor pageId={pageId} editing={choice.editing} pages={pages} links={links} flush={flush} locked={locked} place={place} readView={read(false)} />
     </>,
   );
 }

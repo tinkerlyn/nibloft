@@ -2392,6 +2392,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "GET /api/pages/:id/links": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/pages/:id/links",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+      "target": "self",
+    },
+  },
   "GET /api/pages/:id/public-link": {
     "credentials": "legacy",
     "device": {
@@ -4573,7 +4589,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/pages/:id/content",
     "GET /api/pages/:id/history",
     "GET /api/pages/:id/history/:versionId",
-    "GET /api/pages/:id/links",
     "GET /api/pages/:id/surface",
     "GET /api/pages/:id/surface/scopes/:scopeId/items",
     "GET /api/pages/:pageId/comments",
@@ -4913,6 +4928,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/mobile/v1/sessions/current",
     "GET /api/onboarding",
     "GET /api/pages/:id/export",
+    "GET /api/pages/:id/links",
     "GET /api/pages/:id/public-link",
     "GET /api/pages/:id/recurrence",
     "GET /api/pages/:id/shares",
