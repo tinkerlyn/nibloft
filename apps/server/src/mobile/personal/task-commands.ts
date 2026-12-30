@@ -8,7 +8,7 @@ import type { DbLike } from "../../db/index.js";
 import { pages, users } from "../../db/schema.js";
 import { assertUnlocked } from "../../locks.js";
 import { assertDocumentBody } from "../../page-types.js";
-import { readablePageTitles } from "../../permissions.js";
+import { readablePageLabels } from "../../item-links.js";
 import { TASK_DATE, findTaskByKey, indexTaskLines, noteTaskChecked, rebuildPageTasks, setTaskChecked, taskKey, taskLines, taskText } from "../../tasks.js";
 import { enqueueEffect } from "../commands/effects.js";
 import type { CommandContext } from "../commands/handlers.js";
@@ -90,8 +90,8 @@ export function applyTask(app: FastifyInstance, ctx: CommandContext, command: Ta
     }
     const { task, line, identity } = current;
     const directory = directoryFor(tx, actor.userId);
-    const titles = readablePageTitles(tx, actor.userId, task.line ? documentPageReferenceIds(task.line) : []);
-    const render = (task: typeof current.task) => taskText(task.line, (id) => titles.get(id), directory.canShowMention);
+    const labels = readablePageLabels(tx, actor.userId, task.line ? documentPageReferenceIds(task.line) : []);
+    const render = (task: typeof current.task) => taskText(task.line, (id) => labels.get(id), directory.canShowMention);
     const text = render(task);
     const before = taskState(revisions, id, page.createdAt, task, identity, text);
     if (base !== before.fieldState(field).revision) throw new CommandConflict(before.snapshot());

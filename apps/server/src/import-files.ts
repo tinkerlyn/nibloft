@@ -22,6 +22,7 @@ import { IMPORT_MAX_COLUMNS, IMPORT_MAX_ROWS, parseCsv, planImport, preparePageI
 import { passageOf, type Simplified } from "./import-fit.js";
 import { settleKeys } from "./item-keys.js";
 import { toMarkdown } from "./markdown.js";
+import { withPageLinks } from "./item-links.js";
 import { checkContent, ContentError, parseMarkdown, splitFrontMatter, titleHeading, type ImportedFile, type MarkdownLinks } from "./markdown-in.js";
 import { parseHtml } from "./html-in.js";
 import { readHtml } from "./html-tree.js";
@@ -52,6 +53,8 @@ export interface FileImportOptions {
   db: Db;
   collab: Collab;
   dataDir: string;
+  /** This server's address: links to its pages become links to pages again. Left out where the files are of another one. */
+  appUrl?: string;
   /** Private store supplied by a caller that owns its storage, such as a scoped restore drill. */
   store?: FileStore;
   /** The files sent: each a page, a database (CSV), a file, or an archive (zip) of them. */
@@ -922,8 +925,10 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
           },
           note: (what: string, info?: string) => note(what, { where: n.file!.path, ...(info ? { info: info.slice(0, 300) } : {}) }),
         };
-        if (ext === ".md" || ext === ".markdown") doc = markdownDoc(n, readText(n.file), links, simplified);
-        else if (ext === ".txt") doc = textDoc(readText(n.file));
+        if (ext === ".md" || ext === ".markdown") {
+          doc = markdownDoc(n, readText(n.file), links, simplified);
+          if (o.appUrl) doc = withPageLinks(db, o.userId, o.appUrl, doc);
+        } else if (ext === ".txt") doc = textDoc(readText(n.file));
         else if (ext === ".html" || ext === ".htm") {
           const read = readHtmlText(n.file);
           cut = read.cut;

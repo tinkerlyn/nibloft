@@ -17,6 +17,7 @@ import {
 import type { Db, DbLike } from "./db/index.js";
 import { pages, users } from "./db/schema.js";
 import { linkChildPage, writeInitialContent, type Collab } from "./collab.js";
+import { withPageLinks } from "./item-links.js";
 import { parseMarkdown } from "./markdown-in.js";
 import { getPageRole } from "./permissions.js";
 import { getPageMeta, nextPosition, toSummary, type PageMeta } from "./pages.js";
@@ -145,7 +146,7 @@ export function insertCapturePage(db: DbLike, userId: string, id: string, { pare
 }
 
 /** Browser captures use the row API so its authentication, templates and automation dispatch remain in effect. */
-export async function capture(db: Db, collab: Collab, user: UserRow, input: CaptureInput & { destinationId?: string }, call: Call) {
+export async function capture(db: Db, collab: Collab, appUrl: string, user: UserRow, input: CaptureInput & { destinationId?: string }, call: Call) {
   const plan = planCapture(db, user, input);
   const { parentId, title, markdown } = plan;
   if (plan.destination === "database") {
@@ -157,7 +158,7 @@ export async function capture(db: Db, collab: Collab, user: UserRow, input: Capt
     });
     return toSummary(db.select().from(pages).where(eq(pages.id, row.id)).get()!);
   }
-  const content = markdown ? parseMarkdown(markdown) : null;
+  const content = markdown ? withPageLinks(db, user.id, appUrl, parseMarkdown(markdown)) : null;
   const page = db.transaction((tx) => {
     const created = insertCapturePage(tx, user.id, randomUUID(), plan);
     if (content) writeInitialContent(tx, created.id, content);

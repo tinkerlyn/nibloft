@@ -131,6 +131,11 @@ versions, in which the server answers nobody else. A browser tab still running s
 session, where others who have the page open receive them; they are taken out when the page is stored, up to 10 seconds
 later while somebody keeps typing.
 
+A link to an item with a key shows its key and its status too. They are looked up like the title and never stored:
+`item-links.ts` on the server, `items` beside the content in the web's answers. See
+[TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md#row-keys), "Keys in texts". In the editor, `keyLinks.ts` turns a key that
+somebody typed or pasted into such a link, as a step of its own in the undo history.
+
 Server-side writes to an existing Document (including the API's Markdown and MCP content tools) use
 `writeContent` or `appendContent` in `collab.ts`, so that people with the page open see the change arrive like anyone
 else's. `markdown.ts` and `markdown-in.ts` turn content into Markdown and back; `history.ts` keeps versions.

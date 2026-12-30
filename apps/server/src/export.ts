@@ -23,7 +23,6 @@ import {
   type FileInterchangeEntry,
   type FileValue,
   type FormulaResult,
-  type PageTitleLookup,
   type RollupValue,
   type ViewContext,
 } from "@nibloft/shared";
@@ -49,7 +48,8 @@ import { readRow } from "./narrowing.js";
 import { listDescendants, type PageMeta } from "./pages.js";
 import { checkDatabaseExport, type mobileExport } from "./mobile/parity/content-admin/interchange.js";
 import { turnNow } from "./formula-turns.js";
-import { documentPageTitles, pageReader, pageRolesForReaders } from "./permissions.js";
+import { documentLinks, type ShownLinks } from "./item-links.js";
+import { pageReader, pageRolesForReaders } from "./permissions.js";
 import { requireDatabase, requireRow } from "./row-creation.js";
 import { zipSources } from "./zip-sources.js";
 
@@ -211,7 +211,7 @@ function portableCell(prop: DatabaseProperty, value: CellValue): unknown {
  */
 export async function exportPagesZip(
   db: Db,
-  dataDir: string,
+  { dataDir, appUrl }: { dataDir: string; appUrl: string },
   userId: string,
   roots: PageMeta[],
   /** Runs a read that computes formulas, once whoever exports has been checked anew (database-reads.ts). */
@@ -335,7 +335,7 @@ export async function exportPagesZip(
   for (const [id, row] of content) {
     if (row.json && !isTypedPage(readable.get(id)!)) documents.set(id, inlineSyncedBlocks(db, row.json as ProseMirrorNode, canReadBlock));
   }
-  const entries: ((pageTitle: PageTitleLookup) => void)[] = [];
+  const entries: ((shown: ShownLinks) => void)[] = [];
   const primaryPdfs = new Map(
     ids
       .filter((id) => readable.get(id)!.pageType === "file")
@@ -444,8 +444,15 @@ export async function exportPagesZip(
       });
     }
     if (Object.keys(overlapping).length) meta.rowProperties = overlapping;
-    entries.push((pageTitle) => {
-      let body = typed ? t("export.typedPageStub") : toMarkdown(documents.get(p.id), { ...links, pageTitle });
+    entries.push(({ label, items }) => {
+      let body = typed
+        ? t("export.typedPageStub")
+        : toMarkdown(documents.get(p.id), {
+            ...links,
+            pageTitle: label,
+            // An item that isn't in the export stays a link, by its address.
+            address: (id) => (items[id] ? `${appUrl}/page/${id}` : null),
+          });
       if (originalPath) {
         const url = portable ? relative(file, originalPath) : relative(file, originalPath).split("/").map(encodeURIComponent).join("/");
         body = `[${t("export.fileOriginal")}](<${url}>)`;
@@ -543,8 +550,8 @@ export async function exportPagesZip(
     const { grants } = canReadAs(db, userId);
     if (archiveIds.some((id) => !canStillRead(id)) || [...databasesRead].some(([id, given]) => grants(id) !== given)) throw notFound();
     // A label is optional. Render it against current grants after staging, without adding it to the archive's page cap.
-    const pageTitle = documentPageTitles(db, userId, documents.values());
-    for (const addEntry of entries) addEntry(pageTitle);
+    const shown = documentLinks(db, userId, documents.values());
+    for (const addEntry of entries) addEntry(shown);
   } catch (error) {
     cleanup();
     throw error;

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import {
   createPageInput,
   resolvePageType,
@@ -30,20 +30,10 @@ import { linkDatabases, takesOver, validViewChoice } from "../public-views.js";
 import { groups, invitations, pageGroupPermissions, pagePermissions, pages, publicLinks, users } from "../db/schema.js";
 import { findGrantGroup, groupFitsWorkspace, memberCounts, requireGrantGroup } from "../groups.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import {
-  documentPageTitles,
-  getChain,
-  getPageRole,
-  grantedPageWorkspaceReader,
-  isTrashed,
-  memberWorkspaceIds,
-  pageGrantsOf,
-  pageReader,
-  requirePageRole,
-} from "../permissions.js";
+import { getChain, getPageRole, grantedPageWorkspaceReader, isTrashed, memberWorkspaceIds, pageGrantsOf, pageReader, requirePageRole } from "../permissions.js";
 import { listViews } from "../databases.js";
 import { getPageMeta, pageMeta, listDescendants, treePages, nextPosition, sortPages, toSummary } from "../pages.js";
-import { documentPageReferenceIds, t, withPageTitles, type LinkedPages } from "@nibloft/shared";
+import { documentPageReferenceIds, LINK_LOOKUP_MAX, t, withPageTitles, type LinkedPages } from "@nibloft/shared";
 import type { DbLike } from "../db/index.js";
 import { assertDocumentBody, assertPageTypeUnspecified } from "../page-types.js";
 import { readablePageDetail } from "../page-detail.js";
@@ -53,11 +43,21 @@ import { recordVisit } from "../home.js";
 import { copyTree } from "../templates.js";
 import { syncReminders } from "../reminders.js";
 import { listBacklinks } from "../backlinks.js";
-import { finishHistoryRestore, getSnapshot, listVersions, prepareHistoryRestore, recordAgentVersion, recordSnapshot, requireHistoryPage, shownSnapshotContent } from "../history.js";
+import {
+  finishHistoryRestore,
+  getSnapshot,
+  listVersions,
+  prepareHistoryRestore,
+  recordAgentVersion,
+  recordSnapshot,
+  requireHistoryPage,
+  shownSnapshot,
+} from "../history.js";
 import { appendContent, hasLinkLine, linkChildPage, unlinkChildPage, readContent, writeContent, writeInitialContent, type ProseMirrorNode } from "../collab.js";
 import { toMarkdown } from "../markdown.js";
 import { fromAutomation, rowSnapshot } from "../automations.js";
 import { checkContent, markdownBody, parseMarkdown } from "../markdown-in.js";
+import { documentLinks, itemMarks, withPageLinks } from "../item-links.js";
 import { assertUnlocked, lockedError } from "../locks.js";
 import { releaseCoverFile } from "../covers.js";
 import { canReadSynced, inlineSyncedBlocks } from "../synced-blocks.js";
@@ -97,6 +97,13 @@ import { activeTeamRole, grantRestrictedTeam, groupScopeForWorkspace, requireTea
 import { requestChange } from "../change-context.js";
 import { recordChanges } from "../row-changes.js";
 
+const linksQuery = z.object({
+  ids: z
+    .string()
+    .transform((ids) => [...new Set(ids.split(",").filter(Boolean))])
+    .pipe(z.array(z.string().max(64)).max(LINK_LOOKUP_MAX))
+    .optional(),
+});
 const contentBody = markdownBody.extend({ content: z.unknown().optional() }).passthrough();
 
 /** A page, as the activity log names it. */
@@ -146,13 +153,13 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const base = app.config.appUrl;
     // Synced blocks are written out in the Markdown; the JSON keeps them as they are.
     const expanded = inlineSyncedBlocks(db, content, canReadSynced(db, user.id));
-    const pageTitle = documentPageTitles(db, user.id, [content, expanded]);
+    const { title, label, items } = documentLinks(db, user.id, [content, expanded]);
     const markdown = toMarkdown(expanded, {
       file: (id) => `${base}/api/attachments/${id}`,
       page: (id) => `${base}/page/${id}`,
-      pageTitle,
+      pageTitle: label,
     });
-    return { id: page.id, title: page.title, markdown, content: withPageTitles(content, pageTitle) };
+    return { id: page.id, title: page.title, markdown, content: withPageTitles(content, title), items };
   });
 
   // Replaces the content (PUT) or adds to its end (POST).
@@ -163,7 +170,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     if (page.kind === "database") throw new HttpError(400, "not_a_page", t("error.notAPage"));
     assertPageTypeUnspecified(req.body);
     assertUnlocked(page);
-    const doc = contentInput(req.body, user.id)!;
+    const doc = contentInput(app, req.body, user.id)!;
     await writeContent(app.collab, db, page.id, doc, () => {
       recheckRequest(db, req, (userId) => assertUnlocked(requirePageRole(db, userId, page.id, "editor").page));
       recordSnapshot(db, page.id, { content: readContent(app.collab, db, page.id), force: true });
@@ -180,7 +187,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     if (page.kind === "database") throw new HttpError(400, "not_a_page", t("error.notAPage"));
     assertPageTypeUnspecified(req.body);
     assertUnlocked(page);
-    const doc = contentInput(req.body, user.id)!;
+    const doc = contentInput(app, req.body, user.id)!;
     await appendContent(app.collab, db, page.id, doc.content ?? [], () => {
       recheckRequest(db, req, (userId) => assertUnlocked(requirePageRole(db, userId, page.id, "editor").page));
     });
@@ -254,16 +261,30 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     return { pages: listBacklinks(db, user.id, req.params.id) };
   });
 
-  // The titles of the pages its text links to, in one go. What people are typing is included.
-  app.get<{ Params: { id: string } }>("/:id/links", async (req): Promise<LinkedPages> => {
+  // What the links in its text show, in one go: the titles of the pages, and the keys and states of items. What people are
+  // typing is included. `ids`: for these pages instead, of links written since.
+  app.get<{ Params: { id: string }; Querystring: { ids?: string } }>("/:id/links", async (req): Promise<LinkedPages> => {
     const user = requireUser(req);
     const { page } = requirePageRole(db, user.id, req.params.id, "viewer");
     assertDocumentBody(page);
-    const ids = [...documentPageReferenceIds(readContent(app.collab, db, page.id))];
+    const { ids: named } = parseBody(linksQuery, req.query);
+    const ids = named ?? [...documentPageReferenceIds(readContent(app.collab, db, page.id))];
     const canRead = pageReader(db, user.id, ids);
     const readable = JSON.stringify(ids.filter(canRead));
-    const linked = db.select(pageMeta).from(pages).where(sql`${pages.id} IN (SELECT value FROM json_each(${readable}))`).all();
-    return { pages: linked.map(toSummary), unavailable: ids.filter((id) => !canRead(id)) };
+    const linked = db
+      .select(pageMeta)
+      .from(pages)
+      .where(sql`${pages.id} IN (SELECT value FROM json_each(${readable}))`)
+      .all();
+    return {
+      pages: linked.map(toSummary),
+      unavailable: ids.filter((id) => !canRead(id)),
+      items: itemMarks(
+        db,
+        user.id,
+        linked.map(({ id }) => id),
+      ),
+    };
   });
 
   // --- History ---
@@ -279,7 +300,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     requireHistoryPage(db, user.id, req.params.id, "viewer");
     const snapshot = getSnapshot(db, req.params.id, req.params.versionId);
     if (!snapshot) throw notFound();
-    return { content: shownSnapshotContent(db, user.id, snapshot), title: snapshot.title };
+    return { ...shownSnapshot(db, user.id, snapshot), title: snapshot.title };
   });
 
   // Puts an older version back. The current content is saved as a version first, so nothing is lost.
@@ -829,7 +850,7 @@ export async function createPage(req: FastifyRequest, reply: FastifyReply, conte
     return { page: toSummary(page) };
   }
   const content = parseBody(contentBody, raw ?? {});
-  const body = contentInput(content, user.id, true);
+  const body = contentInput(app, content, user.id, true);
   const key = mobile ? undefined : readCreationKey(req);
   const receipt = key
     ? creationReceipt(user.id, key, {
@@ -929,9 +950,9 @@ export async function createPage(req: FastifyRequest, reply: FastifyReply, conte
 }
 
 /** Content sent through the API: `markdown`, or `content` as the editor's JSON. Null when neither is given. */
-const contentInput = (raw: unknown, userId: string, optional = false): ProseMirrorNode | null => {
+const contentInput = ({ db, config }: FastifyInstance, raw: unknown, userId: string, optional = false): ProseMirrorNode | null => {
   const input = parseBody(contentBody, raw ?? {});
-  if (input.markdown !== undefined) return parseMarkdown(input.markdown);
+  if (input.markdown !== undefined) return withPageLinks(db, userId, config.appUrl, parseMarkdown(input.markdown));
   if (input.content !== undefined) {
     try {
       return checkContent(input.content, userId);

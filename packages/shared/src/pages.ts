@@ -2,6 +2,7 @@ import { z } from "zod";
 import { jsonPageTypeSchema } from "./page-types.js";
 import type { WorkspaceRole } from "./workspaces.js";
 import type { ViewType } from "./views.js";
+import type { ItemMark, ItemMarks } from "./link-kinds.js";
 import { coverCreditSchema, type CoverCredit } from "./covers.js";
 
 /**
@@ -393,6 +394,19 @@ export interface LinkedPages {
   pages: PageSummary[];
   /** Linked to as well, but gone, in the trash, or not for this reader. */
   unavailable: string[];
+  /** Of those in `pages` that are items with a key: what a link shows beside the title. */
+  items: ItemMarks;
+}
+
+/** At most so many ids or keys in one request: `GET /api/pages/:id/links?ids=` and `GET /api/items/by-keys?keys=`. */
+export const LINK_LOOKUP_MAX = 50;
+
+/** An item that a key names for whoever asks, with what a link to it shows. */
+export interface KeyedItem {
+  /** The key that was asked for, as it was asked for: an old one also finds its item. */
+  asked: string;
+  page: PageSummary;
+  item: ItemMark | null;
 }
 
 /** A page icon can be an emoji, or an image uploaded by someone ("icon:<id>"). */

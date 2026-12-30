@@ -60,6 +60,8 @@ interface Candidate {
   props: string | null;
 }
 
+type TypedKey = NonNullable<ReturnType<typeof parseItemKey>>;
+
 interface Column {
   id: string;
   databaseId: string;
@@ -91,9 +93,14 @@ export interface KeyLookup {
   outside?: string;
 }
 
-export function findByKey(db: DbLike, userId: string, text: string, { longer = 0, databaseId, outside }: KeyLookup = {}): FoundKey[] {
-  const typed = parseItemKey(text);
-  if (!typed) return [];
+export function findByKey(db: DbLike, userId: string, text: string, where: KeyLookup = {}): FoundKey[] {
+  return findByKeys(db, userId, [text], where)[0]!;
+}
+
+/** What each of these keys finds, in their order. What the person can reach is looked up once for all of them. */
+function findByKeys(db: DbLike, userId: string, texts: string[], { longer = 0, databaseId, outside }: KeyLookup): FoundKey[][] {
+  const all = texts.flatMap((text) => parseItemKey(text) ?? []);
+  if (!all.length) return texts.map(() => []);
   const spaces = memberWorkspaceIds(db, userId).filter((id) => scopeAllows(id));
   const columns = idColumns(db, userId, spaces, databaseId);
   const byId = new Map(columns.map((column) => [column.id, column]));
@@ -107,8 +114,9 @@ export function findByKey(db: DbLike, userId: string, text: string, { longer = 0
   const parts = columns.filter(({ id }) => !whole.has(id));
   const canRead = canReadAs(db, userId);
 
-  /** The columns that show their numbers with the prefix typed. */
-  const plain = new Set(columns.flatMap(({ id, config }) => (!config.numberBy && config.prefix?.toUpperCase() === typed.prefix ? [id] : [])));
+  /** The columns that show their numbers with one of these prefixes. */
+  const showing = (prefixes: Set<string>) =>
+    columns.flatMap(({ id, config }) => (!config.numberBy && prefixes.has(config.prefix?.toUpperCase() ?? "") ? [id] : []));
   // ":" comes right after "9".
   const matches = (key: string, begins: boolean) => (begins ? sql`k.key > ${key} AND k.key < ${`${key}:`}` : sql`k.key = ${key}`);
   const select = (from: SQL, where: SQL, limit: SQL = sql.empty()) =>
@@ -120,32 +128,28 @@ export function findByKey(db: DbLike, userId: string, text: string, { longer = 0
        ORDER BY length(k.key), k.key ${limit}`);
   const among = (ids: string[]) => sql`json_each(${JSON.stringify(ids)})`;
 
-  // A database read as a whole gives all its rows: no role decides among them, so the limit can come first.
-  const inWhole = (begins: boolean) => {
-    const look = (ids: string[], key: string, only: SQL) =>
-      ids.length
-        ? select(
-            sql`${among(ids)} AS wanted CROSS JOIN item_keys k ON k.property_id = wanted.value`,
-            sql`${matches(key, begins)} ${only}`,
-            begins ? sql`LIMIT ${LONGER_LOOKED_AT}` : sql.empty(),
-          )
-        : [];
-    return [...look([...whole], typed.key, sql.empty()), ...look([...plain].filter((id) => whole.has(id)), typed.number, sql`AND k.current = 1`)];
-  };
-  // Else from the rows that are theirs, all of them, once: the roles come after.
+  // From the rows that are theirs, all of them, once for all the keys: the roles come after.
   const theirs = () => {
     if (!parts.length) return [];
-    const any = (key: string) => (longer > 0 ? sql`(${matches(key, false)} OR ${matches(key, true)})` : matches(key, false));
-    const numbered = parts.flatMap(({ id }) => (plain.has(id) ? [id] : []));
+    const any = (keys: string[]) => {
+      const exact = sql`k.key IN (SELECT value FROM ${among(keys)})`;
+      return longer > 0
+        ? sql`(${exact} OR ${sql.join(
+            keys.map((key) => matches(key, true)),
+            sql` OR `,
+          )})`
+        : exact;
+    };
+    const numbered = showing(new Set(all.map(({ prefix }) => prefix))).filter((id) => !whole.has(id));
     const shared = outside ?? JSON.stringify(pagesOutsideSpaces(db, userId, spaces));
     return select(
       sql`json_each(${shared}) AS mine CROSS JOIN item_keys k INDEXED BY item_keys_page_idx
             ON k.page_id = mine.value AND k.property_id IN (SELECT value FROM ${among(parts.map(({ id }) => id))})`,
-      sql`(${any(typed.key)} OR (k.property_id IN (SELECT value FROM ${among(numbered)}) AND k.current = 1 AND ${any(typed.number)}))`,
+      sql`(${any(all.map(({ key }) => key))} OR (k.property_id IN (SELECT value FROM ${among(numbered)}) AND k.current = 1
+            AND ${any(all.map(({ number }) => number))}))`,
     );
   };
   const mine = theirs();
-  const isExact = ({ propertyId, key, current }: Candidate) => key === typed.key || (!!current && plain.has(propertyId) && key === typed.number);
 
   /** A key the row has now, of the project it is in. Any other is a former one to somebody. */
   const goes = (candidate: Candidate, key: Pick<Candidate, "key" | "number" | "projectId">) => {
@@ -155,51 +159,82 @@ export function findByKey(db: DbLike, userId: string, text: string, { longer = 0
   };
   // A row that moved to another database leaves its keys here.
   const inPlace = ({ propertyId, parentId, kind }: Candidate) => kind === "row" && parentId === byId.get(propertyId)!.databaseId;
-  const exact = [...inWhole(false), ...mine.filter(isExact)].filter(inPlace);
-  const further = longer > 0 ? [...inWhole(true), ...mine.filter((candidate) => !isExact(candidate))].filter(inPlace) : [];
-  // Former keys that aren't this person's to know go first, before anything else is looked up for them. At least one role
-  // is asked for, whether there is one to judge or not; all are judged at once, so that it is asked once.
-  const doubtful = new Set(
-    [...exact, ...further].filter((candidate) => !whole.has(candidate.propertyId) && !(candidate.current && goes(candidate, candidate))),
-  );
-  for (const projectId of new Set(doubtful.size ? [...doubtful].map(({ projectId }) => projectId ?? "") : [""])) canRead.page(projectId);
-  const known = (all: Candidate[]) => all.filter((candidate) => !doubtful.has(candidate) || mayKnowFormerKey(canRead, false, candidate.projectId));
-
   const match = matcher(db, userId, byId, whole, canRead, goes);
-  const found = new Map<string, FoundKey>();
-  for (const candidate of known(exact).sort((a, b) => b.current - a.current || a.propertyId.localeCompare(b.propertyId))) {
-    if (found.has(candidate.pageId)) continue;
-    const role = getPageRole(db, userId, candidate.pageId);
-    const item = role && match(candidate, role);
-    if (item) found.set(item.id, item);
-  }
 
-  if (longer > 0) {
-    const inOrder = known(further).sort((a, b) => a.number - b.number || b.current - a.current);
-    let added = 0;
-    let refused = 0;
-    // Somebody with many rows of their own can have thousands of them here: roles are asked for a batch at a time.
-    for (let from = 0; from < inOrder.length && added < longer && refused < REFUSED_AT_MOST; from += LONGER_LOOKED_AT) {
-      const batch = inOrder.slice(from, from + LONGER_LOOKED_AT);
-      const roleOn = pageRolesForReaders(
-        db,
-        [userId],
-        batch.map(({ pageId }) => pageId),
-      );
-      for (const candidate of batch) {
-        if (added >= longer || refused >= REFUSED_AT_MOST) break;
-        if (found.has(candidate.pageId)) continue;
-        const role = roleOn(userId, candidate.pageId);
-        if (!role) continue;
-        const item = match(candidate, role);
-        if (item) {
-          found.set(item.id, item);
-          added++;
-        } else refused++;
+  const find = (typed: TypedKey): FoundKey[] => {
+    /** The columns that show their numbers with the prefix typed. */
+    const plain = new Set(showing(new Set([typed.prefix])));
+    // A database read as a whole gives all its rows: no role decides among them, so the limit can come first.
+    const inWhole = (begins: boolean) => {
+      const look = (ids: string[], key: string, only: SQL) =>
+        ids.length
+          ? select(
+              sql`${among(ids)} AS wanted CROSS JOIN item_keys k ON k.property_id = wanted.value`,
+              sql`${matches(key, begins)} ${only}`,
+              begins ? sql`LIMIT ${LONGER_LOOKED_AT}` : sql.empty(),
+            )
+          : [];
+      return [
+        ...look([...whole], typed.key, sql.empty()),
+        ...look(
+          [...plain].filter((id) => whole.has(id)),
+          typed.number,
+          sql`AND k.current = 1`,
+        ),
+      ];
+    };
+    const isExact = ({ propertyId, key, current }: Candidate) => key === typed.key || (!!current && plain.has(propertyId) && key === typed.number);
+
+    const exact = [...inWhole(false), ...mine.filter(isExact)].filter(inPlace);
+    const further = longer > 0 ? [...inWhole(true), ...mine.filter((candidate) => !isExact(candidate))].filter(inPlace) : [];
+    // Former keys that aren't this person's to know go first, before anything else is looked up for them. At least one role
+    // is asked for, whether there is one to judge or not; all are judged at once, so that it is asked once.
+    const doubtful = new Set(
+      [...exact, ...further].filter((candidate) => !whole.has(candidate.propertyId) && !(candidate.current && goes(candidate, candidate))),
+    );
+    for (const projectId of new Set(doubtful.size ? [...doubtful].map(({ projectId }) => projectId ?? "") : [""])) canRead.page(projectId);
+    const known = (candidates: Candidate[]) =>
+      candidates.filter((candidate) => !doubtful.has(candidate) || mayKnowFormerKey(canRead, false, candidate.projectId));
+
+    const found = new Map<string, FoundKey>();
+    for (const candidate of known(exact).sort((a, b) => b.current - a.current || a.propertyId.localeCompare(b.propertyId))) {
+      if (found.has(candidate.pageId)) continue;
+      const role = getPageRole(db, userId, candidate.pageId);
+      const item = role && match(candidate, role);
+      if (item) found.set(item.id, item);
+    }
+
+    if (longer > 0) {
+      const inOrder = known(further).sort((a, b) => a.number - b.number || b.current - a.current);
+      let added = 0;
+      let refused = 0;
+      // Somebody with many rows of their own can have thousands of them here: roles are asked for a batch at a time.
+      for (let from = 0; from < inOrder.length && added < longer && refused < REFUSED_AT_MOST; from += LONGER_LOOKED_AT) {
+        const batch = inOrder.slice(from, from + LONGER_LOOKED_AT);
+        const roleOn = pageRolesForReaders(
+          db,
+          [userId],
+          batch.map(({ pageId }) => pageId),
+        );
+        for (const candidate of batch) {
+          if (added >= longer || refused >= REFUSED_AT_MOST) break;
+          if (found.has(candidate.pageId)) continue;
+          const role = roleOn(userId, candidate.pageId);
+          if (!role) continue;
+          const item = match(candidate, role);
+          if (item) {
+            found.set(item.id, item);
+            added++;
+          } else refused++;
+        }
       }
     }
-  }
-  return [...found.values()];
+    return [...found.values()];
+  };
+  return texts.map((text) => {
+    const typed = parseItemKey(text);
+    return typed ? find(typed) : [];
+  });
 }
 
 /** What a key is to this person, once they have a role on its item: the match, or null when its column isn't theirs. */
@@ -245,7 +280,21 @@ function matcher(
  * of one and the present key of another), the one that has it now; none when that doesn't settle it.
  */
 export function rowIdOfKey(db: DbLike, userId: string, databaseId: string, key: string): string | undefined {
-  const found = findByKey(db, userId, key, { databaseId });
+  return theOne(findByKey(db, userId, key, { databaseId }));
+}
+
+/** The one item each of these keys names for this person, in all they can read. A key of none or of several is left out. */
+export function itemsOfKeys(db: DbLike, userId: string, keys: string[]): Map<string, string> {
+  const found = findByKeys(db, userId, keys, {});
+  return new Map(
+    keys.flatMap((key, i) => {
+      const id = theOne(found[i]!);
+      return id ? [[key, id] as const] : [];
+    }),
+  );
+}
+
+function theOne(found: FoundKey[]): string | undefined {
   const current = found.filter((match) => match.current);
   return found.length === 1 ? found[0]!.id : current.length === 1 ? current[0]!.id : undefined;
 }

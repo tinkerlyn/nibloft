@@ -360,6 +360,8 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/collab")) return;
 
   if (url.pathname.startsWith("/api/")) {
+    // Links written a moment ago: the page's own answer has them the next time.
+    if (/^\/api\/pages\/[^/]+\/links$/.test(url.pathname) && url.searchParams.has("ids")) return;
     if (NOT_KEPT.test(url.pathname) || /^\/api\/pages\/[^/]+\/surface(?:\/|$)/.test(url.pathname)) return;
     const version = apiVersion;
     // Keep API copies under the worker's control, including files opened in a new tab.

@@ -7,7 +7,7 @@ import { instanceSettingsSaved } from "./api";
 import { capabilitiesKey } from "./capabilities";
 import { joinStream } from "./live-share";
 import { forgetEdits, isOwnEdit, liveStream, setLiveTells } from "./live-stream";
-import { isLinkedPages, isPageView, keys } from "./queries";
+import { isLinkedPages, isPageView, keys, linksToRowsOf } from "./queries";
 import { readerKeys } from "./reader";
 import { dispatchPluginLive } from "../plugins/registry";
 import { flush } from "./offline";
@@ -250,6 +250,8 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
       // Not the page: only what it lists.
       else if (event.type === "database") {
         if (!isOwnEdit(event.edits)) rereadDatabase(qc, event.pageId);
+        // Of one's own changes too: only the database shows them already.
+        for (const { queryKey } of qc.getQueryCache().findAll({ predicate: linksToRowsOf(event.pageId) })) void reread(qc, queryKey);
       } else if (event.type === "presentation") {
         void reread(qc, presentationKey(event.databaseId));
         // Which columns somebody gets who reads only some of the rows depends on it.

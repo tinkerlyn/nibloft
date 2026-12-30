@@ -19,6 +19,7 @@ import { MobileBar, SidebarLayout } from "../components/SidebarLayout";
 import { CoverBanner } from "../components/PageCover";
 import { PageGlyph } from "../lib/icons";
 import { ChunkErrorBoundary } from "../components/ChunkErrorBoundary";
+import type { ItemMarks } from "@nibloft/shared/link-kinds";
 import type { EmbedProvider } from "../plugins/embeds";
 import { DatabasePluginWorkspace } from "../plugins/resourceScope";
 import { useCode } from "../lib/screens";
@@ -49,6 +50,7 @@ export function PublicPage() {
             updatedAt: string;
             content: JSONContent | null;
             embeds?: EmbedProvider[];
+            items?: ItemMarks;
             row: PublicRow | null;
             fullWidth: boolean;
             propertiesView?: PropertiesView;
@@ -154,7 +156,7 @@ export function PublicPage() {
             )}
             {hasDocumentBody(page.data) && page.data.content && (
               <div className="mt-6">
-                <PublicContent content={page.data.content} token={token} pageId={page.data.id} embeds={page.data.embeds} />
+                <PublicContent content={page.data.content} token={token} pageId={page.data.id} embeds={page.data.embeds} items={page.data.items} />
               </div>
             )}
           </>

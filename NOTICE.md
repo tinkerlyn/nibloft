@@ -219,3 +219,5 @@ Newest last. Keep this list up to date with each significant change.
 - 2026-12-29: the page of a database's row can have its icon beside the title or none, no cover, up to 15 properties under
   the title and a side column, chosen in "Customise page" on the web; the iPad app shows everything in one column and keeps
   these settings.
+- 2026-12-29: a key such as WEB-12 written or pasted in a page on the web becomes a link that shows the item's key, title and
+  status and follows them, also on public pages and in older versions; Markdown and AI assistants keep such links.

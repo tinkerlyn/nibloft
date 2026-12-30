@@ -15,15 +15,7 @@ import {
 } from "../../../collab.js";
 import type { DbLike } from "../../../db/index.js";
 import { pages } from "../../../db/schema.js";
-import {
-  finishHistoryRestore,
-  getSnapshot,
-  listVersions,
-  prepareHistoryRestore,
-  recordSnapshot,
-  requireHistoryPage,
-  shownSnapshotContent,
-} from "../../../history.js";
+import { finishHistoryRestore, getSnapshot, listVersions, prepareHistoryRestore, recordSnapshot, requireHistoryPage, shownSnapshot } from "../../../history.js";
 import { HttpError, notFound, parseBody } from "../../../http.js";
 import { getPageMeta } from "../../../pages.js";
 import { syncReminders } from "../../../reminders.js";
@@ -99,7 +91,7 @@ export function historyRoutes(app: FastifyInstance) {
       requireHistoryPage(tx, req.mobilePrincipal!.user.id, id, "viewer");
       const snapshot = getSnapshot(tx, id, versionId);
       if (!snapshot) throw notFound();
-      return { content: shownSnapshotContent(tx, req.mobilePrincipal!.user.id, snapshot), title: snapshot.title };
+      return { ...shownSnapshot(tx, req.mobilePrincipal!.user.id, snapshot), title: snapshot.title };
     });
   });
   app.post(

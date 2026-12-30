@@ -1059,6 +1059,53 @@ describe.each([
     });
   });
 
+  describe(line("Items that a text links to: key, title, status"), () => {
+    it("are those of the items the person reads, and nothing is said of the others", async () => {
+      const { page, column, client } = tracker;
+      const text = await client.O.createPage(tracker.workspaceId, "Text with links");
+      const targets = ["inA", "alone", "plain", "moved", "inB", "none", "two"] as const;
+      const content = { type: "doc", content: [{ type: "paragraph", content: targets.map((name) => ({ type: "pageLink", attrs: { pageId: page[name] } })) }] };
+      ok(await client.O.put(`/api/pages/${text}/content`, { content }));
+      const keys = Object.fromEntries(
+        targets.map((name) => [
+          name,
+          app.db.$client.prepare("SELECT key FROM item_keys WHERE property_id = ? AND page_id = ? AND current = 1").pluck().get(column.id, page[name]) as
+            string | undefined,
+        ]),
+      ) as Partial<Record<(typeof targets)[number], string>>;
+      const readable = { G: ["inA", "alone", "plain", "moved"], S: ["alone"] } as const;
+      for (const account of partial) {
+        tracker.share(account, text, "viewer");
+        const theirs: readonly string[] = account === "S" ? readable.S : readable.G;
+        const links = ok(await client[account].get(`/api/pages/${text}/links`));
+        expect(Object.keys(links.items).sort(), account).toEqual(
+          targets
+            .filter((name) => theirs.includes(name))
+            .map((name) => page[name])
+            .sort(),
+        );
+        expect(links.unavailable.length, account).toBe(targets.length - theirs.length);
+        const { markdown, items } = ok(await client[account].get(`/api/pages/${text}/content`));
+        expect(items, account).toEqual(links.items);
+        for (const name of targets) {
+          const key = keys[name];
+          if (!key) continue;
+          expect(links.items[page[name]]?.key, `${account}: ${name}`).toBe(theirs.includes(name) ? key : undefined);
+          expect(markdown.includes(`[${key} `), `${account}: ${name}`).toBe(theirs.includes(name));
+          // Typed by them, the key finds what the link shows.
+          const typed = ok(await searched(tracker, account).get(`/api/items/by-keys?keys=${key}`)).items as { page: { id: string } }[];
+          expect(
+            typed.map((found) => found.page.id),
+            `${account}: ${name}`,
+          ).toEqual(theirs.includes(name) ? [page[name]] : []);
+        }
+        // The ids are the text's own.
+        for (const answer of [markdown, JSON.stringify(links), JSON.stringify(items)]) expect(answer, account).not.toContain(SECRET);
+      }
+      ok(await client.O.delete(`/api/pages/${text}`));
+    });
+  });
+
   describe(line("A page by the key of an item"), () => {
     const keyOf = (id: string, current = 1) =>
       app.db.$client

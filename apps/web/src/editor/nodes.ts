@@ -2,7 +2,7 @@ import { mergeAttributes, Node, type Editor } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
 import { Details } from "@tiptap/extension-details";
 import { ReactNodeViewRenderer } from "./nodeView";
-import { copiedPageLink, pastedPageLink, preservePastedLink, type PageTitleLookup } from "./pageLinks";
+import { copiedPageLink, pastedPageLink, preservePastedLink, statusMark, type PageTitleLookup } from "./pageLinks";
 import { PageLinkView } from "./PageLinkView";
 import { DatabaseBlockView } from "../database/DatabaseBlockView";
 import { CalendarBlockView } from "../database/CalendarBlockView";
@@ -20,6 +20,8 @@ import { ChartView } from "./widgets/Chart";
 import { ClockView, CountdownView, PomodoroView, ProgressView } from "./widgets/Time";
 import { CarouselView, HabitView, QuoteView, WeatherView } from "./widgets/Extra";
 import { DRAWING_DEFAULT_HEIGHT, drawingHeight, intlLocale, reminderTime, t, videoSource } from "@nibloft/shared";
+import type { ItemMarks } from "@nibloft/shared/link-kinds";
+import { linkLabel } from "../lib/queries";
 import { formatMentionDate } from "../lib/reminders";
 import { randomId } from "../lib/browser";
 
@@ -103,9 +105,10 @@ export const FileAttachment = Node.create({
 /**
  * Inline link to another page. It is stored as the page's id. In the app the title is looked up live (and hidden when the
  * reader has no access), with the others of the page `source`; public views and older versions come with the titles their
- * reader may see. `title` is the label of a broken link, which leads to no page.
+ * reader may see, and with the keys and statuses of the items among them (`items`). `title` is the label of a broken link,
+ * which leads to no page.
  */
-export const PageLink = Node.create<{ live: boolean; source?: string; hrefFor: (pageId: string) => string; titleFor?: PageTitleLookup }>({
+export const PageLink = Node.create<{ live: boolean; source?: string; hrefFor: (pageId: string) => string; titleFor?: PageTitleLookup; items?: ItemMarks }>({
   name: "pageLink",
   group: "inline",
   inline: true,
@@ -123,7 +126,10 @@ export const PageLink = Node.create<{ live: boolean; source?: string; hrefFor: (
     return ["a[data-page-link]", "a.page-link[href]"].map((tag) => ({ tag, priority: 60, getAttrs: pastedPageLink }));
   },
   renderHTML({ node }) {
-    const { pageId, title } = copiedPageLink(node.attrs, this.options.titleFor);
+    const { pageId, title: known } = copiedPageLink(node.attrs, this.options.titleFor);
+    const item = pageId ? this.options.items?.[pageId] : undefined;
+    // `titleFor` has the key in the title already: beside its key, an item has the title that the content came with.
+    const title = item ? (node.attrs.title ?? "") : known;
     return [
       "a",
       {
@@ -132,11 +138,16 @@ export const PageLink = Node.create<{ live: boolean; source?: string; hrefFor: (
         class: `page-link${pageId ? "" : " page-link-private"}`,
         href: pageId ? new URL(this.options.hrefFor(pageId), location.origin).href : undefined,
       },
-      `📄 ${title || t("common.untitled")}`,
+      "📄 ",
+      ...(item ? [["span", { class: "page-link-key" }, item.key], " "] : []),
+      title || t("common.untitled"),
+      ...(item?.status ? [" ", ["span", { class: statusMark(item.status) }, item.status.name]] : []),
     ];
   },
   renderText({ node }) {
-    return copiedPageLink(node.attrs, this.options.titleFor).title || t("common.untitled");
+    const { pageId, title } = copiedPageLink(node.attrs, this.options.titleFor);
+    const item = pageId ? this.options.items?.[pageId] : undefined;
+    return (item ? linkLabel(node.attrs.title ?? "", item.key) : title) || t("common.untitled");
   },
   addNodeView() {
     return this.options.live ? ReactNodeViewRenderer(PageLinkView, { as: "span" }) : null;

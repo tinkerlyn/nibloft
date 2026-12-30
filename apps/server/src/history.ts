@@ -7,7 +7,8 @@ import { pages, pageSnapshots, users } from "./db/schema.js";
 import type { ProseMirrorNode } from "./collab.js";
 import { notFound } from "./http.js";
 import { assertUnlocked } from "./locks.js";
-import { documentPageTitles, requirePageRole } from "./permissions.js";
+import { documentLinks } from "./item-links.js";
+import { requirePageRole } from "./permissions.js";
 import { currentTokenScope } from "./api-tokens.js";
 
 /** Minimum time between two versions made while editing. */
@@ -130,10 +131,11 @@ export function getSnapshot(db: DbLike, pageId: string, id: string) {
     .get();
 }
 
-/** An older version as a person reads it: its links with the titles their pages have now, for those this person may see. */
-export function shownSnapshotContent(db: DbLike, userId: string, snapshot: NonNullable<ReturnType<typeof getSnapshot>>): ProseMirrorNode {
+/** An older version as a person reads it: its links with what their pages show now, for those this person may see. */
+export function shownSnapshot(db: DbLike, userId: string, snapshot: NonNullable<ReturnType<typeof getSnapshot>>) {
   const content = snapshot.content as ProseMirrorNode;
-  return withPageTitles(content, documentPageTitles(db, userId, [content]));
+  const { title, items } = documentLinks(db, userId, [content]);
+  return { content: withPageTitles(content, title), items };
 }
 
 export function requireHistoryPage(db: DbLike, userId: string, id: string, minimum: "viewer" | "editor") {

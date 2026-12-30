@@ -3,7 +3,7 @@ import { backlinkExcerpt, documentLinksTo, documentPageReferenceIds, type Backli
 import type { Db } from "./db/index.js";
 import { pages } from "./db/schema.js";
 import type { ProseMirrorNode } from "./collab.js";
-import { readablePageTitles } from "./permissions.js";
+import { readablePageLabels } from "./item-links.js";
 import { toSummary } from "./pages.js";
 
 /** Pages the user can read that link to or mention a page, most recently edited first. */
@@ -29,16 +29,16 @@ export function listBacklinks(db: Db, userId: string, pageId: string): Backlink[
     if (p.kind === "block" && p.parentId) ids.add(p.parentId);
     documentPageReferenceIds(content, ids);
   }
-  const titles = readablePageTitles(db, userId, ids);
+  const labels = readablePageLabels(db, userId, ids);
   const result: Backlink[] = [];
   const seen = new Set<string>();
   for (const { p, content } of matched) {
-    if (!titles.has(p.id)) continue;
+    if (!labels.has(p.id)) continue;
     // A link in a synced block is listed under the page where the block lives.
     const shown = p.kind === "block" && p.parentId ? db.select().from(pages).where(eq(pages.id, p.parentId)).get() : p;
-    if (!shown || shown.kind === "block" || shown.id === pageId || seen.has(shown.id) || !titles.has(shown.id)) continue;
+    if (!shown || shown.kind === "block" || shown.id === pageId || seen.has(shown.id) || !labels.has(shown.id)) continue;
     seen.add(shown.id);
-    result.push({ ...toSummary(shown), excerpt: backlinkExcerpt(content, pageId, (id) => titles.get(id)) ?? "" });
+    result.push({ ...toSummary(shown), excerpt: backlinkExcerpt(content, pageId, (id) => labels.get(id)) ?? "" });
   }
   return result;
 }

@@ -26,7 +26,7 @@ const ATTACHMENT = /^attachment:/;
 export const attachmentAccessId = (id: string) => `attachment:${id}`;
 const blockPath = /^\/synced-blocks\/([^/?#]+)/;
 const databasePath = /^\/databases\/([^/?#]+)/;
-const linkedPagesPath = /^\/pages\/[^/?#]+\/links$/;
+const linkedPagesPath = /^\/pages\/[^/?#]+\/links(?:\?|$)/;
 const pageDetailPath = /^\/pages\/([^/?#]+)(?:\?|$)/;
 const accountData = /^\/(?:me\/reader-settings|home|plugins|users|groups)(?:[/?#]|$)/;
 const pageLists = new Set(["/favorites", "/pages/shared"]);
@@ -103,10 +103,15 @@ export function offlineResponse(path: string, data: unknown): { data: unknown } 
     data = { ...related, database: { ...related.database, rows: related.database.rows.filter(({ id }) => !hasPageAccessLoss(id)) } };
   }
   if (links) {
-    // A page lost since keeps its place in the text, without its title.
-    const { pages, unavailable } = data as LinkedPages;
+    // A page lost since keeps its place in the text, without its title or anything else of it.
+    const { pages, unavailable, items = {} } = data as LinkedPages;
     const lost = pages.filter(({ id }) => hasPageAccessLoss(id)).map(({ id }) => id);
-    if (lost.length) data = { pages: pages.filter(({ id }) => !lost.includes(id)), unavailable: [...unavailable, ...lost] } satisfies LinkedPages;
+    if (lost.length)
+      data = {
+        pages: pages.filter(({ id }) => !lost.includes(id)),
+        unavailable: [...unavailable, ...lost],
+        items: Object.fromEntries(Object.entries(items).filter(([id]) => !lost.includes(id))),
+      } satisfies LinkedPages;
   }
   const legacy = isLegacyAuthorization();
   if (!legacy && accountAuthorization() !== "bounded") return;

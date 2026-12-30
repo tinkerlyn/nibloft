@@ -7,7 +7,8 @@ import { appName, documentPageReferenceIds, type EmailKind, type PageTitleLookup
 import type { Db, DbLike } from "./db/index.js";
 import { pages, pushSubscriptions, reminders } from "./db/schema.js";
 import { prosemirrorToText, readContent, readStoredContents, type ProseMirrorNode } from "./collab.js";
-import { documentPageTitles, pageReader, readablePageTitles } from "./permissions.js";
+import { documentPageLabels, readablePageLabels } from "./item-links.js";
+import { pageReader } from "./permissions.js";
 import type { MobilePush } from "./mobile/push/service.js";
 import { personalEventRecipients } from "./mobile/personal/recipients.js";
 
@@ -129,7 +130,7 @@ export function listReminders(db: DbLike, userId: string, now = new Date(), budg
     return block;
   });
   if (deviceReferences) for (const id of ids) deviceReferences.add(id);
-  const titles = readablePageTitles(db, userId, ids);
+  const labels = readablePageLabels(db, userId, ids);
   return readable.map(({ r, title, icon }, index) => {
     const block = blocks[index];
     return {
@@ -139,7 +140,7 @@ export function listReminders(db: DbLike, userId: string, now = new Date(), budg
       pageIcon: icon,
       date: r.date,
       remindAt: r.remindAt.toISOString(),
-      text: block ? lineText(block, (id) => titles.get(id)) : "",
+      text: block ? lineText(block, (id) => labels.get(id)) : "",
       due: r.remindAt <= now,
     };
   });
@@ -249,7 +250,7 @@ export function createNotifier(
           : markDue(db);
         if (!eligible) continue;
         const block = reminderBlock(findReminders(readContent(null, db, r.pageId)), r);
-        const text = block ? lineText(block, documentPageTitles(db, r.userId, [block])) : "";
+        const text = block ? lineText(block, documentPageLabels(db, r.userId, [block])) : "";
         await push(
           r.userId,
           { title: `${icon ? `${icon} ` : ""}${title || appName()}`, body: text || r.date.replace("T", " "), url: `/page/${r.pageId}`, tag: r.id },

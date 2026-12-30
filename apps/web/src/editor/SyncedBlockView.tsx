@@ -17,10 +17,12 @@ import {
   type SyncedBlockSummary,
   type UserDirectoryEntry,
   type GroupSummary,
+  type KeyedItem,
 } from "@nibloft/shared";
+import { KeyLinks } from "./keyLinks";
 import { api, ApiError } from "../lib/api";
 import { useSession } from "../lib/session";
-import { cachedPageTitle, keys, useRefreshPages } from "../lib/queries";
+import { cachedPageTitle, knowLinkedItems, keys, useRefreshPages } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
 import { pageIcon } from "../lib/icons";
 import { useIsTouch } from "../lib/mobile";
@@ -294,6 +296,11 @@ function InnerEditor({
       CollaborationCaret.configure({ provider, user: { name: user?.name ?? "?", color: colorFor(user?.id ?? "") } }),
       createSuggestionExtension("slashCommands", "/", slashItems(ctx, NOT_IN_SYNCED_BLOCK), t("editor.noCommand"), undefined, subscribeToAppPlugins),
       createSuggestionExtension("pageMentions", "@", mentionItems(ctx), t("editor.noPage"), mentionRowItems(ctx)),
+      KeyLinks.configure({
+        pageId: id,
+        find: async (keys) => (await api<{ items: KeyedItem[] }>(`/items/by-keys?keys=${encodeURIComponent(keys.join())}`)).items,
+        onFound: (items) => knowLinkedItems(qc, id, items),
+      }),
       BlockShortcuts,
     ],
     options: {

@@ -9,7 +9,8 @@ import {
 } from "@nibloft/shared";
 import type { Db, DbLike } from "../../db/index.js";
 import { HttpError } from "../../http.js";
-import { pageRolesForReaders, readablePageTitles } from "../../permissions.js";
+import { readablePageLabels } from "../../item-links.js";
+import { pageRolesForReaders } from "../../permissions.js";
 import type { MobileTimerHandlers } from "../../plugins.js";
 import { refreshPageTasks } from "../../tasks.js";
 import { streamPositions } from "../changes/cursor.js";
@@ -123,8 +124,10 @@ export function createPersonalStream(db: Db, secret: string, timerService: (tx: 
 
   function referenceStamp(tx: DbLike, userId: string, ids: string[]) {
     if (!ids.length) return "";
-    const titles = readablePageTitles(tx, userId, ids);
-    return createHash("sha256").update(JSON.stringify(ids.map((id) => [id, titles.get(id) ?? null]))).digest("base64url");
+    const labels = readablePageLabels(tx, userId, ids);
+    return createHash("sha256")
+      .update(JSON.stringify(ids.map((id) => [id, labels.get(id) ?? null])))
+      .digest("base64url");
   }
 
   function reset(principal: MobilePrincipal, reason: "generation_changed" | "batch_unavailable" | "access_changed"): never {

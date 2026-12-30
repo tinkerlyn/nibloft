@@ -6,6 +6,7 @@ import { api } from "../src/lib/api";
 import { isPart, keepPresentation, presentationKey, presentationQuery, wholePresentation } from "../src/database/presentation";
 import { cellMutation, databaseQuery, dbKey, pendingCells, rowKey, rowQuery, useCellEdits, useDatabaseActions } from "../src/database/hooks";
 import { useLiveEvents } from "../src/lib/live";
+import { keys } from "../src/lib/queries";
 import { nameEdit, useChangePolling } from "../src/lib/live-stream";
 import { sendOrQueue } from "../src/lib/offline";
 
@@ -673,4 +674,19 @@ it("knows its own edit by the id it went with: once, for half a minute, and only
   useLiveEvents(true);
   Stream.last.onopen!();
   expect(await reads({ edits: [before] })).toBe(1);
+});
+
+it("reads again what a text shows of the rows it links to, after one's own changes too", async () => {
+  Stream.last.hello();
+  const read = (id: string, parentId: string, item?: object) => {
+    const queryFn = vi.fn(async () => new Map([["row", { id: "row", parentId, item }]]));
+    const leave = new QueryObserver(qc, { queryKey: [...keys.page(id), "links"], queryFn, staleTime: Infinity }).subscribe(() => {});
+    return { queryFn, leave };
+  };
+  const texts = [read("here", "db", { key: "WEB-1" }), read("elsewhere", "other", { key: "WEB-1" }), read("plain", "db")];
+  await pass(10);
+  Stream.last.tell("database", "db", { edits: [nameEdit()] });
+  await pass(500);
+  expect(texts.map(({ queryFn }) => queryFn.mock.calls.length)).toEqual([2, 1, 1]);
+  for (const { leave } of texts) leave();
 });

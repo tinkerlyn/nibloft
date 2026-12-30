@@ -1,5 +1,6 @@
 import type { Attrs, Slice } from "@tiptap/pm/model";
-import { safeHref, t } from "@nibloft/shared";
+import { safeHref, statusGroupOf, t, type SelectOption } from "@nibloft/shared";
+import { OPTION_CLASSES } from "../database/format";
 
 const PAGE_PATH = /^\/(?:page|p\/[\w-]+)\/([\w-]+)\/?$/;
 
@@ -28,6 +29,9 @@ export function pastedPageLink(el: HTMLElement) {
   const title = el.getAttribute("data-title") ?? (el.textContent ?? "").trim().replace(icon, "");
   return { pageId: null, title };
 }
+
+/** The status of an item in its link: the colour of the option, and a dot that fills as work advances. */
+export const statusMark = (status: SelectOption) => `page-link-status page-link-${statusGroupOf(status)} ${OPTION_CLASSES[status.color]}`;
 
 export type PageTitleLookup = (id: string) => string | null | undefined;
 

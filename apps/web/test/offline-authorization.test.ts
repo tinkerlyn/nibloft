@@ -174,10 +174,16 @@ describe("browser offline authorization", () => {
         { id: "lost", title: "Lost", icon: null },
       ],
       unavailable: ["gone"],
+      items: { kept: { key: "WEB-1" }, lost: { key: "ACME-1" } },
     };
     expect(offlineResponse("/pages/page/links", links)).toEqual({ data: links });
     invalidatePageAuthorization("lost");
-    expect(offlineResponse("/pages/page/links", links)).toEqual({ data: { pages: [links.pages[0]], unavailable: ["gone", "lost"] } });
+    expect(offlineResponse("/pages/page/links", links)).toEqual({
+      data: { pages: [links.pages[0]], unavailable: ["gone", "lost"], items: { kept: { key: "WEB-1" } } },
+    });
+    // A copy from before items came with it.
+    const { items: _, ...older } = links;
+    expect(offlineResponse("/pages/page/links", older)).toEqual({ data: { pages: [links.pages[0]], unavailable: ["gone", "lost"], items: {} } });
     invalidatePageAuthorization("page");
     expect(offlineResponse("/pages/page/links", links)).toBeUndefined();
   });

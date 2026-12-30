@@ -1177,6 +1177,23 @@ body.nt-resizing-columns * {
 .nibloft-content .page-link {
   @apply rounded px-0.5 font-medium underline decoration-neutral-300 underline-offset-2 hover:bg-neutral-100 dark:decoration-neutral-600 dark:hover:bg-neutral-800;
 }
+/* An item: its key stays in one piece, its title wraps like the text around it. */
+.nibloft-content .page-link-key {
+  @apply whitespace-nowrap text-neutral-500 dark:text-neutral-400;
+}
+.nibloft-content .page-link-status {
+  @apply inline-flex max-w-40 items-center gap-1 rounded-full px-1.5 align-[0.1em] text-[0.75em] leading-normal font-normal;
+}
+.nibloft-content .page-link-status::before {
+  @apply size-[0.6em] shrink-0 rounded-full border border-current opacity-70;
+  content: "";
+}
+.nibloft-content .page-link-in_progress::before {
+  @apply bg-current opacity-60;
+}
+.nibloft-content .page-link-done::before {
+  @apply bg-current opacity-100;
+}
 .nibloft-content .page-link-private {
   @apply cursor-default text-neutral-400 no-underline;
 }

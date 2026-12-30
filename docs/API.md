@@ -160,7 +160,13 @@ The JSON form takes the editor's blocks only (toggles, callouts, columns, dates,
 `content` to see how they are written. A date with a reminder keeps it only if the reminder is yours. A person is
 `{ "type": "userMention", "attrs": { "id", "userId", "name" } }`: they are told once per `id`, the mention being yours.
 A link to a page is `{ "type": "pageLink", "attrs": { "pageId" } }`. Only the id is stored, and a `title` sent along is
-ignored. When you read a page, each link has the `title` its page has now if you can read that page, and none otherwise.
+ignored. When you read a page, each link has the `title` its page has now if you can read that page, and none otherwise. `items`,
+beside the content, has the key and the status of the linked items that have a key, by page id:
+`{ "<pageId>": { "key": "WEB-12", "status": { "id", "name", "color", "group" } } }`.
+
+In Markdown, a link to an item with a key is `[WEB-12 Fix login](https://notes.example.com/page/<id>)`. Written back with
+these words (the key and the title, the title alone or the key alone), it is a link to the page again, which follows the
+item. With other words it is an ordinary link to that address. This holds for every link to a page you can read.
 
 A synced block is `{ "type": "syncedBlock", "attrs": { "sourceId" } }`: the same blocks shown in several pages. Its
 content lives in a hidden page of its own (kind `block`, under the page where it was made), read and written like any

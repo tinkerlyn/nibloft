@@ -8,15 +8,16 @@ import type * as Y from "yjs";
 import type { IndexeddbPersistence } from "y-indexeddb";
 import { useDocumentEditing } from "./authorized-collab";
 import { acquire, release, type PooledDocument } from "./document-pool";
-import { useOnline } from "../lib/api";
+import { api, useOnline } from "../lib/api";
 import { NodeSelection } from "@tiptap/pm/state";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Bold, Code, Italic, Link as LinkIcon, List, ListOrdered, MessageSquarePlus, Strikethrough, Underline } from "lucide-react";
-import { atLeast, type GroupSummary, type PageDetail, type PageSummary, type UserDirectoryEntry } from "@nibloft/shared";
+import { atLeast, type GroupSummary, type KeyedItem, type PageDetail, type PageSummary, type UserDirectoryEntry } from "@nibloft/shared";
 import { useSession } from "../lib/session";
-import { cachedPageTitle, keys, useGroups, useRefreshPages, useUserDirectory } from "../lib/queries";
+import { cachedPageTitle, knowLinkedItems, keys, useGroups, useRefreshPages, useUserDirectory } from "../lib/queries";
 import { baseExtensions } from "./extensions";
+import { KeyLinks } from "./keyLinks";
 import { useSharedEditor } from "./pluginSchema";
 import type { UnknownBlock } from "./unknownBlocks";
 import { createSuggestionExtension } from "./suggestion";
@@ -263,6 +264,11 @@ function CollabEditor({
       CollaborationCaret.configure({ provider, user: { name: userName ?? "?", color: colorFor(userId ?? "") } }),
       createSuggestionExtension("slashCommands", "/", slashItems(ctx), t("editor.noCommand"), undefined, subscribeToAppPlugins),
       createSuggestionExtension("pageMentions", "@", mentionItems(ctx), t("editor.noPage"), mentionRowItems(ctx)),
+      KeyLinks.configure({
+        pageId: page.id,
+        find: async (keys) => (await api<{ items: KeyedItem[] }>(`/items/by-keys?keys=${encodeURIComponent(keys.join())}`)).items,
+        onFound: (items) => knowLinkedItems(qc, page.id, items),
+      }),
       CommentHighlights.configure({ onOpen: (id) => commentsRef.current?.onOpen(id) }),
       SelectionPanels,
       BlockShortcuts,

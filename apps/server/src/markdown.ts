@@ -17,6 +17,8 @@ export interface MarkdownLinks {
   file: (attachmentId: string) => string | null;
   /** Relative path of another exported page (or database), or null when it isn't in the export. */
   page: (pageId: string) => string | null;
+  /** The full address of a page that isn't in the export, where a link to it is to stay one. Else its title alone is left. */
+  address?: (pageId: string) => string | null;
   /** The title of a page for whoever reads the text. A link to a page without one leaves a space. */
   pageTitle?: PageTitleLookup;
   /** Where a link in the text leads instead, or null to keep its address. */
@@ -50,7 +52,7 @@ function inline(nodes: ProseMirrorNode[] | undefined, links: MarkdownLinks): str
         const known = id === undefined ? String(n.attrs?.title ?? "") : links.pageTitle?.(id);
         if (known === undefined) return " ";
         const title = known || translate("common.untitled");
-        const target = id === undefined ? null : links.page(id);
+        const target = id === undefined ? null : (links.page(id) ?? links.address?.(id) ?? null);
         return target ? `[${escapeText(title)}](${dest(target)})` : escapeText(title);
       }
       if (n.type === "linkChip") {

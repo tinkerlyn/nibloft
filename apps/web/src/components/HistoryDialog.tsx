@@ -4,8 +4,9 @@ import { EditorContent, useEditor } from "@tiptap/react";
 import type { JSONContent } from "@tiptap/core";
 import { Bot, History, RotateCcw, X } from "lucide-react";
 import { atLeast, intlLocale, t, type ClientPluginInfo, type PageDetail, type PageVersion, type ProseMirrorNode as Node } from "@nibloft/shared";
+import type { ItemMarks } from "@nibloft/shared/link-kinds";
 import { api } from "../lib/api";
-import { cachedPageTitle, keys, useRefreshPages } from "../lib/queries";
+import { cachedPageTitle, keys, linkLabel, useRefreshPages } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
 import { readOnly } from "../editor/extensions";
 import { usePlugins } from "../plugins/registry";
@@ -17,16 +18,25 @@ import { toastError } from "./Toasts";
 
 const when = (iso: string) => new Date(iso).toLocaleString(intlLocale(), { dateStyle: "medium", timeStyle: "short" });
 
-/** A link as text. The server sends a version with the titles of the pages its reader may see. */
-const linkText = ({ attrs }: Node) => `📄 ${attrs?.title === undefined ? t("page.notFound") : pageTitle(String(attrs.title))}`;
+/** A link as text. The server sends a version with the titles and the keys of the pages its reader may see. */
+const linkText = ({ attrs }: Node, items: ItemMarks) =>
+  `📄 ${attrs?.title === undefined ? t("page.notFound") : linkLabel(pageTitle(String(attrs.title)), items[String(attrs.pageId)]?.key)}`;
 
 /** Lines of text of a document, one per block, with list and heading markers: what the history compares. */
-function textLines(node: Node | null | undefined, prefix = ""): string[] {
+function textLines(node: Node | null | undefined, items: ItemMarks, prefix = ""): string[] {
   if (!node) return [];
   const children = node.content ?? [];
   if (children.some((c) => c.type === "text" || c.type === "hardBreak" || c.type === "pageLink" || c.type === "pageMention" || c.type === "dateMention")) {
     const text = children
-      .map((c) => c.text ?? (c.type === "pageLink" || c.type === "pageMention" ? linkText(c) : c.type === "dateMention" ? `@${formatMentionDate(String(c.attrs?.date))}` : " "))
+      .map(
+        (c) =>
+          c.text ??
+          (c.type === "pageLink" || c.type === "pageMention"
+            ? linkText(c, items)
+            : c.type === "dateMention"
+              ? `@${formatMentionDate(String(c.attrs?.date))}`
+              : " "),
+      )
       .join("");
     const mark = node.type === "heading" ? `${"#".repeat(Number(node.attrs?.level) || 1)} ` : "";
     return [`${prefix}${mark}${text}`];
@@ -38,15 +48,19 @@ function textLines(node: Node | null | undefined, prefix = ""): string[] {
   }
   // A tab: its title (a renamed tab shows), then its blocks.
   if (node.type === "tabsPanel")
-    return [`${prefix}[${t("tabsBlock.tab")}] ${String(node.attrs?.title ?? "").trim()}`.trimEnd(), ...children.flatMap((c) => textLines(c, `${prefix}  `))];
+    return [
+      `${prefix}[${t("tabsBlock.tab")}] ${String(node.attrs?.title ?? "").trim()}`.trimEnd(),
+      ...children.flatMap((c) => textLines(c, items, `${prefix}  `)),
+    ];
   const marker = node.type === "listItem" ? "• " : node.type === "taskItem" ? (node.attrs?.checked ? "☑ " : "☐ ") : node.type === "blockquote" ? "> " : "";
-  return children.flatMap((c, i) => textLines(c, marker ? (i === 0 ? prefix + marker : prefix + "  ") : prefix));
+  return children.flatMap((c, i) => textLines(c, items, marker ? (i === 0 ? prefix + marker : prefix + "  ") : prefix));
 }
 
 /** Line diff (longest common subsequence). */
-export function historyDiff(older: Node | undefined, newer: Node): DiffLine[] {
-  const before = historyLines(older, textLines);
-  const after = historyLines(newer, textLines);
+export function historyDiff(older: Node | undefined, newer: Node, items: ItemMarks = {}): DiffLine[] {
+  const lines = (node: Node) => textLines(node, items);
+  const before = historyLines(older, lines);
+  const after = historyLines(newer, lines);
   const n = before.length;
   const m = after.length;
   // The large-document fallback marks everything removed or added, so leave those lines display-only.
@@ -69,7 +83,14 @@ export function historyDiff(older: Node | undefined, newer: Node): DiffLine[] {
   return pairChanges(out);
 }
 
-const fetchVersion = (pageId: string, id: string) => api<{ content: Node; title: string }>(`/pages/${pageId}/history/${id}`);
+interface Version {
+  content: Node;
+  /** Keys and statuses of the items it links to. */
+  items?: ItemMarks;
+  title: string;
+}
+
+const fetchVersion = (pageId: string, id: string) => api<Version>(`/pages/${pageId}/history/${id}`);
 
 /** The page's versions: each one shown as it was or as what changed in it, and restored if wanted. */
 export function HistoryDialog({ page, onClose }: { page: PageDetail; onClose: () => void }) {
@@ -173,16 +194,11 @@ export function HistoryDialog({ page, onClose }: { page: PageDetail; onClose: ()
               <h1 className="mb-4 text-3xl font-bold">{pageTitle(version.data?.title ?? current.title)}</h1>
               {version.data &&
                 (changes && previous ? (
-                  <Changes
-                    before={before.data?.content}
-                    after={version.data.content}
-                    loading={!before.data}
-                    onRestore={canRestore && !restoring ? putBack : undefined}
-                  />
+                  <Changes before={before.data} after={version.data} loading={!before.data} onRestore={canRestore && !restoring ? putBack : undefined} />
                 ) : (
                   <>
                     {changes && <p className="mb-3 text-sm text-neutral-500">{t("history.firstVersion")}</p>}
-                    <ReadOnly content={version.data.content as JSONContent} workspaceId={page.workspaceId} />
+                    <ReadOnly content={version.data.content as JSONContent} items={version.data.items} workspaceId={page.workspaceId} />
                   </>
                 ))}
             </>
@@ -218,8 +234,18 @@ export function HistoryDialog({ page, onClose }: { page: PageDetail; onClose: ()
 }
 
 /** What changed in a version compared to the one before: added lines in green, removed ones struck in red. */
-function Changes({ before, after, loading, onRestore }: { before: Node | undefined; after: Node; loading: boolean; onRestore?: (line: DiffLine) => void }) {
-  const lines = useMemo(() => historyDiff(before, after), [before, after]);
+function Changes({
+  before,
+  after,
+  loading,
+  onRestore,
+}: {
+  before: Version | undefined;
+  after: Version;
+  loading: boolean;
+  onRestore?: (line: DiffLine) => void;
+}) {
+  const lines = useMemo(() => historyDiff(before?.content, after.content, { ...before?.items, ...after.items }), [before, after]);
   if (loading) return null;
   if (!lines.some((l) => l.kind !== "same")) return <p className="text-sm text-neutral-500">{t("history.noChange")}</p>;
   // Long runs of unchanged lines are folded, keeping two lines of context around each change.
@@ -272,17 +298,27 @@ function Changes({ before, after, loading, onRestore }: { before: Node | undefin
   );
 }
 
-function ReadOnly({ content, workspaceId }: { content: JSONContent; workspaceId: string }) {
+function ReadOnly({ content, items, workspaceId }: { content: JSONContent; items?: ItemMarks; workspaceId: string }) {
   const plugins = usePlugins();
   if (!plugins.data && !plugins.isError) return null;
-  return <ReadOnlyEditor content={content} plugins={plugins.data ?? []} workspaceId={workspaceId} />;
+  return <ReadOnlyEditor content={content} items={items} plugins={plugins.data ?? []} workspaceId={workspaceId} />;
 }
 
-function ReadOnlyEditor({ content, plugins, workspaceId }: { content: JSONContent; plugins: ClientPluginInfo[]; workspaceId: string }) {
+function ReadOnlyEditor({
+  content,
+  items,
+  plugins,
+  workspaceId,
+}: {
+  content: JSONContent;
+  items?: ItemMarks;
+  plugins: ClientPluginInfo[];
+  workspaceId: string;
+}) {
   const qc = useQueryClient();
   const shown = useMemo(
-    () => readOnly(content, { plugins, workspaceId, pageLink: { titleFor: (id) => cachedPageTitle(qc, id) } }),
-    [content, plugins, workspaceId, qc],
+    () => readOnly(content, { plugins, workspaceId, pageLink: { titleFor: (id) => cachedPageTitle(qc, id), items } }),
+    [content, items, plugins, workspaceId, qc],
   );
   const editor = useEditor(
     {

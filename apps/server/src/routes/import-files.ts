@@ -155,6 +155,7 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
           db,
           collab: app.collab,
           dataDir: app.config.dataDir,
+          appUrl: app.config.appUrl,
           uploads,
           workDir,
           limits: { maxFileBytes: app.config.maxUploadMb * 1024 * 1024, maxTotalBytes: maxBytes * 4, maxEntries: 20_000 },

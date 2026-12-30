@@ -192,6 +192,17 @@ On the iPad, search, the pickers and links to `/item/WEB-12` in your pages find 
 also without a connection, in the databases that are on the iPad. From another app or a shortcut, `nibloft://item/WEB-12`
 opens the item. An address that starts with `https://` opens in the browser there.
 
+## Keys in a text
+
+Write a key in a page, `WEB-12` and then a space, a punctuation mark or a new line, and it becomes a link that shows the
+item's key, title and status. So do the keys in a text you paste. Undo, or Backspace right after it, gives you the key
+back as plain text, and it stays that way. You can also find the item with "@", by its key or its title.
+
+The link follows the item: a new title, another status or the key it gets in another project show at once. The item lists
+the page under its backlinks. Someone who can't read the item sees that there is a link, but not its key, title or status.
+A key of no item you can read stays plain text, and so do keys in small letters and keys in code. The iPad app
+shows such a link with the item's title.
+
 ## Customising the page of a row
 
 The page of a row lists its properties in the order of the columns. **⋯ › Customise page** on any row changes that for
