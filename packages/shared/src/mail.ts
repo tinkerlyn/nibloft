@@ -48,11 +48,19 @@ export function mailSecretFate(saved: MailSettings | null, input: MailSettingsIn
   return (["host", "port", "security", "user"] as const).every((k) => old.smtp?.[k] === smtp[k]) ? "kept" : "required";
 }
 
-/** Kinds of e-mail each user can turn off. */
+/** Kinds of e-mail that people had before watching. The iPad's settings know these only (`mobile-commands.ts`). */
 export const EMAIL_KINDS = ["reminders", "mentions", "replies"] as const;
 export type EmailKind = (typeof EMAIL_KINDS)[number];
-export type EmailPrefs = Record<EmailKind, boolean>;
-export const emailPrefsInput = z.object(Object.fromEntries(EMAIL_KINDS.map((k) => [k, z.boolean()])) as Record<EmailKind, z.ZodBoolean>).partial();
+const kinds = <K extends string>(names: readonly K[]) => z.object(Object.fromEntries(names.map((k) => [k, z.boolean()])) as Record<K, z.ZodBoolean>).partial();
+export const emailPrefsInput = kinds(EMAIL_KINDS);
+
+/** Every kind of e-mail that people choose for themselves, in the order of the settings. */
+export const ACCOUNT_EMAIL_KINDS = ["assigned", "mentions", "replies", "watched", "reminders"] as const;
+export type AccountEmailKind = (typeof ACCOUNT_EMAIL_KINDS)[number];
+export type EmailPrefs = Record<AccountEmailKind, boolean>;
+/** For whoever never chose. */
+export const EMAIL_DEFAULTS: EmailPrefs = { assigned: true, mentions: true, replies: true, watched: false, reminders: true };
+export const accountEmailInput = kinds(ACCOUNT_EMAIL_KINDS);
 
 export const forgotPasswordInput = z.object({ email: z.string().trim().email().max(320) });
 export const resetPasswordInput = z.object({ token: z.string().min(10).max(200), password: passwordSchema });

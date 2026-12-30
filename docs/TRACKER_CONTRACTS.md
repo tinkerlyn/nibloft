@@ -1164,8 +1164,8 @@ watching. Mentions, replies and reminders stay in `comment_notifications`, `page
 its pushes read.
 
 **Watching begins by itself** (`watchByItself`, rows only) for whoever makes a row, comments on it, is assigned to it or is
-mentioned by name (not with a group). `users.watch_prefs` turns a reason off (`{ "assigned": false }`; missing is on). There are
-no settings for it yet (C10.2). Lines of a file, a form or an automation make nobody watch as their maker.
+mentioned by name (not with a group). `users.watch_prefs` turns a reason off (`{ "assigned": false }`; missing is on), set
+with `PUT /api/account/watching`. What is watched already stays. Lines of a file, a form or an automation make nobody watch as their maker.
 
 **What tells whom**, never whoever did it:
 
@@ -1202,6 +1202,15 @@ Read and later are in the tables themselves (`read_at`, `later_until`), and so i
 mentions and replies is `mobile_personal_notification_dismissals`, where the iPad notes it, too. Notices of `notifications` that
 were done 90 days ago are deleted.
 
+**By e-mail** (`notice-mail.ts`). The giving announces the event `notice.given` (`GivenNotice`) for handlers with
+`reach: "outside"`: by then changes are joined and the wait is over. The content is ids, and `about`: `assigned`, `watched` or
+both, the kinds that people choose from (`ACCOUNT_EMAIL_KINDS`; `users.email_prefs`, a missing one is as `EMAIL_DEFAULTS` says).
+The handler `notice-mail` wants it if mail is set up and one of its kinds is on, and when it sends, it reads the notice through
+the inbox's own function (`readGiven`), so whatever the inbox wouldn't show at that moment isn't in the e-mail, and a person who
+lost access gets none. Each notice is a stream of its own: one that can't be sent holds up no other. It is sent at least once: a
+stop between sending and noting it sends it again. Notices of an import that are given one by one share a `batch`, and the last
+one announces them together: one e-mail.
+
 **Live.** `{ type: "notices" }` to the person whose inbox changed, `{ type: "watching", pageId }` to those who can read a page whose
 watchers changed.
 
@@ -1210,11 +1219,10 @@ and read are the same on both, "later" isn't known there: it still shows what wa
 its own in the replica, projected from delivered lines of `notifications` through `readInbox`'s rules, triggers on that table for
 the clock (`mobile_personal_clock_*`), and the badge query in `mobile/personal/sidebar.ts`.
 
-**Later packages.** *E-mail and settings (C10.2):* the giving is the moment to announce an event for a handler with
-`reach: "outside"`: by then changes are joined and rights checked. *Watching a view, adding others (C10.5):* more lines in
+**Later packages.** *Push (C10.3):* a second handler for `notice.given`, with `readGiven` when it sends. *Watching a view, adding others (C10.5):* more lines in
 `page_watches`, or a second source for `watcherIds`. *Automations (C16.1)* get the same events, `comment.created` too.
 
-**In use** since C10.1, on the server and on the web.
+**In use** since C10.1, e-mail and settings since C10.2, on the server and on the web.
 
 ## The filter tree
 

@@ -13,7 +13,7 @@ import {
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
-import type { CoverCredit, WatchNoticeKind, WatchReason } from "@nibloft/shared";
+import type { CoverCredit, WatchNoticeKind, WatchPrefs, WatchReason } from "@nibloft/shared";
 import type { PresentationDocument } from "@nibloft/shared/presentation";
 import type { ProseMirrorNode } from "../collab.js";
 import type { HistoryRetentionPreview } from "../history-retention.js";
@@ -59,7 +59,7 @@ export const users = sqliteTable(
     // E-mails the user turned off, by kind (EmailPrefs); missing kinds are on.
     emailPrefs: text("email_prefs", { mode: "json" }).$type<Record<string, boolean>>().notNull().default({}),
     // What the user doesn't want to watch by itself (WatchReason: false); missing reasons are on. See watching.ts.
-    watchPrefs: text("watch_prefs", { mode: "json" }).$type<Partial<Record<WatchReason, boolean>>>().notNull().default({}),
+    watchPrefs: text("watch_prefs", { mode: "json" }).$type<Partial<WatchPrefs>>().notNull().default({}),
     // Legacy SSO subject without provider provenance. Current bindings are in sso_identities.
     ssoSubject: text("sso_subject").unique(),
     // The provider's id for the account, given over SCIM.

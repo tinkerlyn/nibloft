@@ -1,5 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { LOCALES, setLocaleResolver, t, type Notice, type NoticeKind, type NoticeList, type NoticesAnswer, type PageDetail, type WatchInfo } from "@nibloft/shared";
+import {
+  LOCALES,
+  setLocaleResolver,
+  t,
+  type Notice,
+  type NoticeKind,
+  type NoticeList,
+  type NoticesAnswer,
+  type PageDetail,
+  type WatchInfo,
+} from "@nibloft/shared";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
@@ -7,6 +17,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { InboxPage, stillListed } from "../src/notices/InboxPage";
 import { laterChoices } from "../src/notices/later";
 import { noticesKey, watchKey } from "../src/notices/queries";
+import { EmailSettings, emailPrefsKey, watchPrefsKey, WatchSettings } from "../src/notices/NoticeSettings";
 import { WatchButton } from "../src/notices/WatchButton";
 import { WatchPanel } from "../src/notices/WatchPanel";
 
@@ -39,7 +50,10 @@ const notice = (kind: NoticeKind, more: Partial<Notice> = {}): Notice => ({
   ...more,
 });
 const inbox = (notices: Notice[], list: NoticeList = "open") => {
-  const answer: NoticesAnswer = { groups: notices.length ? [{ pageId: "p1", title: "Login form", icon: null, kind: "row", key: "WEB-1", notices }] : [], more: false };
+  const answer: NoticesAnswer = {
+    groups: notices.length ? [{ pageId: "p1", title: "Login form", icon: null, kind: "row", key: "WEB-1", notices }] : [],
+    more: false,
+  };
   qc.setQueryData([...noticesKey, list, 30], answer);
   return html(<InboxPage />);
 };
@@ -70,7 +84,15 @@ it("groups what happened by item, says what changed, and marks what is new", () 
     notice("comment", { comment: { threadId: "t1", excerpt: "Looks good", count: 3 } }),
   ]);
   expect(shown.match(/data-notice-group/g)).toHaveLength(1);
-  for (const part of ["WEB-1", "Login form", t("notices.by.assigned", { name: "Olga", count: 1 }), "To do", t("notices.unknown"), "Looks good", t("notices.by.comment", { name: "Olga", count: 3 })])
+  for (const part of [
+    "WEB-1",
+    "Login form",
+    t("notices.by.assigned", { name: "Olga", count: 1 }),
+    "To do",
+    t("notices.unknown"),
+    "Looks good",
+    t("notices.by.comment", { name: "Olga", count: 3 }),
+  ])
     expect(shown).toContain(part);
   // The one who reads was added: the sentence says so already.
   expect(shown).not.toContain(t("notices.added", { names: "Ben" }));
@@ -125,7 +147,8 @@ const page = (more: Partial<PageDetail> = {}) => ({ id: "p1", kind: "row", title
 it("shows the bell of pages and rows, and what the panel knows before what the page said", () => {
   expect(html(<WatchButton page={page()} />)).toContain('data-watch="off"');
   expect(html(<WatchButton page={page({ kind: "page", watching: true })} />)).toContain('data-watch="on"');
-  for (const none of [{ kind: "database" }, { template: true }, { home: true }] as Partial<PageDetail>[]) expect(html(<WatchButton page={page(none)} />)).toBe("");
+  for (const none of [{ kind: "database" }, { template: true }, { home: true }] as Partial<PageDetail>[])
+    expect(html(<WatchButton page={page(none)} />)).toBe("");
   qc.setQueryData<WatchInfo>(watchKey("p1"), { watching: true, reason: "commented", people: [], changes: true });
   expect(html(<WatchButton page={page()} />)).toContain('data-watch="on"');
 });
@@ -141,4 +164,20 @@ it("says why one watches, that stopping stays, and who else does", () => {
   const stopped = panel({ watching: false, reason: "assigned", people: [], changes: true });
   for (const part of [t("watch.watch"), t("watch.stopped"), t("watch.nobody")]) expect(stopped).toContain(part);
   expect(panel({ watching: false, reason: null, people: [], changes: true })).not.toContain(t("watch.stopped"));
+});
+
+it("has a switch for each reason to watch and for each kind of e-mail, or says that e-mail isn't set up", () => {
+  const checked = (markup: string) =>
+    [...markup.matchAll(/<input[^>]*>/g)].map(([input]) => [/data-switch="(\w+)"/.exec(input)![1], input.includes("checked")]);
+  const watching = { created: false, assigned: true, commented: true, mentioned: true };
+  qc.setQueryData(watchPrefsKey, { prefs: watching });
+  expect(checked(html(<WatchSettings />))).toEqual(Object.entries(watching));
+  const prefs = { assigned: true, mentions: true, replies: false, watched: false, reminders: true };
+  qc.setQueryData(emailPrefsKey, { enabled: true, prefs });
+  const shown = html(<EmailSettings />);
+  expect(checked(shown)).toEqual(Object.entries(prefs));
+  for (const label of [t("account.email_assigned"), t("account.email_watched")]) expect(shown).toContain(label);
+  qc.setQueryData(emailPrefsKey, { enabled: false, prefs });
+  expect(html(<EmailSettings />)).toContain(t("account.emailsOff"));
+  expect(html(<EmailSettings />)).not.toContain("<input");
 });

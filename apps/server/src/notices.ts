@@ -8,7 +8,7 @@ import { and, eq, gte, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { canReadAs, listProperties } from "./databases.js";
 import type { Db, DbLike } from "./db/index.js";
 import { notifications, pages, users } from "./db/schema.js";
-import type { EventHandler, OtherOffer, RowOffer, Wish } from "./event-handlers.js";
+import { announceEvent, type EventHandler, type OtherOffer, type RowOffer, type Wish } from "./event-handlers.js";
 import type { PersonalEvent } from "./event-readers.js";
 import { getPageRole, historyStart, kept } from "./permissions.js";
 import { kindNumber, operationBytes } from "./row-changes.js";
@@ -48,9 +48,15 @@ export interface NoticeContent {
    * line of the change record that isn't after the first of them. `items`: how many there were when it was given.
    */
   imported?: { operation: string; from: number; items?: number };
+  /** An import made them responsible, but they are told of each item. Those with the same text here make one e-mail. */
+  batch?: string;
   /** An automation or a schedule did it. */
   automatic?: true;
 }
+
+/** A notice was given, or the last one of a batch. For what brings it to people outside Nibloft: the rights were asked just now. */
+export const NOTICE_GIVEN = "notice.given";
+export type GivenNotice = { userId: string; about: ("assigned" | "watched")[] } & ({ noticeId: string } | { batch: string });
 
 export const strongest = (content: NoticeContent): WatchNoticeKind | undefined =>
   WATCH_NOTICE_KINDS.find((kind) => (kind === "comment" ? content.comments?.length : content[kind]));
@@ -66,6 +72,8 @@ interface RowDecision {
   automatic: boolean;
   /** It is one of the rows that an import made. `from`: the line of the first of them that was asked about together with it. */
   imported?: { databaseId: string; operation: string; from: number };
+  /** An import did it, to a new row or to an old one. */
+  batch?: string;
 }
 interface CommentDecision {
   watchers: string[];
@@ -150,6 +158,7 @@ function aboutRows(tx: DbLike) {
     const doer = doerOf(tx, change);
     const others = (list: string[]) => list.filter((id) => id !== doer);
     const decision: RowDecision = { assigned: others(assigned), watchers: told ? others(watcherIds(tx, rowId)) : [], columns, automatic };
+    if (source === "import") decision.batch = importKey(databaseId, change.operationId);
     if (made && source === "import") {
       const from = firstLines.get(databaseId) ?? change.changeId;
       firstLines.set(databaseId, from);
@@ -159,6 +168,8 @@ function aboutRows(tx: DbLike) {
     return { decision, snapshot: made && assignee ? [assignee] : [] };
   };
 }
+
+const importKey = (databaseId: string, operation: string) => `${databaseId} import ${operation}`;
 
 export const COMMENT_CREATED = "comment.created";
 function aboutComments(tx: DbLike) {
@@ -209,6 +220,7 @@ function join(old: NoticeContent, next: NoticeContent): NoticeContent {
     due: joinChange(old.due, next.due),
     assignee: joinPeople(old.assignee, next.assignee),
     ...(comments.length ? { comments } : {}),
+    ...((next.batch ?? old.batch) ? { batch: next.batch ?? old.batch } : {}),
     ...(next.automatic ? { automatic: true as const } : {}),
   };
 }
@@ -223,6 +235,7 @@ function note(tx: DbLike, theirs: PersonalEvent, decision: Decision) {
   const imported = "imported" in decision && content.assigned ? decision.imported : undefined;
   // Whoever has only a part of the database is told of each item: how many there are in all isn't for them.
   if (imported && readsWhole(tx, userId, imported.databaseId)) return noteImport(tx, theirs, actorId, content, imported);
+  if (content.assigned && "batch" in decision && decision.batch) content.batch = decision.batch;
   const { pageId } = theirs;
   // Comments and changes apart: a notice is about one or the other.
   const groupKey = [pageId, content.automatic ? "automatic" : (actorId ?? "nobody"), content.comments ? "comments" : "changes"].join(" ");
@@ -256,7 +269,7 @@ function noteImport(
   content: NoticeContent,
   { databaseId, operation, from }: NonNullable<RowDecision["imported"]>,
 ) {
-  const groupKey = `${databaseId} import ${operation}`;
+  const groupKey = importKey(databaseId, operation);
   // Given already, it has counted this item too: the rows were all there before the first of them was delivered.
   const own = and(eq(notifications.userId, userId), eq(notifications.groupKey, groupKey));
   const known =
@@ -358,7 +371,10 @@ function leftToTell(tx: DbLike, line: typeof notifications.$inferSelect): Left |
   }
   if (assigned) {
     const cells = tx.select({ props: pages.props }).from(pages).where(eq(pages.id, pageId)).get()?.props as Record<string, unknown> | null | undefined;
-    if (ids(cells?.[assigned]).includes(userId)) left.assigned = assigned;
+    if (ids(cells?.[assigned]).includes(userId)) {
+      left.assigned = assigned;
+      if (content.batch) left.batch = content.batch;
+    }
   }
   if (!isWatching(tx, userId, pageId)) return { pageId, content: left };
   const { status, due, assignee } = content;
@@ -380,6 +396,27 @@ function give(tx: DbLike, line: typeof notifications.$inferSelect, now: number) 
       .set({ ...left, kind, deliveredAt: new Date(now) })
       .where(own)
       .run();
+  const { userId, pageId, content } = line;
+  const announce = (given: { noticeId: string } | { batch: string }, about: GivenNotice["about"]) =>
+    // A mail that can't be sent mustn't hold up those of others, nor those about something else.
+    announceEvent(tx, {
+      kind: NOTICE_GIVEN,
+      pageId: "batch" in given ? null : (left?.pageId ?? pageId),
+      order: `notice ${line.id}`,
+      content: { ...given, userId, about },
+    });
+  if (kind && !left.content.batch) announce({ noticeId: line.id }, aboutWhat(left.content));
+  // The last one speaks for all of them, whether it is given itself or not.
+  if (
+    content.batch &&
+    !tx.get(sql`SELECT 1 FROM notifications WHERE user_id = ${userId} AND delivered_at IS NULL AND content ->> '$.batch' = ${content.batch} LIMIT 1`)
+  )
+    announce({ batch: content.batch }, ["assigned"]);
+}
+
+/** Which of the kinds that people choose from (`ACCOUNT_EMAIL_KINDS`) a notice belongs to: both, if it tells of both. */
+export function aboutWhat({ assigned, status, due, assignee, comments }: NoticeContent): GivenNotice["about"] {
+  return [...(assigned ? ["assigned" as const] : []), ...(status || due || assignee || comments?.length ? ["watched" as const] : [])];
 }
 
 /** Gives a portion of the notices that have waited long enough. Returns how many there were. */

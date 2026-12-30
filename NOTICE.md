@@ -251,3 +251,5 @@ Newest last. Keep this list up to date with each significant change.
   with "Done" and "Remind me later".
 - 2026-12-30: on the iPad, a view can be grouped by the categories of a status and filtered on them, such as "not closed", also offline.
   A status shows the sign of its category before its name, and the groups of lists and timelines have the colours of the web.
+- 2026-12-30: each person chooses what they watch by themselves and which notifications come by e-mail. Items assigned to them (on)
+  and comments and changes of what they watch (off) are new there; access is checked again when an e-mail is sent.

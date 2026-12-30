@@ -784,8 +784,11 @@ Nibloft sends nothing by e-mail until an administrator sets it up in **Administr
 - **Resend**: an API key with the right to send, and the sender's domain verified in Resend.
 
 "Send a test e-mail" checks the settings. The password or key is stored encrypted with `APP_SECRET`. Once set up,
-reminders, mentions and replies are also e-mailed (each user can turn them off in My account), invitations with an
-address are sent to it, and the sign-in page offers "Forgot your password?".
+notifications are also e-mailed, invitations with an address are sent to it, and the sign-in page offers "Forgot your
+password?". Each user chooses in **My account > Notifications** which notifications come by e-mail: items assigned to them,
+mentions, replies and reminders are on, comments and changes of what they watch are off until they turn them on. If the mail
+server doesn't answer, an e-mail about an assigned or watched item is tried again for about a day; then it is listed in
+**Administration** among what couldn't be delivered.
 
 To change an address in **My account**, enter the current password and confirm the link sent to the new address
 while signed in to the account that requested the change.

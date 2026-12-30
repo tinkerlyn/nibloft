@@ -237,6 +237,35 @@ function readLines(db: DbLike, userId: string, locale: Locale, lines: Line[], no
   );
 }
 
+/** These lines as they are shown, by page in the order given. A page of which nothing may be told is absent. */
+function readGroups(db: DbLike, userId: string, locale: Locale, byPage: [string, Line[]][], now: number): NoticeGroup[] {
+  const notices = readLines(
+    db,
+    userId,
+    locale,
+    byPage.flatMap(([, lines]) => lines),
+    now,
+  );
+  const told = byPage.flatMap(([pageId, lines]) => {
+    const theirs = lines.flatMap(({ id }) => notices.get(id) ?? []);
+    return theirs.length ? [{ pageId, notices: theirs }] : [];
+  });
+  const ids = told.map(({ pageId }) => pageId);
+  const heads = new Map(
+    db
+      .select({ id: pages.id, title: pages.title, icon: pages.icon, kind: pages.kind })
+      .from(pages)
+      .where(inArray(pages.id, ids))
+      .all()
+      .map((page) => [page.id, page]),
+  );
+  const marks = itemMarks(db, userId, ids);
+  return told.map((group) => {
+    const { title, icon, kind } = heads.get(group.pageId)!;
+    return { ...group, title, icon, kind: kind === "row" ? "row" : "page", key: marks[group.pageId]?.key ?? null };
+  });
+}
+
 export function readInbox(db: DbLike, userId: string, locale: Locale, { list, limit }: { list: NoticeList; limit: number }, now = Date.now()): NoticesAnswer {
   return withoutTokenScope(() => {
     const byPage = new Map<string, Line[]>();
@@ -244,36 +273,30 @@ export function readInbox(db: DbLike, userId: string, locale: Locale, { list, li
     const groups: NoticeGroup[] = [];
     const waiting = [...byPage];
     // A group of which nothing may be told is no group, so others follow in its place.
-    while (waiting.length && groups.length < limit) {
-      const some = waiting.splice(0, limit - groups.length);
-      const notices = readLines(
-        db,
-        userId,
-        locale,
-        some.flatMap(([, lines]) => lines),
-        now,
-      );
-      const told = some.flatMap(([pageId, lines]) => {
-        const theirs = lines.flatMap(({ id }) => notices.get(id) ?? []);
-        return theirs.length ? [{ pageId, notices: theirs }] : [];
-      });
-      const ids = told.map(({ pageId }) => pageId);
-      const heads = new Map(
-        db
-          .select({ id: pages.id, title: pages.title, icon: pages.icon, kind: pages.kind })
-          .from(pages)
-          .where(inArray(pages.id, ids))
-          .all()
-          .map((page) => [page.id, page]),
-      );
-      const marks = itemMarks(db, userId, ids);
-      for (const group of told) {
-        const { title, icon, kind } = heads.get(group.pageId)!;
-        groups.push({ ...group, title, icon, kind: kind === "row" ? "row" : "page", key: marks[group.pageId]?.key ?? null });
-      }
-    }
+    while (waiting.length && groups.length < limit) groups.push(...readGroups(db, userId, locale, waiting.splice(0, limit - groups.length), now));
     return { groups, more: waiting.length > 0 };
   });
+}
+
+/** Notices of watching as their person may read them at this moment, one in each group. Without those that are done or not given yet. */
+export function readGiven(db: DbLike, userId: string, locale: Locale, ids: string[], now = Date.now()): NoticeGroup[] {
+  const time = (at: Date | null) => at?.getTime() ?? null;
+  const lines = db
+    .select()
+    .from(notifications)
+    .where(and(eq(notifications.userId, userId), inArray(notifications.id, ids), isNotNull(notifications.deliveredAt), isNull(notifications.doneAt)))
+    .orderBy(notifications.createdAt, notifications.id)
+    .all()
+    .map((row): [string, Line[]] => [
+      row.pageId,
+      [
+        {
+          ...{ source: "watch", id: row.id, pageId: row.pageId, at: row.deliveredAt!.getTime(), since: row.createdAt.getTime() },
+          ...{ readAt: time(row.readAt), laterUntil: time(row.laterUntil), doneAt: null },
+        },
+      ],
+    ]);
+  return withoutTokenScope(() => readGroups(db, userId, locale, lines, now));
 }
 
 /** How many are unread, up to NOTICE_COUNT_MAX. */

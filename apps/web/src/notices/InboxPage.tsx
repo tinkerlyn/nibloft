@@ -11,6 +11,7 @@ import {
   CircleDot,
   Clock,
   MessageSquare,
+  Settings,
   Undo2,
   UserCheck,
   Users,
@@ -331,7 +332,18 @@ export function InboxPage() {
 
   return (
     <div className="mx-auto max-w-3xl px-(--nt-gutter) py-(--nt-gutter-y)">
-      <h1 className="mb-4 text-2xl font-bold">{t("reminders.title")}</h1>
+      <div className="mb-4 flex items-center justify-between gap-2">
+        <h1 className="text-2xl font-bold">{t("reminders.title")}</h1>
+        <Link
+          to="/account/notifications"
+          title={t("notices.settings")}
+          aria-label={t("notices.settings")}
+          className="flex items-center justify-center rounded-md p-2 text-neutral-500 outline-none hover:bg-neutral-100 focus-visible:ring-2 focus-visible:ring-blue-500 touch:min-h-11 touch:min-w-11 dark:text-neutral-400 dark:hover:bg-neutral-800"
+          data-notice-settings
+        >
+          <Settings size={18} aria-hidden />
+        </Link>
+      </div>
       <PushSwitch />
       <div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1">
         <div ref={tabs} role="group" aria-label={t("reminders.title")} className="flex gap-1">
