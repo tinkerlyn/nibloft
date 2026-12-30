@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState, type FocusEvent, type KeyboardEvent, type SyntheticEvent } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent, type SyntheticEvent } from "react";
 
 interface Place {
   propertyId: string;
@@ -14,6 +14,8 @@ interface Used extends Place {
 }
 
 const active = ({ element }: Focus) => element.isConnected && document.activeElement === element;
+/** Ticked with a click, which opens nothing. */
+const isBox = (element: Element) => element.matches("[type=checkbox], [type=radio]");
 /** Where text is typed or something is chosen: drawn anew elsewhere on the page, it would lose what was begun. */
 const isEditor = (element: Element) =>
   !!element.closest(".nt-pop, textarea, select, [contenteditable=true]") || (element.matches("input") && !element.matches("[type=checkbox]"));
@@ -64,8 +66,11 @@ export function useEditedProperty() {
       return {
         onFocus: (event: FocusEvent) => setFocus({ propertyId, element: event.target, hidden }),
         onPointerDownCapture: touch,
-        // A tap can come as a click alone.
-        onClickCapture: touch,
+        // A tap can come as a click alone. Not for a box: the browser has ticked it before the click is heard, and drawing the page
+        // while the click is still on its way down would take that back before the box could tell of its change.
+        onClickCapture: (event: MouseEvent) => {
+          if (!isBox(event.target as Element)) touch(event);
+        },
         // On the cell itself a key can open its menu. While somebody types, the focus says enough.
         onKeyDownCapture: (event: KeyboardEvent) => {
           if (!isEditor(event.target as Element)) touch(event);

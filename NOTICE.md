@@ -212,3 +212,4 @@ Newest last. Keep this list up to date with each significant change.
   answered as a conflict each time.
 - 2026-12-29: the iPad app offers the options of an item's project, also offline: in pickers, filters, boards and new items; and
   sets in a column's settings what an option is offered for.
+- 2026-12-30: a checkbox on the page of a database's row can be ticked again on the web, with the mouse and the keyboard.
