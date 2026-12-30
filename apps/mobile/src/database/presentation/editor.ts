@@ -1,12 +1,17 @@
 import type { DatabaseProperty, RelatedRow } from "../../reuse/database";
 import {
+  arrangedHeader,
   arrangedSections,
   canControl,
   conditionsOf,
   isLinkColumn,
+  linksColumn,
   moveProperty,
   moveSection,
+  pinnedColumns,
+  placedColumns,
   PRESENTATION_MAX_BYTES,
+  sectionsIn,
   startDocument,
   unplaced,
   withoutColumns,
@@ -106,6 +111,30 @@ export const dropped = (document: PresentationDocument, moved: Moved, { section,
 
 export const sectionTitle = (section: PropertiesSection | null, t: Translate) => (section ? section.title || t("row.properties") : t("arrange.more"));
 
+/** What is said of a section: its condition, how it starts, and that the web has it in the side column. This list has no columns. */
+export const sectionDetails = (document: PresentationDocument, section: PropertiesSection, names: Names, t: Translate): string =>
+  [
+    conditionText(section.when, names, t),
+    section.folded && t("arrange.startsFolded"),
+    sectionsIn(document, "side").some(({ id }) => id === section.id) && t("arrange.sideColumn"),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+const ICONS = { above: "arrange.iconAbove", beside: "arrange.iconBeside", none: "arrange.iconNone" } as const;
+/** What differs from the standard page in the header and the place of the links, which only the web can change: a line for each. */
+export function headerLines(document: PresentationDocument, properties: readonly Column[], t: Translate): string[] {
+  const { icon, cover } = arrangedHeader(document);
+  const pinned = pinnedColumns(document, properties).map((id) => properties.find((property) => property.id === id)!.name || t("common.untitled"));
+  const line = (name: string, value: string) => name + ": " + value;
+  return [
+    ...(icon === "above" ? [] : [line(t("arrange.icon"), t(ICONS[icon]))]),
+    ...(cover ? [] : [line(t("arrange.cover"), t("arrange.never"))]),
+    ...(pinned.length ? [line(t("arrange.pinned"), pinned.join(", "))] : []),
+    ...(linksColumn(document) === "side" ? [line(t("links.title"), t("arrange.sideColumn"))] : []),
+  ];
+}
+
 /** "Status: Planning, 2 of 4", for what is read out after a move. */
 export function placeText(document: PresentationDocument, properties: readonly Column[], moved: Moved, t: Translate): string {
   if (moved.kind === "section") {
@@ -166,7 +195,7 @@ export function draftProblem(draft: PresentationDocument): "arrange.chooseValue"
 
 /** What the database's present arrangement names stays allowed, also when it is gone since: the server judges only what is new. */
 function namedNow(current: PresentationDocument | null) {
-  const placed = new Set(current ? arrangedSections(current).flatMap(({ items }) => items.map(({ propertyId }) => propertyId)) : []);
+  const placed = new Set(current ? placedColumns(current) : []);
   const values = new Set(conditionsOf(current).flatMap(({ propertyId, isAnyOf }) => isAnyOf.map((value) => propertyId + ":" + value)));
   return {
     placed,
@@ -183,9 +212,10 @@ function namedNow(current: PresentationDocument | null) {
 export function onTopOf(document: PresentationDocument, current: PresentationDocument | null, properties: readonly Column[]): PresentationDocument {
   const known = new Set(properties.map(({ id }) => id));
   const now = namedNow(current);
-  const placed = arrangedSections(document).flatMap(({ items }) => items.map(({ propertyId }) => propertyId));
   const gone = new Set(
-    [...placed.filter((id) => !now.placed.has(id)), ...Object.keys(document.properties).filter((id) => !now.limited.has(id))].filter((id) => !known.has(id)),
+    [...placedColumns(document).filter((id) => !now.placed.has(id)), ...Object.keys(document.properties).filter((id) => !now.limited.has(id))].filter(
+      (id) => !known.has(id),
+    ),
   );
   return withoutColumns(document, (id) => gone.has(id));
 }

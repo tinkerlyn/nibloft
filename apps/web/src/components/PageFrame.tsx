@@ -13,7 +13,7 @@ export const pageBarClass =
 export const pageTitleClass = (narrow: boolean) => `text-3xl font-bold ${narrow ? "" : "sm:text-4xl"}`;
 
 /** The column of a page's title and content. */
-export function pageColumnClass({ kind, fullWidth, cover }: { kind: PageKind; fullWidth?: boolean; cover?: string | null }) {
+export function pageColumnClass({ kind, fullWidth, cover, side }: { kind: PageKind; fullWidth?: boolean; cover?: string | null; side?: boolean }) {
   // The table's two row controls and their gap take 2.375rem to the left of the first column.
   const margins = fullWidth
     ? kind === "database"
@@ -22,7 +22,7 @@ export function pageColumnClass({ kind, fullWidth, cover }: { kind: PageKind; fu
     : kind === "database"
       ? "pl-[max(var(--nt-gutter),2.375rem)] pr-(--nt-gutter)"
       : "px-(--nt-gutter)";
-  return `mx-auto pb-24 ${cover ? "pt-6" : "pt-(--nt-gutter-y)"} ${margins} ${fullWidth ? "max-w-none" : kind === "database" ? "max-w-6xl" : "max-w-3xl"}`;
+  return `mx-auto pb-24 ${cover ? "pt-6" : "pt-(--nt-gutter-y)"} ${margins} ${fullWidth ? "max-w-none" : kind === "database" ? "max-w-6xl" : "max-w-3xl"}${side ? " nt-columns-page" : ""}`;
 }
 
 /** The pages above a page, then the page itself. */

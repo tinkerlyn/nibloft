@@ -216,3 +216,6 @@ Newest last. Keep this list up to date with each significant change.
   is listed for administrators. Nothing uses it yet.
 - 2026-12-29: "Keep offline" on a large database in the iPad app reads the texts of its rows many at a time, at a pace the
   server accepts, and holds up nothing else; a "!" on the download mark says what is the matter and offers to try again.
+- 2026-12-29: the page of a database's row can have its icon beside the title or none, no cover, up to 15 properties under
+  the title and a side column, chosen in "Customise page" on the web; the iPad app shows everything in one column and keeps
+  these settings.

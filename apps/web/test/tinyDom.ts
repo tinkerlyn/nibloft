@@ -95,5 +95,12 @@ export function tinyDom() {
   document.defaultView = window;
   vi.stubGlobal("document", document);
   vi.stubGlobal("window", window);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
   return document;
 }

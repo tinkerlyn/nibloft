@@ -334,6 +334,14 @@ section  { id, kind, title, folded, when?, … }
   page. A document may have one layout without a condition at most.
 - In a layout, a property stands in one section at most, and the text in one. Properties in no section appear in the
   last section, "More". A layout without a `text` section shows the text at its usual place.
+- *The header* (C4.2). `icon` says where the page's icon stands, `cover: false` leaves the cover away, and `pinned` lists the
+  properties under the title, in that order. A pinned property keeps its place in a section too, and what hides it there (a
+  condition, that of its section, "never", empty and "when filled") hides it in the header: it counts as hidden once. The
+  title is always on top. No `header`, or one like the standard (`STANDARD_HEADER`: icon above, cover, nothing pinned), is
+  the standard page; the editor doesn't store such a one.
+- *The side column* (C4.2) stands beside the main one where there is room, else below it, and after it on paper. "More" and
+  the hidden properties stand with the layout's last section of properties, in whichever column that is. A `links` section in
+  `side` puts the row's links there; a layout that names none has them under the properties of the main column.
 - A section of a kind this version doesn't know is kept and skipped.
 - An id that no longer exists is skipped when reading and stays stored: deleting a column doesn't rewrite the
   document.
@@ -349,11 +357,16 @@ section  { id, kind, title, folded, when?, … }
 columns and the cells of the row give the sections to show and the hidden columns with the reason. The web, the server
 (public pages) and the iPad use it, and nothing else evaluates a condition (`conditionHolds`, `hiddenProperties`, in
 `@nibloft/shared/show-when`). It is given the cells that the reader gets, so that a row they can't read counts for
-nothing. Columns that have another place on the page are left out with `elsewhere`; conditions still ask about them. Since C2.2
+nothing. Its `pinned` are the columns to show in the header. `resolveLayout` finds the layout of a row, and `headerOf` its
+header. Whoever keeps a page as it is while somebody edits passes the `layout` they hold together with that document. Columns that have another place on the page are left out with `elsewhere`; conditions still ask about them. Since C2.2
 those are the columns of links (`isLinkColumn`): the web's section "Links" shows them, the editor doesn't list them, and
 `withoutColumns` takes them out of a document that had placed or limited one. The iPad does the same since C2.4
 (`rowSections`). The steps of an editor (move, add a section, limit) are in `@nibloft/shared/arrange-page`. They leave alone what the editor
 doesn't show.
+
+An editor with both columns names the column in a step (`addSection`, `moveSection`, `stepSectionInColumns`). One that shows the
+sections as one list, as the iPad's, names none: a moved section then stays in its column as long as its new place
+touches it, and no other section changes its column.
 
 **Tables.** When a column gets a condition and had none, `settleViews` (`apps/server/src/conditional-columns.ts`) hides it
 in every view of the database, linked ones too and whether or not the view lists it, except where a filter that every row
@@ -389,6 +402,9 @@ columns hidden.
   most" holds for databases; C7 loosens the schema for a space.
 - *Left open:* who owns the view that a `view` section shows. Somebody with a part of the database gets no views of
   the database itself, so C5 decides whether it is stored with the project's page.
+- *Pages whose body fills the window* (files, notebooks, whiteboards) have a bar with icon and title instead of a header: pinned
+  properties and the side column stand in their details, one below the other, and `icon` and `cover` say nothing there.
+- *Public pages* have neither header nor side column: the sections come one after the other, the main column first.
 
 **Version.** A whole number per database that goes up by one with each save, 0 before the first. `format` changes only
 with a migration that rewrites all documents. New optional fields and kinds don't change it.
@@ -398,7 +414,7 @@ ids stay the same in copies. A condition on a project outside the copy keeps the
 do. The copy starts at version 1. File exports don't contain it.
 
 **Partial readers** get a narrowed document with `version: null`, so that a hidden change can't be noticed and nothing
-can be saved over it: conditions with readable ids only; without sections, layouts and columns that then depend on
+can be saved over it: a header with the columns they get, also when no section is left; conditions with readable ids only; without sections, layouts and columns that then depend on
 nothing readable, and without sections of an unknown kind, whose ids nobody can check. The answer is
 `GET /api/databases/:id/presentation?row=…`, open to readers of the database or of that row. One function decides what
 somebody gets, for the route, the device and live events: `presentationFor` in `apps/server/src/presentations.ts`. *What
@@ -406,8 +422,13 @@ a partial reader gets depends on the row* (C28.2): a column limited to another p
 value in it, and an option that a condition names for a row that uses it. Never keep the document of one row for another.
 
 **In the browser.** `GET /api/databases/:id` carries the document beside the database, as `presentation`. Otherwise the
-first row opened from a table would wait for another request (31 ms more on a connection with a delay of 50 ms). A row
-opened by its address asks for it at the same time as for its cells, which costs nothing. The event
+first row opened from a table would wait for another request (31 ms more on a connection with a delay of 50 ms). The page
+of a row, `GET /api/pages/:id`, carries it beside the page in the same way (what this person gets of it, and nothing when
+they aren't told the database): the layout decides what stands above the title, so a row opened by its address has its own
+header from the first moment. Its cells come later. Until then, an arranged page leaves out what stands under the title,
+the text too, and all of itself where only the cells tell which layout it has or whether its side column is empty
+(`waits` in `apps/web/src/database/rowPage.tsx`): nothing moves once it was shown. A row without an arrangement waits for
+nothing. The event
 `{ type: "presentation", pageId, databaseId }` tells of a change; a partial reader gets it, with the id of a row they can
 read, only when their part changed. Whole readers have one document for each database (`presentationKey`); a part
 (`version: null`) is kept by row and never shown on another (`apps/web/src/database/presentation.ts`).
@@ -425,9 +446,11 @@ by `arrangePage` and the document of that row's copy, with the changes made ther
 offline. The hidden columns of views are the server's: they follow when the new arrangement has been sent. Copies of a
 whole database also carry the names of the rows and people that conditions name. The editor
 (`apps/mobile/src/database/presentation`) takes the same steps as the web's, `arrange-page.ts` in the shared package, and
-asks the preview route while there is a connection.
+asks the preview route while there is a connection. It shows neither header nor columns: the sections of the side column follow
+those of the main one, on the page and in the editor, which names them as such; pinned properties stand in their sections. What
+the web set in the header and the side column goes back unchanged with whatever is changed on the iPad.
 
-**Filled in by** C3.1 (table, route, frame, command), C3.2 (`properties`, conditions), C6.1 (the page on the iPad), C6.3 (the editor there), C4.2 (header), C4.3 (tabs,
+**Filled in by** C3.1 (table, route, frame, command), C3.2 (`properties`, conditions), C6.1 (the page on the iPad), C6.3 (the editor there), C4.2 (header, side column), C4.3 (tabs,
 sections), C5 (several layouts, `view`), C7 (pages outside databases: a space as a second kind of owner).
 
 ## Row keys

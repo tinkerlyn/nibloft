@@ -64,16 +64,19 @@ export function IconPicker({
   editable,
   onChange,
   compact,
+  beside = false,
 }: {
   icon: string | null;
   editable: boolean;
   onChange: (icon: string | null) => void;
   compact?: ReactNode;
+  /** On the line of the page's title, as large as its letters. */
+  beside?: boolean;
 }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   if (!editable && !icon && !compact) return null;
   return (
-    <div className={compact ? "shrink-0" : "mb-2"}>
+    <div className={compact || beside ? "shrink-0" : "mb-2"}>
       {compact && !editable ? (
         <span className="grid size-8 place-items-center text-lg">{pageIcon(icon) ?? compact}</span>
       ) : compact ? (
@@ -90,7 +93,7 @@ export function IconPicker({
           disabled={!editable}
           onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}
           aria-label={t("icon.change")}
-          className="rounded-lg p-1 text-5xl leading-none hover:bg-neutral-100 disabled:hover:bg-transparent dark:hover:bg-neutral-800"
+          className={`rounded-lg ${beside ? "text-[1em] leading-[inherit]" : "p-1 text-5xl leading-none"} hover:bg-neutral-100 disabled:hover:bg-transparent dark:hover:bg-neutral-800`}
         >
           {pageIcon(icon)}
         </button>

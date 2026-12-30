@@ -236,6 +236,24 @@ test("sections, tabs and layouts for hidden rows leave no trace", () => {
   });
 });
 
+test("a header stays for a reader who gets none of the layout's sections, with the columns they get", () => {
+  const properties = columns(["title", "title"], project, ["secret", "text"], ["open", "text"]);
+  const header = { icon: "beside" as const, cover: false, pinned: ["secret", "open"] };
+  const layout = (id: string, more: object = {}) => ({
+    id,
+    name: id,
+    ...more,
+    tabs: [{ id: "tab", name: "", main: [plain("m", inB)], side: [plain("s", inB)] }],
+  });
+  const document = withProperties({ secret: inB }, [layout("without"), layout("with", { header })]);
+  assert.deepEqual(narrow({ properties, document, rows: [{ project: ["a"] }] }).document?.layouts, [
+    { id: "with", name: "with", header: { ...header, pinned: ["open"] }, tabs: [{ id: "tab", name: "", main: [], side: [] }] },
+  ]);
+  // One for rows they can't read is no more there than before.
+  const hidden = withProperties({}, [layout("with", { header, when: inB })]);
+  assert.equal(narrow({ properties, document: hidden, rows: [{ project: ["a"] }] }).document, null);
+});
+
 test("the reader is asked for what the settings and the layout name", () => {
   const properties = columns(
     project,

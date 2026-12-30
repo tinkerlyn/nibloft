@@ -7,6 +7,7 @@ import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { attachments, databasePresentations, databaseProperties } from "../src/db/schema.js";
 import { fileStore } from "../src/files.js";
+import { patchPolicy, workspaceScope } from "../src/policy.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -111,6 +112,17 @@ describe("the presentation document of a database", () => {
       expect(ok(after).presentation).toEqual(ok(saved));
       expect((await get(after.headers.etag)).statusCode).toBe(304);
     }
+  });
+
+  it("comes with the page of each row, so that it is drawn right at once, and with no other page", async () => {
+    const { db, row, kind } = await items();
+    const pageOf = async (who: Client, id: string) => ok(await who.get(`/api/pages/${id}`));
+    expect((await pageOf(alice, row)).presentation).toEqual({ version: 0, document: null });
+    const document = doc([layout("l", [text()], on(kind, "bug"))]);
+    ok(await put(boris, db.id, 0, document));
+    expect((await pageOf(alice, row)).presentation).toEqual({ version: 1, document });
+    expect(await pageOf(alice, db.id)).not.toHaveProperty("presentation");
+    expect((await eve.get(`/api/pages/${row}`)).statusCode).toBe(404);
   });
 
   it("refuses the second of two people who save at once, tells them so, and keeps the first", async () => {
@@ -331,6 +343,14 @@ describe("somebody with access to single rows", () => {
     for (const id of [secret, own.id, projects.id]) expect(JSON.stringify(state)).not.toContain(id);
     expect((await eve.get(url(db.id))).statusCode).toBe(404);
     expect((await put(eve, db.id, 1, null)).statusCode).toBe(404);
+    // The same with the page of the row, and nothing of it once they aren't told where the row lives.
+    const page = async () => ok(await eve.get(`/api/pages/${row}`));
+    expect(await page()).toMatchObject({ page: { parentId: db.id }, presentation: state });
+    const scope = workspaceScope(app.db, space);
+    patchPolicy(app.db, scope, 0, { features: { guests: true } });
+    const placeless = await page();
+    expect(placeless.page.parentId).toBeNull();
+    expect(placeless).not.toHaveProperty("presentation");
     // Somebody with the whole database gets it as it is, whatever row they name.
     expect(await read(alice, db.id, row)).toEqual({ version: 1, document });
     await share(db.id, eve);
@@ -341,6 +361,51 @@ describe("somebody with access to single rows", () => {
     const { db, row, project, own, secret } = await arranged();
     ok(await put(boris, db.id, 1, doc([layout("secret", [text()], on(project, secret))], { [own.id]: on(project, secret) })));
     expect(await read(eve, db.id, row)).toEqual({ version: null, document: null });
+  });
+
+  it("gets the header and the side column with what they can read of them, also as a viewer and when no section is left", async () => {
+    const { db, row, kind, budget, project, own, open, secret } = await arranged();
+    const header = { icon: "beside" as const, cover: false, pinned: [own.id, budget.id, kind.id] };
+    const arrange = (main: PresentationSection[], side: PresentationSection[]) => ({
+      ...doc([{ id: "l", name: "", header, tabs: [{ id: "t", name: "", main, side }] }], { [own.id]: on(project, secret), [budget.id]: on(kind, "idea") }),
+    });
+    const links: PresentationSection = { id: "links", kind: "links", title: "", folded: false };
+    const whole = arrange(
+      [fields("main", kind.id)],
+      [{ ...fields("secret", own.id), when: on(project, secret) } as PresentationSection, fields("side", budget.id), links],
+    );
+    ok(await put(boris, db.id, 1, whole));
+    const told = {
+      version: null,
+      document: {
+        ...doc(
+          [
+            {
+              id: "l",
+              name: "",
+              header: { ...header, pinned: [budget.id, kind.id] },
+              tabs: [{ id: "t", name: "", main: [fields("main", kind.id)], side: [fields("side", budget.id), links] }],
+            },
+          ],
+          {
+            [budget.id]: on(kind, "idea"),
+          },
+        ),
+      },
+    };
+    expect(await read(eve, db.id, row)).toEqual(told);
+    await share(row, eve, "viewer");
+    expect(await read(eve, db.id, row)).toEqual(told);
+    // Neither may arrange, and a row of theirs that isn't there says no more than one they can't read.
+    expect((await put(eve, db.id, 2, null)).statusCode).toBe(404);
+    expect((await eve.get(url(db.id, open))).statusCode).toBe(404);
+
+    ok(await put(boris, db.id, 2, arrange([], [{ ...fields("secret", kind.id), when: on(project, secret) } as PresentationSection])));
+    const left = await read(eve, db.id, row);
+    expect(left.document?.layouts).toEqual([
+      { id: "l", name: "", header: { ...header, pinned: [budget.id, kind.id] }, tabs: [{ id: "t", name: "", main: [], side: [] }] },
+    ]);
+    expect(JSON.stringify(left)).not.toContain(secret);
   });
 
   it("gets no ids of people they don't know", async () => {

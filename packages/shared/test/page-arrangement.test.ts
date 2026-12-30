@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PROPERTY_TYPES, type PropertyType } from "../src/databases.js";
-import { arrangePage, type ArrangeInput } from "../src/page-arrangement.js";
+import { arrangePage, headerOf, resolveLayout, type ArrangeInput } from "../src/page-arrangement.js";
 import { presentationDocumentSchema, type PresentationDocument, type PresentationSection, type PropertyShow, type ShowWhen } from "../src/presentation.js";
 import golden from "./fixtures/page-arrangement.json" with { type: "json" };
 
@@ -50,9 +50,10 @@ test("without a document every column but the title shows, in one list without a
   for (const document of [null, undefined, doc([])])
     assert.deepEqual(arrangePage({ document, properties, values: {} }), {
       sections: [{ id: null, title: "", folded: false, headed: false, propertyIds: ["kind", "steps", "budget", "done"] }],
+      pinned: [],
       hidden: [],
     });
-  assert.deepEqual(arrangePage({ document: null, properties: [column("name", "title")], values: {} }), { sections: [], hidden: [] });
+  assert.deepEqual(arrangePage({ document: null, properties: [column("name", "title")], values: {} }), { sections: [], pinned: [], hidden: [] });
 });
 
 test("sections come in their order, main before side, and what stands in none under More, in the database's order", () => {
@@ -198,4 +199,46 @@ test("a column with a place elsewhere is neither shown nor counted, and still de
     hidden: {},
   });
   assert.deepEqual(shown({ document, properties, elsewhere, values: {} }), { sections: [["s", "steps"]], hidden: { done: "condition" } });
+});
+
+const pinning = (from: ReturnType<typeof layout>, ...pinned: string[]) => ({ ...from, header: { icon: "beside" as const, cover: false, pinned } });
+
+test("pinned columns show in their order, and in their section too", () => {
+  const document = doc([pinning(layout("l", [section("s", ["steps", "kind"])], undefined, [section("side", ["done"])]), "done", "budget", "kind")]);
+  const page = arrangePage({ document, properties, values: {} });
+  assert.deepEqual(page.pinned, ["done", "budget", "kind"]);
+  assert.deepEqual(
+    page.sections.map(({ propertyIds }) => propertyIds),
+    [["steps", "kind"], ["done"], ["budget"]],
+  );
+  // Gone, the title, or with a place of its own.
+  const odd = doc([pinning(layout("l", []), "gone", "name", "kind", "steps")]);
+  assert.deepEqual(arrangePage({ document: odd, properties, elsewhere: (id) => id === "kind", values: {} }).pinned, ["steps"]);
+});
+
+test("what hides a column hides it under the title as well, and it is counted once", () => {
+  const items: Parameters<typeof section>[1] = [["steps", "filled"], ["budget", "never"], "kind"];
+  const document = doc([pinning(layout("l", [section("s", items), section("bug", ["done"], { when: on("kind", "bug") })]), "steps", "budget", "done", "kind")]);
+  const page = (values: object, keep?: string) => arrangePage({ document, properties, values: { ...values }, keep });
+  assert.deepEqual([page({}).pinned, page({}).hidden.map(({ propertyId }) => propertyId)], [["kind"], ["steps", "budget", "done"]]);
+  assert.deepEqual(page({ kind: "bug", steps: "x" }).pinned, ["steps", "done", "kind"]);
+  // One being emptied stays until that is done.
+  assert.deepEqual(page({}, "steps").pinned, ["steps", "kind"]);
+  const limited = doc([pinning(layout("l", []), "steps")], { steps: on("kind", "bug") });
+  assert.deepEqual(
+    ["bug", "idea"].map((kind) => arrangePage({ document: limited, properties, values: { kind } }).pinned),
+    [["steps"], []],
+  );
+});
+
+test("each layout has its own header, and a page can keep the layout it has", () => {
+  const document = doc([pinning(layout("bug", [section("b", ["steps"])], on("kind", "bug")), "steps"), layout("rest", [section("r", ["steps"])])]);
+  const bug = resolveLayout(document, properties, { kind: "bug" });
+  assert.deepEqual([bug?.id, headerOf(bug).icon], ["bug", "beside"]);
+  const rest = resolveLayout(document, properties, { kind: "idea" });
+  assert.deepEqual([rest?.id, headerOf(rest)], ["rest", { icon: "above", cover: true, pinned: [] }]);
+  assert.equal(resolveLayout(null, properties, {}), null);
+  const kept = arrangePage({ document, layout: bug, properties, values: { kind: "idea" } });
+  assert.deepEqual([kept.pinned, kept.sections[0]!.id], [["steps"], "b"]);
+  assert.equal(arrangePage({ document, layout: null, properties, values: { kind: "bug" } }).sections[0]!.id, null);
 });

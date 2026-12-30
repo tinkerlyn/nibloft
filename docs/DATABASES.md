@@ -198,6 +198,11 @@ The page of a row lists its properties in the order of the columns. **⋯ › Cu
 all rows of the database at once. The entry is there for people who may change the database's columns, while it isn't
 locked.
 
+- **Header.** The icon stands above the title, beside it or not at all, and the cover can be left away. Up to 15 properties
+  can stand **under the title**, in the order you choose, with their values to change right there. They stay in their
+  section too, and are hidden in both places when a condition isn't met, or when they are empty and shown "when filled".
+- **Side column.** Sections, and the links between rows, can stand beside the text: drag a section there or choose the
+  column in its settings. In a narrow window and on a phone the side column comes below the main one, and in print after it.
 - **Order and sections.** Drag a property by its handle, or focus the handle and press the arrow keys; on a phone, tap
   the property and use *Move up*, *Move down* or *Section*. A section has a name, can start folded, and can be deleted: its
   properties then move to "More".
@@ -207,8 +212,10 @@ locked.
   has no condition itself. If something differs from project to project, give the property the condition. If it differs
   by type, put the properties into a section and give the section the condition.
 - **"More"** is the last section. It holds every property in no section, and new columns.
-- **Links** between rows aren't in the list: their section has a fixed place under the properties. A condition can still
-  ask about them.
+- **Links** between rows aren't in the list: they have a section of their own, under the properties or in the side column. A
+  condition can still ask about them.
+- Files, notebooks and whiteboards have no header like this: there the properties under the title and the side column stand in
+  the page details. Public pages show the sections one after the other.
 - The button says how many items a change is for. **Back to standard** removes the arrangement and keeps all values.
 
 On the page, a line such as "2 hidden properties · show" opens what is hidden, for this visit. When the value that
@@ -230,7 +237,9 @@ The iPad app shows the pages the same way, also without a connection. There a fo
 all rows of the database, as it does in a browser. **Customise page** is in the menu beside *Properties* there. Touch and
 hold a handle to drag, or tap it to choose the section; with VoiceOver, use the actions *Move up*, *Move down* and *Move
 to…*; with a keyboard, open a property or section and press the arrow keys. Links to other rows aren't in the list there
-either, and stand under "More" on the iPad's page.
+either, and stand under "More" on the iPad's page. The iPad shows everything in one column, the sections of the side column
+last. Its *Customise page* keeps the header and the side column as they were set in a browser; it doesn't change them, except that
+a section moved between those of the main column stands there from then on, and that *Back to standard* removes them.
 
 A change made without a connection shows at once on that iPad, and is sent later. Tables hide the columns with new
 conditions once it is. If somebody else changed the arrangement before that, or the change can't be saved for another

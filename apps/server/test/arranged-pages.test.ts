@@ -490,6 +490,39 @@ describe("a public page", () => {
     }
   });
 
+  it("shows what it always did where the layout has a header and a side column, and tells nothing of either", async () => {
+    const it = await tracker();
+    const link = await addProp(it.db.id, "Spec", "url");
+    const values = { [it.browser.id]: "value-browser", [it.notes.id]: "value-notes", [link.id]: "https://example.com/spec" };
+    const [bug, idea] = [await addRow(it.db, "Bug", { ...values, [it.kind.id]: "bug" }), await addRow(it.db, "Idea", { ...values, [it.kind.id]: "idea" })];
+    const lists = [section("Main", [[it.notes]]), section("Beside", [[it.browser], [link, "never"]])];
+    const conditions = { [it.browser.id]: on(it.kind, "bug") };
+    const token = await publish(it.db.id);
+    const pages = async () => {
+      const all = await Promise.all([bug, idea].map(async (id) => ok(await visitor().get(`/api/public/${token}/pages/${id}`)).page));
+      // The addresses of files and the like are made anew; nothing here has any.
+      return all.map((page) => JSON.stringify(page));
+    };
+    await save(it.db.id, doc(conditions, ...lists));
+    const before = await pages();
+    const plain = doc(conditions, ...lists);
+    await save(it.db.id, {
+      ...plain,
+      layouts: [
+        {
+          ...plain.layouts[0]!,
+          header: { icon: "none", cover: false, pinned: [it.browser.id, link.id, it.notes.id] },
+          tabs: [{ id: "t", name: "Internal tab", main: [lists[0]!], side: [lists[1]!, { id: "links", kind: "links", title: "", folded: false }] }],
+        },
+      ],
+    });
+    const after = await pages();
+    expect(after).toEqual(before);
+    expect(after[0]).toContain("value-browser");
+    for (const hidden of ["value-browser", it.browser.id, "example.com/spec", link.id, "Beside"]) expect(after[1], hidden).not.toContain(hidden);
+    expect(after.join()).not.toMatch(/example\.com\/spec|pinned/);
+  });
+
   it("sends a property whose condition holds under a link to views, though their tables hide the column", async () => {
     const it = await tracker();
     const values = { [it.browser.id]: "value-browser", [it.notes.id]: "value-notes" };

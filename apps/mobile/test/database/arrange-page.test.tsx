@@ -656,6 +656,50 @@ it("leaves what isn't saved alone while the open database follows what others ch
   expect([f.outline(), f.has("Pressable", "Section, Theirs")]).toEqual([mine, false]);
 });
 
+/** What the web alone can arrange: a header, a side column and the place of the links. */
+const withColumns = (document: PresentationDocument, pinned = ["budget", "kind"]): PresentationDocument =>
+  presentationDocumentSchema.parse({
+    ...document,
+    layouts: document.layouts.map((layout) => ({
+      ...layout,
+      header: { icon: "beside", cover: false, pinned },
+      tabs: layout.tabs.map((tab) => ({ ...tab, side: [section("Beside", ["who", "tags"]), { id: "links", kind: "links", title: "", folded: false }] })),
+    })),
+  });
+
+it("keeps the header and the side column of the web, whatever is changed here", async () => {
+  const start = withColumns(plan);
+  const f = await mount(start);
+  await f.page();
+  // Everything is on the page: the main column, the side one, then the rest. What is pinned stands where it is listed.
+  expect(f.behind()).toEqual(["# Plan", "kind", "budget", "# Bug", "steps", "done", "# Beside", "who", "tags", "# More", "state", "project"]);
+  await f.open();
+  expect(f.outline()).toEqual(["# Plan", "kind", "budget", "# Bug", "steps", "done", "# Beside", "who", "tags", "state", "project"]);
+  expect(f.has("Pressable", `Section, Beside, ${t("arrange.sideColumn")}`)).toBe(true);
+  await f.act("budget", "down");
+  await f.act("Bug", "up");
+  await f.openLine("Beside");
+  await f.type(t("arrange.sectionName"), "At the side");
+  await f.back();
+  await f.submit();
+  await f.until(async () => expect(await f.commands()).toHaveLength(1));
+  const sent = await f.sent();
+  let wanted = stepProperty(start, columns, "budget", 1);
+  wanted = renameSection(stepSection(wanted, "Bug", -1), "Beside", "At the side");
+  expect(sent).toEqual(wanted);
+  expect(sent!.layouts[0]!.header).toEqual(start.layouts[0]!.header);
+  const [tab] = sent!.layouts[0]!.tabs;
+  expect([tab!.main, tab!.side].map((sections) => sections.map(({ id }) => id))).toEqual([
+    ["Bug", "Plan"],
+    ["Beside", "links"],
+  ]);
+  // Put between those of the main column it stands in that one, and the list says so. Nothing else goes along.
+  await f.open();
+  await f.act("Beside", "up");
+  expect(f.outline().filter((line) => line.startsWith("#"))).toEqual(["# Bug", "# Beside", "# Plan"]);
+  expect(f.inSheet().some(({ props }) => String(props.accessibilityLabel).includes(t("arrange.sideColumn")))).toBe(false);
+});
+
 describe("a change that wasn't sent", () => {
   const mine = renameSection(plan, "Plan", "Mine");
   const theirs = renameSection(plan, "Plan", "Theirs");
@@ -723,6 +767,36 @@ describe("a change that wasn't sent", () => {
     await f.until(async () => expect(await f.sync.readNotSent()).toEqual([]));
     // The place of the deleted column goes too: the server would refuse the whole for it.
     expect(await f.sent()).toEqual(mine);
+  });
+
+  it("tells apart two that differ only in the header and the side column, and leaves out what was deleted under the title", async () => {
+    const own = withColumns(mine);
+    const f = await mount(withColumns(plan));
+    await f.model.changePresentation(selection.databaseId, withColumns(plan), own);
+    const id = await f.refused({ outcome: "conflicted", version: 2 });
+    await f.theirs({ document: plan, version: 2, properties: columns.filter(({ id }) => id !== "budget") });
+    await f.review(id);
+    for (const line of ["Icon: Beside the title", "Show the cover: Never", "Under the title: Kind", "Links: Side column", t("arrange.sideColumn")])
+      expect([line, f.says(line)]).toEqual([line, true]);
+    // Of the standard header nothing is said.
+    expect(f.inSheet().filter(({ kind, text }) => kind === "Text" && text === t("arrange.header"))).toHaveLength(1);
+    await f.press(t("mobileArrange.useMine"));
+    await f.until(async () => expect(await f.sync.readNotSent()).toEqual([]));
+    const [layout] = (await f.sent())!.layouts;
+    // A deleted column that the present arrangement names too is no reason to refuse it.
+    expect(layout!.header).toEqual({ icon: "beside", cover: false, pinned: ["budget", "kind"] });
+  });
+
+  it("takes a column out from under the title that was deleted since and that the present arrangement doesn't name", async () => {
+    const other = doc([section("Plan", ["kind"])]);
+    const f = await mount(other);
+    await f.model.changePresentation(selection.databaseId, other, withColumns(other));
+    const id = await f.refused({ outcome: "conflicted", version: 2 });
+    await f.theirs({ document: other, version: 2, properties: columns.filter(({ id }) => id !== "budget") });
+    await f.review(id);
+    await f.press(t("mobileArrange.useMine"));
+    await f.until(async () => expect(await f.sync.readNotSent()).toEqual([]));
+    expect(await f.sent()).toEqual(withColumns(other, ["kind"]));
   });
 
   it("stays to be looked at when the person may no longer change it", async () => {

@@ -1,7 +1,8 @@
 import { documentPalette } from "@nibloft/shared";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { headerOf } from "@nibloft/shared/page-arrangement";
 import {
   Columns2,
   Copy,
@@ -59,11 +60,13 @@ import { EditedAt } from "../components/EditedAt";
 import { HistoryDialog, PrintDialog, ShareDialog, TemplateGallery } from "../components/LateDialogs";
 import { Backlinks } from "../components/Backlinks";
 import { IconPicker } from "../components/IconPicker";
-import { LayoutSlots, STANDARD_DOCUMENT, type LayoutPart } from "../components/LayoutSlots";
+import { documentLayout, hasSideColumn, LayoutSlots, type LayoutPart } from "../components/LayoutSlots";
 import { AddCoverButton, PageCover } from "../components/PageCover";
 import { PageEditor } from "../editor/PageEditor";
 import { DatabaseTable } from "../database/DatabaseTable";
-import { RowProperties } from "../database/RowProperties";
+import { PinnedProperties } from "../database/PinnedProperties";
+import { useRowPage } from "../database/rowPage";
+import { RowPropertyList } from "../database/RowProperties";
 import { dbKey } from "../database/hooks";
 import { Popover } from "../database/Popover";
 import { pageBarClass, pageColumnClass, pageTitleClass, PageTrail } from "../components/PageFrame";
@@ -172,6 +175,8 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
     [page.id, titleSettled, user],
   );
   const titleRef = useRef<HTMLTextAreaElement>(null);
+  /** The database of a row. */
+  const databaseId = page.kind === "row" ? page.parentId : null;
   const root = useRef<HTMLDivElement>(null);
   const inference = usePageInference(page, menu, () => setMenu(null));
   const arrange = useArrangePage(page, () => setMenu(null));
@@ -218,15 +223,15 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
     if (canEdit && !page.title) titleRef.current?.focus();
   }, [canEdit, page.title]);
 
+  // How wide the title is: a side column and an icon beside it change that, with the layout of the page.
+  const [titleWidth, setTitleWidth] = useState(0);
   useEffect(() => {
     const el = titleRef.current;
-    if (el) {
-      el.style.height = "auto";
-      el.style.height = `${el.scrollHeight}px`;
-    }
-    // Again when its font size changes with the pane's width.
-  }, [title, narrow]);
-
+    if (!el || !databaseId) return;
+    const observer = new ResizeObserver(() => setTitleWidth(el.offsetWidth));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [databaseId]);
   async function save(patch: {
     title?: string;
     icon?: string | null;
@@ -300,19 +305,22 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
     print: openPrint,
   });
 
-  const databaseId = page.kind === "row" ? page.parentId : null;
-  const row: LayoutPart | undefined = databaseId
-    ? (sections) => (
-        <RowProperties
-          databaseId={databaseId}
-          rowId={page.id}
-          layout={STANDARD_DOCUMENT}
-          sections={sections}
-          locked={page.locked}
-          view={page.propertiesView}
-          template={page.template}
-        />
-      )
+  // How the database arranges the pages of its rows. For other pages, and where that can't be known, as the standard page.
+  const row = useRowPage(databaseId, page.id, { locked: page.locked, view: page.propertiesView });
+  useLayoutEffect(() => {
+    const el = titleRef.current;
+    if (el) {
+      el.style.height = "auto";
+      el.style.height = `${el.scrollHeight}px`;
+    }
+    // Again when its font size changes with the pane's width, and before the page is shown that waited for its layout.
+  }, [title, narrow, titleWidth, row.waits]);
+  const header = headerOf(row.layout);
+  const layout = documentLayout(row.layout);
+  const cover = header.cover && row.waits !== "page" ? page.cover : null;
+  const iconBeside = header.icon === "beside" && !!page.icon;
+  const properties: LayoutPart | undefined = databaseId
+    ? (sections) => <RowPropertyList row={row} layout={layout} sections={sections} locked={page.locked} template={page.template} />
     : undefined;
 
   return (
@@ -388,13 +396,12 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
         </div>
       </header>
 
-      {page.cover && (
-        <PageCover pageId={page.id} cover={page.cover} position={page.coverPosition} credit={page.coverCredit} editable={canEdit} onChange={save} />
-      )}
-      <div className={pageColumnClass(page)}>
+      {cover && <PageCover pageId={page.id} cover={cover} position={page.coverPosition} credit={page.coverCredit} editable={canEdit} onChange={save} />}
+      {/* As wide as it will be with a side column (index.css), which moves the title. */}
+      <div className={`${pageColumnClass({ ...page, cover, side: hasSideColumn(layout) })}${row.waits === "page" ? " nt-waits" : ""}`}>
         <div className="flex flex-wrap items-end gap-1">
-          {!page.home && <IconPicker icon={page.icon} editable={canEdit} onChange={(icon) => save({ icon })} />}
-          {canEdit && !page.cover && <AddCoverButton pageId={page.id} onChange={save} />}
+          {!page.home && header.icon !== "none" && !iconBeside && <IconPicker icon={page.icon} editable={canEdit} onChange={(icon) => save({ icon })} />}
+          {canEdit && !page.cover && header.cover && <AddCoverButton pageId={page.id} onChange={save} />}
         </div>
         {page.home ? (
           <>
@@ -402,29 +409,35 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
             <p className="mt-2 text-sm text-neutral-500">{t("home.hint")}</p>
           </>
         ) : (
-          <textarea
-            ref={titleRef}
-            rows={1}
-            value={title}
-            readOnly={!canEdit}
-            onChange={(e) => onTitleChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                // A database has no text: Enter goes to its description.
-                root.current?.querySelector<HTMLElement>(page.kind === "database" ? "[data-database-description]" : ".nibloft-content")?.focus();
-              }
-            }}
-            placeholder={page.template ? t("template.untitled") : t("common.untitled")}
-            aria-label={t("page.titleLabel")}
-            className={`w-full resize-none overflow-hidden bg-transparent outline-none ${pageTitleClass(narrow)} placeholder:text-neutral-300 dark:placeholder:text-neutral-600`}
-          />
+          // The title is always the second here: an arrangement that comes while somebody types leaves it alone.
+          <div className={iconBeside ? `flex items-start gap-3 ${pageTitleClass(narrow)}` : undefined}>
+            {iconBeside && <IconPicker beside icon={page.icon} editable={canEdit} onChange={(icon) => save({ icon })} />}
+            <textarea
+              ref={titleRef}
+              rows={1}
+              value={title}
+              readOnly={!canEdit}
+              onChange={(e) => onTitleChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  // A database has no text: Enter goes to its description.
+                  root.current?.querySelector<HTMLElement>(page.kind === "database" ? "[data-database-description]" : ".nibloft-content")?.focus();
+                }
+              }}
+              placeholder={page.template ? t("template.untitled") : t("common.untitled")}
+              aria-label={t("page.titleLabel")}
+              className={`w-full resize-none overflow-hidden bg-transparent outline-none ${pageTitleClass(narrow)} placeholder:text-neutral-300 dark:placeholder:text-neutral-600`}
+            />
+          </div>
         )}
         {page.kind === "database" && <DatabaseIntro page={page} canEdit={canEdit} onSave={(description) => save({ description })} />}
-        {page.template && <TemplateBanner page={page} canEdit={canEdit} />}
+        {databaseId && <PinnedProperties row={row} />}
+        {page.template && !row.waits && <TemplateBanner page={page} canEdit={canEdit} />}
         <LayoutSlots
-          layout={STANDARD_DOCUMENT}
-          parts={{ properties: row, links: row, backlinks: page.home ? undefined : () => <Backlinks pageId={page.id} /> }}
+          layout={layout}
+          className={row.waits ? "nt-waits" : undefined}
+          parts={{ properties, links: properties, backlinks: page.home ? undefined : () => <Backlinks pageId={page.id} /> }}
           text={
             <>
               {((offerTemplates && (empty || blank)) || galleryAccount) && (
