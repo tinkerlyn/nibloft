@@ -82,6 +82,7 @@ import { PageNotFound, PageOffline } from "../components/PageNotFound";
 import { waitOf } from "../components/WaitingLines";
 import { hasSplitRoom, openInSidePane, usePane, usePaneNarrow } from "../lib/panes";
 import { saveSoon, useEditedText } from "../lib/editedText";
+import { readMark } from "../lib/reads";
 import { usePageInference } from "../text-inference/usePageInference";
 import { useArrangePage } from "../database/ArrangeItem";
 
@@ -238,10 +239,11 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
     template?: boolean;
     locked?: boolean;
   }) {
+    const since = readMark();
     // Kept for later when the server can't be reached.
     const saved = await sendOrQueue(`/pages/${page.id}`, patch);
     // On the page as it is now (it may have been refetched since this save started), and not undone by a stale reload.
-    if (saved) await showSavedPage(qc, page.id, patch);
+    if (saved) await showSavedPage(qc, page.id, patch, since);
     // The lists already have the new title or icon, and the server's event reloads them. Without the event stream they
     // are asked for here.
     const inLists = patch.title !== undefined || patch.icon !== undefined;

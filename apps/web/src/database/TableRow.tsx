@@ -80,6 +80,8 @@ interface RowProps extends RowsProps, Partial<RowLead> {
   selected: boolean;
   /** The open menu acts on it. */
   highlighted: boolean;
+  /** Just added: its title is typed at once. */
+  naming: boolean;
   dropLine?: "before" | "after";
 }
 
@@ -114,6 +116,7 @@ export const TableRow = memo(function TableRow(props: RowProps) {
       databaseId={props.databaseId}
       people={props.people}
       editable={editable}
+      startEditing={props.naming && prop.type === "title"}
       structure={structure}
       fileUrl={props.fileUrl}
       related={props.related}

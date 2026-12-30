@@ -5,8 +5,9 @@ describe("demo page", () => {
   it("is given on a user's first visit only, with a database, a subpage and images", async () => {
     const app = await makeApp(undefined, { DEMO_PAGE: "true" });
     const boris = await setupAdmin(app);
-    await boris.get("/api/home");
-    await boris.get("/api/home");
+    // The answer that made them says so: the sidebar reads its list again.
+    expect((await boris.get("/api/home")).json()).toMatchObject({ examples: true });
+    expect((await boris.get("/api/home")).json()).not.toHaveProperty("examples");
     const ws = await boris.personalWorkspace();
     const tree = (await boris.get(`/api/workspaces/${ws}/pages`)).json().pages as { id: string; title: string; parentId: string | null; kind: string }[];
     const roots = tree.filter((p) => !p.parentId);

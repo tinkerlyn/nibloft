@@ -374,10 +374,15 @@ export async function sendOrQueue<T>(path: string, body: Record<string, unknown>
 
 let flushing: Promise<void> | null = null;
 let onFlushed: () => void = () => {};
+let onPageSent: (pageId: string, body: Partial<PageDetail>) => void = () => {};
 
-/** Called when saved changes or access loss require a refresh of the live views. */
-export function setFlushedHandler(fn: () => void) {
-  onFlushed = fn;
+/**
+ * `flushed` is called when saved changes or access loss require a refresh of the live views; `pageSent` once the server
+ * took a page's settings, just before they leave the queue: without them, the page would show the old ones until that refresh.
+ */
+export function setFlushedHandler(flushed: typeof onFlushed, pageSent: typeof onPageSent = () => {}) {
+  onFlushed = flushed;
+  onPageSent = pageSent;
 }
 
 const canSend = ({ refusal }: QueuedChange) => !refusal || (refusal.retryAt !== undefined && refusal.retryAt <= Date.now());
@@ -461,6 +466,7 @@ export function flush(checkAccess = false): Promise<void> {
         continue;
       }
       let refusal = change.refusal;
+      let sent = false;
       if (canSend(change)) {
         try {
           if (change.pluginId) {
@@ -478,6 +484,7 @@ export function flush(checkAccess = false): Promise<void> {
             await api(path, { method: change.method, body: cells });
           }
           refusal = undefined;
+          sent = true;
         } catch (e) {
           if (!allowed()) break;
           if (e instanceof ApiError && e.status === 401) {
@@ -513,6 +520,7 @@ export function flush(checkAccess = false): Promise<void> {
       if (!journal.changes.includes(change)) continue;
       if (!held && isHeld(journal, path)) continue;
       if (refusal) deferred.add(pageId);
+      if (sent && PAGE_PATH.test(path)) onPageSent(pageId, change.body);
       const changes = journal.changes.flatMap((item) =>
         item !== change ? [item] : refusal ? [refusal === change.refusal ? item : { ...item, id: randomId(), refusal }] : [],
       );

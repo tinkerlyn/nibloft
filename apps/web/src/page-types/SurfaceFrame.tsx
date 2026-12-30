@@ -42,6 +42,7 @@ import { useRegisterActions } from "../lib/actions";
 import { useCapabilities } from "../lib/capabilities";
 import { PageGlyph } from "../lib/icons";
 import { saveSoon, useEditedText } from "../lib/editedText";
+import { readMark } from "../lib/reads";
 import { pageRoleLabel } from "../lib/labels";
 import { canUseOfflineOwner, keepPageEdit, parkPageEdit, sendOrQueue } from "../lib/offline";
 import { subscribeAuthorizationFence } from "../lib/offline-authorization";
@@ -186,8 +187,9 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   async function save(patch: { title?: string; icon?: string | null; locked?: boolean }): Promise<boolean> {
     try {
       setError(null);
+      const since = readMark();
       await sendOrQueue(`/pages/${page.id}`, patch);
-      await showSavedPage(qc, page.id, patch);
+      await showSavedPage(qc, page.id, patch, since);
       await refresh();
       if (page.kind === "row" && page.parentId) {
         await Promise.all([qc.invalidateQueries({ queryKey: dbKey(page.parentId) }), qc.invalidateQueries({ queryKey: ["database-row", page.id] })]);

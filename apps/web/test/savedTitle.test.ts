@@ -3,6 +3,7 @@ import type { PageDetail } from "@nibloft/shared";
 import { afterEach, expect, it } from "vitest";
 import { TextDraft } from "../src/lib/editedText";
 import { keys, showSavedPage } from "../src/lib/queries";
+import { noteRead, readMark } from "../src/lib/reads";
 
 const wait = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 const cleanup: (() => void)[] = [];
@@ -191,4 +192,22 @@ it("leaves queries nested under the page's key alone, such as a file's body on i
   // Loaded once: not cancelled (and not started again).
   expect(loads).toBe(1);
   expect(page.reads()).toBe(0);
+});
+
+it("reads the page again when a reload brought someone else's newer title before the save answered", async () => {
+  const page = openSettingsPage();
+  const since = readMark();
+  // The server took "Notes" from here, then "Plan B" from someone else, whose live event reloaded the page.
+  page.server.title = "Plan B";
+  await page.qc.invalidateQueries({ queryKey: page.key });
+  noteRead(page.key);
+  expect(page.shown().title).toBe("Plan B");
+  await showSavedPage(page.qc, "p", { title: "Notes" }, since);
+  await wait(60);
+  expect(page.shown().title).toBe("Plan B");
+  // Nothing was read meanwhile: nothing is read after.
+  const reads = page.reads();
+  await showSavedPage(page.qc, "p", { fullWidth: true } as Partial<PageDetail>, readMark());
+  await wait(60);
+  expect(page.reads()).toBe(reads);
 });

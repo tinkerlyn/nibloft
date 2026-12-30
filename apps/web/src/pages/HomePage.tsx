@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { FileText } from "lucide-react";
 import { t } from "@nibloft/shared";
 import { api } from "../lib/api";
@@ -12,9 +12,19 @@ import { RowGlyph } from "../lib/icons";
 import { pageTitle } from "../lib/tree";
 import { PageSkeleton } from "../components/Skeleton";
 
+/**
+ * The first visit makes the example pages. The sidebar may have read its list before, and the event that tells of them is
+ * missed when the stream opens after it: it reads its list again, as after any page made here.
+ */
+export async function readHome(qc: QueryClient) {
+  const { pageId, examples } = await api<{ pageId: string; examples?: true }>("/home");
+  if (examples) void qc.invalidateQueries({ queryKey: ["pages"] });
+  return pageId;
+}
+
 /** The user's home page: an ordinary page of widgets, created on first visit. Offline, a plain welcome. */
 export function HomePage() {
-  const home = useQuery({ queryKey: ["home"], queryFn: async () => (await api<{ pageId: string }>("/home")).pageId, staleTime: Infinity, retry: 1 });
+  const home = useQuery({ queryKey: ["home"], queryFn: ({ client }) => readHome(client), staleTime: Infinity, retry: 1 });
   if (home.isLoading) return <PageSkeleton />;
   if (home.data) return <PagePage id={home.data} />;
   return <Welcome />;

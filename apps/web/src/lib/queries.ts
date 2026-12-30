@@ -16,6 +16,7 @@ import type {
 import { api, ApiError, apiWithSource, isOfflineError } from "./api";
 import { liveStream } from "./live-stream";
 import { canCacheSavedPage, isQueuedAccessRefusal, observeQueuedPageAccess, useOfflineQueue, withQueuedPage, withQueuedPages } from "./offline";
+import { noteRead, readSince } from "./reads";
 import { sessionStamp } from "./session-change";
 
 export const keys = {
@@ -149,12 +150,14 @@ export function cachedPageTitle(qc: QueryClient, id: string) {
  * started again after the cache write. It reads the page after the save, so it can't bring the older values back.
  * Only the page itself is touched, not the queries nested under its key (a file's body), and its title and icon in
  * the lists that hold it.
+ * `since` (readMark) was taken when the save was sent: a reload that landed after it may have brought someone else's
+ * newer value, which this one covers, so the page is read once more.
  */
-export async function showSavedPage(qc: QueryClient, id: string, patch: Partial<PageDetail>) {
+export async function showSavedPage(qc: QueryClient, id: string, patch: Partial<PageDetail>, since = Infinity) {
   if (!canCacheSavedPage(id)) return;
   const stamp = sessionStamp();
   const page = { queryKey: keys.page(id), exact: true };
-  const reloading = qc.isFetching(page) > 0;
+  const reloading = qc.isFetching(page) > 0 || readSince(page.queryKey, since);
   const shown = { ...(patch.title !== undefined && { title: patch.title }), ...(patch.icon !== undefined && { icon: patch.icon }) };
   const lists = Object.keys(shown).length ? qc.getQueryCache().findAll({ predicate: (query) => listsPage(query, id) }) : [];
   const outdated = lists.filter(({ state }) => state.isInvalidated || state.fetchStatus !== "idle");
@@ -199,6 +202,7 @@ export const pageQuery = (id: string) =>
       try {
         const { data, fromOffline } = await apiWithSource<{ page: PageDetail }>(`/pages/${id}`);
         if (!fromOffline && !atLeast(data.page.role, "editor")) hold();
+        noteRead(keys.page(id));
         return data.page;
       } catch (error) {
         if (isQueuedAccessRefusal(error)) hold();

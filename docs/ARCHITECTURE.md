@@ -119,8 +119,8 @@ Hocuspocus on a websocket: each editor sends its changes, they are merged withou
 save the server also keeps the content as ProseMirror JSON (for exports, public pages, the API's Markdown) and as
 plain text (for search, SQLite FTS5). Those two are derived: only the Yjs document is the truth.
 
-A link to a page (`pageLink`, and `pageMention` in older texts) is stored as the page's id alone, in the Yjs document,
-in the JSON and in older versions: whoever may read a text may read all of it, and not every page it links to. Whatever
+A link to a page (`pageLink`; the code still reads a `pageMention` too, which no released version ever wrote) is stored
+as the page's id alone, in the Yjs document, in the JSON and in older versions: whoever may read a text may read all of it, and not every page it links to. Whatever
 writes a text drops the title of such a link (`encodeContent`, `withPageTitles`), and whatever shows one asks for the
 titles its reader may see, once for the whole text: `documentPageTitles` in `permissions.ts` on the server,
 `GET /api/pages/:id/links` for the web's editor, the device's own catalog on the iPad. Only the search index has the

@@ -93,6 +93,22 @@ describe("an edit made right before the page is closed", () => {
     expect(changes()).toEqual([]);
   });
 
+  it("is given to the page before it leaves the queue: the page never shows the old title in between", async () => {
+    const lib = await import("../src/lib/offline");
+    await lib.claimOfflineData("alice");
+    const queued: [string, unknown, number][] = [];
+    lib.setFlushedHandler(
+      () => {},
+      (id, body) => queued.push([id, body, changes().length]),
+    );
+    lib.keepPageEdit("alice", "/pages/two", { title: "Typed last" });
+    await lib.flush();
+    expect(queued).toEqual([
+      ["one", { title: "Offline edit" }, 2],
+      ["two", { title: "Typed last" }, 1],
+    ]);
+  });
+
   it("waits for a check of the access where the page's edits already do", async () => {
     const lib = await import("../src/lib/offline");
     await lib.claimOfflineData("alice");

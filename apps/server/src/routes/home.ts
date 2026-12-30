@@ -10,12 +10,13 @@ export const homeRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/home", async (req) => {
     const user = requireUser(req);
-    // A user's very first visit also gets the demo page.
+    // A user's very first visit also gets the demo page. `examples` says so: the sidebar may have its list already.
     const first = !homePageOf(db, user.id);
     const pageId = ensureHomePage(db, user.id);
     if (first && app.config.demoPage !== false) {
       try {
         await createDemo(db, app.config.dataDir, user.id);
+        return { pageId, examples: true };
       } catch (err) {
         req.log.error(err, "demo page not created");
       }

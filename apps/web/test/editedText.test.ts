@@ -92,3 +92,26 @@ it("leaves the typed text in the field when its save failed", () => {
   title.stored("Renommée ailleurs");
   expect(title.shown).toBe("Renommée ailleurs");
 });
+
+it("never shows the title from before the save when the save ends before the new one was drawn", () => {
+  const title = field("Notes");
+  title.type("Notes A");
+  title.settled("Notes A");
+  // For a moment "Notes" would have been there, and the cursor at its end.
+  expect(title.shown).toBe("Notes A");
+  title.stored("Notes A");
+  title.stored("Plan");
+  expect(title.shown).toBe("Plan");
+});
+
+it("nor the one of an earlier save that was drawn while more was typed", () => {
+  const title = field("Notes");
+  title.type("Notes A");
+  title.type("Notes AB");
+  title.stored("Notes A");
+  title.settled("Notes A");
+  title.settled("Notes AB");
+  expect(title.shown).toBe("Notes AB");
+  title.stored("Notes AB");
+  expect(title.shown).toBe("Notes AB");
+});

@@ -60,6 +60,8 @@ export interface CellProps {
   /** Where some options are offered for some rows only (`offeredIn`): the database's columns, and the cells of the row. */
   properties?: DatabaseProperty[];
   rowValues?: DatabaseRow["values"];
+  /** Opens the editor as this becomes true, for the title of a row just added. */
+  startEditing?: boolean;
   /** "table": compact, one line. "panel": property list of an opened row. */
   variant?: "table" | "panel";
   /** Address of an attached file (differs on public pages). */
@@ -164,8 +166,13 @@ function OrdinaryCell({ props }: { props: CellProps }) {
   const { prop, editable } = props;
   const panel = props.variant === "panel";
   const [editing, setEditing] = useState(false);
+  const [started, setStarted] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const canEdit = editable && !COMPUTED_TYPES.includes(prop.type);
+  if (started !== !!props.startEditing) {
+    setStarted(!started);
+    if (!started && canEdit) setEditing(true);
+  }
   const fileAccess = prop.type === "file" && !props.fileUrl ? captureContentAccess(props.rowId) : undefined;
   const guardFile = fileAccess && ((event: React.SyntheticEvent) => blockContentAction(fileAccess, event));
   // A plugin column whose plugin is off is edited as a plain text.
