@@ -34,6 +34,7 @@ import {
   calendarDateProp,
   VIEW_TYPES,
   isActiveFilter,
+  needsPage,
   type DatabaseData,
   type DatabaseProperty,
   type DatabaseViewInfo,
@@ -60,6 +61,7 @@ import { toast, toastError } from "../components/Toasts";
 import { useIsMobile } from "../lib/mobile";
 import { code } from "../lib/screens";
 import { lazyPart } from "../components/LazyPart";
+import { ViewWatchButton } from "../notices/WatchButton";
 import { AutomationsDialog, NumberPer, RelatedGroupsFilter, RelatedGroupsSetting, TaskList } from "../components/LateDialogs";
 
 type Actions = ReturnType<typeof useDatabaseActions>;
@@ -226,6 +228,12 @@ export function ViewBar({
           </button>
         )}
       </div>
+      {/* Not one that depends on the page it is shown on: it lets no row in without it. */}
+      {actions && showViews && !single && !needsPage(view.config) && (
+        <span data-print-hide>
+          <ViewWatchButton key={view.id} data={data} view={view} />
+        </span>
+      )}
       {data.locked && (
         <span
           title={t("lock.databaseHint")}

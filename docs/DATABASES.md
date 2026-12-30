@@ -189,12 +189,20 @@ the person responsible and the due date. The columns can have any name.
 - **Watching.** The bell of a page or item turns watching on and off and shows who else watches. You are told about comments, and
   in a task list about changes of the status, the assignee and the due date. Several quick changes by one person are one
   notification; your own never tell you anything.
+- **Watching a view.** The bell beside the names of the views watches the one that is open. You are told when an item comes into it:
+  a new one that fits its filter, or one that is changed so that it fits. One that was in it already tells you nothing, nor does
+  one that fits only because time passes, because another item changed or because of who edited it last, nor when an option or a
+  column is deleted. An import tells you once how many of its items are in the view by then. A view that asks for "this page"
+  can't be watched. **My account > Notifications** lists the views you watch.
+- **Adding others.** If you may comment on a page or item, its bell lets you add people you know who can read it. They are told
+  once that you did, and can stop at any time. Somebody who had stopped watches again when they are added.
 - **By itself** you watch the items that you create, are assigned to, comment on or are mentioned in. **My account >
   Notifications** turns each of these off, for what happens from then on. An item you stopped watching stays that way.
 - **By e-mail**, if the server can send any: the same page has a switch for each kind. Items assigned to you are on, comments
   and changes of what you watch are off until you turn them on.
 
-What you can't read any more isn't told, neither in Nibloft nor by e-mail.
+What you can't read any more isn't told, neither in Nibloft nor by e-mail. What a view shows is judged with the rights of the person
+who watches it.
 
 ## Links and the trash
 

@@ -1,5 +1,6 @@
 import type { DatabaseData, DatabaseViewInfo } from "@nibloft/shared";
 import { t } from "@nibloft/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
@@ -31,7 +32,9 @@ function menu(data: Partial<DatabaseData>) {
   seen.first = { kind: "more", anchor: {} };
   const actions = { setStructure: {}, updateView: {} };
   const props = { data: { id: "db", properties: [], rows: [], templates: [], views: [view], ...data }, view, onSelect() {}, actions, editable: true };
-  const html = renderToStaticMarkup(createElement(ViewBar, props as unknown as Parameters<typeof ViewBar>[0]));
+  const html = renderToStaticMarkup(
+    createElement(QueryClientProvider, { client: new QueryClient() }, createElement(ViewBar, props as unknown as Parameters<typeof ViewBar>[0])),
+  );
   return { taskList: html.includes(t("taskList.use")), linkKinds: html.includes("data-link-kind"), exports: html.includes(t("view.exportJson")) };
 }
 

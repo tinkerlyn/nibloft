@@ -86,7 +86,7 @@ let current: Operation | null = null;
 export const net: { caught: ((rowId: string) => void) | null } = { caught: null };
 
 export const kindNumber = (kind: RowChangeKind) => ROW_CHANGE_KINDS.indexOf(kind);
-const sourceNumber = (source: ChangeSource) => CHANGE_SOURCES.indexOf(source);
+export const sourceNumber = (source: ChangeSource) => CHANGE_SOURCES.indexOf(source);
 export const operationBytes = (id: string) => Buffer.from(id.replaceAll("-", ""), "hex");
 export const operationText = (bytes: Buffer) => bytes.toString("hex").replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
 /** What carried a change out, as the record has it: `plugin:timer`. */

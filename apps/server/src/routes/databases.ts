@@ -61,6 +61,7 @@ import {
   findRowTemplate,
   loadDatabase,
   loadDecided,
+  listViews,
   syncTwin,
   syncTwinsOfNewRows,
   toRow,
@@ -96,6 +97,7 @@ import { creationReceipt, declaredPageType, findCreation, readCreationKey, recor
 import { readRow } from "../narrowing.js";
 import { groupsAccess, relationGroups } from "../relation-groups.js";
 import { publishedViewIds } from "../public-views.js";
+import { watchedAmong } from "../view-watching.js";
 import { databasesShownIn, presentationFor, previewPresentation, readPresentation, savePresentation, shownInSection } from "../presentations.js";
 import { setStructure } from "../link-kinds.js";
 import { previewNumbering } from "../numbering.js";
@@ -236,6 +238,8 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
           (id) => !views || views.some((view) => view.id === id),
         );
         if (publicViews.length) version = `${version.slice(0, -1)}:${createHash("sha1").update(publicViews.join()).digest("base64url").slice(0, 10)}"`;
+        const watchedViews = watchedAmong(db, userId, (views ?? listViews(db, page.id, linked || null)).map((view) => view.id));
+        if (watchedViews.length) version = `${version.slice(0, -1)}:${createHash("sha1").update(`watched ${watchedViews.join()}`).digest("base64url").slice(0, 10)}"`;
         // Sent along, so that the first row opened from a table doesn't wait for another request.
         const presentation = presentationFor(db, userId, page.id, null);
         if (presentation.version) version = `${version.slice(0, -1)}:${presentation.version}"`;
@@ -243,7 +247,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         const sections = databasesShownIn(presentation.document);
         if (sections.length) version = `${version.slice(0, -1)}:${createHash("sha1").update(sections.join()).digest("base64url").slice(0, 10)}"`;
         if (req.headers["if-none-match"] === version) return { version };
-        const database = { ...loadDatabase(db, page, role, canRead, linked, undefined, views), ...(publicViews.length && { publicViews }) };
+        const database = { ...loadDatabase(db, page, role, canRead, linked, undefined, views), ...(publicViews.length && { publicViews }), ...(watchedViews.length && { watchedViews }) };
         // Formulas that took too long this time may not the next: the answer isn't one to keep.
         return { version: formulasWithheld() === "long" ? undefined : version, database, presentation };
       },

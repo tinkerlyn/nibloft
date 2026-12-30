@@ -53,7 +53,7 @@ import { useRefreshPages, useWorkspaces } from "../lib/queries";
 import { Credits } from "../components/Credits";
 import { useVersion } from "../components/UpdateNotice";
 import { SettingsLayout, useSettingsSection, type SettingsSection } from "../components/SettingsLayout";
-import { EmailSettings, WatchSettings } from "../notices/NoticeSettings";
+import { EmailSettings, WatchedViews, WatchSettings } from "../notices/NoticeSettings";
 import { ReadingSettings } from "../components/ReadingSettings";
 import { CaptureSettings } from "../components/CaptureSettings";
 import { PluginBoundary } from "../plugins/PluginBoundary";
@@ -199,6 +199,9 @@ function AccountSection({ id, user, services }: { id: string; user: PublicUser; 
         <>
           <Section title={t("watch.auto")}>
             <WatchSettings />
+          </Section>
+          <Section title={t("watch.views")}>
+            <WatchedViews />
           </Section>
           <Section title={t("account.emails")}>
             <EmailSettings />

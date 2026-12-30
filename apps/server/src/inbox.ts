@@ -22,6 +22,7 @@ import { knownTo, narrowedToRow } from "./narrowing.js";
 import { mayKnow, strongest, untoldComments, type NoticeContent } from "./notices.js";
 import { pageReader, pageRolesForReaders } from "./permissions.js";
 import { listReminders } from "./reminders.js";
+import { viewFor } from "./view-watching.js";
 import { commentNames, listNotifications } from "./routes/comments.js";
 
 /**
@@ -124,6 +125,17 @@ function watchNotices(db: DbLike, userId: string) {
     return columnsOfAll(databaseId);
   };
   const byRow = new Map<string, Map<string, DatabaseProperty>>();
+  const views = new Map<string, NonNullable<Notice["views"]>>();
+  /** Those of these views that they can open now, with their names. */
+  const viewsNamed = (ids: string[]) =>
+    ids.flatMap((id) => {
+      let view = views.get(id);
+      if (!view) {
+        const found = viewFor(db, userId, id);
+        views.set(id, (view = found ? [{ id, name: found.name }] : []));
+      }
+      return view;
+    });
   const names = (ids: string[]) => {
     const found = commentNames(
       db,
@@ -146,6 +158,8 @@ function watchNotices(db: DbLike, userId: string) {
     }
     const by = actorId ? (names([actorId])[0] ?? null) : null;
     const automatic = !!content.automatic;
+    const entered = viewsNamed(content.entered ?? []);
+    if (content.imported && content.entered) return entered.length ? { kind: "entered", actorName: by, automatic, views: entered, items: content.imported.items } : null;
     if (content.imported) {
       // The number is that of the whole database: they have a role on it, or `mayKnow` would have said no.
       if (!columnsOfAll(line.pageId).some(({ id }) => id === content.assigned)) return null;
@@ -156,6 +170,8 @@ function watchNotices(db: DbLike, userId: string) {
     const shown = <T extends { column: string }>(part?: T) => (part && columns.has(part.column) ? part : undefined);
     const readable: NoticeContent = {
       assigned: content.assigned && columns.has(content.assigned) ? content.assigned : undefined,
+      added: content.added,
+      entered: entered.map(({ id }) => id),
       status: shown(content.status),
       due: shown(content.due),
       assignee: shown(content.assignee),
@@ -176,6 +192,8 @@ function watchNotices(db: DbLike, userId: string) {
       kind,
       actorName: by,
       automatic,
+      ...(readable.added ? { added: true as const } : {}),
+      ...(entered.length ? { views: entered } : {}),
       ...(status ? { status: { before: option(status.before), after: option(status.after) } } : {}),
       ...(due ? { due: { before: due.before, after: due.after } } : {}),
       ...(assignee ? { assignees: { added: people(assignee.added), removed: people(assignee.removed) } } : {}),

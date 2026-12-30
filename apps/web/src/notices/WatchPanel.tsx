@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { t, type PageDetail, type WatchInfo } from "@nibloft/shared";
+import { atLeast, t, type PageDetail, type WatchInfo } from "@nibloft/shared";
 import { Avatar } from "../components/Avatar";
 import { toastError } from "../components/Toasts";
 import { Button, ErrorText } from "../components/ui";
 import { api } from "../lib/api";
 import { keys } from "../lib/queries";
+import { AddWatchers } from "./AddWatchers";
 import { useWatchers, watchKey } from "./queries";
 
 /** Under the bell of a page: watch or stop, why one watches, and who else does. */
@@ -60,6 +61,7 @@ export function WatchPanel({ page }: { page: PageDetail }) {
         ) : (
           <p className="text-neutral-600 dark:text-neutral-400">{t("watch.nobody")}</p>
         )}
+        {atLeast(page.role, "commenter") && <AddWatchers pageId={page.id} />}
       </div>
     </div>
   );

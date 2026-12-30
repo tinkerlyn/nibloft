@@ -1,10 +1,10 @@
 import { z } from "zod";
-import type { DateValue, SelectOption } from "./databases.js";
+import type { DatabaseViewInfo, DateValue, SelectOption } from "./databases.js";
 
 /** Watching pages and rows, and the inbox (docs/TRACKER_CONTRACTS.md, "Watching and notices"). */
 
-/** Why somebody watches: they said so, or by itself because of what they did or what others did with them. */
-export const WATCH_REASONS = ["manual", "created", "assigned", "commented", "mentioned"] as const;
+/** Why somebody watches: they said so, somebody added them, or by itself because of what they did or what others did with them. */
+export const WATCH_REASONS = ["manual", "added", "created", "assigned", "commented", "mentioned"] as const;
 export type WatchReason = (typeof WATCH_REASONS)[number];
 
 /** Those that begin by themselves. Each person can turn each of them off. */
@@ -26,8 +26,21 @@ export interface WatchInfo {
 }
 export const watchInput = z.strictObject({ watching: z.boolean() });
 
+/** Somebody who can be added to those who watch a page (`GET /api/pages/:id/watch/people`). */
+export type AddableWatcher = WatchInfo["people"][number];
+export const addWatchersInput = z.strictObject({ userIds: z.array(z.string().min(1).max(64)).min(1).max(50) });
+
+/** A saved view that somebody watches (`GET /api/account/watched-views`). `page`: the one a linked view lies on. */
+export interface WatchedView {
+  id: string;
+  name: string;
+  type: DatabaseViewInfo["type"];
+  database: { id: string; title: string; icon: string | null };
+  page: { id: string; title: string } | null;
+}
+
 /** What a notice of watching or of an assignment can be about, the strongest first. */
-export const WATCH_NOTICE_KINDS = ["assigned", "status", "due", "assignee", "comment"] as const;
+export const WATCH_NOTICE_KINDS = ["assigned", "added", "entered", "status", "due", "assignee", "comment"] as const;
 export type WatchNoticeKind = (typeof WATCH_NOTICE_KINDS)[number];
 /** Mentions, replies and reminders have been there longer. The iPad knows only these (`mobile-personal.ts`). */
 export type NoticeKind = WatchNoticeKind | "mention" | "reply" | "page_mention" | "reminder";
@@ -55,7 +68,11 @@ export interface Notice {
   assignees?: Record<"added" | "removed", { names: string[]; others: number }>;
   /** The latest of the comments it tells of, and how many there are. */
   comment?: { threadId: string; excerpt: string; count: number };
-  /** Assigned by an import: how many items, two or more. The page is then the database. */
+  /** Somebody added them to those who watch it. */
+  added?: true;
+  /** It came into these views, which they watch. Only those they can still open. */
+  views?: { id: string; name: string }[];
+  /** Of an import: how many items were assigned to them, or came into the view. Two or more, and the page is then the database. */
   items?: number;
   /** The line of a mention in a page, or of a reminder. */
   excerpt?: string;

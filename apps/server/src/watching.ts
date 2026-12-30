@@ -1,4 +1,4 @@
-import { AUTOMATIC_WATCHING, type WatchInfo, type WatchPrefs } from "@nibloft/shared";
+import { AUTOMATIC_WATCHING, type AddableWatcher, type WatchInfo, type WatchPrefs } from "@nibloft/shared";
 import { taskColumns } from "@nibloft/shared/task-columns";
 import { and, asc, eq } from "drizzle-orm";
 import { withoutTokenScope } from "./api-tokens.js";
@@ -7,7 +7,7 @@ import type { DbLike } from "./db/index.js";
 import { pages, pageWatches, users } from "./db/schema.js";
 import { knownTo } from "./narrowing.js";
 import { kept, pageRolesForReaders } from "./permissions.js";
-import { avatarUrl } from "./users.js";
+import { avatarUrl, pickablePeople } from "./users.js";
 
 /**
  * Who watches which page or row. A line says nothing about access: somebody can be assigned to an item they can't read yet, and
@@ -56,6 +56,33 @@ export function setWatching(db: DbLike, userId: string, pageId: string, watching
   db.insert(pageWatches)
     .values({ pageId, userId, ...values })
     .onConflictDoUpdate({ target: [pageWatches.pageId, pageWatches.userId], set: values })
+    .run();
+}
+
+/**
+ * The people this person can add to those who watch a page: whom they know (`pickablePeople`) and who can read the page now.
+ * Themselves and those who watch already are not among them. Somebody who stopped is, like anybody else: that they did is
+ * nobody's business.
+ */
+export function addableWatchers(db: DbLike, user: Parameters<typeof pickablePeople>[1], pageId: string): AddableWatcher[] {
+  const watching = new Set(watcherIds(db, pageId));
+  const others = pickablePeople(db, user).filter(({ id }) => id !== user.id && !watching.has(id));
+  return withoutTokenScope(() => {
+    const role = pageRolesForReaders(
+      db,
+      others.map(({ id }) => id),
+      [pageId],
+    );
+    return others.filter(({ id }) => role(id, pageId)).map(({ id, name, avatar }) => ({ id, name, avatarUrl: avatarUrl({ id, avatar }) }));
+  });
+}
+
+/** Has somebody watch because another person asked for it: also who had stopped. Whoever watches already is left as they are. */
+export function addWatcher(db: DbLike, pageId: string, userId: string, at = new Date()) {
+  const values = { watching: true, reason: "added" as const, at };
+  db.insert(pageWatches)
+    .values({ pageId, userId, ...values })
+    .onConflictDoUpdate({ target: [pageWatches.pageId, pageWatches.userId], set: values, setWhere: eq(pageWatches.watching, false) })
     .run();
 }
 

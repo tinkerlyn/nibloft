@@ -1052,6 +1052,27 @@ export const ordersByFormulas = (
 /** `ids`, with the formula and rollup columns they read: what to compute for them. */
 export const columnsToCompute = (properties: DatabaseProperty[], ids: string[]) => computedColumns(properties, ids, parseCached);
 
+/** Not among the stored cells of a row: `toRow` has them from the page. */
+const FROM_THE_PAGE: ReadonlySet<PropertyType> = new Set(["created_time", "last_edited_time", "created_by", "last_edited_by"]);
+
+/** The stored columns that decide on these ones: themselves, and what the formulas and rollups among them read of the row. */
+export function storedInputs(properties: DatabaseProperty[], ids: string[]): Set<string> {
+  const wanted = new Set(ids);
+  const byName = new Map(properties.map((p) => [p.name, p.id]));
+  const computed = columnsToCompute(properties, ids);
+  for (const { id, type, config } of properties) {
+    if (!computed.has(id)) continue;
+    if (type === "rollup") wanted.add(config.relationPropertyId ?? "");
+    else if (config.expression?.trim())
+      try {
+        for (const name of formulaReferencesOf(parseCached(config.expression))) wanted.add(byName.get(name) ?? "");
+      } catch (error) {
+        if (!(error instanceof FormulaError)) throw error;
+      }
+  }
+  return new Set(properties.flatMap(({ id, type }) => (wanted.has(id) && !computed.has(id) && !FROM_THE_PAGE.has(type) ? [id] : [])));
+}
+
 /**
  * The relation cells of related rows, cut down to the live rows of databases the reader can read, as the reader's own
  * relation cells are: the formulas computed on them count no other row. One query per relation column, on the rows

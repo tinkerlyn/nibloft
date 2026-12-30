@@ -1184,7 +1184,8 @@ row and without anything of a cell.
 People watch pages and rows, and are told of what happens there and when an item is assigned to them. Which columns count is
 what `taskColumns` says (above): another column of people tells nobody.
 
-**Tables.** `page_watches` has a line for each person and page: watching or not, why, since when. Off is a line, too: whoever
+**Tables.** `view_watches` has a line for each person who watches a saved view; stopping deletes it, as nobody watches one by
+itself. `page_watches` has a line for each person and page: watching or not, why, since when. Off is a line, too: whoever
 stopped doesn't start again by itself. A line says nothing of access. `notifications` has the notices of assignments and of
 watching. Mentions, replies and reminders stay in `comment_notifications`, `page_mentions` and `reminders`, which the iPad and
 its pushes read.
@@ -1201,6 +1202,8 @@ with `PUT /api/account/watching`. What is watched already stays. Lines of a file
 | Status, due date, who is responsible | those who watch | the change, from what it was to what it is |
 | A new comment | those who watch and have no mention or reply for it | comment |
 | A mention, a reply | that person, as before | mention, reply |
+| Added to those who watch by somebody (`POST /api/pages/:id/watch/people`) | that person | added |
+| An item came into a saved view | those who watch the view, whether they watch the item or not | entered, with the views |
 
 Of an automation or a recurrence (`depth` above 0, or that source) only assignments and the status are told, without a name;
 whoever set it off isn't told. What a copy or a form writes counts like a change by hand. Rows that come with a copy of a page
@@ -1210,6 +1213,29 @@ and its database are nobody's news.
 The line has `imported` in its content, and the items are counted from the change record when it is given: those that are still
 there and still theirs. A single one becomes a notice of that item. They watch each of them. Whoever reads only a part of the
 database gets a notice for each item instead: the number would tell of items they don't know of.
+
+**Watching a view** (`view-watching.ts`). The question looks up the watched views of the database (one query for each operation) and
+asks of a changed row only whether a column changed that a filter reads, through formulas, rollups and `$blocked` too
+(`storedInputs`, `blockedInputs`). A cell that changed with its column (`labels.by`: an option or the column was deleted, or got
+another type) doesn't count: one act on a column is no news of each item that had it. It keeps those columns with the event; who
+made or last edited the row, and when, is no cell and is read from the page. The delivery works out for each watcher, with their
+rights and as "me", whether the view shows the row as it was after the change and whether it did before (the change undone).
+Only "not before, but now" is told; a new row, or one moved from another database, was not there before. At the giving the view has
+to show the row still. All of it goes through `viewFor`: whoever can open the database, and of a linked view the page it lies on.
+A view of a layout's section and one whose filter names "this page" can't be watched. Whoever has only a part of a database gets
+no views of it today, so nothing is told or named through one, not even of items they can read. *When a part gets views,* `viewFor` is the
+place; then `viewsEntered` also has to take what `forPerson` cut from the change that brought a row to them as "not before".
+
+*Not told:* what comes in because time passes, or because another row changed (a rollup, the title of a linked page, a blocker
+that is closed or opened again), an item that is restored, and a change of the view's filter. Nor what an edit brings into a view
+only because of who edited it last, or when: how that was before isn't recorded. *An import* is one line for each view, counted as
+its rows are delivered, and once more when it is given (`broughtInto`): those that the view shows then with the watcher's rights, and
+didn't show before the import. A single one becomes a notice of that item; if none is left, nothing is told.
+
+**Adding others** needs the role commenter. Offered and accepted are only people whom the one who adds knows and who can read the
+page then (`addableWatchers`); anybody else is refused alike (`not_addable`), whether they exist or not. Whoever watches already
+isn't told. *Decided:* somebody who had stopped watches again when a person adds them, unlike with what begins by itself: somebody
+asked for it, and the notice says who. That they had stopped isn't shown.
 
 **From change to notice** (`notices.ts`):
 
@@ -1245,10 +1271,9 @@ and read are the same on both, "later" isn't known there: it still shows what wa
 its own in the replica, projected from delivered lines of `notifications` through `readInbox`'s rules, triggers on that table for
 the clock (`mobile_personal_clock_*`), and the badge query in `mobile/personal/sidebar.ts`.
 
-**Later packages.** *Push (C10.3):* a second handler for `notice.given`, with `readGiven` when it sends. *Watching a view, adding others (C10.5):* more lines in
-`page_watches`, or a second source for `watcherIds`. *Automations (C16.1)* get the same events, `comment.created` too.
+**Later packages.** *Push (C10.3):* a second handler for `notice.given`, with `readGiven` when it sends. *Automations (C16.1)* get the same events, `comment.created` too.
 
-**In use** since C10.1, e-mail and settings since C10.2, on the server and on the web.
+**In use** since C10.1, e-mail and settings since C10.2, views and adding others since C10.5, on the server and on the web.
 
 ## The filter tree
 

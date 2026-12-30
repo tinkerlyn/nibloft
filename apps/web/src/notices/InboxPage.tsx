@@ -10,6 +10,7 @@ import {
   Check,
   CircleDot,
   Clock,
+  ListFilter,
   MessageSquare,
   Settings,
   Undo2,
@@ -47,6 +48,8 @@ const time = (at: string) => new Date(at).toLocaleString(intlLocale(), { dateSty
 
 const ICONS: Record<NoticeKind, LucideIcon> = {
   assigned: UserCheck,
+  added: Bell,
+  entered: ListFilter,
   status: CircleDot,
   due: CalendarDays,
   assignee: Users,
@@ -64,7 +67,10 @@ function sentence({ kind, actorName: name, comment, date, items }: Notice): stri
     const key = kind === "reply" ? "comments.repliedToYou" : kind === "mention" ? "comments.mentionedYou" : "mentions.mentionedYou";
     return t(key, { name: name ?? t("mentions.someone") });
   }
-  if (items) return name ? t("notices.by.imported", { name, count: items }) : t("notices.no.imported", { count: items });
+  if (items) {
+    const what = kind === "entered" ? "importedView" : "imported";
+    return name ? t(`notices.by.${what}`, { name, count: items }) : t(`notices.no.${what}`, { count: items });
+  }
   const count = comment?.count ?? 1;
   return name ? t(`notices.by.${kind}`, { name, count }) : t(`notices.no.${kind}`, { count });
 }
@@ -85,7 +91,7 @@ const Change = ({ before, after }: { before: ReactNode; after: ReactNode }) => (
   </span>
 );
 
-function Details({ notice: { kind, status, due, assignees, comment, excerpt } }: { notice: Notice }) {
+function Details({ notice: { kind, views, status, due, assignees, comment, excerpt } }: { notice: Notice }) {
   const people = (key: "added" | "removed") => {
     const { names, others } = assignees![key];
     const all = [...names, ...(others ? [t("notices.others", { count: others })] : [])];
@@ -95,6 +101,7 @@ function Details({ notice: { kind, status, due, assignees, comment, excerpt } }:
   const none = t("notices.none");
   return (
     <>
+      {views && <span className="block">{t("notices.view", { count: views.length, names: views.map(({ name }) => name).join(", ") })}</span>}
       {status && <Change before={<Chip option={status.before} />} after={<Chip option={status.after} />} />}
       {due && <Change before={due.before ? formatDate(due.before) : none} after={due.after ? formatDate(due.after) : none} />}
       {/* That one was added oneself is what the sentence says. */}
@@ -105,7 +112,7 @@ function Details({ notice: { kind, status, due, assignees, comment, excerpt } }:
   );
 }
 
-const WATCHED = new Set<NoticeKind>(["status", "due", "assignee", "comment"]);
+const WATCHED = new Set<NoticeKind>(["added", "status", "due", "assignee", "comment"]);
 
 function NoticeLine({ notice, pageId, fresh }: { notice: Notice; pageId: string; fresh: boolean }) {
   const { kind, at, comment, automatic, laterUntil } = notice;
