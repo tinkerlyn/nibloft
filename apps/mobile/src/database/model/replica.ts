@@ -28,6 +28,7 @@ import { recoveryLocked } from "../../sync/outbox";
 import { fenceReferencedInk, purgeSourceInk } from "../../ink/sync/cache";
 import { endRowBodies } from "../../document/edit/rows";
 import { forgetDirectories } from "../../people/store";
+import { forgetUnreadablePageFiles } from "../files/page/store";
 import { copyFreshFor, copyStop, noteCopyStopped, noteCopyUpdated, readCopyRow } from "./copyState";
 import { forgetMemberships, heldRows, pruneMemberships } from "./membershipStore";
 import { forgetRelatedGroups } from "./relatedGroupsStore";
@@ -745,6 +746,7 @@ function* deleteSelection(tx: WriteTransaction, key: string): Task<void> {
   // The person directory is kept only as long as the database or row it was read for.
   if (selection.rowId) yield* forgetDirectories(tx, selection.rowId, "row");
   else if (!selection.owner) yield* forgetDirectories(tx, selection.databaseId, "database");
+  yield* forgetUnreadablePageFiles(tx);
 }
 
 class DraftChanged extends Error {}
@@ -905,6 +907,7 @@ function* publishProjection(
   const changesRows = batch.replace || batch.changes.size > 0;
   const held = changesRows ? yield* heldRows(tx, key) : undefined;
   yield* putBatch(tx, selection, key, batch, viewReceiptsOnly, revisions);
+  if (batch.replace) yield* forgetUnreadablePageFiles(tx);
   // A kept saved-view list never names a row this batch removed, and keeps showing the rows it brought.
   if (changesRows) yield* pruneMemberships(tx, key, held);
   const state = JSON.stringify(batch.environment);

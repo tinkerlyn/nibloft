@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { queueFileChange } from "../../src/database/files/page/changes";
 import type { RecoveryIntent } from "../../src/account/recovery/flow";
 import { pendingCaptureWork } from "../../src/capture/queue";
 import { accountKey } from "../../src/connection/types";
@@ -82,6 +83,23 @@ async function exportWork(app: App, flow: "recovery" | "deletion", answer = asyn
   return { shared, results: result.mock.calls.flat(), share, content, exported: content === undefined ? undefined : body(content) };
 }
 const flows = ["recovery", "deletion"] as const;
+
+it.each([
+  ["renamed", { newName: "b.txt" }],
+  ["deleted", { used: false }],
+])("counts a file that is still to be %s as unsent work when signing out", async (_, change) => {
+  const { device, app, replica } = await start();
+  await replica.write(function* (tx) {
+    const target = { selection: "{}", databaseId: "database", rowId: "row", rowTitle: "Row" };
+    yield* queueFileChange(tx, target, { id: "a", filename: "a.txt" }, change, "change");
+  });
+  const recovery = app.recovery(account);
+  await recovery.begin("sign_out", replica);
+  // Nothing is erased before the person was asked.
+  expect(await recovery.finish()).toBe(false);
+  expect(journal(device)).toMatchObject({ phase: "choice" });
+  expect(await device.files.exists(await device.directory(account))).toBe(true);
+});
 
 describe.each(flows)("authored files that were never finished, in the %s export", (flow) => {
   it("makes it incomplete, keeps the usable work and gives nothing of the file away", async () => {
@@ -334,7 +352,7 @@ describe("a copy that was set aside", () => {
     expect(exported).toMatchObject({ captures: [{ input: { text: "Readable note" } }], unreadable: ["capture_queue"] });
   });
 
-  it.each(["sync_outbox", "capture_queue", "page_cover_drafts", "database_file_uploads"])(
+  it.each(["sync_outbox", "capture_queue", "page_cover_drafts", "database_file_uploads", "database_file_changes"])(
     "never calls an export complete when storage can't tell how much of %s is missing",
     async (table) => {
       const f = await setAside((replica) => capture(replica, "note", "Readable note"));
@@ -344,6 +362,23 @@ describe("a copy that was set aside", () => {
       expect(exported!.unreadable).toEqual([table]);
     },
   );
+
+  it.each(flows)("names the files that were to be renamed or deleted in the %s export", async (flow) => {
+    const f = await setAside((replica) =>
+      replica.write(function* (tx) {
+        const target = { selection: "{}", databaseId: "database", rowId: "row", rowTitle: "Row" };
+        yield* queueFileChange(tx, target, { id: "a", filename: "a.txt" }, { newName: "b.txt" }, "first");
+        yield* queueFileChange(tx, target, { id: "c", filename: "c.txt" }, { used: false }, "second");
+      }),
+    );
+    const { exported } = await exportAside(f, flow);
+    expect(exported).toMatchObject({
+      fileChanges: [
+        { rowTitle: "Row", fileId: "a", filename: "a.txt", newName: "b.txt" },
+        { rowTitle: "Row", fileId: "c", filename: "c.txt", delete: true },
+      ],
+    });
+  });
 
   it("keeps the text of a captured note whose other fields are damaged", async () => {
     const f = await setAside(async (replica) => {

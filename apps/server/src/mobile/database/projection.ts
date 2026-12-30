@@ -42,6 +42,7 @@ import { pages } from "../../db/schema.js";
 import { notFound } from "../../http.js";
 import { formerKeys, onlyKeys } from "../../item-keys.js";
 import { keysFor, knownTo, namedTargets, narrowedToRow } from "../../narrowing.js";
+import { pageFileStamps } from "../../page-files.js";
 import { requirePageRole } from "../../permissions.js";
 import { presentationFor, readsWhole } from "../../presentations.js";
 import { requireDatabase, requireRow } from "../../row-creation.js";
@@ -483,6 +484,11 @@ export function projectDatabase(
     rows.map(({ id }) => id),
     canRead,
   );
+  const files = pageFileStamps(
+    db,
+    databaseId,
+    rows.map(({ id }) => id),
+  );
   for (const [order, row] of rawRows.entries()) {
     const cached = rows[order]!.values;
     const evaluated = local.rows.get(row.id);
@@ -515,7 +521,8 @@ export function projectDatabase(
     );
     if (links.size) details.links = [...links].sort();
     const old = former.get(row.id);
-    collected.push({ type: "row", after, row, computed, ...(old && { formerKeys: old }) });
+    const stamp = files.get(row.id);
+    collected.push({ type: "row", after, row, computed, ...(old && { formerKeys: old }), ...(stamp && { files: stamp }) });
   }
   return {
     frames: collected,

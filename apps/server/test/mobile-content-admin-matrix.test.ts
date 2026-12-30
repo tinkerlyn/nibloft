@@ -25,6 +25,7 @@ const sameAnswer = new Set([
   "GET /api/items/by-key/:key",
   "GET /api/pages/:id/links",
   "GET /api/pages/:id/activity",
+  "GET /api/pages/:id/attachments",
 ]);
 let app: FastifyInstance;
 
@@ -36,8 +37,8 @@ afterEach(async () => {
 it("matches the route inventory to the registry and records each online policy", async () => {
   app = await makeApp();
   await app.ready();
-  expect(contentInventory).toHaveLength(34);
-  expect(admittedContent.size).toBe(29);
+  expect(contentInventory).toHaveLength(37);
+  expect(admittedContent.size).toBe(32);
   expect(contentInventory.filter(({ deviceBehavior }) => deviceBehavior !== "—").map(({ browser }) => browser)).toEqual([
     "POST /api/databases/:id/rows",
     "GET /api/databases/:id/export",
@@ -203,6 +204,7 @@ it.each(roles)(
         .replace(":versionId", versionId)
         .replace(":propId", column.ref)
         .replace(":key", "task-5")
+        .replace(":fileId", "00000000-0000-4000-8000-000000000000")
         .replace(
           ":id",
           row.browserUrl.includes("/databases/")
@@ -273,6 +275,9 @@ it.each(roles)(
           break;
         case "PUT /api/databases/:id/structure":
           legacyBody = deviceBody = { related: true };
+          break;
+        case "PATCH /api/pages/:id/attachments/:fileId":
+          legacyBody = deviceBody = { filename: "Renamed" };
           break;
         case "GET /api/import/files":
           suffix = "?workspaceId=" + workspaceId;

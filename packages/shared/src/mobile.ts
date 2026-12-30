@@ -27,6 +27,8 @@ export const mobileOperationsSchema = z.object({
       manifest: flag,
       resumableUpload: flag,
       fileCellUpload: flag,
+      /** The section "Files" of an item: its list, renaming and deleting are admitted, and an item takes plain attachment uploads. */
+      pageFiles: flag,
       coverUpload: flag,
       coverGallery: flag,
       customIcons: flag,

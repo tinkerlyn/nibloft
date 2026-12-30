@@ -3,7 +3,7 @@ import { inferenceScope, inferenceTestEnabled } from "../ai/entry";
 import { PageInferenceSheet } from "../ai/PageInferenceSheet";
 import { FileCellRefusals } from "../database/files/FileCellRefusals";
 import { withoutHeldFileEdits, writesFileCell } from "../database/files/refusals";
-import { useFileCellRuntime, useFileCellsSupported, useHeldFileEdits, useRefusedFiles } from "../database/files/useFileCells";
+import { useFileCellRuntime, useFileCellsSupported, useHeldFileEdits, useRefusedFileChanges, useRefusedFiles } from "../database/files/useFileCells";
 import { MarkRefusals, useRefusedMarks } from "../ink/marks/MarkRefusals";
 import { InkRefusals, useRefusedInk } from "../ink/InkNotSent";
 import { LocalDocument } from "../document/LocalDocument";
@@ -517,11 +517,12 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   // Opening the runtime also resumes attachments kept on this iPad after a relaunch.
   const fileCells = useFileCellRuntime(account.identity, useFileCellsSupported(account.identity));
   const refusedFiles = useRefusedFiles(fileCells);
+  const refusedFileChanges = useRefusedFileChanges(fileCells);
   // Refused cell edits that add a kept file are listed with the file, offering Add again instead of Replace.
   const heldFiles = useHeldFileEdits(account.identity, fileCells);
   const refusedMarks = useRefusedMarks(account.identity);
   const refusedInk = useRefusedInk(account.identity);
-  const failed = replica.held.length + documentRecovery.size + refusedFiles.length + refusedMarks.marks.length + refusedInk.entries.length;
+  const failed = replica.held.length + documentRecovery.size + refusedFiles.length + refusedFileChanges.length + refusedMarks.marks.length + refusedInk.entries.length;
   const statusStyle = failed ? syncStatus.failed : replica.offline ? syncStatus.offline : syncStatus.syncing;
   const status = failed
     ? t("offline.failed", { count: failed })
@@ -1721,6 +1722,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           ))}
           <FileCellRefusals
             files={refusedFiles}
+            changes={refusedFileChanges}
             held={heldFiles}
             runtime={fileCells}
             t={t}

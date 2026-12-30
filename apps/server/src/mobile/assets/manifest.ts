@@ -8,6 +8,7 @@ import type { DbLike } from "../../db/index.js";
 import { attachments, databaseProperties, filePageBodies, pages } from "../../db/schema.js";
 import { isFileId } from "../../files.js";
 import { HttpError, notFound } from "../../http.js";
+import { pageFileIds, showsFiles } from "../../page-files.js";
 import type { PageMeta } from "../../pages.js";
 import { attachmentSha256 } from "../../pdf.js";
 import { getPageRole, requirePageRole } from "../../permissions.js";
@@ -139,6 +140,8 @@ function pageAssets(req: FastifyRequest, pageId: string, after: string | undefin
     ids.add(body.id);
   }
   cellReferences(db, page, ids);
+  // What its section "Files" lists, so that a device that keeps the item can open them offline.
+  if (page.kind === "row" && page.parentId && showsFiles(db, page.parentId)) for (const id of pageFileIds(db, pageId)) ids.add(id);
 
   // Keep the cell candidates from the first scan. Later checks still resolve live grants and file metadata.
   if (page.kind === "database") {

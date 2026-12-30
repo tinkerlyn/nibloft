@@ -1083,6 +1083,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       },
     },
   },
+  "DELETE /api/pages/:id/attachments/:fileId": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "DELETE",
+        "route": "/api/pages/:id/attachments/:fileId",
+      },
+      "kind": "account",
+      "methods": [
+        "DELETE",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
   "DELETE /api/pages/:id/group-shares/:groupId": {
     "credentials": "legacy",
     "device": {
@@ -2434,6 +2450,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "GET /api/pages/:id/attachments": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/pages/:id/attachments",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+      "target": "self",
+    },
+  },
   "GET /api/pages/:id/export": {
     "credentials": "legacy",
     "device": {
@@ -2844,6 +2876,22 @@ exports[`snapshots device admission and every registered declaration > declared 
     ],
     "minimum": "full",
     "target": "self",
+  },
+  "PATCH /api/pages/:id/attachments/:fileId": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "PATCH",
+        "route": "/api/pages/:id/attachments/:fileId",
+      },
+      "kind": "account",
+      "methods": [
+        "PATCH",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
   },
   "PATCH /api/workspaces/:id": {
     "credentials": "legacy",
@@ -4553,7 +4601,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "DELETE /api/machine/v1/teams/:teamId/member-approvals/:approvalId",
     "DELETE /api/machine/v1/teams/:teamId/members/:accountId",
     "DELETE /api/pages/:id",
-    "DELETE /api/pages/:id/attachments/:fileId",
     "DELETE /api/pages/:id/permanent",
     "DELETE /api/plugins/:id/*",
     "DELETE /api/reminders/push-subscriptions",
@@ -4656,7 +4703,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/notices/count",
     "GET /api/oauth/clients/:id",
     "GET /api/pages/:id",
-    "GET /api/pages/:id/attachments",
     "GET /api/pages/:id/backlinks",
     "GET /api/pages/:id/body",
     "GET /api/pages/:id/content",
@@ -4715,7 +4761,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "PATCH /api/machine/v1/teams/:teamId/policy",
     "PATCH /api/machine/v1/teams/:teamId/storage-allocations",
     "PATCH /api/pages/:id",
-    "PATCH /api/pages/:id/attachments/:fileId",
     "PATCH /api/plugins/:id/*",
     "PATCH /api/scim/v2/Groups/:id",
     "PATCH /api/scim/v2/Users/:id",
@@ -4933,6 +4978,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "DELETE /api/mobile/v1/personal/timer/log/:rowId",
     "DELETE /api/mobile/v1/personal/timer/trackers/:id",
     "DELETE /api/mobile/v1/push/registration",
+    "DELETE /api/pages/:id/attachments/:fileId",
     "DELETE /api/pages/:id/group-shares/:groupId",
     "DELETE /api/pages/:id/guests/:invitationId",
     "DELETE /api/pages/:id/public-link",
@@ -5014,6 +5060,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/mobile/v1/sessions/current",
     "GET /api/onboarding",
     "GET /api/pages/:id/activity",
+    "GET /api/pages/:id/attachments",
     "GET /api/pages/:id/export",
     "GET /api/pages/:id/links",
     "GET /api/pages/:id/public-link",
@@ -5031,6 +5078,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "PATCH /api/auth/me",
     "PATCH /api/mobile/v1/assets/uploads",
     "PATCH /api/mobile/v1/push/registration",
+    "PATCH /api/pages/:id/attachments/:fileId",
     "PATCH /api/workspaces/:id",
     "POST /api/admin/setup/done",
     "POST /api/auth/me/avatar",

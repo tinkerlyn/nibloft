@@ -1,15 +1,17 @@
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { eq } from "drizzle-orm";
 import sharp from "sharp";
-import { fetchModeOf, insertAttachment, sendAttachment } from "../attachments.js";
+import { cleanDeletedAttachments, fetchModeOf, insertAttachment, sendAttachment } from "../attachments.js";
 import { imageWidth, sendImageVariant } from "../image-variants.js";
 import { fileStore, streamToTemp } from "../files.js";
 import { sha256OfFile } from "../pdf.js";
+import type { DbLike } from "../db/index.js";
 import { attachments } from "../db/schema.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { assertUnlocked } from "../locks.js";
+import { contentBudget, contentWrite } from "../mobile/parity/content-admin/requests.js";
 import { cleanFilename, deletePageFile, listPageFiles, renamePageFile } from "../page-files.js";
 import { requirePageRole } from "../permissions.js";
 import { writeStoredAttachment } from "../storage-quota.js";
@@ -36,25 +38,39 @@ export const attachmentRoutes: FastifyPluginAsync = async (app) => {
   const db = app.db;
   const dataDir = app.config.dataDir;
 
-  // The page's section "Files".
-  app.get<{ Params: { id: string } }>("/pages/:id/attachments", async (req): Promise<PageFiles> => {
+  // The page's section "Files". Devices ask here too, with the headers of an online write when they change something.
+  app.get<{ Params: { id: string } }>("/pages/:id/attachments", async (req, reply): Promise<PageFiles> => {
     const user = requireUser(req);
+    contentBudget(req, reply);
     return listPageFiles(db, app.collab, user.id, req.params.id);
   });
 
-  app.patch<{ Params: { id: string; fileId: string } }>("/pages/:id/attachments/:fileId", async (req) => {
+  type FileRoute = { Params: { id: string; fileId: string }; Querystring: { used?: string } };
+  /** A replay is answered as the first time, for who still sees the page. */
+  const change = (req: FastifyRequest<FileRoute>, reply: FastifyReply, write: (tx: DbLike) => void) =>
+    contentWrite(
+      req,
+      reply,
+      (tx) => {
+        write(tx);
+        return { ok: true };
+      },
+      (tx) => requirePageRole(tx, requireUser(req).id, req.params.id, "viewer"),
+    );
+
+  app.patch<FileRoute>("/pages/:id/attachments/:fileId", async (req, reply) => {
     const user = requireUser(req);
-    renamePageFile(db, user.id, req.params.id, req.params.fileId, parseBody(renameFileInput, req.body).filename);
-    return { ok: true };
+    const { filename } = parseBody(renameFileInput, req.body);
+    return change(req, reply, (tx) => renamePageFile(tx, user.id, req.params.id, req.params.fileId, filename));
   });
 
-  app.delete<{ Params: { id: string; fileId: string }; Querystring: { used?: string } }>("/pages/:id/attachments/:fileId", async (req) => {
+  app.delete<FileRoute>("/pages/:id/attachments/:fileId", async (req, reply) => {
     const user = requireUser(req);
     const { id: pageId, fileId } = req.params;
-    await deletePageFile({ db, collab: app.collab, dataDir }, { userId: user.id, pageId, fileId, used: req.query.used === "1" }, (err) =>
-      req.log.warn({ err, attachmentId: fileId }, "Couldn't remove a deleted file"),
-    );
-    return { ok: true };
+    const answer = change(req, reply, (tx) => deletePageFile(tx, app.collab, { userId: user.id, pageId, fileId, used: req.query.used === "1" }));
+    // What couldn't be removed from the store now goes with the next regular sweep.
+    await cleanDeletedAttachments(db, dataDir, [fileId]).catch((err) => req.log.warn({ err, attachmentId: fileId }, "Couldn't remove a deleted file"));
+    return answer;
   });
 
   app.post<{ Params: { id: string }; Querystring: { kind?: string } }>("/pages/:id/attachments", async (req) => {

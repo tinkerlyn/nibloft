@@ -16,6 +16,7 @@ export const retentionTables = new Set([
   "replica_blob_holds",
   "replica_blob_owners",
   "database_file_uploads",
+  "database_file_changes",
 ]);
 
 const dirtyQuery = `SELECT page_id AS id FROM document_updates WHERE origin = 'local' AND acknowledged = 0
@@ -38,7 +39,9 @@ const dirtyQuery = `SELECT page_id AS id FROM document_updates WHERE origin = 'l
    FROM replica_blob_owners JOIN replica_blob_holds USING(hash) WHERE reason = 'pending_upload'
  UNION SELECT a.page_id FROM download_assets a JOIN replica_blob_holds h USING(hash) WHERE h.reason = 'pending_upload'
  UNION SELECT row_id FROM database_file_uploads
- UNION SELECT database_id FROM database_file_uploads`;
+ UNION SELECT database_id FROM database_file_uploads
+ UNION SELECT row_id FROM database_file_changes
+ UNION SELECT database_id FROM database_file_changes`;
 
 /** The pages with Document rows the server has not acknowledged. */
 export function* unsentDocuments(tx: ReadTransaction): Task<Set<string>> {

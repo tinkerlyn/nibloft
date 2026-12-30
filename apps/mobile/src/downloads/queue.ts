@@ -358,7 +358,7 @@ export class DownloadQueue {
         else if (table === "download_settings" && key?.startsWith("grant:")) this.shown.drop(key.slice("grant:".length));
       }
       if (documentAccessChanged) for (const listener of this.listeners) listener();
-      const covers = changes.flatMap(({ table, key }) => (table === "sidebar_revisions" && key ? [key] : []));
+      const covers = changes.flatMap(({ table, key }) => ((table === "sidebar_revisions" || table === "database_page_files") && key ? [key] : []));
       if (covers.length) void this.coverChanged(covers);
       // Remember revocations even when the page returns before a worker can
       // commit. Retire the purged copy from the published snapshot immediately.
@@ -2014,7 +2014,7 @@ export class DownloadQueue {
     return held;
   }
 
-  /** A saved cover changed. Fetch its picture with the page's other images if the offline copy lacks it. */
+  /** A saved cover changed, or the files of an item. Fetch the picture or the file with the page's other images if the offline copy lacks it. */
   private async coverChanged(pageIds: string[]) {
     if (!this.accountAllowed() || this.replica.restoredFromBackup) return;
     // Nearly every batch finds nothing due: read first, and take a writer turn only for a page that is. The read is a

@@ -38,7 +38,9 @@ import { isLinkColumn } from "../reuse/links";
 import { rowSections, type EditedProperty, type RowSection } from "./rowSections";
 import { GalleryIcon } from "./gallery/GalleryPreview";
 import { ActivitySection } from "./page/ActivitySection";
+import { usePageFilesSupported } from "./files/useFileCells";
 import { BacklinksSection } from "./page/BacklinksSection";
+import { FilesSection } from "./page/FilesSection";
 import { itemContents, itemLayout, type ItemPart } from "./page/contents";
 import { ItemCover } from "./page/ItemCover";
 import { ItemPage, itemPageTop, type ItemText, type PartPlace } from "./page/ItemPage";
@@ -128,6 +130,7 @@ export function DatabaseRowPage(props: Props) {
   /** How the page is arranged, which waits while somebody is at a field, writes a comment or links an item. */
   const held = useRef<{ document: PresentationDocument | null; layout: PresentationLayout | null; absent: readonly string[] }>(undefined);
   const rest = useRef<string>(undefined);
+  const filesSupported = usePageFilesSupported(identity);
   const [commenting, setCommenting] = useState(false);
   const [linking, setLinking] = useState(false);
   /** How many cells are open in the views that sections show. */
@@ -517,7 +520,8 @@ export function DatabaseRowPage(props: Props) {
     hidden: hidden.length,
     // Whoever puts the properties away puts the links away with them.
     links: !off && !!links && (links.some(({ rows }) => rows.length > 0) || (fromSource && !scoped && !writeReason(window.info, canEdit))),
-    draws: (kind) => (kind === "text" ? !!text : kind === "comments" ? !!comments : kind === "activity" ? model.activity.supported() : kind === "view" ? !!shownRows : !!discovery),
+    draws: (kind) =>
+      ({ text: !!text, comments: !!comments, backlinks: !!discovery, activity: model.activity.supported(), files: filesSupported, view: !!shownRows })[kind],
     folds,
     kept: busy || linking ? rest.current : undefined,
     edited: editing?.propertyId ?? tapped?.propertyId,
@@ -586,6 +590,21 @@ export function DatabaseRowPage(props: Props) {
                 }
               : undefined
           }
+        />
+      );
+    if (part.kind === "files")
+      return (
+        <FilesSection
+          key={rowId}
+          identity={identity}
+          selection={selection}
+          rowId={rowId}
+          rowTitle={row.row.title}
+          title={part.title}
+          folded={part.folded}
+          onFold={onFold}
+          online={online}
+          editable={!writeReason(window.info, canEdit)}
         />
       );
     return (

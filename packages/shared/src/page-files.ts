@@ -22,5 +22,22 @@ export interface PageFiles {
   canEdit: boolean;
 }
 
+/** The answer, for a reader that checks what it gets. */
+export const pageFilesSchema: z.ZodType<PageFiles> = z.object({
+  files: z.array(
+    z.object({
+      id: z.string().min(1),
+      filename: z.string(),
+      mimeType: z.string(),
+      size: z.int().nonnegative(),
+      url: z.string(),
+      createdAt: z.string(),
+      createdBy: z.object({ id: z.string(), name: z.string(), avatarUrl: z.string().nullable() }).nullable(),
+      inText: z.boolean(),
+    }),
+  ),
+  canEdit: z.boolean(),
+});
+
 export const FILENAME_MAX = 255;
 export const renameFileInput = z.strictObject({ filename: z.string().trim().min(1).max(FILENAME_MAX) });

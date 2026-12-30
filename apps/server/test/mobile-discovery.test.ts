@@ -138,7 +138,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
           galleryCreate: true, galleryPlacement: true, galleryBlueprintVersion: 1, offlineNotebook: true, offlineFile: true,
         },
         documents: { snapshot: true, snapshots: true, updates: true, strictUpdates: true, changes: true, links: true, liveRead: true, presence: true, livePath: "/collab?device=1" },
-        assets: { ...legacyAssetOperations, fileCellUpload: true },
+        assets: { ...legacyAssetOperations, fileCellUpload: true, pageFiles: true },
         annotations: { reconcile: true },
         database: { projection: true, deltas: true, people: true, membership: true, rowSearch: true, itemKeys: true, groups: true, structure: true, activity: true, sections: true },
         surfaces: { read: true, commands: true },
@@ -253,7 +253,7 @@ it("keeps private Files uploads and sign-in branding additive within contract 4"
     expect(current).toMatchObject({
       ...range,
       branding: { name: "Nibloft", logoUrl: null, ...branding },
-      operations: { assets: { ...legacyAssetOperations, fileCellUpload: true }, commands: { rows: true } },
+      operations: { assets: { ...legacyAssetOperations, fileCellUpload: true, pageFiles: true }, commands: { rows: true } },
     });
 
     // An older contract 4 decoder strips the additions and keeps its existing assets and branding.
@@ -263,7 +263,7 @@ it("keeps private Files uploads and sign-in branding additive within contract 4"
     expect(negotiateMobileContract(current, range)).toMatchObject({
       state: "compatible",
       version: 4,
-      descriptor: { branding, operations: { assets: { fileCellUpload: true } } },
+      descriptor: { branding, operations: { assets: { fileCellUpload: true, pageFiles: true } } },
     });
 
     // The pre-extension descriptor is also the wire shape served to newer clients by an older server.

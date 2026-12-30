@@ -1,4 +1,4 @@
-import type { Pause, Reason } from "./model";
+import type { Pause, Readiness, Reason } from "./model";
 
 export const reasons = {
   storage: "mobileDownloads.storageFull",
@@ -17,3 +17,9 @@ export const pauses = {
   free_space: "mobileDownloads.freeSpace",
   budget: "mobileDownloads.budgetPaused",
 } as const satisfies Record<Pause, string>;
+
+/** What to say where a page's files don't come because this iPad may not or can't keep more. Nothing if they are only not here yet. */
+export function outOfRoom(readiness: Readiness) {
+  const why = readiness.status === "incomplete" ? readiness.reason : readiness.status === "queued" ? readiness.paused : undefined;
+  return why === "budget" || why === "free_space" || why === "storage" ? reasons[why] : undefined;
+}

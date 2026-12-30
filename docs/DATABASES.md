@@ -396,7 +396,11 @@ something else…* › *Files* in the column where the list shall stand, or give
   their own places.
 - Who can open the page sees its list, and who can edit the page can change it, also with this one item and nothing else of the
   database. On a locked page nobody changes the files.
-- It isn't printed with the item. Public pages never show it. The iPad app doesn't yet.
+- **On the iPad** the section shows the same list, also without a connection for items that were open there. Add files from Photos,
+  with the camera, from the Files app or by dragging them onto the section; tap one to look at it. What is added, renamed or deleted
+  without a connection shows at once and is sent later. If a text shows a file that was deleted that way, it stays, and *Changes not
+  sent* asks whether it may go all the same. The mark *in the text* is as of the last time the list was read.
+- It isn't printed with the item. Public pages never show it.
 
 ## Options for some projects only
 

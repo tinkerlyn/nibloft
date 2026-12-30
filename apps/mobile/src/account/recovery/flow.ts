@@ -1,4 +1,4 @@
-import { hasHeldEdits, readPendingEditHolds, reconcilePendingEdits, rememberPendingEditHolds, visibleCommand, visibleFileCell } from "../../policy/pending";
+import { hasHeldEdits, readPendingEditHolds, reconcilePendingEdits, rememberPendingEditHolds, visibleCommand, visibleFileChange, visibleFileCell } from "../../policy/pending";
 import { readCaptures } from "../../capture/queue";
 import { endAccountDocumentAccess, endDocumentAccess, endDraftAccess, exportedDocumentUpdates, exportedDraftTexts } from "../../document/edit/access";
 import { ConnectionError } from "../../connection/errors";
@@ -152,6 +152,28 @@ function fileCellExport(rows: readonly FileCellExportRow[], paths: ReadonlyMap<s
   // A file whose cell edit is queued is counted with the commands.
   return { metadata, files: [...files.values()], count: rows.filter(({ command_id }) => command_id === null).length };
 }
+
+type FileChangeRow = {
+  id: string;
+  database_id: string;
+  row_id: string;
+  file_id: string;
+  row_title: string;
+  filename: string;
+  new_name: string | null;
+};
+const fileChangeColumns = "id, database_id, row_id, file_id, row_title, filename, new_name";
+
+/** Files of items that were to be renamed, or without a new name to be deleted. `fileId` may be the `keptId` of a file above. */
+const fileChangeExport = (rows: readonly FileChangeRow[]) =>
+  rows.map((row) => ({
+    databaseId: row.database_id,
+    rowId: row.row_id,
+    rowTitle: row.row_title,
+    fileId: row.file_id,
+    filename: row.filename,
+    ...(row.new_name === null ? { delete: true } : { newName: row.new_name }),
+  }));
 
 function pdfAttachmentExport(intents: readonly FileIntent[], paths: ReadonlyMap<string, string>) {
   const files = new Map<string, RecoveryFile>();
@@ -652,23 +674,38 @@ export class AccountRecovery {
         ),
         paths,
       );
+      const changeRows = work?.D02?.database_file_changes;
+      const fileChanges = (changeRows?.rows ?? []).flatMap((row) =>
+        ["id", "database_id", "row_id", "file_id", "row_title", "filename"].every((key) => typeof row[key] === "string") &&
+        (row.new_name === null || typeof row.new_name === "string")
+          ? [row as FileChangeRow]
+          : [],
+      );
       const unreadable: string[] = [...recovered.unreadable, ...ink.unreadable];
       if (!wholeCommands) unreadable.push("sync_outbox");
       if (!wholeCaptures) unreadable.push("capture_queue");
       // An attachment whose record is damaged can't even be listed.
       if (damaged(coverRows) || coverDrafts.length !== (coverRows?.rows.length ?? 0)) unreadable.push("page_cover_drafts");
       if (damaged(cellRows) || cells.metadata.length !== (cellRows?.rows.length ?? 0)) unreadable.push("database_file_uploads");
+      if (damaged(changeRows) || fileChanges.length !== (changeRows?.rows.length ?? 0)) unreadable.push("database_file_changes");
       if (recovered.authoredStages.length) unreadable.push(unfinishedFiles);
       const otherTables = Object.entries(recovered.featureWork).flatMap(([owner, tables]) => (exportedWork.includes(owner) ? [] : Object.values(tables)));
       if (otherTables.some((table) => table.rows.length || damaged(table))) unreadable.push(otherWork);
       const locked = editLock || filePages.locked || quarantinedDocumentsLocked(recovered);
       if ((locked || skipEmpty || unreadable.length) && !commands.length && !captures.length && !ink.count &&
-          !covers.metadata.length && !pdfs.metadata.length && !cells.metadata.length)
+          !covers.metadata.length && !pdfs.metadata.length && !cells.metadata.length && !fileChanges.length)
         return { shared: false, canPurge: false, result: unreadable.length ? "withheld" : "empty" };
       const { shared, complete } = await shareExport(
         share,
-        summary(commands.length + ink.count + captures.length + pdfs.metadata.length + cells.count),
-        { commands, ...ink.fields, documentUpdates: [], ...(captures.length && { captures }), unreadable },
+        summary(commands.length + ink.count + captures.length + pdfs.metadata.length + cells.count + fileChanges.length),
+        {
+          commands,
+          ...ink.fields,
+          documentUpdates: [],
+          ...(captures.length && { captures }),
+          ...(fileChanges.length && { fileChanges: fileChangeExport(fileChanges) }),
+          unreadable,
+        },
         { coverDrafts: covers, filePages: pdfs, fileCells: cells },
         unreadable,
       );
@@ -680,10 +717,10 @@ export class AccountRecovery {
       operationId: operation_id,
       updateBase64url: base64url(bytes),
     }));
-    const { captures, filePages } = data;
+    const { captures, filePages, fileChanges } = data;
     const ink = filePages ? withoutHeldFileInk(data.ink, filePages) : data.ink;
     // Kept files are listed even when their refused cell edit is not, so look at the list and not at their count.
-    const offered = !!(commands.length || ink.count || captures.length || fileCells.metadata.length || pdfExport.metadata.length || documentUpdates.length);
+    const offered = !!(commands.length || ink.count || captures.length || fileCells.metadata.length || pdfExport.metadata.length || documentUpdates.length || fileChanges.length);
     const locked = data.editsLocked || !!filePages?.locked;
     const unreadable = [...ink.unreadable, ...(await this.leftOut(replica))];
     // A locked record is why its upload isn't listed. Otherwise a file is kept that no record names.
@@ -708,11 +745,13 @@ export class AccountRecovery {
               fileCells: new Set((yield* tx.all<{ id: string }>(
                 `SELECT id FROM database_file_uploads WHERE ${visibleFileCell("database_file_uploads")}`,
               )).map(({ id }) => id)),
+              fileChanges: new Set((yield* tx.all<{ id: string }>(`SELECT id FROM database_file_changes WHERE ${visibleFileChange}`)).map(({ id }) => id)),
             };
           });
           return data.entries.every(({ id }) => current.edits.has(id)) &&
             captures.every(({ id }) => current.captures.has(id)) &&
             data.fileCells.every(({ id }) => current.fileCells.has(id)) &&
+            fileChanges.every(({ id }) => current.fileChanges.has(id)) &&
             data.updates.every(({ page_id }) => current.documents.has(page_id)) &&
             (!ink.count || JSON.stringify(current.ink) === JSON.stringify(data.ink.fields)) &&
             (!filePages?.files.length || (await filesStillShareable(replica, filePages, reason) && filePages.allowed()));
@@ -722,9 +761,15 @@ export class AccountRecovery {
     const { shared, complete } = await shareExport(
       share,
       summary(
-        commands.length + ink.count + captures.length + pdfExport.metadata.length + fileCells.count + (includeUpdatesInCount ? documentUpdates.length : 0),
+        commands.length + ink.count + captures.length + pdfExport.metadata.length + fileCells.count + fileChanges.length + (includeUpdatesInCount ? documentUpdates.length : 0),
       ),
-      { commands, ...ink.fields, documentUpdates, ...(captures.length && { captures }) },
+      {
+        commands,
+        ...ink.fields,
+        documentUpdates,
+        ...(captures.length && { captures }),
+        ...(fileChanges.length && { fileChanges: fileChangeExport(fileChanges) }),
+      },
       { coverDrafts: coverExport, filePages: pdfExport, fileCells },
       unreadable,
       stillAuthorized,
@@ -767,7 +812,7 @@ function quarantinedEditsLocked(salvage: QuarantineSalvage, reason?: AccountReco
   const journals = [
     sync?.sync_outbox,
     salvage.featureWork.R05?.capture_queue,
-    ...Object.values(salvage.featureWork).flatMap((work) => [work?.surface_ink_ops, work?.file_ink_commands, work?.database_file_uploads]),
+    ...Object.values(salvage.featureWork).flatMap((work) => [work?.surface_ink_ops, work?.file_ink_commands, work?.database_file_uploads, work?.database_file_changes]),
   ];
   const pending = (table: typeof journals[number]) => table && (!table.exact || table.unreadable > 0 || table.rows.length > 0);
   const hasWork = journals.some(pending) || salvage.unreadable.includes("database");
@@ -816,9 +861,12 @@ function readPendingWork<T>(replica: Replica, readInk: (tx: ReadTransaction) => 
     const fileCells = includeFiles ? yield* tx.all<FileCellExportRow>(
       `SELECT ${fileCellColumns} FROM database_file_uploads WHERE ${visibleFileCell("database_file_uploads")} ORDER BY rowid`,
     ) : [];
+    const fileChanges = includeFiles
+      ? yield* tx.all<FileChangeRow>(`SELECT ${fileChangeColumns} FROM database_file_changes WHERE ${visibleFileChange} ORDER BY rowid`)
+      : [];
     const ink = yield* readInk(tx);
     return { entries, updates, ink, captures: yield* readCaptures(tx, !includeFiles),
-      pendingUploads: uploads.length, uploadHashes: uploads.map(({ hash }) => hash), coverDrafts, filePages, fileCells, editsLocked };
+      pendingUploads: uploads.length, uploadHashes: uploads.map(({ hash }) => hash), coverDrafts, filePages, fileCells, fileChanges, editsLocked };
   });
 }
 

@@ -49,6 +49,8 @@ vi.mock("../src/database/ProjectionAction", () => ({
 }));
 vi.mock("../src/database/page/BacklinksSection", () => ({ BacklinksSection: "Backlinks" }));
 vi.mock("../src/database/page/ViewSection", () => ({ ViewSection: "ShownView" }));
+vi.mock("../src/database/page/FilesSection", () => ({ FilesSection: "Files" }));
+vi.mock("../src/database/files/useFileCells", () => ({ usePageFilesSupported: () => false }));
 vi.mock("../src/database/page/ItemCover", () => ({ ItemCover: "Cover" }));
 vi.mock("../src/account/preferences/AccountProvider", () => ({ useAccountPresentation: () => ({ t: (key: string) => key, scheme: "light", locale: "en" }) }));
 vi.mock("../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: () => undefined }));

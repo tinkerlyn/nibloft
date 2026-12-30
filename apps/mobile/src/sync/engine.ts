@@ -1,7 +1,7 @@
 import { rowPlace } from "./rowPlace";
 import { guardCommit, storageTransaction } from "../storage/transaction";
 import type { RequestOptions } from "../connection/client";
-import { capturePermission, commandDeadlineChecks, editHeld, holdEdit, listedSpace, pendingAccessChange, reconcilePendingEdits, supportsPendingEdits, unappliedFileCell, visibleCommand, visibleFileCell, visibleInk } from "../policy/pending";
+import { capturePermission, commandDeadlineChecks, editHeld, holdEdit, listedSpace, pendingAccessChange, reconcilePendingEdits, supportsPendingEdits, unappliedFileCell, visibleCommand, visibleFileCell, visibleFileChange, visibleInk } from "../policy/pending";
 import { canCreatePage } from "../sidebar/creationAccess";
 import { seedDocument } from "../document/drafts";
 import { endDocumentAccess, endDraftAccess, releaseTrashHold } from "../document/edit/access";
@@ -1812,6 +1812,7 @@ export class SyncEngine {
          WHERE command->>'type' IN ('row.setCells', 'row.duplicate') AND state <> 'applied' AND NOT (${visibleCommand})
          UNION SELECT row_id, database_id, 1 FROM database_file_uploads
          WHERE ${unappliedFileCell} AND NOT (${visibleFileCell("database_file_uploads")})
+         UNION SELECT row_id, database_id, 1 FROM database_file_changes WHERE NOT (${visibleFileChange})
          UNION SELECT ink_sources.page_id, database_id, 1 FROM ink_sources
          WHERE NOT (${visibleInk("ink_sources.page_id")})
        ) WHERE EXISTS (SELECT 1 FROM sync_frames WHERE key = 'page:' || database_id)

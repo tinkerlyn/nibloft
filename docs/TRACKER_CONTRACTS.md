@@ -887,9 +887,8 @@ first, for the browser, API tokens and, since C6.2, devices (discovery flag `dat
 - *What it can't say.* There is no source for templates, so a row made from one reads as made by the person. A CSV import reads like
   any other.
 
-**The files of a page** (C4.5): `GET /api/pages/:id/attachments` gives what is attached to a page (`page-files.ts`), for the browser and
-API tokens; `PATCH` and `DELETE /api/pages/:id/attachments/:fileId` rename and delete one, for the browser. It isn't open to devices
-yet: C4.6 opens it.
+**The files of a page** (C4.5): `GET /api/pages/:id/attachments` gives what is attached to a page (`page-files.ts`), for the browser,
+devices and API tokens; `PATCH` and `DELETE /api/pages/:id/attachments/:fileId` rename and delete one, for the browser and devices.
 
 - *It is on no page by itself.* `files` isn't one of the standard sections: somebody puts it there in "Customise page".
 - *Which files*: those whose `page_id` is the page, but for what another part of the page shows and would break without: its cover,
@@ -903,6 +902,12 @@ yet: C4.6 opens it.
 - *Live*: the event `files` with the page, to the people who can read it. A page made in the same burst sends none.
   Edits of the text send none either: the mark changes when the list is read the next time, which is also when the window gets the
   focus.
+- *On devices* (C4.6, `operations.assets.pageFiles`) the same routes answer, with the same checks. A change by a device carries
+  the generation and an `Idempotency-Key` like its other online writes, so one sent twice happens once. Files are added through
+  the upload stages with the target `attachment`, which takes rows too. The event `files` doesn't reach devices: the frame of a row
+  has `files`, a digest of the ids and names its section would list, and triggers on `attachments` put a changed row into the
+  journal, so that a copy on the screen hears of it with everything else. It is there only in databases with a layout that has the
+  section. The mark "in the text" isn't in it.
 - *Not on paper, not on public pages*, like the activity: neither the list nor the name of the section or of a tab with nothing else.
 
 **Rules for events** (C22)

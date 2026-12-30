@@ -4,7 +4,8 @@ import { useAccountPresentation } from "../../account/preferences/AccountProvide
 import { intlLocale } from "../../reuse/database";
 import type { Translate } from "../../sidebar/model";
 import type { FileCellRuntime } from "./native";
-import { describeFileRefusal, describeHeldFile } from "./refusals";
+import type { RefusedFileChange } from "./page/changes";
+import { describeFileChange, describeFileRefusal, describeHeldFile } from "./refusals";
 import type { KeptFile } from "./uploads";
 
 /**
@@ -15,6 +16,7 @@ import type { KeptFile } from "./uploads";
  */
 export function FileCellRefusals({
   files,
+  changes = [],
   held,
   runtime,
   t,
@@ -25,6 +27,8 @@ export function FileCellRefusals({
   failed,
 }: {
   files: readonly KeptFile[];
+  /** Files of items that were not renamed or deleted. */
+  changes?: readonly RefusedFileChange[];
   held?: { files: readonly KeptFile[]; addAgain(id: string): Promise<void>; discard(id: string): Promise<void> };
   runtime: FileCellRuntime | undefined;
   t: Translate;
@@ -61,5 +65,17 @@ export function FileCellRefusals({
       </View>
     );
   });
-  return [...heldEntries, ...refusedEntries];
+  const changeEntries = changes.map((change) => {
+    const { title, label, message, asks, retryLabel } = describeFileChange(change, t);
+    return (
+      <View key={change.id} style={style}>
+        <Text style={titleStyle}>{title}</Text>
+        <Text style={textStyle}>{label}</Text>
+        <Text style={textStyle}>{message}</Text>
+        {retryLabel && runtime && button(retryLabel, () => void runtime.page.retry(change.id, asks).catch(failed))}
+        {runtime && button(t("mobileSidebar.discard"), () => void runtime.page.discard(change.id).catch(failed))}
+      </View>
+    );
+  });
+  return [...heldEntries, ...refusedEntries, ...changeEntries];
 }

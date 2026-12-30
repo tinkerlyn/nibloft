@@ -31,6 +31,8 @@ export const visibleCapture = accessible("capture", "capture_queue.id");
 export const visibleFileCell = (alias: string) => `${accessible("file-cell", alias + ".id")} AND NOT EXISTS (
   SELECT 1 FROM sync_outbox WHERE sync_outbox.id = ${alias}.command_id AND NOT (${visibleCommand})
 )`;
+/** Renaming or deleting a file of an item's section "Files" (`database_file_changes`), held like a file that is to be added. */
+export const visibleFileChange = accessible("file-cell", "database_file_changes.id");
 export const unappliedFileCell = `NOT EXISTS (
   SELECT 1 FROM sync_outbox WHERE sync_outbox.id = database_file_uploads.command_id AND sync_outbox.state = 'applied'
 )`;
@@ -60,6 +62,7 @@ export function* holdEdit(tx: WriteTransaction, kind: EditKind, id: string, held
       ? { table: "ink_access", key: id }
       : { table: kind === "capture" ? "capture_queue" : kind === "file-cell" ? "database_file_uploads" : "sync_outbox" },
   );
+  if (kind === "file-cell") writer.invalidate({ table: "database_file_changes" });
 }
 
 type Page = Extract<MobileCatalogEntry, { type: "page" }>;
@@ -331,7 +334,8 @@ function* captureTargets(tx: ReadTransaction) {
 function* fileCellTargets(tx: ReadTransaction) {
   return yield* tx.all<{ id: string; database_id: string; row_id: string; workspace_id: string | null; reason: string | null }>(
     `SELECT id, database_id, row_id, selection->>'fileCellWorkspaceId' AS workspace_id, failure->>'reason' AS reason
-     FROM database_file_uploads WHERE ${unappliedFileCell}`,
+     FROM database_file_uploads WHERE ${unappliedFileCell}
+     UNION ALL SELECT id, database_id, row_id, selection->>'fileCellWorkspaceId', failure FROM database_file_changes`,
   );
 }
 
@@ -341,8 +345,8 @@ function lostGrant(previous: { confirmed: ReadonlySet<string> }, current: { gran
 
 export function* supportsPendingEdits(tx: ReadTransaction) {
   // Older migration prefixes can receive a catalog while the upgrade harness seeds them.
-  const [schema] = yield* tx.all<{ ready: number }>("SELECT count(*) AS ready FROM sqlite_schema WHERE name IN ('database_file_uploads','ink_sources')");
-  return schema?.ready === 2;
+  const [schema] = yield* tx.all<{ ready: number }>("SELECT count(*) AS ready FROM sqlite_schema WHERE name IN ('database_file_uploads','database_file_changes','ink_sources')");
+  return schema?.ready === 3;
 }
 
 /** Record a lost grant before its old catalog frame disappears. */
@@ -474,7 +478,8 @@ export function* hasHeldEdits(tx: ReadTransaction) {
      UNION ALL SELECT 1 FROM surface_ink_ops WHERE NOT (${visibleInk("surface_ink_ops.page_id")})
      UNION ALL SELECT 1 FROM file_ink_commands WHERE NOT (${visibleInk("file_ink_commands.page_id")})
      UNION ALL SELECT 1 FROM capture_queue WHERE NOT (${visibleCapture})
-     UNION ALL SELECT 1 FROM database_file_uploads WHERE ${unappliedFileCell} AND NOT (${visibleFileCell("database_file_uploads")}) LIMIT 1`,
+     UNION ALL SELECT 1 FROM database_file_uploads WHERE ${unappliedFileCell} AND NOT (${visibleFileCell("database_file_uploads")})
+     UNION ALL SELECT 1 FROM database_file_changes WHERE NOT (${visibleFileChange}) LIMIT 1`,
   )).length;
 }
 
@@ -511,8 +516,9 @@ export function* capturePermission(tx: ReadTransaction, replica: Replica, id: st
 export function* fileCellPermission(tx: ReadTransaction, replica: Replica, id: string, replay = false) {
   const [file] = yield* tx.all<{ database_id: string; row_id: string; workspace_id: string | null }>(
     `SELECT database_id, row_id, selection->>'fileCellWorkspaceId' AS workspace_id
-     FROM database_file_uploads WHERE id = ? AND ${visibleFileCell("database_file_uploads")}`,
-    [id],
+     FROM database_file_uploads WHERE id = ? AND ${visibleFileCell("database_file_uploads")}
+     UNION ALL SELECT database_id, row_id, selection->>'fileCellWorkspaceId' FROM database_file_changes WHERE id = ? AND ${visibleFileChange}`,
+    [id, id],
   );
   if (!file || (yield* tx.all("SELECT 1 FROM sync_recovery")).length) return () => false;
   const [catalog] = yield* tx.all<{ session: string }>("SELECT session FROM sync_catalog WHERE reset IS NULL");

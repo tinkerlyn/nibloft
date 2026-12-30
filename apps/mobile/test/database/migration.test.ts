@@ -171,6 +171,8 @@ it("adds the folded sections to a replica in use, and keeps its databases, choic
       expect(await current.read("SELECT * FROM database_last_tab")).toEqual([]);
       expect(await current.read("SELECT * FROM database_row_activity")).toEqual([]);
       expect(await current.read("SELECT * FROM database_section_views")).toEqual([]);
+      expect(await current.read("SELECT * FROM database_page_files")).toEqual([]);
+      expect(await current.read("SELECT * FROM database_file_changes")).toEqual([]);
     } finally {
       await current.close();
     }

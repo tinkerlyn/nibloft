@@ -74,7 +74,7 @@ final class DatabaseFilePreview: QLPreviewController, QLPreviewControllerDataSou
   static func dismiss(for account: String) {
     for preview in previews.allObjects where preview.account == account {
       preview.dismiss(animated: false)
-      preview.removeLink()
+      preview.removeCopy()
     }
   }
 
@@ -91,16 +91,17 @@ final class DatabaseFilePreview: QLPreviewController, QLPreviewControllerDataSou
     }
     self.account = account
     directory = Self.previewRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
-    let link = directory.appendingPathComponent(name)
+    let copy = directory.appendingPathComponent(name)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     do {
-      // Provide Quick Look with an extension while leaving the only copy under the replica's ownership.
-      try FileManager.default.createSymbolicLink(at: link, withDestinationURL: original)
+      // Quick Look needs the name with its extension, and shows a symbolic link as just that. On APFS this copy takes no space
+      // of its own; it goes when the viewer closes, when access to the account ends, or at the next start.
+      try FileManager.default.copyItem(at: original, to: copy)
     } catch {
       try? FileManager.default.removeItem(at: directory)
       throw error
     }
-    item = link as NSURL
+    item = copy as NSURL
     super.init(nibName: nil, bundle: nil)
     dataSource = self
     delegate = self
@@ -113,13 +114,13 @@ final class DatabaseFilePreview: QLPreviewController, QLPreviewControllerDataSou
     try? FileManager.default.removeItem(at: directory)
   }
 
-  private func removeLink() {
+  private func removeCopy() {
     try? FileManager.default.removeItem(at: directory)
     Self.previews.remove(self)
   }
 
   nonisolated func previewControllerDidDismiss(_ controller: QLPreviewController) {
-    MainActor.assumeIsolated { removeLink() }
+    MainActor.assumeIsolated { removeCopy() }
   }
 
   func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }

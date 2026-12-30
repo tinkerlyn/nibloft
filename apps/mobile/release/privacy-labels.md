@@ -23,7 +23,7 @@ In configured builds, the iPad registers for APNs after a person enables a notif
 | Sensitive Info | Sensitive Info | No dedicated path | No | The app does not extract sensitive fields from notes or receive raw biometrics. The system browser can handle passkeys. | — | No | — |
 | Contacts | Contacts | No | No | There is no address-book access. | — | No | — |
 | User Content | Emails or Text Messages | No | No | The app does not read or upload mailboxes or device messages. Document comments are workspace content. | — | No | — |
-| User Content | Photos or Videos | Yes, hosted uploads | No | App Functionality. The user selects an image for their profile or a page cover, photos and videos for a database file cell, or images for an import. | Yes, account | No | PhotosorVideos |
+| User Content | Photos or Videos | Yes, hosted uploads | No | App Functionality. The user selects an image for their profile or a page cover, photos and videos for a database file cell or an item, photos taken with the camera for an item, or images for an import. | Yes, account | No | PhotosorVideos |
 | User Content | Audio Data | No dedicated path | No | There is no audio capture. A database file cell accepts any file the user selects, audio files included. **To confirm.** Should such a file be reported as Audio Data or is it covered by Other User Content? | To confirm | No | — |
 | User Content | Gameplay Content | No | No | There is no gameplay feature. | — | No | — |
 | User Content | Customer Support | No in-app support submission | No | **To confirm.** Is there a support workflow reachable from the shipped app or linked hosted experience, and what request data is retained? | To confirm | No | — |

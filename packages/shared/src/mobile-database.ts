@@ -230,6 +230,12 @@ export type MobileDatabaseFrame =
        * and never to show as the row's own.
        */
       formerKeys?: string[];
+      /**
+       * Another text as soon as a file of its section "Files" is added, renamed or deleted, or the row is locked or unlocked: the list
+       * has to be asked for again (`GET /api/pages/:id/attachments`). Missing for an unlocked row without files, and where no layout
+       * of the database shows them.
+       */
+      files?: string;
     }
   | { type: "relatedSchema"; databaseId: string; properties: DatabaseProperty[] }
   | {

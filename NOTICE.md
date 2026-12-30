@@ -267,3 +267,5 @@ Newest last. Keep this list up to date with each significant change.
   backlinks list them. It is stored as a small part of Markdown; comments from before stay plain text.
 - 2026-12-30: an item opened from a public link looks as its layout says, with header, tabs and side column, and shows visitors only its
   text and public properties. Printing an item puts all its tabs on paper with whole values, without activity, files and buttons.
+- 2026-12-30: in the iPad app, the page of a database's row has the section with its files too, also without a connection: they can be
+  added from Photos, the camera, the Files app or by dragging, looked at, renamed and deleted, and are sent later.

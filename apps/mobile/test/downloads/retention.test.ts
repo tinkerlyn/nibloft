@@ -8,6 +8,7 @@ import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { nibloftCore } from "../../modules/nibloft-core";
 import { AccountRecovery, type RecoveryIntent } from "../../src/account/recovery/flow";
 import { CaptureQueue } from "../../src/capture/queue";
+import { queueFileChange } from "../../src/database/files/page/changes";
 import { DatabaseModel } from "../../src/database/model";
 import { DatabaseReplica } from "../../src/database/model/replica";
 import { nativeCellDrafts } from "../../src/database/nativeDrafts";
@@ -250,6 +251,22 @@ it("rechecks budget candidates when an edit lands during a fetch and evicts the 
   await f.queue.settled();
   expect(await stored(f.replica)).toEqual(["new", "old"]);
   expect(await f.replica.read("SELECT page_id FROM download_visits WHERE budget_evicted")).toEqual([{ page_id: "clean" }]);
+});
+
+it("keeps a row and its database while one of the row's files is to be renamed or deleted", async () => {
+  const f = account;
+  await catalog(f.replica, [space(), page("db"), page("row")]);
+  await cacheCopy(f, "db", now - 4);
+  await cacheCopy(f, "row", now - 3);
+  await f.queue.settled();
+  await f.replica.write(function* (tx) {
+    yield* queueFileChange(tx, { selection: '{"databaseId":"db"}', databaseId: "db", rowId: "row", rowTitle: "Row" }, { id: "f", filename: "a" }, { newName: "b" }, "r");
+  });
+  for (const id of ["db", "row"]) await expect(f.queue.removeDownloads(selection(id))).rejects.toMatchObject({ reason: "unsent" });
+  await f.replica.write((tx) => tx.run({ table: "database_file_changes" }, "DELETE FROM database_file_changes"));
+  await f.queue.removeDownloads(selection("row"));
+  await f.queue.settled();
+  expect(await stored(f.replica)).not.toContain("row");
 });
 
 it("keeps a row and its database while a file added to the row's file cell waits, and evicts them after it is gone", async () => {
