@@ -83,6 +83,12 @@ export function usePresentation(databaseId: string | null, rowId: string): Prese
   return part.failureReason || part.errorUpdateCount ? null : undefined;
 }
 
+/** What is known of a row whose cells were read again: which layout somebody with a part is sent depends on them. */
+export function rereadPart(qc: QueryClient, databaseId: string, rowId: string, before: object | undefined, now: object) {
+  if (before && isPart(qc, databaseId, rowId) && JSON.stringify(before) !== JSON.stringify(now))
+    void qc.invalidateQueries({ queryKey: partKey(databaseId, rowId) });
+}
+
 /** Whether what is open of this database is a part, whose columns and arrangement depend on the cells of the row. */
 export const isPart = (qc: QueryClient, databaseId: string, rowId?: string) =>
   !qc.getQueryData(presentationKey(databaseId)) &&

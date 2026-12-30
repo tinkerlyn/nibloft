@@ -190,7 +190,7 @@ of body. A row directly shared with the caller can be read through the single-ro
 | `GET /api/databases` | Databases you can read. |
 | `GET /api/databases/:id` | Its columns (`properties`: `id`, `name`, `type`, `config` with select options, see [Options for some rows](#options-for-some-rows)), views, and all rows. Beside it `presentation`, as below. |
 | `GET /api/databases/:id/presentation` | How the pages of its rows are arranged: `{ version, document }`, with `document` null for the standard page. With `?row=<id>`, somebody who can read that row and not the database gets the part that names nothing hidden from them, with `version` null. |
-| `PUT /api/databases/:id/presentation` | Saves the whole document: `{ "baseVersion", "document" }`, `document` null to go back to the standard page. For people who may change the columns. Columns that get a condition are hidden in the views that aren't filtered to its values, and come back when it is removed; one that somebody shows or hides in a view afterwards stays as they left it. Answers `409 presentation_changed` when somebody saved since `baseVersion`. Its form: [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md#the-presentation-document). |
+| `PUT /api/databases/:id/presentation` | Saves the whole document: `{ "baseVersion", "document" }`, `document` null to go back to the standard page. For people who may change the columns. Columns that get a condition are hidden in the views that aren't filtered to its values, and come back when it is removed; one that somebody shows or hides in a view afterwards stays as they left it. Answers `409 presentation_changed` when somebody saved since `baseVersion`. Its form: [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md#the-presentation-document); an example with two layouts is [below](#page-layouts). |
 | `POST /api/databases/:id/presentation/preview` | What saving `{ "document" }` would do to the views, for the same people. Changes nothing. `{ "columns": [{ "propertyId", "hidden", "kept" }] }`, for each column whose condition is new or another one: how many views would hide it, and how many go on showing it because of their filters. |
 | `GET /api/databases/:id/properties` | The database title and columns (`{ title, properties }`). Requires read access and skips loading rows. |
 | `GET /api/databases/:id?page=…&block=…` | The same database as shown in a linked view: `views` are those of the block `block` (its `linkId`) in the page `page`, made from the database's first view the first time. |
@@ -210,6 +210,28 @@ of body. A row directly shared with the caller can be read through the single-ro
 | `POST /api/databases/:id/import` | Imports CSV into ordinary rows: `{ "csv", "createColumns"?: true, "keepKeys"? }`. The answer has `imported` (a number), `createdColumns` and `ignoredColumns`. With `keepKeys`, the rows get the keys that the file has in its ID column, and the answer has `keptKeys`, the number of rows with one: see [Wished keys](#wished-keys). Use the File interchange ZIP to import File rows. |
 | `POST /api/databases/:id/import/keys` | What the keys of a CSV file would come to, with the same body. Changes nothing. `{ "columns", "kept", "without", "problems" }`: the ID columns the file has, the rows with and without a key in it, and the keys that would be refused. |
 | `POST /api/databases/:id/properties` | Adds a column: `{ "name", "type", "config" }`. `PATCH`/`DELETE …/properties/:propId` change or remove one. A new rollup, or one pointed at another column, needs read access to the database it reads. |
+
+### Page layouts
+
+The document of `PUT /api/databases/:id/presentation` holds one or more layouts. The page of a row has the first one whose
+`when` holds, else the one without. This one gives bugs three tabs, and all other rows one page:
+
+```json
+{ "baseVersion": 3,
+  "document": { "format": 1, "properties": {}, "layouts": [
+    { "id": "bugs", "name": "Bugs", "when": { "propertyId": "<id of Type>", "isAnyOf": ["<id of Bug>"] }, "tabs": [
+      { "id": "report", "name": "Report", "side": [], "main": [
+        { "id": "facts", "kind": "properties", "title": "", "folded": false, "items": [{ "propertyId": "<id of Browser>", "show": "always" }] } ] },
+      { "id": "work", "name": "Work", "side": [], "main": [{ "id": "text", "kind": "text", "title": "", "folded": false }] },
+      { "id": "talk", "name": "Discussion", "side": [], "main": [{ "id": "comments", "kind": "comments", "title": "", "folded": false }] } ] },
+    { "id": "rest", "name": "", "tabs": [
+      { "id": "all", "name": "", "side": [], "main": [{ "id": "words", "kind": "text", "title": "", "folded": false }] } ] } ] } }
+```
+
+- A document has 20 layouts at most, and one without `when` at most. Its place in the list doesn't matter.
+- The whole document is saved: send back the layouts you don't change, as you read them.
+- A `when` on a column that was deleted, or on options that all were, holds for no row. The layout stays in the document.
+- The ids are yours to choose, up to 64 characters. Those of tabs are in addresses (`?tab=`), so keep them.
 
 ### Kinds of links between rows
 

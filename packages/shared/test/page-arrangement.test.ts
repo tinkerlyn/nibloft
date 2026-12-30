@@ -156,6 +156,16 @@ test("the first layout whose condition holds is used, else the one without, else
   assert.equal(used({ kind: "bug" }), "b");
   assert.equal(used({ kind: "idea" }), "r");
   assert.equal(used({ kind: "idea" }, { ...document, layouts: document.layouts.slice(1) }), null);
+  // Of two whose conditions both hold, the first.
+  const both = [layout("one", [section("1", ["steps"])], on("kind", "bug")), layout("two", [section("2", ["steps"])], on("kind", "idea", "bug"))];
+  assert.equal(used({ kind: "bug" }, doc(both)), "1");
+  assert.equal(used({ kind: "bug" }, doc(both.toReversed())), "2");
+});
+
+test("a layout whose column is gone, or can't control anything, is used for no row", () => {
+  const rules = [on("gone", "bug"), on("steps", "bug"), on("kind", "deleted")];
+  const document = doc([...rules.map((when, at) => layout(`l${at}`, [section(`s${at}`, ["steps"])], when)), layout("rest", [section("r", ["steps"])])]);
+  for (const gone of [true, false]) assert.equal(arrangePage({ document, properties, values: { kind: "bug", steps: "bug" }, gone }).sections[0]!.id, "r");
 });
 
 test("'when filled' knows every type of column", () => {

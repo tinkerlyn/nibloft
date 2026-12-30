@@ -385,7 +385,13 @@ section  { id, kind, title, folded, when?, … }
 - *One condition, one property, a list of values.* It holds when the cell contains one of them; an empty cell never
   meets it. A property that has a condition can't control anything, so there are no chains.
 - *The layout of a row* is the first one whose condition holds, else the one without a condition, else the standard
-  page. A document may have one layout without a condition at most.
+  page. A document may have one layout without a condition at most, and its place in the list says nothing: it is always asked last.
+  - *A layout whose column is gone, or no longer can control, is used for no row* (C5), and neither is one whose options were all
+    deleted. This differs from other conditions: they show more then, while this one would take the page of every row. It stays
+    stored, and the editor flags it (`ruleCanHold`). `ruleIsTaken` flags one whose values are all taken by the layouts before it.
+  - *The type decides, never the template.* A template fills in the type, and no template names a layout.
+  - *When the layout of an open page changes*, for whatever reason, the open tab stays if the new layout has one of the same
+    name with something to show, else the tab with the text opens. Ids of tabs say nothing between two layouts.
 - In a layout, a property stands in one section at most, and the text in one. Properties in no section appear in the
   last section, "More".
 - *Tabs and sections* (C4.3). A layout has 1 to 20 tabs. With one, the page has no row of tabs. The kinds are `properties`, `text`,
@@ -431,7 +437,9 @@ header. Whoever keeps a page as it is while somebody edits passes the `layout` t
 those are the columns of links (`isLinkColumn`): the web's section "Links" shows them, the editor doesn't list them, and
 `withoutColumns` takes them out of a document that had placed or limited one. The iPad does the same since C2.4
 (`rowSections`). The steps of an editor (move, add a section, limit) are in `@nibloft/shared/arrange-page`. They leave alone what the editor
-doesn't show.
+doesn't show. They arrange the layout without a condition; `inLayout` takes a step in another one, by giving it that layout alone
+(`layoutAlone`, `withLayoutAlone`). `addLayout`, `moveLayout`, `limitLayout`, `renameLayout` and `deleteLayout` change the list. The
+conditions of properties belong to all layouts, so whoever asks which columns can still have one asks about the whole document.
 
 An editor with both columns names the column in a step (`addSection`, `moveSection`, `stepSectionInColumns`). One that shows the
 sections as one list, as the iPad's, names none: a moved section then stays in its column as long as its new place
@@ -464,7 +472,7 @@ columns hidden.
 - *Sections have an id.* Which sections a person has folded, and dragging one, need a name for it that survives a
   change of order.
 - *A condition whose controlling column is gone:* in the app it counts as met, so that nothing disappears without a
-  way back; on public pages it counts as not met.
+  way back; on public pages it counts as not met. The rule of a layout counts as not met everywhere.
 - *"Back to standard" stores `null` and raises the version.* If the line were deleted, version numbers would begin
   again, and a device with an old version could overwrite a newer document.
 - *A space has several layouts without a condition* (C7), because there a page chooses its layout by id. The rule "one at
@@ -486,11 +494,14 @@ do. The copy starts at version 1. File exports don't contain it.
 
 **Partial readers** get a narrowed document with `version: null`, so that a hidden change can't be noticed and nothing
 can be saved over it: a header with the columns they get, also when no section is left; conditions with readable ids only; without sections, layouts and columns that then depend on
-nothing readable, and without sections of an unknown kind, whose ids nobody can check. The answer is
+nothing readable, and without sections of an unknown kind, whose ids nobody can check. Whoever may only read the row gets the one
+layout it has, without its rule and its name; whoever may change it gets those for the options they are sent. A section with a
+condition on options they aren't sent comes without its title, and a tab with only such sections without its name. The answer is
 `GET /api/databases/:id/presentation?row=…`, open to readers of the database or of that row. One function decides what
 somebody gets, for the route, the device and live events: `presentationFor` in `apps/server/src/presentations.ts`. *What
 a partial reader gets depends on the row* (C28.2): a column limited to another project is there for a row that has a
-value in it, and an option that a condition names for a row that uses it. Never keep the document of one row for another.
+value in it, and an option that a condition names for a row that uses it. Never keep the document of one row for another, and read it
+again when the cells of the row are others.
 
 **In the browser.** `GET /api/databases/:id` carries the document beside the database, as `presentation`. Otherwise the
 first row opened from a table would wait for another request (31 ms more on a connection with a delay of 50 ms). The page
@@ -521,7 +532,8 @@ asks the preview route while there is a connection. It shows neither header nor 
 those of the main one, on the page and in the editor, which names them as such; pinned properties stand in their sections. What
 the web set in the header and the side column goes back unchanged with whatever is changed on the iPad. The same holds for tabs:
 the page shows the sections of all tabs one after the other, each tab's name above its first one, and the editor says at each
-section on which tab it stands. A section moved there takes the tab and column of the place it is moved to.
+section on which tab it stands. A section moved there takes the tab and column of the place it is moved to. A page there has the layout of its type too (`resolveLayout`), and
+follows when that changes. The editor there arranges the layout without a condition and keeps all others with their rules, until C6.2.
 
 **Filled in by** C3.1 (table, route, frame, command), C3.2 (`properties`, conditions), C6.1 (the page on the iPad), C6.3 (the editor there), C4.2 (header, side column), C4.3 (tabs,
 sections), C5 (several layouts, `view`), C7 (pages outside databases: a space as a second kind of owner).

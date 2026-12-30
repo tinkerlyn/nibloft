@@ -1,8 +1,9 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, GripVertical, Plus, SlidersHorizontal, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Copy, GripVertical, Plus, SlidersHorizontal, X } from "lucide-react";
 import { intlLocale, t, type DatabaseData, type DatabaseProperty } from "@nibloft/shared";
 import {
+  addLayout,
   addSection,
   addSingle,
   addTab,
@@ -13,13 +14,18 @@ import {
   completeDocument,
   controllingColumns,
   controlsSomething,
+  deleteLayout,
   deleteSection,
   deleteTab,
   foldSection,
   heirOf,
+  inLayout,
+  layoutAlone,
+  limitLayout,
   limitProperty,
   limitSection,
   missingKinds,
+  moveLayout,
   moveProperty,
   moveTab,
   PAGE_COLUMNS,
@@ -27,18 +33,24 @@ import {
   pinProperty,
   placeOf,
   placeSection,
+  renameLayout,
   renameSection,
   renameTab,
+  ruleCanHold,
+  ruledLayouts,
+  ruleIsTaken,
   sectionsAt,
   setHeader,
   showProperty,
   startDocument,
   stepInPlaces,
+  stepLayout,
   stepPinned,
   stepProperty,
   stepTab,
   unpinProperty,
   unplaced,
+  withLayoutAlone,
   withoutColumns,
   type EditedSection,
   type PageColumn,
@@ -48,16 +60,18 @@ import {
 } from "@nibloft/shared/arrange-page";
 import { isLinkColumn } from "@nibloft/shared/link-kinds";
 import { conditionsOf } from "@nibloft/shared/narrow-database";
-import { isPropertiesSection, type PropertiesSection } from "@nibloft/shared/page-arrangement";
+import { isPropertiesSection, resolveLayout, type PropertiesSection } from "@nibloft/shared/page-arrangement";
 import {
   layoutHeaderSchema,
   PRESENTATION_MAX_BYTES,
+  PRESENTATION_MAX_LAYOUTS,
   PRESENTATION_MAX_PINNED,
   PRESENTATION_MAX_SECTIONS,
   PRESENTATION_MAX_TABS,
   PROPERTY_SHOW,
   type LayoutHeader,
   type PresentationDocument,
+  type PresentationLayout,
   type PresentationPreview,
   type PresentationState,
   type PropertyShow,
@@ -71,6 +85,7 @@ import { randomId } from "../lib/browser";
 import { pageTitle } from "../lib/tree";
 import { dbKey, useDatabase } from "./hooks";
 import { PropertyIcon } from "./icons";
+import { LayoutPreview } from "./LayoutPreview";
 import { keepPresentation, presentationKey, wholePresentation } from "./presentation";
 import { sectionName } from "./PropertySections";
 import { ReadState } from "./ReadState";
@@ -84,8 +99,10 @@ const note = "text-xs text-neutral-500";
 /**
  * "Customise page": the header, the tabs with their two columns, and the order, sections and conditions on the pages of all rows of a database, for people who may change its
  * structure. Everything stays here until it is saved, as one document. Its steps are `arrange-page` in packages/shared.
+ *
+ * A database has one or more layouts, of which the dialog shows one at a time: first that of the row it was opened from (`rowId`).
  */
-export function ArrangePage({ databaseId, onClose }: { databaseId: string; onClose: () => void }) {
+export function ArrangePage({ databaseId, rowId, onClose }: { databaseId: string; rowId?: string; onClose: () => void }) {
   const database = useDatabase(databaseId);
   // Comes with the database, and again whenever somebody saves another one.
   const state = useQuery(wholePresentation(databaseId)).data;
@@ -99,7 +116,7 @@ export function ArrangePage({ databaseId, onClose }: { databaseId: string; onClo
     // A click beside it or Escape doesn't throw work away: "Cancel" does.
     <Modal title={t("arrange.title")} onClose={onClose} wide trapFocus locked={dirty && !done} closeRef={close}>
       {database.data && state ? (
-        <Editor data={database.data} state={state} onDirty={setDirty} onDone={() => setDone(true)} />
+        <Editor data={database.data} state={state} rowId={rowId} onDirty={setDirty} onDone={() => setDone(true)} />
       ) : (
         <ReadState read={database} lost={<p className="text-sm text-neutral-500">{t("cell.relatedUnavailable")}</p>} />
       )}
@@ -123,29 +140,54 @@ const KIND_NAMES = {
   activity: "arrange.activity",
 } as const satisfies Record<SingleKind, string>;
 const editedName = (section: EditedSection) => (isPropertiesSection(section) ? sectionName(section) : t(KIND_NAMES[section.kind]));
-/** What the editor starts with: every section of the page is in it. */
+/** What the editor starts with: every section of the page is in it, in each layout. */
 const starting = (document: PresentationDocument | null, data: DatabaseData) => {
+  if (!document) return startDocument(arranged(data), randomId);
   const links = new Set(data.properties.filter(isLinkColumn).map(({ id }) => id));
-  return document
-    ? completeDocument(
-        withoutColumns(document, (id) => links.has(id)),
-        randomId,
-      )
-    : startDocument(arranged(data), randomId);
+  const complete = (one: PresentationDocument) =>
+    completeDocument(
+      withoutColumns(one, (id) => links.has(id)),
+      randomId,
+    );
+  // It makes the one without a rule, where there is none.
+  const whole = complete(document);
+  return ruledLayouts(whole).reduce((next, { id }) => inLayout(next, id, complete), whole);
+};
+/** The layout of the row the dialog was opened from. */
+const layoutOf = (document: PresentationDocument, data: DatabaseData, rowId: string | undefined) => {
+  const row = data.rows.find(({ id }) => id === rowId);
+  return ((row && resolveLayout(document, data.properties, row.values)) ?? arrangedLayout(document)!).id;
 };
 
 /** "pinned": a property where it stands under the title. */
-type Dragged = { kind: "property" | "section" | "pinned" | "tab"; id: string };
+type Dragged = { kind: "property" | "section" | "pinned" | "tab" | "layout"; id: string };
 /** Where it would land: beside one of its kind, or at the end of a section ("" is "More") or of a place (`placeKey`). */
 type Target = { id: string; after: boolean; end?: boolean };
 const placeKey = ({ tab, column }: Place) => `${column} ${tab}`;
 
-function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: PresentationState; onDirty: (dirty: boolean) => void; onDone: () => void }) {
+function Editor({
+  data,
+  state,
+  rowId,
+  onDirty,
+  onDone,
+}: {
+  data: DatabaseData;
+  state: PresentationState;
+  rowId?: string;
+  onDirty: (dirty: boolean) => void;
+  onDone: () => void;
+}) {
   const qc = useQueryClient();
   // The version this was made from, and what it said then.
   const [base, setBase] = useState(state);
   const [first, setFirst] = useState(() => starting(state.document, data));
-  const [draft, setDraft] = useState(first);
+  const [whole, setWhole] = useState(first);
+  const [chosenLayout, setChosenLayout] = useState(() => layoutOf(first, data, rowId));
+  const layout = whole.layouts.find(({ id }) => id === chosenLayout) ?? arrangedLayout(whole)!;
+  // What stands below the list of layouts is about one of them. The steps are given that one alone.
+  const draft = useMemo(() => layoutAlone(whole, layout.id), [whole, layout.id]);
+  const setDraft = (next: PresentationDocument) => setWhole(withLayoutAlone(whole, layout.id, next));
   const [open, setOpen] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -159,13 +201,13 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
   const focus = useRef<string | null>(null);
   const help = useId();
 
-  const dirty = JSON.stringify(draft) !== JSON.stringify(first);
+  const dirty = JSON.stringify(whole) !== JSON.stringify(first);
   const changed = !busy && (state.version ?? 0) > (base.version ?? 0);
   const take = (next: PresentationState) => {
     const document = starting(next.document, data);
     setBase(next);
     setFirst(document);
-    setDraft(document);
+    setWhole(document);
     setOpen(null);
     setResetting(false);
   };
@@ -181,6 +223,7 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
   }, [draft]);
 
   const known = { ...data, related: { ...chosen, ...data.related } };
+  const nameOfValue = useValueName(known);
   const sections = arrangedSections(draft);
   const properties = new Map(data.properties.map((property) => [property.id, property]));
   const placed = (document: PresentationDocument) => [
@@ -212,9 +255,26 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
   const missing = missingKinds(draft).filter((kind) => kind !== "links" || linkNames.length > 0);
   const pin = (id: string, before: string | null) => pinProperty(draft, arranged(data), id, before, { max: PRESENTATION_MAX_PINNED, newId: randomId });
 
+  const ruled = ruledLayouts(whole);
+  /** What a layout is called: as somebody named it, else by the values it is for. */
+  const layoutName = ({ name, when }: PresentationLayout) => {
+    if (name) return name;
+    if (!when) return t(ruled.length ? "arrange.otherItems" : "arrange.allItems");
+    const property = properties.get(when.propertyId);
+    if (!property || !canControl(property.type)) return t("arrange.goneColumn");
+    return new Intl.ListFormat(intlLocale(), { type: "unit" }).format(when.isAnyOf.map((value) => nameOfValue(property, value))) || property.name;
+  };
+
   const moveTo = (next: PresentationDocument, moved: Dragged, focused?: string) => {
-    if (next === draft) return;
+    if (next === draft || next === whole) return;
     focus.current = focused ?? null;
+    if (moved.kind === "layout") {
+      setWhole(next);
+      const all = ruledLayouts(next);
+      const at = all.findIndex(({ id }) => id === moved.id);
+      setSaid(t("arrange.moved", { name: layoutName(all[at]!), section: t("arrange.layouts"), position: at + 1, count: all.length }));
+      return;
+    }
     setDraft(next);
     if (moved.kind === "property") {
       const list = placed(next).find(({ ids }) => ids.includes(moved.id))!;
@@ -236,19 +296,22 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
     }
   };
   const stepped = ({ kind, id }: Dragged, by: Step) =>
-    kind === "section"
-      ? stepInPlaces(draft, id, by, listed)
-      : kind === "tab"
-        ? stepTab(draft, id, by)
-        : kind === "property"
-          ? stepProperty(draft, arranged(data), id, by)
-          : stepPinned(draft, arranged(data), id, by);
+    kind === "layout"
+      ? stepLayout(whole, id, by)
+      : kind === "section"
+        ? stepInPlaces(draft, id, by, listed)
+        : kind === "tab"
+          ? stepTab(draft, id, by)
+          : kind === "property"
+            ? stepProperty(draft, arranged(data), id, by)
+            : stepPinned(draft, arranged(data), id, by);
 
   const places = tabs.flatMap(({ id }) => PAGE_COLUMNS.map((column): Place => ({ tab: id, column })));
   const drop = () => {
     if (!dragged || !target) return;
     const beside = (ids: readonly string[]) => (target.after ? (ids[ids.indexOf(target.id) + 1] ?? null) : target.id);
-    if (dragged.kind === "pinned") moveTo(pin(dragged.id, beside(pinned)), dragged);
+    if (dragged.kind === "layout") moveTo(moveLayout(whole, dragged.id, beside(ruled.map(({ id }) => id))), dragged);
+    else if (dragged.kind === "pinned") moveTo(pin(dragged.id, beside(pinned)), dragged);
     else if (dragged.kind === "section") {
       const place = target.end ? places.find((one) => placeKey(one) === target.id) : placeOf(draft, target.id);
       if (!place) return;
@@ -333,7 +396,7 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
           aria-label={short ? `${label}: ${short}` : undefined}
           title={short ? label : undefined}
           // Not disabled, which would lose the focus at the end of the way.
-          aria-disabled={next === draft || undefined}
+          aria-disabled={next === draft || next === whole || undefined}
           onClick={() => moveTo(next, moved, key)}
         >
           {by < 0 ? <ArrowUp size={14} aria-hidden /> : <ArrowDown size={14} aria-hidden />}
@@ -342,11 +405,12 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
       );
     });
 
-  const condition = (when: ShowWhen | undefined, onChange: (when: ShowWhen | null) => void, forProperty?: string) => (
+  const condition = (when: ShowWhen | undefined, onChange: (when: ShowWhen | null) => void, forProperty?: string, rule?: boolean) => (
     <Condition
       data={known}
-      columns={controllingColumns(draft, data.properties, forProperty)}
+      columns={controllingColumns(whole, data.properties, forProperty)}
       when={when}
+      rule={rule}
       onChange={onChange}
       onRows={(ids) => {
         const related = qc.getQueryData<DatabaseData>(dbKey(data.id))?.related ?? {};
@@ -360,7 +424,7 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
     const when = conditionOf(draft, id);
     const show = section?.items.find((item) => item.propertyId === id)?.show;
     const details = `details-${id}`;
-    const controls = controlsSomething(draft, id);
+    const controls = controlsSomething(whole, id);
     return (
       <li
         key={id}
@@ -427,6 +491,7 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
             ) : (
               <>
                 {condition(when, (next) => setDraft(limitProperty(draft, id, next)), id)}
+                {when && ruled.length > 0 && <p className={note}>{t("arrange.everyLayout")}</p>}
                 {when && <p className={note}>{t("arrange.tablesHelp")}</p>}
               </>
             )}
@@ -444,6 +509,141 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
         {ids.map((id) => line(id, section))}
         {!ids.length && <li className={`px-1 py-2 ${note}`}>{t("arrange.empty")}</li>}
       </ul>
+    );
+  };
+
+  /** Why a layout is never used, whatever the items are. It stays until somebody changes or deletes it. */
+  const unused = ({ id, when }: PresentationLayout) =>
+    when && (!ruleCanHold(when, data.properties) ? t("arrange.ruleGone") : ruleIsTaken(whole, id) ? t("arrange.ruleTaken") : null);
+  const openLayout = (id: string) => {
+    setChosenLayout(id);
+    setOpen(null);
+  };
+  /** One more, which starts as a copy of `from`. */
+  const newLayout = (from: PresentationLayout, propertyId: string) => {
+    const before = new Set(whole.layouts.map(({ id }) => id));
+    const next = addLayout(whole, from.id, { propertyId, isAnyOf: [] }, "", randomId);
+    const added = next.layouts.find(({ id }) => !before.has(id));
+    if (!added) return;
+    focus.current = `layout-${added.id}`;
+    setWhole(next);
+    openLayout(added.id);
+    setSaid(t("arrange.layoutCopied", { name: layoutName(from) }));
+  };
+  const layoutLine = (one: PresentationLayout) => {
+    const { id, when } = one;
+    const name = layoutName(one);
+    const isOpen = one === layout;
+    const why = unused(one);
+    return (
+      <li
+        key={id}
+        data-layout-line={id}
+        className={`rounded ${isOpen ? "bg-neutral-100 dark:bg-neutral-800" : ""} ${when ? mark("layout", id) : ""} ${dragged?.kind === "layout" && dragged.id === id ? "opacity-50" : ""}`}
+        {...(when && dropZone("layout", id))}
+      >
+        <div className="flex items-center gap-1">
+          {when ? grip({ kind: "layout", id }, name) : <span className="w-5.5 shrink-0" />}
+          <button
+            type="button"
+            aria-pressed={isOpen}
+            data-focus={`layout-${id}`}
+            className="min-w-0 flex-1 rounded px-1 py-1.5 text-left hover:bg-neutral-100 dark:hover:bg-neutral-800"
+            onClick={() => openLayout(id)}
+          >
+            <span className={`block truncate ${isOpen ? "font-semibold" : ""}`}>{name}</span>
+            {when ? !why && <WhenText data={known} when={when} /> : <span className={note}>{t("arrange.otherItemsHelp")}</span>}
+            {why && (
+              <span className="block text-xs text-amber-700 dark:text-amber-400" data-layout-unused>
+                {why}
+              </span>
+            )}
+          </button>
+        </div>
+        {isOpen && (
+          <div className="space-y-3 px-2 pt-1 pb-3 sm:pl-7">
+            <input
+              value={one.name}
+              maxLength={100}
+              placeholder={name}
+              aria-label={t("arrange.layoutName")}
+              title={t("arrange.layoutName")}
+              className={`${box} w-full`}
+              onChange={(event) => setWhole(renameLayout(whole, id, event.target.value))}
+            />
+            {when && condition(when, (next) => next && setWhole(limitLayout(whole, id, next)), undefined, true)}
+            {when && (
+              <div className="flex flex-wrap items-center gap-2">
+                {steps({ kind: "layout", id })}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="px-2! py-1!"
+                  disabled={whole.layouts.length >= PRESENTATION_MAX_LAYOUTS}
+                  onClick={() => newLayout(one, when.propertyId)}
+                >
+                  <Copy size={14} aria-hidden /> {t("arrange.duplicateLayout")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="danger"
+                  className="px-2! py-1!"
+                  onClick={() => {
+                    focus.current = "new-layout";
+                    setWhole(deleteLayout(whole, id));
+                    openLayout(arrangedLayout(whole)!.id);
+                  }}
+                >
+                  {t("arrange.deleteLayout")}
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+      </li>
+    );
+  };
+  const layoutsCard = () => {
+    const columns = controllingColumns(whole, data.properties);
+    const full = whole.layouts.length >= PRESENTATION_MAX_LAYOUTS;
+    return (
+      <section aria-label={t("arrange.layouts")} className="space-y-2 rounded-lg border border-neutral-200 p-3 dark:border-neutral-800" data-layouts>
+        <h3 className="font-medium">{t("arrange.layouts")}</h3>
+        <p className={note}>{t(ruled.length ? "arrange.layoutsHelp" : "arrange.layoutsIntro")}</p>
+        {ruled.length > 0 && <ul className="space-y-0.5">{[...ruled, arrangedLayout(whole)!].map(layoutLine)}</ul>}
+        {columns.length ? (
+          <Select
+            className="max-w-full py-1!"
+            aria-label={t("arrange.newLayout")}
+            data-focus="new-layout"
+            value=""
+            disabled={full}
+            onChange={(event) => newLayout(layout, event.target.value)}
+          >
+            <option value="">{t("arrange.newLayout")}</option>
+            {columns.map(({ id, name }) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </Select>
+        ) : (
+          <p className={note}>{t("arrange.noColumn")}</p>
+        )}
+        {full && <p className={note}>{t("arrange.tooManyLayouts", { count: PRESENTATION_MAX_LAYOUTS })}</p>}
+        <details open={ruled.length > 0}>
+          <summary className="cursor-pointer rounded text-neutral-500">{t("arrange.preview")}</summary>
+          <div className="pt-2">
+            <LayoutPreview
+              document={whole}
+              layout={layout}
+              data={known}
+              rowId={rowId}
+              nameOf={(section) => (section.kind in KIND_NAMES ? t(KIND_NAMES[section.kind as SingleKind]) : "")}
+            />
+          </div>
+        </details>
+      </section>
     );
   };
 
@@ -804,8 +1004,10 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
   };
   const lastPlace = placeOf(draft, sections.at(-1)!.id)!;
 
-  const unfinished = conditionsOf(draft).some(({ isAnyOf }) => !isAnyOf.length);
-  const tooLarge = dirty && new TextEncoder().encode(JSON.stringify(draft)).length > PRESENTATION_MAX_BYTES;
+  const isUnfinished = (document: PresentationDocument) => conditionsOf(document).some(({ isAnyOf }) => !isAnyOf.length);
+  const unfinished = isUnfinished(whole);
+  const elsewhere = unfinished && !isUnfinished(draft) && whole.layouts.find((one) => one !== layout && isUnfinished({ ...whole, layouts: [one] }));
+  const tooLarge = dirty && new TextEncoder().encode(JSON.stringify(whole)).length > PRESENTATION_MAX_BYTES;
   const count = data.rows.length;
 
   const save = async (document: PresentationDocument | null) => {
@@ -839,6 +1041,12 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
       <p className="sr-only" aria-live="polite">
         {said}
       </p>
+      {layoutsCard()}
+      {ruled.length > 0 && (
+        <h3 className="border-b border-neutral-200 pb-1 text-base font-semibold dark:border-neutral-800" data-layout-heading>
+          {t("arrange.pageOf", { name: layoutName(layout) })}
+        </h3>
+      )}
       {headerCard()}
       {tabs.map(({ id }) => tabCard(id))}
       <div className="space-y-1">
@@ -884,9 +1092,9 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
             </div>
           </div>
         )}
-        {unfinished && <p role="status">{t("arrange.chooseValue")}</p>}
+        {unfinished && <p role="status">{elsewhere ? t("arrange.chooseValueIn", { name: layoutName(elsewhere) }) : t("arrange.chooseValue")}</p>}
         {tooLarge && <p role="alert">{t("arrange.tooLarge")}</p>}
-        {!resetting && <ViewEffects data={known} first={first} draft={draft} />}
+        {!resetting && <ViewEffects data={known} first={first} draft={whole} />}
         <ErrorText error={error} />
         {resetting ? (
           <div className="space-y-2">
@@ -910,7 +1118,7 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
             <Button type="button" variant="ghost" disabled={busy} onClick={onDone}>
               {t("common.cancel")}
             </Button>
-            <Button type="button" disabled={busy || !dirty || changed || unfinished || tooLarge} onClick={() => void save(draft)}>
+            <Button type="button" disabled={busy || !dirty || changed || unfinished || tooLarge} onClick={() => void save(whole)}>
               {t("arrange.apply", { count })}
             </Button>
           </div>
@@ -975,12 +1183,15 @@ function Condition({
   data,
   columns,
   when,
+  rule = false,
   onChange,
   onRows,
 }: {
   data: DatabaseData;
   columns: DatabaseProperty[];
   when: ShowWhen | undefined;
+  /** Of a layout, which can't be without one. */
+  rule?: boolean;
   onChange: (when: ShowWhen | null) => void;
   onRows: (ids: string[]) => void;
 }) {
@@ -990,13 +1201,13 @@ function Condition({
   return (
     <div className="space-y-2" data-condition>
       <label className="flex flex-wrap items-center gap-2">
-        <span className={note}>{t("arrange.condition")}</span>
+        <span className={note}>{t(rule ? "arrange.layoutRule" : "arrange.condition")}</span>
         <Select
           className="min-w-0 max-w-full"
           value={when?.propertyId ?? ""}
           onChange={(event) => onChange(event.target.value ? { propertyId: event.target.value, isAnyOf: [] } : null)}
         >
-          <option value="">{t("arrange.noCondition")}</option>
+          {!rule && <option value="">{t("arrange.noCondition")}</option>}
           {when && !columns.some(({ id }) => id === when.propertyId) && <option value={when.propertyId}>{property?.name ?? t("arrange.goneColumn")}</option>}
           {columns.map(({ id, name }) => (
             <option key={id} value={id}>
@@ -1022,7 +1233,7 @@ function Condition({
           />
         </div>
       )}
-      <p className={note}>{t("arrange.guidance")}</p>
+      {!rule && <p className={note}>{t("arrange.guidanceLayouts")}</p>}
     </div>
   );
 }

@@ -22,7 +22,7 @@ export function useArrangePage(page: PageDetail, closeMenu: () => void) {
         }}
       />
     ),
-    dialog: arranging && <ArrangePage databaseId={arranging} onClose={() => setArranging(null)} />,
+    dialog: arranging && <ArrangePage databaseId={arranging} rowId={page.id} onClose={() => setArranging(null)} />,
   };
 }
 

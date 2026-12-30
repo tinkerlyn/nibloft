@@ -52,6 +52,13 @@ export const reactHooks = {
   useLayoutEffect: useEffect,
   useEffectEvent: <T>(run: T) => run,
   useCallback: <T>(run: T) => run,
+  useMemo<T>(make: () => T, deps: unknown[]) {
+    const last = slot<{ deps: unknown[]; made: T } | undefined>(() => undefined);
+    if (last.get && deps.every((value, at) => Object.is(value, last.get!.deps[at]))) return last.get.made;
+    const made = make();
+    last.set({ deps, made });
+    return made;
+  },
   useContext: <T>(context: unknown) => (context as { _currentValue: T })._currentValue,
   useSyncExternalStore: <T>(_subscribe: unknown, get: () => T) => get(),
 };

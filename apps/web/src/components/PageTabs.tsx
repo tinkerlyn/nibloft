@@ -29,9 +29,11 @@ function keepTab(databaseId: string, { id, name }: Known) {
   }
 }
 
+/** The one of that name in another layout. A tab without a name has none. */
+const namedAs = (tabs: readonly LayoutTab[], { name }: Known) => (name ? tabs.find((tab) => tab.name === name) : undefined);
 /** The same tab, or in another layout the one of that name. */
 const sameTab = (tabs: readonly LayoutTab[], known: Known | null | undefined) =>
-  known ? (tabs.find(({ id }) => id === known.id) ?? (known.name ? tabs.find(({ name }) => name === known.name) : undefined)) : undefined;
+  known ? (tabs.find(({ id }) => id === known.id) ?? namedAs(tabs, known)) : undefined;
 
 /** Its name, or "Tab 2" by its place in the layout. */
 export const tabName = (layout: PresentationLayout, { id, name }: Known) =>
@@ -79,7 +81,8 @@ export function usePageTabs({ layout, shows, ready, databaseId, page, commentsTa
   const offered = ready ? shownTabs(layout, shows) : layout.tabs;
   const askedFor = wanted ?? (asked ? sameTab(offered, { id: asked, name: "" }) : undefined);
   let tab = state.open
-    ? (sameTab(layout.tabs, state.open) ?? home)
+    ? // The layout of another type, whoever changed that: only a name says that two tabs are for the same.
+      ((state.layout.id === layout.id ? sameTab(layout.tabs, state.open) : namedAs(offered, state.open)) ?? home)
     : (askedFor ?? (databaseId ? sameTab(offered, lastTab(databaseId)) : undefined) ?? offered[0]!);
   if (state.open && request !== state.request && askedFor) tab = askedFor;
   // Somebody rearranged the page: who is writing goes on writing.

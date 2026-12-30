@@ -41,6 +41,9 @@ vi.mock("../src/lib/queries", () => ({ useUserDirectory: () => ({ data: [{ id: "
 vi.mock("../src/database/Filters", () => ({
   rowName: (id: string, data: DatabaseData) => data.related[id]?.title ?? "An item you can’t see",
 }));
+vi.mock("../src/database/Cell", () => ({
+  ReadOnlyCell: ({ prop, row }: { prop: { id: string }; row: { values: Record<string, unknown> } }) => String(row.values[prop.id] ?? ""),
+}));
 vi.mock("../src/database/icons", () => ({ PropertyIcon: () => null }));
 vi.mock("../src/database/hooks", () => ({ dbKey: (id: string) => ["database", id], useDatabase: () => ({ data: server.data }) }));
 vi.mock("../src/database/presentation", () => ({
@@ -78,7 +81,8 @@ const properties = [
 const kept = (state: Partial<PresentationState>) => (server.state = { version: 0, document: null, ...state });
 const closed = vi.fn();
 let items: Item[];
-const redraw = () => (items = draw(<ArrangePage databaseId="db" onClose={closed} />));
+let from: string | undefined;
+const redraw = () => (items = draw(<ArrangePage databaseId="db" rowId={from} onClose={closed} />));
 const act = async (el: { props: Record<string, any> }, handler: string, event: unknown = {}) => {
   await el.props[handler](event);
   await new Promise((resolve) => setTimeout(resolve));
@@ -109,6 +113,7 @@ const lastSaved = () => (server.saved.at(-1) as [string, string, { baseVersion: 
 
 beforeEach(() => {
   forget();
+  from = undefined;
   closed.mockClear();
   server.saved = [];
   server.preview = () => undefined;
@@ -118,7 +123,7 @@ beforeEach(() => {
     id: "db",
     title: "Issues",
     properties,
-    rows: Array.from({ length: 240 }, (_, id) => ({ id: String(id) })),
+    rows: Array.from({ length: 240 }, (_, id) => ({ id: String(id), title: `Item ${id}`, values: {} })),
     people: {},
     related: { web: { title: "Web", databaseId: "projects" } },
   };
@@ -600,4 +605,147 @@ it("gives the page tabs, names and orders them, and moves sections between them 
   expect(said()).toBe("Its sections move to “Work”.");
   expect(inTabs()).toEqual([]);
   expect(findAll(items, having("data-single")).map((el) => el.props["data-single"])).toEqual(["text", "backlinks", "comments"]);
+});
+
+/* Several layouts */
+
+const tick = (name: string) =>
+  act(
+    must(
+      findAll(items, (el) => el.tag === "label" && text(el) === name),
+      (el) => el.tag === "input",
+      name,
+    ),
+    "onChange",
+  );
+const layoutLines = () => findAll(items, having("data-layout-line")).map((line) => text(must([line], having("aria-pressed"), "line")));
+const openLayoutLine = (at: number) => act(findAll(items, having("aria-pressed"))[at]!, "onClick");
+const openedLayout = () => findAll(items, having("aria-pressed", true)).map((el) => text(el));
+const preview = () => text(must(items, having("data-layout-preview"), "preview"));
+const bugs = { propertyId: "type", isAnyOf: ["bug"] };
+const layout = (id: string, more: object = {}) => ({
+  id,
+  name: "",
+  tabs: [{ id: `t-${id}`, name: "", main: [{ id: `s-${id}`, kind: "properties", title: `Of ${id}`, folded: false, items: [] }], side: [] }],
+  ...more,
+});
+const several = (...layouts: object[]) => ({ format: 1, layouts, properties: {} }) as unknown as PresentationDocument;
+
+it("adds a layout for a type, as a copy that is changed on its own, and saves both", async () => {
+  expect(find(items, having("data-layout-line"))).toBeUndefined();
+  await click("Add tab");
+  const names = () => findAll(items, having("data-tab")).map((el) => el.props["aria-label"] as string);
+  await choose(focused("new-layout"), "type");
+  expect(layoutLines()).toEqual(["Type", "All other itemswhen no other layout fits"]);
+  expect(applyButton().props.disabled).toBe(true);
+  expect(names()).toEqual(["Tab 1", "Tab 2"]);
+  // The values stand in the rule first, not in a list of tabs.
+  await tick("Bug");
+  expect(openedLayout()).toEqual(["Bugwhen Type is Bug"]);
+  expect(text(must(items, having("data-layout-heading"), "heading"))).toBe("Page of: Bug");
+  const second = findAll(items, having("data-tab"))[1]!.props["data-tab"] as string;
+  await choose(focused(`name-${second}`), "Report");
+  expect(names()).toEqual(["Tab 1", "Report"]);
+  await openLayoutLine(1);
+  expect(names()).toEqual(["Tab 1", "Tab 2"]);
+
+  await act(applyButton(), "onClick");
+  const { document } = lastSaved();
+  presentationDocumentSchema.parse(document);
+  expect(document!.layouts.map(({ when, tabs }) => [when?.isAnyOf ?? null, tabs.map(({ name }) => name)])).toEqual([
+    [["bug"], ["", "Report"]],
+    [null, ["", ""]],
+  ]);
+});
+
+it("opens with the layout of the item it was opened from, and shows that item in it", async () => {
+  forget();
+  from = "7";
+  (server.data as DatabaseData).rows[7]!.values = { type: "bug", browser: "Safari" };
+  kept({ version: 2, document: several(layout("bug", { when: bugs, name: "Bugs" }), layout("rest")) });
+  redraw();
+  expect(openedLayout()).toEqual(["Bugswhen Type is Bug"]);
+  expect(arrangedSectionIds()).toEqual(["s-bug"]);
+  expect(preview()).toContain("With “Item 7” as an example.");
+  expect(preview()).toContain("Safari");
+  await openLayoutLine(1);
+  expect(preview()).toContain("With “Item 0” as an example.");
+  expect(preview()).not.toContain("Safari");
+  // Nothing was changed by looking.
+  expect(applyButton().props.disabled).toBe(true);
+  // Without such an item: what one would show.
+  await openLayoutLine(0);
+  await tick("Bug");
+  await tick("Task");
+  expect(preview()).toContain("No item fits yet.");
+});
+
+it("orders layouts, duplicates and deletes them, but not the one for all other items", async () => {
+  forget();
+  const tasks = { propertyId: "type", isAnyOf: ["task"] };
+  kept({ version: 2, document: several(layout("rest"), layout("bug", { when: bugs }), layout("task", { when: tasks })) });
+  redraw();
+  const names = () => layoutLines().map((line) => line.split("when")[0]);
+  // The one without a rule is asked last, wherever it is stored.
+  expect(names()).toEqual(["Bug", "Task", "All other items"]);
+  expect(find(items, having("data-focus", "grip-rest"))).toBeUndefined();
+  await press("task", "ArrowUp");
+  expect(names()).toEqual(["Task", "Bug", "All other items"]);
+  expect(text(must(items, having("aria-live", "polite"), "live"))).toBe("Task: Layouts, 1 of 2");
+  expect(hasButton(items, "Delete layout")).toBe(false);
+
+  await openLayoutLine(0);
+  await click("Duplicate");
+  expect(names()).toEqual(["Task", "Type", "Bug", "All other items"]);
+  await openLayoutLine(2);
+  // The value is missing in another layout than the open one: said where.
+  expect(text(items)).toContain("Choose at least one value for the layout “Type”.");
+  await openLayoutLine(1);
+  await tick("Task");
+  expect(text(must(items, having("data-layout-unused"), "unused"))).toContain("the layouts above it are for the same values");
+  await click("Delete layout");
+  expect(openedLayout()[0]).toContain("All other items");
+  await act(applyButton(), "onClick");
+  expect(lastSaved().document!.layouts.map(({ id }) => id)).toEqual(["task", "bug", "rest"]);
+});
+
+it("flags a layout whose column or options are gone, and keeps it", async () => {
+  forget();
+  kept({
+    version: 2,
+    document: several(
+      layout("column", { when: { propertyId: "deleted", isAnyOf: ["x"] }, name: "Old" }),
+      layout("option", { when: { propertyId: "type", isAnyOf: ["deleted"] } }),
+      layout("bug", { when: { propertyId: "type", isAnyOf: ["deleted", "bug"] } }),
+      layout("rest"),
+    ),
+  });
+  redraw();
+  const [column, option, bug] = layoutLines();
+  expect(column).toContain("Never used: its column no longer fits");
+  expect(option).toContain("Never used: its column no longer fits, or its options were deleted.");
+  expect(bug).not.toContain("Never used");
+  await openLayoutLine(3);
+  await choose(focused("title-s-rest"), "Rest");
+  await act(applyButton(), "onClick");
+  expect(lastSaved().document!.layouts.map(({ id, when }) => [id, when?.isAnyOf])).toEqual([
+    ["column", ["x"]],
+    ["option", ["deleted"]],
+    ["bug", ["deleted", "bug"]],
+    ["rest", undefined],
+  ]);
+});
+
+it("lets no column be limited that decides something in another layout", async () => {
+  forget();
+  kept({ version: 2, document: several(layout("bug", { when: bugs }), layout("rest")) });
+  redraw();
+  await openLine("type");
+  expect(text(items)).toContain("Other conditions ask about “Type”");
+  await openLine("browser");
+  await choose(conditionColumn(), "done");
+  await tick("checked");
+  expect(text(items)).toContain("The condition holds in every layout.");
+  await act(applyButton(), "onClick");
+  expect(lastSaved().document!.properties).toEqual({ browser: { propertyId: "done", isAnyOf: ["true"] } });
 });
