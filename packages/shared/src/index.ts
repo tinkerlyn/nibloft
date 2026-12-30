@@ -65,6 +65,7 @@ export * from "./branding.js";
 export * from "./settings.js";
 export * from "./audit.js";
 export * from "./event-deliveries.js";
+export * from "./notices.js";
 export * from "./updates.js";
 export * from "./desktop.js";
 export * from "./account-management.js";

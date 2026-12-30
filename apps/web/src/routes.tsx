@@ -13,7 +13,7 @@ import {
   LibraryPage,
   PagePage,
   PageSkeleton,
-  RemindersPage,
+  InboxPage,
   TasksPage,
   TrashPage,
   WorkspacePage,
@@ -48,7 +48,7 @@ export function placeRoutes(user: Pick<PublicUser, "role">) {
       <Route path="/trash" element={<TrashPage />} />
       <Route path="/pages" element={<LibraryPage />} />
       <Route path="/graph" element={<GraphPage />} />
-      <Route path="/reminders" element={<RemindersPage />} />
+      <Route path="/reminders" element={<InboxPage />} />
       <Route path="/tasks" element={<TasksPage />} />
       {user.role !== "guest" && <Route path="/capture" element={<CapturePage />} /> }
       {/* A settings area opens on its first section, each on its own page (components/SettingsLayout.tsx). */}

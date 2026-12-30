@@ -25,6 +25,10 @@ import { getPageRole, requirePageRole } from "../permissions.js";
 import { avatarUrl } from "../users.js";
 import type { DbLike } from "../db/index.js";
 import { personalEventRecipients } from "../mobile/personal/recipients.js";
+import { requestChange } from "../change-context.js";
+import { announceEvent } from "../event-handlers.js";
+import { COMMENT_CREATED } from "../notices.js";
+import { watchByItself } from "../watching.js";
 
 const EXCERPT = 200;
 
@@ -44,7 +48,7 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
     const input = parseBody(createThreadInput, req.body);
     if (input.anchor) assertDocumentBody(page);
     const id = randomUUID();
-    await deliverCommentPushes(app, startCommentThread(db, page.id, user.id, input, id).notifications);
+    await deliverCommentPushes(app, db.transaction((tx) => [...startCommentThread(tx, page.id, user.id, input, id, undefined, requestChange(req).depth).notifications]));
     return { thread: listThreads(db, page.id, id)[0] };
   });
 
@@ -53,7 +57,7 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
     const thread = commentThread(db, req.params.threadId);
     commentPageAccess(db, user.id, thread.pageId, true);
     const { body } = parseBody(commentBodyInput, req.body);
-    await deliverCommentPushes(app, replyToThread(db, thread, user.id, body).notifications);
+    await deliverCommentPushes(app, db.transaction((tx) => [...replyToThread(tx, thread, user.id, body, requestChange(req).depth).notifications]));
     return { thread: listThreads(db, thread.pageId, thread.id)[0] };
   });
 
@@ -76,7 +80,7 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     const { comment, thread } = requireOwnComment(user.id, req.params.id);
     const { body } = parseBody(commentBodyInput, req.body);
-    await deliverCommentPushes(app, editComment(db, comment, body));
+    await deliverCommentPushes(app, db.transaction((tx) => [...editComment(tx, comment, body)]));
     return { thread: listThreads(db, thread.pageId, thread.id)[0] };
   });
 
@@ -127,6 +131,7 @@ export function ownComment(db: DbLike, userId: string, comment: typeof comments.
   return { comment, thread };
 }
 
+/** In a transaction, as for `replyToThread` and `editComment`. Going through `notifications` makes them, so do that in it, too. */
 export function startCommentThread(
   db: DbLike,
   pageId: string,
@@ -134,11 +139,12 @@ export function startCommentThread(
   input: { body: string; anchor?: CommentThread["anchor"]; quote?: string },
   threadId: string,
   commentId?: string,
+  depth = 0,
 ) {
   db.insert(commentThreads)
     .values({ id: threadId, pageId, anchorStart: input.anchor?.start ?? null, anchorEnd: input.anchor?.end ?? null, quote: input.anchor ? input.quote : "" })
     .run();
-  return addThreadComment(db, threadId, authorId, input.body, commentId);
+  return addThreadComment(db, threadId, authorId, input.body, commentId, depth);
 }
 
 export function editComment(db: DbLike, comment: typeof comments.$inferSelect, body: string, now = new Date()) {
@@ -177,14 +183,17 @@ export function setThreadResolved(db: DbLike, id: string, userId: string, resolv
     .run();
 }
 
-export function replyToThread(db: DbLike, thread: typeof commentThreads.$inferSelect, authorId: string, body: string) {
+export function replyToThread(db: DbLike, thread: typeof commentThreads.$inferSelect, authorId: string, body: string, depth = 0) {
   if (thread.resolvedAt) setThreadResolved(db, thread.id, authorId, false);
-  return addThreadComment(db, thread.id, authorId, body);
+  return addThreadComment(db, thread.id, authorId, body, undefined, depth);
 }
 
-function addThreadComment(db: DbLike, threadId: string, authorId: string, body: string, id: string = randomUUID()) {
+function addThreadComment(db: DbLike, threadId: string, authorId: string, body: string, id: string = randomUUID(), depth = 0) {
   const reply = !!db.select({ id: comments.id }).from(comments).where(eq(comments.threadId, threadId)).get();
   db.insert(comments).values({ id, threadId, authorId, body }).run();
+  const { pageId } = commentThread(db, threadId);
+  watchByItself(db, pageId, [authorId], "commented");
+  announceEvent(db, { kind: COMMENT_CREATED, pageId, actorId: authorId, depth, content: { commentId: id } });
   return { id, notifications: commentPushes(db, id, authorId, body, threadId, { reply, skip: [] }) };
 }
 
@@ -218,6 +227,7 @@ function* commentPushes(db: DbLike, commentId: string, authorId: string, body: s
       .returning({ id: commentNotifications.id })
       .get();
     if (!inserted) continue;
+    if (kind === "mention") watchByItself(db, thread.pageId, [userId], "mentioned");
     const locale = target.locale as Locale;
     yield {
       userId,
@@ -311,8 +321,8 @@ export function listThreads(db: DbLike, pageId: string, onlyThread?: string, lim
     .sort((a, b) => Number(!!a.resolvedAt) - Number(!!b.resolvedAt));
 }
 
-/** The user's latest mentions and replies, on pages they can still read. */
-export function listNotifications(db: DbLike, userId: string): CommentNotification[] {
+/** The user's latest mentions and replies, on pages they can still read, or those with these ids. */
+export function listNotifications(db: DbLike, userId: string, ids?: string[]): CommentNotification[] {
   const rows = db
     .select({
       n: commentNotifications,
@@ -327,9 +337,9 @@ export function listNotifications(db: DbLike, userId: string): CommentNotificati
     .innerJoin(comments, eq(comments.id, commentNotifications.commentId))
     .innerJoin(commentThreads, eq(commentThreads.id, comments.threadId))
     .innerJoin(pages, eq(pages.id, commentThreads.pageId))
-    .where(eq(commentNotifications.userId, userId))
+    .where(and(eq(commentNotifications.userId, userId), ids && inArray(commentNotifications.id, ids)))
     .orderBy(desc(commentNotifications.createdAt))
-    .limit(50)
+    .limit(ids ? -1 : 50)
     .all();
   const names = commentNames(db, rows.flatMap(({ actorId, body }) => [actorId, ...commentMentions(body)]));
   return rows

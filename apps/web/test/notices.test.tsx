@@ -1,0 +1,122 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { LOCALES, setLocaleResolver, t, type Notice, type NoticeKind, type NoticeList, type NoticesAnswer, type PageDetail, type WatchInfo } from "@nibloft/shared";
+import type { ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { InboxPage } from "../src/notices/InboxPage";
+import { laterChoices } from "../src/notices/later";
+import { noticesKey, watchKey } from "../src/notices/queries";
+import { WatchButton } from "../src/notices/WatchButton";
+import { WatchPanel } from "../src/notices/WatchPanel";
+
+vi.mock("../src/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../src/lib/api")>()), api: () => new Promise(() => {}) }));
+vi.mock("../src/lib/branding", () => ({ BrandLogo: () => null, useBranding: () => ({ name: "Nibloft" }) }));
+
+beforeEach(() => setLocaleResolver(() => "en"));
+afterEach(() => setLocaleResolver(() => "en"));
+
+const qc = new QueryClient();
+afterEach(() => qc.clear());
+const html = (ui: ReactNode) =>
+  renderToStaticMarkup(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter>{ui}</MemoryRouter>
+    </QueryClientProvider>,
+  )
+    .replaceAll("&#x27;", "'")
+    .replaceAll("&quot;", '"');
+
+const notice = (kind: NoticeKind, more: Partial<Notice> = {}): Notice => ({
+  id: `n-${kind}`,
+  kind,
+  at: "2026-12-30T10:00:00.000Z",
+  unread: false,
+  laterUntil: null,
+  done: false,
+  actorName: "Olga",
+  automatic: false,
+  ...more,
+});
+const inbox = (notices: Notice[], list: NoticeList = "open") => {
+  const answer: NoticesAnswer = { groups: notices.length ? [{ pageId: "p1", title: "Login form", icon: null, kind: "row", key: "WEB-1", notices }] : [], more: false };
+  qc.setQueryData([...noticesKey, list, 30], answer);
+  return html(<InboxPage />);
+};
+
+it("names later times that are still to come, in the reader's own time", () => {
+  const names = (at: Date) => laterChoices(at).map(({ key }) => key);
+  const wednesday = new Date(2026, 11, 30, 10, 15);
+  expect(laterChoices(wednesday)).toEqual([
+    { key: "inAnHour", at: new Date(2026, 11, 30, 11, 15) },
+    { key: "thisEvening", at: new Date(2026, 11, 30, 18) },
+    { key: "tomorrow", at: new Date(2026, 11, 31, 9) },
+    { key: "nextWeek", at: new Date(2027, 0, 4, 9) },
+  ]);
+  // Late in the day there is no evening left; on a Sunday next week is tomorrow; on a Monday it is the one after.
+  expect(names(new Date(2026, 11, 30, 17))).not.toContain("thisEvening");
+  expect(names(new Date(2027, 0, 3, 10))).toEqual(["inAnHour", "thisEvening", "tomorrow"]);
+  expect(laterChoices(new Date(2027, 0, 4, 8)).at(-1)!.at).toEqual(new Date(2027, 0, 11, 9));
+  for (let hour = 0; hour < 24 * 8; hour++) {
+    const now = new Date(2026, 11, 27, hour, 30);
+    for (const { at } of laterChoices(now)) expect(at.getTime()).toBeGreaterThan(now.getTime());
+  }
+});
+
+it("groups what happened by item, says what changed, and marks what is new", () => {
+  const shown = inbox([
+    notice("assigned", { unread: true, assignees: { added: { names: ["Ben"], others: 0 }, removed: { names: ["Gina"], others: 1 } } }),
+    notice("status", { status: { before: { name: "To do", color: "gray" }, after: { name: null, color: "blue" } } }),
+    notice("comment", { comment: { threadId: "t1", excerpt: "Looks good", count: 3 } }),
+  ]);
+  expect(shown.match(/data-notice-group/g)).toHaveLength(1);
+  for (const part of ["WEB-1", "Login form", t("notices.by.assigned", { name: "Olga", count: 1 }), "To do", t("notices.unknown"), "Looks good", t("notices.by.comment", { name: "Olga", count: 3 })])
+    expect(shown).toContain(part);
+  // The one who reads was added: the sentence says so already.
+  expect(shown).not.toContain(t("notices.added", { names: "Ben" }));
+  expect(shown).toContain("Gina");
+  expect(shown).toContain('href="/page/p1?comment=t1"');
+  expect(shown.match(/data-unread/g)).toHaveLength(1);
+});
+
+it("has a sentence for every kind in every language, also without a name", () => {
+  const kinds: NoticeKind[] = ["assigned", "status", "due", "assignee", "comment", "mention", "reply", "page_mention", "reminder"];
+  for (const locale of LOCALES) {
+    setLocaleResolver(() => locale);
+    for (const actorName of ["Olga", null]) {
+      const shown = inbox(kinds.map((kind) => notice(kind, { actorName, ...(kind === "reminder" && { date: "2026-12-31" }) })));
+      for (const kind of kinds) expect(shown, `${locale} ${kind}`).toContain(`data-notice="${kind}"`);
+      // A missing text shows as its key.
+      expect(shown, locale).not.toMatch(/(notices|reminders|watch|mentions|comments)\.[a-z]/i);
+      expect(shown.includes("Olga"), locale).toBe(!!actorName);
+    }
+  }
+});
+
+it("says that an empty inbox is empty", () => {
+  expect(inbox([])).not.toContain("data-notice-group");
+  expect(inbox([])).toContain(t("notices.emptyOpen"));
+});
+
+const page = (more: Partial<PageDetail> = {}) => ({ id: "p1", kind: "row", title: "Login form", watching: false, ...more }) as PageDetail;
+
+it("shows the bell of pages and rows, and what the panel knows before what the page said", () => {
+  expect(html(<WatchButton page={page()} />)).toContain('data-watch="off"');
+  expect(html(<WatchButton page={page({ kind: "page", watching: true })} />)).toContain('data-watch="on"');
+  for (const none of [{ kind: "database" }, { template: true }, { home: true }] as Partial<PageDetail>[]) expect(html(<WatchButton page={page(none)} />)).toBe("");
+  qc.setQueryData<WatchInfo>(watchKey("p1"), { watching: true, reason: "commented", people: [] });
+  expect(html(<WatchButton page={page()} />)).toContain('data-watch="on"');
+});
+
+it("says why one watches, that stopping stays, and who else does", () => {
+  const panel = (info: WatchInfo) => {
+    qc.setQueryData(watchKey("p1"), info);
+    return html(<WatchPanel page={page()} />);
+  };
+  const olga = { id: "u1", name: "Olga", avatarUrl: null };
+  const watching = panel({ watching: true, reason: "assigned", people: [olga] });
+  for (const part of [t("watch.stop"), t("watch.why.assigned"), "Olga"]) expect(watching).toContain(part);
+  const stopped = panel({ watching: false, reason: "assigned", people: [] });
+  for (const part of [t("watch.watch"), t("watch.stopped"), t("watch.nobody")]) expect(stopped).toContain(part);
+  expect(panel({ watching: false, reason: null, people: [] })).not.toContain(t("watch.stopped"));
+});

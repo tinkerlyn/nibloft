@@ -155,7 +155,7 @@ const keptStatements = new WeakMap<Database.Database, Map<string, Database.State
  * answer, and rights are asked for every page anybody opens or changes. Compare a column with `(SELECT ?)`: with a
  * parameter beside it, SQLite would prepare the statement again for each value.
  */
-function kept<Params extends unknown[], Row>(db: DbLike, text: string) {
+export function kept<Params extends unknown[], Row>(db: DbLike, text: string) {
   // The same connection for the database and for a transaction in it. Drizzle keeps it out of its types.
   const { client } = (db as unknown as { session: { client: Database.Database } }).session;
   let statements = keptStatements.get(client);

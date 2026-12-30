@@ -611,8 +611,9 @@ at least the "commenter" role.
 | `DELETE /api/comments/:id` | Deletes your comment; the last one of a thread deletes the thread. |
 
 People mentioned, and the others taking part in a thread when it gets a reply, receive a notification (in the
-app's Notifications, and on their devices when they turned notifications on). Notifications themselves
-(`/api/comments/notifications`) are read in the app only: a token doesn't reach them, as they cover every space.
+app's Notifications, and on their devices when they turned notifications on). People who watch the page are told of new
+comments there, too. Notifications themselves (`/api/notices`, `/api/comments/notifications`) and who watches a page
+(`/api/pages/:id/watch`) are for the app only: a token doesn't reach them, as they cover every space.
 
 ## Search
 

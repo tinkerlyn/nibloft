@@ -306,6 +306,13 @@ export const matrix: Line[] = [
     pending: "C28.5",
     routes: [
       "GET /api/comments/notifications",
+      "GET /api/notices",
+      "GET /api/notices/count",
+      "POST /api/notices/read",
+      "POST /api/notices/done",
+      "POST /api/notices/later",
+      "GET /api/pages/:id/watch",
+      "PUT /api/pages/:id/watch",
       "POST /api/comments/notifications/read",
       "GET /api/reminders",
       "POST /api/reminders/:id/dismiss",

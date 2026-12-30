@@ -26,6 +26,8 @@ const MAX_STREAMS = 32;
  * - "presentation": how the pages of a database's rows are arranged changed. `pageId`: the database, or, for somebody who can't
  *   read it, one of its rows that they can;
  * - "comments": the comments of a page changed;
+ * - "notices": your inbox changed;
+ * - "watching": who watches a page changed;
  * - "annotations": the annotations of an attached file changed: readers showing it ask what changed (GET …?since=).
  * The tab asks for the changes with its usual access checks. Plugins can also send their own data to one user.
  */
@@ -36,6 +38,8 @@ export type LiveEvent =
   | { type: "database"; pageId: string }
   | { type: "presentation"; pageId: string; databaseId: string }
   | { type: "comments"; pageId: string }
+  | { type: "notices" }
+  | { type: "watching"; pageId: string }
   | { type: "surface"; pageId: string; seq: number }
   | { type: "annotations"; attachmentId: string }
   | { type: "plugin"; pluginId: string; data: unknown };
@@ -46,6 +50,8 @@ type Reach = { chain: ChainEntry[]; roleOf: ReturnType<typeof pageRolesFromChain
 type Edit = { databaseId: string; userId: string; id: string };
 /** Of a burst with more edits, every tab reads the database again. */
 const MAX_EDITS = 100;
+/** Of a burst with more pages whose watchers changed (an import that assigns people), nobody is told: a bell that is opened asks. */
+const MAX_WATCHED = 20;
 
 /**
  * Tells the people concerned when the page tree changes. The changes are caught by triggers of the database itself,
@@ -72,6 +78,8 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
   const changedFiles = new Set<string>();
   const changedSurfaces = new Set<string>();
   const changedComments = new Set<string>();
+  const changedInboxes = new Set<string>();
+  const changedWatchers = new Set<string>();
   // With the edits that made all the changes of the burst (`answeredTo`), or null when something else changed too. For the
   // views of a linked view, the id of the page showing it follows the database's.
   const changedDatabases = new Map<string, Set<Edit> | null>();
@@ -195,6 +203,10 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     changedDatabases.clear();
     const commented = [...changedComments];
     changedComments.clear();
+    const inboxes = [...changedInboxes];
+    changedInboxes.clear();
+    const watched = changedWatchers.size <= MAX_WATCHED ? [...changedWatchers] : [];
+    changedWatchers.clear();
     const arranged = [...changedPresentations];
     changedPresentations.clear();
     if (!clients.size) return changedUsers.clear();
@@ -261,6 +273,11 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     for (const pageId of commented) {
       const found = reach(pageId);
       for (const userId of found?.users ?? []) send(userId, { type: "comments", pageId }, false, found!);
+    }
+    for (const userId of inboxes) send(userId, { type: "notices" });
+    for (const pageId of watched) {
+      const found = reach(pageId);
+      for (const userId of found?.users ?? []) send(userId, { type: "watching", pageId }, false, found!);
     }
     // Annotations: only to the people connected who can read the file's page.
     const pageOf = sqlite.prepare("SELECT page_id AS pageId FROM attachments WHERE id = ?");
@@ -330,6 +347,8 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       surface: changedSurfaces,
       comments: changedComments,
       user: changedUsers,
+      inbox: changedInboxes,
+      watchers: changedWatchers,
     };
     queues[kind]?.add(id);
     // A burst of changes (an import, a copied template) makes one message.
@@ -355,6 +374,14 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
   const differ = (columns: string[]) => columns.map((c) => `OLD.${c} IS NOT NEW.${c}`).join(" OR ");
   const parts = { database_properties: "", database_views: "|| coalesce(' ' || #.owner_page_id, '')" };
   const shown = ["name", "type", "config", "position"];
+  // The tables of the inbox (inbox.ts). A notice that waits isn't in it yet.
+  const inbox = {
+    notifications: { made: false, columns: ["delivered_at", "read_at", "later_until", "done_at"] },
+    comment_notifications: { made: true, columns: ["read_at", "later_until"] },
+    page_mentions: { made: true, columns: ["read_at", "later_until"] },
+    reminders: { made: false, columns: ["notified_at", "dismissed_at", "later_until"] },
+    mobile_personal_notification_dismissals: { made: true, columns: [] },
+  };
   sqlite.exec(`
     CREATE TEMP TRIGGER IF NOT EXISTS live_row_insert AFTER INSERT ON main.pages WHEN NEW.kind = 'row'
       BEGIN SELECT nibloft_changed('database', NEW.parent_id); END;
@@ -387,6 +414,19 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       BEGIN SELECT nibloft_changed('comments', page_id) FROM main.comment_threads WHERE id = ${row}.thread_id; END;`;
       })
       .join("")}
+    ${Object.entries(inbox)
+      .map(([table, { made, columns }]) => {
+        const tell = "BEGIN SELECT nibloft_changed('inbox', NEW.user_id); END;";
+        return `
+    ${made ? `CREATE TEMP TRIGGER IF NOT EXISTS live_${table}_insert AFTER INSERT ON main.${table} ${tell}` : ""}
+    ${columns.length ? `CREATE TEMP TRIGGER IF NOT EXISTS live_${table}_update AFTER UPDATE OF ${columns} ON main.${table} WHEN ${differ(columns)} ${tell}` : ""}`;
+      })
+      .join("")}
+    -- Whoever makes a page watches it: nobody has it open yet.
+    CREATE TEMP TRIGGER IF NOT EXISTS live_watch_insert AFTER INSERT ON main.page_watches WHEN NEW.reason <> 'created'
+      BEGIN SELECT nibloft_changed('watchers', NEW.page_id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_watch_update AFTER UPDATE OF watching ON main.page_watches WHEN OLD.watching <> NEW.watching
+      BEGIN SELECT nibloft_changed('watchers', NEW.page_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_guest_policy AFTER INSERT ON main.mobile_catalog_changes
       WHEN NEW.entity = 'user_grants' AND NEW.scope_id = '${guestPolicyJournalScope}'
       BEGIN SELECT nibloft_changed('user', NEW.entity_id); END;
@@ -547,7 +587,7 @@ export const liveEventRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     });
     // A tab told of these changes need not ask for them every few seconds. A named event: nothing else listens to it.
     // `account`: whose stream it is, since the cookie can be another account's than the tab believes.
-    const hello = credential.kind === "session" ? `event: hello\ndata: ${JSON.stringify({ events: ["database", "comments"], account: user.id })}\n\n` : "";
+    const hello = credential.kind === "session" ? `event: hello\ndata: ${JSON.stringify({ events: ["database", "comments", "notices"], account: user.id })}\n\n` : "";
     res.write("retry: 5000\n\n" + hello);
     // Keeps proxies from closing a quiet connection and ends revoked sessions.
     const ping = setInterval(stream.ping, 25_000);

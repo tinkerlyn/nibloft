@@ -28,6 +28,7 @@ import { useComments } from "../comments/queries";
 import { Activity } from "../components/Activity";
 import { Backlinks } from "../components/Backlinks";
 import { FavoriteButton } from "../components/FavoriteButton";
+import { WatchButton } from "../notices/WatchButton";
 import { IconPicker } from "../components/IconPicker";
 import { LayoutSlots, surfaceLayout, type LayoutPart } from "../components/LayoutSlots";
 import { PageTabBar, usePageTabs, usePanelId } from "../components/PageTabs";
@@ -364,7 +365,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
             }}
             className="min-w-0 flex-1 truncate rounded bg-transparent px-1 py-1 font-medium outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
           />
-          <span className="hidden shrink-0 rounded bg-neutral-100 px-1.5 py-0.5 text-xs text-neutral-600 @min-[390px]:inline dark:bg-neutral-800 dark:text-neutral-300">
+          <span className="hidden shrink-0 rounded bg-neutral-100 px-1.5 py-0.5 text-xs text-neutral-600 @min-[480px]:inline dark:bg-neutral-800 dark:text-neutral-300">
             {typeLabel}
           </span>
           {bodyOpen && (
@@ -410,6 +411,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
             <MessageSquare size={16} />
             {openThreads > 0 && <span className="hidden text-xs text-neutral-500 @min-[520px]:inline">{openThreads}</span>}
           </Button>
+          <WatchButton page={page} className={actionClass} />
           <div className="[&>button]:size-8 [&>button]:p-0">
             <FavoriteButton page={page} />
           </div>

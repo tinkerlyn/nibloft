@@ -89,7 +89,7 @@ export function syncReminders(db: DbLike, pageId: string, content: ProseMirrorNo
           .run();
       } else if (old.remindAt.getTime() !== f.remindAt.getTime() || old.userId !== f.userId) {
         tx.update(reminders)
-          .set({ ...f, text, notifiedAt: null, dismissedAt: null })
+          .set({ ...f, text, notifiedAt: null, dismissedAt: null, laterUntil: null })
           .where(eq(reminders.id, old.id))
           .run();
       } else if (old.text !== text || old.date !== f.date) {
@@ -101,7 +101,6 @@ export function syncReminders(db: DbLike, pageId: string, content: ProseMirrorNo
   });
 }
 
-/** A user's reminders still to deal with, on pages they can still open, soonest first. */
 export class ReminderProjectionLimit extends Error {}
 
 function reminderBlock(found: Found[], row: typeof reminders.$inferSelect) {
@@ -109,12 +108,13 @@ function reminderBlock(found: Found[], row: typeof reminders.$inferSelect) {
   return mention?.userId === row.userId ? mention.block : undefined;
 }
 
-export function listReminders(db: DbLike, userId: string, now = new Date(), budget?: number, deviceReferences?: Set<string>): Reminder[] {
+/** A user's reminders still to deal with, on pages they can still open, soonest first, or those with these ids, done or not. */
+export function listReminders(db: DbLike, userId: string, now = new Date(), budget?: number, deviceReferences?: Set<string>, only?: string[]): Reminder[] {
   const rows = db
     .select({ r: reminders, title: pages.title, icon: pages.icon })
     .from(reminders)
     .innerJoin(pages, eq(pages.id, reminders.pageId))
-    .where(and(eq(reminders.userId, userId), isNull(reminders.dismissedAt)))
+    .where(and(eq(reminders.userId, userId), only ? inArray(reminders.id, only) : isNull(reminders.dismissedAt)))
     .orderBy(asc(reminders.remindAt), sql`"reminders".rowid`)
     .limit(budget === undefined ? -1 : budget + 1)
     .all();

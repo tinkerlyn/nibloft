@@ -15,6 +15,8 @@ import { dbKey } from "../database/hooks";
 import { isPart, presentationKey } from "../database/presentation";
 import { commentsKey } from "../comments/queries";
 import { activityKey } from "./activity";
+import { noticesKey, watchKey } from "../notices/queries";
+import { remindersKey } from "./reminders";
 import { refreshClientPolicy } from "./client-policy";
 
 export const surfaceLiveEvent = "nibloft:surface-live";
@@ -32,6 +34,8 @@ type LiveEvent =
   | { type: "database"; pageId: string; edits?: string[] }
   | { type: "presentation"; pageId: string; databaseId: string }
   | { type: "comments"; pageId: string }
+  | { type: "notices" }
+  | { type: "watching"; pageId: string }
   | { type: "annotations"; attachmentId: string }
   | { type: "plugin"; pluginId: string; data: unknown };
 
@@ -232,6 +236,7 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
       void reread(qc, ["database-row"]);
       void reread(qc, ["comments"]);
       void reread(qc, ["activity"]);
+      void reread(qc, noticesKey);
     };
     const onError = () => {
       heard = 0;
@@ -270,6 +275,13 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
       else if (event.type === "comments") {
         void reread(qc, commentsKey(event.pageId));
         void reread(qc, activityKey(event.pageId));
+      } else if (event.type === "notices") {
+        void reread(qc, noticesKey);
+        void reread(qc, remindersKey);
+      } else if (event.type === "watching") {
+        // One's own bell too: watching begins by itself.
+        void reread(qc, watchKey(event.pageId));
+        void reread(qc, keys.page(event.pageId));
       }
       // Annotations of a file changed: a reader showing it asks for what changed since its cursor (reader/annotations.ts).
       else if (event.type === "annotations")

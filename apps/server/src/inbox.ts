@@ -1,0 +1,335 @@
+import {
+  commentMentions,
+  commentPlainText,
+  NOTICE_COUNT_MAX,
+  NOTICES_READ,
+  type DatabaseProperty,
+  type Locale,
+  type Notice,
+  type NoticeGroup,
+  type NoticeList,
+  type NoticeOption,
+  type NoticesAnswer,
+} from "@nibloft/shared";
+import { and, eq, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import { withoutTokenScope } from "./api-tokens.js";
+import { canReadAs, listProperties, readableColumns } from "./databases.js";
+import type { DbLike } from "./db/index.js";
+import { commentNotifications, notifications, pageMentions, pages, reminders } from "./db/schema.js";
+import { itemMarks } from "./item-links.js";
+import { listPageMentions } from "./mentions.js";
+import { knownTo, narrowedToRow } from "./narrowing.js";
+import { mayKnow, strongest, untoldComments, type NoticeContent } from "./notices.js";
+import { pageReader, pageRolesForReaders } from "./permissions.js";
+import { listReminders } from "./reminders.js";
+import { commentNames, listNotifications } from "./routes/comments.js";
+
+/**
+ * The inbox: every notice of a person in one list, by page. Four tables hold them. The notices of watching are in
+ * `notifications`; mentions, replies and reminders stayed in the tables they were in before, which the iPad and its pushes
+ * read, too. That they are done is where the iPad notes it, so it is the same on both.
+ *
+ * Whoever lost access isn't told that there is a notice: it isn't counted either. It comes back with the access.
+ */
+
+const EXCERPT = 200;
+
+type Source = "watch" | "comment" | "mention" | "reminder";
+interface Line {
+  source: Source;
+  id: string;
+  pageId: string;
+  /** When it came, or came back. */
+  at: number;
+  /** When what it tells of happened. */
+  since: number;
+  readAt: number | null;
+  laterUntil: number | null;
+  doneAt: number | null;
+}
+
+const IS: Record<NoticeList, ReturnType<typeof sql>> = {
+  open: sql`doneAt IS NULL AND coalesce(laterUntil, 0) <= now`,
+  later: sql`doneAt IS NULL AND laterUntil > now`,
+  done: sql`doneAt IS NOT NULL`,
+};
+const ORDER: Record<NoticeList, ReturnType<typeof sql>> = { open: sql`at DESC`, later: sql`laterUntil`, done: sql`doneAt DESC` };
+
+/** Reminders are unread until they are done or put off. */
+const isUnread = ({ source, readAt, laterUntil, doneAt }: Line, now: number) =>
+  doneAt === null && (source === "reminder" ? (laterUntil ?? 0) <= now : readAt === null || (laterUntil !== null && laterUntil <= now));
+
+/** What a person has in one of the lists, without what it says, on the pages they can read now. */
+function linesIn(db: DbLike, userId: string, list: NoticeList, now: number, onlyUnread = false): Line[] {
+  const lines = db.all<Line>(sql`
+    WITH every AS (
+      SELECT 'watch' AS source, id, page_id AS pageId, delivered_at AS came, created_at AS since, read_at AS readAt, later_until AS laterUntil, done_at AS doneAt
+        FROM notifications WHERE user_id = ${userId} AND delivered_at IS NOT NULL
+      UNION ALL
+      SELECT 'comment', n.id, t.page_id, n.created_at, n.created_at, n.read_at, n.later_until, d.dismissed_at
+        FROM comment_notifications n JOIN comments c ON c.id = n.comment_id JOIN comment_threads t ON t.id = c.thread_id
+        LEFT JOIN mobile_personal_notification_dismissals d ON d.user_id = n.user_id AND d.notification_id = n.id
+        WHERE n.user_id = ${userId}
+      UNION ALL
+      SELECT 'mention', m.id, m.page_id, m.created_at, m.created_at, m.read_at, m.later_until, d.dismissed_at
+        FROM page_mentions m LEFT JOIN mobile_personal_notification_dismissals d ON d.user_id = m.user_id AND d.notification_id = m.id
+        WHERE m.user_id = ${userId}
+      UNION ALL
+      SELECT 'reminder', id, page_id, remind_at, remind_at, NULL, later_until, dismissed_at
+        FROM reminders WHERE user_id = ${userId} AND remind_at <= ${now}
+    ), timed AS (
+      SELECT source, id, pageId, since, readAt, laterUntil, doneAt, ${now} AS now, CASE WHEN laterUntil <= ${now} THEN max(laterUntil, came) ELSE came END AS at FROM every
+    )
+    SELECT source, id, pageId, at, since, readAt, laterUntil, doneAt FROM timed
+    WHERE ${IS[list]} ${onlyUnread ? sql`AND (readAt IS NULL OR laterUntil IS NOT NULL)` : sql``}
+    ORDER BY ${ORDER[list]}, id LIMIT ${NOTICES_READ}`);
+  if (!lines.length) return lines;
+  const canRead = pageReader(
+    db,
+    userId,
+    lines.map(({ pageId }) => pageId),
+  );
+  return lines.filter(({ pageId }) => canRead(pageId));
+}
+
+/** Reads what the notices of watching say, each with the rights of this moment. Null: nothing that this person may know. */
+function watchNotices(db: DbLike, userId: string) {
+  const known = knownTo(db, userId);
+  const canRead = canReadAs(db, userId);
+  const whole = new Map<string, DatabaseProperty[]>();
+  const columnsOf = (rowId: string) => {
+    const row = db.select({ databaseId: pages.parentId }).from(pages).where(and(eq(pages.id, rowId), eq(pages.kind, "row"))).get();
+    const databaseId = row?.databaseId;
+    if (!databaseId) return [];
+    if (canRead.grants(databaseId) !== true) {
+      const role = pageRolesForReaders(db, [userId], [rowId])(userId, rowId);
+      return role ? narrowedToRow(db, userId, databaseId, rowId, role, { canRead }).properties : [];
+    }
+    let columns = whole.get(databaseId);
+    if (!columns) whole.set(databaseId, (columns = readableColumns(db, databaseId, listProperties(db, databaseId), canRead)));
+    return columns;
+  };
+  const byRow = new Map<string, Map<string, DatabaseProperty>>();
+  const names = (ids: string[]) => {
+    const found = commentNames(
+      db,
+      ids.filter((id) => !known || known.has(id)),
+    );
+    return ids.flatMap((id) => found.get(id)?.name ?? []);
+  };
+
+  return (line: Line, stored: { content: NoticeContent; actorId: string | null }): Partial<Notice> & Pick<Notice, "kind" | "actorName"> | null => {
+    const { content, actorId } = stored;
+    if (!mayKnow(db, userId, line.pageId, line.since)) return null;
+    if (content.comments) {
+      const comments = untoldComments(db, userId, line.pageId, content.comments);
+      const last = comments.at(-1);
+      if (!last) return null;
+      // Whoever can read the page sees in the comment who wrote it and whom it names.
+      const people = commentNames(db, [last.authorId, ...commentMentions(last.body)]);
+      const excerpt = commentPlainText(last.body, (id) => people.get(id)?.name).slice(0, EXCERPT);
+      return { kind: "comment", actorName: people.get(last.authorId)?.name ?? null, comment: { threadId: last.threadId, excerpt, count: comments.length } };
+    }
+    let columns = byRow.get(line.pageId);
+    if (!columns) byRow.set(line.pageId, (columns = new Map(columnsOf(line.pageId).map((column) => [column.id, column]))));
+    const shown = <T extends { column: string }>(part?: T) => (part && columns.has(part.column) ? part : undefined);
+    const readable: NoticeContent = {
+      assigned: content.assigned && columns.has(content.assigned) ? content.assigned : undefined,
+      status: shown(content.status),
+      due: shown(content.due),
+      assignee: shown(content.assignee),
+    };
+    const kind = strongest(readable);
+    if (!kind) return null;
+    const { status, due, assignee } = readable;
+    const option = (id: string | null): NoticeOption | null => {
+      if (id === null) return null;
+      const found = columns.get(status!.column)?.config.options?.find((one) => one.id === id);
+      return { name: found?.name ?? null, color: found?.color ?? "gray" };
+    };
+    const people = (ids: string[]) => {
+      const list = names(ids);
+      return { names: list, others: ids.length - list.length };
+    };
+    return {
+      kind,
+      actorName: actorId ? (names([actorId])[0] ?? null) : null,
+      ...(content.automatic ? { automatic: true } : {}),
+      ...(status ? { status: { before: option(status.before), after: option(status.after) } } : {}),
+      ...(due ? { due: { before: due.before, after: due.after } } : {}),
+      ...(assignee ? { assignees: { added: people(assignee.added), removed: people(assignee.removed) } } : {}),
+    };
+  };
+}
+
+/** What the lines say. Those that this person may know nothing of are absent. */
+function readLines(db: DbLike, userId: string, locale: Locale, lines: Line[], now: number): Map<string, Notice> {
+  const idsOf = (source: Source) => lines.flatMap((line) => (line.source === source ? [line.id] : []));
+  const said = new Map<string, Partial<Notice> & Pick<Notice, "kind" | "actorName">>();
+  const [watch, comment, mention, reminder] = [idsOf("watch"), idsOf("comment"), idsOf("mention"), idsOf("reminder")];
+  if (watch.length) {
+    const read = watchNotices(db, userId);
+    const stored = new Map(
+      db
+        .select({ id: notifications.id, content: notifications.content, actorId: notifications.actorId })
+        .from(notifications)
+        .where(inArray(notifications.id, watch))
+        .all()
+        .map((row) => [row.id, row]),
+    );
+    for (const line of lines) {
+      const row = line.source === "watch" && stored.get(line.id);
+      const notice = row && read(line, row);
+      if (notice) said.set(line.id, notice);
+    }
+  }
+  if (comment.length)
+    for (const { id, kind, actorName, excerpt, threadId } of listNotifications(db, userId, comment))
+      said.set(id, { kind, actorName, comment: { threadId: threadId!, excerpt, count: 1 } });
+  if (mention.length)
+    for (const { id, kind, actorName, excerpt } of listPageMentions(db, userId, locale, undefined, mention)) said.set(id, { kind, actorName, excerpt });
+  if (reminder.length)
+    for (const { id, text, date } of listReminders(db, userId, new Date(now), undefined, undefined, reminder))
+      said.set(id, { kind: "reminder", actorName: null, excerpt: text, date });
+
+  const time = (at: number | null) => (at === null ? null : new Date(at).toISOString());
+  return new Map(
+    lines.flatMap((line): [string, Notice][] => {
+      const notice = said.get(line.id);
+      if (!notice) return [];
+      const { id, at, laterUntil, doneAt } = line;
+      return [
+        [
+          id,
+          {
+            automatic: false,
+            ...notice,
+            id,
+            at: time(at)!,
+            unread: isUnread(line, now),
+            laterUntil: laterUntil !== null && laterUntil > now ? time(laterUntil) : null,
+            done: doneAt !== null,
+          },
+        ],
+      ];
+    }),
+  );
+}
+
+export function readInbox(db: DbLike, userId: string, locale: Locale, { list, limit }: { list: NoticeList; limit: number }, now = Date.now()): NoticesAnswer {
+  return withoutTokenScope(() => {
+    const byPage = new Map<string, Line[]>();
+    for (const line of linesIn(db, userId, list, now)) byPage.set(line.pageId, [...(byPage.get(line.pageId) ?? []), line]);
+    const groups: NoticeGroup[] = [];
+    const waiting = [...byPage];
+    // A group of which nothing may be told is no group, so others follow in its place.
+    while (waiting.length && groups.length < limit) {
+      const some = waiting.splice(0, limit - groups.length);
+      const notices = readLines(
+        db,
+        userId,
+        locale,
+        some.flatMap(([, lines]) => lines),
+        now,
+      );
+      const told = some.flatMap(([pageId, lines]) => {
+        const theirs = lines.flatMap(({ id }) => notices.get(id) ?? []);
+        return theirs.length ? [{ pageId, notices: theirs }] : [];
+      });
+      const ids = told.map(({ pageId }) => pageId);
+      const heads = new Map(
+        db
+          .select({ id: pages.id, title: pages.title, icon: pages.icon, kind: pages.kind })
+          .from(pages)
+          .where(inArray(pages.id, ids))
+          .all()
+          .map((page) => [page.id, page]),
+      );
+      const marks = itemMarks(db, userId, ids);
+      for (const group of told) {
+        const { title, icon, kind } = heads.get(group.pageId)!;
+        groups.push({ ...group, title, icon, kind: kind === "row" ? "row" : "page", key: marks[group.pageId]?.key ?? null });
+      }
+    }
+    return { groups, more: waiting.length > 0 };
+  });
+}
+
+/** How many are unread, up to NOTICE_COUNT_MAX. */
+export function countUnread(db: DbLike, userId: string, now = Date.now()): number {
+  return withoutTokenScope(() => {
+    const lines = linesIn(db, userId, "open", now, true);
+    // The older kinds say something as soon as their page can be read.
+    const watch = lines.filter(({ source }) => source === "watch");
+    let count = lines.length - watch.length;
+    while (watch.length && count < NOTICE_COUNT_MAX) count += readLines(db, userId, "en", watch.splice(0, NOTICE_COUNT_MAX), now).size;
+    return Math.min(count, NOTICE_COUNT_MAX);
+  });
+}
+
+/** Marks what is open as read, or only these. */
+export function markRead(db: DbLike, userId: string, ids?: string[], now = new Date()) {
+  for (const table of [commentNotifications, pageMentions, notifications] as const)
+    db.update(table)
+      // One that came back from "later" is unread again, so that it was put off is forgotten.
+      .set({ readAt: now, laterUntil: null })
+      .where(
+        and(
+          eq(table.userId, userId),
+          ids && inArray(table.id, ids),
+          or(isNull(table.laterUntil), lte(table.laterUntil, now)),
+          or(isNull(table.readAt), isNotNull(table.laterUntil)),
+          table === notifications ? isNotNull(notifications.deliveredAt) : undefined,
+        ),
+      )
+      .run();
+}
+
+/** Marks these as done, or all that are open and read. Reminders are never read, so they are only done one by one. */
+export function markDone(db: DbLike, userId: string, ids: string[] | "read", now = new Date()) {
+  const read = ids === "read";
+  for (const table of [commentNotifications, pageMentions] as const) {
+    db.run(sql`
+      INSERT INTO mobile_personal_notification_dismissals (user_id, notification_id, dismissed_at)
+      SELECT ${table.userId}, ${table.id}, ${now.getTime()} FROM ${table} WHERE ${and(
+        eq(table.userId, userId),
+        read ? and(isNotNull(table.readAt), isNull(table.laterUntil)) : inArray(table.id, ids),
+      )}
+      ON CONFLICT DO NOTHING`);
+    // The number on the iPad counts what is unread.
+    if (!read)
+      db.update(table)
+        .set({ readAt: now })
+        .where(and(eq(table.userId, userId), inArray(table.id, ids), isNull(table.readAt)))
+        .run();
+  }
+  db.update(notifications)
+    .set({ doneAt: now, readAt: sql`coalesce(${notifications.readAt}, ${now.getTime()})` })
+    .where(
+      and(
+        eq(notifications.userId, userId),
+        isNotNull(notifications.deliveredAt),
+        isNull(notifications.doneAt),
+        read ? and(isNotNull(notifications.readAt), isNull(notifications.laterUntil)) : inArray(notifications.id, ids),
+      ),
+    )
+    .run();
+  if (!read)
+    db.update(reminders)
+      .set({ dismissedAt: now })
+      .where(and(eq(reminders.userId, userId), inArray(reminders.id, ids), isNull(reminders.dismissedAt), lte(reminders.remindAt, now)))
+      .run();
+}
+
+/** Puts these off until then, or brings them back. */
+export function putOff(db: DbLike, userId: string, ids: string[], until: Date | null, now = new Date()) {
+  for (const table of [commentNotifications, pageMentions, notifications] as const)
+    db.update(table)
+      .set({ laterUntil: until, readAt: sql`coalesce(${table.readAt}, ${now.getTime()})` })
+      .where(and(eq(table.userId, userId), inArray(table.id, ids), table === notifications ? isNotNull(notifications.deliveredAt) : undefined))
+      .run();
+  db.update(reminders)
+    .set({ laterUntil: until })
+    .where(and(eq(reminders.userId, userId), inArray(reminders.id, ids), lte(reminders.remindAt, now)))
+    .run();
+}
