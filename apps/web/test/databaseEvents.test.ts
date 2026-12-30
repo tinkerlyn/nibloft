@@ -209,6 +209,27 @@ it("has the arrangement of the rows' pages with the database, and never takes an
   expect(kept()).toEqual(at(3));
 });
 
+it("reads a part of the arrangement again once other cells of the row are read: they decide which layout it holds", async () => {
+  const asked: string[] = [];
+  let kind = "bug";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      asked.push(url);
+      return Response.json(url.includes("presentation") ? { version: null, document: { format: 1, layouts: [], properties: {} } } : { role: "viewer", properties: [], row: { id: "a", values: { kind } } });
+    }),
+  );
+  const row = () => qc.fetchQuery({ ...rowQuery("db", "a"), staleTime: 0 });
+  await qc.fetchQuery(presentationQuery("db", "a"));
+  const old = () => qc.getQueryState(partOf("a"))!.isInvalidated;
+  await row();
+  await row();
+  expect(old()).toBe(false);
+  kind = "idea";
+  await row();
+  expect(old()).toBe(true);
+});
+
 it("keeps a part of the arrangement by row, and the whole once for all rows", async () => {
   const document = { format: 1, layouts: [], properties: {} };
   const asked: string[] = [];

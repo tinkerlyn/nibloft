@@ -732,6 +732,46 @@ it("keeps the tabs of the web and what stands in them, and says on which one a s
   expect(await f.sent()).toEqual(renameSection(stepProperty(start, columns, "budget", 1), "Beside", "At the side"));
 });
 
+it("keeps all layouts with their rules and sections, and changes the one for all other items", async () => {
+  const later = [
+    { id: "items", kind: "view", title: "Items", folded: false, databaseId: "elsewhere", viewId: "view" },
+    { id: "calls", kind: "plugin", title: "", folded: false, pluginId: "calls", name: "calls", fallback: "Calls" },
+    { id: "someday", kind: "of-a-later-version", title: "", folded: false, anything: 1 },
+  ];
+  const layout = (id: string, when: object | undefined, main: object[], name = id) => ({
+    id,
+    name,
+    ...(when && { when }),
+    tabs: [{ id: `${id}-tab`, name: "", main, side: later }],
+  });
+  const start = presentationDocumentSchema.parse({
+    ...plan,
+    layouts: [
+      layout("ideas", { propertyId: "kind", isAnyOf: ["idea"] }, [section("Idea", ["budget"])]),
+      { ...plan.layouts[0]!, tabs: [{ ...plan.layouts[0]!.tabs[0]!, side: later }] },
+      layout("bugs", { propertyId: "kind", isAnyOf: ["bug"] }, [section("Report", ["steps", "kind"])]),
+      layout("old", { propertyId: "deleted", isAnyOf: ["x"] }, [section("Former", ["done"])]),
+    ],
+  });
+  const f = await mount(start);
+  await f.page();
+  // The item is a bug.
+  expect(f.behind().slice(0, 3)).toEqual(["# Report", "steps", "kind"]);
+  await f.open();
+  expect(f.outline().filter((line) => line.startsWith("#"))).toEqual(["# Plan", "# Bug"]);
+  await f.act("budget", "down");
+  await f.openLine("Plan");
+  await f.type(t("arrange.sectionName"), "Planning");
+  await f.back();
+  await f.submit();
+  await f.until(async () => expect(await f.commands()).toHaveLength(1));
+  const sent = await f.sent();
+  expect(sent).toEqual(renameSection(stepProperty(start, columns, "budget", 1), "Plan", "Planning"));
+  expect(sent!.layouts.map(({ id }) => id)).toEqual(start.layouts.map(({ id }) => id));
+  for (const at of [0, 2, 3]) expect(sent!.layouts[at]).toEqual(start.layouts[at]);
+  expect(sent!.layouts[1]!.tabs[0]!.side).toEqual(later);
+});
+
 describe("a change that wasn't sent", () => {
   const mine = renameSection(plan, "Plan", "Mine");
   const theirs = renameSection(plan, "Plan", "Theirs");

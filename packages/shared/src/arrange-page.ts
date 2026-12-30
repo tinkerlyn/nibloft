@@ -1,3 +1,4 @@
+import { hasOptions, type PropertyType } from "./databases.js";
 import { conditionsOf } from "./narrow-database.js";
 import {
   completeLayout,
@@ -10,6 +11,7 @@ import {
   type PropertiesSection,
 } from "./page-arrangement.js";
 import {
+  PRESENTATION_MAX_LAYOUTS,
   PRESENTATION_MAX_SECTIONS,
   type KnownSection,
   type LayoutHeader,
@@ -25,7 +27,8 @@ import { canControl, conditionOf } from "./show-when.js";
  * The steps of the editor "Customise page", on the presentation document: each gives a new document and changes nothing else in it,
  * so what this editor doesn't show (other layouts, tabs, kinds of sections, columns deleted since) is saved as it was.
  *
- * It arranges one layout: the one without a condition. For the web and the iPad (C6.3). Ids of new things are the caller's to make.
+ * The steps arrange one layout: the one without a condition. For another one, `inLayout` gives them a document in which it is that.
+ * For the web and the iPad (C6.3). Ids of new things are the caller's to make.
  *
  * The web's editor shows the tabs of the page with their two columns, and names a place in its steps (`Place`). The iPad's shows
  * the sections with properties as one list, over all tabs and columns, and names none: then a section stays in the column it is in as
@@ -423,3 +426,96 @@ export const controlsSomething = (document: PresentationDocument, propertyId: st
 /** The columns that a condition can ask about. `forProperty`: the column it is for. */
 export const controllingColumns = <T extends Column>(document: PresentationDocument, properties: readonly T[], forProperty?: string): T[] =>
   properties.filter(({ id, type }) => canControl(type) && id !== forProperty && !conditionOf(document, id));
+
+/** A document with this layout alone, as the one the steps of this file change. The conditions of the columns belong to all of them. */
+export function layoutAlone(document: PresentationDocument, id: string): PresentationDocument {
+  return {
+    ...document,
+    layouts: document.layouts.flatMap((layout) => {
+      const { when: _rule, ...rest } = layout;
+      return layout.id === id ? [rest] : [];
+    }),
+  };
+}
+/** The document with what steps made of `layoutAlone`. The rule, the other layouts and their order stay. */
+export function withLayoutAlone(document: PresentationDocument, id: string, alone: PresentationDocument): PresentationDocument {
+  const [next] = alone.layouts;
+  return {
+    ...document,
+    properties: alone.properties,
+    layouts: document.layouts.map((layout) => (layout.id === id && next ? { ...next, ...(layout.when && { when: layout.when }) } : layout)),
+  };
+}
+/** A step in one of the layouts. */
+export const inLayout = (document: PresentationDocument, id: string, step: (alone: PresentationDocument) => PresentationDocument) =>
+  withLayoutAlone(document, id, step(layoutAlone(document, id)));
+
+/** Those with a rule, in the order they are asked in: the first that holds is used. The one without comes last, wherever it is stored. */
+export const ruledLayouts = (document: PresentationDocument) => document.layouts.filter(({ when }) => when);
+const withRuled = (document: PresentationDocument, ruled: PresentationLayout[]): PresentationDocument => ({
+  ...document,
+  layouts: [...ruled, ...document.layouts.filter(({ when }) => !when)],
+});
+/** A copy with ids of its own: those of tabs stand in addresses, and are remembered for the database. */
+const copied = ({ tabs, ...layout }: PresentationLayout, newId: () => string): PresentationLayout => {
+  const renewed = (sections: PresentationSection[]) => sections.map((section): PresentationSection => ({ ...section, id: newId() }));
+  return { ...layout, id: newId(), tabs: tabs.map((tab) => ({ ...tab, id: newId(), main: renewed(tab.main), side: renewed(tab.side) })) };
+};
+/**
+ * A layout with a rule that looks like the layout `from` until it is changed: after that one, or as the last one asked where
+ * `from` has no rule itself. The copy of one with a rule never shows until one of the two rules is changed.
+ */
+export function addLayout(document: PresentationDocument, from: string, when: ShowWhen, name: string, newId: () => string): PresentationDocument {
+  const source = document.layouts.find(({ id }) => id === from);
+  if (!source || document.layouts.length >= PRESENTATION_MAX_LAYOUTS) return document;
+  const ruled = ruledLayouts(document);
+  const at = source.when ? ruled.indexOf(source) + 1 : ruled.length;
+  return withRuled(document, inserted(ruled, at, { ...copied(source, newId), name, when }));
+}
+const changeLayout = (document: PresentationDocument, id: string, next: (layout: PresentationLayout) => PresentationLayout): PresentationDocument => ({
+  ...document,
+  layouts: document.layouts.map((layout) => (layout.id === id ? next(layout) : layout)),
+});
+export const renameLayout = (document: PresentationDocument, id: string, name: string) => changeLayout(document, id, (layout) => ({ ...layout, name }));
+/** Another rule. The layout without one has none to change. */
+export const limitLayout = (document: PresentationDocument, id: string, when: ShowWhen) =>
+  changeLayout(document, id, (layout) => (layout.when ? { ...layout, when } : layout));
+/** The one without a rule always stays: it is for all rows that no other is for. */
+export const deleteLayout = (document: PresentationDocument, id: string): PresentationDocument => ({
+  ...document,
+  layouts: document.layouts.filter((layout) => layout.id !== id || !layout.when),
+});
+/** Asked before the layout `before`, or as the last one with a rule. */
+export function moveLayout(document: PresentationDocument, id: string, before: string | null): PresentationDocument {
+  const ruled = ruledLayouts(document);
+  const moved = ruled.find((layout) => layout.id === id);
+  if (!moved || id === before) return document;
+  const others = ruled.filter((layout) => layout !== moved);
+  const at = others.findIndex((layout) => layout.id === before);
+  return withRuled(document, inserted(others, at < 0 ? others.length : at, moved));
+}
+export function stepLayout(document: PresentationDocument, id: string, step: Step): PresentationDocument {
+  const ids = ruledLayouts(document).map((layout) => layout.id);
+  const to = ids.indexOf(id) + step;
+  if (!ids.includes(id) || to < 0 || to >= ids.length) return document;
+  return moveLayout(document, id, step < 0 ? ids[to]! : (ids[to + 1] ?? null));
+}
+/**
+ * Whether a rule can hold for a row: its column is there and can control something, and one of its values still exists. Of rows and
+ * people that isn't known here, so they count as there.
+ */
+export function ruleCanHold(when: ShowWhen, properties: readonly (Column & { config: { options?: { id: string }[] } })[]): boolean {
+  const column = properties.find(({ id }) => id === when.propertyId);
+  if (!column || !canControl(column.type)) return false;
+  if (!hasOptions(column.type as PropertyType)) return true;
+  return !when.isAnyOf.length || when.isAnyOf.some((value) => column.config.options?.some(({ id }) => id === value));
+}
+/** Whether the layouts before it are for all the values of its rule: then it is never used. */
+export function ruleIsTaken(document: PresentationDocument, id: string): boolean {
+  const ruled = ruledLayouts(document);
+  const at = ruled.findIndex((layout) => layout.id === id);
+  const when = ruled[at]?.when;
+  if (!when?.isAnyOf.length) return false;
+  const taken = new Set(ruled.slice(0, at).flatMap(({ when: earlier }) => (earlier!.propertyId === when.propertyId ? earlier!.isAnyOf : [])));
+  return when.isAnyOf.every((value) => taken.has(value));
+}

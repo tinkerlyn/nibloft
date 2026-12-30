@@ -41,7 +41,7 @@ import { toastError } from "../components/Toasts";
 import { useChangePolling } from "../lib/live-stream";
 import { noteRead, readMark, readSince } from "../lib/reads";
 import { busyRetry, pollingAfter } from "../lib/busy-read";
-import { isPart, keepPresentation, presentationKey } from "./presentation";
+import { isPart, keepPresentation, presentationKey, rereadPart } from "./presentation";
 
 export const dbKey = (id: string) => ["database", id] as const;
 /** A linked view's copy: the same database with that block's views (refreshed along with the database's key). */
@@ -74,12 +74,13 @@ export const rowQuery = (databaseId: string, rowId: string) =>
     queryKey: rowKey(rowId),
     // For lib/live.ts, which is told of changes by database.
     meta: { databaseId },
-    queryFn: async () => {
+    queryFn: async ({ client }) => {
       const hold = observeQueuedPageAccess(rowId);
       try {
         const { data, fromOffline } = await apiWithSource<RowData>(`/databases/${databaseId}/rows/${rowId}`);
         if (!fromOffline && !atLeast(data.role, "editor")) hold();
         noteRead(rowKey(rowId));
+        rereadPart(client, databaseId, rowId, client.getQueryData<RowData>(rowKey(rowId))?.row.values, data.row.values);
         return data;
       } catch (error) {
         if (isQueuedAccessRefusal(error)) hold();

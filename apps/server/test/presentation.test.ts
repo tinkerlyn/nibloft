@@ -114,6 +114,22 @@ describe("the presentation document of a database", () => {
     }
   });
 
+  it("has several layouts with rules, one without at most, and no rule on a column that has a condition", async () => {
+    const { db, kind, budget } = await items();
+    const options = kind.config.options!.map(({ id }) => id);
+    const both = doc([
+      layout("rest", [text()]),
+      layout("bugs", [fields("f", budget.id), text()], on(kind, options[0]!)),
+      layout("more", [text()], on(kind, options[1]!)),
+    ]);
+    ok(await put(boris, db.id, 0, both));
+    expect((await read(boris, db.id)).document).toEqual(both);
+    const refused = async (document: PresentationDocument) => expect((await put(boris, db.id, 1, document)).statusCode).toBe(400);
+    await refused(doc([layout("rest", [text()]), layout("another", [text()])]));
+    await refused(doc([layout("bugs", [text()], on(kind, options[0]!))], { [kind.id]: on(kind, options[0]!) }));
+    expect((await read(boris, db.id)).version).toBe(1);
+  });
+
   it("comes with the page of each row, so that it is drawn right at once, and with no other page", async () => {
     const { db, row, kind } = await items();
     const pageOf = async (who: Client, id: string) => ok(await who.get(`/api/pages/${id}`));
@@ -422,7 +438,12 @@ describe("somebody with access to single rows", () => {
   it("gets the tabs with something for them, and no name of the others", async () => {
     const { db, row, kind, budget, project, own, open, secret } = await arranged();
     const single = (kind: "text" | "comments" | "links"): PresentationSection => ({ id: kind, kind, title: "", folded: false });
-    const work = { id: "work", name: "Work", main: [fields("work", kind.id), { ...single("links"), when: on(project, open) } as PresentationSection], side: [fields("cost", budget.id)] };
+    const work = {
+      id: "work",
+      name: "Work",
+      main: [fields("work", kind.id), { ...single("links"), when: on(project, open) } as PresentationSection],
+      side: [fields("cost", budget.id)],
+    };
     const talk = { id: "talk", name: "Talk", main: [single("comments"), single("text")], side: [] };
     const hush = { id: "hush", name: "Hush project", main: [{ ...fields("hush", own.id), when: on(project, secret) } as PresentationSection], side: [] };
     const arrange = (...tabs: (typeof work)[]) => doc([{ id: "l", name: "", tabs }], { [own.id]: on(project, secret) });
@@ -434,6 +455,37 @@ describe("somebody with access to single rows", () => {
     await share(row, eve, "viewer");
     expect(await read(eve, db.id, row)).toEqual(told);
     expect((await put(eve, db.id, 2, null)).statusCode).toBe(404);
+  });
+
+  it("gets the layout of the row alone as a viewer, and no name of one for a type they aren't told of", async () => {
+    const { db, row, kind } = await items();
+    const named = (name: string, when?: ShowWhen) => ({
+      id: randomUUID(),
+      name,
+      ...(when && { when }),
+      tabs: [{ id: "t", name: `${name} tab`, main: [{ ...text(), title: `${name} section` }], side: [] }],
+    });
+    const [bugs, ideas, rest] = [named("Bugs", on(kind, "bug")), named("Ideas", on(kind, "idea")), named("Rest")];
+    ok(await put(boris, db.id, 0, doc([ideas, bugs, rest])));
+    await share(row, eve);
+    const told = async () => {
+      const [alone, page, cells] = [await eve.get(url(db.id, row)), await eve.get(`/api/pages/${row}`), await eve.get(`/api/databases/${db.id}/rows/${row}`)];
+      expect([alone.statusCode, page.statusCode, cells.statusCode]).toEqual([200, 200, 200]);
+      expect(page.json().presentation).toEqual(alone.json());
+      return { state: alone.json() as PresentationState, raw: alone.body + page.body + cells.body };
+    };
+    const { when: _bug, ...bug } = bugs;
+    const first = await told();
+    expect(first.state).toEqual({ version: null, document: doc([{ ...bug, name: "" }]) });
+    expect(first.raw).not.toMatch(/Idea|Rest/);
+    // Another type brings the other one, by the next request.
+    ok(await boris.patch(`/api/databases/${db.id}/rows/${row}`, { values: { [kind.id]: "idea" } }));
+    const second = await told();
+    expect(second.state.document?.layouts.map(({ id, when }) => [id, when])).toEqual([[ideas.id, undefined]]);
+    expect(second.raw).not.toMatch(/Bug|Rest/);
+    // Whoever may choose the type gets each layout, and the page can follow at once.
+    await share(row, eve, "editor");
+    expect((await told()).state.document).toEqual(doc([ideas, bugs, rest]));
   });
 
   it("gets no ids of people they don't know", async () => {
@@ -469,12 +521,20 @@ describe("live events", () => {
     ok(await put(boris, db.id, 0, doc([], { [budget.id]: on(kind, "bug") })));
     // The views too: the column with a condition is put into them as hidden.
     const views = { type: "database", pageId: db.id };
-    expect(heard()).toEqual([[views, { type: "presentation", pageId: db.id, databaseId: db.id }], [{ type: "presentation", pageId: row, databaseId: db.id }], []]);
+    expect(heard()).toEqual([
+      [views, { type: "presentation", pageId: db.id, databaseId: db.id }],
+      [{ type: "presentation", pageId: row, databaseId: db.id }],
+      [],
+    ]);
     // What changed is about a project Eve can't read: a message would tell her that something is hidden.
     ok(await put(boris, db.id, 1, doc([layout("x", [text()], on(project, secret))], { [budget.id]: on(kind, "bug") })));
     expect(heard()).toEqual([[{ type: "presentation", pageId: db.id, databaseId: db.id }], [], []]);
     ok(await put(boris, db.id, 2, null));
-    expect(heard()).toEqual([[views, { type: "presentation", pageId: db.id, databaseId: db.id }], [{ type: "presentation", pageId: row, databaseId: db.id }], []]);
+    expect(heard()).toEqual([
+      [views, { type: "presentation", pageId: db.id, databaseId: db.id }],
+      [{ type: "presentation", pageId: row, databaseId: db.id }],
+      [],
+    ]);
     // A refused one changes nothing.
     expect((await put(boris, db.id, 2, null)).statusCode).toBe(409);
     expect(heard()).toEqual([[], [], []]);

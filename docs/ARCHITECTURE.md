@@ -406,6 +406,8 @@ tabs, and `TabChange` does what a change of tabs needs. With one tab there is no
   done that leaves it: a page that moves between press and release loses the click. Text and title don't wait, since they never move.
   Who is writing in the text, on a canvas or in a note on a file goes along with it to its new tab (`writesInText`): what is saved
   when a field is left would else be lost with it.
+- *Another layout*, because the type of the item changed, is such a new arrangement: nothing is loaded again. Its tabs are others, so the open
+  one is found by its name; without one of that name the tab with the text opens.
 - *A new kind of section* needs its kind in `presentation.ts`, a name and help text for the editor (`SINGLE_KINDS` in
   `arrange-page.ts`, `ArrangePage.tsx`), a part in `PagePage.tsx` and `SurfaceFrame.tsx`, its name in `DRAWN`
   (`LayoutSlots.tsx`), and a line in the iPad's editor. A tab with only sections of kinds that aren't in `DRAWN` isn't

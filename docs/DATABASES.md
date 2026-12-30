@@ -243,6 +243,12 @@ The page of a row lists its properties in the order of the columns. **⋯ › Cu
 all rows of the database at once. The entry is there for people who may change the database's columns, while it isn't
 locked.
 
+- **Layouts.** *New layout for…* gives some rows a page of their own, for instance bugs and features. Choose the property that decides
+  (a select, status, multi-select, relation, person or checkbox) and tick its values. The new layout starts as a copy of the open
+  one, and everything below the list is about the layout that is open: its header, tabs and sections. The first layout whose rule fits
+  a row is used, from top to bottom; the last, *All other items*, is for the rest and always stays. Drag a layout or use the arrows to change
+  the order, and give it a name if you like. *Preview* shows what a row of that layout looks like, with one of your rows as the example.
+  A layout whose column or options were deleted is marked as never used, until you give it another rule or delete it.
 - **Header.** The icon stands above the title, beside it or not at all, and the cover can be left away. Up to 15 properties
   can stand **under the title**, in the order you choose, with their values to change right there. They stay in their
   section too, and are hidden in both places when a condition isn't met, or when they are empty and shown "when filled".
@@ -261,7 +267,8 @@ locked.
 - **One condition.** A property or a section can be shown only when another property has one of the values you tick, for
   instance "when Project is Web". The other property is a select, status, multi-select, relation, person or checkbox and
   has no condition itself. If something differs from project to project, give the property the condition. If it differs
-  by type, put the properties into a section and give the section the condition.
+  by type, make a layout for the type, or put the properties into a section and give the section the condition. The condition of
+  a property holds in every layout.
 - **"More"** is the last section. It holds every property in no section, and new columns.
 - **Links** between rows aren't among the properties: they have a section of their own, on any tab and in either column. A
   condition can still ask about them.
@@ -273,6 +280,11 @@ locked.
 The address of a page says which tab is open, so a link you copy opens it. Otherwise the page opens on the tab you last chose
 in that database, in this browser. A link to a comment, a to-do or a place in the text opens the tab with the text. Printing puts
 all tabs on paper, one after the other, without the activity.
+
+**Templates and layouts.** A template fills a new row in, and its type decides how the page looks: a row made from the template "Bug"
+has the page of bugs because the template sets the type to Bug. Change the type and the page follows at once, for everybody who
+can open the database and has the page open. Nothing you are typing is lost: the page waits until you leave the field. The open tab stays if the other layout has one
+with the same name; otherwise the tab with the text opens.
 
 On the page, a line such as "2 hidden properties · show" opens what is hidden, for this visit. When the value that
 decides changes, the page follows at once, also when somebody else changes it. A field that you are editing stays until
@@ -294,8 +306,10 @@ all rows of the database, as it does in a browser. **Customise page** is in the 
 hold a handle to drag, or tap it to choose the section; with VoiceOver, use the actions *Move up*, *Move down* and *Move
 to…*; with a keyboard, open a property or section and press the arrow keys. Links to other rows aren't in the list there
 either, and stand under "More" on the iPad's page. The iPad shows everything in one column: tab after tab, each under its name,
-the sections of the side column last. Its *Customise page* keeps the header, the tabs and the side column as they were set in a browser; it doesn't change them, except that
-a section moved between those of the main column stands there from then on, and that *Back to standard* removes them.
+the sections of the side column last. A row has the page of its type there too. *Customise page* on the iPad changes the layout for
+all other rows and keeps those with a rule. It keeps the header, the tabs and the side column as they were set in a browser; it doesn't
+change them, except that a section moved between those of the main column stands there from then on, and that *Back to standard*
+removes them, with all layouts.
 
 A change made without a connection shows at once on that iPad, and is sent later. Tables hide the columns with new
 conditions once it is. If somebody else changed the arrangement before that, or the change can't be saved for another

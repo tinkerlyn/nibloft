@@ -429,3 +429,39 @@ it("shows the sections of all tabs one after the other, each tab under its name"
   const one = { ...document, layouts: [{ ...document.layouts[0]!, tabs: [{ ...first!, main: [...first!.main, ...last!.main] }] }] };
   expect(shown(one).map(([tab]) => tab)).toEqual([null, null, null]);
 });
+
+it("shows the layout of the item's type, and the other one at once when the type changes", () => {
+  const columns = [property("kind", "select"), property("one", "text"), property("two", "text")];
+  const layout = (id: string, main: object[], when?: object) => ({
+    id,
+    name: "",
+    ...(when && { when }),
+    tabs: [{ id: `${id}-tab`, name: "", main, side: [] }],
+  });
+  const view = { id: "v", kind: "view", title: "Items", folded: false, databaseId: "d", viewId: "v" };
+  const plugin = { id: "p", kind: "plugin", title: "", folded: false, pluginId: "calls", name: "calls", fallback: "Calls" };
+  const document = presentationDocumentSchema.parse({
+    format: 1,
+    layouts: [
+      layout("rest", [section("Plan", ["two", "one"])]),
+      layout("old", [section("Former", ["one"])], { propertyId: "gone", isAnyOf: ["bug"] }),
+      layout("bug", [view, section("Report", ["one"]), plugin], { propertyId: "kind", isAnyOf: ["bug"] }),
+    ],
+    properties: {},
+  });
+  const shown = (kind: string | null) =>
+    rowSections({ document, folds: {}, properties: columns, values: { kind }, view: "all" }).sections.map(({ title, properties }) => [
+      title,
+      properties.map(({ id }) => id).join(),
+    ]);
+  // The items of a view and what a plugin shows leave no trace here.
+  expect(shown("bug")).toEqual([
+    ["Report", "one"],
+    ["", "kind,two"],
+  ]);
+  for (const other of ["idea", null])
+    expect(shown(other)).toEqual([
+      ["Plan", "two,one"],
+      ["", "kind"],
+    ]);
+});

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  addLayout,
   addSection,
   addSingle,
   addTab,
@@ -10,12 +11,17 @@ import {
   completeDocument,
   controllingColumns,
   controlsSomething,
+  deleteLayout,
   deleteSection,
   deleteTab,
   foldSection,
+  inLayout,
+  layoutAlone,
+  limitLayout,
   limitProperty,
   limitSection,
   missingKinds,
+  moveLayout,
   moveProperty,
   moveSection,
   moveTab,
@@ -24,14 +30,19 @@ import {
   placedColumns,
   placeOf,
   placeSection,
+  renameLayout,
   renameSection,
   renameTab,
+  ruleCanHold,
+  ruledLayouts,
+  ruleIsTaken,
   sectionsIn,
   setHeader,
   showProperty,
   startDocument,
   stepPinned,
   stepInPlaces,
+  stepLayout,
   stepProperty,
   stepSection,
   stepTab,
@@ -480,4 +491,104 @@ test("properties are pinned in an order, up to a number of them, and stay in the
   // A column that gets its own place, as links have, leaves the header too.
   const pinned = pinProperty(start, properties, "steps", null, how);
   assert.deepEqual(arrangedHeader(withoutColumns(pinned, (id) => id === "steps")), arrangedHeader(start));
+});
+
+const names = (document: PresentationDocument) => {
+  presentationDocumentSchema.parse(document);
+  return document.layouts.map(({ name, when }) => name || (when ? when.isAnyOf.join() : "rest"));
+};
+
+test("a new layout is a copy with ids of its own, asked before the one without a rule", () => {
+  const newId = ids();
+  const start = addSection(startDocument(properties, newId), newId, "Details");
+  const from = start.layouts[0]!.id;
+  const two = addLayout(start, from, when, "Bugs", newId);
+  assert.deepEqual(names(two), ["Bugs", "rest"]);
+  const [bugs, rest] = two.layouts;
+  assert.deepEqual(rest, start.layouts[0]);
+  const idsOf = (layout: typeof bugs) => [
+    layout!.id,
+    ...layout!.tabs.flatMap(({ id, main, side }) => [id, ...[...main, ...side].map((section) => section.id)]),
+  ];
+  assert.equal(new Set([...idsOf(bugs), ...idsOf(rest)]).size, idsOf(rest).length * 2);
+  assert.deepEqual(
+    bugs!.tabs.flatMap(({ main }) => main.map(({ kind, title }) => [kind, title])),
+    rest!.tabs.flatMap(({ main }) => main.map(({ kind, title }) => [kind, title])),
+  );
+  // A copy of one with a rule stands after it.
+  const three = addLayout(addLayout(two, from, { propertyId: "kind", isAnyOf: ["idea"] }, "Ideas", newId), bugs!.id, when, "More bugs", newId);
+  assert.deepEqual(names(three), ["Bugs", "More bugs", "Ideas", "rest"]);
+  assert.equal(addLayout(two, "gone", when, "", newId), two);
+  let full = two;
+  for (let count = 0; count < 30; count++) full = addLayout(full, from, when, "", newId);
+  assert.equal(full.layouts.length, 20);
+});
+
+test("the steps change one layout, and leave the others and all rules as they are", () => {
+  const newId = ids();
+  const start = startDocument(properties, newId);
+  const both = addLayout(start, start.layouts[0]!.id, when, "Bugs", newId);
+  const [bugs, rest] = both.layouts;
+  assert.equal(layoutAlone(both, bugs!.id).layouts[0]!.when, undefined);
+  const next = inLayout(both, bugs!.id, (alone) => limitProperty(addTab(alone, newId, "Report"), "steps", when));
+  assert.deepEqual(
+    next.layouts[0]!.tabs.map(({ name }) => name),
+    ["", "Report"],
+  );
+  assert.deepEqual(next.layouts[0]!.when, when);
+  assert.deepEqual(next.layouts[1], rest);
+  assert.deepEqual(next.properties, { steps: when });
+  // The one without a rule, as before there were several.
+  const other = addTab(next, newId, "Work");
+  assert.deepEqual(other.layouts[0], next.layouts[0]);
+  assert.equal(other.layouts[1]!.tabs.length, 2);
+});
+
+test("layouts with a rule are ordered, named, limited and deleted; the one without stays, and stays last", () => {
+  const rest = { id: "rest", name: "", tabs: [{ id: "t", name: "", main: [], side: [] }] };
+  const ruled = (value: string) => ({ ...rest, id: value, when: { propertyId: "kind", isAnyOf: [value] } });
+  const document: PresentationDocument = { format: 1, layouts: [rest, ruled("a"), ruled("b"), ruled("c")], properties: {} };
+  assert.deepEqual(names(moveLayout(document, "c", "a")), ["c", "a", "b", "rest"]);
+  assert.deepEqual(names(moveLayout(document, "a", null)), ["b", "c", "a", "rest"]);
+  assert.deepEqual(names(stepLayout(document, "b", -1)), ["b", "a", "c", "rest"]);
+  assert.deepEqual(names(stepLayout(document, "b", 1)), ["a", "c", "b", "rest"]);
+  assert.equal(stepLayout(document, "c", 1), document);
+  assert.equal(moveLayout(document, "rest", "a"), document);
+  assert.equal(stepLayout(document, "rest", -1), document);
+  assert.deepEqual(names(renameLayout(document, "a", "Bugs")), ["rest", "Bugs", "b", "c"]);
+  assert.deepEqual(names(limitLayout(document, "a", when)), ["rest", "bug", "b", "c"]);
+  assert.deepEqual(limitLayout(document, "rest", when), document);
+  assert.deepEqual(names(deleteLayout(document, "a")), ["rest", "b", "c"]);
+  assert.deepEqual(deleteLayout(document, "rest"), document);
+  assert.deepEqual(
+    ruledLayouts(document).map(({ id }) => id),
+    ["a", "b", "c"],
+  );
+});
+
+test("a rule that can't hold is known, also one whose values are taken by the layouts above", () => {
+  const columns = [
+    { id: "kind", type: "select", config: { options: [{ id: "bug" }] } },
+    { id: "done", type: "checkbox", config: {} },
+    { id: "steps", type: "text", config: {} },
+  ];
+  const can = (propertyId: string, ...isAnyOf: string[]) => ruleCanHold({ propertyId, isAnyOf }, columns);
+  assert.ok(can("kind", "gone", "bug") && can("kind") && can("done", "true"));
+  assert.ok(!can("kind", "gone") && !can("gone", "bug") && !can("steps", "x"));
+  const layout = (id: string, propertyId: string, ...isAnyOf: string[]) => ({ id, name: "", when: { propertyId, isAnyOf }, tabs: [] });
+  const document = {
+    format: 1,
+    properties: {},
+    layouts: [
+      layout("a", "kind", "bug"),
+      layout("b", "kind", "idea"),
+      layout("c", "kind", "idea", "bug"),
+      layout("d", "other", "bug"),
+      layout("e", "kind", "bug", "x"),
+    ],
+  } as unknown as PresentationDocument;
+  assert.deepEqual(
+    document.layouts.filter(({ id }) => ruleIsTaken(document, id)).map(({ id }) => id),
+    ["c"],
+  );
 });

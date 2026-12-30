@@ -69,15 +69,18 @@ export const shownTabs = (layout: PresentationLayout, shows: (section: Presentat
 export const STANDARD_HEADER: LayoutHeader = { icon: "above", cover: true, pinned: [] };
 export const headerOf = (layout: PresentationLayout | null | undefined): LayoutHeader => layout?.header ?? STANDARD_HEADER;
 
-/** The layout of a row: the first whose condition holds, else the one without a condition. Null: the standard page. */
+/**
+ * The layout of a row: the first whose condition holds, else the one without a condition. Null: the standard page.
+ *
+ * A rule whose column is gone never holds, unlike other conditions: they show more then, but it would take all rows.
+ */
 export function resolveLayout(
   document: PresentationDocument | null | undefined,
   properties: readonly { id: string; type: string }[],
   values: Cells,
-  gone = true,
 ): PresentationLayout | null {
   const layouts = document?.layouts ?? [];
-  const holds = (when: ShowWhen) => conditionHolds(when, properties.find(({ id }) => id === when.propertyId)?.type, values, gone);
+  const holds = (when: ShowWhen) => conditionHolds(when, properties.find(({ id }) => id === when.propertyId)?.type, values, false);
   return layouts.find(({ when }) => when && holds(when)) ?? layouts.find(({ when }) => !when) ?? null;
 }
 
@@ -131,7 +134,7 @@ export function arrangePage(input: ArrangeInput): PageArrangement {
   const types = new Map(properties.map(({ id, type }) => [id, type]));
   const holds = (when: ShowWhen | undefined) => !when || conditionHolds(when, types.get(when.propertyId), values, gone);
   const conditional = hiddenProperties(document, properties, values, gone);
-  const layout = input.layout === undefined ? resolveLayout(document, properties, values, gone) : input.layout;
+  const layout = input.layout === undefined ? resolveLayout(document, properties, values) : input.layout;
 
   const reasons = new Map<string, HiddenReason>();
   const placed = new Set<string>();

@@ -240,3 +240,5 @@ Newest last. Keep this list up to date with each significant change.
   edits of its text, as far as the reader may see them. It is a section of the page in "Customise page"; the iPad app keeps it.
 - 2026-12-30: a checkbox on the page of a database's row can be ticked again on the web, with the mouse and the keyboard. The title of
   a row just added to a table is typed at once.
+- 2026-12-30: a database can have several page layouts, each for the rows with certain values, such as one for bugs and one for features,
+  chosen in "Customise page" on the web. Changing the value changes the page at once; the iPad app shows the matching layout.

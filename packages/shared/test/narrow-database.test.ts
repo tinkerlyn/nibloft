@@ -237,7 +237,7 @@ test("sections, tabs and layouts for hidden rows leave no trace", () => {
       ],
     },
   ]);
-  const result = narrow({ properties, document, rows: [{ project: ["a"] }] });
+  const result = narrow({ properties, document, rows: [{ project: ["a"] }], choosing: [{ project: ["a"] }] });
   assert.deepEqual(result.document, {
     format: 1,
     properties: {},
@@ -252,6 +252,80 @@ test("sections, tabs and layouts for hidden rows leave no trace", () => {
   });
 });
 
+test("a layout whose column is gone is left out, and isn't the page of all rows without its rule", () => {
+  const layout = (id: string, when?: object) => ({ id, name: id, ...(when && { when }), tabs: [tab(`t-${id}`, plain(`p-${id}`))] });
+  const document = withProperties({}, [layout("old", { propertyId: "deleted", isAnyOf: ["x"] }), layout("rest"), layout("for-a", inA)] as never);
+  const properties = columns(["title", "title"], project);
+  assert.deepEqual(
+    narrow({ properties, document, rows: [{ project: ["a"] }], choosing: [{ project: ["a"] }] }).document?.layouts.map(({ id, when }) => [id, !!when]),
+    [
+      ["rest", false],
+      ["for-a", true],
+    ],
+  );
+});
+
+test("who may change none of the rows gets their layouts alone, and nothing of what is called after other options", () => {
+  const type = (...isAnyOf: string[]) => ({ propertyId: "type", isAnyOf });
+  const properties = columns(
+    ["title", "title"],
+    ["type", "select", { options: ["bug", "layoff", "idea", "other"].map((id) => option(id)) }],
+    ["notes", "text"],
+  );
+  const list = (title: string, when?: ShowWhen) => ({
+    ...plain(title),
+    title,
+    kind: "properties" as const,
+    items: [{ propertyId: "notes", show: "always" as const }],
+    ...(when && { when }),
+  });
+  const document = withProperties({}, [
+    { id: "l1", name: "Layoffs", when: type("layoff"), tabs: [{ ...tab("t1", plain("p1")), name: "Dismissal" }] },
+    {
+      id: "l2",
+      name: "Bugs and layoffs",
+      when: type("bug", "layoff"),
+      tabs: [
+        tab("t2", plain("p2"), list("Lawyer", type("layoff")), plain("c", type("layoff"))),
+        { ...tab("t3", list("Severance", type("layoff"))), name: "Pay" },
+      ],
+    },
+    { id: "l3", name: "Second for bugs", when: type("bug"), tabs: [tab("t4", plain("p4"))] },
+    { id: "l4", name: "The rest", tabs: [tab("t5", plain("p5"))] },
+  ]);
+  const got = (kinds: string[], choosing: object[] = []) =>
+    narrow({ properties, document, rows: kinds.map((kind) => ({ type: kind })), choosing: choosing as never }).document!;
+  const bug = got(["bug"]);
+  assert.deepEqual(bug.layouts, [
+    {
+      id: "l2",
+      name: "",
+      tabs: [
+        tab("t2", plain("p2"), { ...list("Lawyer", type("layoff")), title: "" }),
+        { ...tab("t3", { ...list("Severance", type("layoff")), title: "" }), name: "" },
+      ],
+    },
+  ]);
+  assert.doesNotMatch(
+    JSON.stringify(bug.layouts.map(({ tabs }) => tabs.map(({ name, main }) => [name, main.map(({ title }) => title)]))),
+    /Lawyer|Severance|Pay/,
+  );
+  assert.deepEqual(
+    got(["idea"]).layouts.map(({ id }) => id),
+    ["l4"],
+  );
+  // Of several rows, those of each, and which is whose.
+  assert.deepEqual(
+    got(["idea", "bug"]).layouts.map(({ id, name, when }) => [id, name, !!when]),
+    [
+      ["l2", "", true],
+      ["l4", "", false],
+    ],
+  );
+  // Whoever may choose every option can bring about each layout.
+  assert.deepEqual(got(["bug"], [{ type: "bug" }]), document);
+});
+
 test("a header stays for a reader who gets none of the layout's sections, with the columns they get", () => {
   const properties = columns(["title", "title"], project, ["secret", "text"], ["open", "text"]);
   const header = { icon: "beside" as const, cover: false, pinned: ["secret", "open"] };
@@ -263,7 +337,7 @@ test("a header stays for a reader who gets none of the layout's sections, with t
   });
   const document = withProperties({ secret: inB }, [layout("without"), layout("with", { header })]);
   assert.deepEqual(narrow({ properties, document, rows: [{ project: ["a"] }] }).document?.layouts, [
-    { id: "with", name: "with", header: { ...header, pinned: ["open"] }, tabs: [{ id: "tab", name: "", main: [], side: [] }] },
+    { id: "with", name: "", header: { ...header, pinned: ["open"] }, tabs: [{ id: "tab", name: "", main: [], side: [] }] },
   ]);
   // One for rows they can't read is no more there than before.
   const hidden = withProperties({}, [layout("with", { header, when: inB })]);

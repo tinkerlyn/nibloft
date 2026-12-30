@@ -2,6 +2,7 @@ import { cellHasValue, COMPUTED_TYPES, hasOptions, type CellValue, type Database
 import { FormulaError, formulaReferences, parseFormula } from "./formula.js";
 import { canControl, conditionHolds, isKnownSection, type PresentationDocument, type PresentationSection, type ShowWhen } from "./presentation.js";
 import { hasConditions } from "./offered-options.js";
+import { resolveLayout } from "./page-arrangement.js";
 import type { PropertyMeaningSettings } from "./property-meanings.js";
 
 /**
@@ -14,6 +15,8 @@ import type { PropertyMeaningSettings } from "./property-meanings.js";
  * - A column that the layout limits to rows they can't read is left out, unless a row they get has a value in it, or it is
  *   meant for a row they may change: then it is there to fill in, and only the condition isn't sent.
  * - The layout is sent without conditions, sections and tabs that then depend on nothing they can read.
+ * - Whoever may change none of the rows gets the layouts of those rows only, without their names, and that of a single row
+ *   without its rule. Whoever may gets those for the options they are sent. The name of a section for other options isn't sent.
  *
  * Nothing says that something was left out.
  */
@@ -285,14 +288,32 @@ export function narrowDatabase({ properties, document, rows, choosing }: Databas
       return seen && findable(when, seen) ? [[id, seen]] : [];
     }),
   );
-  return { properties: columns, document: document && narrowDocument({ ...document, properties: shownWhen }, shown, seenOf, reader) };
+  /** For options they aren't sent, and what it is called may tell of them. */
+  const untold = ({ propertyId, isAnyOf }: ShowWhen) => {
+    const column = byId.get(propertyId);
+    return !!column && canControl(column.type) && hasOptions(column.type) && !narrowOptions(column).some(({ id }) => isAnyOf.includes(id));
+  };
+  const theirs = document && narrowDocument({ ...document, properties: shownWhen }, shown, seenOf, untold, reader);
+  if (!theirs || choosing.length) return { properties: columns, document: theirs };
+  // They can't bring about another layout than the rows have.
+  const used = new Set(rows.map((cells) => resolveLayout(theirs, properties, cells)));
+  const layouts = theirs.layouts.flatMap((layout) => {
+    const { when, ...rest } = { ...layout, name: "" };
+    return used.has(layout) ? [when && rows.length > 1 ? { ...rest, when } : rest] : [];
+  });
+  return { properties: columns, document: withLayouts(theirs, layouts) };
 }
 
-/** The layouts for them; the conditions of the columns are narrowed already. A document of which nothing remains is none. */
+/** A document of which nothing remains is none. */
+const withLayouts = (document: PresentationDocument, layouts: PresentationDocument["layouts"]) =>
+  layouts.length || Object.keys(document.properties).length ? { ...document, layouts } : null;
+
+/** The layouts for them; the conditions of the columns are narrowed already. */
 function narrowDocument(
   document: PresentationDocument,
   shown: (propertyId: string) => boolean,
   visible: (when: ShowWhen) => ShowWhen | undefined | null,
+  untold: (when: ShowWhen) => boolean,
   reader: PartReader,
 ): PresentationDocument | null {
   /** The same thing with its narrowed condition, or nothing. */
@@ -300,26 +321,28 @@ function narrowDocument(
     const seen = when && visible(when);
     return seen === null ? [] : [{ ...rest, ...(seen && { when: seen }) } as T];
   };
+  const unnamed = (section: PresentationSection) => isKnownSection(section) && "when" in section && !!section.when && untold(section.when);
   const narrowSection = (section: PresentationSection): PresentationSection[] => {
     if (!isKnownSection(section)) return [];
     if (section.kind === "view" && !reader.database(section.databaseId)) return [];
     if (section.kind === "properties") {
       const items = section.items.filter((item) => shown(item.propertyId));
       if (section.items.length && !items.length) return [];
-      return conditioned({ ...section, items });
+      // It keeps its columns, which would stand under "More" without it.
+      return conditioned({ ...section, items, ...(unnamed(section) && { title: "" }) });
     }
-    return conditioned(section);
+    return unnamed(section) ? [] : conditioned(section);
   };
 
   const layouts: PresentationDocument["layouts"] = [];
-  let always = false;
   for (const layout of document.layouts) {
-    // A layout whose column is gone is used for every row: the ones after it never are.
-    if (always) break;
+    if (layout.when && untold(layout.when)) continue;
     const tabs = layout.tabs.flatMap((tab) => {
       const main = tab.main.flatMap(narrowSection);
       const side = tab.side.flatMap(narrowSection);
-      return tab.main.length + tab.side.length && !(main.length + side.length) ? [] : [{ ...tab, main, side }];
+      if (!(main.length + side.length)) return tab.main.length + tab.side.length ? [] : [{ ...tab, main, side }];
+      // One with only such sections isn't offered to them.
+      return [{ ...tab, ...([...main, ...side].every(unnamed) && { name: "" }), main, side }];
     });
     if (!tabs.length) {
       // Its header still holds for them. It is then as if somebody had deleted its sections.
@@ -327,13 +350,9 @@ function narrowDocument(
       tabs.push({ id: layout.tabs[0]!.id, name: "", main: [], side: [] });
     }
     const [kept] = conditioned({ ...layout, tabs, ...(layout.header && { header: { ...layout.header, pinned: layout.header.pinned.filter(shown) } }) });
-    if (!kept) continue;
-    if (layout.when && !kept.when) {
-      always = true;
-      const other = layouts.findIndex((earlier) => !earlier.when);
-      if (other >= 0) layouts.splice(other, 1);
-    }
+    // One whose column is gone is never used (`resolveLayout`). Without its rule it would be the page of all rows.
+    if (!kept || (layout.when && !kept.when)) continue;
     layouts.push(kept);
   }
-  return layouts.length || Object.keys(document.properties).length ? { ...document, layouts } : null;
+  return withLayouts(document, layouts);
 }
