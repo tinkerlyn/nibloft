@@ -245,6 +245,7 @@ export const matrix: Line[] = [
       "GET /api/pages/:id/history/:versionId",
       "POST /api/pages/:id/history/:versionId/restore",
       "GET /api/pages/:pageId/comments",
+      "GET /api/pages/:pageId/comments/links",
       "POST /api/pages/:pageId/comments",
       "PATCH /api/comments/:id",
       "DELETE /api/comments/:id",

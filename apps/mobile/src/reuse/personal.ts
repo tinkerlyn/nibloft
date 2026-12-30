@@ -5,6 +5,7 @@ export {
   commentMentions,
   mobileCommandResultsSchema,
   mobileCommandFieldRevisionSchema,
+  deviceComment,
   mobilePersonalCommandSchema,
   mobilePersonalCommentHeadsResult,
   mobilePersonalCommentPageResult,
@@ -20,3 +21,4 @@ export {
   type MobilePersonalPage,
   type MobileTaskAssigneeDirectory,
 } from "@nibloft/shared";
+export { commentTextParts } from "@nibloft/shared/comment-format";

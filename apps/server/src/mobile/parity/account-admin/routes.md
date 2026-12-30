@@ -249,6 +249,7 @@ The owning area names the device contract, where one exists. For outside routes,
 | `GET`, `POST` | `/api/pages/:id/watch/people` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/pages/:pageId/comments` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET`, `POST` | `/api/pages/:pageId/comments` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
+| `GET`, `HEAD` | `/api/pages/:pageId/comments/links` | Outside device scope | Legacy route policy | — | What the links in comments show, in the browser. The iPad shows a comment as its text. |
 | `POST` | `/api/pages/:pageId/synced-blocks` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/pages/all` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET` | `/api/pages/all` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |

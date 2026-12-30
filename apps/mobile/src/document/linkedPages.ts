@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { Alert } from "react-native";
 import { useAccountPreferences, useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
@@ -8,7 +8,7 @@ import type { PageKind } from "../reuse/sidebar";
 import type { Shell } from "../shell/context";
 import { askLinkedPages, openAccountDatabaseModel } from "../sync/native";
 import { pageAt } from "./places";
-import type { PageItems, PageTitles } from "./read/model";
+import { pageLinkLabel, type PageItems, type PageTitles } from "./read/model";
 import type { ServedPages } from "./servedLinks";
 
 /**
@@ -20,6 +20,9 @@ import type { ServedPages } from "./servedLinks";
 
 type AskServer = (ids: readonly string[], signal?: AbortSignal) => Promise<ServedPages>;
 type CatalogPages = ReadonlyMap<string, { title: string; kind?: PageKind; parentId?: string | null }>;
+
+/** The catalog, for what the shell doesn't hand it to: the comments beside a page and on it. */
+export const CatalogPagesContext = createContext<CatalogPages | undefined>(undefined);
 
 /** What the server said is asked again after this long, once something changes here. */
 export const SERVED_FOR = 30_000;
@@ -261,6 +264,13 @@ export function useLinkedPages(pageId: string, pages: CatalogPages | undefined):
     // `state` makes the object a new one.
     [store, pages, state],
   );
+}
+
+/** What a link to a page in a comment on `pageId` is shown as: the key and title of an item, the title of a page, or that there is none. */
+export function useLinkLabels(pageId: string): (id: string) => string {
+  const { t } = useAccountPresentation();
+  const { title, item } = useLinkedPages(pageId, useContext(CatalogPagesContext));
+  return useMemo(() => (id) => pageLinkLabel({ pageId: id, title: "" }, title, t, item), [title, item, t]);
 }
 
 /**

@@ -26,7 +26,7 @@ const ATTACHMENT = /^attachment:/;
 export const attachmentAccessId = (id: string) => `attachment:${id}`;
 const blockPath = /^\/synced-blocks\/([^/?#]+)/;
 const databasePath = /^\/databases\/([^/?#]+)/;
-const linkedPagesPath = /^\/pages\/[^/?#]+\/links(?:\?|$)/;
+const linkedPagesPath = /^\/pages\/[^/?#]+(?:\/comments)?\/links(?:\?|$)/;
 const pageDetailPath = /^\/pages\/([^/?#]+)(?:\?|$)/;
 const accountData = /^\/(?:me\/reader-settings|home|plugins|users|groups)(?:[/?#]|$)/;
 const pageLists = new Set(["/favorites", "/pages/shared"]);

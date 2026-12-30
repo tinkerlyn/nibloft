@@ -694,6 +694,24 @@ connection; `by-keys` is not open to devices. A link shows what that copy says. 
 `GET /api/pages/:id/links?ids=`, open to devices where discovery has `operations.documents.links`, with the browser's answer
 for the same person; it is kept in memory only. Without either, the link says "Not on this iPad" and no title.
 
+**Links and formatting in comments** (C23.1). `comments.format` is "plain" or "markdown", and what the latter means is in one
+place, `@nibloft/shared/comment-format`: `parseComment` gives blocks, `writeComment` their text, and reading what was written
+gives the same blocks. Nothing makes HTML of a comment: the web draws the blocks with its own elements, and
+`commentHref` lets addresses through.
+
+- *A link to a page is `[@](/page/<id>)`.* The server drops the words it was sent with (`storedComment`), so no title or key is
+  stored. `comment_links` has the targets of each comment, written with it (`noteCommentLinks`) and gone with it; `listBacklinks`
+  adds the pages of the comments that a person may read, from the time their part of the page's history begins.
+- *Comments are listed by one function*, `listComments` (`apps/server/src/comments.ts`): for the panel, the iPad's two copies,
+  the activity list, notices, their e-mails and backlinks. C28.6 puts `historyStart` there.
+- *Without its formatting* a comment is `commentAsText`, by `commentTexts` for a reader, and within the spaces of the token that
+  asks (what is made for somebody else goes through `withoutTokenScope`): notices, push, e-mail, the activity list and
+  backlinks. The signs of bold, italic, code and links go; those of lists and quotes stay. A page is its key and title, or 🔒.
+- *Devices.* A comment comes with `format: "markdown"` when it has that and with no `format` otherwise, so a plain one is the frame it
+  was. The iPad app shows such a comment as `commentTextParts` has it, without signs and with pages by title; an older one shows
+  the text as it is stored. `comment.edit` keeps the format, and what a
+  device writes is plain. Contract version 4 stays.
+
 **iPad.** `keys` is a field of the row frame. A related row (`relatedRow`) comes with the number of its first ID column in
 `raw.values`, and that column in `relatedSchema`, as far as the reader gets the column (C8.5): the app finds and shows such
 a row by its key without a connection. The app never makes a key: a row made offline shows an empty ID until it

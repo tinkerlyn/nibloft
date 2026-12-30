@@ -249,6 +249,8 @@ export const linksToRowsOf =
   (databaseId: string) =>
   (query: Query): boolean =>
     isLinkedPages(query) && [...((query.state.data as LinkMap | undefined)?.values() ?? [])].some((page) => page?.item && page.parentId === databaseId);
+/** The `source` of the links in the comments of a page. They aren't those of its text: `/pages/<id>/comments/links`. */
+export const linksInComments = (pageId: string) => `${pageId}/comments`;
 async function readLinks(pageId: string, ids?: string[]): Promise<LinkMap> {
   // A copy kept for offline use may be from before items came with it.
   const { pages, unavailable, items = {} } = await api<LinkedPages>(`/pages/${pageId}/links${ids ? `?ids=${ids.join()}` : ""}`);

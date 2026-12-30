@@ -14,6 +14,8 @@ import {
   type MobilePersonalCommentThread,
   type MobilePersonalFrame,
   type MobilePersonalPage,
+  type CommentInfo,
+  type CommentThread,
 } from "@nibloft/shared";
 import { CONTENT_FIELD, appendContent, readContent, writeContent, writeInitialContent, type ProseMirrorNode } from "../src/collab.js";
 import { openDb } from "../src/db/index.js";
@@ -166,7 +168,7 @@ it.each([
   const { comments: browserComments, ...thread } = browserThread;
   expect(frame(frames, "thread", threadId).value).toEqual(thread);
   expect(frames.filter((item) => item.kind === "comment" && item.pageId === pageId).map((item) => item.value)).toEqual(
-    browserComments.map((comment: object) => ({ ...comment, threadId })),
+    browserComments.map(({ format, ...comment }: CommentInfo) => (expect(format).toBe("plain"), { ...comment, threadId })),
   );
   if (label !== "owner" && label !== "member") expect(frames.map((entry) => entry.pageId)).not.toContain(privatePage);
 
@@ -1015,7 +1017,13 @@ it("limits the replica to personal comment activity and pages other threads unde
     comments: comments.map(({ target: _target, ...comment }) => comment),
   }));
   expect(new Set(paged.map(({ id }) => id))).toEqual(new Set([mentioned, unrelated]));
-  expect(paged).toEqual(json(await viewer.get(`/api/pages/${pageId}/comments`)).threads);
+  // Only a comment with formatting says so to a device.
+  expect(paged).toEqual(
+    (json(await viewer.get(`/api/pages/${pageId}/comments`)).threads as CommentThread[]).map((thread) => ({
+      ...thread,
+      comments: thread.comments.map(({ format: _format, ...comment }) => comment),
+    })),
+  );
 
   json(await viewer.post(`/api/comments/threads/${unrelated}/replies`, { body: "Now participating" }));
   expect(json(await probe([{ id: pageId, sequence }])).changed[0].sequence).not.toBe(sequence);
@@ -2121,4 +2129,51 @@ it("refuses a cross-session replay after the saved reply is deleted", async () =
   const newDevice = await signIn(admin);
   expect((await submit(newDevice, generation, [reply]))[0]).toMatchObject({ outcome: "refused", reason: "target_deleted" });
   expect(json(await admin.get(`/api/pages/${pageId}/comments`)).threads[0].comments).toHaveLength(1);
+});
+
+it("sends a comment with formatting as its text, says that it has some, and keeps it when a device changes the text", async () => {
+  const pageId = await admin.createPage(workspace, "Formatted");
+  const target = await admin.createPage(workspace, "Linked");
+  const link = `[@](/page/${target})`;
+  const body = `<@${ownerId}> **see** ${link}\n\`\`\`\nError: x\n\`\`\``;
+  json(await admin.post(`/api/pages/${pageId}/comments`, { body, format: "markdown" }));
+  const device = await signIn(admin);
+  const { frames, generation } = await snapshot(device);
+  const { value, target: found } = frame(frames, "comment");
+  expect(value).toMatchObject({ body, format: "markdown" });
+  const change = edit("comment.edit", { id: value.id, body: `*see* ${link}` }, { body: found!.fields.body!.revision });
+  const reply = edit("comment.reply", { id: value.threadId, body: "**as typed**" });
+  expect(await submit(device, generation, [change, reply])).toMatchObject([{ outcome: "applied" }, { outcome: "applied" }]);
+  const [{ comments: said }] = json(await admin.get(`/api/pages/${pageId}/comments`)).threads as CommentThread[];
+  expect(said.map(({ body, format }) => [body, format])).toEqual([
+    [`*see* ${link}`, "markdown"],
+    ["**as typed**", "plain"],
+  ]);
+  expect(json(await admin.get(`/api/pages/${target}/backlinks`)).pages).toMatchObject([{ id: pageId, excerpt: "see Linked" }]);
+  expect(frame((await snapshot(device)).frames.filter(({ id }) => id !== value.id), "comment").value).not.toHaveProperty("format");
+});
+
+it("stores what a device changes in a comment with formatting as from the web: no words of a link, within the limit, nobody told twice", async () => {
+  const pageId = await admin.createPage(workspace, "Formatted");
+  const target = await admin.createPage(workspace, "Linked");
+  const bob = await account("bob");
+  await share(pageId, bob, "commenter");
+  const told = async () => json(await bob.get("/api/comments/notifications")).notifications.length;
+  const body = `<@${await bob.id()}> **see**`;
+  json(await admin.post(`/api/pages/${pageId}/comments`, { body, format: "markdown" }));
+  expect(await told()).toBe(1);
+  const device = await signIn(admin);
+  const change = async (body: string) => {
+    const { frames, generation } = await snapshot(device);
+    const { value, target: found } = frame(frames, "comment");
+    return call(device, "/commands", { incarnation: generation, commands: [edit("comment.edit", { id: value.id, body }, { body: found!.fields.body!.revision })] });
+  };
+  const stored = async () => (json(await admin.get(`/api/pages/${pageId}/comments`)).threads as CommentThread[])[0]!.comments[0]!;
+  expect(mobileCommandResultsSchema.parse(json(await change(`${body} [Linked](/page/${target})`))).outcomes).toMatchObject([{ outcome: "applied" }]);
+  expect(await stored()).toMatchObject({ body: `${body} [@](/page/${target})`, format: "markdown" });
+  expect(await told()).toBe(1);
+  // Each link is stored one character longer than this.
+  const refused = await change(`[](/page/${target}) `.repeat(212));
+  expect(refused.statusCode === 200 ? refused.json().outcomes[0].outcome : "refused").toBe("refused");
+  expect(await stored()).toMatchObject({ body: `${body} [@](/page/${target})` });
 });

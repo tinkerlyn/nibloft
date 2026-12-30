@@ -76,7 +76,7 @@ import { sharingClient } from "../sharing/client";
 import { canReadShares, pageShareDestination, supportsSharing } from "../sharing/model";
 import { SharingSheet } from "../sharing/SharingSheet";
 import { SpaceSettingsSheet } from "../spaces/SpaceSettingsSheet";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ContextType, type ReactNode } from "react";
 import { AccessibilityInfo, ActionSheetIOS, Alert, FlatList, Modal, Share, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { useIsFocused } from "@react-navigation/native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -146,6 +146,7 @@ import { useWeekStart } from "../database/useWeekStart";
 import { DatabaseRowPage } from "../database/DatabaseRowPage";
 import { collectDatabaseFailures, describeDatabaseFailure, isRowFailure, relatedRowDiscardMessage, reviewCellReplacement, type DatabaseFailure } from "../database/notSent";
 import { canEditCatalogRow } from "../database/writes";
+import { CatalogPagesContext } from "../document/linkedPages";
 import { placeOf } from "../document/places";
 import { DocumentReader } from "../document/read/DocumentReader";
 import { PluginPage } from "../plugins/fallback/PluginPage";
@@ -206,14 +207,16 @@ function SavedSearchRefusalAnnouncement({ message }: { message: string }) {
   return null;
 }
 
-/** What the shell gives the views inside it: navigation, and the account's custom icon images. */
+/** What the shell gives the views inside it: navigation, the catalog for links in comments, and the account's custom icon images. */
 function ShellProviders({
   shell,
+  pages,
   iconImages,
   wantIcons,
   children,
 }: {
   shell: Shell;
+  pages: ContextType<typeof CatalogPagesContext>;
   iconImages: ReadonlyMap<string, string>;
   wantIcons: (values: Iterable<string | null | undefined>) => void;
   children: ReactNode;
@@ -221,7 +224,9 @@ function ShellProviders({
   const icons = useMemo(() => ({ images: iconImages, want: wantIcons }), [iconImages, wantIcons]);
   return (
     <ShellContext.Provider value={shell}>
-      <CustomIconImagesProvider value={icons}>{children}</CustomIconImagesProvider>
+      <CatalogPagesContext.Provider value={pages}>
+        <CustomIconImagesProvider value={icons}>{children}</CustomIconImagesProvider>
+      </CatalogPagesContext.Provider>
     </ShellContext.Provider>
   );
 }
@@ -2232,7 +2237,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const destinations = move ? moveDestinations(catalog, move, query, t) : [];
 
   return (
-    <ShellProviders shell={shell} iconImages={iconLibrary.images} wantIcons={iconLibrary.want}>
+    <ShellProviders shell={shell} pages={catalog.pages} iconImages={iconLibrary.images} wantIcons={iconLibrary.want}>
       <NativeShell
         ref={nativeShell}
         style={styles.shell}

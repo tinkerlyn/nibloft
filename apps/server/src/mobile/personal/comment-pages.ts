@@ -1,11 +1,12 @@
 import { createHmac } from "node:crypto";
 import { z } from "zod";
 import { and, eq, sql } from "drizzle-orm";
-import { atLeast, mobilePersonalCommentHeads, mobilePersonalCommentPage, t, type MobilePersonalCommentThread } from "@nibloft/shared";
+import { atLeast, deviceComment, mobilePersonalCommentHeads, mobilePersonalCommentPage, t, type MobilePersonalCommentThread } from "@nibloft/shared";
 import type { DbLike } from "../../db/index.js";
-import { comments, commentThreads } from "../../db/schema.js";
+import { commentNames, listComments } from "../../comments.js";
+import { commentThreads } from "../../db/schema.js";
 import { HttpError } from "../../http.js";
-import { commentNames, commentPageAccess, projectCommentThread } from "../../routes/comments.js";
+import { commentPageAccess, projectCommentThread } from "../../routes/comments.js";
 import { assertMobileGeneration } from "../changes/assert-generation.js";
 import { streamPositions } from "../changes/cursor.js";
 import { createRevisions } from "../commands/revisions.js";
@@ -15,7 +16,6 @@ import { commentState, threadState } from "./targets.js";
 
 const headPosition = /^([A-Za-z0-9_-]{22})\.([1-9][0-9]{0,15})\.(0|[1-9][0-9]{0,15})$/;
 const threadRowid = sql<number>`"comment_threads".rowid`;
-const commentRowid = sql<number>`"comments".rowid`;
 
 function commentHead(db: DbLike, principal: MobilePrincipal, id: string, generation: string, secret: string) {
   const { role } = commentPageAccess(db, principal.user.id, id, false);
@@ -79,13 +79,7 @@ export function personalCommentPage(db: DbLike, principal: MobilePrincipal, quer
     const { row, pos } = current;
     if (pos !== threadAt) commentAt = 0;
     threadAt = pos;
-    const items = db
-      .select({ pos: commentRowid, row: comments })
-      .from(comments)
-      .where(and(eq(comments.threadId, row.id), sql`${commentRowid} > ${commentAt}`))
-      .orderBy(commentRowid)
-      .limit(remaining + 1)
-      .all();
+    const items = listComments(db, { userId: principal.user.id, threads: [row.id], order: "place", after: commentAt, limit: remaining + 1 });
     const names = commentNames(db, [...items.map(({ row: comment }) => comment.authorId), ...(row.resolvedBy ? [row.resolvedBy] : [])]);
     const projected = projectCommentThread(
       row,
@@ -99,15 +93,15 @@ export function personalCommentPage(db: DbLike, principal: MobilePrincipal, quer
     bytes += headerBytes;
     for (const [i, comment] of projected.comments.entries()) {
       if (!remaining) break;
-      const { row, pos } = items[i]!;
+      const { row, place } = items[i]!;
       const target = editable && comment.authorId === principal.user.id ? commentState(db, revisions, row).snapshot() : null;
-      const item = { ...comment, target };
+      const item = { ...deviceComment(comment), target };
       const size = Buffer.byteLength(JSON.stringify(item)) + 1;
       if (bytes + size > PERSONAL_PAGE_BYTES - 1024) break;
       fragment.comments.push(item);
       bytes += size;
       remaining--;
-      commentAt = pos;
+      commentAt = place;
     }
     if (items.length && !fragment.comments.length) {
       if (threads.length) break;

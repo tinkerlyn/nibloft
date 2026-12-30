@@ -1,11 +1,14 @@
-import { documentPageReferenceIds, safeHref, type PageTitleLookup, type ProseMirrorNode } from "@nibloft/shared";
+import { documentPageReferenceIds, LINK_LOOKUP_MAX, safeHref, type LinkedPages, type PageTitleLookup, type ProseMirrorNode } from "@nibloft/shared";
 import { itemMarkOf, type ItemMarks } from "@nibloft/shared/link-kinds";
 import { sql } from "drizzle-orm";
+import { z } from "zod";
 import { addKeys } from "./item-keys.js";
 import { canReadAs, listProperties, listRowPages, toRow } from "./databases.js";
 import type { DbLike } from "./db/index.js";
+import { pages } from "./db/schema.js";
 import { limitedColumns, narrowedToRow } from "./narrowing.js";
-import { pageRolesForReaders, readablePageTitles } from "./permissions.js";
+import { pageMeta, toSummary } from "./pages.js";
+import { pageReader, pageRolesForReaders, readablePageTitles } from "./permissions.js";
 
 /**
  * What a link in a text shows of an item: its key and status beside its title, for whoever reads. The text stores the
@@ -58,6 +61,36 @@ export function itemMarks(db: DbLike, userId: string, ids: Iterable<string>): It
     }
   }
   return marks;
+}
+
+/** Of what is linked to, only these: links written since the others were read. */
+export const linksQuery = z.object({
+  ids: z
+    .string()
+    .transform((ids) => [...new Set(ids.split(",").filter(Boolean))])
+    .pipe(z.array(z.string().max(64)).max(LINK_LOOKUP_MAX))
+    .optional(),
+});
+
+/** The pages of these that a reader may read, as links show them. Of the others there is only the id that the text has, too. */
+export function linkedPages(db: DbLike, userId: string, linked: Iterable<string>): LinkedPages {
+  const ids = [...new Set(linked)];
+  const canRead = pageReader(db, userId, ids);
+  const readable = JSON.stringify(ids.filter(canRead));
+  const found = db
+    .select(pageMeta)
+    .from(pages)
+    .where(sql`${pages.id} IN (SELECT value FROM json_each(${readable}))`)
+    .all();
+  return {
+    pages: found.map(toSummary),
+    unavailable: ids.filter((id) => !canRead(id)),
+    items: itemMarks(
+      db,
+      userId,
+      found.map(({ id }) => id),
+    ),
+  };
 }
 
 /** What a link to a page reads as in plain text: "WEB-12 Fix login" for an item with a key, else the title. */

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
-import { atLeast, commentMentions, commentPlainText, hasOptions, type DatabaseProperty, type PageRole, type SelectOption } from "@nibloft/shared";
+import { atLeast, hasOptions, type DatabaseProperty, type PageRole, type SelectOption } from "@nibloft/shared";
 import {
   ACTIVITY_FILTERS,
   ACTIVITY_PAGE_SIZE,
@@ -15,6 +15,7 @@ import {
 import type { CellChange, RecordedChange } from "@nibloft/shared/row-events";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
+import { commentTexts, listComments, type CommentRow } from "./comments.js";
 import { canReadAs, listProperties, readableColumns, type CanRead } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { apiTokens, automations, databaseProperties, pages, rowChanges, users } from "./db/schema.js";
@@ -49,7 +50,7 @@ const PORTION = 100;
 const AT_A_STRETCH = 1000;
 
 type Version = { id: string; at: number; authors: string; restored: number | null; agent: string | null };
-type Comment = { id: string; at: number; threadId: string; authorId: string; body: string; reply: 0 | 1 };
+type Comment = Pick<CommentRow, "id" | "threadId" | "authorId" | "body" | "format"> & { at: number };
 type Line = { id: number; at: number; kind: number };
 type TextEdit = { at: number; person: string; agent: string | null; restored: boolean; key: string };
 /** Where something stands in the list, before anybody has asked whether it is for this reader. */
@@ -87,7 +88,7 @@ export async function listActivity(db: DbLike, userId: string, rowId: string, as
 
   const lines = filter === "comments" ? [] : linesOf(db, rowId, start);
   const texts = filter === "comments" ? [] : textEdits(versionsOf(db, rowId), start);
-  const comments = filter === "changes" ? [] : commentsOf(db, rowId, start);
+  const comments = filter === "changes" ? [] : commentsOf(db, userId, rowId, start);
   // Of the same moment: what was done to the row first, then the newer line.
   const places: Place[] = [
     ...lines.map((line) => ({ at: line.at, line })),
@@ -137,12 +138,20 @@ export async function listActivity(db: DbLike, userId: string, rowId: string, as
 const linesOf = (db: DbLike, rowId: string, start: number) =>
   db.all<Line>(sql`SELECT id, at, kind FROM row_changes WHERE row_id = ${rowId} AND at >= ${start} ORDER BY at DESC, id DESC`);
 
-const commentsOf = (db: DbLike, rowId: string, start: number) =>
-  db.all<Comment>(sql`
-    SELECT c.id, c.created_at AS at, c.thread_id AS threadId, c.author_id AS authorId, c.body,
-           EXISTS (SELECT 1 FROM comments e WHERE e.thread_id = c.thread_id AND (e.created_at, e.rowid) < (c.created_at, c.rowid)) AS reply
-    FROM comment_threads t JOIN comments c ON c.thread_id = t.id WHERE t.page_id = ${rowId} AND c.created_at >= ${start}
-    ORDER BY c.created_at DESC, c.rowid DESC`);
+const commentsOf = (db: DbLike, userId: string, rowId: string, start: number) =>
+  listComments(db, { userId, page: rowId, since: start, order: "newest" }).map(({ row }): Comment => ({ ...row, at: row.createdAt.getTime() }));
+
+/** Those of these comments that began their thread. */
+const beginnings = (db: DbLike, ids: string[]) =>
+  new Set(
+    db
+      .all<{ id: string }>(
+        sql`
+    SELECT c.id FROM comments c WHERE c.id IN (SELECT value FROM json_each(${JSON.stringify(ids)}))
+      AND NOT EXISTS (SELECT 1 FROM comments e WHERE e.thread_id = c.thread_id AND (e.created_at, e.rowid) < (c.created_at, c.rowid))`,
+      )
+      .map(({ id }) => id),
+  );
 
 const versionsOf = (db: DbLike, rowId: string) =>
   db.all<Version>(sql`
@@ -191,11 +200,15 @@ function entryReader(db: DbLike, reader: For) {
   return (places: Place[]): ActivityEntry[] => {
     const lines = places.flatMap((place) => ("line" in place ? [place.line.id] : []));
     const entries = new Map(lines.length ? (changes ??= changeReader(db, reader, { learn, person }))(lines).map((entry) => [entry.line, entry.change]) : []);
-    learn(
-      places.flatMap((place) =>
-        "comment" in place ? [place.comment.authorId, ...commentMentions(place.comment.body)] : "text" in place ? [place.text.person] : [],
-      ),
-    );
+    const said = places.flatMap((place) => ("comment" in place ? [place.comment] : []));
+    const texts = new Map(commentTexts(db, reader.userId, said).map((text, i) => [said[i]!.id, text]));
+    const first = said.length
+      ? beginnings(
+          db,
+          said.map(({ id }) => id),
+        )
+      : new Set<string>();
+    learn(places.flatMap((place) => ("comment" in place ? [place.comment.authorId] : "text" in place ? [place.text.person] : [])));
     return places.flatMap((place): ActivityEntry[] => {
       if ("line" in place) {
         const change = entries.get(place.line.id);
@@ -203,10 +216,10 @@ function entryReader(db: DbLike, reader: For) {
       }
       const at = new Date(place.at).toISOString();
       if ("comment" in place) {
-        const { id, threadId, authorId, body, reply } = place.comment;
-        const text = commentPlainText(body, (one) => person(one)?.name);
+        const { id, threadId, authorId } = place.comment;
+        const text = texts.get(id)!;
         return [
-          { type: "comment", id, at, person: person(authorId), threadId, reply: !!reply, text: text.length > EXCERPT ? `${text.slice(0, EXCERPT)}…` : text },
+          { type: "comment", id, at, person: person(authorId), threadId, reply: !first.has(id), text: text.length > EXCERPT ? `${text.slice(0, EXCERPT)}…` : text },
         ];
       }
       const { key, agent, restored } = place.text;

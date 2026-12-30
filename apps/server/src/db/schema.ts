@@ -1374,14 +1374,27 @@ export const comments = sqliteTable(
     authorId: text("author_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    // Plain text; `<@userId>` mentions someone.
+    // Text; `<@userId>` mentions someone. "markdown": with the marks of `@nibloft/shared/comment-format`.
     body: text("body").notNull(),
+    format: text("format", { enum: ["plain", "markdown"] }).notNull().default("plain"),
     editedAt: integer("edited_at", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
     // When it last changed (ms), stamped by SQLite triggers (migration 0035). The iPad's comment targets use it.
     syncClock: integer("sync_clock").notNull().default(0),
   },
   (t) => [index("comments_thread_idx").on(t.threadId)],
+);
+
+/** The pages that comments link to, for their backlinks. A target may be gone. */
+export const commentLinks = sqliteTable(
+  "comment_links",
+  {
+    commentId: text("comment_id")
+      .notNull()
+      .references(() => comments.id, { onDelete: "cascade" }),
+    targetId: text("target_id").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.commentId, t.targetId] }), index("comment_links_target_idx").on(t.targetId)],
 );
 
 /** Someone was mentioned in a comment, or a thread they take part in got a reply. */

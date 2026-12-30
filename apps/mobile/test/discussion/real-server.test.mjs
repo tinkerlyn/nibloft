@@ -8,6 +8,7 @@ import { Client, inviteUser } from "../../../server/test/helpers.ts";
 import { ConnectionClient, mobileApiPrefix } from "../../src/connection/client";
 import { ConnectionError } from "../../src/connection/errors";
 import { commentParts, editDraftBody, projectDiscussion, queueDiscussion, seedEditDraft } from "../../src/discussion/model";
+import { deviceComment } from "../../src/reuse/personal";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine } from "../../src/sync";
 import { connectionTransport } from "../../src/sync/wire";
@@ -131,11 +132,12 @@ async function fixture(role = "commenter", { legacyDiscovery = false } = {}) {
 
   async function converged() {
     const web = json(await member.get("/api/pages/" + page + "/comments")).threads;
+    const sent = web.map((thread) => ({ ...thread, comments: thread.comments.map(deviceComment) }));
     const mobile = (await engine.readDiscussion(page)).threads.map(({ target: _target, comments, ...value }) => ({
       ...value,
       comments: comments.map(({ target: _revision, ...comment }) => comment),
     }));
-    expect(mobile.toSorted((a, b) => a.id.localeCompare(b.id))).toEqual(web.toSorted((a, b) => a.id.localeCompare(b.id)));
+    expect(mobile.toSorted((a, b) => a.id.localeCompare(b.id))).toEqual(sent.toSorted((a, b) => a.id.localeCompare(b.id)));
     return web.find(({ id }) => id === thread.id);
   }
 
@@ -347,6 +349,25 @@ it("keeps new comment controls disabled when the descriptor omits comment writes
   const resolved = await f.converged();
   expect(resolved.comments.at(-1).body).toBe("Existing command");
   expect(resolved.resolvedAt).toBeTruthy();
+});
+
+it("shows a formatted comment from the browser as its text, and keeps its formatting when it is edited on the iPad", async () => {
+  const f = await fixture();
+  const body = "**Look** at `this`:\n\n- one";
+  const { thread } = json(await f.member.post("/api/pages/" + f.page + "/comments", { body, format: "markdown" }));
+  await f.engine.refreshDiscussion(f.page);
+  await f.converged();
+  const [{ id: commentId, ...shown }] = (await f.project()).threads.find(({ id }) => id === thread.id).comments;
+  expect(shown).toMatchObject({ body, format: "markdown" });
+  await f.queue({ type: "comment.edit", commentId, body: body + "\n- two" }, thread.id);
+  await f.queue({ type: "comment.reply", body: "**as typed**" }, thread.id);
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  await f.converged();
+  const { comments } = (await f.webThreads()).find(({ id }) => id === thread.id);
+  expect(comments).toMatchObject([
+    { body: body + "\n- two", format: "markdown" },
+    { body: "**as typed**", format: "plain" },
+  ]);
 });
 
 it.each(["before", "after"])("converges when the browser edits %s the iPad edit reaches the server", async (order) => {

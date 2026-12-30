@@ -6,6 +6,7 @@ import { CHANGE_SOURCES, type CellChange } from "@nibloft/shared/row-events";
 import { taskColumns } from "@nibloft/shared/task-columns";
 import { and, eq, gte, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { canReadAs, listProperties } from "./databases.js";
+import { listComments } from "./comments.js";
 import type { Db, DbLike } from "./db/index.js";
 import { notifications, pages, users } from "./db/schema.js";
 import { announceEvent, type EventHandler, type OtherOffer, type RowOffer, type Wish } from "./event-handlers.js";
@@ -442,11 +443,14 @@ export function mayKnow(db: DbLike, userId: string, pageId: string, at: number):
 /** Of these comments, those that are still there and that this person has no mention or reply for: that notice says it already. */
 export function untoldComments(db: DbLike, userId: string, pageId: string, commentIds: string[]) {
   if (!commentIds.length) return [];
-  return db.all<{ id: string; threadId: string; authorId: string; body: string }>(sql`
-    SELECT c.id, c.thread_id AS threadId, c.author_id AS authorId, c.body
-    FROM json_each(${JSON.stringify(commentIds)}) wanted CROSS JOIN comments c ON c.id = wanted.value JOIN comment_threads th ON th.id = c.thread_id
-    WHERE th.page_id = ${pageId} AND NOT EXISTS (SELECT 1 FROM comment_notifications n WHERE n.comment_id = c.id AND n.user_id = ${userId})
-    ORDER BY c.created_at, wanted.key`);
+  const told = new Set(
+    db
+      .all<{ id: string }>(
+        sql`SELECT comment_id AS id FROM comment_notifications WHERE user_id = ${userId} AND comment_id IN (SELECT value FROM json_each(${JSON.stringify(commentIds)}))`,
+      )
+      .map(({ id }) => id),
+  );
+  return listComments(db, { userId, ids: commentIds }).flatMap((found) => (found.pageId === pageId && !told.has(found.row.id) ? [found.row] : []));
 }
 
 /** The rows of an import that are still there and still this person's. */

@@ -112,7 +112,7 @@ leave controls, focus cues and text contrast to the user's theme. Keep the actua
 | `POST /api/pages/:id/restore` | Takes it out of the trash. File originals must still be stored; surface clients refresh against the new generation. |
 | `POST /api/pages/:id/duplicate` | With a session, copies a page tree and its typed bodies, subject to destination creation switches. For a row use its database duplicate route. |
 | `DELETE /api/pages/:id/permanent` | With a session, purges a trashed page and its descendants. File mappings and surface bodies are removed with their pages. |
-| `GET /api/pages/:id/backlinks` | Pages that link to it. |
+| `GET /api/pages/:id/backlinks` | Pages that link to it, in their text or in a comment (`comment`). |
 | `GET /api/pages/:id/activity` | What happened to a database row, newest first, 50 entries at a time: changes, comments and edits of its text, as far as you may see them. `?filter=changes` or `comments` for one kind (`all` otherwise), and `?cursor=` with the `next` of the answer before for older ones; `next` is `null` at the end. `404` for pages that are no rows. |
 | `GET /api/pages/:id/links` | With a session, the pages its text links to: `{ "pages": [ … ], "unavailable": [ …ids ] }`. `unavailable` are those you can't read and those that are gone. |
 | `GET /api/pages/all` | Every page and database you can read, with its space, `path`, author and dates. |
@@ -600,17 +600,26 @@ Choose a valid destination and resend the same note. `/api/inbox/target` remains
 
 ## Comments
 
-Threads of comments on a page (not on databases), about a passage or the whole page. A comment's `body` is plain
+Threads of comments on a page (not on databases), about a passage or the whole page. A comment's `body` is
 text where `<@userId>` mentions someone (ids from `GET /api/users`). Reading needs access to the page; writing needs
 at least the "commenter" role.
+
+A comment has a `format`. With `"plain"`, which is what you get when you send none, the body is shown as it stands. With
+`"markdown"` a small part of Markdown in it is formatting: `**bold**`, `*italic*`, `` `code` ``, `[words](address)`, web
+addresses, `- ` and `1. ` lists, `> ` quotes and blocks of code between ` ``` `; a new line is a new line, and `\` before
+a punctuation mark makes it an ordinary one. All else, HTML and pictures too, is text. A link to a page of this server is
+stored as `[@](/page/<id>)`, whatever words you send with it: `GET /api/pages/:id/comments/links` says what each person may
+see of those pages, as `GET /api/pages/:id/links` does for the text of a page. The page linked to lists the comment's page
+among its backlinks, with `comment: { "threadId" }`.
 
 | Request | What it does |
 | --- | --- |
 | `GET /api/pages/:id/comments` | The page's threads, open ones first, each with its `comments`. |
-| `POST /api/pages/:id/comments` | Starts a thread: `{ "body" }` on the whole page. (Document editor selections also send an `anchor`. File, Notebook and Whiteboard allow whole-page threads.) |
-| `POST /api/comments/threads/:id/replies` | Answers a thread: `{ "body" }`. Answering a resolved thread opens it again. |
+| `GET /api/pages/:id/comments/links` | The pages that its comments link to, as far as you may see them: `pages`, `items` (key and status) and the ids that are `unavailable`. `?ids=` asks for up to 50 of them. |
+| `POST /api/pages/:id/comments` | Starts a thread: `{ "body", "format"? }` on the whole page. (Document editor selections also send an `anchor`. File, Notebook and Whiteboard allow whole-page threads.) |
+| `POST /api/comments/threads/:id/replies` | Answers a thread: `{ "body", "format"? }`. Answering a resolved thread opens it again. |
 | `POST /api/comments/threads/:id/resolve` | `{ "resolved": true }` or `false`. |
-| `PATCH /api/comments/:id` | Changes your comment: `{ "body" }`. |
+| `PATCH /api/comments/:id` | Changes your comment: `{ "body", "format"? }`. Without `format` it keeps the one it has. |
 | `DELETE /api/comments/:id` | Deletes your comment; the last one of a thread deletes the thread. |
 
 People mentioned, and the others taking part in a thread when it gets a reply, receive a notification (in the

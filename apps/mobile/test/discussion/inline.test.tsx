@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { DiscussionPanel } from "../../src/discussion/DiscussionPanel";
 import { askForThread } from "../../src/discussion/asked";
 import { tIn } from "../../src/reuse/i18n";
+import { CatalogPagesContext } from "../../src/document/linkedPages";
 import { nativeRoot, type Element } from "../database/native-tree";
 
 const ui = vi.hoisted(() => ({ engine: undefined as unknown, passage: vi.fn(), focus: vi.fn(), scrollToIndex: vi.fn(), online: true }));
@@ -57,7 +58,7 @@ vi.mock("../../modules/popover", async () => ({ NativeMenuButton: (await import(
 vi.mock("../../src/account/preferences/AccountProvider", async () => {
   const { tIn } = await import("../../src/reuse/i18n");
   const presentation = { t: tIn.bind(null, "en"), locale: "en", scheme: "light", dateOrder: null };
-  return { useAccountPresentation: () => presentation };
+  return { useAccountPresentation: () => presentation, useAccountPreferences: () => ({}) };
 });
 const identity = { issuer: "https://example.test", instanceId: "a".repeat(32), userId: "ada" };
 vi.mock("../../src/connection", () => {
@@ -81,6 +82,8 @@ const thread = (id: string, extra: object = {}) => ({
   ...extra,
 });
 
+const PLANS = "0b4f1c1e-0000-4000-8000-000000000001";
+const pages = new Map([[PLANS, { title: "Plans" }]]);
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0)) await close();
@@ -110,7 +113,11 @@ async function mount({ canComment = true, online = true, inline = true, more = [
   cleanup.push(tree.unmount);
   const all = () => tree.container.all();
   const show = async () => {
-    await tree.render(<DiscussionPanel account={identity} pageId="item" inline={inline} onWriting={onWriting} />);
+    await tree.render(
+      <CatalogPagesContext.Provider value={pages}>
+        <DiscussionPanel account={identity} pageId="item" inline={inline} onWriting={onWriting} />
+      </CatalogPagesContext.Provider>,
+    );
     await vi.waitFor(() => act(async () => expect(all().some(({ text }) => text === "About roof")).toBe(true)));
   };
   await show();
@@ -125,6 +132,14 @@ it("is as long as its comments, without a list or a heading of its own, and offe
   expect(f.all().filter(({ text, kind }) => kind === "Text" && text.startsWith("About")).map(({ text }) => text)).toEqual(["About roof", "About page"]);
   expect(f.input()).toBeUndefined();
   expect(f.onWriting).not.toHaveBeenCalled();
+});
+
+it("shows a link to a page by its title, not by its address, when a comment has formatting", async () => {
+  const [comment] = thread("look").comments;
+  const f = await mount({ more: [thread("look", { comments: [{ ...comment, body: `**See** [@](/page/${PLANS})`, format: "markdown" }] })] });
+  expect(f.all().some(({ text }) => text === "See Plans")).toBe(true);
+  expect(f.all().some(({ props }) => String(props.accessibilityLabel).endsWith("See Plans"))).toBe(true);
+  expect(f.all().some(({ text }) => text.includes("/page/"))).toBe(false);
 });
 
 it.each([true, false])("writes an answer at its thread, and says while it is written (online: %s)", async (online) => {

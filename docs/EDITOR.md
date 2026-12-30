@@ -258,6 +258,20 @@ kept up to date everywhere. Editing it in any page changes it in all of them, li
 - The import from other tools keeps synced blocks synced: the original and its copies become one synced block. A copy
   whose original was left out of the import becomes the original.
 
+## Comments
+
+Comment on a passage or on the whole page; people with the role *Can comment* can, too. Type "@" to mention somebody,
+who is told, or to link to a page or an item. The key of an item, such as `WEB-12`, becomes a link as well, with the item's
+title and status, and the item lists the page under its backlinks. Whoever can't read the page linked to sees only that
+there is a link.
+
+Comments can have **bold** and *italic* text, lists, quotes, links, code and blocks of code: with the buttons under the
+field, the usual shortcuts, or by typing the signs of Markdown (`**bold**`, `- ` for a list, `> ` for a quote, ` ``` `
+for a block of code). After you paste several lines, such as an error message, a button makes them a block of code.
+**Enter** sends the comment, and in a list, a quote or code it goes on there; **Shift+Enter** starts a new line and
+**Ctrl+Enter** (⌘Enter) sends from anywhere. Comments from before stay as they were written. Notifications and e-mails
+show a comment's text without its formatting.
+
 ## Command palette (Ctrl+K)
 
 **Ctrl+K** (⌘K on a Mac), or *Search* in the sidebar, opens one box for both finding pages and doing things.

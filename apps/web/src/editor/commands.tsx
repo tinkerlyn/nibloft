@@ -612,7 +612,7 @@ function pageItem(page: PageSummary | SearchResult, hint = "") {
 }
 
 /** Only take rows from a fresh permission-checked search, never from a cached database or share. */
-export function mentionRowItems(ctx: CommandContext) {
+export function mentionRowItems(ctx: Pick<CommandContext, "pageId">) {
   return async ({ query, signal }: { query: string; signal: AbortSignal }) => {
     const q = query.trim();
     const normalized = norm(q);
@@ -639,15 +639,34 @@ export function mentionRowItems(ctx: CommandContext) {
   };
 }
 
+const mentionPageItems = (ctx: Pick<CommandContext, "pageId" | "linkablePages">, q: string) =>
+  ctx
+    .linkablePages()
+    .filter((p) => p.kind !== "row" && p.id !== ctx.pageId && norm(pageTitle(p.title)).includes(q))
+    .slice(0, 12)
+    .map((p) => pageItem(p));
+
+const mentionPeopleItems = (ctx: Pick<CommandContext, "people" | "userId">, q: string) =>
+  ctx
+    .people()
+    .filter((u) => norm(u.name).includes(q) || norm(u.email).startsWith(q))
+    .slice(0, q ? 5 : 3)
+    .map((u) =>
+      item(u.name, t("editor.people"), <Avatar name={u.name} url={u.avatarUrl} size={18} />, (e, r) =>
+        e.chain().focus().deleteRange(r).insertUserMention({ userId: u.id, name: u.name, by: ctx.userId }).run(),
+      ),
+    );
+
+/** "@" in a comment: people and pages. It takes no dates, and nobody by their group. */
+export const commentMentionItems =
+  (ctx: Pick<CommandContext, "pageId" | "linkablePages" | "people" | "userId">) =>
+  ({ query }: { query: string }) => [...mentionPeopleItems(ctx, norm(query)), ...mentionPageItems(ctx, norm(query))];
+
 /** "@": pages to link to, and dates written in words ("@tomorrow 9am", "@rappel vendredi"). */
 export function mentionItems(ctx: CommandContext) {
   return ({ query }: { query: string }) => {
     const q = norm(query);
-    const pages = ctx
-      .linkablePages()
-      .filter((p) => p.kind !== "row" && p.id !== ctx.pageId && norm(pageTitle(p.title)).includes(q))
-      .slice(0, 12)
-      .map((p) => pageItem(p));
+    const pages = mentionPageItems(ctx, q);
     const date = (text: string) => {
       const found = parseNaturalDate(text, new Date(), currentDateOrder());
       if (!found) return [];
@@ -663,15 +682,7 @@ export function mentionItems(ctx: CommandContext) {
         ),
       ];
     };
-    const people = ctx
-      .people()
-      .filter((u) => norm(u.name).includes(q) || norm(u.email).startsWith(q))
-      .slice(0, q ? 5 : 3)
-      .map((u) =>
-        item(u.name, t("editor.people"), <Avatar name={u.name} url={u.avatarUrl} size={18} />, (e, r) =>
-          e.chain().focus().deleteRange(r).insertUserMention({ userId: u.id, name: u.name, by: ctx.userId }).run(),
-        ),
-      );
+    const people = mentionPeopleItems(ctx, q);
     const groups = (ctx.groups?.() ?? [])
       .filter((g) => norm(g.name).includes(q))
       .slice(0, q ? 3 : 2)

@@ -7,7 +7,7 @@ import { LINK_LOOKUP_MAX, type KeyedItem } from "@nibloft/shared";
 import { NOT_AN_EDIT } from "./blockAttrs";
 
 /** A key of an item, written in a text. */
-interface WrittenKey {
+export interface WrittenKey {
   key: string;
   from: number;
   to: number;
@@ -17,7 +17,7 @@ interface WrittenKey {
 const WRITTEN = /(?<![^\s([{"'«„“‘‚‹¿¡—–])[A-Za-z][A-Za-z0-9]{0,9}-[1-9]\d{0,15}(?=$|[\s.,;:!?…)\]}"'»”“’›—–])/g;
 
 /** The keys in a block of text, as far as they can be links. "covid-19" and the like, all in small letters, are words. */
-function keysIn(block: PMNode, start: number): WrittenKey[] {
+export function keysIn(block: PMNode, start: number): WrittenKey[] {
   if (!block.isTextblock || block.type.spec.code || !block.type.schema.nodes.pageLink) return [];
   // One character for each position, so that places in the text are places in the document.
   const text = block.textBetween(0, block.content.size, undefined, "\ufffc");
@@ -172,7 +172,7 @@ export const KeyLinks = Extension.create<KeyLinkOptions, KeyLinkStorage>({
 const undoOf = (editor: Editor): UndoManager | undefined => yUndoPluginKey.getState(editor.state)?.undoManager;
 
 /** Changing the text while a word is being composed (accents, phone keyboards) would interrupt it. */
-function whenComposed(editor: Editor, run: () => void) {
+export function whenComposed(editor: Editor, run: () => void) {
   if (editor.isDestroyed) return;
   if (!editor.view.composing) return run();
   editor.view.dom.addEventListener("compositionend", () => setTimeout(() => whenComposed(editor, run), 50), { once: true });
@@ -232,7 +232,7 @@ function keepAsText(state: EditorState, storage: KeyLinkStorage, keys: string[])
 }
 
 /** Right after a link: at its end, after the one character that made it a link, or at the start of the block begun after it. */
-function afterLink({ selection, doc }: EditorState): boolean {
+export function afterLink({ selection, doc }: EditorState): boolean {
   if (!selection.empty) return false;
   const { $from } = selection;
   const isLink = (node: PMNode | null | undefined) => node?.type.name === "pageLink";

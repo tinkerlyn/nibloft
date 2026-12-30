@@ -1,5 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import { t, type MobileCommandOutcome, type MobileCommandTarget, type MobilePersonalCommand } from "@nibloft/shared";
+import { commentToStore } from "../../comments.js";
 import type { DbLike } from "../../db/index.js";
 import { commentThreads } from "../../db/schema.js";
 import { HttpError } from "../../http.js";
@@ -88,14 +89,14 @@ export function recheckCommentWrite(
   if (command.type === "comment.edit") return { ...outcome, target: withBody(outcome.target, command.payload.body) };
 }
 
-export function applyCommentWrite(ctx: CommandContext, command: Write) {
+export function applyCommentWrite(ctx: CommandContext, command: Write, appUrl: string) {
   const { tx, actor, revisions, payloadHash } = ctx;
   const previous = receipt(tx, actor.userId, command.id);
   if (previous) {
     return revisions.reissue(replayTarget(tx, actor.userId, command, verifyReceipt(previous, payloadHash)));
   }
 
-  const { threadId, commentId, pageId, target } = writeComment(ctx, command);
+  const { threadId, commentId, pageId, target } = writeComment(ctx, command, appUrl);
   const saved = command.type === "comment.edit" ? withBody(target, null) : target;
   tx.run(sql`
     INSERT INTO mobile_personal_replies (user_id, command_id, thread_id, comment_id, input_hash, issued_at, receipt)
@@ -104,7 +105,7 @@ export function applyCommentWrite(ctx: CommandContext, command: Write) {
   return target;
 }
 
-function writeComment(ctx: CommandContext, command: Write): Applied {
+function writeComment(ctx: CommandContext, command: Write, appUrl: string): Applied {
   const { tx, actor, revisions, now } = ctx;
   const { id } = command.payload;
   if (command.type !== "comment.edit" && Object.keys(command.base).length) throw invalidCommand();
@@ -119,7 +120,7 @@ function writeComment(ctx: CommandContext, command: Write): Applied {
     if (retired || tx.select({ id: commentThreads.id }).from(commentThreads).where(eq(commentThreads.id, id)).get() || findComment(tx, commentId)) {
       throw invalidCommand();
     }
-    const { notifications } = startCommentThread(tx, pageId, actor.userId, { body }, id, commentId);
+    const { notifications } = startCommentThread(tx, pageId, actor.userId, { body, format: "plain" }, id, commentId);
     const deliveries = [...notifications];
     if (deliveries.length) enqueueEffect(tx, actor, command.id, { type: "personal_comment", deliveries });
     return { threadId: id, commentId, pageId, target: threadState(tx, revisions, commentThread(tx, id), commentId).snapshot() };
@@ -133,7 +134,9 @@ function writeComment(ctx: CommandContext, command: Write): Applied {
   }
 
   const stamp = comparePersonal(ctx, command, commentState(tx, revisions, comment), "body", { requireFresh: true });
-  const deliveries = [...editComment(tx, comment, command.payload.body, new Date(now))];
+  // It keeps its format: who edits one with marks on the iPad has them in the text.
+  const input = commentToStore({ body: command.payload.body, format: comment.format }, appUrl);
+  const deliveries = [...editComment(tx, comment, input, new Date(now))];
   if (deliveries.length) enqueueEffect(tx, actor, command.id, { type: "personal_comment", deliveries });
   const updated = findComment(tx, id)!;
   stamp(thread.pageId, commentState(tx, revisions, updated));

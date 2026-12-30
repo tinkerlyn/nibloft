@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, Link2 } from "lucide-react";
+import { ChevronRight, Link2, MessageSquare } from "lucide-react";
 import { t } from "@nibloft/shared";
 import { backlinksQuery } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
@@ -32,14 +32,19 @@ export function Backlinks({ pageId, compact = false, empty = false }: { pageId: 
         <ul className="mt-2 space-y-1">
           {links.data.map((p) => (
             <li key={p.id}>
-              <Link to={`/page/${p.id}`} className="block rounded px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800">
+              <Link to={`/page/${p.id}${p.comment ? `?comment=${p.comment.threadId}` : ""}`} className="block rounded px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800">
                 <span className="flex items-center gap-2 text-sm font-medium">
                   <span className="w-5 shrink-0 text-center">
                     <PageGlyph icon={p.icon} kind={p.kind} pageType={p.pageType} size={16} fallback="📄" />
                   </span>
                   <span className="truncate">{pageTitle(p.title)}</span>
                 </span>
-                {p.excerpt && <span className="ml-7 block truncate text-xs text-neutral-500">{p.excerpt}</span>}
+                {p.excerpt && (
+                  <span className="ml-7 block truncate text-xs text-neutral-500">
+                    {p.comment && <MessageSquare size={11} role="img" aria-label={t("backlinks.inComment")} className="mr-1 inline align-[-0.1em]" />}
+                    {p.excerpt}
+                  </span>
+                )}
               </Link>
             </li>
           ))}
