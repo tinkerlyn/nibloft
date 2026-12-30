@@ -60,7 +60,7 @@ export function useRowPage(databaseId: string | null, rowId: string, { locked = 
   const certain = (section: PresentationSection): boolean | undefined => {
     if (view === "hidden" && (section.kind === "properties" || section.kind === "links")) return false;
     if ("when" in section && section.when) return undefined;
-    if (section.kind === "text" || section.kind === "comments" || section.kind === "backlinks") return true;
+    if (section.kind === "text" || section.kind === "comments" || section.kind === "backlinks" || section.kind === "activity") return true;
     const always =
       view === "all" && isPropertiesSection(section) && section.items.some(({ propertyId, show }) => show === "always" && !conditionOf(document!, propertyId));
     return always || undefined;

@@ -82,8 +82,8 @@ it("writes an access column in one place, and what follows from it nowhere", () 
     "src/access-columns.ts": 7,
     "src/db/row-scopes.ts": 6,
     "src/db/schema.ts": 3,
-    // Reads which database the projects of one are in (`databaseAccess`).
-    "src/permissions.ts": 1,
+    // Reads which database the projects of one are in (`databaseAccess`), and which column it is (`accessColumnOf`).
+    "src/permissions.ts": 2,
   });
   expect(Object.keys(uses(/row_scopes|rowScopes|row_scope_past|rowScopePast|row_scope_source/gi)).sort()).toEqual([
     "src/access-columns.ts",

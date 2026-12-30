@@ -134,7 +134,7 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["GET PATCH DELETE", /^\/api\/pages\/(?!shared$)[^/]+$/],
   ["GET PUT POST", /^\/api\/pages\/[^/]+\/content$/],
   ["POST", /^\/api\/pages\/[^/]+\/(move|restore|apply-template)$/],
-  ["GET", /^\/api\/pages\/[^/]+\/(body|backlinks|history(\/[^/]+)?)$/],
+  ["GET", /^\/api\/pages\/[^/]+\/(activity|body|backlinks|history(\/[^/]+)?)$/],
   ["GET POST", /^\/api\/pages\/[^/]+\/comments$/],
   ["POST", /^\/api\/comments\/threads\/[^/]+\/(replies|resolve)$/],
   // A comment by its id; "notifications" (the user's own, from every space) stays out of a token's reach.

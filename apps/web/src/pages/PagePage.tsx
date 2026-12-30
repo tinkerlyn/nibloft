@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { flushSync } from "react-dom";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { headerOf } from "@nibloft/shared/page-arrangement";
+import { headerOf, layoutSections } from "@nibloft/shared/page-arrangement";
 import {
   Columns2,
   Copy,
@@ -36,6 +36,8 @@ import {
   type PropertiesView,
 } from "@nibloft/shared";
 import { api, ApiError, isOfflineError } from "../lib/api";
+import { activityQuery } from "../lib/activity";
+import { activityList } from "../lib/screens";
 import { surfaceStreamConnected } from "../lib/live";
 import { useVisit } from "../lib/visit";
 import { subscribeAuthorizationFence } from "../lib/offline-authorization";
@@ -59,6 +61,7 @@ import { hasTypedBody } from "../page-types/type";
 import { Button } from "../components/ui";
 import { EditedAt } from "../components/EditedAt";
 import { HistoryDialog, PrintDialog, ShareDialog, TemplateGallery } from "../components/LateDialogs";
+import { Activity } from "../components/Activity";
 import { Backlinks } from "../components/Backlinks";
 import { IconPicker } from "../components/IconPicker";
 import { documentLayout, hasSideColumn, LayoutSlots, type LayoutPart } from "../components/LayoutSlots";
@@ -326,6 +329,12 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
   useEffect(() => {
     if (allTabs) void qc.prefetchQuery(backlinksQuery(page.id));
   }, [allTabs, qc, page.id]);
+  const printedActivity = printing && !page.template && layoutSections(layout).some(({ kind }) => kind === "activity") ? databaseId : null;
+  useEffect(() => {
+    if (!printedActivity) return;
+    void activityList.preload();
+    void qc.prefetchInfiniteQuery(activityQuery(page.id, printedActivity));
+  }, [printedActivity, qc, page.id]);
   const drafts = useRef<CommentDrafts>(null);
   drafts.current ??= new Map();
   // The comments stand in the page too: what is picked there shows in the text beside them.
@@ -483,6 +492,11 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
                   const own = column === "side" || !text;
                   return <Backlinks pageId={page.id} compact={own} empty={own} />;
                 },
+            // Of a template there is none.
+            activity:
+              databaseId && !page.template
+                ? (_, { column, text }) => <Activity pageId={page.id} databaseId={databaseId} whole={column === "side" || !text} />
+                : undefined,
             comments: () => (
               <CommentDraftsContext.Provider value={drafts.current}>
                 {/* The page isn't rearranged while somebody writes here. */}

@@ -255,11 +255,11 @@ test("a layout made for the properties alone has the other sections at their usu
     );
   };
   const first = [section("a", ["kind"]), section("b", [])];
-  assert.deepEqual(kinds(layout("l", first)), [["a,b,(links),(text),(backlinks)", ""]]);
-  assert.deepEqual(kinds(layout("l", first, undefined, [plain("links")])), [["a,b,(text),(backlinks)", "(links)"]]);
-  assert.deepEqual(kinds(layout("l", [])), [["properties,(links),(text),(backlinks)", ""]]);
+  assert.deepEqual(kinds(layout("l", first)), [["a,b,(links),(text),(backlinks),(activity)", ""]]);
+  assert.deepEqual(kinds(layout("l", first, undefined, [plain("links")])), [["a,b,(text),(backlinks),(activity)", "(links)"]]);
+  assert.deepEqual(kinds(layout("l", [])), [["properties,(links),(text),(backlinks),(activity)", ""]]);
   // An id that is taken gives way.
-  assert.deepEqual(kinds(layout("l", [section("text", [])])), [["text,(links),(text),(backlinks)", ""]]);
+  assert.deepEqual(kinds(layout("l", [section("text", [])])), [["text,(links),(text),(backlinks),(activity)", ""]]);
   // One that names the text says what is on the page. Only what no section lists still needs a place: with the text.
   assert.deepEqual(kinds(layout("l", [section("a", []), plain("text")])), [["a,(text)", ""]]);
   const tabs = [

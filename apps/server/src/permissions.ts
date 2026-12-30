@@ -542,6 +542,10 @@ const historyQuery = `
       WHERE p.scope_row_id IN (SELECT id FROM mine))
   SELECT min(since) FROM run`;
 
+/** The column by which a database's rows are read by those who have only a project of theirs. Null: it has none. */
+export const accessColumnOf = (db: DbLike, databaseId: string) =>
+  kept<[string], string>(db, "SELECT property_id FROM access_columns WHERE database_id = ?").pluck().get(databaseId) ?? null;
+
 /** Live titles for a reader, with unreadable and missing targets omitted. */
 export function readablePageTitles(db: DbLike, userId: string, ids: Iterable<string>): Map<string, string> {
   const chains = getPageChains(db, ids);

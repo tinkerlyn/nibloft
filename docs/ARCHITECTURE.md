@@ -229,8 +229,10 @@ it means for a row is worked out by `arrangePage` in the shared package, for the
 
 Every change of a row is written down in `row_changes`: who, when, by which way, and each cell before and after (of long
 texts only the length). Whoever starts a write wraps it in `recordChanges` (`row-changes.ts`) and says who does it and
-by what (`change-context.ts`); triggers catch what was not announced. Nobody is shown it yet. It is read only through
-`row-change-log.ts`, which checks access to each row. If something wants to react to the change, an event is written with
+by what (`change-context.ts`); triggers catch what was not announced. It is read only through
+`row-change-log.ts`, which checks access to each row, and `activity.ts`, which makes the activity list of a row for one reader:
+with the comments and the edits of the text, without anything they may not see. The sentences are in the shared package
+(`activity.ts`), for the web and later the iPad. If something wants to react to the change, an event is written with
 it: see [Work that runs by itself](#work-that-runs-by-itself).
 
 Keys per project, page layouts, events and rights on single rows are being added in many steps. The formats those steps

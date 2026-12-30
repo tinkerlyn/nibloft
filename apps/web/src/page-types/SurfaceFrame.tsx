@@ -25,6 +25,7 @@ import {
 import { atLeast, canEditPageTitle, t, type PageDetail } from "@nibloft/shared";
 import { CommentDraftsContext, CommentsPanel, type CommentDrafts } from "../comments/CommentsPanel";
 import { useComments } from "../comments/queries";
+import { Activity } from "../components/Activity";
 import { Backlinks } from "../components/Backlinks";
 import { FavoriteButton } from "../components/FavoriteButton";
 import { IconPicker } from "../components/IconPicker";
@@ -457,6 +458,14 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
               <Backlinks pageId={page.id} compact empty={!text} />
             </div>
           ),
+          activity:
+            databaseId && !page.template
+              ? (_, { text }) => (
+                  <div className={text ? "" : detailsColumn}>
+                    <Activity pageId={page.id} databaseId={databaseId} whole={!text} />
+                  </div>
+                )
+              : undefined,
           comments: (_, { text }) => (
             <CommentDraftsContext.Provider value={drafts.current}>
               <div className={text ? "pt-2" : detailsColumn} {...row.watch("comments", false)}>

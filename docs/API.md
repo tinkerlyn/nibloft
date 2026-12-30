@@ -113,6 +113,7 @@ leave controls, focus cues and text contrast to the user's theme. Keep the actua
 | `POST /api/pages/:id/duplicate` | With a session, copies a page tree and its typed bodies, subject to destination creation switches. For a row use its database duplicate route. |
 | `DELETE /api/pages/:id/permanent` | With a session, purges a trashed page and its descendants. File mappings and surface bodies are removed with their pages. |
 | `GET /api/pages/:id/backlinks` | Pages that link to it. |
+| `GET /api/pages/:id/activity` | What happened to a database row, newest first, 50 entries at a time: changes, comments and edits of its text, as far as you may see them. `?filter=changes` or `comments` for one kind (`all` otherwise), and `?cursor=` with the `next` of the answer before for older ones; `next` is `null` at the end. `404` for pages that are no rows. |
 | `GET /api/pages/:id/links` | With a session, the pages its text links to: `{ "pages": [ … ], "unavailable": [ …ids ] }`. `unavailable` are those you can't read and those that are gone. |
 | `GET /api/pages/all` | Every page and database you can read, with its space, `path`, author and dates. |
 | `GET /api/pages/graph` | The same pages as `nodes`, and `links` between them: `child` (a subpage) or `link` (a link or mention in the content). `404` when the administrator switched the graph off. |

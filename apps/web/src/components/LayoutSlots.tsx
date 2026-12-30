@@ -35,11 +35,11 @@ const standard = (...kinds: SingleKind[]): PresentationLayout => ({
   ],
 });
 /** How a page is arranged unless it was given a layout. The comments of a document are in a panel beside it. */
-export const STANDARD_DOCUMENT = standard("links", "text", "backlinks");
+export const STANDARD_DOCUMENT = standard("links", "text", "backlinks", "activity");
 /** The same for a page whose body fills the window. It has no panel. */
-export const STANDARD_SURFACE = standard("links", "backlinks", "comments", "text");
+export const STANDARD_SURFACE = standard("links", "backlinks", "comments", "activity", "text");
 
-const DRAWN: ReadonlySet<string> = new Set(["text", "comments", "backlinks"] satisfies SingleKind[]);
+const DRAWN: ReadonlySet<string> = new Set(["text", "comments", "backlinks", "activity"] satisfies SingleKind[]);
 /**
  * Whether the pages draw a section, one that isn't of the row's columns (properties, links). A tab with nothing but others isn't
  * offered. Who gives the pages a part for one more kind (`LayoutParts`) adds it here.

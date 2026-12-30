@@ -130,7 +130,13 @@ export const sectionDetails = (document: PresentationDocument, section: Properti
   [conditionText(section.when, names, t), section.folded && t("arrange.startsFolded"), ...placeDetails(document, section.id, t)].filter(Boolean).join(" · ");
 
 const ICONS = { above: "arrange.iconAbove", beside: "arrange.iconBeside", none: "arrange.iconNone" } as const;
-const KINDS = { text: "arrange.text", links: "links.title", comments: "comments.title", backlinks: "arrange.backlinks" } as const;
+const KINDS = {
+  text: "arrange.text",
+  links: "links.title",
+  comments: "comments.title",
+  backlinks: "arrange.backlinks",
+  activity: "arrange.activity",
+} as const;
 /** What differs from the standard page in the header, the tabs and the place of what isn't properties, which only the web can change: a line for each. */
 export function headerLines(document: PresentationDocument, properties: readonly Column[], t: Translate): string[] {
   const { icon, cover } = arrangedHeader(document);

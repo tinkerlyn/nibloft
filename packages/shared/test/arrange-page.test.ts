@@ -390,7 +390,7 @@ test("tabs are added, named, ordered and deleted, and nothing leaves the page wi
     addSingle(document, () => "x", "text", { tab: "one", column: "main" }),
     document,
   );
-  assert.deepEqual(missingKinds(document), ["links", "backlinks"]);
+  assert.deepEqual(missingKinds(document), ["links", "backlinks", "activity"]);
   // To the one before it; the first one's to the next.
   assert.deepEqual(places(deleteTab(document, "two")), ["one: a,text|comments", "three: |"]);
   assert.deepEqual(places(deleteTab(document, "one")), ["two: text,a|comments", "three: |"]);
@@ -408,10 +408,10 @@ test("the editor of the whole page starts with every section of it", () => {
     completeDocument(document, ids()).layouts.map(({ tabs }) =>
       tabs.map(({ main, side }) => [main, side].map((sections) => sections.map(({ kind }) => kind).join())),
     );
-  const standard = [[["properties,links,text,backlinks", ""]]];
+  const standard = [[["properties,links,text,backlinks,activity", ""]]];
   assert.deepEqual(kinds(startDocument(properties, ids())), standard);
   assert.deepEqual(kinds({ format: 1, layouts: [], properties: {} }), standard);
-  assert.deepEqual(kinds(beside(["a"], ["b"])), [[["properties,links,text,backlinks", "properties"]]]);
+  assert.deepEqual(kinds(beside(["a"], ["b"])), [[["properties,links,text,backlinks,activity", "properties"]]]);
   // One that names the text is as somebody wanted it.
   const own = tabbed(["one", [plain("text")]], ["two", [list("a")]]);
   assert.deepEqual(completeDocument(own, ids()), own);

@@ -40,7 +40,7 @@ export const PAGE_COLUMNS = ["main", "side"] as const satisfies readonly PageCol
 export type Place = { tab: string; column: PageColumn };
 
 /** The kinds of sections of which a page has one, or none, that the web's editor lists beside those with properties. One more is added here and in `LayoutSlots`. */
-export const SINGLE_KINDS = ["text", "links", "comments", "backlinks"] as const;
+export const SINGLE_KINDS = ["text", "links", "comments", "backlinks", "activity"] as const;
 export type SingleKind = (typeof SINGLE_KINDS)[number];
 export type EditedSection = PropertiesSection | (Exclude<KnownSection, { kind: "properties" | "view" | "plugin" }> & { kind: SingleKind });
 /** Whether the editor lists a section. Others stay where they are, and go along with their tab. */

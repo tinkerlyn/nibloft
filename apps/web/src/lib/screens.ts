@@ -83,6 +83,8 @@ const graph = code(() => import("../pages/GraphPage"));
 const item = code(() => import("../pages/ItemPage"));
 /** A part of the import settings, apart because its module can be off. Drawn by components/LazyPart.tsx, not a screen. */
 export const notionImport = code(() => import("../components/NotionImport"));
+/** The section "Activity" of an item (components/Activity.tsx): with it on the screen, not with the page. */
+export const activityList = code(() => import("../components/ActivityList"));
 /** Drawn by components/LateDialogs.tsx, not as screens: one that isn't there yet must not hide what is open. */
 export const dialogs = code(() => import("../dialogs"));
 const admin = code(() => Promise.all([import("../pages/AdminPage"), import("../pages/SetupAssistant")]));

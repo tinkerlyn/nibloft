@@ -849,6 +849,12 @@ export class PluginManager {
 
   // --- Accounts on other services -----------------------------------------------------------------
 
+  /** What people know a plugin by. Null: it isn't installed. */
+  nameOf(id: string): string | null {
+    const plugin = this.installed.get(id);
+    return plugin ? localized(plugin.manifest.name) : null;
+  }
+
   /** Plugins that keep an account of the user on another service, and that account. */
   userAccounts(userId: string): ConnectedAccount[] {
     if (!pluginsAllowed(this.db, pluginAccountScope(userId))) return [];

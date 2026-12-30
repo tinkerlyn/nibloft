@@ -292,18 +292,30 @@ function prepareWriter(client: Database.Database) {
     const at = Date.now();
     const operation = operationBytes(operationId);
     const by = executor && (executor.id === null ? executor.type : `${executor.type}:${executor.id}`);
-    const columns = new Map<string, { name: string; databaseId?: string; options: Map<string, string> } | null>();
+    type Column = { name: string; databaseId?: string; options: Map<string, string>; by?: "deleted" | "type"; deletedOptions: Set<string> };
+    const columns = new Map<string, Column | null>();
     const columnOf = (id: string) => {
       let column = columns.get(id);
       if (column === undefined) {
         // Of a deleted column and a deleted option too; what is there now counts first.
-        const known = [formerColumns.get(id), readColumn.get(id)].flatMap((stored) => {
+        const [former, present] = [formerColumns.get(id), readColumn.get(id)];
+        const known = [former, present].flatMap((stored) => {
           if (!stored) return [];
           const { databaseId, options = [] } = JSON.parse(stored.config) as { databaseId?: string; options?: { id: string; name: string }[] };
           return [{ name: stored.name, databaseId: stored.type === "relation" ? databaseId : undefined, options }];
         });
         const names = known.flatMap(({ options }) => options.map((option) => [option.id, option.name] as const));
-        column = known.length ? { name: known.at(-1)!.name, databaseId: known.flatMap((one) => one.databaseId ?? []).at(-1), options: new Map(names) } : null;
+        const by = former && (!present ? "deleted" : present.type !== former.type ? "type" : undefined);
+        const kept = new Set(known.at(-1)?.options.map((option) => option.id));
+        column = known.length
+          ? {
+              name: known.at(-1)!.name,
+              databaseId: known.flatMap((one) => one.databaseId ?? []).at(-1),
+              options: new Map(names),
+              by,
+              deletedOptions: new Set(by ? [] : names.flatMap(([option]) => (kept.has(option) ? [] : [option]))),
+            }
+          : null;
         columns.set(id, column);
       }
       return column;
@@ -325,12 +337,14 @@ function prepareWriter(client: Database.Database) {
       }
       const changed = new Set(change.flat());
       const kept = Object.entries(names).filter(([key]) => changed.has(key));
+      const by = column.by ?? ([before].flat().some((entry) => column.deletedOptions.has(entry as string)) ? "option" : undefined);
       return [
         ...change,
         {
           column: column.name,
           ...(kept.length ? { names: Object.fromEntries(kept) } : {}),
           ...(column.databaseId ? { databaseId: column.databaseId } : {}),
+          ...(by ? { by } : {}),
         },
       ] as CellChange;
     };

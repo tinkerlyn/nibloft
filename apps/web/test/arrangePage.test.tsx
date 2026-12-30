@@ -516,7 +516,7 @@ it("moves sections and the links into the side column and back", async () => {
   await act(applyButton(), "onClick");
   const [tab] = layoutOf().tabs;
   expect([tab!.main, tab!.side].map((sections) => sections.map(({ kind, title }) => title || kind))).toEqual([
-    ["Details", "text", "backlinks", "Plan"],
+    ["Details", "text", "backlinks", "activity", "Plan"],
     ["People", "links"],
   ]);
   expect(layoutOf().header).toBeUndefined();
@@ -543,9 +543,10 @@ it("gives the page tabs, names and orders them, and moves sections between them 
   expect(inTabs()).toEqual([]);
   await act(focused("add-tab"), "onClick");
   expect(inTabs()).toEqual([
-    ["Tab 1", "Plan,text,backlinks", ""],
+    ["Tab 1", "Plan,text,backlinks,activity", ""],
     ["Tab 2", "", ""],
   ]);
+  await click("Take “Activity” off the page");
   const second = findAll(items, having("data-tab"))[1]!.props["data-tab"] as string;
   await choose(focused("name-t"), "Report");
   await choose(focused(`name-${second}`), "Work");
@@ -575,7 +576,8 @@ it("gives the page tabs, names and orders them, and moves sections between them 
     ["Report", "Plan", "comments"],
     ["Work", "text", "backlinks"],
   ]);
-  expect(find(items, having("data-focus", "kind-side t"))).toBeUndefined();
+  // What is on the page isn't offered again.
+  expect(text(focused("kind-side t"))).toBe("Add something else…Activity");
   // The text always stays, in a main column.
   expect(hasButton(items, "Take “Text of the page” off the page")).toBe(false);
   expect(find(items, having("data-focus", "column-text"))).toBeUndefined();
