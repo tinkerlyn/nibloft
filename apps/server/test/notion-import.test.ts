@@ -1,7 +1,10 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { tIn, type DatabaseData, type DatabaseProperty } from "@nibloft/shared";
@@ -29,6 +32,7 @@ import { buildApp } from "../src/app.js";
 import { openDb } from "../src/db/index.js";
 import { fileStore, uploadsDir } from "../src/files.js";
 import { NotionClient } from "../src/notion/api.js";
+import { prepareBackupDatabase } from "../src/backup-database.js";
 import { patchPolicy, type PolicyScope } from "../src/policy.js";
 import { iconsDir } from "../src/routes/icons.js";
 import { readMemberStorage } from "../src/storage-allocations.js";
@@ -463,17 +467,19 @@ describe("Notion import", () => {
 
   describe("events of its new rows", () => {
     /** Registers a handler that wants everything, and keeps the kinds it is given by row. */
-    function watch(on = app) {
+    function watch(on = app, reach: "inside" | "outside" = "inside") {
       const kinds = new Map<string, string[]>();
       on.eventDelivery.register({
-        name: "watcher",
+        name: `watcher-${reach}`,
         label: () => "Watcher",
-        reach: "inside",
+        reach,
         rows: () => () => ({ decision: null }),
         deliver: ({ event: { pageId, kind } }) => void kinds.set(pageId!, [...(kinds.get(pageId!) ?? []), kind]),
       });
       return kinds;
     }
+    const eachCreated = (rows: string[]) => new Map(rows.map((id) => [id, ["row.created"]]));
+    const waiting = (client = app.db.$client) => client.prepare("SELECT count(*) FROM unannounced_rows").pluck().get();
     /** Runs something while the rows are being filled: all of them are there, and "Call plumber" waits for its links. */
     function whileFilling(run: () => unknown) {
       const { propertyItems } = NotionClient.prototype;
@@ -494,64 +500,179 @@ describe("Notion import", () => {
       expect((await runImport(undefined, "failed")).job.error).toBe("Stopped on purpose");
       await app.eventDelivery.idle();
       expect(rowIds()).toHaveLength(3);
-      expect(kinds).toEqual(new Map(rowIds().map((id) => [id, ["row.created"]])));
+      expect(kinds).toEqual(eachCreated(rowIds()));
+      expect(waiting()).toBe(0);
     });
 
-    /** Somebody renames one new row and puts another in the trash while the import fills them. */
-    async function changedMeanwhile() {
+    it("aren't written when nobody wants them, and nothing stays noted", async () => {
+      let noted: unknown;
+      whileFilling(() => void (noted = waiting()));
+      await runImport();
+      expect([noted, waiting()]).toEqual([3, 0]);
+      expect(app.db.$client.prepare("SELECT (SELECT count(*) FROM events) + (SELECT count(*) FROM event_deliveries)").pluck().get()).toBe(0);
+    });
+
+    it("are written once each over two imports, the second for the row that it adds", async () => {
       const kinds = watch();
-      let changed: string[] = [];
+      notion.paintComesLater(true);
+      await runImport();
+      await app.eventDelivery.idle();
+      const first = rowIds();
+      expect(first).toHaveLength(2);
+      expect(kinds).toEqual(eachCreated(first));
+      kinds.clear();
+      notion.paintComesLater(false);
+      await runImport({});
+      await app.eventDelivery.idle();
+      const paint = getPage("Buy paint").id;
+      expect(kinds.get(paint)).toEqual(["row.created"]);
+      expect(first.flatMap((id) => kinds.get(id) ?? [])).not.toContain("row.created");
+    });
+
+
+    it("come before what somebody else does to a new row while the import fills it: a new name, the trash", async () => {
+      const kinds = watch();
+      const cells: Record<string, unknown> = {};
+      app.eventDelivery.register({
+        name: "asked",
+        label: () => "Asked",
+        reach: "inside",
+        rows: () => (change) => ((cells[`${change.rowId} ${change.kind}`] ??= Object.values(change.after)), null),
+        deliver: () => undefined,
+      });
+      let [house, paint] = ["", ""];
       whileFilling(async () => {
-        changed = [getPage("House").id, getPage("Buy paint").id];
-        expect((await boris.patch(`/api/pages/${changed[0]}`, { title: "Edited by hand" })).statusCode).toBe(200);
-        expect((await boris.delete(`/api/pages/${changed[1]}`)).statusCode).toBe(200);
+        [house, paint] = [getPage("House").id, getPage("Buy paint").id];
+        expect((await boris.patch(`/api/pages/${house}`, { title: "Edited by hand" })).statusCode).toBe(200);
+        expect((await boris.delete(`/api/pages/${paint}`)).statusCode).toBe(200);
       });
       await runImport();
       await app.eventDelivery.idle();
-      return changed.map((id) => ({ record: recordOf(id), events: kinds.get(id) ?? [] }));
-    }
-    /** The server is gone while the import fills the rows. What the next one finds, and what is delivered there. */
-    async function stoppedMeanwhile() {
-      const kinds = watch();
-      let left: Buffer | undefined;
-      whileFilling(() => void (left = app.db.$client.serialize()));
-      await runImport();
-      await app.eventDelivery.idle();
+      for (const [id, second] of [
+        [house, "row.changed"],
+        [paint, "row.trashed"],
+      ] as const) {
+        expect(kinds.get(id)!.slice(0, 2)).toEqual(["row.created", second]);
+        expect(kinds.get(id)!.filter((kind) => kind === "row.created")).toHaveLength(1);
+        // The same as its record.
+        expect(kinds.get(id)).toEqual(recordOf(id));
+      }
+      // Each question has the row as it was at that moment.
+      expect(cells[`${house} row.created`]).toContain("House");
+      expect(cells[`${house} row.changed`]).toContain("Edited by hand");
       expect(kinds.size).toBe(3);
-      const dataDir = makeTestTempDir("stopped-import-");
-      fs.writeFileSync(path.join(dataDir, "nibloft.db"), left!);
-      const db = openDb(path.join(dataDir, "nibloft.db"));
-      const next = await buildApp({ db, config: { ...app.config, dataDir } });
+      expect(waiting()).toBe(0);
+    });
+
+    /** Starts a server on what another one left, with handlers from the beginning, and gives what they were told. */
+    async function nextStart<T>(dataDir: string, run: (told: { server: FastifyInstance } & Record<"inside" | "outside", Map<string, string[]>>) => Promise<T>) {
+      const server = await buildApp({ db: openDb(path.join(dataDir, "nibloft.db")), config: { ...app.config, dataDir } });
       try {
-        const after = watch(next);
-        await next.ready();
-        await next.eventDelivery.idle();
-        return { rows: rowIds(db.$client), events: after };
+        const [inside, outside] = [watch(server), watch(server, "outside")];
+        await server.ready();
+        await server.eventDelivery.idle();
+        return await run({ server, inside, outside });
       } finally {
-        await next.close();
+        await server.close();
+        server.db.$client.close();
+      }
+    }
+
+    it.each(["SIGTERM", "SIGKILL"] as const)(
+      "are written at the next start when the server was stopped in the middle (%s), once, and the next import sends the rest",
+      async (signal) => {
+        const dataDir = makeTestTempDir("stopped-import-");
+        fs.writeFileSync(path.join(dataDir, "nibloft.db"), app.db.$client.serialize());
+        // The server as it runs everywhere, in a process of its own. It reaches this computer only.
+        const offline = `import https from "node:https"; import { syncBuiltinESMExports } from "node:module";
+          https.request = () => { throw new Error("Offline"); }; syncBuiltinESMExports();`;
+        const { PATH = "", HOME = "", TMPDIR = "" } = process.env;
+        const child = spawn(process.execPath, ["--import", "tsx", "--import", `data:text/javascript,${encodeURIComponent(offline)}`, "src/index.ts"], {
+          cwd: fileURLToPath(new URL("..", import.meta.url)),
+          env: {
+            ...{ PATH, HOME, TMPDIR, HOST: "127.0.0.1", PORT: "0", DATA_DIR: dataDir, DEMO_PAGE: "false", UPDATE_CHECK: "false" },
+            ...{ APP_SECRET: app.config.appSecret, APP_URL: app.config.appUrl, NOTION_API_URL: app.config.notionApiUrl, NOTION_REQUEST_INTERVAL: "0" },
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        const exited = once(child, "exit");
+        try {
+          let output = "";
+          for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => (output += String(chunk)));
+          const address = await vi.waitFor(
+            () => {
+              const found = /Server listening at (http:\/\/127\.0\.0\.1:\d+)/.exec(output)?.[1];
+              if (!found) throw new Error(`Not listening yet: ${output}`);
+              return found;
+            },
+            { timeout: 50_000, interval: 50 },
+          );
+          const filling = notion.holdLinks();
+          const begun = await fetch(`${address}/api/import/notion`, {
+            method: "POST",
+            headers: { cookie: boris.cookie, "content-type": "application/json" },
+            body: JSON.stringify({ workspaceId: ws, token: "secret_good_token" }),
+          });
+          expect(begun.status, output).toBe(200);
+          await filling;
+          child.kill(signal);
+          expect(await exited).toEqual(signal === "SIGTERM" ? [0, null] : [null, "SIGKILL"]);
+          notion.sendLinks();
+
+          const rows = await nextStart(dataDir, async ({ server, inside, outside }) => {
+            const { $client } = server.db;
+            const rows = rowIds($client);
+            expect(rows).toHaveLength(3);
+            // An ordinary restart is no restored backup: what goes outside is told, too.
+            expect([inside, outside]).toEqual([eachCreated(rows), eachCreated(rows)]);
+            expect(waiting($client)).toBe(0);
+            return rows;
+          });
+          await nextStart(dataDir, async ({ server, inside, outside }) => {
+            expect([inside.size, outside.size]).toEqual([0, 0]);
+            const again = new Client(server);
+            again.cookie = boris.cookie;
+            await runImport({}, "done", again);
+            await server.eventDelivery.idle();
+            const { $client } = server.db;
+            expect(rowIds($client)).toEqual(rows);
+            const plumber = $client.prepare("SELECT id FROM pages WHERE title = 'Call plumber'").pluck().get() as string;
+            expect(inside.get(plumber)).toEqual(["row.changed"]);
+            expect(outside).toEqual(inside);
+            expect($client.prepare("SELECT count(*), count(DISTINCT page_id) FROM events WHERE kind = 'row.created'").raw().get()).toEqual([3, 3]);
+            // Each event was given to both handlers, once.
+            const deliveries = $client.prepare("SELECT count(*), min(state), max(state), max(attempts) FROM event_deliveries").raw().get();
+            expect(deliveries).toEqual([2 * ($client.prepare("SELECT count(*) FROM events").pluck().get() as number), "done", "done", 1]);
+          });
+        } finally {
+          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+          await exited;
+          removeTestTempDirSync(dataDir);
+        }
+      },
+    );
+
+    it("from a backup made in the middle are for what happens inside Nibloft; what goes outside is given up and listed", async () => {
+      let copy: Buffer | undefined;
+      whileFilling(() => void (copy = app.db.$client.serialize()));
+      await runImport();
+      const dataDir = makeTestTempDir("restored-import-");
+      try {
+        const file = path.join(dataDir, "nibloft.db");
+        fs.writeFileSync(file, copy!);
+        const db = openDb(file);
+        prepareBackupDatabase(db.$client);
         db.$client.close();
+        await nextStart(dataDir, async ({ server, inside, outside }) => {
+          expect(inside).toEqual(eachCreated(rowIds(server.db.$client)));
+          expect(inside.size).toBe(3);
+          expect(outside.size).toBe(0);
+          const mail = server.db.$client.prepare("SELECT state, error, count(*) FROM event_deliveries WHERE outside = 1 GROUP BY 1, 2").raw().all();
+          expect(mail).toEqual([["given_up", "restored", 3]]);
+        });
+      } finally {
         removeTestTempDirSync(dataDir);
       }
-    }
-
-    // Two known faults (docs/TRACKER_CONTRACTS.md, "Known faults of events"). The first test of each pair says that the rest
-    // is right, so that the second fails for the fault alone. Once it is cured, `it.fails` turns red: make it an `it`.
-    it("the record of a new row that somebody changes meanwhile begins with the new row", async () => {
-      for (const { record } of await changedMeanwhile()) {
-        expect(record[0]).toBe("row.created");
-        expect(record.length).toBeGreaterThan(1);
-      }
-    });
-    it.fails("FAULT: and so do its events", async () => {
-      expect((await changedMeanwhile()).map(({ events }) => events[0])).toEqual(["row.created", "row.created"]);
-    });
-
-    it("the next start finds the new rows of an import that the server's end cut off", async () => {
-      expect((await stoppedMeanwhile()).rows).toHaveLength(3);
-    });
-    it.fails("FAULT: and handlers are told of them", async () => {
-      const { rows, events } = await stoppedMeanwhile();
-      expect([...events.keys()].sort()).toEqual(rows);
     });
   });
 

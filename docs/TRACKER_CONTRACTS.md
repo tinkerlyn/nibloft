@@ -696,8 +696,9 @@ relation the other database. **Never the title of a row or the name of a person.
   noted, by whichever function, and `recordChanges` inside another one is a part of the outer one. What the server
   tidies up in other rows runs in `tidying(source, …)`.
 - *An operation of many transactions* (the Notion import, which adds all rows first and fills them later) gives each of them
-  the same context and one map, `unfinished`. A new row then has its one line all the same: filling it writes no other,
-  unless somebody changed the row in between. Handlers of events are asked about it when it is complete (`finishRows`).
+  the same context and says `unfinished`. A new row then has its one line all the same: filling it writes no other,
+  unless somebody changed the row in between. Handlers of events are asked about it when it is complete (`finishRows`);
+  until then it is in `unannounced_rows` ("New rows that aren't complete yet" below).
   A row that was there before can get more than one line, if other rows are linked to it at different moments.
 - *What cells meant* is taken from the column as it is, and from how it was before the operation. So a deleted column still
   has its name in the lines, and a deleted option too.
@@ -734,7 +735,8 @@ relation the other database. **Never the title of a row or the name of a person.
 
 - *An event only if somebody wants it.* At the end of the operation each handler is asked once per changed row, in the
   transaction: a short look at the change and its own tables, nothing outside, no code of third-party plugins. So the change
-  and its event are one transaction. *Not yet for the new rows of a Notion import*: see the known faults below.
+  and its event are one transaction. For the new rows of a Notion import, that transaction notes that handlers still have
+  to be asked: see "New rows that aren't complete yet" below.
 - `snapshot` holds the columns that handlers named, only for the row changed directly and never for the other side of
   a link.
 - `event_deliveries` has one line per event and interested handler: `state` (waiting, done, given up), `attempts`,
@@ -749,8 +751,7 @@ relation the other database. **Never the title of a row or the name of a person.
 - Ten attempts within a day (after 10 s, 1, 5 and 30 minutes, 1, 2, 4, 8 and 8 hours), then the line is given up and
   listed for administrators. A failing handler delays no other.
 - Events of one row arrive in their order; different rows don't wait for each other. So while one attempt waits for the
-  next, the later events of the same row wait too, for that handler only. *Not yet for the new rows of a Notion import*: see
-  the known faults below.
+  next, the later events of the same row wait too, for that handler only.
 - What a handler writes is an operation of its own, with the depth of its event plus one and `causeId` = `changeId`. A
   change with a depth of 5 is offered to nobody (`MAX_EVENT_DEPTH`). The server keeps count itself while a handler runs
   (`event-depth.ts`), so one that forgets to say it doesn't go on forever.
@@ -762,18 +763,25 @@ relation the other database. **Never the title of a row or the name of a person.
   plain pages, and work from outside (GitHub, P6.2). So the tables don't require a database, a row or a line of the
   record.
 
-**Known faults of events**: the new rows of a Notion import. It adds all rows first and fills them later, and asks handlers
-about a new row only when it is complete (`finishRows`). Until then only the memory of the server knows that somebody still
-has to be told. The record itself is right in both cases.
+**New rows that aren't complete yet.** The Notion import adds all rows first and fills them later, and handlers should
+hear of a new row when it has its cells. So the transaction that adds a row also puts it, with the number of its line, in
+`unannounced_rows`. Whoever takes it off that list asks the handlers in the same transaction, with the operation, source
+and person of its line. So `row.created` comes once, and before everything else about the row:
 
-- *The change and its event aren't one transaction there.* If the server stops during the import, also for an ordinary
-  restart or an update, the rows added so far are there with their lines, and no handler ever hears of them. The next import
-  fills them, which is at most a `row.changed`.
-- *The events of such a row can arrive out of order.* If somebody changes a new row while the import runs, `row.changed`
-  arrives before `row.created`. If they move it to the trash, `row.trashed` arrives and `row.created` never does.
+- *When the import is over*, also if it stops with an error (`finishRows`).
+- *When somebody else changes the row before that*: a new name, the trash. First comes `row.created`, with the row as it
+  was until then, and then their change.
+- *When the server starts* (`announceRowsLeftBehind`), for the rows of an import that its end cut off, whether by a
+  restart, an update or a crash. The server doesn't wait for this: it already answers and imports while these rows are
+  announced, and a change to one of them announces it first, as above. After a restored backup that Nibloft notices,
+  handlers inside Nibloft are asked too; what goes outside is given up and listed like other waiting deliveries.
 
-Nobody loses anything as long as no handler is registered. **The cure is a condition for registering the first handler that
-reacts to new rows** (C10.1 or C16.1). Two tests wait for it, marked `FAULT` in `test/notion-import.test.ts`.
+**A new row can therefore be incomplete.** In the last two cases `row.created` can come with a part of the cells, or none.
+The rest follows as `row.changed`: from the import that still runs, or from the next one, if somebody starts it. So a
+handler that waits for a value on a new row also has to listen to `row.changed` (C10.1, C16.1).
+
+A row that is deleted for good leaves the list with its line. The hourly cleaning leaves the lines of rows on the list
+alone (`cleanRowChanges`).
 
 **Where each source is set**
 

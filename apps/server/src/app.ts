@@ -90,6 +90,7 @@ import { builtinPluginsDir, PluginManager } from "./plugins.js";
 import { requirePluginRequestRoute, withPluginRequest } from "./plugin-policy.js";
 import { createExtractor, type Extractor } from "./extract.js";
 import { minuteLimiter, toolCall } from "./rate-limit.js";
+import { announceRowsLeftBehind } from "./row-changes.js";
 import { createNotifier, type Notifier, type PushSender } from "./reminders.js";
 import { reminderRoutes } from "./routes/reminders.js";
 import { apiTokenRoutes } from "./routes/api-tokens.js";
@@ -383,8 +384,18 @@ export async function buildApp(opts: {
   // Hands changes to what reacts to them (event-handlers.ts).
   const eventDelivery = createEventDelivery(opts.db, app.log);
   app.decorate("eventDelivery", eventDelivery);
-  app.addHook("onReady", async () => eventDelivery.start());
-  app.addHook("onClose", async () => eventDelivery.stop());
+  const closing = new AbortController();
+  let leftBehind = Promise.resolve();
+  app.addHook("onReady", async () => {
+    // Not awaited: a hook that takes over ten seconds ends the server.
+    leftBehind = announceRowsLeftBehind(opts.db, closing.signal).catch((err) => app.log.error({ err }, "Couldn't announce the rows that an import left"));
+    eventDelivery.start();
+  });
+  app.addHook("onClose", async () => {
+    closing.abort();
+    await leftBehind;
+    await eventDelivery.stop();
+  });
   // Tells open tabs when the page tree or surface changes.
   const liveEvents = createLiveEvents(opts.db, app.log);
   app.decorate("liveEvents", liveEvents);

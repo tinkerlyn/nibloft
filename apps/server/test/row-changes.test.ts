@@ -13,7 +13,7 @@ import { pages, rowChanges } from "../src/db/schema.js";
 import { beginHistoryRetentionReview } from "../src/history-retention.js";
 import { patchPolicy, workspaceScope } from "../src/policy.js";
 import { changesOfDatabase, changesOfRow, cleanRowChanges, recordedSince } from "../src/row-change-log.js";
-import { cellChange, recordChanges } from "../src/row-changes.js";
+import { announceRowsLeftBehind, cellChange, recordChanges } from "../src/row-changes.js";
 import { Client, inviteUser, makeApp, setupAdmin, usePartialDatabases } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
@@ -858,6 +858,21 @@ describe("old lines", () => {
     age(40);
     patchPolicy(app.db, workspaceScope(app.db, space), 1, { limits: { historyDays: 20 } });
     expect(await cleanRowChanges(app.db, 7, now)).toBe(0);
+  });
+
+  it("stay as long as handlers still have to hear of the row they stand for", async () => {
+    limit(30);
+    const [heard, waits] = [await add("A"), await add("B")];
+    raw().prepare("INSERT INTO unannounced_rows (change_id, row_id) SELECT id, row_id FROM row_changes WHERE row_id = ?").run(waits);
+    age(40);
+    const review = beginHistoryRetentionReview(app.db, space, borisId, { graceDays: 7 });
+    if (review.status !== "configured") throw new Error("Expected a review");
+    const kinds = (row: string) => changesOfRow(app.db, borisId, row).map(({ kind }) => kind);
+    expect(await cleanRowChanges(app.db, 7, review.eligibleAt)).toBe(1);
+    expect([kinds(heard), kinds(waits)]).toEqual([[], ["row.created"]]);
+    await announceRowsLeftBehind(app.db);
+    expect(await cleanRowChanges(app.db, 7, review.eligibleAt)).toBe(1);
+    expect(kinds(waits)).toEqual([]);
   });
 
   it("a database is recorded since it was added here, whatever its own date says", async () => {

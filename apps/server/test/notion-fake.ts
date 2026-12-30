@@ -44,6 +44,7 @@ export function fakeNotion() {
   let breakContent = false;
   let twoProjects = false;
   let paintLater = false;
+  let heldLinks: (() => void) | null = null;
   // Relations of the tasks to themselves, by column name: the other side's name if there is one, and each task's links.
   let taskLinks: Record<string, { twin?: string; links: Record<string, string[]> }> = {};
   const taskLinkSchema = () =>
@@ -372,6 +373,7 @@ export function fakeNotion() {
     if (m && breakContent) return send(400, { code: "validation_error", message: "Broken on purpose." });
     if (m) return send(200, list(blocksOf(m[1]!).map(strip), cursor));
     m = /^\/v1\/pages\/([^/]+)\/properties\/([^/]+)$/.exec(p);
+    if (m && heldLinks) return heldLinks();
     if (m) return send(200, list([{ object: "property_item", type: "relation", relation: { id: IDS.house } }], cursor));
     send(404, { code: "object_not_found", message: `Not found: ${p}` });
   });
@@ -398,6 +400,11 @@ export function fakeNotion() {
     /** "Buy paint" isn't there yet, or is from now on. */
     paintComesLater(later: boolean) {
       paintLater = later;
+    },
+    /** The links of "Call plumber" are never sent, so an import stays in the middle of filling its rows. Resolves when it is there. */
+    holdLinks: () => new Promise<void>((there) => (heldLinks = there)),
+    sendLinks() {
+      heldLinks = null;
     },
     /** Links between "Buy paint" (`IDS.task1`) and "Call plumber" (`IDS.task2`). */
     linkTasks(columns: typeof taskLinks) {
