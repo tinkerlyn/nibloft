@@ -1,8 +1,12 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ACCOUNT_EMAIL_KINDS, AUTOMATIC_WATCHING, t, type EmailPrefs, type WatchPrefs } from "@nibloft/shared";
-import { ErrorText } from "../components/ui";
+import { ListFilter } from "lucide-react";
+import { Link } from "react-router-dom";
+import { ACCOUNT_EMAIL_KINDS, AUTOMATIC_WATCHING, t, type EmailPrefs, type WatchedView, type WatchPrefs } from "@nibloft/shared";
+import { toastError } from "../components/Toasts";
+import { Button, ErrorText } from "../components/ui";
 import { api } from "../lib/api";
+import { watchedViewsKey, watchView } from "./queries";
 
 /** My account › Notifications: what one watches by itself, and what comes by e-mail. */
 
@@ -79,6 +83,43 @@ export function WatchSettings() {
         help={t("watch.autoHelp")}
       />
       <p className="mt-3 text-xs text-neutral-500 dark:text-neutral-400">{t("watch.autoNote")}</p>
+    </>
+  );
+}
+
+/** The views one watches, to open or to stop. */
+export function WatchedViews() {
+  const qc = useQueryClient();
+  const { data, error } = useQuery({ queryKey: watchedViewsKey, queryFn: () => api<{ views: WatchedView[] }>("/account/watched-views") });
+  if (!data) return <ErrorText error={error} />;
+  if (!data.views.length) return <p className="text-sm text-neutral-600 dark:text-neutral-400">{t("watch.viewsNone")}</p>;
+  return (
+    <>
+      <p className="mb-3 text-sm text-neutral-600 dark:text-neutral-400">{t("watch.viewsHelp")}</p>
+      <ul className="divide-y divide-neutral-200 text-sm dark:divide-neutral-800" data-watched-views>
+        {data.views.map(({ id, name, database, page }) => (
+          <li key={id} className="flex items-center gap-2 py-1.5">
+            <Link to={`/page/${page?.id ?? database.id}`} className="flex min-w-0 flex-1 items-center gap-2 rounded hover:underline touch:min-h-11">
+              <ListFilter size={14} aria-hidden className="shrink-0" />
+              <span className="min-w-0">
+                <span className="block truncate">{name}</span>
+                <span className="block truncate text-xs text-neutral-500 dark:text-neutral-400">
+                  {[database.title || t("common.untitled"), page && t("watch.viewOn", { page: page.title || t("common.untitled") })].filter(Boolean).join(" ")}
+                </span>
+              </span>
+            </Link>
+            <Button
+              type="button"
+              variant="ghost"
+              className="shrink-0 touch:min-h-11"
+              aria-label={t("watch.viewStop", { name })}
+              onClick={() => void watchView(qc, id, false).catch(toastError)}
+            >
+              {t("watch.stop")}
+            </Button>
+          </li>
+        ))}
+      </ul>
     </>
   );
 }

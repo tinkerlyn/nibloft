@@ -7,6 +7,7 @@ import { readGiven } from "./inbox.js";
 import { linkLabel } from "./item-links.js";
 import type { Mailer, Notification } from "./mail.js";
 import { NOTICE_GIVEN, type GivenNotice } from "./notices.js";
+import { watchedAmong } from "./view-watching.js";
 import { isWatching } from "./watching.js";
 
 /**
@@ -46,7 +47,8 @@ export const noticeMailHandler = (db: Db, mailer: Mailer): EventHandler<GivenNot
         return prefs.assigned ? { title, body: "", url: "/reminders" } : null;
       }
       const [group] = readGiven(db, userId, locale, [items ? items.one! : (decision as { noticeId: string }).noticeId]);
-      const wanted = group && without(group.notices[0]!, prefs, isWatching(db, userId, group.pageId));
+      const watched = (views: string[]) => new Set(watchedAmong(db, userId, views));
+      const wanted = group && without(group.notices[0]!, prefs, isWatching(db, userId, group.pageId), watched);
       return wanted ? noticeMail(group, wanted, locale, dateOrder) : null;
     });
   },
@@ -72,24 +74,27 @@ async function itemsOf(db: Db, userId: string, batch: string) {
 }
 
 /** What is left of a notice for somebody who wants only one of its kinds by e-mail. Null: nothing. */
-function without(notice: Notice, prefs: { assigned: boolean; watched: boolean }, watching: boolean): Notice | null {
+function without(notice: Notice, prefs: { assigned: boolean; watched: boolean }, watching: boolean, watched: (views: string[]) => Set<string>): Notice | null {
   if (notice.kind === "assigned" && prefs.assigned) return notice;
-  if (!prefs.watched || !watching) return null;
-  const { status, due, assignees, comment } = notice;
-  const kind = status ? "status" : due ? "due" : assignees ? "assignee" : comment ? "comment" : null;
-  return kind && { ...notice, kind };
+  if (!prefs.watched) return null;
+  const still = watched((notice.views ?? []).map(({ id }) => id));
+  const views = notice.views?.filter(({ id }) => still.has(id));
+  const { status, due, assignees, comment, added, ...rest } = notice;
+  const theirs = watching ? { ...rest, status, due, assignees, comment, added } : rest;
+  const kind = watching && added ? "added" : views?.length ? "entered" : !watching ? null : status ? "status" : due ? "due" : assignees ? "assignee" : comment ? "comment" : null;
+  return kind && { ...theirs, kind, views: views?.length ? views : undefined };
 }
 
-const importedSentence = (locale: Locale, name: string | null, count: number) =>
-  name ? tIn(locale, "notices.by.imported", { name, count }) : tIn(locale, "notices.no.imported", { count });
+const importedSentence = (locale: Locale, name: string | null, count: number, what: "imported" | "importedView" = "imported") =>
+  name ? tIn(locale, `notices.by.${what}`, { name, count }) : tIn(locale, `notices.no.${what}`, { count });
 
 /** The same words as in the inbox (`InboxPage.tsx`), after the item they are about. */
 function noticeMail(group: NoticeGroup, notice: Notice, locale: Locale, order: DateOrder | null): Notification {
-  const { actorName: name, status, due, assignees, comment, items } = notice;
-  const kind = notice.kind as "assigned" | "status" | "due" | "assignee" | "comment";
+  const { actorName: name, status, due, assignees, comment, items, views } = notice;
+  const kind = notice.kind as "assigned" | "added" | "entered" | "status" | "due" | "assignee" | "comment";
   const count = comment?.count ?? 1;
   const text = (key: MessageKey, params?: Record<string, string | number>) => tIn(locale, key, params);
-  const what = items ? importedSentence(locale, name, items) : name ? text(`notices.by.${kind}`, { name, count }) : text(`notices.no.${kind}`, { count });
+  const what = items ? importedSentence(locale, name, items, kind === "entered" ? "importedView" : "imported") : name ? text(`notices.by.${kind}`, { name, count }) : text(`notices.no.${kind}`, { count });
 
   /** What changed is said before the values unless the title says it. */
   const change = (about: "status" | "due", before: string, after: string) => `${kind === about ? "" : `${text(`notices.no.${about}`)}: `}${before} → ${after}`;
@@ -101,6 +106,7 @@ function noticeMail(group: NoticeGroup, notice: Notice, locale: Locale, order: D
     return all.length ? [text(`notices.${key}`, { names: all.join(", ") })] : [];
   };
   const lines = [
+    ...(views ? [text("notices.view", { count: views.length, names: views.map((view) => view.name).join(", ") })] : []),
     ...(status ? [change("status", option(status.before), option(status.after))] : []),
     ...(due ? [change("due", date(due.before), date(due.after))] : []),
     ...(assignees && kind !== "assigned" ? people("added") : []),
@@ -109,7 +115,7 @@ function noticeMail(group: NoticeGroup, notice: Notice, locale: Locale, order: D
   ];
   return {
     title: `${iconText(group.icon)}${linkLabel(group.title || text("common.untitled"), group.key ?? undefined)} – ${what}`,
-    body: [lines.join("\n"), kind === "assigned" ? "" : text("notices.youWatch")].filter(Boolean).join("\n\n"),
+    body: [lines.join("\n"), kind === "assigned" || kind === "entered" ? "" : text("notices.youWatch")].filter(Boolean).join("\n\n"),
     url: `/page/${group.pageId}${comment ? `?comment=${comment.threadId}` : ""}`,
   };
 }

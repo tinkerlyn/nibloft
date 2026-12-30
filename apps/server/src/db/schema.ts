@@ -1425,6 +1425,24 @@ export const pageWatches = sqliteTable(
 );
 
 /**
+ * Who watches a saved view (view-watching.ts). Nobody does by itself, so who stops has no line any more. It says nothing about
+ * access either.
+ */
+export const viewWatches = sqliteTable(
+  "view_watches",
+  {
+    viewId: text("view_id")
+      .notNull()
+      .references(() => databaseViews.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    at: integer("at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.viewId, t.userId] }), index("view_watches_user").on(t.userId)],
+);
+
+/**
  * Notices of assignments, and of changes and comments of what somebody watches (notices.ts). Mentions and replies have
  * tables of their own, `comment_notifications` and `page_mentions`; the inbox shows all of them (inbox.ts).
  */

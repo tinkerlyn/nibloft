@@ -722,6 +722,13 @@
       "when": 1798615577592,
       "tag": "0104_watching_and_notices",
       "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "6",
+      "when": 1798646198451,
+      "tag": "0105_watched_views",
+      "breakpoints": true
     }
   ]
 }

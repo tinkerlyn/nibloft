@@ -256,7 +256,7 @@ notices are one ([how they work](TRACKER_CONTRACTS.md#watching-and-notices)); au
 | Automations (a row added, a column changed, a date reached) | `automations.ts`, steps shared with buttons in `buttons.ts` |
 | Recurring templates | `recurrences.ts` |
 | Reminders, notifications, e-mails | `reminders.ts`, `mail.ts` |
-| Notices of assignments and of what somebody watches, and the inbox | `watching.ts`, `notices.ts`, `inbox.ts`, by e-mail `notice-mail.ts` |
+| Notices of assignments and of what somebody watches, and the inbox | `watching.ts`, saved views `view-watching.ts`, `notices.ts`, `inbox.ts`, by e-mail `notice-mail.ts` |
 | Text of attached files (PDF, OCR) for search | `extract.ts` |
 | Automatic backups | `backups.ts` |
 | Old lines of the activity log, expired sessions, old tombstones of annotations | `audit.ts`, `auth/sessions.ts`, `annotations.ts` (hourly, from `index.ts`) |

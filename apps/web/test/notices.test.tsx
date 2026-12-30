@@ -3,6 +3,8 @@ import {
   LOCALES,
   setLocaleResolver,
   t,
+  type DatabaseData,
+  type DatabaseViewInfo,
   type Notice,
   type NoticeKind,
   type NoticeList,
@@ -16,9 +18,10 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { InboxPage, stillListed } from "../src/notices/InboxPage";
 import { laterChoices } from "../src/notices/later";
-import { noticesKey, watchKey } from "../src/notices/queries";
-import { EmailSettings, emailPrefsKey, watchPrefsKey, WatchSettings } from "../src/notices/NoticeSettings";
-import { WatchButton } from "../src/notices/WatchButton";
+import { noticesKey, watchedViewsKey, watchKey } from "../src/notices/queries";
+import { EmailSettings, emailPrefsKey, WatchedViews, watchPrefsKey, WatchSettings } from "../src/notices/NoticeSettings";
+import { ViewWatchPanel } from "../src/notices/ViewWatchPanel";
+import { ViewWatchButton, WatchButton } from "../src/notices/WatchButton";
 import { WatchPanel } from "../src/notices/WatchPanel";
 
 vi.mock("../src/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../src/lib/api")>()), api: () => new Promise(() => {}) }));
@@ -114,7 +117,7 @@ it("says how many items an import brought, in every language", () => {
 });
 
 it("has a sentence for every kind in every language, also without a name", () => {
-  const kinds: NoticeKind[] = ["assigned", "status", "due", "assignee", "comment", "mention", "reply", "page_mention", "reminder"];
+  const kinds: NoticeKind[] = ["assigned", "added", "entered", "status", "due", "assignee", "comment", "mention", "reply", "page_mention", "reminder"];
   for (const locale of LOCALES) {
     setLocaleResolver(() => locale);
     for (const actorName of ["Olga", null]) {
@@ -180,4 +183,55 @@ it("has a switch for each reason to watch and for each kind of e-mail, or says t
   qc.setQueryData(emailPrefsKey, { enabled: false, prefs });
   expect(html(<EmailSettings />)).toContain(t("account.emailsOff"));
   expect(html(<EmailSettings />)).not.toContain("<input");
+});
+
+it("names the views an item came into, and says how many an import brought", () => {
+  const views = [
+    { id: "a", name: "Open bugs" },
+    { id: "b", name: "Web" },
+  ];
+  for (const locale of LOCALES) {
+    setLocaleResolver(() => locale);
+    const one = inbox([notice("entered", { views })]);
+    expect(one, locale).toContain(t("notices.by.entered", { name: "Olga" }));
+    expect(one, locale).toContain("Open bugs, Web");
+    // The watching is of the view, not of the item.
+    expect(one, locale).not.toContain(t("notices.youWatch"));
+    expect(inbox([notice("entered", { views: [views[0]!], items: 40 })]), locale).toContain(t("notices.by.importedView", { name: "Olga", count: 40 }));
+  }
+});
+
+it("the bell of a view: on for those one watches, and what the panel last said counts", () => {
+  const view = { id: "v1", name: "Web", type: "table", position: 0, config: {} } as DatabaseViewInfo;
+  const data = { id: "d", properties: [{ id: "p", name: "Name", type: "title", config: {}, position: 0 }], rows: [], views: [view] } as unknown as DatabaseData;
+  expect(html(<ViewWatchButton data={data} view={view} />)).toContain('data-watch-view="off"');
+  const watched = { ...data, watchedViews: ["v1"] };
+  expect(html(<ViewWatchButton data={watched} view={view} />)).toContain('data-watch-view="on"');
+  qc.setQueryData(watchedViewsKey, { views: [] });
+  expect(html(<ViewWatchButton data={watched} view={view} />)).toContain('data-watch-view="off"');
+  // Without a filter in effect, new items are all it tells of.
+  expect(html(<ViewWatchPanel data={data} view={view} watching={false} />)).toContain(t("watch.viewTellsAll"));
+  const filtered = { ...view, config: { filters: [{ propertyId: "p", operator: "contains" as const, value: "x" }] } };
+  expect(html(<ViewWatchPanel data={data} view={filtered} watching />)).toContain(t("watch.viewTells"));
+});
+
+it("lists the views one watches, with where they are, to open and to stop", () => {
+  const database = { id: "d", title: "Tasks", icon: null };
+  qc.setQueryData(watchedViewsKey, {
+    views: [
+      { id: "a", name: "Open bugs", type: "board", database, page: null },
+      { id: "b", name: "Web", type: "table", database, page: { id: "p", title: "Weekly" } },
+    ],
+  });
+  const shown = html(<WatchedViews />);
+  for (const part of ["Open bugs", "Tasks", "Tasks on Weekly", 'href="/page/d"', 'href="/page/p"', t("watch.viewStop", { name: "Web" })]) expect(shown).toContain(part);
+  qc.setQueryData(watchedViewsKey, { views: [] });
+  expect(html(<WatchedViews />)).toContain(t("watch.viewsNone"));
+});
+
+it("offers to add people only to who may comment", () => {
+  qc.setQueryData(watchKey("p1"), { watching: false, reason: null, people: [], changes: false } satisfies WatchInfo);
+  const panel = (role: string) => html(<WatchPanel page={{ id: "p1", role } as PageDetail} />);
+  expect(panel("viewer")).not.toContain("data-add-watchers");
+  expect(panel("commenter")).toContain("data-add-watchers");
 });

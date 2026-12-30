@@ -475,6 +475,8 @@ export interface DatabaseData {
   blockers?: Record<string, string[]>;
   /** Those of `views` a public link shows, when there are any: changing them changes what visitors see. */
   publicViews?: string[];
+  /** Those of `views` this reader watches, when there are any. */
+  watchedViews?: string[];
 }
 
 export interface RowTemplate {

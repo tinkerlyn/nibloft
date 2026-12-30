@@ -261,3 +261,5 @@ Newest last. Keep this list up to date with each significant change.
   entries loaded last can be read offline.
 - 2026-12-30: in the iPad app, the page of a database's row shows the views of other databases that were put on it on the web. Their
   rows can be opened, changed, moved and added there, also offline once the database is on the iPad.
+- 2026-12-30: a saved view can be watched: whoever does is told when an item comes into it, judged with their own rights. Whoever
+  may comment on a page or item can add others to those who watch it.

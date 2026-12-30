@@ -1,4 +1,5 @@
 import { t, type DatabaseData, type PublicLinkInfo } from "@nibloft/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
@@ -40,9 +41,11 @@ const data: DatabaseData = {
 };
 const render = (d: DatabaseData, actions?: object) =>
   renderToStaticMarkup(
-    <MemoryRouter>
-      <DatabaseViews data={d} actions={actions as never} rowHref={(r) => `/p/x/${r.id}`} />
-    </MemoryRouter>,
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <DatabaseViews data={d} actions={actions as never} rowHref={(r) => `/p/x/${r.id}`} />
+      </MemoryRouter>
+    </QueryClientProvider>,
   );
 
 it("shows a public view's rows as the server filtered and ordered them", () => {
@@ -71,6 +74,11 @@ it("marks the views a public link shows, for people signed in", () => {
   expect(render({ ...data, publicViews: ["v"] }, {})).toContain("data-view-public");
   expect(render({ ...data, publicViews: ["other"] }, {})).not.toContain("data-view-public");
   expect(render({ ...data, publicViews: ["v"] })).not.toContain("data-view-public");
+});
+
+it("offers to watch a view to people signed in, not on a public page", () => {
+  expect(render(data, {})).toContain("data-watch-view");
+  expect(render(data)).not.toContain("data-watch-view");
 });
 
 it("offers the views to publish, and warns when everything is", () => {
