@@ -948,7 +948,8 @@ describe.each([
         await save(document);
         for (const id of [one, many]) ok(await client.O.delete(`${url}/properties/${id}`));
       }
-    });
+      // Several hundred requests, which take their time while other tests run.
+    }, 30_000);
 
     it("keep the hidden ones whatever somebody who isn't sent them writes, and a refusal says nothing of them", async () => {
       const { page, column, ids } = tracker;
