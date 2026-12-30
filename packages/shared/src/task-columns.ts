@@ -37,6 +37,12 @@ export function declaredTaskColumns<P extends Column>({ properties }: { properti
   return { status: columns["task.status"], assignee: columns["task.assignee"], due: columns["task.due"] };
 }
 
+/** The same by their ids, as a change of them names them. */
+export function declaredTaskColumnIds(database: { properties: readonly DatabaseProperty[] }): z.infer<typeof taskColumnIds> {
+  const { status, assignee, due } = declaredTaskColumns(database);
+  return { status: status?.id ?? null, assignee: assignee?.id ?? null, due: due?.id ?? null };
+}
+
 /** The columns that can have a part. */
 export const columnsForPart = <P extends Column>(properties: readonly P[], part: TaskPart): P[] =>
   properties.filter(({ type }) => (COLUMN_MEANINGS[`task.${part}`].types as readonly string[]).includes(type));
@@ -72,10 +78,10 @@ export function suggestTaskColumns<P extends Pick<DatabaseProperty, "type" | "co
 }
 
 const column = z.string().min(1).max(64).nullable();
+/** Which column each part has, null for none. */
+export const taskColumnIds = z.strictObject({ status: column, assignee: column, due: column });
 /** Body of `PUT /api/databases/:id/task-columns`: all three at once, null for none. Without a status it is no task list, so all are null. */
-export const setTaskColumnsInput = z
-  .strictObject({ status: column, assignee: column, due: column })
-  .refine(({ status, assignee, due }) => status !== null || (assignee === null && due === null));
+export const setTaskColumnsInput = taskColumnIds.refine(({ status, assignee, due }) => status !== null || (assignee === null && due === null));
 export type SetTaskColumns = z.infer<typeof setTaskColumnsInput>;
 
 /** What Nibloft uses a column for, and what ends: said before its type changes or it is deleted, everywhere in the same words. */

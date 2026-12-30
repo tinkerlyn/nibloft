@@ -27,6 +27,7 @@ import { readerPreferencesInput } from "./annotations.js";
 import { sidebarInput } from "./sidebar.js";
 import { mobileActionPayloads, mobileActionResultSchema, type MobileActionType } from "./mobile-actions.js";
 import { commentBodyInput, resolveThreadInput } from "./comments.js";
+import { setTaskColumnsInput, taskColumnIds } from "./task-columns.js";
 import { checkTaskInput } from "./tasks.js";
 import { createPageInput, movePageInput, reorderFavoritesInput, savedSearchInput, updatePageInput } from "./pages.js";
 import { mobileTimerLogDestination, mobileTimerPreferencesPatch } from "./mobile-timer.js";
@@ -161,6 +162,8 @@ export const mobileDatabaseCommandSchema = z.discriminatedUnion("type", [
   command("property.setMeaning", setPropertyMeaningInput.safeExtend(propertyTarget)),
   command("property.delete", z.strictObject(propertyTarget)),
   command("properties.reorder", z.strictObject({ id, propertyIds: z.array(id).min(1).max(128) })),
+  // The columns of a task list, all three at once. In place of a base it says which ones the person saw: null where there was none.
+  command("properties.setTaskColumns", setTaskColumnsInput.safeExtend({ id, expected: taskColumnIds })),
   command("presentation.update", z.strictObject({ databaseId: id, document: presentationDocument })),
   command(
     "row.move",

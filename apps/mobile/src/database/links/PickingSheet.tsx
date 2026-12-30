@@ -12,6 +12,7 @@ export function PickingSheet({
   back,
   close,
   dismiss,
+  tall = false,
   children,
 }: {
   heading: string;
@@ -20,6 +21,8 @@ export function PickingSheet({
   close: () => void;
   /** What leaves the first screen: "Close", or "Cancel" where nothing was done yet. */
   dismiss: "common.close" | "common.cancel";
+  /** Opens at its full height, for a form whose button would be below the edge otherwise. */
+  tall?: boolean;
   children: (open: OpenPicker) => ReactNode;
 }) {
   const { t, scheme } = useAccountPresentation();
@@ -34,7 +37,7 @@ export function PickingSheet({
       <SafeAreaView style={[styles.sheet, { backgroundColor: colors.background[scheme] }]}>
         <NativeSheetContent
           style={styles.sheet}
-          prefersLargeDetent={fontScale >= 1.6}
+          prefersLargeDetent={tall || fontScale >= 1.6}
           acceptsSubmit={false}
           onSheetCommand={({ nativeEvent }) => nativeEvent.command !== "submit" && leave()}
           onAccessibilityEscape={leave}

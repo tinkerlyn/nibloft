@@ -23,6 +23,7 @@ import {
   type MobileCommand,
 } from "@nibloft/shared";
 import { presentationInput } from "@nibloft/shared/presentation";
+import { declaredTaskColumnIds } from "@nibloft/shared/task-columns";
 import { isDeepStrictEqual } from "node:util";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
@@ -57,7 +58,7 @@ import { cellEntries } from "../../link-writes.js";
 import { assertUnlocked } from "../../locks.js";
 import { savePresentation } from "../../presentations.js";
 import { storedPresentation } from "../../stored-presentation.js";
-import { setPropertyMeaning } from "../../property-meanings.js";
+import { setPropertyMeaning, setTaskColumns } from "../../property-meanings.js";
 import { prepareRowEdit, requireDatabase, requireRow, writeRowEdit } from "../../row-creation.js";
 import { placeRow } from "../../row-order.js";
 import { MAX_PROPERTIES, MAX_ROWS, MAX_VIEWS } from "../database/limits.js";
@@ -219,6 +220,16 @@ function orderState({ tx, actor, revisions }: StateContext, id: string) {
 function presentationState({ tx, revisions }: StateContext, id: string) {
   const { version } = storedPresentation(tx, id);
   return { version, ...revisions.exact(id, ["presentation"], 0, { presentation: { value: version, version } }) };
+}
+
+/**
+ * The columns of the task list. It has no proof of the columns themselves: the device never said how it saw them, so a change of
+ * one that came after it would overwrite what somebody else did to that column.
+ */
+function taskListState({ tx, revisions }: StateContext, id: string) {
+  const properties = listProperties(tx, id);
+  const declared = declaredTaskColumnIds({ properties });
+  return { properties, declared, ...revisions.exact(id, ["taskColumns"], 0, { taskColumns: { value: declared } }) };
 }
 
 /** The proofs of a database's columns, their cells and their order, for a device that may change them. Nothing for others. */
@@ -597,6 +608,22 @@ export const databaseHandlers: DatabaseHandlers = {
     });
     recordDatabaseReceipt(ctx, command.id, id, false);
     return orderState(ctx, id).snapshot();
+  },
+  "properties.setTaskColumns": (ctx, command) => {
+    const { tx, actor } = ctx;
+    const { id, expected, ...columns } = command.payload;
+    requireStructure(ctx, id);
+    if (Object.keys(command.base).length) throw invalidCommand("The columns of a task list have no base fields.");
+    const { properties, declared, snapshot } = taskListState(ctx, id);
+    // Someone else chose other columns meanwhile. Where they chose these, there is nothing to ask.
+    if (!isDeepStrictEqual(declared, expected) && !isDeepStrictEqual(declared, columns)) throw new CommandConflict(snapshot());
+    const chosen = Object.values(columns).filter((column) => column !== null);
+    if (chosen.some((column) => !properties.some((property) => property.id === column))) {
+      throw new HttpError(404, "target_deleted", "A column of the task list no longer exists.");
+    }
+    setTaskColumns(tx, actor.userId, id, columns);
+    recordDatabaseReceipt(ctx, command.id, id, false);
+    return taskListState(ctx, id).snapshot();
   },
   "presentation.update": (ctx, command) => {
     const { tx, actor, revisions, dependency } = ctx;

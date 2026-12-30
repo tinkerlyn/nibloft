@@ -1,5 +1,5 @@
 import { readButton } from "../../forms/admin/draft";
-import type { DatabaseProperty, PropertyConfig } from "../../reuse/database";
+import { TASK_PARTS, type DatabaseProperty, type PropertyConfig, type TaskPart } from "../../reuse/database";
 import { pageTitle, type Translate } from "../../sidebar/model";
 import type { NotSent, PageFrame, PropertyCommand } from "../../sync/types";
 import { offerNames } from "../offers";
@@ -37,7 +37,50 @@ function summary({ name, type, config }: Column, offers: NotSent["offers"], t: T
   );
 }
 
+type TaskListCommand = Extract<PropertyCommand, { type: "properties.setTaskColumns" }>;
+
+/** A declaration of a task list: which column has which part, in the version that wasn't taken and in the present one. */
+function describeTaskListFailure(record: NotSent, command: TaskListCommand, source: PageFrame | undefined, t: Translate) {
+  const { reason, outcome, columnNames, values } = record;
+  const { payload } = command;
+  const properties = source && record.offers?.properties;
+  const stops = payload.status === null;
+  const lines = (columns: Partial<Record<TaskPart, unknown>>) =>
+    TASK_PARTS.some((part) => columns[part])
+      ? TASK_PARTS.map((part) => {
+          const id = columns[part];
+          const name =
+            typeof id === "string"
+              ? (properties?.find((property) => property.id === id)?.name ?? columnNames?.[id] ?? t("mobileDatabase.deletedProperty"))
+              : t("taskList.none");
+          return `${t(`taskList.${part}`)}: ${name}`;
+        }).join("\n")
+      : t("mobileTaskList.none");
+  const now = source ? values.taskColumns?.current : undefined;
+  const conflict = isPropertyConflict(reason);
+  const editable = canWriteProperties(source);
+  const deleted =
+    reason === "target_deleted" || (conflict && !!properties && TASK_PARTS.some((part) => payload[part] && !properties.some(({ id }) => id === payload[part])));
+  const why = () => {
+    // Whose change it was no longer matters to someone who can't answer it.
+    if (conflict && !editable) return source?.locked ? "error.pageLocked" : "mobileSidebar.noPermission";
+    if (deleted) return "mobileTaskList.columnGone";
+    return reason === "conflicted" ? "mobileTaskList.conflict" : heldReason(reason, source?.locked);
+  };
+  return {
+    title: source ? pageTitle(source, t) : t("common.untitled"),
+    label: t(stops ? "taskList.stop" : "taskList.use"),
+    intent: stops ? undefined : lines(payload),
+    current: now && typeof now === "object" && !Array.isArray(now) ? `${t("mobileTaskList.now")}\n${lines(now)}` : undefined,
+    message: outcome?.outcome === "refused" && outcome.reason === "validation" ? outcome.message : t(why()),
+    canRetry: reason === "clock_skew" || (conflict && !deleted && editable),
+    copyLabel: "common.copy" as const,
+    copyText: undefined,
+  };
+}
+
 export function describePropertyFailure(record: NotSent, command: PropertyCommand, source: PageFrame | undefined, t: Translate) {
+  if (command.type === "properties.setTaskColumns") return describeTaskListFailure(record, command, source, t);
   const { reason, outcome, propertyName } = record;
   const several = severalEntries(record);
   const current = source ? asColumn(refusedProperty(record)) : undefined;

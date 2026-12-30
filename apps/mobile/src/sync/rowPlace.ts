@@ -20,8 +20,12 @@ export function basedCells({ command, effect }: Pick<Placed, "command" | "effect
   return command.type === "row.setCells" ? Object.keys(command.payload.values).filter((id) => !effect.links?.["p:" + id]) : [];
 }
 
-/** An edit of a row that holds whatever its cells are by now: a place, links to add and remove, or both. */
+/**
+ * An edit without a proof from this sign-in, which can be sent twice: a place of a row, links to add and remove, or both; and
+ * the columns of a task list, where the command says which ones the person saw.
+ */
 export function withoutBase(entry: Pick<Placed, "command" | "effect">): boolean {
+  if (entry.command.type === "properties.setTaskColumns") return true;
   return entry.command.type === "row.setCells" && (!!rowPlace(entry.command) || !!entry.effect.links) && !basedCells(entry).length;
 }
 

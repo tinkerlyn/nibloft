@@ -184,6 +184,7 @@ export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent
         ...(coverPage && trash.has(coverPage) && { coverPageTrashed: true }),
         ...(liveCoverPage?.type === "page" && canEditPageTitle(liveCoverPage) && { coverCanRetry: true }),
         ...(entry.effect.propertyName && { propertyName: entry.effect.propertyName }),
+        ...(entry.effect.columnNames && { columnNames: entry.effect.columnNames }),
         ...(entry.effect.view?.named && { filterRows: Object.values(entry.effect.view.named).map(({ title }) => title) }),
         ...(entry.effect.timer?.log && {
           timerLog: {
@@ -647,7 +648,8 @@ async function canReplay(
     case "property.update":
     case "property.setMeaning":
     case "property.delete":
-    case "properties.reorder": {
+    case "properties.reorder":
+    case "properties.setTaskColumns": {
       const database = page(propertyDatabase(command));
       if (database?.kind !== "database" || database.locked || !pageWritable(database)) return false;
       if (entry.effect.rollupTarget && page(entry.effect.rollupTarget)?.kind !== "database") return false;
@@ -2131,7 +2133,7 @@ export async function acknowledge(
         }
         const payload = dispatch.command.payload;
         const scope = dispatch.entry.effect.personal?.pageId ??
-          (dispatch.command.type === "properties.reorder" ? dispatch.command.payload.id : "databaseId" in payload && typeof payload.databaseId === "string" ? payload.databaseId : null);
+          (isPropertyCommand(dispatch.command) ? propertyDatabase(dispatch.command) : "databaseId" in payload && typeof payload.databaseId === "string" ? payload.databaseId : null);
         const rowReceipt =
           (dispatch.command.type === "row.create" || dispatch.command.type === "row.setCells") && outcome.outcome === "applied"
             ? JSON.stringify(fieldRevisions(outcome.target.fields))

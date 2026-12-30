@@ -10,7 +10,7 @@ import { writeLastTab, type KnownTab } from "../presentation/lastTab";
 import { ArrangementPreview } from "../presentation/preview";
 import { isViewCommand, viewField, viewIntent, type ViewCommand } from "../view-config/command";
 import { writeView, type ViewAction } from "../view-config/writes";
-import { type GroupAxis, type LinkChange, type RowPlace, COMPUTED_TYPES, hasOptions, holdsOne, SEVERAL_ENTRIES_MAX, valueSchema, type DatabaseProperty, type OptionInput, type PropertiesView, type PropertyConfig, type RelatedRow, type SelectOption, type SeveralEntries } from "../../reuse/database";
+import { type GroupAxis, type LinkChange, type RowPlace, COMPUTED_TYPES, declaredTaskColumnIds, hasOptions, holdsOne, SEVERAL_ENTRIES_MAX, valueSchema, type DatabaseProperty, type OptionInput, type PropertiesView, type PropertyConfig, type RelatedRow, type SelectOption, type SeveralEntries } from "../../reuse/database";
 import { isLinkColumn, type LinkedRow } from "../../reuse/links";
 import type { PresentationDocument } from "../../reuse/presentation";
 import { readRowProperties } from "./rowProperties";
@@ -24,11 +24,13 @@ import { visibleReceiptTarget } from "../../sync/view";
 import { canConfigureProperties, canWriteProperties, readPropertyChoices } from "../schema/choices";
 import { EditRefused } from "../refusals";
 import {
+  changedColumns,
   isPropertyCommand,
   isPropertyConflict,
   maxProperties,
   parsePropertyInput,
   PropertyChangedAgain,
+  propertyDatabase,
   propertyDefinition,
   PropertyEditError,
   refusedProperty,
@@ -696,7 +698,7 @@ export class DatabaseModel {
         retyped: new Set(columns.retyped.keys()) as ReadonlySet<string>,
         /** Those with a change the server doesn't have yet. */
         unsent: new Set(
-          entries.flatMap(({ state, command }) => (state !== "applied" && isPropertyCommand(command) && "id" in command.payload ? [command.payload.id] : [])),
+          entries.flatMap(({ state, command }) => (state !== "applied" && isPropertyCommand(command) ? changedColumns(command) : [])),
         ) as ReadonlySet<string>,
         choices: yield* readPropertyChoices(tx, state, schema),
         canCreate: schema.properties.length < maxProperties,
@@ -803,7 +805,7 @@ export class DatabaseModel {
     if (!isPropertyCommand(command) || command.type === "property.create" || (!isPropertyConflict(record.reason) && !several)) {
       throw new EditRefused("mobileSidebar.notAccepted", "Review the current property before submitting.");
     }
-    const selection = { databaseId: command.type === "properties.reorder" ? command.payload.id : command.payload.databaseId };
+    const selection = { databaseId: propertyDatabase(command) };
     const release = await this.retainForViewing(selection);
     try {
       if ((await this.refreshForViewing(selection)) !== "current") throw new PropertyEditError("unavailable", "The property is unavailable.");
@@ -814,6 +816,20 @@ export class DatabaseModel {
         const wanted = command.payload.propertyIds.filter((id) => properties.some((property) => property.id === id));
         const order = [...wanted, ...properties.flatMap(({ id }) => (wanted.includes(id) ? [] : [id]))];
         const queued = await this.changeProperty(selection, { kind: "move", order }, command.id);
+        if (!queued) await this.dependencies.sync.discardNotSent?.(command.id);
+        return queued;
+      }
+      if (command.type === "properties.setTaskColumns") {
+        const { status, assignee, due } = command.payload;
+        const chosen = [status, assignee, due].filter((id) => id !== null);
+        if (chosen.some((id) => !properties.some((property) => property.id === id))) throw new PropertyEditError("deleted", "A column of the task list was deleted.");
+        const current = declaredTaskColumnIds(source.schema);
+        if (!equalValue(current, values.taskColumns?.current)) {
+          const taskColumns = { intent: { status, assignee, due }, current };
+          await this.replica.write((tx) => reviewed(tx, command.id, { taskColumns: current }));
+          throw new PropertyChangedAgain({ ...record, values: { taskColumns } }, "mobileTaskList.changedAgain");
+        }
+        const queued = await this.changeProperty(selection, { kind: "tasks", columns: { status, assignee, due } }, command.id);
         if (!queued) await this.dependencies.sync.discardNotSent?.(command.id);
         return queued;
       }

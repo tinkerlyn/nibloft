@@ -43,7 +43,7 @@ export type ChangesRequest = CatalogProjection & {
   baseline?: string;
 } & ({ watermark: MobileCatalogWatermark } | { cursor: MobileChangeCursor });
 
-export type PropertyCommand = Extract<MobileDatabaseCommand, { type: `property.${string}` | "properties.reorder" }>;
+export type PropertyCommand = Extract<MobileDatabaseCommand, { type: `property.${string}` | `properties.${string}` }>;
 export type JournalCommand = MobileCommand | MobileSidebarCommand | MobilePageCommand | MobileGalleryCommand | MobilePersonalCommand | PropertyCommand | ViewCommand | PresentationCommand;
 export type CommandDraft = JournalCommand extends infer C ? (C extends JournalCommand ? Omit<C, "id"> : never) : never;
 export type CommandContext = { session: string; generation: string };
@@ -69,6 +69,8 @@ export type LocalEffect = {
   view?: { created?: DatabaseViewInfo; named?: Record<string, RelatedRow>; original?: Record<string, MobileCommandTarget["fields"][string]["value"]> };
   /** Property definition seen before a dependent edit. */
   propertyName?: string;
+  /** What the columns were called that a change of a task list names. */
+  columnNames?: Record<string, string>;
   propertyBase?: MobileCommandTarget["fields"][string]["value"];
   /** Database projection values to check before obtaining signed row revisions. */
   rowBase?: { createdAt: number; values?: Record<string, MobileCommandTarget["fields"][string]["value"]> };
@@ -121,6 +123,7 @@ export type LocalEffect = {
 
 export type NotSent = {
   propertyName?: string;
+  columnNames?: Record<string, string>;
   /** The titles of the rows a view's filters were to name. */
   filterRows?: string[];
   /** To say what the options of a column are offered for, where some have a condition. */

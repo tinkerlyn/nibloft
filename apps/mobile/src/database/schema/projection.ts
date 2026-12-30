@@ -5,6 +5,7 @@ import {
   normalizeOptions,
   renameFormulaReference,
   setMeaning,
+  TASK_PARTS,
   withStoredMeaning,
   type DatabaseProperty,
   type MobileDatabasePage,
@@ -88,6 +89,18 @@ export function projectColumns(saved: readonly DatabaseProperty[], entries: read
       });
       position = Math.max(position, order.length - 1);
       moved = true;
+      continue;
+    }
+    if (command.type === "properties.setTaskColumns") {
+      for (const part of TASK_PARTS) {
+        const name = `task.${part}` as const;
+        for (const property of properties.values()) {
+          const had = property.config.meaning ?? [];
+          if (had.includes(name) === (property.id === command.payload[part])) continue;
+          const meaning = had.includes(name) ? had.filter((entry) => entry !== name) : [...had, name];
+          properties.set(property.id, { ...property, config: setMeaning(property.config, { meaning }) });
+        }
+      }
       continue;
     }
     const { id } = command.payload;
