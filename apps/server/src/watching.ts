@@ -1,8 +1,10 @@
 import type { WatchInfo, WatchReason } from "@nibloft/shared";
+import { taskColumns } from "@nibloft/shared/task-columns";
 import { and, asc, eq } from "drizzle-orm";
 import { withoutTokenScope } from "./api-tokens.js";
+import { listProperties } from "./databases.js";
 import type { DbLike } from "./db/index.js";
-import { pageWatches, users } from "./db/schema.js";
+import { pages, pageWatches, users } from "./db/schema.js";
 import { knownTo } from "./narrowing.js";
 import { kept, pageRolesForReaders } from "./permissions.js";
 import { avatarUrl } from "./users.js";
@@ -68,5 +70,11 @@ export function watchInfo(db: DbLike, userId: string, pageId: string): WatchInfo
     ),
   );
   const people = familiar.filter(({ id }) => role(id, pageId)).map(({ id, name, avatar }) => ({ id, name, avatarUrl: avatarUrl({ id, avatar }) }));
-  return { watching: own?.watching ?? false, reason: own?.reason ?? null, people };
+  const row = db
+    .select({ databaseId: pages.parentId })
+    .from(pages)
+    .where(and(eq(pages.id, pageId), eq(pages.kind, "row")))
+    .get();
+  const changes = !!row?.databaseId && !!taskColumns({ properties: listProperties(db, row.databaseId) });
+  return { watching: own?.watching ?? false, reason: own?.reason ?? null, people, changes };
 }

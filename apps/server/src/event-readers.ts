@@ -6,7 +6,7 @@ import type { DbLike } from "./db/index.js";
 import { users } from "./db/schema.js";
 import type { OtherEvent } from "./event-delivery.js";
 import { narrowedToRow } from "./narrowing.js";
-import { getPageRole, historyStart, pageReader } from "./permissions.js";
+import { entranceOf, getPageRole, historyStart, pageReader } from "./permissions.js";
 
 /**
  * An event as one person may know of it, at this moment. Whatever tells a person of an event takes this type and not the
@@ -48,6 +48,8 @@ export function eventForPerson(db: DbLike, userId: string, event: RowEvent | Oth
   if (!isRowEvent(event)) return { ...known, source: null, cells: null, snapshot: null };
 
   const { databaseId, source } = event;
+  const entrance = entranceOf(db, pageId, databaseId, start);
+  if (entrance && at === start && event.changeId < entrance.line) return null;
   const canRead = canReadAs(db, userId);
   const properties =
     canRead.grants(databaseId) === true
@@ -56,7 +58,12 @@ export function eventForPerson(db: DbLike, userId: string, event: RowEvent | Oth
   const columns = new Map(properties.map((property) => [property.id, property]));
   const isRelation = (id: string, labels?: CellChange[2]) => columns.get(id)!.type === "relation" || !!labels?.databaseId;
 
-  const changed = Object.entries(event.cells ?? {}).filter(([column]) => columns.has(column));
+  /** Of the change that brought the row to them: whom and what it added to lists, and no value from before. */
+  const sinceEntrance = ([id, [was, is, labels]]: [string, CellChange]): [string, CellChange][] =>
+    Array.isArray(was) && Array.isArray(is) ? [[id, [[], is, labels]]] : [];
+  const changed = Object.entries(event.cells ?? {})
+    .filter(([column]) => columns.has(column))
+    .flatMap((cell) => (entrance?.line === event.changeId && cell[0] !== entrance.column ? sinceEntrance(cell) : [cell]));
   const held = Object.entries(event.snapshot ?? {}).filter(([column]) => columns.has(column));
   const related = [
     ...changed.flatMap(([column, [was, is, labels]]) => (isRelation(column, labels) ? [was, is] : [])),

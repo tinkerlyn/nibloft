@@ -61,7 +61,8 @@ const isUnread = ({ source, readAt, laterUntil, doneAt }: Line, now: number) =>
 
 /** What a person has in one of the lists, without what it says, on the pages they can read now. */
 function linesIn(db: DbLike, userId: string, list: NoticeList, now: number, onlyUnread = false): Line[] {
-  const lines = db.all<Line>(sql`
+  const portion = (from: number) =>
+    db.all<Line>(sql`
     WITH every AS (
       SELECT 'watch' AS source, id, page_id AS pageId, delivered_at AS came, created_at AS since, read_at AS readAt, later_until AS laterUntil, done_at AS doneAt
         FROM notifications WHERE user_id = ${userId} AND delivered_at IS NOT NULL
@@ -82,14 +83,20 @@ function linesIn(db: DbLike, userId: string, list: NoticeList, now: number, only
     )
     SELECT source, id, pageId, at, since, readAt, laterUntil, doneAt FROM timed
     WHERE ${IS[list]} ${onlyUnread ? sql`AND (readAt IS NULL OR laterUntil IS NOT NULL)` : sql``}
-    ORDER BY ${ORDER[list]}, id LIMIT ${NOTICES_READ}`);
-  if (!lines.length) return lines;
-  const canRead = pageReader(
-    db,
-    userId,
-    lines.map(({ pageId }) => pageId),
-  );
-  return lines.filter(({ pageId }) => canRead(pageId));
+    ORDER BY ${ORDER[list]}, id LIMIT ${NOTICES_READ} OFFSET ${from}`);
+  const found: Line[] = [];
+  // Those on pages that they can't read any more take nobody's place, up to a limit.
+  for (let round = 0; round < 10 && found.length < NOTICES_READ; round++) {
+    const lines = portion(round * NOTICES_READ);
+    const canRead = pageReader(
+      db,
+      userId,
+      lines.map(({ pageId }) => pageId),
+    );
+    found.push(...lines.filter(({ pageId }) => canRead(pageId)));
+    if (lines.length < NOTICES_READ) break;
+  }
+  return found.slice(0, NOTICES_READ);
 }
 
 /** Reads what the notices of watching say, each with the rights of this moment. Null: nothing that this person may know. */
@@ -97,17 +104,24 @@ function watchNotices(db: DbLike, userId: string) {
   const known = knownTo(db, userId);
   const canRead = canReadAs(db, userId);
   const whole = new Map<string, DatabaseProperty[]>();
+  const columnsOfAll = (databaseId: string) => {
+    let columns = whole.get(databaseId);
+    if (!columns) whole.set(databaseId, (columns = readableColumns(db, databaseId, listProperties(db, databaseId), canRead)));
+    return columns;
+  };
   const columnsOf = (rowId: string) => {
-    const row = db.select({ databaseId: pages.parentId }).from(pages).where(and(eq(pages.id, rowId), eq(pages.kind, "row"))).get();
+    const row = db
+      .select({ databaseId: pages.parentId })
+      .from(pages)
+      .where(and(eq(pages.id, rowId), eq(pages.kind, "row")))
+      .get();
     const databaseId = row?.databaseId;
     if (!databaseId) return [];
     if (canRead.grants(databaseId) !== true) {
       const role = pageRolesForReaders(db, [userId], [rowId])(userId, rowId);
       return role ? narrowedToRow(db, userId, databaseId, rowId, role, { canRead }).properties : [];
     }
-    let columns = whole.get(databaseId);
-    if (!columns) whole.set(databaseId, (columns = readableColumns(db, databaseId, listProperties(db, databaseId), canRead)));
-    return columns;
+    return columnsOfAll(databaseId);
   };
   const byRow = new Map<string, Map<string, DatabaseProperty>>();
   const names = (ids: string[]) => {
@@ -118,7 +132,7 @@ function watchNotices(db: DbLike, userId: string) {
     return ids.flatMap((id) => found.get(id)?.name ?? []);
   };
 
-  return (line: Line, stored: { content: NoticeContent; actorId: string | null }): Partial<Notice> & Pick<Notice, "kind" | "actorName"> | null => {
+  return (line: Line, stored: { content: NoticeContent; actorId: string | null }): (Partial<Notice> & Pick<Notice, "kind" | "actorName">) | null => {
     const { content, actorId } = stored;
     if (!mayKnow(db, userId, line.pageId, line.since)) return null;
     if (content.comments) {
@@ -129,6 +143,13 @@ function watchNotices(db: DbLike, userId: string) {
       const people = commentNames(db, [last.authorId, ...commentMentions(last.body)]);
       const excerpt = commentPlainText(last.body, (id) => people.get(id)?.name).slice(0, EXCERPT);
       return { kind: "comment", actorName: people.get(last.authorId)?.name ?? null, comment: { threadId: last.threadId, excerpt, count: comments.length } };
+    }
+    const by = actorId ? (names([actorId])[0] ?? null) : null;
+    const automatic = !!content.automatic;
+    if (content.imported) {
+      // The number is that of the whole database: they have a role on it, or `mayKnow` would have said no.
+      if (!columnsOfAll(line.pageId).some(({ id }) => id === content.assigned)) return null;
+      return { kind: "assigned", actorName: by, automatic, items: content.imported.items };
     }
     let columns = byRow.get(line.pageId);
     if (!columns) byRow.set(line.pageId, (columns = new Map(columnsOf(line.pageId).map((column) => [column.id, column]))));
@@ -153,8 +174,8 @@ function watchNotices(db: DbLike, userId: string) {
     };
     return {
       kind,
-      actorName: actorId ? (names([actorId])[0] ?? null) : null,
-      ...(content.automatic ? { automatic: true } : {}),
+      actorName: by,
+      automatic,
       ...(status ? { status: { before: option(status.before), after: option(status.after) } } : {}),
       ...(due ? { due: { before: due.before, after: due.after } } : {}),
       ...(assignee ? { assignees: { added: people(assignee.added), removed: people(assignee.removed) } } : {}),

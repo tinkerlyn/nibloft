@@ -21,6 +21,8 @@ export const useNotices = (list: NoticeList, limit: number) =>
   useQuery({
     queryKey: [...noticesKey, list, limit],
     queryFn: () => api<NoticesAnswer>(`/notices?list=${list}&limit=${limit}`),
+    // What was put off comes back, and a reminder falls due, without anything that tells the open list.
+    refetchInterval: 60_000,
     // More of the same list is added below what is there; another list isn't shown in its place.
     placeholderData: (old, query) => (query?.queryKey[1] === list ? keepPreviousData(old) : undefined),
   });

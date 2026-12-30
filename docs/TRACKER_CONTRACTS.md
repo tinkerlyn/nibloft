@@ -1111,7 +1111,8 @@ way. None of this is built yet, except where it says so.
 
 - `forPerson(userId)` gives what this person may know **now**, or null: no role on the item any more, account disabled, item in
   the trash, from before `historyStart`, or nothing left that they may see. Hidden columns, related rows they can't read and
-  names of options they aren't sent are gone. Whatever writes to a person (notice, e-mail, push) takes its result, the type
+  names of options they aren't sent are gone. Of the change that brought an item into a project of theirs (`entranceOf`) they get
+  the access column and what was added to lists, no value from before. Whatever writes to a person (notice, e-mail, push) takes its result, the type
   `PersonalEvent`, and never the event. Of something that isn't a change of a row it says that it happened, without the
   content: read what the ids name with that person's rights. Call it as late as possible, inside `once`.
 - `unfiltered()` gives everything, whoever may read it. It is for work that nobody is shown and whose rights are checked
@@ -1176,8 +1177,13 @@ no settings for it yet (C10.2). Lines of a file, a form or an automation make no
 | A mention, a reply | that person, as before | mention, reply |
 
 Of an automation or a recurrence (`depth` above 0, or that source) only assignments and the status are told, without a name;
-whoever set it off isn't told. What an import, a copy or a form writes counts like a change by hand. Rows that come with a copy
-of a page and its database are nobody's news.
+whoever set it off isn't told. What a copy or a form writes counts like a change by hand. Rows that come with a copy of a page
+and its database are nobody's news.
+
+*An import* tells each person once for each database: "Ben imported 5,000 items assigned to you", on the page of the database.
+The line has `imported` in its content, and the items are counted from the change record when it is given: those that are still
+there and still theirs. A single one becomes a notice of that item. They watch each of them. Whoever reads only a part of the
+database gets a notice for each item instead: the number would tell of items they don't know of.
 
 **From change to notice** (`notices.ts`):
 
@@ -1188,6 +1194,7 @@ of a page and its database are nobody's news.
 3. *The giving*: five minutes after the first change (`ready_at`) a worker looks once more. Are they still allowed to read the
    page, and was it in their part of its history? Is the assignment, the change or the comment still there, do they still watch?
    What is left is given (`delivered_at`); if nothing is, the line goes. The wait is in the table, so a restart changes nothing.
+   After a stop, a line waits for events of its page that are still on their way, unless they failed several times.
 4. *The inbox* (`inbox.ts`, `GET /api/notices`) reads all four tables and applies the rights of that moment again. What cannot be
    read isn't there and isn't counted.
 
@@ -1505,6 +1512,7 @@ do.
 | `narrowDatabase(part, reader)` (shared) | Columns and presentation document without what a partial reader must not get. On the server through `narrowing.ts` | C28.2, C28.3 |
 | `getPageRole`, `roleFromChain`, `pageRolesFromChains` | The role on a page, through shares and projects | C28.1 |
 | `historyStart(db, userId, pageId)` | From when on somebody may see an item's past, in milliseconds; 0 = everything | C28.2 |
+| `entranceOf(db, rowId, databaseId, start)` | The line of the record with which an item came to somebody whose past of it begins at `start`: what it was before isn't theirs | C10.1 |
 | `setAccessColumn(tx, userId, databaseId, propertyId, { earlierHistory })` | The only one that writes which column gives access. Refuses while `partialDatabases` is off | C28.1; its route in C28.9 |
 
 ```ts

@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { InboxPage } from "../src/notices/InboxPage";
+import { InboxPage, stillListed } from "../src/notices/InboxPage";
 import { laterChoices } from "../src/notices/later";
 import { noticesKey, watchKey } from "../src/notices/queries";
 import { WatchButton } from "../src/notices/WatchButton";
@@ -79,6 +79,18 @@ it("groups what happened by item, says what changed, and marks what is new", () 
   expect(shown.match(/data-unread/g)).toHaveLength(1);
 });
 
+it("says how many items an import brought, in every language", () => {
+  for (const locale of LOCALES) {
+    setLocaleResolver(() => locale);
+    for (const actorName of ["Olga", null]) {
+      const shown = inbox([notice("assigned", { actorName, items: 5000 })]);
+      expect(shown.replace(/\D/g, "") + shown, locale).toContain("5000");
+      expect(shown.includes("Olga"), locale).toBe(!!actorName);
+      expect(shown, locale).not.toContain("notices.");
+    }
+  }
+});
+
 it("has a sentence for every kind in every language, also without a name", () => {
   const kinds: NoticeKind[] = ["assigned", "status", "due", "assignee", "comment", "mention", "reply", "page_mention", "reminder"];
   for (const locale of LOCALES) {
@@ -93,6 +105,16 @@ it("has a sentence for every kind in every language, also without a name", () =>
   }
 });
 
+it("hides what was put off only until the server's list says so, or it would never come back", () => {
+  const answer = (...kinds: NoticeKind[]): NoticesAnswer => ({
+    groups: [{ pageId: "p1", title: "A", icon: null, kind: "row", key: null, notices: kinds.map((kind) => notice(kind)) }],
+    more: false,
+  });
+  const gone = new Set(["n-status"]);
+  expect(stillListed(gone, answer("status", "due"))).toBe(gone);
+  expect([...stillListed(gone, answer("due"))]).toEqual([]);
+});
+
 it("says that an empty inbox is empty", () => {
   expect(inbox([])).not.toContain("data-notice-group");
   expect(inbox([])).toContain(t("notices.emptyOpen"));
@@ -104,7 +126,7 @@ it("shows the bell of pages and rows, and what the panel knows before what the p
   expect(html(<WatchButton page={page()} />)).toContain('data-watch="off"');
   expect(html(<WatchButton page={page({ kind: "page", watching: true })} />)).toContain('data-watch="on"');
   for (const none of [{ kind: "database" }, { template: true }, { home: true }] as Partial<PageDetail>[]) expect(html(<WatchButton page={page(none)} />)).toBe("");
-  qc.setQueryData<WatchInfo>(watchKey("p1"), { watching: true, reason: "commented", people: [] });
+  qc.setQueryData<WatchInfo>(watchKey("p1"), { watching: true, reason: "commented", people: [], changes: true });
   expect(html(<WatchButton page={page()} />)).toContain('data-watch="on"');
 });
 
@@ -114,9 +136,9 @@ it("says why one watches, that stopping stays, and who else does", () => {
     return html(<WatchPanel page={page()} />);
   };
   const olga = { id: "u1", name: "Olga", avatarUrl: null };
-  const watching = panel({ watching: true, reason: "assigned", people: [olga] });
+  const watching = panel({ watching: true, reason: "assigned", people: [olga], changes: true });
   for (const part of [t("watch.stop"), t("watch.why.assigned"), "Olga"]) expect(watching).toContain(part);
-  const stopped = panel({ watching: false, reason: "assigned", people: [] });
+  const stopped = panel({ watching: false, reason: "assigned", people: [], changes: true });
   for (const part of [t("watch.watch"), t("watch.stopped"), t("watch.nobody")]) expect(stopped).toContain(part);
-  expect(panel({ watching: false, reason: null, people: [] })).not.toContain(t("watch.stopped"));
+  expect(panel({ watching: false, reason: null, people: [], changes: true })).not.toContain(t("watch.stopped"));
 });

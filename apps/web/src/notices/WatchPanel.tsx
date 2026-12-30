@@ -44,7 +44,7 @@ export function WatchPanel({ page }: { page: PageDetail }) {
       </Button>
       <p className="text-xs text-neutral-600 dark:text-neutral-400">
         {why && <span className="mb-1 block">{why}</span>}
-        {t(page.kind === "row" ? "watch.tellsItem" : "watch.tellsPage")}
+        {t(data.changes ? "watch.tellsItem" : "watch.tellsPage")}
       </p>
       <div>
         <h3 className="mb-1 text-xs font-medium text-neutral-500 dark:text-neutral-400">{t("watch.people")}</h3>

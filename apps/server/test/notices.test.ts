@@ -128,7 +128,9 @@ describe("being assigned", () => {
     await wait();
     recordChanges(app.db, context, () => raw().prepare("UPDATE pages SET props = json_set(props, ?, ?) WHERE id = ?").run(`$.${col.status}`, "todo", row));
     recordChanges(app.db, context, () =>
-      raw().prepare("UPDATE pages SET props = json_set(props, ?, json(?)) WHERE id = ?").run(`$.${col.who}`, JSON.stringify([id.alice]), row),
+      raw()
+        .prepare("UPDATE pages SET props = json_set(props, ?, json(?)) WHERE id = ?")
+        .run(`$.${col.who}`, JSON.stringify([id.alice]), row),
     );
     await wait();
     expect(await kinds(alice)).toEqual(["assigned"]);
@@ -138,6 +140,72 @@ describe("being assigned", () => {
     expect((await groups(alice)).map(({ title }) => title)).toEqual(["From a file", "Imported"]);
     // Whoever brings a file in doesn't watch all of its lines.
     expect(raw().prepare("SELECT count(*) FROM page_watches WHERE user_id = ? AND reason = 'created'").pluck().get(id.boris)).toBe(1);
+  });
+});
+
+describe("an import", () => {
+  const bring = async (lines: string[], by = boris) =>
+    ok(await by.post(`/api/databases/${tasks}/import`, { csv: ["Name,Status,Assignee", ...lines].join("\n"), createColumns: false }));
+
+  it("tells each person once how many items it gave them, and they watch each", async () => {
+    await bring(["One,To do,Alice", "Two,To do,Alice", "Three,To do,Alice", "Four,To do,Carl", "Five,To do,Boris"]);
+    await wait();
+    const [group, ...others] = await groups(alice);
+    expect(others).toEqual([]);
+    expect(group).toMatchObject({ pageId: tasks, title: "Tasks", notices: [{ kind: "assigned", actorName: "Boris", items: 3, unread: true }] });
+    expect(await unread(alice)).toBe(1);
+    // A single one is a notice of that item.
+    expect(await groups(carl)).toMatchObject([{ title: "Four", kind: "row", notices: [{ kind: "assigned" }] }]);
+    expect((await inbox(carl))[0]).not.toHaveProperty("items");
+    expect(await inbox(boris)).toEqual([]);
+    expect(raw().prepare("SELECT count(*) FROM page_watches WHERE user_id = ? AND watching = 1 AND reason = 'assigned'").pluck().get(id.alice)).toBe(3);
+    // The next import is another one.
+    await bring(["Six,To do,Alice", "Seven,To do,Alice"]);
+    await wait();
+    expect((await inbox(alice)).map(({ items }) => items)).toEqual([2, 3]);
+  });
+
+  it("counts what is still theirs when it is told, and says nothing if that is nothing", async () => {
+    await bring(["One,To do,Alice", "Two,To do,Alice", "Three,To do,Alice", "Four,To do,Carl", "Five,To do,Carl"]);
+    const row = (title: string) => raw().prepare("SELECT id FROM pages WHERE title = ? AND kind = 'row'").pluck().get(title) as string;
+    await edit(row("One"), { [col.who]: [] });
+    raw().prepare("UPDATE pages SET deleted_at = 1 WHERE id IN (?, ?, ?)").run(row("Two"), row("Four"), row("Five"));
+    await wait();
+    expect((await groups(alice)).filter(({ notices }) => notices.some(({ kind }) => kind === "assigned"))).toMatchObject([{ title: "Three" }]);
+    expect(await inbox(carl)).toEqual([]);
+  });
+
+  it("counts all of them, also when it is told while the first is still on its way", async () => {
+    await bring(["One,To do,Alice", "Two,To do,Alice", "Three,To do,Alice"]);
+    raw()
+      .prepare("UPDATE event_deliveries SET next_at = ? WHERE id = (SELECT min(id) FROM event_deliveries)")
+      .run(Date.now() + 5000);
+    await wait();
+    expect((await inbox(alice)).map(({ items }) => items)).toEqual([3]);
+    raw().prepare("UPDATE event_deliveries SET next_at = 0").run();
+    await wait();
+    expect((await inbox(alice)).map(({ items }) => items)).toEqual([3]);
+  });
+
+  it("isn't told again by deliveries that come after it was told", async () => {
+    await bring(["One,To do,Alice", "Two,To do,Alice", "Three,To do,Alice"]);
+    await wait();
+    raw()
+      .prepare(
+        "UPDATE event_deliveries SET state = 'waiting', next_at = 0, finished_at = NULL, effects = '{}' WHERE id > (SELECT min(id) FROM event_deliveries)",
+      )
+      .run();
+    await wait();
+    expect((await inbox(alice)).map(({ items }) => items)).toEqual([3]);
+  });
+
+  it("whoever lost access to the database, or reads only a part of it now, isn't told the number", async () => {
+    await bring(["One,To do,Alice", "Two,To do,Alice"]);
+    await wait();
+    await leave(id.alice);
+    expect([await groups(alice), await unread(alice)]).toEqual([[], 0]);
+    await share(raw().prepare("SELECT id FROM pages WHERE title = 'One' AND kind = 'row'").pluck().get() as string, id.alice);
+    expect([await groups(alice), await unread(alice)]).toEqual([[], 0]);
   });
 });
 
@@ -176,7 +244,9 @@ describe("watching", () => {
   });
 
   it("doesn't begin by a reason that somebody turned off", async () => {
-    raw().prepare("UPDATE users SET watch_prefs = ? WHERE id = ?").run(JSON.stringify({ assigned: false }), id.alice);
+    raw()
+      .prepare("UPDATE users SET watch_prefs = ? WHERE id = ?")
+      .run(JSON.stringify({ assigned: false }), id.alice);
     const row = await add("A", { [col.who]: [id.alice] });
     expect((await watchOf(row, alice)).watching).toBe(false);
     await comment(row, "Hm", alice);
@@ -324,7 +394,8 @@ describe("who may know", () => {
   it("somebody with a project: its items only, nothing from before an item came to it, no hidden people or options", async () => {
     usePartialDatabases();
     const projects = ok(await boris.post("/api/databases", { workspaceId: space, title: "Projects" })).database.id as string;
-    const link = ok(await boris.post(`/api/databases/${tasks}/properties`, { name: "Project", type: "relation", config: { databaseId: projects } })).property.id;
+    const link = ok(await boris.post(`/api/databases/${tasks}/properties`, { name: "Project", type: "relation", config: { databaseId: projects } })).property
+      .id;
     ok(await boris.put(`/api/databases/${tasks}/properties/${link}/meaning`, { single: true }));
     const [secret, shared] = [await add("Secret", {}, boris, projects), await add("Shared", {}, boris, projects)];
     app.db.transaction((tx) => setAccessColumn(tx, id.boris, tasks, link));
@@ -385,6 +456,10 @@ describe("who may know", () => {
     await wait();
     expect(raw().prepare("SELECT count(*) FROM notifications").pluck().get()).toBe(0);
     expect((await watchOf(row, boris)).people.map(({ name }) => name)).toEqual(["Boris"]);
+    // What the panel says watchers are told: of an item outside a task list, comments only.
+    expect((await watchOf(row, boris)).changes).toBe(true);
+    ok(await boris.put(`/api/databases/${tasks}/task-columns`, { status: null, assignee: null, due: null }));
+    expect((await watchOf(row, boris)).changes).toBe(false);
   });
 });
 
@@ -395,7 +470,9 @@ describe("the inbox", () => {
     const row = await add("A", { [col.who]: [id.alice] });
     await comment(row, `<@${id.alice}> look`);
     raw()
-      .prepare("INSERT INTO reminders (id, page_id, mention_id, user_id, date, remind_at, text, created_at) VALUES ('r1', ?, 'm', ?, '2026-01-01', 1000, '', 0)")
+      .prepare(
+        "INSERT INTO reminders (id, page_id, mention_id, user_id, date, remind_at, text, created_at) VALUES ('r1', ?, 'm', ?, '2026-01-01', 1000, '', 0)",
+      )
       .run(row, id.alice);
     await wait();
     const all = await inbox(alice);
@@ -415,7 +492,8 @@ describe("the inbox", () => {
     // The time comes: they are open and unread again, at that time.
     const passed = Date.now() + 2 * NOTICE_WAIT;
     vi.setSystemTime(passed + 1000);
-    for (const table of ["notifications", "comment_notifications", "reminders"]) raw().prepare(`UPDATE ${table} SET later_until = ? WHERE later_until > 0`).run(passed);
+    for (const table of ["notifications", "comment_notifications", "reminders"])
+      raw().prepare(`UPDATE ${table} SET later_until = ? WHERE later_until > 0`).run(passed);
     expect((await inbox(alice)).map(({ unread, at }) => [unread, Date.parse(at)])).toEqual(Array(3).fill([true, passed]));
     await mark("read", {});
     // A reminder stays until it is done.
@@ -461,6 +539,18 @@ describe("the inbox", () => {
     expect(cleanNotices(app.db)).toBe(1);
   });
 
+  it("shows an older one behind a thousand on pages that can't be read any more", async () => {
+    const [old, gone] = [await add("Old", { [col.who]: [id.alice] }), await add("Gone")];
+    await wait();
+    const insert = raw().prepare(
+      `INSERT INTO notifications (id, user_id, kind, page_id, content, group_key, created_at, ready_at, delivered_at) VALUES (?, ?, 'assigned', ?, '{}', ?, ?, 0, ?)`,
+    );
+    for (let i = 0; i < 1000; i++) insert.run(`g${i}`, id.alice, gone, `g${i}`, Date.now(), Date.now() + NOTICE_WAIT + 60_000);
+    raw().prepare("UPDATE pages SET deleted_at = 1 WHERE id = ?").run(gone);
+    expect((await groups(alice)).map(({ pageId }) => pageId)).toEqual([old]);
+    expect(await unread(alice)).toBe(1);
+  });
+
   it("tells open tabs when it changes, and those who have the page open when its watchers do", async () => {
     const got: { type: string }[] = [];
     app.liveEvents.connect(id.alice, { write: (chunk: string) => void got.push(JSON.parse(chunk.replace(/^data: /, ""))), end() {} } as never);
@@ -497,10 +587,44 @@ describe("nothing is lost or told twice", () => {
     expect((await inbox(alice)).length).toBe(1);
   });
 
+  it("after a long stop, waits for what is still on its way, but not for what fails again and again", async () => {
+    const row = await add("A", { [col.status]: "todo" });
+    await watch(row, true, alice);
+    await edit(row, { [col.status]: "done" });
+    await app.eventDelivery.idle();
+    await edit(row, { [col.status]: "doing" });
+    await app.eventDelivery.idle();
+    // As if the server had been killed while it delivered the second change, and came back when the wait was long over.
+    const last = "id = (SELECT max(id) FROM event_deliveries)";
+    raw().prepare("UPDATE notifications SET content = json_set(content, '$.status.after', 'done')").run();
+    raw()
+      .prepare(`UPDATE event_deliveries SET state = 'waiting', next_at = ?, finished_at = NULL, effects = '{}' WHERE ${last}`)
+      .run(Date.now() + 40_000);
+    raw().exec("UPDATE notifications SET ready_at = ready_at - 600000, created_at = created_at - 600000; UPDATE events SET at = at - 600000");
+    await app.notices.tick();
+    expect(await inbox(alice)).toEqual([]);
+    raw().prepare(`UPDATE event_deliveries SET next_at = 0 WHERE ${last}`).run();
+    await app.eventDelivery.idle();
+    await app.notices.tick();
+    expect(await inbox(alice)).toMatchObject([{ kind: "status", status: { before: { name: "To do" }, after: { name: "Doing" } } }]);
+    expect(await inbox(alice)).toHaveLength(1);
+
+    await edit(row, { [col.status]: "done" });
+    await app.eventDelivery.idle();
+    raw()
+      .prepare(`UPDATE event_deliveries SET state = 'waiting', next_at = ?, finished_at = NULL WHERE ${last}`)
+      .run(Date.now() + 30 * 60_000);
+    raw().exec("UPDATE notifications SET ready_at = ready_at - 600000 WHERE delivered_at IS NULL; UPDATE events SET at = at - 600000");
+    await app.notices.tick();
+    expect(await inbox(alice)).toHaveLength(2);
+  });
+
   it("a clock that was ahead delays nothing for long", async () => {
     await add("A", { [col.who]: [id.alice] });
     await app.eventDelivery.idle();
-    raw().prepare("UPDATE notifications SET ready_at = ?").run(Date.now() + 86_400_000);
+    raw()
+      .prepare("UPDATE notifications SET ready_at = ?")
+      .run(Date.now() + 86_400_000);
     await app.notices.tick();
     expect(await kinds(alice)).toEqual(["assigned"]);
   });
@@ -520,82 +644,88 @@ describe("nothing is lost or told twice", () => {
     expect(given).toEqual([60, 60]);
   });
 
-  it.each(["SIGTERM", "SIGKILL"] as const)("ten changes with a restart of the server in the middle (%s) are one notice", async (signal) => {
-    const row = await add("A", { [col.status]: "todo" });
-    await watch(row, true, alice);
-    const dataDir = makeTestTempDir("stopped-notices-");
-    fs.writeFileSync(path.join(dataDir, "nibloft.db"), raw().serialize());
-    const { PATH = "", HOME = "", TMPDIR = "" } = process.env;
-    /** The server as it runs everywhere, in a process of its own. */
-    const run = async <T>(work: (send: (method: string, url: string, body?: object, by?: Client) => Promise<any>) => Promise<T>, end: NodeJS.Signals) => {
-      const child = spawn(process.execPath, ["--import", "tsx", "src/index.ts"], {
-        cwd: fileURLToPath(new URL("..", import.meta.url)),
-        env: {
-          ...{ PATH, HOME, TMPDIR, HOST: "127.0.0.1", PORT: "0", DATA_DIR: dataDir, DEMO_PAGE: "false", UPDATE_CHECK: "false" },
-          ...{ APP_SECRET: app.config.appSecret, APP_URL: app.config.appUrl },
-        },
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      const exited = once(child, "exit");
-      try {
-        let output = "";
-        for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => (output += String(chunk)));
-        const address = await vi.waitFor(
-          () => {
-            const found = /Server listening at (http:\/\/127\.0\.0\.1:\d+)/.exec(output)?.[1];
-            if (!found) throw new Error(`Not listening yet: ${output}`);
-            return found;
+  it.each(["SIGTERM", "SIGKILL"] as const)(
+    "ten changes with a restart of the server in the middle (%s) are one notice",
+    async (signal) => {
+      const row = await add("A", { [col.status]: "todo" });
+      await watch(row, true, alice);
+      const dataDir = makeTestTempDir("stopped-notices-");
+      fs.writeFileSync(path.join(dataDir, "nibloft.db"), raw().serialize());
+      const { PATH = "", HOME = "", TMPDIR = "" } = process.env;
+      /** The server as it runs everywhere, in a process of its own. */
+      const run = async <T>(work: (send: (method: string, url: string, body?: object, by?: Client) => Promise<any>) => Promise<T>, end: NodeJS.Signals) => {
+        const child = spawn(process.execPath, ["--import", "tsx", "src/index.ts"], {
+          cwd: fileURLToPath(new URL("..", import.meta.url)),
+          env: {
+            ...{ PATH, HOME, TMPDIR, HOST: "127.0.0.1", PORT: "0", DATA_DIR: dataDir, DEMO_PAGE: "false", UPDATE_CHECK: "false" },
+            ...{ APP_SECRET: app.config.appSecret, APP_URL: app.config.appUrl },
           },
-          { timeout: 50_000, interval: 50 },
-        );
-        return await work(async (method, url, body, by = boris) => {
-          const headers = { cookie: by.cookie, ...(body && { "content-type": "application/json" }) };
-          const res = await fetch(address + url, { method, headers, body: body && JSON.stringify(body) });
-          expect(res.status, output).toBe(200);
-          return res.json();
+          stdio: ["ignore", "pipe", "pipe"],
         });
-      } finally {
-        child.kill(end);
-        await exited;
-      }
-    };
-    const onDisk = (work: (db: Database.Database) => unknown) => {
-      const db = new Database(path.join(dataDir, "nibloft.db"));
+        const exited = once(child, "exit");
+        try {
+          let output = "";
+          for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => (output += String(chunk)));
+          const address = await vi.waitFor(
+            () => {
+              const found = /Server listening at (http:\/\/127\.0\.0\.1:\d+)/.exec(output)?.[1];
+              if (!found) throw new Error(`Not listening yet: ${output}`);
+              return found;
+            },
+            { timeout: 50_000, interval: 50 },
+          );
+          return await work(async (method, url, body, by = boris) => {
+            const headers = { cookie: by.cookie, ...(body && { "content-type": "application/json" }) };
+            const res = await fetch(address + url, { method, headers, body: body && JSON.stringify(body) });
+            expect(res.status, output).toBe(200);
+            return res.json();
+          });
+        } finally {
+          child.kill(end);
+          await exited;
+        }
+      };
+      const onDisk = (work: (db: Database.Database) => unknown) => {
+        const db = new Database(path.join(dataDir, "nibloft.db"));
+        try {
+          work(db);
+        } finally {
+          db.close();
+        }
+      };
+      const change = (send: Parameters<Parameters<typeof run>[0]>[0], status: string) =>
+        send("PATCH", `/api/databases/${tasks}/rows/${row}`, { values: { [col.status]: status } });
       try {
-        work(db);
+        await run(async (send) => {
+          for (let i = 0; i < 5; i++) await change(send, i % 2 ? "todo" : "doing");
+        }, signal);
+        // What was being delivered when it was killed is taken again once its minute is over: that minute is over.
+        onDisk((db) => db.prepare("UPDATE event_deliveries SET next_at = 0 WHERE state = 'waiting'").run());
+        await run(async (send) => {
+          for (let i = 0; i < 5; i++) await change(send, i % 2 ? "doing" : "done");
+          expect((await send("GET", "/api/notices", undefined, alice)).groups).toEqual([]);
+          // While it runs, the wait ends: the server gives it by itself.
+          await vi.waitFor(() => onDisk((db) => expect(db.prepare("SELECT count(*) FROM event_deliveries WHERE state = 'waiting'").pluck().get()).toBe(0)));
+          onDisk((db) => db.prepare("UPDATE notifications SET ready_at = 0").run());
+          await vi.waitFor(async () => expect((await send("GET", "/api/notices/count", undefined, alice)).unread).toBe(1), { timeout: 15_000, interval: 200 });
+          const { groups: told } = await send("GET", "/api/notices", undefined, alice);
+          expect(told).toMatchObject([{ notices: [{ kind: "status", status: { before: { name: "To do" }, after: { name: "Done" } } }] }]);
+          expect(told[0].notices).toHaveLength(1);
+        }, "SIGTERM");
       } finally {
-        db.close();
+        removeTestTempDirSync(dataDir);
       }
-    };
-    const change = (send: Parameters<Parameters<typeof run>[0]>[0], status: string) =>
-      send("PATCH", `/api/databases/${tasks}/rows/${row}`, { values: { [col.status]: status } });
-    try {
-      await run(async (send) => {
-        for (let i = 0; i < 5; i++) await change(send, i % 2 ? "todo" : "doing");
-      }, signal);
-      // What was being delivered when it was killed is taken again once its minute is over: that minute is over.
-      onDisk((db) => db.prepare("UPDATE event_deliveries SET next_at = 0 WHERE state = 'waiting'").run());
-      await run(async (send) => {
-        for (let i = 0; i < 5; i++) await change(send, i % 2 ? "doing" : "done");
-        expect((await send("GET", "/api/notices", undefined, alice)).groups).toEqual([]);
-        // While it runs, the wait ends: the server gives it by itself.
-        await vi.waitFor(() => onDisk((db) => expect(db.prepare("SELECT count(*) FROM event_deliveries WHERE state = 'waiting'").pluck().get()).toBe(0)));
-        onDisk((db) => db.prepare("UPDATE notifications SET ready_at = 0").run());
-        await vi.waitFor(async () => expect((await send("GET", "/api/notices/count", undefined, alice)).unread).toBe(1), { timeout: 15_000, interval: 200 });
-        const { groups: told } = await send("GET", "/api/notices", undefined, alice);
-        expect(told).toMatchObject([{ notices: [{ kind: "status", status: { before: { name: "To do" }, after: { name: "Done" } } }] }]);
-        expect(told[0].notices).toHaveLength(1);
-      }, "SIGTERM");
-    } finally {
-      removeTestTempDirSync(dataDir);
-    }
-  }, 120_000);
+    },
+    120_000,
+  );
 });
 
 it("is kept off by an operation the server makes by itself", async () => {
   const row = await add("A");
   await watch(row, true, alice);
-  recordChanges(app.db, newOperation("repair", null), () => raw().prepare("UPDATE pages SET props = json_set(props, ?, 'done') WHERE id = ?").run(`$.${col.status}`, row));
+  recordChanges(app.db, newOperation("repair", null), () =>
+    raw().prepare("UPDATE pages SET props = json_set(props, ?, 'done') WHERE id = ?").run(`$.${col.status}`, row),
+  );
   await wait();
   expect(await inbox(alice)).toEqual([]);
 });

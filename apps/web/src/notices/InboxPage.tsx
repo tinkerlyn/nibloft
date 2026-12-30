@@ -1,7 +1,21 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlarmClock, AtSign, Bell, BellOff, CalendarDays, Check, CircleDot, Clock, MessageSquare, Undo2, UserCheck, Users, type LucideIcon } from "lucide-react";
+import {
+  AlarmClock,
+  AtSign,
+  Bell,
+  BellOff,
+  CalendarDays,
+  Check,
+  CircleDot,
+  Clock,
+  MessageSquare,
+  Undo2,
+  UserCheck,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
 import {
   formatDate,
   intlLocale,
@@ -12,6 +26,7 @@ import {
   type NoticeKind,
   type NoticeList,
   type NoticeOption,
+  type NoticesAnswer,
   type Reminder,
 } from "@nibloft/shared";
 import { Button, ErrorText } from "../components/ui";
@@ -42,19 +57,24 @@ const ICONS: Record<NoticeKind, LucideIcon> = {
 };
 
 /** What happened, in a sentence. */
-function sentence({ kind, actorName: name, comment, date }: Notice): string {
+function sentence({ kind, actorName: name, comment, date, items }: Notice): string {
   if (kind === "reminder") return t("notices.reminder", { when: formatMentionDate(date!) });
   if (kind === "mention" || kind === "reply" || kind === "page_mention") {
     const key = kind === "reply" ? "comments.repliedToYou" : kind === "mention" ? "comments.mentionedYou" : "mentions.mentionedYou";
     return t(key, { name: name ?? t("mentions.someone") });
   }
+  if (items) return name ? t("notices.by.imported", { name, count: items }) : t("notices.no.imported", { count: items });
   const count = comment?.count ?? 1;
   return name ? t(`notices.by.${kind}`, { name, count }) : t(`notices.no.${kind}`, { count });
 }
 
 function Chip({ option }: { option: NoticeOption | null }) {
   if (!option) return <span className="text-neutral-500 dark:text-neutral-400">{t("notices.none")}</span>;
-  return <span className={`inline-block max-w-full truncate rounded px-1.5 py-0.5 text-xs ${OPTION_CLASSES[option.color]}`}>{option.name ?? t("notices.unknown")}</span>;
+  return (
+    <span className={`inline-block max-w-full truncate rounded px-1.5 py-0.5 text-xs ${OPTION_CLASSES[option.color]}`}>
+      {option.name ?? t("notices.unknown")}
+    </span>
+  );
 }
 
 /** From one value to another. The arrow is read as nothing, so both are named in their order. */
@@ -103,7 +123,11 @@ function NoticeLine({ notice, pageId, fresh }: { notice: Notice; pageId: string;
           </span>
           <Details notice={notice} />
           <span className="block text-xs text-neutral-500 dark:text-neutral-400">
-            {[laterUntil ? t("notices.until", { when: time(laterUntil) }) : time(at), automatic && t("notices.automatic"), WATCHED.has(kind) && t("notices.youWatch")]
+            {[
+              laterUntil ? t("notices.until", { when: time(laterUntil) }) : time(at),
+              automatic && t("notices.automatic"),
+              WATCHED.has(kind) && t("notices.youWatch"),
+            ]
               .filter(Boolean)
               .join(" · ")}
           </span>
@@ -148,12 +172,30 @@ function LaterMenu({ anchor, onPick, onClose }: { anchor: HTMLElement; onPick: (
   );
 }
 
-function Group({ group, fresh, list, onAct }: { group: NoticeGroup; fresh: Set<string>; list: NoticeList; onAct: (action: Action, group: NoticeGroup, at?: Date) => void }) {
+function Group({
+  group,
+  fresh,
+  list,
+  onAct,
+}: {
+  group: NoticeGroup;
+  fresh: Set<string>;
+  list: NoticeList;
+  onAct: (action: Action, group: NoticeGroup, at?: Date) => void;
+}) {
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   const { pageId, title, icon, key, notices } = group;
   const name = `${key ? `${key} ` : ""}${pageTitle(title)}`;
   const button = (Icon: LucideIcon, label: string, onClick: (e: React.MouseEvent<HTMLButtonElement>) => void, more = {}) => (
-    <Button type="button" variant="ghost" className="shrink-0 px-2 py-1 touch:min-h-11 touch:min-w-11" onClick={onClick} title={label} aria-label={`${label}: ${name}`} {...more}>
+    <Button
+      type="button"
+      variant="ghost"
+      className="shrink-0 px-2 py-1 touch:min-h-11 touch:min-w-11"
+      onClick={onClick}
+      title={label}
+      aria-label={`${label}: ${name}`}
+      {...more}
+    >
       <Icon size={16} aria-hidden /> <span className="hidden sm:inline">{label}</span>
     </Button>
   );
@@ -173,7 +215,8 @@ function Group({ group, fresh, list, onAct }: { group: NoticeGroup; fresh: Set<s
             <span className="truncate">{pageTitle(title)}</span>
           </Link>
         </h2>
-        {list === "open" && button(Clock, t("notices.remindLater"), (e) => setMenu(e.currentTarget), { "aria-haspopup": "menu", "aria-expanded": !!menu, "data-later": "" })}
+        {list === "open" &&
+          button(Clock, t("notices.remindLater"), (e) => setMenu(e.currentTarget), { "aria-haspopup": "menu", "aria-expanded": !!menu, "data-later": "" })}
         {list === "later" && button(Undo2, t("notices.bringBack"), () => onAct("back", group), { "data-back": "" })}
         {list !== "done" && button(Check, t("reminders.done"), () => onAct("done", group), { "data-done": "" })}
       </div>
@@ -199,6 +242,13 @@ function Group({ group, fresh, list, onAct }: { group: NoticeGroup; fresh: Set<s
   );
 }
 
+/** Of what is hidden, what the server's list still has. The rest is forgotten: put off until later, it comes back. */
+export function stillListed(gone: ReadonlySet<string>, { groups }: NoticesAnswer): ReadonlySet<string> {
+  const listed = new Set(groups.flatMap(({ notices }) => notices.map(({ id }) => id)));
+  const left = [...gone].filter((id) => listed.has(id));
+  return left.length === gone.size ? gone : new Set(left);
+}
+
 /** Everything somebody was told, by the page or item it is about, and the reminders still to come. */
 export function InboxPage() {
   const qc = useQueryClient();
@@ -207,6 +257,9 @@ export function InboxPage() {
   const { data, error, isPlaceholderData } = useNotices(list, limit);
   // What was marked done or put off here, until the server's list says so: an answer under way may still have it.
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    if (data) setGone((old) => stillListed(old, data));
+  }, [data]);
   // What was unread when it was first shown stays marked for this visit.
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const root = useRef<HTMLUListElement>(null);

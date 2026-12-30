@@ -13,6 +13,8 @@ export interface WatchInfo {
   reason: WatchReason | null;
   /** Who watches, the reader too: only people the reader knows and who can read the page now. By name. */
   people: { id: string; name: string; avatarUrl: string | null }[];
+  /** An item of a task list: watchers are also told when its status, assignee or due date changes. */
+  changes: boolean;
 }
 export const watchInput = z.strictObject({ watching: z.boolean() });
 
@@ -45,6 +47,8 @@ export interface Notice {
   assignees?: Record<"added" | "removed", { names: string[]; others: number }>;
   /** The latest of the comments it tells of, and how many there are. */
   comment?: { threadId: string; excerpt: string; count: number };
+  /** Assigned by an import: how many items, two or more. The page is then the database. */
+  items?: number;
   /** The line of a mention in a page, or of a reminder. */
   excerpt?: string;
   /** A reminder: the date it is about. */
