@@ -432,6 +432,10 @@ screen: which tabs are offered, what stands on each and where. `DatabaseRowPage`
 - *A place in the text*, from a link, or from a comment in the list (`document/passages.ts`), opens the text's tab first.
 - *The tab last chosen* is kept for each database on that iPad (`database_last_tab`), like the folds. Never sent.
 - *The side column* is beside the main one from 720 points on, below its sections else, folded on the tab with the text.
+- *What a section loads* it asks for when it comes into sight: `useSeen` (`page/seen.ts`) knows the scrolled page, the chosen
+  tab and the folds. The activity (`ActivitySection.tsx`, `model/rowActivity.ts`) is loaded that way, and again when the row's
+  copy or its comments change; nothing asks at intervals. The last list is kept for the time without a connection, with a
+  sentence that says how old it is. A comment in it opens in the comments on the page, or beside the page (`discussion/asked.ts`).
 - *A new arrangement* waits while a property is edited, a comment written or an item linked. Whoever types in the text goes along with
   it to its new tab.
 - *A new kind of section* needs its name in `DrawnKind` and a part in `ItemPart` (`contents.ts`), and a case in `draw`

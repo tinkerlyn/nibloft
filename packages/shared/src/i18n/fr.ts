@@ -4724,6 +4724,11 @@ export const fr: Messages = {
   // iPad sidebar
   "mobileItem.looking": "Recherche de {key}…",
   "mobileItem.notOnDevice": "Aucun élément avec cette clé n’est sur cet iPad. Connectez-vous à Internet pour chercher aussi sur le serveur.",
+  "mobileActivity.asOf": "État du {date}. Il n’est peut-être plus à jour.",
+  "mobileActivity.failed": "Impossible de charger l’activité.",
+  "mobileActivity.needsConnection": "L’activité s’affichera ici dès qu’il y aura une connexion.",
+  "mobileActivity.olderNeedsConnection": "Il faut une connexion pour voir ce qui est plus ancien.",
+  "mobileActivity.showComment": "Afficher le commentaire",
   "mobileItem.notHere": "Pas sur cet iPad",
   "mobileItem.notHereHelp": "Nibloft n’a pas pu le chercher sur le serveur. Vérifiez la connexion et réessayez.",
   "mobileItem.otherServer": "Ce lien appartient à un serveur dont vous n’avez aucun compte sur cet iPad.",

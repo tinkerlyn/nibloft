@@ -40,6 +40,7 @@ import {
   type Reply,
 } from "./model";
 import { showPassage } from "../document/passages";
+import { threadShown, useAskedThread, type AskedThread } from "./asked";
 import { useDiscussionRefresh } from "./useDiscussionRefresh";
 
 export type DiscussionPanelProps = {
@@ -76,6 +77,7 @@ function ConnectedDiscussion({ account, pageId, inline = false, onWriting }: Dis
   const localDrafts = useRef<Drafts>(new Map());
   const identity = useRef(account);
 
+  const asked = useAskedThread(pageId);
   const [openAttempt, retryOpen] = useState(0);
   useLayoutEffect(() => {
     if (unavailable) {
@@ -151,6 +153,9 @@ function ConnectedDiscussion({ account, pageId, inline = false, onWriting }: Dis
       inline={inline}
       onWriting={onWriting}
       onPassage={(passage) => showPassage(pageId, { passage })}
+      // The list on the page itself leaves it to the one beside the page, which is opened for it.
+      asked={inline ? undefined : asked}
+      onAsked={(thread) => threadShown(pageId, thread)}
       cache={unavailable ? undefined : cache}
       authorId={account.userId}
       authorName={person?.displayName}
@@ -409,6 +414,9 @@ function Thread({
 
 type ContentProps = Pick<DiscussionPanelProps, "inline" | "onWriting"> & {
   onPassage: (passage: string) => void;
+  /** A thread to go to once it is there. */
+  asked?: AskedThread;
+  onAsked: (thread: AskedThread) => void;
   cache?: DiscussionCache;
   authorId: string;
   authorName?: string;
@@ -427,6 +435,8 @@ function DiscussionContent({
   inline,
   onWriting,
   onPassage,
+  asked,
+  onAsked,
   cache,
   authorId,
   authorName,
@@ -497,6 +507,24 @@ function DiscussionContent({
     onWriting?.(true);
     return () => onWriting?.(false);
   }, [writing, onWriting]);
+
+  // Its answer can be written then, and what was being written stays with its own thread.
+  const wanted = asked && threads.find(({ id }) => id === asked.threadId);
+  const [goTo, setGoTo] = useState<string>();
+  useEffect(() => {
+    if (!asked || !wanted) return;
+    onAsked(asked);
+    setCompose(undefined);
+    select(wanted.id);
+    if (wanted.resolvedAt) showResolved(true);
+    setGoTo(wanted.id);
+  }, [asked, wanted]);
+  const place = goTo === undefined ? -1 : visible.findIndex(({ id }) => id === goTo);
+  useEffect(() => {
+    if (place < 0) return;
+    setGoTo(undefined);
+    list.current?.scrollToIndex({ index: place, viewPosition: 0 });
+  }, [place]);
 
   // A half-written new comment is there again with its tab, as an answer is.
   useEffect(() => {
@@ -873,6 +901,11 @@ function DiscussionContent({
           keyExtractor={(row) => ("thread" in row ? "thread:" + row.thread.id : "held:" + row.item.id)}
           ListHeaderComponent={header}
           renderItem={({ item }) => renderRow(item)}
+          // Those above it aren't measured yet: near it first, then to it.
+          onScrollToIndexFailed={({ index, averageItemLength }) => {
+            list.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
+            requestAnimationFrame(() => setTimeout(() => list.current?.scrollToIndex({ index, viewPosition: 0 }), 50));
+          }}
         />
         {composer}
       </View>

@@ -2118,6 +2118,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           comments={server?.descriptor.operations.personal?.commentPages === true}
           discovery={replica.engine?.discovery}
           openPage={(id, databaseId) => go({ type: "page", id, databaseId })}
+          openComments={() => showInspector("comments")}
           send={replica.send}
         />
       );

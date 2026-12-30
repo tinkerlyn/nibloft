@@ -31,6 +31,7 @@ import { forgetDirectories } from "../../people/store";
 import { copyFreshFor, copyStop, noteCopyStopped, noteCopyUpdated, readCopyRow } from "./copyState";
 import { forgetMemberships, heldRows, pruneMemberships } from "./membershipStore";
 import { forgetRelatedGroups } from "./relatedGroupsStore";
+import { forgetActivityWithoutRow, forgetRowActivity } from "./rowActivityStore";
 import { clearDatabaseProjections, clearSelection, framesTable, purgeDatabasePage, receiptTable, revokeDatabaseGrants, suspendSourceAssets, unavailableSelectionKey } from "./purge";
 import { sameCell } from "./overlay";
 import { indexRowKeys } from "./rowKeys";
@@ -525,6 +526,7 @@ function* putBatch(
     manualRowIds(rows);
     if (selection.rowId && rows.length !== 1) throw invalidProjection();
   }
+  if (replaceFrames) yield* forgetActivityWithoutRow(tx, key);
   if (batch.replace) {
     // A grant reset does not identify which rows lost access. Once a full
     // scoped replacement is known, strip server values for its missing rows.
@@ -737,6 +739,7 @@ function* deleteSelection(tx: WriteTransaction, key: string): Task<void> {
   // The foreign key removes the selection's saved-view lists too; this also covers a replica opened without it.
   yield* forgetMemberships(tx, key);
   yield* forgetRelatedGroups(tx, key);
+  yield* forgetRowActivity(tx, key);
   // The person directory is kept only as long as the database or row it was read for.
   if (selection.rowId) yield* forgetDirectories(tx, selection.rowId, "row");
   else if (!selection.owner) yield* forgetDirectories(tx, selection.databaseId, "database");

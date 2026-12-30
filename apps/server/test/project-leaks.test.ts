@@ -7,6 +7,7 @@ import {
   type MobileDatabaseFrame,
   type PageRole,
   type SelectOption,
+  mobileRowActivitySchema,
 } from "@nibloft/shared";
 import type { ActivityPage } from "@nibloft/shared/activity";
 import { arrangePage } from "@nibloft/shared/page-arrangement";
@@ -1064,8 +1065,18 @@ describe.each([
   });
 
   describe(line("Activity of the item"), () => {
-    const list = async (account: Account, id: string, query = "") =>
-      ok(await (account === "T" || account === "O" ? tracker.client[account] : searched(tracker, account)).get(`/api/pages/${id}/activity${query}`)) as ActivityPage;
+    /** On the web and on a device, which get the same. */
+    const ask = async (account: Account, id: string, query = "") => {
+      const url = `/api/pages/${id}/activity${query}`;
+      const partly = account !== "T" && account !== "O";
+      const web = await (partly ? searched(tracker, account) : tracker.client[account]).get(url);
+      const device = await app.inject({ method: "GET", url, headers: await tracker.device(account) });
+      if (partly) withoutTrace(tracker, `${JSON.stringify(device.headers)}\n${device.body}`, `${account}: activity on the device`);
+      expect([device.statusCode, device.body], `${account}: activity on the device`).toEqual([web.statusCode, web.body]);
+      if (web.statusCode === 200) expect(mobileRowActivitySchema.parse(web.json()), account).toEqual(web.json());
+      return web;
+    };
+    const list = async (account: Account, id: string, query = "") => ok(await ask(account, id, query)) as ActivityPage;
     const write = async (id: string, values: Record<string, unknown>) =>
       ok(await tracker.client.O.patch(`/api/databases/${tracker.page.items}/rows/${id}`, { values }));
 
@@ -1077,7 +1088,7 @@ describe.each([
 
     it("is of the items they read; of another one it is no more than of one that doesn't exist", async () => {
       const { page } = tracker;
-      const of = (account: Account, id: string) => searched(tracker, account).get(`/api/pages/${id}/activity`);
+      const of = (account: Account, id: string) => ask(account, id);
       const unknown = await of("G", randomUUID());
       expect(unknown.statusCode).toBe(404);
       for (const account of ["G", "E", "V", "H"] as const) {
@@ -1293,7 +1304,7 @@ describe.each([
       const id = ok(await tracker.client.O.post(`/api/databases/${page.items}/rows`, { title: "Leaves", values: { [column.project]: [page.a] } })).row.id as string;
       expect((await list("E", id)).entries.length).toBeGreaterThan(0);
       await write(id, { [column.project]: [page.b] });
-      expect((await searched(tracker, "E").get(`/api/pages/${id}/activity`)).statusCode).toBe(404);
+      expect((await ask("E", id)).statusCode).toBe(404);
       await remove(id);
     });
   });

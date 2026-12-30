@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { Keyboard, ScrollView, StyleSheet, TextInput, useWindowDimensions, View, type ViewInstance } from "react-native";
 import { NativeDiscussionViewport } from "../../../modules/shell";
 import { layout as tokens, space, typeScale } from "../../design/tokens";
@@ -10,17 +10,24 @@ import { usePageInset } from "../../shell/GutterFrame";
 import { useScroller, type Scroller } from "../../tabs/scroller";
 import type { KnownTab } from "../presentation/lastTab";
 import { openTab, tabParts, type ItemContents, type ItemPart } from "./contents";
+import { SeenContext, type SeenPage } from "./seen";
 import { TabStrip } from "./TabStrip";
 
 /** Where a part stands. `side`: beside the main column. `text`: on the tab with the text, where what is empty needn't say so. */
-export type PartPlace = { side: boolean; text: boolean };
+/** `waits`: the text above it is still being loaded, so that is not yet where it will stand. */
+export type PartPlace = { side: boolean; text: boolean; waits?: boolean };
 
-export type TextProps = { visible: boolean; scroller: Scroller; control: Ref<DocumentControl>; onTyping: (typing: boolean) => void };
+export type TextProps = { visible: boolean; scroller: Scroller; control: Ref<DocumentControl>; onTyping: (typing: boolean) => void; onReady: () => void };
 /**
  * The text of the page. "editor": it scrolls by itself, in a place as high as the page leaves. "reader": as long as it is, in
  * the page. "canvas": a file, notebook or whiteboard, which takes all gestures and stands outside of what scrolls.
  */
-export type ItemText = { kind: "editor" | "reader" | "canvas"; draw: (props: TextProps) => ReactNode };
+export type ItemText = {
+  kind: "editor" | "reader" | "canvas";
+  /** It is loaded, and says with `onReady` when it is there as long as it is. */
+  loads?: boolean;
+  draw: (props: TextProps) => ReactNode;
+};
 
 type Props = {
   pageId: string;
@@ -70,6 +77,19 @@ export function ItemPage({ pageId, layout, contents, lastTab, place, header, dra
   useLayoutEffect(() => {
     pane.current?.measureInWindow((_x, _y, width, height) => width > 0 && setView((was) => (was.width ? was : { width, height })));
   }, []);
+  // Its sections ask again where they stand.
+  const movers = useRef(new Set<() => void>());
+  const moved = () => {
+    for (const listener of [...movers.current]) listener();
+  };
+  const [seenPage] = useState<SeenPage>(() => ({
+    pane,
+    onMove(listener) {
+      movers.current.add(listener);
+      return () => void movers.current.delete(listener);
+    },
+  }));
+  const [ready, setReady] = useState(false);
   // Where the text begins in the page: its column's top and its own in there.
   const [top, setTop] = useState({ body: 0, text: 0 });
   const [sideHeight, setSideHeight] = useState(0);
@@ -96,6 +116,7 @@ export function ItemPage({ pageId, layout, contents, lastTab, place, header, dra
   const onTyping = (now: boolean) => {
     if (!left.current) setTyping(now);
   };
+  const onReady = useCallback(() => setReady(true), []);
   const choose = async (next: LayoutTab) => {
     onChoose(next);
     if (fills && next.id !== home.id) {
@@ -221,96 +242,103 @@ export function ItemPage({ pageId, layout, contents, lastTab, place, header, dra
         if (visible) setTop((was) => (was.text === y ? was : { ...was, text: y }));
       }}
     >
-      {text.draw({ visible, scroller, control, onTyping })}
+      {text.draw({ visible, scroller, control, onTyping, onReady })}
     </View>
   );
   return (
-    <View
-      ref={pane}
-      style={styles.flex}
-      onLayout={({ nativeEvent: { layout } }) => setView((was) => (was.width === layout.width && was.height === layout.height ? was : layout))}
-    >
-      <NativeDiscussionViewport style={styles.keyboard} pointerEvents="none" onKeyboardInset={({ nativeEvent }) => setCovered(nativeEvent.bottom)} />
-      <ScrollView
-        ref={scroller.view}
-        style={canvas && visible ? styles.aboveCanvas : styles.flex}
-        contentContainerStyle={{ ...tokens.page, ...styles.content, ...(fills && styles.untilText), ...(inset && { paddingHorizontal: inset }) }}
-        keyboardShouldPersistTaps="handled"
-        // The editor keeps its own cursor in sight, and this would scroll the page under it.
-        automaticallyAdjustKeyboardInsets={!fills || busy}
-        scrollEventThrottle={16}
-        onLayout={({ nativeEvent }) => {
-          scroller.height = nativeEvent.layout.height;
+    <SeenContext.Provider value={seenPage}>
+      <View
+        ref={pane}
+        style={styles.flex}
+        onLayout={({ nativeEvent: { layout } }) => {
+          setView((was) => (was.width === layout.width && was.height === layout.height ? was : layout));
+          moved();
         }}
-        onContentSizeChange={(_width, content) => {
-          contentHeight.current = content;
-          if (wanted.current === undefined) return;
-          const y = wanted.current;
-          if (content - scroller.height >= y) wanted.current = undefined;
-          scrollTo(y);
-        }}
-        onScroll={({ nativeEvent }) => {
-          offset.current = nativeEvent.contentOffset.y;
-        }}
-        onScrollBeginDrag={() => {
-          wanted.current = undefined;
-          from.current = undefined;
-          scroller.dragged();
-        }}
-        onTouchEnd={onTouchEnd}
       >
-        {header}
-        {tabs.length > 1 && (
-          <TabStrip
-            layout={layout}
-            tabs={tabs}
-            open={tab}
-            choose={(next) => void choose(next)}
-            onLayout={({ nativeEvent }) => {
-              stripTop.current = nativeEvent.layout.y;
-            }}
-          />
-        )}
-        <View
-          key="body"
-          style={[styles.body, keepSide && styles.columns]}
+        <NativeDiscussionViewport style={styles.keyboard} pointerEvents="none" onKeyboardInset={({ nativeEvent }) => setCovered(nativeEvent.bottom)} />
+        <ScrollView
+          ref={scroller.view}
+          style={canvas && visible ? styles.aboveCanvas : styles.flex}
+          contentContainerStyle={{ ...tokens.page, ...styles.content, ...(fills && styles.untilText), ...(inset && { paddingHorizontal: inset }) }}
+          keyboardShouldPersistTaps="handled"
+          // The editor keeps its own cursor in sight, and this would scroll the page under it.
+          automaticallyAdjustKeyboardInsets={!fills || busy}
+          scrollEventThrottle={16}
           onLayout={({ nativeEvent }) => {
-            const { y } = nativeEvent.layout;
-            setTop((was) => (was.body === y ? was : { ...was, body: y }));
+            scroller.height = nativeEvent.layout.height;
           }}
+          onContentSizeChange={(_width, content) => {
+            contentHeight.current = content;
+            moved();
+            if (wanted.current === undefined) return;
+            const y = wanted.current;
+            if (content - scroller.height >= y) wanted.current = undefined;
+            scrollTo(y);
+          }}
+          onScroll={({ nativeEvent }) => {
+            offset.current = nativeEvent.contentOffset.y;
+            moved();
+          }}
+          onScrollBeginDrag={() => {
+            wanted.current = undefined;
+            from.current = undefined;
+            scroller.dragged();
+          }}
+          onTouchEnd={onTouchEnd}
         >
-          <View key="main" style={keepSide && { width: view.width - 2 * inset - SIDE - GAP }}>
-            <View key="above" style={styles.parts}>
-              {drawn(parts.above, main)}
+          {header}
+          {tabs.length > 1 && (
+            <TabStrip
+              layout={layout}
+              tabs={tabs}
+              open={tab}
+              choose={(next) => void choose(next)}
+              onLayout={({ nativeEvent }) => {
+                stripTop.current = nativeEvent.layout.y;
+              }}
+            />
+          )}
+          <View
+            key="body"
+            style={[styles.body, keepSide && styles.columns]}
+            onLayout={({ nativeEvent }) => {
+              const { y } = nativeEvent.layout;
+              setTop((was) => (was.body === y ? was : { ...was, body: y }));
+            }}
+          >
+            <View key="main" style={keepSide && { width: view.width - 2 * inset - SIDE - GAP }}>
+              <View key="above" style={styles.parts}>
+                {drawn(parts.above, main)}
+              </View>
+              {slot}
+              {!!parts.below.length && (
+                <View key="below" style={[styles.parts, styles.below]}>
+                  {drawn(parts.below, { ...main, waits: visible && !!text?.loads && !ready })}
+                </View>
+              )}
             </View>
-            {slot}
-            {!!parts.below.length && (
-              <View key="below" style={[styles.parts, styles.below]}>
-                {drawn(parts.below, main)}
+            {keepSide && (
+              <View key="side" style={styles.side}>
+                <View style={styles.parts} onLayout={({ nativeEvent }) => setSideHeight(nativeEvent.layout.height)}>
+                  {drawn(parts.side, { side: true, text: visible })}
+                </View>
               </View>
             )}
           </View>
-          {keepSide && (
-            <View key="side" style={styles.side}>
-              <View style={styles.parts} onLayout={({ nativeEvent }) => setSideHeight(nativeEvent.layout.height)}>
-                {drawn(parts.side, { side: true, text: visible })}
-              </View>
-            </View>
-          )}
-        </View>
-        {children}
-      </ScrollView>
-      {canvas && (
-        <View
-          key="canvas"
-          style={visible ? styles.flex : styles.hiddenCanvas}
-          pointerEvents={visible ? "auto" : "none"}
-          accessibilityElementsHidden={!visible}
-        >
-          {text.draw({ visible, scroller, control, onTyping })}
-        </View>
-      )}
-    </View>
+          {children}
+        </ScrollView>
+        {canvas && (
+          <View
+            key="canvas"
+            style={visible ? styles.flex : styles.hiddenCanvas}
+            pointerEvents={visible ? "auto" : "none"}
+            accessibilityElementsHidden={!visible}
+          >
+            {text.draw({ visible, scroller, control, onTyping, onReady })}
+          </View>
+        )}
+      </View>
+    </SeenContext.Provider>
   );
 }
 

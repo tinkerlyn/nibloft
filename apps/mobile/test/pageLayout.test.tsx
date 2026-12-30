@@ -67,7 +67,7 @@ const rowData = vi.hoisted(() => ({ pageType: "document", title: "Row" }));
 vi.mock("../src/database/useDatabase", () => {
   const info = { schema: { properties: [] }, views: [], count: 1 };
   return {
-    useDatabase: () => ({ model: { supportsPropertyCommands: () => false } }),
+    useDatabase: () => ({ model: { supportsPropertyCommands: () => false, activity: { supported: () => false } } }),
     useViewport: () => ({ snapshot: { info, layout: {} } }),
     useDatabaseRow: () => ({
       window: { info, rows: [{ row: rowData }], rowOrigin: { individual: false, databaseCached: true, databaseHasRow: true } },
@@ -88,7 +88,9 @@ const row = { ...common, rowId: "row", canEdit: true, held: [] };
 function itemPage(renderSurface = vi.fn()) {
   const { type, props } = DatabaseRowPage({ ...row, pages: new Map(), offline: true, renderSurface });
   expect(type).toBe(ItemPage);
-  const drawn = Children.toArray(ItemPage(props).props.children) as { type: unknown; props: { contentContainerStyle: object; children: ReactNode } }[];
+  // Around it is only what its sections ask where they stand.
+  const page = ItemPage(props).props.children;
+  const drawn = Children.toArray(page.props.children) as { type: unknown; props: { contentContainerStyle: object; children: ReactNode } }[];
   // It only measures the keyboard.
   return drawn.filter((child) => child.type !== "Viewport");
 }

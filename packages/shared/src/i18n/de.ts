@@ -4728,6 +4728,11 @@ export const de: Catalogue = {
   // iPad sidebar
   "mobileItem.looking": "{key} wird gesucht…",
   "mobileItem.notOnDevice": "Auf diesem iPad ist kein Eintrag mit diesem Schlüssel. Stelle eine Verbindung her, um auch auf dem Server zu suchen.",
+  "mobileActivity.asOf": "Stand vom {date}. Er ist vielleicht nicht mehr aktuell.",
+  "mobileActivity.failed": "Die Aktivität konnte nicht geladen werden.",
+  "mobileActivity.needsConnection": "Die Aktivität erscheint hier, sobald eine Verbindung besteht.",
+  "mobileActivity.olderNeedsConnection": "Für ältere Einträge ist eine Verbindung nötig.",
+  "mobileActivity.showComment": "Kommentar zeigen",
   "mobileItem.notHere": "Nicht auf diesem iPad",
   "mobileItem.notHereHelp": "Nibloft konnte nicht auf dem Server nachsehen. Prüfe die Verbindung und versuche es noch einmal.",
   "mobileItem.otherServer": "Dieser Link gehört zu einem Server, für den es auf diesem iPad kein Konto gibt.",

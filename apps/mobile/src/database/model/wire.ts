@@ -1,3 +1,4 @@
+import { mobileRowActivitySchema } from "../../reuse/activity";
 import { mobileCommandRevisionSchema } from "../../reuse/contracts";
 import { numberingPreviewSchema, mobileDatabaseGroupsSchema, mobileDatabaseMembershipSchema, mobileDatabaseMembershipTag, mobileDatabasePeopleSchema, mobileDatabaseRowsSchema } from "../../reuse/database";
 import type { PresentationPreview } from "../../reuse/presentation";
@@ -94,6 +95,16 @@ export function databaseTransport(connection: ConnectionClient, identity: Accoun
       const groups = mobileDatabaseGroupsSchema.safeParse(response.notModified ? undefined : response.data);
       if (!groups.success) throw new ConnectionError("malformed");
       return groups.data;
+    },
+    supportsActivity: () => operations()?.database?.activity === true,
+    async activity({ rowId, filter, cursor }, session, signal) {
+      if (!pin || pin.session !== session) throw new ConnectionError("cancelled");
+      const query = new URLSearchParams({ filter, ...(cursor && { cursor }) });
+      // Fifty entries, each with up to all columns of the row and what they were.
+      const response = await pin.account.request(`/api/pages/${encodeURIComponent(rowId)}/activity?${query}`, { maxResponseBytes: 4 * 1024 * 1024, signal });
+      const page = mobileRowActivitySchema.safeParse(response.notModified ? undefined : response.data);
+      if (!page.success) throw new ConnectionError("malformed");
+      return page.data;
     },
     supportsRowPlace: () => operations()?.commands?.rowPlace === true,
     supportsLinkChanges: () => operations()?.commands?.linkChanges === true,

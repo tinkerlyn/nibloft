@@ -264,8 +264,9 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // Who changed what in a row, when and how, with its comments: what this person may see of it.
-  app.get<{ Params: { id: string } }>("/:id/activity", async (req) => {
+  app.get<{ Params: { id: string } }>("/:id/activity", async (req, reply) => {
     const user = requireUser(req);
+    contentBudget(req, reply);
     return listActivity(db, user.id, req.params.id, { ...parseBody(activityQuery, req.query), pluginName: (id) => app.plugins.nameOf(id) });
   });
 

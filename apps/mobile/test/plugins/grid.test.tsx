@@ -64,7 +64,7 @@ vi.mock("../../src/database/drag/useRowDrag", () => ({ useRowDrag: () => ({ hand
 vi.mock("../../src/database/cells", () => ({ Cell: "Cell", CellEditor: "CellEditor" }));
 vi.mock("../../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: plugins }));
 vi.mock("../../src/database/useDatabase", () => ({
-  useDatabase: () => ({ model: { setRowPropertiesView, supportsPropertyCommands: () => false, cellDraft: () => undefined } }),
+  useDatabase: () => ({ model: { setRowPropertiesView, supportsPropertyCommands: () => false, cellDraft: () => undefined, activity: { supported: () => false } } }),
   useDatabaseRow,
 }));
 vi.mock("../../src/document/read/DocumentReader", () => ({ DocumentReader: "DocumentReader", useDocumentEditable: () => false, rowFrame: () => undefined }));
@@ -297,7 +297,8 @@ it("routes a plugin-type row to its database and renders editable properties bef
 function itemPage(props: object) {
   hooks.next = hooks.nextRef = 0;
   const page = DatabaseRowPage(props as never);
-  return page.type === ItemPage ? ItemPage(page.props) : page;
+  // Around it is only what its sections ask where they stand.
+  return page.type === ItemPage ? ItemPage(page.props).props.children : page;
 }
 /** What it shows of the row, in its order. */
 function parts(node: ReactNode): (Record<string, any> & { kind: string })[] {

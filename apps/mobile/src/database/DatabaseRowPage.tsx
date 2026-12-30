@@ -8,6 +8,7 @@ import type { AccountIdentity } from "../connection/types";
 import { InspectorHeader, InspectorMessage } from "../design/InspectorSection";
 import { PageAction } from "../design/PageAction";
 import { colors, hitTarget, layout, space, typeScale, typography } from "../design/tokens";
+import { askForThread } from "../discussion/asked";
 import { DiscussionPanel } from "../discussion/DiscussionPanel";
 import { AdvancedCellContext } from "./cells/advanced/context";
 import { scopedCellReason } from "./cells/advanced/registry";
@@ -36,6 +37,7 @@ import { LinksSection } from "./links/LinksSection";
 import { isLinkColumn } from "../reuse/links";
 import { rowSections, type EditedProperty, type RowSection } from "./rowSections";
 import { GalleryIcon } from "./gallery/GalleryPreview";
+import { ActivitySection } from "./page/ActivitySection";
 import { BacklinksSection } from "./page/BacklinksSection";
 import { itemContents, itemLayout, type ItemPart } from "./page/contents";
 import { ItemCover } from "./page/ItemCover";
@@ -73,6 +75,8 @@ type Props = {
       /** What links here, from this iPad's copy. */
       discovery?: DiscoveryReplica;
       openPage?: (id: string, databaseId?: string) => void;
+      /** Shows the comments of the page beside it. */
+      openComments?: () => void;
     }
 );
 
@@ -177,7 +181,8 @@ export function DatabaseRowPage(props: Props) {
   else if (!props.openFull && hasDocumentBody(typedRow) && bodyGranted)
     text = {
       kind: editable ? "editor" : "reader",
-      draw: ({ scroller, control, onTyping }) => (
+      loads: !editable,
+      draw: ({ scroller, control, onTyping, onReady }) => (
         <DocumentReader
           pageId={rowId}
           pages={props.pages}
@@ -188,6 +193,7 @@ export function DatabaseRowPage(props: Props) {
           scroller={editable ? undefined : scroller}
           control={control}
           onTyping={onTyping}
+          onReady={onReady}
         />
       ),
     };
@@ -491,7 +497,7 @@ export function DatabaseRowPage(props: Props) {
     );
   }
 
-  const { comments, discovery, openPage } = props;
+  const { comments, discovery, openPage, openComments } = props;
   const pageLayout = itemLayout(stored, absent);
   // What fills the window has its title alone, as on the web.
   const look = canvas ? { icon: "none", cover: false } : headerOf(stored);
@@ -502,12 +508,19 @@ export function DatabaseRowPage(props: Props) {
     hidden: hidden.length,
     // Whoever puts the properties away puts the links away with them.
     links: !off && !!links && (links.some(({ rows }) => rows.length > 0) || (fromSource && !scoped && !writeReason(window.info, canEdit))),
-    draws: (kind) => (kind === "text" ? !!text : kind === "comments" ? !!comments : !!discovery),
+    draws: (kind) => (kind === "text" ? !!text : kind === "comments" ? !!comments : kind === "activity" ? model.activity.supported() : !!discovery),
     folds,
     kept: busy || linking ? rest.current : undefined,
     edited: editing?.propertyId ?? tapped?.propertyId,
   });
   rest.current = contents.rest;
+  /** An item that the activity names: its database is the one of the column, or what this iPad knows of it. */
+  const openItem = async (id: string, propertyId: string | null) => {
+    const column = properties.find((prop) => prop.id === propertyId);
+    const known = column?.config.databaseId ?? (await model.readLinkedItems([id]).catch(() => undefined))?.get(id)?.databaseId;
+    if (known || pages?.has(id)) openPage?.(id, known);
+    else Alert.alert(t("mobileItem.notHere"));
+  };
   const draw = (part: ItemPart, place: PartPlace) => {
     if (part.kind === "properties") return <>{part.sections.flatMap(sectionLines)}{part.rest && hiddenLines}</>;
     if (part.kind === "links") return linksSection;
@@ -522,6 +535,29 @@ export function DatabaseRowPage(props: Props) {
           onFold={onFold}
           quiet={place.text && !place.side}
           open={(id, databaseId) => openPage?.(id, databaseId)}
+        />
+      );
+    if (part.kind === "activity")
+      return (
+        <ActivitySection
+          model={model}
+          selection={selection}
+          rowId={rowId}
+          title={part.title}
+          folded={part.folded}
+          onFold={onFold}
+          whole={place.side || !place.text}
+          waits={!!place.waits}
+          online={online}
+          open={openItem}
+          openComment={
+            comments && openComments
+              ? (threadId) => {
+                  askForThread(rowId, threadId);
+                  openComments();
+                }
+              : undefined
+          }
         />
       );
     return (

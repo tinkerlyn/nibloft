@@ -58,6 +58,7 @@ import { namedInGroups } from "./relatedGroupsStore";
 import { readFilterRows, RowSearch } from "./filterRows";
 import { findKeyedItems, readLinkedItems, readRowNames, type FoundItem, type LinkedItem, type RowName } from "./linkedItems";
 import { Numbering } from "./numbering";
+import { RowActivity } from "./rowActivity";
 import { PeopleDirectories } from "./people";
 import { readRelationChoices, type RelationQuery } from "./relationChoices";
 import { selectionKey } from "./selection";
@@ -176,6 +177,8 @@ export class DatabaseModel {
   readonly memberships: ViewMemberships;
   /** The columns of boards grouped by a related database, those without a card too, from the server. */
   readonly relatedGroups: RelatedGroupAnswers;
+  /** Who changed what in a row, from the server. */
+  readonly activity: RowActivity;
   /** The server's rows of related databases that aren't all on this iPad, for the filter menu. */
   readonly rowSearch: RowSearch;
   /** "Number per project" of an ID column, which only the server can set up. */
@@ -208,6 +211,7 @@ export class DatabaseModel {
     this.arrangementPreview = new ArrangementPreview(dependencies.transport, this.canRead);
     this.memberships = new ViewMemberships(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
     this.relatedGroups = new RelatedGroupAnswers(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
+    this.activity = new RowActivity(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
     this.live = new LiveCopies({
       ready: () => this.canRead() && (dependencies.refreshWhileOnline?.() ?? true),
       ask: async (selection, controller, allowed) => {

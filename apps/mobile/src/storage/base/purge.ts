@@ -2,6 +2,7 @@ import { purgeInk, suspendRowInk } from "../../ink/sync/cache";
 import { purgePageDownloads, purgeReplicaDownloads } from "../../downloads/purge";
 import { forgetDirectories } from "../../people/store";
 import { forgetMemberships } from "../../database/model/membershipStore";
+import { forgetRowActivity } from "../../database/model/rowActivityStore";
 import { forgetFolds } from "../../database/presentation/folds";
 import { forgetLastTab } from "../../database/presentation/lastTab";
 import { documentEditsHeld } from "../../policy/document-access";
@@ -64,6 +65,7 @@ export function* purgeReplicaDerivedData(tx: WriteTransaction): Task<void> {
   yield* forgetFolds(tx);
   yield* forgetLastTab(tx);
   yield* forgetMemberships(tx);
+  yield* forgetRowActivity(tx);
   yield* tx.run({ table: "database_selections" }, "DELETE FROM database_selections");
   yield* forgetDirectories(tx);
   yield* writer.runInternal({ table: "document_snapshots" }, "DELETE FROM document_snapshots");

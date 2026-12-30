@@ -362,7 +362,8 @@ opens the others. *All*, *Changes* and *Comments* choose what is listed.
 - Changes are on record since version 0.5.0. For older items the list says at the end that there is no
   record of what happened before; their comments and versions of the text are there. If your space keeps
   history for a limited time, older entries go as well.
-- It isn't printed with the item. Public pages never show it. The iPad app doesn't yet.
+- The iPad app shows the same list. Without a connection, it shows the entries it loaded last, and says from when they are.
+- It isn't printed with the item. Public pages never show it.
 
 ## Files
 
