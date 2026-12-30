@@ -10,6 +10,7 @@ export {
   linkedIds,
   linkedRowOf,
   linkGroups,
+  linkProgress,
   newLinkedValues,
   setStructureInput,
   statusColumn,
@@ -20,5 +21,5 @@ export {
   type LinkKind,
   type SetStructure,
 } from "@nibloft/shared/link-kinds";
-export { LINK_ROLES, type LinkRole } from "@nibloft/shared/property-meanings";
+export { isClosedCategory, LINK_ROLES, type LinkRole } from "@nibloft/shared/property-meanings";
 export { linkedPagesSchema, LINK_LOOKUP_MAX, MAX_LINKED_ROWS } from "@nibloft/shared";

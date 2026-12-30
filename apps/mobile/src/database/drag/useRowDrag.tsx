@@ -124,7 +124,7 @@ export function useRowDrag({ info: readInfo, source: readSource, rows: readRows,
     const { row } = current.item;
     const writes =
       group && taken.moves && current.group !== undefined && spot.group !== undefined
-        ? cardMoveWrites(row.row, { prop: group, from: current.group, to: spot.group })
+        ? cardMoveWrites(row.row, { prop: group, from: current.group, to: spot.group }, undefined, info.schema.properties)
         : [];
     const found = taken.places ? rowDropPlace(source, rows, spot, { id: row.row.id, slot: current.slot, group: current.group }, table || tree) : undefined;
     const place = found === "missing" ? undefined : found?.place;

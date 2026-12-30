@@ -1,9 +1,9 @@
 import { z } from "zod";
 import type { CellValue, DatabaseProperty, DatabaseRow, FoundRow, SelectOption } from "./databases.js";
 import { offeredOptions } from "./offered-options.js";
-import { LINK_ROLES, linkRoleSchema, statusGroupOf, type LinkRole } from "./property-meanings.js";
+import { isClosedCategory, LINK_ROLES, linkRoleSchema, statusGroupOf, type LinkRole } from "./property-meanings.js";
 import { rowKeyText } from "./row-keys.js";
-import { holdsUp, roleProperty, rowDone } from "./subitems.js";
+import { holdsUp, progressOf, roleProperty, rowState } from "./subitems.js";
 
 /**
  * Kinds of links between the rows of one database: switched on for the whole database, each with its columns. What holds
@@ -87,11 +87,13 @@ export const isLinkColumn = ({ type, config }: Pick<Column, "type" | "config">):
 
 /**
  * A row as a link shows it, and as the search for something to link offers it. `status`: its option in the first status
- * column. `done`: null when nothing in the database tells. `holdsUp`: while it stands so, the rows it blocks wait for it.
+ * column. `done`: null when nothing in the database tells. `cancelled`: closed without being done, so `done` is false.
+ * `holdsUp`: while it stands so, the rows it blocks wait for it.
  */
 export interface LinkedRow extends FoundRow {
   status?: SelectOption;
   done: boolean | null;
+  cancelled?: true;
   holdsUp?: true;
 }
 
@@ -105,6 +107,7 @@ export function linkedRowOf(properties: DatabaseProperty[], row: DatabaseRow): L
   const column = statusColumn(properties);
   const option = column?.config.options?.find(({ id }) => id === row.values[column.id]);
   const status = option && optionAsShown(option);
+  const state = rowState(properties, row);
   return {
     id: row.id,
     title: row.title,
@@ -112,10 +115,15 @@ export function linkedRowOf(properties: DatabaseProperty[], row: DatabaseRow): L
     pageType: row.pageType,
     ...(key && { key }),
     ...(status && { status }),
-    done: rowDone(properties, row),
+    done: state && state === "done",
+    ...(state === "cancelled" && { cancelled: true as const }),
     ...(holdsUp(properties, row) && { holdsUp: true as const }),
   };
 }
+
+/** How many of these rows are done, as `progressOf` counts. */
+export const linkProgress = (rows: readonly Pick<LinkedRow, "done" | "cancelled">[]): { done: number | null; total: number } =>
+  progressOf(rows.map(({ done, cancelled }) => (done === null ? null : done ? "done" : cancelled ? "cancelled" : "open")));
 
 /**
  * What a link in a text shows of an item beside its title. Texts store the item's id alone, so this comes beside the text, in
@@ -185,8 +193,8 @@ export function newLinkedValues(properties: DatabaseProperty[], from: Pick<Datab
 
 /** The column whose option a link shows. */
 export const statusColumn = <P extends Column>(properties: readonly P[]): P | undefined => properties.find(({ type }) => type === "status");
-/** What the status of a duplicate can be set to when it is marked as one: the options offered in that row that say "done". */
+/** What the status of a duplicate can be set to when it is marked as one: the options offered in that row that close it, as done or as cancelled. */
 export const closingOptions = (properties: readonly Column[], values: DatabaseRow["values"]): SelectOption[] => {
   const column = statusColumn(properties);
-  return column ? offeredOptions(column, { properties, values }).filter((option) => statusGroupOf(option) === "done") : [];
+  return column ? offeredOptions(column, { properties, values }).filter((option) => isClosedCategory(statusGroupOf(option))) : [];
 };

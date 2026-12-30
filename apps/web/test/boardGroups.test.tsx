@@ -1,4 +1,14 @@
-import type { CellValue, DatabaseData, DatabaseProperty, DatabaseRow, DatabaseViewInfo, NewRowValues, RelatedGroupsPage, ViewConfig } from "@nibloft/shared";
+import type {
+  CellValue,
+  DatabaseData,
+  DatabaseProperty,
+  DatabaseRow,
+  DatabaseViewInfo,
+  NewRowValues,
+  RelatedGroupsPage,
+  SelectOption,
+  ViewConfig,
+} from "@nibloft/shared";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BoardCard, BoardView } from "../src/database/BoardView";
@@ -186,6 +196,30 @@ it("a board of one project has its options as columns, and any other that a card
   expect(shown().map(([key]) => key)).toEqual(["draft", "done", "open", ""]);
   config = { groupBy: "state" };
   expect(shown().map(([key]) => key)).toEqual(["draft", "idea", "done", "live", "open", ""]);
+});
+
+it("a board by the categories of a status has a column for each that has options, and a card moved there gets its first", () => {
+  const of = (id: string, group: SelectOption["group"]) => ({ id, name: id, color: "gray" as const, group });
+  const options = [of("someday", "backlog"), of("open", "todo"), of("next", "todo"), of("shipped", "done"), of("live", "done"), of("dropped", "cancelled")];
+  data = {
+    ...data,
+    properties: [property("name", "title"), property("state", "status", { options })],
+    rows: [row("A", { state: "next" }), row("B", { state: "live" }), row("C", { state: "dropped" })],
+  } as unknown as DatabaseData;
+  config = { groupBy: "state", groupCategories: true };
+  expect(shown()).toEqual([
+    ["$backlog", []],
+    ["$todo", ["A"]],
+    ["$done", ["B"]],
+    ["$cancelled", ["C"]],
+    ["", []],
+  ]);
+  expect(add("$done")!.props.prefill()).toMatchObject({ values: { state: "shipped" } });
+  expect(drag("A", ["$todo"], ["$done"])).toBe(true);
+  expect(updateCell).toHaveBeenCalledWith({ rowId: "A", values: { state: "shipped" }, place: { after: "B" } });
+  // The categories of one column say nothing about another.
+  config = { groupBy: "gone", groupCategories: true };
+  expect(shown().map(([key]) => key)).toEqual([...options.map(({ id }) => id), ""]);
 });
 
 describe("a board by a relation", () => {

@@ -146,7 +146,11 @@ async function setup({ config = {}, partial = false } = {}) {
           handle.close();
           await commitRowMove(model, selection, info, true, { rowId: rows.find(({ row }) => row.title === title).row.id, place: to.place });
         },
-        change: (config, unsetConfig) => model.changeView(selection, { kind: "update", id: view, patch: { config, ...(unsetConfig && { unsetConfig }) } }),
+        /** Settings that are undefined aren't sent, as the view's sheet doesn't either: `unsetConfig` takes one away. */
+        change: (settings, unsetConfig) => {
+          const config = Object.fromEntries(Object.entries(settings).filter(([, value]) => value !== undefined));
+          return model.changeView(selection, { kind: "update", id: view, patch: { config, ...(unsetConfig && { unsetConfig }) } });
+        },
         sync: async () => {
           // As often as something still waits: a server also refuses to be asked too often.
           for (let i = 0; i < 4; i++) {

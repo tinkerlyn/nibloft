@@ -32,6 +32,7 @@ import {
   assertNotRowId,
   cellValues,
   blockedFilter,
+  categoryFilter,
   exactFilter,
   filterSchema,
   id,
@@ -295,13 +296,14 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
       annotations: read,
     },
     async ({ databaseId, filters, filterMode, sorts, viewId, limit, cursor }) => {
-      const properties = filters?.some((f) => f.rows || looksLikeId(f.value)) ? await columnsOf(call, databaseId) : [];
+      const properties = filters?.some((f) => f.rows || f.categories || looksLikeId(f.value)) ? await columnsOf(call, databaseId) : [];
       const asked: ViewFilter[] = [];
       for (const filter of filters ?? []) {
         const { column: key, operator, value } = filter;
         const prop = properties.find((p) => p.id === key || sameName(p.name, key));
         const where = `The filter on "${prop?.name ?? key}"`;
         if (key === BLOCKED_FILTER_ID) asked.push(blockedFilter(filter));
+        else if (filter.categories) asked.push(categoryFilter(where, prop, filter));
         else if (filter.rows) asked.push(exactFilter(where, prop, filter));
         else {
           if (prop?.type === "relation" && looksLikeId(value)) await assertNotRowId(call, where, value);

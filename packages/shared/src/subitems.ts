@@ -93,23 +93,50 @@ export function nestRows(shown: DatabaseRow[], all: DatabaseRow[], parentPropId:
   return out;
 }
 
+/** Where a row stands. "done" and "cancelled" are both closed: nobody waits for it. Only "done" is work that was done. */
+export type RowState = "open" | "done" | "cancelled";
+
 /**
- * Whether a row counts as done, for the progress of its parent: its first status column is in the "done" category,
- * or else its first checkbox is checked. Null when the database has neither.
+ * Where a row stands, by the category of its first status column, or else by its first checkbox. Null when the database has
+ * neither. The one place that says so: ask `rowDone` for what counts as done (progress), `rowClosed` for what is over (what
+ * others wait for).
  */
-export function rowDone(properties: DatabaseProperty[], row: DatabaseRow): boolean | null {
+export function rowState(properties: DatabaseProperty[], row: DatabaseRow): RowState | null {
   const column = doneProperty(properties);
   if (!column) return null;
   const v = row.values[column.id];
-  return column.type === "checkbox" ? v === true : v != null && statusGroupOf(column.config.options?.find((o) => o.id === v)) === "done";
+  if (column.type === "checkbox") return v === true ? "done" : "open";
+  // An option that is gone says nothing: open, like no status.
+  const category = statusGroupOf(column.config.options?.find((o) => o.id === v));
+  return category === "done" || category === "cancelled" ? category : "open";
 }
 
-/** The column that says whether a row is done. */
+/** Whether a row counts as done, for the progress of its parent. A cancelled one doesn't, and isn't counted among all of them either. */
+export function rowDone(properties: DatabaseProperty[], row: DatabaseRow): boolean | null {
+  const state = rowState(properties, row);
+  return state && state === "done";
+}
+
+/** Whether a row is closed: done or cancelled. */
+export function rowClosed(properties: DatabaseProperty[], row: DatabaseRow): boolean | null {
+  const state = rowState(properties, row);
+  return state && state !== "open";
+}
+
+/** How many of some rows are done, "2 of 3": cancelled ones are in neither number. `done` is null when nothing tells. */
+export function progressOf(states: readonly (RowState | null)[]): { done: number | null; total: number } {
+  return {
+    done: states.includes(null) ? null : states.filter((state) => state === "done").length,
+    total: states.filter((state) => state !== "cancelled").length,
+  };
+}
+
+/** The column that says whether a row is done or closed. */
 export const doneProperty = (properties: DatabaseProperty[]): DatabaseProperty | undefined =>
   properties.find((p) => p.type === "status") ?? properties.find((p) => p.type === "checkbox");
 
-/** Whether a row holds up the rows it blocks: the one place that says so. Without a column that says "done", none does. */
-export const holdsUp = (properties: DatabaseProperty[], row: DatabaseRow): boolean => rowDone(properties, row) === false;
+/** Whether a row holds up the rows it blocks, until it is closed: the one place that says so. Without a column that tells, none does. */
+export const holdsUp = (properties: DatabaseProperty[], row: DatabaseRow): boolean => rowClosed(properties, row) === false;
 
 /** The columns that `openBlockers` reads: none when dependencies are off. */
 export function blockedInputs(properties: DatabaseProperty[]): string[] {
@@ -118,7 +145,7 @@ export function blockedInputs(properties: DatabaseProperty[]): string[] {
 }
 
 /**
- * What the rows wait for: by the id of each blocked row, the rows under its "Blocked by" that are not done. `rows` are all
+ * What the rows wait for: by the id of each blocked row, the rows under its "Blocked by" that are not closed. `rows` are all
  * the rows this reader may read: one that is hidden from them or in the trash isn't among them, and so blocks nothing.
  */
 export function openBlockers(properties: DatabaseProperty[], rows: readonly DatabaseRow[]): Map<string, DatabaseRow[]> {
@@ -139,12 +166,11 @@ export function openBlockers(properties: DatabaseProperty[], rows: readonly Data
   return blocked;
 }
 
-/** Sub-items of a row, in the database's order, with how many are done (null: nothing tells). */
-export function subItemsOf(properties: DatabaseProperty[], rows: DatabaseRow[], row: DatabaseRow): { items: DatabaseRow[]; done: number | null } {
+/** Sub-items of a row, in the database's order, with their progress (`progressOf`). */
+export function subItemsOf(properties: DatabaseProperty[], rows: DatabaseRow[], row: DatabaseRow): { items: DatabaseRow[]; done: number | null; total: number } {
   const sub = subItemProps(properties);
-  if (!sub) return { items: [], done: null };
+  if (!sub) return { items: [], done: null, total: 0 };
   const wanted = new Set(ids(row, sub.children.id));
   const items = rows.filter((r) => wanted.has(r.id) && r.id !== row.id);
-  const states = items.map((r) => rowDone(properties, r));
-  return { items, done: states.some((s) => s === null) ? null : states.filter(Boolean).length };
+  return { items, ...progressOf(items.map((r) => rowState(properties, r))) };
 }

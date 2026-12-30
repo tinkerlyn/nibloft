@@ -1,5 +1,5 @@
 import type { CellValue, DatabaseProperty, SelectOption } from "./databases.js";
-import { statusGroupOf } from "./property-meanings.js";
+import { STATUS_CATEGORIES, statusGroupOf } from "./property-meanings.js";
 import { canControl, conditionHolds, type Cells } from "./show-when.js";
 import type { ShowWhen } from "./when-schema.js";
 
@@ -12,12 +12,11 @@ import type { ShowWhen } from "./when-schema.js";
 type Column = Pick<DatabaseProperty, "type" | "config">;
 type Controlling = Pick<DatabaseProperty, "id" | "type">;
 
-const STATUS_ORDER = ["todo", "in_progress", "done"] as const;
 /** All options of a column in display order: as arranged, and for a status column by category first. */
 export function orderedOptions(prop: Column): SelectOption[] {
   const options = prop.config.options ?? [];
   if (prop.type !== "status") return options;
-  return STATUS_ORDER.flatMap((g) => options.filter((o) => statusGroupOf(o) === g));
+  return STATUS_CATEGORIES.flatMap((g) => options.filter((o) => statusGroupOf(o) === g));
 }
 
 /**

@@ -3,8 +3,10 @@ import { ChevronDown, ChevronRight, GripVertical } from "lucide-react";
 import {
   canGroupBy,
   canMoveBetweenGroups,
+  categoryOfGroup,
   initialValues,
   groupRows,
+  groupsByCategory,
   moveGroup,
   t,
   type CellValue,
@@ -14,6 +16,7 @@ import {
   type DatabaseViewInfo,
   type RelatedGroupRows,
   type RowGroup,
+  type ViewConfig,
   type ViewContext,
 } from "@nibloft/shared";
 import { RowGlyph } from "../lib/icons";
@@ -56,9 +59,10 @@ export function useRowGroups({
   const id = view.config[by];
   const prop = data.properties.find((p) => p.id === id && p.id !== exclude && canGroupBy(p.type));
   const order = view.config[ordered];
+  const byCategory = groupsByCategory(prop, view.config, by);
   const groups = useMemo(
-    () => (prop ? groupRows(prop, rows, ctx, order, related).filter((g) => g.rows.length || (related?.empty && g.key)) : null),
-    [prop, rows, ctx, order, related],
+    () => (prop ? groupRows(prop, rows, ctx, order, related, null, byCategory).filter((g) => g.rows.length || (related?.empty && g.key)) : null),
+    [prop, rows, ctx, order, related, byCategory],
   );
   const [local, setLocal] = useState<{ view: string; keys: string[] } | null>(null);
   const saved = view.config[folded] ?? NONE;
@@ -186,9 +190,10 @@ export function GroupGrip({ inline = false, className = "" }: { inline?: boolean
 }
 
 /** Values a new row takes to land in a group (when rows can be moved into it), else none. */
-export function groupValues(ctx: ViewContext, prop: DatabaseProperty | undefined, key: string): Record<string, CellValue> {
+export function groupValues(ctx: ViewContext, config: ViewConfig, prop: DatabaseProperty | undefined, key: string): Record<string, CellValue> {
   if (!prop || !canMoveBetweenGroups(prop.type)) return {};
-  return initialValues(ctx, {}, { prop, key });
+  // Which status of a category it is depends on what else the view asks for.
+  return initialValues(ctx, categoryOfGroup(prop, key) ? config : {}, { prop, key });
 }
 
 /** A group's name: its option, or its value; of a related row also the icon and the key. */

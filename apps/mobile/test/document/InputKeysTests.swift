@@ -640,5 +640,17 @@ do {
   }
   expect(menu(0) == ["openLink"] && menu(1) == ["openLink"], "The menu of a link to a page has \(menu(0))")
   expect(menu(6) == ["openLink", "showAsLink"], "The menu of a chip has \(menu(6))")
+  // Every category of a status is drawn, each in its own way: one that couldn't be read would leave the text empty.
+  var drawings = Set<Data>()
+  for group in ["backlog", "todo", "in_progress", "done", "cancelled"] {
+    let link = atom("\"label\":\"WEB-1 Fix\",\"href\":\"/page/p1\",\"page\":true,\"item\":{\"key\":\"WEB-1\",\"status\":{\"name\":\"State\",\"color\":\"gray\",\"group\":\"\(group)\"}}")
+    let view = DocumentInputView()
+    view.frame = CGRect(x: 0, y: 0, width: 400, height: 600)
+    view.layoutIfNeeded()
+    view.install("{\"revision\":0,\"blocks\":[{\"ref\":\"a\",\"kind\":\"paragraph\",\"runs\":[\(link)]}]}")
+    expect(view.input.textStorage.length > 0, "An item that is \(group) leaves the text empty")
+    let drawn = view.input.textStorage.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment
+    expect(drawings.insert(drawn?.image?.pngData() ?? Data()).inserted, "An item that is \(group) is drawn as another category")
+  }
 }
 print("ok")

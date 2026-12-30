@@ -551,6 +551,12 @@ it("doesn't leave all rows as columns behind when a board goes from sprints to p
   expect(await s.saveView()).toEqual({ set: { groupBy: "parent", collapsedGroups: [], groupOrder: [] }, unset: ["relatedGroups"] });
 });
 
+it("doesn't leave the categories of a status behind when a view is grouped by something else", async () => {
+  const s = await board({ groupBy: "state", groupCategories: true, groupOrder: ["$done"] }, { properties: [relation, team, status] });
+  await choose(t("view.columnPerValue"), "Team");
+  expect(await s.saveView()).toEqual({ set: { groupBy: "team", collapsedGroups: [], groupOrder: [] }, unset: ["groupCategories"] });
+});
+
 it("sets the groups of cards apart from the columns, and clears them when both would be the same", async () => {
   const s = await board({ groupBy: "team", subGroupBy: "relation", relatedSubGroups: "all" });
   expect([shown(lanesShown), has(columnsShown)]).toEqual([t("view.relatedGroups.all"), false]);

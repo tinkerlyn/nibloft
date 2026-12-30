@@ -5,7 +5,7 @@ import { useAccountPresentation } from "../../account/preferences/AccountProvide
 import { InspectorHeader } from "../../design/InspectorSection";
 import { colors, hitTarget, optionChip, radius, space, typeScale, typography, waitingNotice } from "../../design/tokens";
 import type { DatabaseRow } from "../../reuse/database";
-import type { LinkedRow, LinkGroup, LinkRole } from "../../reuse/links";
+import { linkProgress, type LinkedRow, type LinkGroup, type LinkRole } from "../../reuse/links";
 import { GalleryIcon } from "../gallery/GalleryPreview";
 import { unlinkItem, type LinkedItem } from "./actions";
 import { groupName, itemName, refusalText } from "./kinds";
@@ -145,10 +145,10 @@ function Waiting({ rows, openRow }: { rows: readonly LinkedRow[]; openRow?: (id:
 function GroupHeading({ group: { role, rows } }: { group: LinkGroup }) {
   const { t, scheme } = useAccountPresentation();
   const name = groupName(role, t);
-  const done = rows.filter((row) => row.done).length;
-  // How far the sub-items are, where something tells.
-  const progress = role === "children" && rows.every((row) => row.done !== null);
-  const count = progress ? t("subItems.progress", { done, count: rows.length }) : String(rows.length);
+  // How far the sub-items are, where something tells, and unless all of them are cancelled.
+  const { done, total } = linkProgress(rows);
+  const progress = role === "children" && done !== null && total > 0;
+  const count = progress ? t("subItems.progress", { done, count: total }) : String(rows.length);
   return (
     <View accessible accessibilityRole="header" accessibilityLabel={`${name}, ${count}`} style={own.groupHeading}>
       <Text dynamicTypeRamp={typography.propertyName.textStyle} style={[own.groupName, { color: colors.labelSecondary[scheme] }]}>
@@ -156,7 +156,7 @@ function GroupHeading({ group: { role, rows } }: { group: LinkGroup }) {
       </Text>
       {progress && (
         <View style={[own.bar, { backgroundColor: colors.fillSecondary[scheme] }]}>
-          <View style={[own.bar, { width: `${(done / rows.length) * 100}%`, backgroundColor: optionChip.green.label[scheme] }]} />
+          <View style={[own.bar, { width: `${(done / total) * 100}%`, backgroundColor: optionChip.green.label[scheme] }]} />
         </View>
       )}
       <Text dynamicTypeRamp={typography.propertyName.textStyle} style={[own.count, { color: colors.labelSecondary[scheme] }]}>
@@ -173,7 +173,8 @@ const LinkedEntry = memo(
     const { spoken } = itemName(row, t);
     const kind = groupName(role, t);
     const chip = row.status && optionChip[row.status.color ?? "gray"];
-    const state = row.done === null ? undefined : t(row.done ? "links.done" : "links.notDone");
+    const state = row.done === null ? undefined : t(row.done ? "links.done" : row.cancelled ? "status.group.cancelled" : "links.notDone");
+    const closed = row.done || !!row.cancelled;
     const icon = !!row.icon || row.pageType !== "document";
     return (
       <View style={own.entry}>
@@ -188,14 +189,14 @@ const LinkedEntry = memo(
         >
           {row.done !== null && (
             <NativeShellSymbol
-              name={row.done ? "checkmark.circle.fill" : "circle"}
+              name={row.done ? "checkmark.circle.fill" : row.cancelled ? "xmark.circle" : "circle"}
               color={row.done ? optionChip.green.label[scheme] : colors.labelTertiary[scheme]}
               style={own.symbol}
             />
           )}
           {icon && <GalleryIcon row={row as unknown as DatabaseRow} size={16} />}
           {!!row.key && <Text style={[own.key, { color: colors.labelSecondary[scheme] }]}>{row.key}</Text>}
-          <Text style={[own.name, { color: row.done ? colors.labelSecondary[scheme] : colors.labelPrimary[scheme] }, row.done && own.done]}>
+          <Text style={[own.name, { color: closed ? colors.labelSecondary[scheme] : colors.labelPrimary[scheme] }, closed && own.done]}>
             {row.title.trim() || t("common.untitled")}
           </Text>
           {chip && <Text numberOfLines={1} style={[own.chip, { color: chip.label[scheme], backgroundColor: chip.fill[scheme] }]}>{row.status!.name}</Text>}

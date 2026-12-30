@@ -228,6 +228,29 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
     }
   });
 
+  it("keeps the category of every status option, and gives none of them another", async () => {
+    type Option = { id: string; group?: string };
+    const statuses = (tables: Tables) =>
+      new Map(
+        tables
+          .get("database_properties")!
+          .filter((column) => column.type === "status")
+          .map((column) => [String(column.id), (JSON.parse(String(column.config)) as { options: Option[] }).options.map(({ id, group }) => [id, group])]),
+      );
+    const before = statuses(released.rows);
+    // The databases made with the first two releases have no status column.
+    expect(before.size > 0).toBe("news" in facts);
+    expect(statuses(upgraded.rows)).toEqual(before);
+    for (const databaseId of new Set(
+      released.rows.get("database_properties")!.flatMap((column) => (before.has(String(column.id)) ? [String(column.database_id)] : [])),
+    )) {
+      const { properties } = ok(await browser("admin").get(`/api/databases/${databaseId}/properties`)) as {
+        properties: { id: string; config: { options?: Option[] } }[];
+      };
+      for (const { id, config } of properties) if (before.has(id)) expect(config.options!.map((option) => [option.id, option.group])).toEqual(before.get(id));
+    }
+  });
+
   it("keeps every number of an ID column, and counts on after the highest", () => {
     // "keeps every row" compares the cells themselves.
     const client = app.db.$client;

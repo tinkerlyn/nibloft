@@ -65,11 +65,9 @@ test("the other side of a link's other side is the link itself", () => {
   for (const role of Object.keys(LINK_ROLES) as LinkRole[]) assert.equal(LINK_ROLES[LINK_ROLES[role].twin].twin, role);
 });
 
-test("the categories hold today's status groups, in their order", () => {
-  assert.deepEqual(
-    STATUS_CATEGORIES.filter((category) => (STATUS_GROUPS as readonly string[]).includes(category)),
-    [...STATUS_GROUPS],
-  );
+test("there is one list of status categories, in workflow order", () => {
+  assert.equal(STATUS_GROUPS, STATUS_CATEGORIES);
+  assert.deepEqual([...STATUS_CATEGORIES], ["backlog", "todo", "in_progress", "done", "cancelled"]);
 });
 
 test("asking to keep the first entry is no change by itself", () => {

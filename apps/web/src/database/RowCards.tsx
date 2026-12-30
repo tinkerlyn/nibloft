@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowDownUp, Plus } from "lucide-react";
-import { canMoveBetweenGroups, moveToGroup, newRowValues, t, type RowGroup, type DatabaseData, type DatabaseProperty, type DatabaseRow, type DatabaseViewInfo, type ViewColumn, type ViewContext } from "@nibloft/shared";
+import { canMoveBetweenGroups, categoryOfGroup, moveInputs, newRowValues, t, type RowGroup, type DatabaseData, type DatabaseProperty, type DatabaseRow, type DatabaseViewInfo, type ViewColumn, type ViewContext } from "@nibloft/shared";
 import { MoveCard } from "../components/LateDialogs";
 import { ReadOnlyCell } from "./Cell";
 import { BlockedMark } from "./blocked";
@@ -47,7 +47,9 @@ export function RowCards({
   const navigate = useNavigate();
   // Cards come a batch at a time, so that a phone stays smooth with thousands of rows.
   const { limit, more } = useShownRows(`${data.id}|${view?.id}|${groupProp?.id}`, 50);
-  const shown = columns.filter((c) => c.prop.type !== "title" && c.prop.id !== groupProp?.id);
+  // A group of a category doesn't say which status a row has.
+  const byCategory = !!groupProp && !!groups?.some((g) => categoryOfGroup(groupProp, g.key));
+  const shown = columns.filter((c) => c.prop.type !== "title" && (c.prop.id !== groupProp?.id || byCategory));
 
   async function addRow(group?: { prop: DatabaseProperty; key: string }) {
     try {
@@ -64,7 +66,7 @@ export function RowCards({
   const canRegroup = editable && !!actions && movable && !!groups && groups.length > 1;
   const [moving, setMoving] = useState<{ row: DatabaseRow; group: RowGroup | null; anchor: HTMLElement } | null>(null);
   const regroup = (row: DatabaseRow, from: string, to: string) =>
-    actions?.updateCell.mutate({ rowId: row.id, propId: groupProp!.id, value: moveToGroup(groupProp!, row.values[groupProp!.id] ?? null, from, to) });
+    actions?.updateCell.mutate({ rowId: row.id, values: moveInputs(data.properties, row, [{ prop: groupProp!, from, to }]) });
 
   const card = (row: DatabaseRow, group: RowGroup | null) => (
     <div key={row.id} role="listitem">

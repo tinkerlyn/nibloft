@@ -89,6 +89,7 @@ const status = column("status", "status", {
   options: [
     { id: "open", name: "Open", color: "gray", group: "todo" },
     { id: "closed", name: "Closed", color: "green", group: "done" },
+    { id: "dropped", name: "Dropped", color: "gray", group: "cancelled" },
   ],
 });
 const numbered = column("key", "unique_id", { prefix: "WEB", numberBy: { relationPropertyId: "project", keyPropertyId: "k" } });
@@ -264,6 +265,19 @@ it.each([
   expect(marked()).toBe("other");
   await key("Enter");
   expect(Object.values(groups())).toEqual([["WEB-2Search is slowOpen"]]);
+});
+
+it("counts sub-items that are done, and leaves cancelled ones out", async () => {
+  put("a", "One", { parent: ["me"], status: "closed" });
+  put("b", "Two", { parent: ["me"], status: "closed" });
+  put("c", "Three", { parent: ["me"], status: "dropped" });
+  put("d", "Four", { parent: ["me"] });
+  await visit("me");
+  expect(Object.keys(groups())).toEqual(["Sub-items 2 of 3 done"]);
+  // With nothing but cancelled ones there is no share to tell: how many there are.
+  put("e", "Five", { parent: ["other"], status: "dropped" });
+  await visit("other");
+  expect(Object.keys(groups())).toEqual(["Sub-items 1"]);
 });
 
 it("offers neither the item itself nor what it is linked with, and finds nothing twice", async () => {
@@ -518,7 +532,7 @@ it("offers to set the status of a duplicate, and changes nothing unless asked", 
   await visit("me");
   await open("duplicates");
   const choice = () => must(must(items, having("data-closing"), "status").children, (el) => el.tag === "select", "select");
-  expect(findAll([choice()], (el) => el.tag === "option").map(text)).toEqual(["Don't change", "Closed"]);
+  expect(findAll([choice()], (el) => el.tag === "option").map(text)).toEqual(["Don't change", "Closed", "Dropped"]);
   await press(must(items, having("data-target", "other"), "other"));
   expect(rows.get("me")!.values.status).toBe("open");
 

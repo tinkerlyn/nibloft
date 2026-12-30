@@ -353,7 +353,7 @@ struct InputRenderer {
   }
 }
 
-/// The status of a linked item: its name in its colour, after a circle that is empty, half full or full.
+/// The status of a linked item: its name in its colour, after a circle that is dashed, empty, half full or full, or a cross.
 private struct StatusChip {
   let group: InputAtomItem.Status.Group
   let text: NSAttributedString
@@ -385,14 +385,27 @@ private struct StatusChip {
     color.setFill()
     let outline = UIBezierPath(ovalIn: ring)
     outline.lineWidth = 1.5
-    outline.stroke()
     switch group {
-    case .todo: break
+    case .backlog:
+      outline.setLineDash([2, 2], count: 2, phase: 0)
+      outline.stroke()
+    case .todo: outline.stroke()
     case .inProgress:
+      outline.stroke()
       // The left half, as ◐ in the reading view.
       let half = UIBezierPath(arcCenter: CGPoint(x: ring.midX, y: ring.midY), radius: ring.width / 2, startAngle: .pi / 2, endAngle: -.pi / 2, clockwise: true)
       half.fill()
-    case .done: outline.fill()
+    case .done:
+      outline.stroke()
+      outline.fill()
+    case .cancelled:
+      let cross = UIBezierPath()
+      for (from, to) in [(ring.minX, ring.maxX), (ring.maxX, ring.minX)] {
+        cross.move(to: CGPoint(x: from, y: ring.minY))
+        cross.addLine(to: CGPoint(x: to, y: ring.maxY))
+      }
+      cross.lineWidth = 1.5
+      cross.stroke()
     }
     let start = box.minX + padding + circle + ceil(font.pointSize * 0.3)
     let size = text.size()

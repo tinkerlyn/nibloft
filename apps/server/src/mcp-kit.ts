@@ -4,6 +4,7 @@ import {
   BLOCKED_FILTER_ID,
   FILTER_MAX_ROWS,
   FILTER_OPERATORS_BY_KIND,
+  STATUS_GROUPS,
   type DatabaseProperty,
   type DatabaseRow,
   type FilterOperator,
@@ -51,7 +52,7 @@ export const cellValues = z
   );
 /** Strict: a part of a condition that isn't understood would let every row through. */
 export const filterSchema = z.strictObject({
-  column: z.string().describe("Column name, or $pageType with is / is_not and a page type such as document or file, or $blocked with checked / unchecked: rows that wait for a row under \"Blocked by\" that isn't done (databases with dependencies)."),
+  column: z.string().describe("Column name, or $pageType with is / is_not and a page type such as document or file, or $blocked with checked / unchecked: rows that wait for a row under \"Blocked by\" that isn't closed, which is done or cancelled (databases with dependencies)."),
   operator: z
     .string()
     .describe(
@@ -62,6 +63,13 @@ export const filterSchema = z.strictObject({
     .optional()
     .describe(
       "Text, number, option name, a date (2026-11-15, today, tomorrow, one_week_ago…), between: 2026-11-01/2026-11-30; within (relative to today): this:week, this:month, past:7:day, next:2:week…; relation: a part of the linked row's title, not its id; person: a user id or me.",
+    ),
+  categories: z
+    .array(z.enum(STATUS_GROUPS))
+    .min(1)
+    .optional()
+    .describe(
+      'Status, instead of a value, with is or is_not: any option of these groups. Not closed is one filter: is_not with ["done", "cancelled"]; rows without a status count as not closed.',
     ),
   rows: z
     .array(z.object({ id: z.string().min(1).max(64) }))
@@ -100,11 +108,19 @@ export function exactFilter(where: string, prop: DatabaseProperty | undefined, {
   return { propertyId: prop.id, operator: operator as FilterOperator, rowIds: [...new Set(rows!.map((row) => row.id))] };
 }
 
+/** A filter on the categories of a status column's options. */
+export function categoryFilter(where: string, prop: DatabaseProperty | undefined, { operator, value, rows, categories }: z.infer<typeof filterSchema>): ViewFilter {
+  if (prop?.type !== "status") throw new ApiError(`${where}: only a status column can be filtered on "categories".`);
+  if (operator !== "is" && operator !== "is_not") throw new ApiError(`${where}: "categories" goes with is or is_not, not with "${operator}".`);
+  if (rows || (value !== undefined && value !== null)) throw new ApiError(`${where}: give "categories" or a "value", not both.`);
+  return { propertyId: prop.id, operator, categories: [...new Set(categories!)] };
+}
+
 /** "Is blocked" or its opposite. Anything else is refused: skipped, it would let every row through. */
-export function blockedFilter({ operator, rows }: z.infer<typeof filterSchema>): ViewFilter {
+export function blockedFilter({ operator, rows, categories }: z.infer<typeof filterSchema>): ViewFilter {
   const operators = FILTER_OPERATORS_BY_KIND.blocked;
   if (!operators.includes(operator as FilterOperator)) throw new ApiError(`The filter on $blocked: use one of ${operators.join(", ")}.`);
-  if (rows) throw new ApiError("The filter on $blocked takes no rows: it is about any row that isn't done.");
+  if (rows || categories) throw new ApiError("The filter on $blocked takes no rows and no categories: it is about any row that isn't closed.");
   return { propertyId: BLOCKED_FILTER_ID, operator: operator as FilterOperator, value: null };
 }
 
