@@ -109,7 +109,9 @@ somebody who may add pages under the parent but not move them to the trash keeps
 
 Nibloft itself uses some columns: `get_database` shows their `meaning` or `oneEntryOnly`. Changing the type of such a
 column, or deleting a column with a meaning, is refused at first, with what would end, as the app asks. The same call
-with `"confirm": true` goes ahead.
+with `"confirm": true` goes ahead. In a [task list](DATABASES.md#task-lists), `meaning` says which column is the status
+(`task.status`), who is responsible (`task.assignee`) and when it is due (`task.due`). It is set in the app or through the
+[HTTP API](API.md#task-lists).
 
 An ID column that counts by project has `numberPer`: the relation, the column the keys come from and the prefix of rows
 without a project.

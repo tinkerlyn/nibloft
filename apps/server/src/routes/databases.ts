@@ -28,6 +28,7 @@ import {
 import { presentationInput, presentationPreviewInput } from "@nibloft/shared/presentation";
 import { setStructureInput } from "@nibloft/shared/link-kinds";
 import { numberBySchema, setPropertyMeaningInput } from "@nibloft/shared/property-meanings";
+import { setTaskColumnsInput } from "@nibloft/shared/task-columns";
 import { wishedKeysInput, type KeyImportPreview, type RefusedKey } from "@nibloft/shared/row-keys";
 import { and, eq, inArray, isNull, max } from "drizzle-orm";
 import { databaseProperties, pages } from "../db/schema.js";
@@ -97,7 +98,7 @@ import { publishedViewIds } from "../public-views.js";
 import { presentationFor, previewPresentation, readPresentation, savePresentation } from "../presentations.js";
 import { setStructure } from "../link-kinds.js";
 import { previewNumbering } from "../numbering.js";
-import { setPropertyMeaning } from "../property-meanings.js";
+import { setPropertyMeaning, setTaskColumns } from "../property-meanings.js";
 import { checkKeys, keysRefused, requireKeyWishes, reserveKeys } from "../wished-keys.js";
 import { checkRoleLinks } from "../subitems.js";
 import { mobileRowTemplateReceipt } from "../mobile/parity/content-admin/templates.js";
@@ -348,6 +349,13 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     requireDatabase(db, user.id, req.params.id, "editor", { structure: true });
     recordChanges(db, requestChange(req), () => setStructure(db, user.id, req.params.id, input));
     return { properties: columnsAsSent(db, user.id, req.params.id) };
+  });
+
+  // A task list: which columns are the status, who is responsible and when it is due. All three at once, or none any more.
+  app.put<{ Params: { id: string } }>("/:id/task-columns", async (req) => {
+    const user = requireUser(req);
+    const input = parseBody(setTaskColumnsInput, req.body);
+    return recordChanges(db, requestChange(req), () => setTaskColumns(db, user.id, req.params.id, input));
   });
 
   // --- Rows ---

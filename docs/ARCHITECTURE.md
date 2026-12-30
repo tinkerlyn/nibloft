@@ -220,7 +220,7 @@ way must call it in the same transaction. If the new rows bring keys, reserve th
 
 What a column means, whatever its name ("this is the assignee"), and "One entry only" are settings of the column that
 only `setPropertyMeaning` (`property-meanings.ts`) changes; read them with `databaseRoles`, which checks that the column
-still fits. `syncTwin` (`databases.ts`) keeps both sides of a two-way relation right, and moves a row where the other
+still fits. Whether a database is a task list, and with which columns, is asked of `taskColumns` in the shared package. `syncTwin` (`databases.ts`) keeps both sides of a two-way relation right, and moves a row where the other
 side takes one entry. Write relation cells through `row-creation.ts`, never directly.
 
 How the pages of a database's rows are arranged is one document per database (`database_presentations`), read and saved

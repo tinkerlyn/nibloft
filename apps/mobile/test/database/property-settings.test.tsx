@@ -358,11 +358,7 @@ it("asks before the type changes, and says which feature uses the column and tha
   await choose(t("property.type"), t("type.text"));
   const [, message] = native.alert.mock.calls.at(-1)!;
   expect(message).toBe(
-    [
-      t("property.confirmType", { name: "Assignee", type: t("type.text") }),
-      t("property.oneEntryEnds"),
-      t("property.usedBy", { features: t("property.usedBy.task") }),
-    ].join("\n\n"),
+    [t("property.confirmType", { name: "Assignee", type: t("type.text") }), t("property.oneEntryEnds"), t("taskList.ends.assignee")].join("\n\n"),
   );
   expect(await s.commands()).toEqual([]);
   await answer(t("type.text"));

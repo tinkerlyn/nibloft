@@ -3,7 +3,7 @@
 **Work in progress: filled in as the packages land.** Nibloft is getting what a tracker for projects needs: keys such as
 `WEB-12`, page layouts, links between items, an activity list, projects shared on their own. That is built in many
 packages, several of which change the same format. This page fixes those formats before anything is built on them.
-**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C1.3, C1.6, C2.1, C2.2, C9.1, C18.7, C21, C22, C28.1, C28.2.
+**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C1.3, C1.6, C2.1, C2.2, C9.1, C18.7, C21, C22, C24.1, C28.1, C28.2.
 
 Codes such as C20 are the names of packages in the plan for this work, which isn't part of the repository. A
 **Decision** is a point the plan left open, or where the code or a limit speaks against the plan; the reason stands
@@ -11,6 +11,7 @@ with it. A package that has to deviate changes this page in the same pull reques
 
 - [Rules for all of them](#rules-for-all-of-them)
 - [Meanings of columns](#meanings-of-columns)
+- [Task databases](#task-databases)
 - [Options for some rows only](#options-for-some-rows-only)
 - [The presentation document](#the-presentation-document)
 - [Row keys](#row-keys)
@@ -90,7 +91,8 @@ the rule table of link kinds:
 - **`role` is set by the structure route only** (C2.1): `PUT /api/databases/:id/structure` with `setStructureInput` of
   `@nibloft/shared/link-kinds` switches each kind on and off and adopts a column (`adopt: { propertyId, role }`). A role
   comes with an other side and with links that keep the rules, which one column's settings can't give. The route for
-  meanings makes no columns and refuses `role`.
+  meanings makes no columns and refuses `role`. The three meanings of a [task list](#task-databases) also have a route that
+  sets them together, by the same function.
 - **Adopting completes and never decides.** The column must be a relation of the database to itself, without a role or a
   meaning, its other side too. Links missing on one side are written, also in the trash. If a rule is broken, 409
   `links_conflict` names the rows (`LinkConflicts`) and nothing changes. Only an entry in the trash gives way, to a live
@@ -177,6 +179,52 @@ preview, and `next` in the same body. The route for meanings refuses `role` and 
 
 **Filled in by** C20 (`single`, `meaning`, the route, `rolesOf`), C1.2 (`numberBy`), C2.1 (link kinds), C21 (`when`),
 C24.1 (task databases), C11 (categories), E2 (`tracker.…`).
+
+## Task databases
+
+**For.** Nibloft knows that the rows of a database are tasks: which column is the status, who is responsible and when they
+are due.
+
+**Shape.** Nothing of its own: the meanings `task.status` (a status column), `task.assignee` (a person column) and
+`task.due` (a date column).
+
+**Rules**
+
+- **`taskColumns(database)` of `@nibloft/shared/task-columns` is the one question to ask.** It gives
+  `{ status, assignee?, due? }`, or nothing when the database is no task list. The status decides: without a column that is the
+  status now, there is no task list, whatever else is declared. Who is responsible and when it is due may be missing.
+  Notices to the person responsible (C10.1), the Tasks place (C24.2, C24.3) and the tracker's setup (P1.1) all ask this and
+  never read a meaning themselves. On the server give it `listProperties(db, databaseId)`.
+- **It says nothing about access.** Whoever shows a row, counts it or tells somebody of it checks the rights on that row.
+- **Which options count as done isn't declared**: it follows their category (C11). `taskColumns` gives the column, and the
+  functions for categories answer the rest.
+- **Several people** can stand in the column of the person responsible: all of them are. "One entry only" is a setting of its
+  own, which declaring neither sets nor needs. Ask `holdsOne`.
+- **Declared at once.** `PUT /api/databases/:id/task-columns` with `setTaskColumnsInput`: `{ status, assignee, due }`, each a
+  column's id or `null`. It sets all three in one transaction and takes a part from the column that had it. All `null` switches
+  it off, and nothing else changes. It needs what every change of the columns needs: an editor of the whole database that isn't locked.
+- **Devices** use `property.setMeaning`, one command for each column. A column that has a part gives it up first
+  (`meaning_taken` otherwise). As the status decides, send it last when declaring and first when switching off.
+- **When a column goes** (deleted, or another type), its part goes with it, after a question that names the task list
+  (`usesOfColumn`, the same words on the web, the iPad and through MCP). What is left of the declaration stays and rests until
+  there is a status again. `declaredTaskColumns` shows it to the dialog that repairs it.
+- **Suggestions** come from `suggestTaskColumns`: by type and by name, in the five languages of the app. A person or date column
+  whose name says something else ("Contact person", "Start date") isn't suggested, because people will be told of its rows.
+- **Partial readers** who aren't sent the status column get none of the three: a lone "who is responsible" would tell of it.
+
+**Copies and files, iPad.** As for all [meanings](#meanings-of-columns).
+
+**Open, decided in C24.4.** The iPad moves a part with two commands, "take it from A" and "give it to B". If B was changed
+elsewhere meanwhile, the first can be applied and the second refused. When that part is the status, the database is no task
+list until somebody repairs it. It is never declared twice, and the dialog says that no column is the status. One device command
+for all three parts would avoid it.
+
+**Decision.** *One route for the three*, beside the one for a single column: with three requests, one that fails would leave
+half a task list, and moving a part to another column would need a fourth.
+
+**State.** In use since C24.1: declaring on the web. Nothing reads it yet.
+
+**Filled in by** C24.1, C24.4 (the menu on the iPad).
 
 ## Options for some rows only
 

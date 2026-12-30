@@ -4,6 +4,8 @@ import { eq } from "drizzle-orm";
 import { attachments, databaseProperties, databaseViews, pages } from "../src/db/schema.js";
 import type { ProseMirrorNode } from "../src/collab.js";
 import { databaseRoles } from "../src/property-meanings.js";
+import { listProperties } from "../src/databases.js";
+import { taskColumns } from "@nibloft/shared/task-columns";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -153,9 +155,11 @@ describe("page templates", () => {
     const column = async (body: object) => (await boris.post(`/api/databases/${tasks.id}/properties`, body)).json().property.id as string;
     const project = await column({ name: "Projet", type: "relation", config: { databaseId: projects.id }, twoWay: true });
     const who = await column({ name: "Responsable", type: "person" });
+    const [stage, due] = [await column({ name: "Étape", type: "status" }), await column({ name: "Pour le", type: "date" })];
     const mean = (id: string, body: object) => boris.put(`/api/databases/${tasks.id}/properties/${id}/meaning`, body);
     expect((await mean(project, { single: true, meaning: ["tracker.project"] })).statusCode).toBe(200);
     expect((await mean(who, { single: true, meaning: ["task.assignee"] })).statusCode).toBe(200);
+    expect((await boris.put(`/api/databases/${tasks.id}/task-columns`, { status: stage, assignee: who, due })).statusCode).toBe(200);
     const row = (id: string, title: string, values = {}) => boris.post(`/api/databases/${id}/rows`, { title, values });
     const garden = (await row(projects.id, "Jardin")).json().row.id;
     await row(tasks.id, "Tondre", { [project]: [garden] });
@@ -169,7 +173,24 @@ describe("page templates", () => {
     expect(columns["task.assignee"]).toMatchObject({ name: "Responsable", config: { single: true } });
     expect([columns["tracker.project"]!.id, columns["task.assignee"]!.id]).not.toEqual(expect.arrayContaining([project]));
     expect(columns["task.assignee"]!.id).not.toBe(who);
+    const listOf = (id: string) => taskColumns({ properties: listProperties(app.db, id) });
+    const list = listOf(newTasks!.id)!;
+    expect([list.status, list.assignee, list.due].map((p) => p?.name)).toEqual(["Étape", "Responsable", "Pour le"]);
+    expect([list.status.id, list.due!.id]).not.toEqual(expect.arrayContaining([stage]));
+    // One made from a template of the page is a task list too.
+    expect((await boris.patch(`/api/pages/${hub}`, { template: true })).statusCode).toBe(200);
+    const page = await boris.createPage(ws, "");
+    expect((await boris.post(`/api/pages/${page}/apply-template`, { templateId: hub })).statusCode).toBe(200);
+    const made = app.db
+      .select()
+      .from(pages)
+      .where(eq(pages.parentId, page))
+      .all()
+      .find((p) => p.title === "Tâches")!;
+    expect(listOf(made.id)).toMatchObject({ status: { name: "Étape" }, assignee: { name: "Responsable" }, due: { name: "Pour le" } });
+    expect(listOf(made.id)!.status.id).not.toBe(stage);
     // The original has its own still, and one entry only holds in the copy.
+    expect(listOf(tasks.id)).toMatchObject({ status: { id: stage }, assignee: { id: who }, due: { id: due } });
     expect(databaseRoles(app.db, tasks.id).columns["tracker.project"]!.id).toBe(project);
     const copied = (await boris.get(`/api/databases/${newProjects!.id}`)).json().database;
     const second = (await row(newProjects!.id, "Maison")).json().row.id;

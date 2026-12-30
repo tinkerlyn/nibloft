@@ -600,22 +600,28 @@ describe("building a tracker through MCP alone", () => {
       columns: [
         { name: "Who", type: "person" },
         { name: "Due", type: "date" },
+        { name: "Stage", type: "status" },
         { name: "Note", type: "text" },
       ],
     });
-    const meaning = async (name: string, change: object) =>
-      ok(await boris.put(`/api/databases/${items.id}/properties/${prop(await load(items.id), name).id}/meaning`, change));
-    await meaning("Who", { single: true, meaning: ["task.assignee"] });
-    await meaning("Due", { meaning: ["task.due"] });
+    const idOf = async (name: string) => prop(await load(items.id), name).id;
+    ok(await boris.put(`/api/databases/${items.id}/properties/${await idOf("Who")}/meaning`, { single: true }));
+    ok(await boris.put(`/api/databases/${items.id}/task-columns`, { status: await idOf("Stage"), assignee: await idOf("Who"), due: await idOf("Due") }));
     const before = await load(items.id);
+    const { columns } = await done(client, "get_database", { databaseId: items.id });
+    expect(columns.flatMap((c: { name: string; meaning?: string[] }) => (c.meaning ? [[c.name, c.meaning]] : []))).toEqual([
+      ["Who", ["task.assignee"]],
+      ["Due", ["task.due"]],
+      ["Stage", ["task.status"]],
+    ]);
 
     const retype = { databaseId: items.id, column: "Who", type: "text" };
     const asked = await refused(client, "update_column", retype);
     expect(asked).toContain(tIn("en", "property.oneEntryEnds"));
-    expect(asked).toContain(tIn("en", "property.usedBy", { features: tIn("en", "property.usedBy.task") }));
+    expect(asked).toContain(tIn("en", "taskList.ends.assignee"));
     expect(asked).toContain('"confirm": true');
     const deletion = { databaseId: items.id, column: "Due" };
-    expect(await refused(client, "delete_column", deletion)).toContain(tIn("en", "property.usedBy.task"));
+    expect(await refused(client, "delete_column", deletion)).toContain(tIn("en", "taskList.ends.due"));
     expect((await load(items.id)).properties).toEqual(before.properties);
 
     await done(client, "update_column", { ...retype, confirm: true });

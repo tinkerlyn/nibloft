@@ -17,6 +17,7 @@
     "./filter-tree": "./src/filter-tree.ts",
     "./property-meanings": "./src/property-meanings.ts",
     "./link-kinds": "./src/link-kinds.ts",
+    "./task-columns": "./src/task-columns.ts",
     "./row-keys": "./src/row-keys.ts",
     "./row-events": "./src/row-events.ts"
   },

@@ -21,7 +21,7 @@ import {
   type StatusGroup,
 } from "@nibloft/shared";
 import type { ShowWhen } from "@nibloft/shared/presentation";
-import { featuresUsing } from "@nibloft/shared/property-meanings";
+import { usesOfColumn } from "@nibloft/shared/task-columns";
 import { canControl } from "@nibloft/shared/show-when";
 import { withLocale } from "./i18n.js";
 import { ApiError, about, databasePath, id, json, named, nameIsFree, sameName, write, type Call, type ToolKit } from "./mcp-kit.js";
@@ -336,13 +336,7 @@ const confirm = z
 function assertConfirmed(prop: DatabaseProperty, confirmed: boolean | undefined, retyped: boolean) {
   if (confirmed) return;
   // In English, as the rest of what tools say.
-  const ends = withLocale("en", () => {
-    const features = featuresUsing(prop).map((feature) => t(`property.usedBy.${feature}`));
-    return [
-      retyped && prop.config.single ? t("property.oneEntryEnds") : "",
-      features.length ? t("property.usedBy", { features: features.join(", ") }) : "",
-    ].filter(Boolean);
-  });
+  const ends = withLocale("en", () => [...(retyped && prop.config.single ? [t("property.oneEntryEnds")] : []), ...usesOfColumn(prop, t)]);
   if (ends.length) throw new ApiError(`${ends.join(" ")} Nothing was changed. To go ahead, call again with "confirm": true.`);
 }
 

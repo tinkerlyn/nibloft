@@ -1,4 +1,4 @@
-import type { DatabaseProperty, PropertyConfig } from "@nibloft/shared";
+import { t, type DatabaseProperty, type PropertyConfig } from "@nibloft/shared";
 import { createElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
@@ -59,6 +59,7 @@ it("says what ends, and which feature uses the column, before its type changes o
   expect(asked({})).toEqual([1, 1]);
   expect(asked({ single: true })).toEqual([2, 1]);
   expect(asked({ single: true, meaning: ["task.assignee"] })).toEqual([3, 2]);
+  for (const [question] of confirm.mock.calls as unknown[][]) expect(question).toContain(t("taskList.ends.assignee"));
 });
 
 it("offers numbers per project for an ID column, and says that they pause before its relation goes", () => {

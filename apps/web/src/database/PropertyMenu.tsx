@@ -30,7 +30,8 @@ import {
   type PropertyConfig,
   type PropertyType,
 } from "@nibloft/shared";
-import { canHoldOne, featuresUsing, type SetPropertyMeaning, type SeveralEntries } from "@nibloft/shared/property-meanings";
+import { canHoldOne, type SetPropertyMeaning, type SeveralEntries } from "@nibloft/shared/property-meanings";
+import { usesOfColumn } from "@nibloft/shared/task-columns";
 import { ApiError } from "../lib/api";
 import { toastError } from "../components/Toasts";
 import { colorLabel, CURRENCIES, OPTION_CLASSES, typeLabel } from "./format";
@@ -250,10 +251,7 @@ export function PropertyMenu({
 }
 
 /** A question about a column, followed by what else ends with it: its settings, and the features that use it. */
-function withUse(prop: DatabaseProperty, question: string, ...ends: string[]) {
-  const features = featuresUsing(prop).map((feature) => t(`property.usedBy.${feature}`));
-  return [question, ...ends, features.length ? t("property.usedBy", { features: features.join(", ") }) : ""].filter(Boolean).join("\n\n");
-}
+const withUse = (prop: DatabaseProperty, question: string, ...ends: string[]) => [question, ...ends, ...usesOfColumn(prop, t)].filter(Boolean).join("\n\n");
 
 /** "One entry only", for people and relations. Turning it on names the rows that have more, and asks what to do with them. */
 function OneEntryOnly({ prop, pauses, onSetMeaning }: { prop: DatabaseProperty; pauses: string; onSetMeaning: (change: SetPropertyMeaning) => Promise<unknown> }) {

@@ -230,6 +230,23 @@ the column holds: `parent`, `children`, `blockedBy`, `blocks`, `duplicates` ("Du
 The columns have their role in `config.role` and are written like any relation. A write that breaks a rule answers `400`:
 `self_link`, `link_loop` (sub-items, dependencies, duplicates) or `one_entry` (two entries where one is allowed).
 
+### Task lists
+
+`PUT /api/databases/:id/task-columns` says that the rows of a database are tasks, for people who may change the columns:
+
+```json
+{ "status": "<id of a status column>", "assignee": "<id of a person column>", "due": "<id of a date column>" }
+```
+
+All three are sent; `assignee` and `due` may be `null`. With `null` for all three it is no longer a task list, and nothing else
+changes. The answer is `{ "properties" }`, the columns afterwards; those of a task list have `task.status`, `task.assignee` or
+`task.due` in `config.meaning`. Everything in one request happens or nothing does. An ordinary change of a column never changes
+this; another type or deleting the column ends its part. `400 meaning_unfit`: a column has the wrong type. `404`: a column or
+the database doesn't exist for you.
+
+For one column alone there is `PUT /api/databases/:id/properties/:propertyId/meaning` with `{ "meaning": ["task.due"] }`, which
+replaces the whole list of that column. There, `409 meaning_taken` says that another column has the part.
+
 ### Options for some rows
 
 An option in `config.options` of a select, multi-select or status column may have `when`, the rows it is offered in:

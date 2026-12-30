@@ -16,4 +16,5 @@ export { MoveCard } from "./database/MoveCard";
 // Small parts of a database's settings: loaded ahead with the dialogs, so that they open without a connection too.
 export { default as NumberPer } from "./database/NumberPer";
 export { ColumnMenu } from "./database/PropertyMenu";
+export { TaskList } from "./database/TaskList";
 export { default as RelatedGroupsSetting, RelatedGroupsFilter } from "./database/RelatedGroupsSetting";

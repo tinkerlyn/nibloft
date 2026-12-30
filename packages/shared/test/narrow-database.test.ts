@@ -156,6 +156,22 @@ test("a condition over a column left out names it nowhere", () => {
   assert.deepEqual(result.document, withProperties({}, [{ id: "l", name: "", tabs: [tab("t", plain("kept"))] }]));
 });
 
+test("a task list whose status is left out is none for them, and nothing tells of it", () => {
+  const properties = columns(
+    project,
+    ["stage", "status", { options: [], meaning: ["task.status"] }],
+    ["who", "person", { single: true, meaning: ["task.assignee", "tracker.owner"] }],
+    ["due", "date", { meaning: ["task.due"] }],
+  );
+  const document: PresentationDocument = { format: 1, layouts: [], properties: { stage: inB } };
+  const row = { project: ["a"] };
+  const config = (part: Partial<DatabasePart>) => Object.fromEntries(sent({ properties, rows: [row], ...part }).map(({ id, config }) => [id, config]));
+  assert.deepEqual(config({ document }), { project: { databaseId: "projects" }, who: { single: true, meaning: ["tracker.owner"] }, due: {} });
+  assert.deepEqual(config({}).due, { meaning: ["task.due"] });
+  // Without due dates it is still a task list.
+  assert.deepEqual(config({ document: { ...document, properties: { due: inB } } }).stage, { options: [], meaning: ["task.status"] });
+});
+
 test("a formula that names a column left out is sent without its expression", () => {
   const properties = columns(
     ["title", "title"],

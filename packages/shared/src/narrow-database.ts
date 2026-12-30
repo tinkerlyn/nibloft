@@ -242,6 +242,8 @@ export function narrowDatabase({ properties, document, rows, choosing }: Databas
   }
   // One that is worked out from a relation left out has nothing to show, and would name it.
   for (const { id, type, config } of properties) if (type === "rollup" && leftOut.has(config.relationPropertyId ?? "")) leftOut.add(id);
+  // Without its status it is no task list for them: what else is declared would tell of a status that they don't get.
+  const listless = properties.some(({ id, config }) => leftOut.has(id) && config.meaning?.includes("task.status"));
   const hiddenNames = new Set(properties.filter(({ id }) => leftOut.has(id)).map(({ name }) => name));
   const namesHidden = (expression: string) => {
     try {
@@ -266,6 +268,11 @@ export function narrowDatabase({ properties, document, rows, choosing }: Databas
         else config.numberBy = numberBy;
         // The prefix from before: a row without its key would show a made-up one.
         delete config.prefix;
+      }
+      if (listless && config.meaning) {
+        const meaning = config.meaning.filter((name) => !name.startsWith("task."));
+        if (meaning.length) config.meaning = meaning;
+        else delete config.meaning;
       }
       // The result is sent, not how it is worked out.
       if (hiddenNames.size && config.expression && namesHidden(config.expression)) delete config.expression;

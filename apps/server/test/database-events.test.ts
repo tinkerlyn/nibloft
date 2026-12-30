@@ -303,6 +303,9 @@ describe("every way to change a database tells of it", () => {
     await tells(() => boris.patch(path(`/properties/${column}`), { name: "Coût" }));
     await tells(() => boris.delete(path(`/properties/${column}`)));
     await tells(() => boris.put(path("/structure"), { subItems: true }));
+    const status = ok(await boris.post(path("/properties"), { name: "Statut", type: "status" })).property.id;
+    told(got);
+    await tells(() => boris.put(path("/task-columns"), { status, assignee: null, due: null }));
     let view = "";
     await tells(async () => (view = ok(await boris.post(path("/views"), { name: "Tableau", type: "board" })).view.id));
     await tells(() => boris.patch(path(`/views/${view}`), { name: "Kanban" }));
