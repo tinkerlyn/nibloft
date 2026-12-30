@@ -21,7 +21,7 @@ import {
 } from "./offered-options.js";
 import { BLOCKED_FILTER_ID, FILTER_OPERATORS, THIS_PAGE, type FilterOperator } from "./filter-operators.js";
 import type { CellInput } from "./link-changes.js";
-import { holdsOne } from "./property-meanings.js";
+import { CATEGORY_COLORS, holdsOne, STATUS_CATEGORIES, statusGroupOf, type StatusCategory } from "./property-meanings.js";
 import { rowKeyText } from "./row-keys.js";
 import { canControl } from "./show-when.js";
 import { dependencyProps, openBlockers } from "./subitems.js";
@@ -97,6 +97,11 @@ export interface ViewFilter {
    * "not_contains": none. Only the ids count, whatever the rows are called.
    */
   rowIds?: string[];
+  /**
+   * Status columns, instead of `value`: options of these categories, whichever they are. "is": the row's option is in one of
+   * them; "is_not": in none, as in a row without a status. "Not closed" is "is_not" with "done" and "cancelled".
+   */
+  categories?: StatusCategory[];
 }
 
 export interface ViewSort {
@@ -123,9 +128,17 @@ export const viewFilterSchema = z
       .max(FILTER_MAX_ROWS)
       .refine((ids) => new Set(ids).size === ids.length)
       .optional(),
+    categories: z
+      .array(z.enum(STATUS_CATEGORIES))
+      .min(1)
+      .refine((list) => new Set(list).size === list.length)
+      .optional(),
   })
   .refine((f) => !f.rowIds || ((f.operator === "contains" || f.operator === "not_contains") && (f.value === undefined || f.value === null)), {
     path: ["rowIds"],
+  })
+  .refine((f) => !f.categories || ((f.operator === "is" || f.operator === "is_not") && !f.rowIds && (f.value === undefined || f.value === null)), {
+    path: ["categories"],
   });
 /**
  * Grouped by a relation: which rows of the related database are groups. "all": those without a row here too. "used": those
@@ -204,6 +217,11 @@ export function withFilterOperator(f: ViewFilter, kind: FilterKind, operator: Fi
   if (f.rowIds) {
     if (operator === "contains" || operator === "not_contains") return { ...f, operator };
     const { rowIds: _, ...rest } = f;
+    return { ...rest, operator, value: null };
+  }
+  if (f.categories) {
+    if (operator === "is" || operator === "is_not") return { ...f, operator };
+    const { categories: _, ...rest } = f;
     return { ...rest, operator, value: null };
   }
   if (VALUELESS_OPERATORS.includes(operator)) return { ...f, operator, value: null };
@@ -423,6 +441,7 @@ export function isActiveFilter(f: ViewFilter, ctx: Pick<ViewContext, "properties
   const prop = ctx.properties.find((p) => p.id === f.propertyId);
   if (!prop || !FILTER_OPERATORS_BY_KIND[kind ?? filterKind(prop, ctx)].includes(f.operator)) return false;
   if (f.rowIds) return prop.type === "relation" && f.rowIds.length > 0 && (f.operator === "contains" || f.operator === "not_contains");
+  if (f.categories) return prop.type === "status" && f.categories.length > 0;
   if (f.operator === "between") return !!parseDateRange(f.value);
   if (f.operator === "within") return !!parseRelativePeriod(f.value);
   return VALUELESS_OPERATORS.includes(f.operator) || (f.value !== null && f.value !== undefined && f.value !== "");
@@ -472,6 +491,17 @@ function exactFilter(f: ViewFilter, page: string | null | undefined): (row: Data
   return (row) => ((row.values[f.propertyId] as string[] | null | undefined) ?? []).some((id) => ids.has(id)) === wanted;
 }
 
+/** A filter on the categories of a status column's options. A row without a status, or whose option is gone, is in none. */
+function categoryFilter(f: ViewFilter, prop: DatabaseProperty): (row: DatabaseRow) => boolean {
+  const ids = new Set(optionsInCategories(prop, f.categories!).map(({ id }) => id));
+  const wanted = f.operator === "is";
+  return (row) => ids.has(row.values[prop.id] as string) === wanted;
+}
+
+/** The options of a status column in some of the categories, in display order. */
+export const optionsInCategories = (prop: Pick<DatabaseProperty, "type" | "config">, categories: readonly StatusCategory[]): SelectOption[] =>
+  orderedOptions(prop).filter((option) => categories.includes(statusGroupOf(option)));
+
 /** "Is blocked" and its opposite, worked out once for all the rows. */
 function blockedFilter(f: ViewFilter, ctx: Pick<ViewContext, "properties" | "rows">): (row: DatabaseRow) => boolean {
   const blocked = openBlockers(ctx.properties, ctx.rows);
@@ -490,6 +520,7 @@ export function matchesFilter(row: DatabaseRow, f: ViewFilter, ctx: ViewContext,
   if (f.propertyId === BLOCKED_FILTER_ID) return blockedFilter(f, ctx)(row);
   const prop = ctx.properties.find((p) => p.id === f.propertyId)!;
   if (f.rowIds) return exactFilter(f, ctx.page)(row);
+  if (f.categories) return categoryFilter(f, prop)(row);
   const kind = preparedKind ?? filterKind(prop, ctx);
   let cell = cells.get(prop.id);
   if (cell?.row !== row) cells.set(prop.id, (cell = { row, value: comparable(prop, kind, row, ctx) }));
@@ -655,7 +686,9 @@ export function prepareView(ctx: ViewContext, config: ViewOrderConfig, now = new
         ? blockedFilter(f, ctx)
         : f.rowIds
           ? exactFilter(f, ctx.page)
-          : (r: DatabaseRow) => matchesFilter(r, f, ctx, now, kind, cells);
+          : f.categories
+            ? categoryFilter(f, properties.get(f.propertyId)!)
+            : (r: DatabaseRow) => matchesFilter(r, f, ctx, now, kind, cells);
     return (r: DatabaseRow) => !ctx.undecided?.(r, f.propertyId) && matches(r);
   };
   const simple = (config.simpleFilters ?? []).flatMap((f) => makeFilter(f) ?? []);
@@ -735,22 +768,33 @@ export interface RowGroup {
 /** By which of its two groupings a view splits its rows, and the settings that go with each. */
 export type GroupAxis = "groupBy" | "subGroupBy";
 export const GROUP_SETTINGS = {
-  groupBy: { collapsed: "collapsedGroups", order: "groupOrder", related: "relatedGroups" },
-  subGroupBy: { collapsed: "collapsedSubGroups", order: "subGroupOrder", related: "relatedSubGroups" },
+  groupBy: { collapsed: "collapsedGroups", order: "groupOrder", related: "relatedGroups", categories: "groupCategories" },
+  subGroupBy: { collapsed: "collapsedSubGroups", order: "subGroupOrder", related: "relatedSubGroups", categories: "subGroupCategories" },
 } as const;
 
 /** What a board has columns for once it is newly grouped by this column: each row of another database, also those without a card. */
 export const relatedGroupsOnGrouping = (prop: DatabaseProperty | null | undefined, databaseId: string): RelatedGroups | undefined =>
   prop?.type === "relation" && prop.config.databaseId !== databaseId ? "all" : undefined;
 
-/** The settings of a view once it is grouped by another column: what was folded, put in order or chosen belonged to the former groups. */
-export const groupedBy = (axis: GroupAxis, prop: DatabaseProperty | null, view: { type: ViewType; databaseId: string }) => {
-  const { collapsed, order, related } = GROUP_SETTINGS[axis];
+/** Whether a view's groups are the categories of a status column's options. */
+export const groupsByCategory = (
+  prop: Pick<DatabaseProperty, "id" | "type"> | null | undefined,
+  config: Pick<ViewConfig, GroupAxis | "groupCategories" | "subGroupCategories">,
+  axis: GroupAxis = "groupBy",
+): boolean => prop?.type === "status" && config[axis] === prop.id && config[GROUP_SETTINGS[axis].categories] === true;
+
+/**
+ * The settings of a view once it is grouped by another column, or by the categories of a status column (`byCategory`): what
+ * was folded, put in order or chosen belonged to the former groups.
+ */
+export const groupedBy = (axis: GroupAxis, prop: DatabaseProperty | null, view: { type: ViewType; databaseId: string }, byCategory = false) => {
+  const { collapsed, order, related, categories } = GROUP_SETTINGS[axis];
   return {
     [axis]: prop?.id ?? null,
     [collapsed]: [],
     [order]: [],
     [related]: view.type === "board" ? relatedGroupsOnGrouping(prop, view.databaseId) : undefined,
+    [categories]: (byCategory && prop?.type === "status") || undefined,
   } as Pick<ViewConfig, GroupAxis>;
 };
 
@@ -773,6 +817,13 @@ export interface RelatedGroupRows {
 const viewText = (ctx: ViewContext, key: Parameters<typeof t>[0], args?: Record<string, string>) => (ctx.locale ? tIn(ctx.locale, key, args) : t(key, args));
 
 const monthLabel = (d: Date) => dateTimeFormat({ month: "long", year: "numeric" }).format(d);
+
+const CATEGORY_KEY = "$";
+/** Grouped by category: the key of a category's group. No option has such an id. */
+export const categoryGroupKey = (category: StatusCategory): string => `${CATEGORY_KEY}${category}`;
+/** The category whose group has this key, in a view grouped by a status column. */
+export const categoryOfGroup = (prop: Pick<DatabaseProperty, "type">, key: string): StatusCategory | undefined =>
+  prop.type === "status" ? STATUS_CATEGORIES.find((category) => categoryGroupKey(category) === key) : undefined;
 
 /** Keys (and labels) of the groups a row belongs to; a row can be in several groups (multi-select, people). */
 function groupKeysOf(prop: DatabaseProperty, row: DatabaseRow, ctx: ViewContext): { key: string; label: string }[] {
@@ -824,7 +875,7 @@ function groupKeysOf(prop: DatabaseProperty, row: DatabaseRow, ctx: ViewContext)
  * in order, so empty groups can still receive rows; other groups follow their natural order,
  * unless the view puts them in its own (`order`, groups moved by hand). With `related`, the groups of a relation follow the
  * order of these rows; the others come after them, by title. With `offered` (`optionsOfBoard`), any other option is a group only
- * if a row has it.
+ * if a row has it. With `byCategory` (`groupsByCategory`), the groups of a status column are the categories it has options of.
  */
 export function groupRows(
   prop: DatabaseProperty,
@@ -833,10 +884,20 @@ export function groupRows(
   order?: string[] | null,
   related?: RelatedGroupRows,
   offered: ReadonlySet<string> | null = null,
+  byCategory = false,
 ): RowGroup[] {
   const groups = new Map<string, RowGroup>();
   const empty: RowGroup = { key: "", label: viewText(ctx, "group.none", { name: prop.name.toLowerCase() }), rows: [] };
-  if (hasOptions(prop.type)) {
+  const categories = byCategory && prop.type === "status";
+  const categoryOf = new Map(categories ? orderedOptions(prop).map((o) => [o.id, statusGroupOf(o)]) : []);
+  if (categories) {
+    for (const category of new Set(categoryOf.values())) {
+      const key = categoryGroupKey(category);
+      const label = viewText(ctx, `status.group.${category}`);
+      // Drawn as an option is, wherever groups are.
+      groups.set(key, { key, label, option: { id: key, name: label, color: CATEGORY_COLORS[category], group: category }, rows: [] });
+    }
+  } else if (hasOptions(prop.type)) {
     for (const o of orderedOptions(prop)) groups.set(o.id, { key: o.id, label: o.name, option: o, rows: [] });
   }
   if (prop.type === "checkbox") {
@@ -847,13 +908,18 @@ export function groupRows(
     const keys = groupKeysOf(prop, row, ctx);
     if (!keys.length) empty.rows.push(row);
     for (const k of keys) {
+      const category = categoryOf.get(k.key);
+      if (category) k.key = categoryGroupKey(category);
       let g = groups.get(k.key);
       if (!g) groups.set(k.key, (g = { key: k.key, label: k.label, rows: [] }));
       g.rows.push(row);
     }
   }
   let list = [...groups.values()];
-  if (offered) list = list.filter((g) => g.rows.length || !g.option || offered.has(g.key));
+  if (offered) {
+    const shown = categories ? new Set([...offered].flatMap((id) => categoryOf.get(id) ?? []).map(categoryGroupKey)) : offered;
+    list = list.filter((g) => g.rows.length || !g.option || shown.has(g.key));
+  }
   if (DATE_TYPES.includes(prop.type)) list.sort((a, b) => (a.key < b.key ? -1 : 1));
   else if (NUMBER_TYPES.includes(prop.type)) list.sort((a, b) => Number(a.key) - Number(b.key));
   else if (!hasOptions(prop.type) && prop.type !== "checkbox")
@@ -907,8 +973,25 @@ export function moveGroup(keys: string[], key: string, target: string, after: bo
   return [...rest, ...saved.filter((k) => !shown.has(k))].slice(0, 500);
 }
 
-/** New value of a cell when its row moves from one group to another. */
-export function moveToGroup(prop: DatabaseProperty, value: CellValue, from: string, to: string): CellValue {
+/**
+ * The option a row gets in a category: the first one offered there (`offers`), else the first of all. `fits`: and only one of
+ * these.
+ */
+function optionForCategories(prop: DatabaseProperty, categories: readonly StatusCategory[], offers: OfferContext | null, fits: (option: SelectOption) => boolean = () => true) {
+  const options = optionsInCategories(prop, categories).filter(fits);
+  return options.find((option) => isOffered(option, offers)) ?? options[0];
+}
+
+/**
+ * New value of a cell when its row moves from one group to another. `offers`: for a view grouped by category, what the row
+ * can be given there; a row that is in the category already keeps its option.
+ */
+export function moveToGroup(prop: DatabaseProperty, value: CellValue, from: string, to: string, offers: OfferContext | null = null): CellValue {
+  const category = categoryOfGroup(prop, to);
+  if (category) {
+    if (optionsInCategories(prop, [category]).some(({ id }) => id === value)) return value;
+    return optionForCategories(prop, [category], offers)?.id ?? value;
+  }
   switch (prop.type) {
     case "checkbox":
       return to === "true";
@@ -932,9 +1015,31 @@ export function moveToGroup(prop: DatabaseProperty, value: CellValue, from: stri
  * What to write when a row moves from one group to another. Of a relation only the two links that change, so that entries
  * the board can't show, such as a sprint in the trash, stay. A cell that takes one entry gets the new one.
  */
-export function moveInput(prop: DatabaseProperty, value: CellValue, from: string, to: string): CellInput {
-  if (prop.type !== "relation" || (to && holdsOne(prop))) return moveToGroup(prop, value, from, to);
+export function moveInput(prop: DatabaseProperty, value: CellValue, from: string, to: string, offers: OfferContext | null = null): CellInput {
+  if (prop.type !== "relation" || (to && holdsOne(prop))) return moveToGroup(prop, value, from, to, offers);
   return { ...(to && { add: [to] }), ...(from && { remove: [from] }) };
+}
+
+/**
+ * The cells to write when a row moves to other groups: on a board of a column and a row of columns, at once. Which option of a
+ * category it gets can depend on the other group, so that one is worked out last. Moves to where the row is are none.
+ */
+export function moveInputs(
+  properties: DatabaseProperty[],
+  row: { values: Readonly<Record<string, CellValue | undefined>> },
+  moves: readonly { prop: DatabaseProperty; from: string; to: string }[],
+): Record<string, CellInput> {
+  const inputs: Record<string, CellInput> = {};
+  const settled: Record<string, CellValue | undefined> = { ...row.values };
+  for (const last of [false, true])
+    for (const { prop, from, to } of moves) {
+      if (from === to || !!categoryOfGroup(prop, to) !== last) continue;
+      const value = row.values[prop.id] ?? null;
+      const offers = { properties, values: settled };
+      inputs[prop.id] = moveInput(prop, value, from, to, offers);
+      settled[prop.id] = moveToGroup(prop, value, from, to, offers);
+    }
+  return inputs;
 }
 
 /**
@@ -971,6 +1076,7 @@ function valuesLeft(f: ViewFilter, prop: DatabaseProperty, ctx: Pick<ViewContext
   // A title is no exact filter: other rows can have it, or get it.
   if (prop.type === "relation") return f.rowIds ? (namedRows(f, ctx.page) ?? []) : null;
   if (f.value === "me" && prop.type === "person") return ctx.me ? [ctx.me] : [];
+  if (f.categories) return optionsInCategories(prop, f.categories).map(({ id }) => id);
   return [String(f.value)];
 }
 
@@ -1029,7 +1135,8 @@ export function newRowValues(
   const links: Record<string, string[]> = {};
   const texts: { prop: DatabaseProperty; text: string }[] = [];
   let pageType: string | undefined;
-  for (const f of requiredFilters(ctx, config)) {
+  const required = requiredFilters(ctx, config);
+  for (const f of required) {
     if (f.propertyId === PAGE_TYPE_FILTER_ID) {
       if (f.operator === "is" && f.value !== "document") pageType = f.value as string;
       continue;
@@ -1038,6 +1145,8 @@ export function newRowValues(
     if (f.propertyId === BLOCKED_FILTER_ID) continue;
     const prop = ctx.properties.find((p) => p.id === f.propertyId)!;
     const op = f.operator;
+    // Which option of the category depends on the rest of the row: below.
+    if (f.categories) continue;
     if (isSingleOption(prop.type) && op === "is") values[prop.id] = f.value as string;
     // Said in so many words: the server gives a row without a status the one it starts with.
     else if (prop.type === "status" && op === "is_empty" && hasConditions(prop)) values[prop.id] = null;
@@ -1078,7 +1187,20 @@ export function newRowValues(
     const rows = exact.get(prop.id);
     if (!rows || !(holdsOne(prop) || rows.some(fits))) links[prop.id] = pushUnique(links[prop.id], text);
   }
-  for (const { prop, key } of groups) if (canMoveBetweenGroups(prop.type)) values[prop.id] = moveToGroup(prop, values[prop.id] ?? null, "", key);
+  const offers = (): OfferContext => ({ properties: ctx.properties, values: { ...values, ...links } });
+  // Which option of a category is offered can depend on the other group, so categories come last.
+  for (const last of [false, true])
+    for (const { prop, key } of groups)
+      if (canMoveBetweenGroups(prop.type) && !!categoryOfGroup(prop, key) === last) values[prop.id] = moveToGroup(prop, values[prop.id] ?? null, "", key, offers());
+  for (const { propertyId, operator, categories } of required) {
+    if (!categories || operator !== "is" || propertyId in values) continue;
+    const prop = ctx.properties.find((p) => p.id === propertyId)!;
+    const own = required.filter((f) => f.propertyId === propertyId);
+    const fits = ({ id, ...option }: SelectOption) =>
+      own.every((f) => (f.categories ? f.categories.includes(statusGroupOf(option)) : f.value === id) === (f.operator === "is"));
+    const option = optionForCategories(prop, categories, offers(), fits);
+    if (option) values[prop.id] = option.id;
+  }
   return pageType ? { values, links, pageType } : { values, links };
 }
 

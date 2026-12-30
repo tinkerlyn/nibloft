@@ -7,7 +7,7 @@ import { relatedGroupsSchema, VIEW_FILTER_MAX_ROWS, VIEW_TYPES, viewFilters, vie
 import { t } from "./i18n/index.js";
 import { buttonConfigSchema } from "./buttons.js";
 import { MAX_LINKED_ROWS } from "./link-changes.js";
-import { propertyMeaningSettingsSchema, statusGroupOf } from "./property-meanings.js";
+import { propertyMeaningSettingsSchema, STATUS_CATEGORIES, statusGroupOf, type StatusCategory } from "./property-meanings.js";
 import type { RowKeys } from "./row-keys.js";
 import { showWhenSchema } from "./when-schema.js";
 export { statusGroupOf };
@@ -56,9 +56,9 @@ export const CURRENCIES = ["EUR", "USD", "GBP", "CHF", "CAD", "JPY"];
 export const OPTION_COLORS = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"] as const;
 export type OptionColor = (typeof OPTION_COLORS)[number];
 
-/** Categories of a status column's options, in workflow order (To do, In progress, Complete). */
-export const STATUS_GROUPS = ["todo", "in_progress", "done"] as const;
-export type StatusGroup = (typeof STATUS_GROUPS)[number];
+/** Categories of a status column's options, in workflow order (Backlog, To do, In progress, Done, Cancelled). */
+export const STATUS_GROUPS = STATUS_CATEGORIES;
+export type StatusGroup = StatusCategory;
 
 export const selectOptionSchema = z.object({
   id: z.string().min(1).max(64),
@@ -71,6 +71,9 @@ export const selectOptionSchema = z.object({
 });
 export type SelectOption = z.infer<typeof selectOptionSchema>;
 
+/** The category of an option for a reader that may be older than whoever sends it, as an iPad app is. `statusGroupOf` reads it. */
+export const anyStatusGroup = z.custom<StatusGroup>((group) => typeof group === "string" && group.length > 0 && group.length <= 64).optional();
+
 /** Types whose cells hold one option id. */
 export const SINGLE_OPTION_TYPES: readonly PropertyType[] = ["select", "status"];
 /** Types whose settings hold a list of options. */
@@ -80,11 +83,12 @@ export const isSingleOption = (type: PropertyType) => SINGLE_OPTION_TYPES.includ
 
 /**
  * Options as stored for a column type: a status column's options all have a category and are
- * sorted by category (keeping their order inside each one); other columns' have none.
+ * sorted by category (keeping their order inside each one); other columns' have none. A category this version doesn't know
+ * stays as it is.
  */
 export function normalizeOptions(type: PropertyType, options: SelectOption[]): SelectOption[] {
   if (type !== "status") return options.map(({ group: _g, ...o }) => o);
-  return STATUS_GROUPS.flatMap((g) => options.filter((o) => statusGroupOf(o) === g).map((o) => ({ ...o, group: g })));
+  return STATUS_GROUPS.flatMap((g) => options.filter((o) => statusGroupOf(o) === g).map((o) => ({ ...o, group: o.group ?? g })));
 }
 
 /** Address a phone number calls (tel:), or null when it has no digit. */
@@ -93,7 +97,7 @@ export function phoneHref(value: string): string | null {
   return /\d/.test(n) ? `tel:${n}` : null;
 }
 
-/** Options a new status column starts with. */
+/** Options a new status column starts with. "Backlog" and "Cancelled" are for those who add options to them. */
 export function defaultStatusOptions(): SelectOption[] {
   return [
     { id: "not_started", name: t("status.notStarted"), color: "gray", group: "todo" },
@@ -317,6 +321,8 @@ export interface ViewConfig {
   sorts?: ViewSort[];
   /** Property whose values split the rows into groups (board columns). */
   groupBy?: string | null;
+  /** Grouped by a status column: by the categories of its options, not by the options (`groupsByCategory`). */
+  groupCategories?: boolean;
   /** Groups folded away (table, list, gallery, timeline) or hidden (board), by group key. */
   collapsedGroups?: string[];
   /** Groups (board columns) put in order by hand, by group key; groups missing from it keep their natural place. */
@@ -325,6 +331,8 @@ export interface ViewConfig {
   relatedGroups?: RelatedGroups;
   /** Board: property whose values split the cards into groups across all the columns (rows of columns). */
   subGroupBy?: string | null;
+  /** Board: as `groupCategories`, for `subGroupBy`. */
+  subGroupCategories?: boolean;
   /** Board: groups of `subGroupBy` folded away, by group key. */
   collapsedSubGroups?: string[];
   /** Board: groups of `subGroupBy` put in order by hand, by group key. */
@@ -363,10 +371,12 @@ export const viewConfigSchema = z
     simpleFilters: z.array(viewFilterSchema).max(50).optional(),
     sorts: z.array(viewSortSchema).max(20).optional(),
     groupBy: z.string().min(1).max(64).nullable().optional(),
+    groupCategories: z.boolean().optional(),
     collapsedGroups: z.array(z.string().max(500)).max(500).optional(),
     groupOrder: z.array(z.string().max(500)).max(500).optional(),
     relatedGroups: relatedGroupsSchema.optional(),
     subGroupBy: z.string().min(1).max(64).nullable().optional(),
+    subGroupCategories: z.boolean().optional(),
     collapsedSubGroups: z.array(z.string().max(500)).max(500).optional(),
     subGroupOrder: z.array(z.string().max(500)).max(500).optional(),
     relatedSubGroups: relatedGroupsSchema.optional(),

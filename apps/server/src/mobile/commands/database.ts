@@ -7,6 +7,7 @@ import {
   namedRowCount,
   preservingButtonUpdateInput,
   propertyConfigSchema,
+  STATUS_GROUPS,
   subItemProps,
   t,
   VIEW_FILTER_MAX_ROWS,
@@ -398,6 +399,10 @@ function withStoredNames({ options, ...config }: SentConfig, stored: SelectOptio
   };
 }
 
+/** Whether an option was given a category that this server doesn't know. One that is stored with it keeps it. */
+const namesUnknownGroup = ({ id, group }: Pick<SelectOption, "id" | "group">, stored: SelectOption[] = []) =>
+  !!group && !STATUS_GROUPS.includes(group) && stored.find((option) => option.id === id)?.group !== group;
+
 function assertFree(tx: DbLike, table: typeof databaseViews | typeof databaseProperties, id: string) {
   if (tx.select({ id: table.id }).from(table).where(eq(table.id, id)).get()) throw invalidCommand("This ID is already in use.");
 }
@@ -515,6 +520,7 @@ export const databaseHandlers: DatabaseHandlers = {
     // Compare the definition first so a removed or retyped column returns a conflict
     // even if its current type would require a different set of bases.
     state.compare({ property: base.property! }, ["property"]);
+    if (config?.options?.some((option) => namesUnknownGroup(option, state.property?.config.options))) throw invalidCommand();
     // Only what can empty or convert cells needs the cells the person saw: another type, or an option that is taken away.
     const kept = config?.options && new Set(config.options.map((option) => option.id));
     const removes = !!kept && !!state.property && hasOptions(state.property.type) && !!state.property.config.options?.some(({ id }) => !kept.has(id));

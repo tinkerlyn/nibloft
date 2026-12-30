@@ -3,7 +3,7 @@ import { Alert, Linking, StyleSheet, Text, type TextStyle } from "react-native";
 import { colors, blockColor as blockColorTokens, optionChip, tw, typography, type Scheme } from "../../design/tokens";
 import { formatMentionDate } from "../../reuse/tasks";
 import { displayHref } from "../../reuse/content";
-import { statusGroupOf, type SelectOption } from "../../reuse/database";
+import { statusGroupOf, type SelectOption, type StatusGroup } from "../../reuse/database";
 import type { tIn } from "../../reuse/i18n";
 import { documentPlugin } from "../../plugins/fallback/document";
 import type { PluginCatalog } from "../../plugins/fallback/catalog";
@@ -80,7 +80,7 @@ function decoration(underline: boolean, strike: boolean): TextStyle["textDecorat
   return underline && strike ? "underline line-through" : underline ? "underline" : strike ? "line-through" : "none";
 }
 
-const statusSign = { todo: "○", in_progress: "◐", done: "●" };
+const statusSign: Record<StatusGroup, string> = { backlog: "◌", todo: "○", in_progress: "◐", done: "●", cancelled: "✕" };
 
 /** The status of a linked item, small and in its colour, after the title. */
 function ItemStatus({ status, scheme }: { status: SelectOption; scheme: Scheme }) {

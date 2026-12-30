@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { filterText, namedRows, type DatabaseProperty, type ViewColumn, type ViewConfig, type ViewFilter } from "@nibloft/shared";
+import { filterText, namedRows, optionsInCategories, type DatabaseProperty, type ViewColumn, type ViewConfig, type ViewFilter } from "@nibloft/shared";
 import type { ConditionEffect, PresentationDocument, ShowWhen } from "@nibloft/shared/presentation";
 import { canControl, conditionOf } from "@nibloft/shared/show-when";
 import { eq } from "drizzle-orm";
@@ -24,7 +24,7 @@ import { storedPresentation } from "./stored-presentation.js";
 export function shownFor(
   config: Pick<ViewConfig, "filters" | "filterMode" | "simpleFilters">,
   when: ShowWhen,
-  controlling: Pick<DatabaseProperty, "id" | "type"> | undefined,
+  controlling: (Pick<DatabaseProperty, "id" | "type"> & Partial<Pick<DatabaseProperty, "config">>) | undefined,
   /** The page the view lies on, for "this page". */
   page: string | null,
   /** The rows whose title contains a text, for filters from before a row could be named. */
@@ -40,7 +40,8 @@ export function shownFor(
     switch (controlling.type) {
       case "select":
       case "status":
-        return f.operator === "is" && only(value);
+        if (f.categories && controlling.type !== "status") return false;
+        return f.operator === "is" && only(f.categories ? optionsInCategories({ config: {}, ...controlling }, f.categories).map(({ id }) => id) : value);
       case "multi_select":
       case "person":
         return f.operator === "contains" && only(value);

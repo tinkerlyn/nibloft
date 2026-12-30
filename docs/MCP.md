@@ -58,7 +58,7 @@ Agents that only know OAuth connect as Claude does above.
 | `list_databases`, `get_database` | Databases, and how one is set up: its columns with their settings and options, its views with their filters, sorts and groups, its row templates with their preset values, and its row count. |
 | `list_people` | The people a person column can name, with their ids. |
 | `list_file_annotations` | The annotations made on an attached file (including a File page's PDF) in the reader, page by page: kind, color and what it means to you, the passage quoted, the comment, the author. |
-| `query_database` | Rows filtered and sorted, with their type and values by column name. `$blocked` as the column, with `checked` or `unchecked`, finds the rows that wait for one that isn't done, or the others; so do the filters of views. |
+| `query_database` | Rows filtered and sorted, with their type and values by column name. `$blocked` as the column, with `checked` or `unchecked`, finds the rows that wait for one that isn't closed (done or cancelled), or the others; so do the filters of views. |
 | `create_page` | A new Document, Notebook or Whiteboard, subject to the creation switch. Omit Markdown for Notebook and Whiteboard. |
 | `quick_capture`, `capture_to_inbox` | Saves a note under a Document or in a database using the account’s Quick capture setting or an explicit `destinationId`. Both names use the same tool. If the destination is missing or unavailable, the tool asks for a usable destination. A token outside the saved destination’s space gets a scope error. |
 | `append_to_page`, `replace_page_content` | Appends to or replaces a Document body. File, Notebook and Whiteboard return an error that names the type. |
@@ -127,12 +127,16 @@ so instead of finding nothing. For exactly one row or several, whatever they are
 `value`: `{ "column": "Sprint", "operator": "contains", "rows": [{ "id": "…" }] }`. `get_database` shows it in the same form,
 with the title and key of each row you can read. A filter with a part the tools don't know is refused.
 
+A filter on a status column can name the groups of its options instead of a value: `{ "column": "Status", "operator": "is_not",
+"categories": ["done", "cancelled"] }` finds what isn't closed, with `is` or `is_not` only. `groupByCategory` (and
+`subGroupByCategory`) groups a view by them rather than by option.
+
 A board newly grouped by a relation to another database has a column for every linked row, also without cards. `relatedGroups`
 in `create_view` and `update_view` changes that: `"all"`, `"used"` (those with cards, as when a board says nothing) or
 `{ "filters": […] }` with columns of the related database; `relatedSubGroups` does the same for `subGroupBy`. Anywhere
 else they are refused.
 
-- **Column types:** text, number, currency, percent, date, select, multi_select, status (with its three groups), checkbox,
+- **Column types:** text, number, currency, percent, date, select, multi_select, status (its options in five groups: backlog, todo, in_progress, done, cancelled), checkbox,
   url, email, phone, person, file, relation (to a database you can read; with the other side as a column there, to one
   you can edit), rollup, formula, unique_id (an ID with a prefix), created_time, last_edited_time, created_by and
   last_edited_by.

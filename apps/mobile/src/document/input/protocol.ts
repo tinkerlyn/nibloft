@@ -1,3 +1,5 @@
+import type { StatusGroup } from "../../reuse/database";
+
 export type BlockRef = string;
 
 export interface Point {
@@ -36,7 +38,7 @@ export interface Atom {
 
 export interface AtomItem {
   readonly key: string;
-  readonly status?: { readonly name: string; readonly color: string; readonly group: "todo" | "in_progress" | "done" };
+  readonly status?: { readonly name: string; readonly color: string; readonly group: StatusGroup };
 }
 
 /** A run of text. An atom run is exactly one U+FFFC; U+FFFC appears nowhere else. */

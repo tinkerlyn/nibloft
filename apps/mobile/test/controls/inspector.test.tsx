@@ -666,8 +666,8 @@ async function foreground(session = async () => "session") {
 async function sessionPanel() {
   const descriptor = {
     ...account,
-    contractVersion: 3,
-    minContractVersion: 3,
+    contractVersion: 4,
+    minContractVersion: 4,
     version: "test",
     sourceCodeUrl: "https://example.test/source",
     oauthMetadataUrl: account.issuer + "/.well-known/oauth-authorization-server",
@@ -683,7 +683,7 @@ async function sessionPanel() {
   const client = new ConnectionClient({
     vault: {
       loadCatalog: async () => ({
-        profiles: [{ profile: { ...account, contractVersion: 3, descriptor }, retired: false }],
+        profiles: [{ profile: { ...account, contractVersion: 4, descriptor }, retired: false }],
         accounts: [{ identity: account, status: "active" }],
       }),
       read: async () => ({ accessToken: "test", refreshToken: "test", tokenUrl: account.issuer + "/api/oauth/token" }),

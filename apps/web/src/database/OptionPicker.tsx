@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, Plus } from "lucide-react";
+import { Check, Plus, X } from "lucide-react";
 import {
   conditionOfNewOption,
   conditionOfRow,
@@ -19,14 +19,19 @@ import { namesOf, notOffered, type ChangeOptions, type OfferedRow } from "./offe
 import { t } from "@nibloft/shared";
 import { randomId } from "../lib/browser";
 
-/** A status pill has a dot before its name that fills as work advances. */
+/** The mark of a status: a ring, dashed before it is planned, that fills as work advances, or a cross for what won't be done. */
+function StatusDot({ group }: { group: StatusGroup }) {
+  if (group === "cancelled") return <X aria-hidden size={10} strokeWidth={3} className="-mx-px shrink-0" />;
+  const ring = `border border-current opacity-70 ${group === "backlog" ? "border-dashed" : ""}`;
+  return <span aria-hidden className={`size-2 shrink-0 rounded-full ${group === "done" ? "bg-current" : group === "in_progress" ? "bg-current opacity-60" : ring}`} />;
+}
+
+/** A status pill has the mark of its category before its name. */
 export function OptionChip({ option, status }: { option: SelectOption; status?: boolean }) {
   if (!status) return <span className={`inline-block max-w-full truncate rounded px-1.5 py-0.5 text-xs ${OPTION_CLASSES[option.color]}`}>{option.name}</span>;
-  const group = statusGroupOf(option);
-  const dot = group === "done" ? "bg-current" : group === "in_progress" ? "bg-current opacity-60" : "border border-current opacity-70";
   return (
     <span className={`inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-xs ${OPTION_CLASSES[option.color]}`}>
-      <span aria-hidden className={`size-2 shrink-0 rounded-full ${dot}`} />
+      <StatusDot group={statusGroupOf(option)} />
       <span className="truncate">{option.name}</span>
     </span>
   );

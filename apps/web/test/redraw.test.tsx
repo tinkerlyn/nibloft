@@ -74,6 +74,28 @@ function changed(screen: keyof typeof screens, between = () => {}) {
   return after.map(({ name, props }, i) => [name, Object.keys(props).filter((key) => replaceEqualDeep(before[i]!.props[key], props[key]) !== before[i]!.props[key])]);
 }
 
+it("a table says beside a row how many of its sub-items are done, without the cancelled ones", () => {
+  const link = (id: string, role: "parent" | "children", twinPropertyId: string) => ({ id, name: id, type: "relation" as const, config: { databaseId: "db", role, twinPropertyId }, position: 2 });
+  const options = (["todo", "done", "cancelled"] as const).map((group) => ({ id: group, name: group, color: "gray" as const, group }));
+  const properties = [data.properties[0]!, { id: "status", name: "Status", type: "status" as const, config: { options }, position: 1 }, link("up", "parent", "down"), link("down", "children", "up")];
+  const badge = (...states: string[]) => {
+    const kids = states.map((status, i) => ({ ...row, id: `kid${i}`, title: `Kid ${i}`, values: { status, up: ["a"] } }));
+    const rows = [{ ...row, values: { down: kids.map(({ id }) => id) } }, ...kids];
+    const tracker = { ...data, properties, rows };
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <TableView data={tracker} actions={{} as never} rowHref={rowHref} view={data.views[0]!} ctx={{ ...tracker, me: null }} rows={rows} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    return html.match(/data-sub-progress[^>]*>(.*?)<\/span>/)?.[1]?.replace(/<!-- -->/g, "");
+  };
+  expect(badge("done", "done", "cancelled", "todo")).toBe("2/3");
+  expect(badge("done", "cancelled")).toBe("1/1");
+  expect(badge("cancelled")).toBeUndefined();
+});
+
 afterEach(() => {
   setLocaleResolver(() => "en");
   setDateOrder(null);

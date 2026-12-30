@@ -3,7 +3,7 @@ import {
   boardGroupProp,
   canGroupBy,
   isLinkChange,
-  moveInput,
+  moveInputs,
   takesDroppedRows,
   writtenCell,
   type CellValue,
@@ -74,14 +74,15 @@ export function cardMoveWrites(
   card: { values: Record<string, CellValue | undefined> },
   column: { prop: DatabaseProperty; from: string; to: string },
   lane?: { prop: DatabaseProperty; from: string; to: string },
+  /** All columns of the database: which option of a category the card gets can depend on another one. */
+  properties: readonly DatabaseProperty[] = [],
 ): CardWrite[] {
-  const writes: CardWrite[] = [];
-  if (column.from !== column.to && !canMoveCards(column.prop)) return writes;
-  for (const move of [column, lane]) {
-    if (!move || move.from === move.to || !canMoveCards(move.prop)) continue;
-    const previous = card.values[move.prop.id] ?? null;
-    const input = moveInput(move.prop, previous, move.from, move.to);
-    writes.push({ prop: move.prop, previous, value: writtenCell(previous, input), ...(isLinkChange(input) && { links: input }) });
-  }
-  return writes;
+  if (column.from !== column.to && !canMoveCards(column.prop)) return [];
+  const moves = [column, lane].flatMap((move) => (move && move.from !== move.to && canMoveCards(move.prop) ? [move] : []));
+  const inputs = moveInputs(properties as DatabaseProperty[], card, moves);
+  return moves.map(({ prop }) => {
+    const previous = card.values[prop.id] ?? null;
+    const input = inputs[prop.id]!;
+    return { prop, previous, value: writtenCell(previous, input), ...(isLinkChange(input) && { links: input }) };
+  });
 }

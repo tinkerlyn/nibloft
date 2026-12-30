@@ -60,7 +60,7 @@ struct InputAtom: Codable, Equatable {
 
 struct InputAtomItem: Codable, Equatable {
   struct Status: Codable, Equatable {
-    enum Group: String, Codable { case todo, inProgress = "in_progress", done }
+    enum Group: String, Codable { case backlog, todo, inProgress = "in_progress", done, cancelled }
     var name: String
     var color: String
     var group: Group

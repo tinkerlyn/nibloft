@@ -17,12 +17,12 @@ function profile(issuer: string, instanceId: string, redirectUris = [SCHEME_CALL
   return {
     issuer,
     instanceId,
-    contractVersion: 3,
+    contractVersion: 4,
     descriptor: {
       issuer,
       instanceId,
-      contractVersion: 3,
-      minContractVersion: 3,
+      contractVersion: 4,
+      minContractVersion: 4,
       version: "1.0.0",
       oauthMetadataUrl: issuer + "/.well-known/oauth-authorization-server",
       oauthClient: { clientId: "nibloft-ipad", redirectUris },

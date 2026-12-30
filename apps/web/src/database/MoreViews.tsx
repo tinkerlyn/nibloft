@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { ArrowDownUp, FileText, Plus } from "lucide-react";
 import {
   canMoveBetweenGroups,
-  moveToGroup,
+  moveInputs,
   newRowValues,
   placeAt,
   t,
@@ -116,8 +116,7 @@ export function ListView(props: MoreViewProps) {
   const moveRow = (rowId: string, from: string | null, to: string | null, place?: RowPlace) => {
     const row = data.rows.find((r) => r.id === rowId);
     if (!row || !actions) return;
-    const values: Record<string, CellValue> = {};
-    if (prop && from !== null && to !== null && from !== to) values[prop.id] = moveToGroup(prop, row.values[prop.id] ?? null, from, to);
+    const values = prop && from !== null && to !== null ? moveInputs(data.properties, row, [{ prop, from, to }]) : {};
     if (place || Object.keys(values).length) actions.updateCell.mutate({ rowId, values, ...(place && { place }) });
   };
   const steps = (row: DatabaseRow, inGroup: DatabaseRow[]) => orderSteps(inGroup, row, (place) => moveRow(row.id, null, null, place));
@@ -232,10 +231,10 @@ export function ListView(props: MoreViewProps) {
               {isOpen(g) && movable && shown.length === g.rows.length && (
                 <NewRowControl
                   databaseId={props.data.id}
-                  prefill={() => prefill(groupValues(ctx, prop, g.key))}
+                  prefill={() => prefill(groupValues(ctx, view.config, prop, g.key))}
                   onCreated={open}
                   primary={
-                    <button data-print-hide onClick={() => add(groupValues(ctx, prop, g.key))} className={newButton}>
+                    <button data-print-hide onClick={() => add(groupValues(ctx, view.config, prop, g.key))} className={newButton}>
                       <Plus size={14} /> {t("board.new")}
                     </button>
                   }
@@ -379,7 +378,7 @@ export function GalleryView(props: MoreViewProps) {
               grid(
                 <>
                   {shown.map(rowCard)}
-                  {movable && shown.length === g.rows.length && newCard(groupValues(ctx, prop, g.key))}
+                  {movable && shown.length === g.rows.length && newCard(groupValues(ctx, view.config, prop, g.key))}
                 </>,
               )}
           </section>

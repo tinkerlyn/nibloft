@@ -258,6 +258,7 @@ function Board({
           item.row.row,
           { prop: group, from: from.column, to: to.column },
           sub && laneMovable && from.lane !== undefined && to.lane !== undefined ? { prop: sub, from: from.lane, to: to.lane } : undefined,
+          info.schema.properties,
         )
       : [];
   /** To another column, another row of columns and another place: one change. `spoken`: its place there, for VoiceOver. */

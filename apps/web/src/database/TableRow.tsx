@@ -247,7 +247,7 @@ function TreeLead({ row, depth, childCount, open, done = null, total = 0, on }: 
       ) : (
         <span className="w-5" />
       )}
-      {done !== null && (
+      {done !== null && total > 0 && (
         <span
           className={`ml-0.5 rounded px-1 text-[11px] tabular-nums ${done === total ? "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300" : "bg-neutral-100 text-neutral-500 dark:bg-neutral-800"}`}
           title={t("subItems.progress", { done, count: total })}

@@ -14,6 +14,7 @@ import {
   filterKind,
   GROUP_SETTINGS,
   groupedBy,
+  groupsByCategory,
   isActiveFilter,
   orderedColumns,
   relatedGroupsSchema,
@@ -36,6 +37,7 @@ import {
   assertNotRowId,
   databasePath,
   blockedFilter,
+  categoryFilter,
   exactFilter,
   filterSchema,
   id,
@@ -68,6 +70,8 @@ const settings = {
     .describe("The first sort decides, the next ones break ties; [] keeps the rows' own order."),
   groupBy: columnName.nullable().optional().describe("Splits the rows into groups: the columns of a board. null removes the grouping."),
   subGroupBy: columnName.nullable().optional().describe("board layout: a second grouping, in rows across the board's columns."),
+  groupByCategory: z.boolean().optional().describe("groupBy with a status column: a group for each category (backlog, todo, in_progress, done, cancelled) instead of each option."),
+  subGroupByCategory: z.boolean().optional().describe("board layout: the same for subGroupBy."),
   relatedGroups: relatedGroups
     .optional()
     .describe(
@@ -105,6 +109,7 @@ async function filterOf(call: Call, database: DatabaseData, given: z.infer<typeo
   const prop = key === PAGE_TYPE_FILTER_ID ? undefined : column(database.properties, key);
   const propertyId = prop?.id ?? PAGE_TYPE_FILTER_ID;
   const where = prop ? `The filter on "${prop.name}"` : "The filter on the page type";
+  if (given.categories) return categoryFilter(where, prop, given);
   if (given.rows) return exactFilter(where, prop, given);
   const kind = prop ? filterKind(prop, database) : "page_type";
   const op = operator as FilterOperator;
@@ -179,17 +184,23 @@ async function configOf(call: Call, database: DatabaseData, layout: ViewType, cu
     if (!canGroupBy(prop.type)) throw new ApiError(`A view can't be grouped by "${prop.name}" (${prop.type}).`);
     return prop;
   };
-  if (given.groupBy !== undefined) {
-    const groupBy = given.groupBy === null ? null : group(given.groupBy);
-    // As the web app does: what was folded away or put in order belonged to the former groups.
-    if ((groupBy?.id ?? null) !== (current.groupBy ?? null)) Object.assign(config, groupedBy("groupBy", groupBy, on));
+  /** As the web app does: what was folded away or put in order belonged to the former groups. */
+  const regroup = (axis: GroupAxis, prop: DatabaseProperty | null, wanted: boolean | undefined) => {
+    if (wanted && prop?.type !== "status") throw new ApiError(`${axis}Category goes with a status column as ${axis}.`);
+    const byCategory = wanted ?? groupsByCategory(prop, current, axis);
+    if ((prop?.id ?? null) !== (current[axis] ?? null) || byCategory !== groupsByCategory(prop, current, axis)) Object.assign(config, groupedBy(axis, prop, on, byCategory));
+  };
+  const grouped = (axis: GroupAxis) => properties.find((p) => p.id === current[axis]) ?? null;
+  if (given.groupBy !== undefined || given.groupByCategory !== undefined) {
+    const groupBy = given.groupBy === undefined ? grouped("groupBy") : given.groupBy === null ? null : group(given.groupBy);
+    regroup("groupBy", groupBy, given.groupByCategory);
     if (groupBy && config.subGroupBy === groupBy.id) Object.assign(config, groupedBy("subGroupBy", null, on));
   }
-  if (given.subGroupBy !== undefined) {
+  if (given.subGroupBy !== undefined || given.subGroupByCategory !== undefined) {
     if (given.subGroupBy !== null && layout !== "board") throw new ApiError("Only a board has a second grouping (subGroupBy).");
-    const subGroupBy = given.subGroupBy === null ? null : group(given.subGroupBy);
+    const subGroupBy = given.subGroupBy === undefined ? grouped("subGroupBy") : given.subGroupBy === null ? null : group(given.subGroupBy);
     if (subGroupBy && subGroupBy.id === config.groupBy) throw new ApiError("A board's second grouping can't be that of its columns.");
-    if ((subGroupBy?.id ?? null) !== (current.subGroupBy ?? null)) Object.assign(config, groupedBy("subGroupBy", subGroupBy, on));
+    regroup("subGroupBy", subGroupBy, given.subGroupByCategory);
   }
   for (const axis of ["groupBy", "subGroupBy"] as const) {
     const { related } = GROUP_SETTINGS[axis];
@@ -239,6 +250,7 @@ const describeFilters = (database: Named, list: ViewFilter[]) =>
     operator: f.operator,
     ...(f.value !== null &&
       f.value !== undefined && { value: database.properties.find((p) => p.id === f.propertyId)?.config.options?.find((o) => o.id === f.value)?.name ?? f.value }),
+    ...(f.categories && { categories: f.categories }),
     // Exactly these rows of the related database: the id alone when the token may not read the row.
     ...(f.rowIds && {
       rows: f.rowIds.map((rowId) => {
@@ -264,6 +276,7 @@ export async function describeView(call: Call, database: DatabaseData, { id, nam
   const nameOf = (propertyId: string) => nameIn(database, propertyId);
   const filters = (list: ViewFilter[] | undefined) => (list?.length ? describeFilters(database, list) : undefined);
   const calculations = Object.entries(config.calculations ?? {});
+  const groupedByCategory = (axis: GroupAxis) => groupsByCategory(database.properties.find((p) => p.id === config[axis]), config, axis) || undefined;
   return {
     id,
     name,
@@ -273,7 +286,9 @@ export async function describeView(call: Call, database: DatabaseData, { id, nam
     quickFilters: filters(config.simpleFilters),
     sorts: config.sorts?.length ? config.sorts.map((s) => ({ column: nameOf(s.propertyId), direction: s.direction })) : undefined,
     groupBy: config.groupBy ? nameOf(config.groupBy) : undefined,
+    groupByCategory: groupedByCategory("groupBy"),
     subGroupBy: config.subGroupBy ? nameOf(config.subGroupBy) : undefined,
+    subGroupByCategory: groupedByCategory("subGroupBy"),
     relatedGroups: type === "board" ? await describeRelatedGroups(call, database, config, "groupBy") : undefined,
     relatedSubGroups: type === "board" ? await describeRelatedGroups(call, database, config, "subGroupBy") : undefined,
     columns: config.columns?.length

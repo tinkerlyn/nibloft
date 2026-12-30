@@ -64,7 +64,7 @@ role?      parent | children | blocks | blockedBy | duplicates | duplicatedBy | 
 meaning?   [ "task.status", "tracker.sprint", … ]           1 to 8, from COLUMN_MEANINGS
 
 on an option of a select, multi-select or status column:
-group?     backlog | todo | in_progress | done | cancelled  status only; today the middle three (C11)
+group?     backlog | todo | in_progress | done | cancelled  status only
 when?      { propertyId, isAnyOf }                          "offered for" (C21), the form of the presentation document
 ```
 
@@ -149,9 +149,15 @@ the rule table of link kinds:
 - *What it would give* is read before: `GET /api/databases/:id/properties/:propertyId/numbering` with the three settings
   as query, or without a query for the settings as they are (`NumberingPreview`). It counts and changes nothing. It is for
   editors of the items who may read the whole database of the projects.
-- *The two lists of status categories change together.* `normalizeOptions` in `databases.ts` and `orderedOptions` in
-  `views.ts` leave out options whose category isn't in their list. If C11 widened one of them only, options would
-  vanish. The Notion import keeps its own list of three.
+- *There is one list of status categories*, `STATUS_CATEGORIES`; `STATUS_GROUPS` is the same one. The Notion import
+  keeps its own list of three, as Notion has three.
+- *An option of a category that a version doesn't know is never left out.* An iPad app can be older than its server.
+  `statusGroupOf` counts such an option as "to do", so that every list shows it, and it keeps its own category in every
+  change of the options. A device sends the category back as it came; the server takes one it doesn't know only from an
+  option that has it already. The iPad app up to 0.5.0 leaves such options out, and putting options in another order there
+  deletes them. That is why the version that brought "Backlog" and "Cancelled" raised the device contract to 4.
+- *Done and closed are two questions* (`subitems.ts`). `rowDone`: the category "done", for progress. `rowClosed`: "done" or
+  "cancelled", for whether others still wait. Both come from `rowState`, and nothing else reads the categories to decide.
 
 **Version.** That of the column: no number of its own. On devices, the column's revision covers name, type and
 settings together.
@@ -1106,7 +1112,7 @@ One level of groups, 50 conditions in a group, 100 in all, with 1,000 ids in all
 - *"This page"* is `@page` in `rowIds`. The server puts in the page of the placement whose access it has just checked,
   never one named in the request. A query without a page answers "this view needs a page".
 - *"Is blocked"* (`$blocked`) is worked out by `openBlockers` in `subitems.ts` from the rows the evaluation is given, which
-  are those the reader may read, once per evaluation. A blocker that isn't among them blocks nothing. What "done" means to
+  are those the reader may read, once per evaluation. A blocker that isn't among them blocks nothing. What "closed" means to
   it stands in `holdsUp` there, and nowhere else. It reads two columns of *other* rows (`blockedInputs`): whoever evaluates
   row by row works the view out anew when any row changed. Without dependencies it is a condition without effect.
 - A condition without effect (no value yet, column gone) is **skipped**, as today: neither true nor false. A group with
@@ -1145,7 +1151,9 @@ schema accepts.
 - *100 conditions*, because two full lists of today have 50 each and must fit. *1,000 ids*, because the text that
   identifies a device's list, and a batch of commands, may have 256 KB.
 - *`categories` is a kind of value, not an operator per category*, so "not closed" is one condition:
-  `is_not` with `done` and `cancelled`.
+  `is_not` with `done` and `cancelled`. A row without a status, or whose option is gone, is in no category.
+- *Grouping by category* is a setting beside the column, `groupCategories` and `subGroupCategories`, so that `groupBy` stays a
+  column's id. An app that doesn't know it groups by option. The keys of the groups are `$` and the category.
 - *Whoever narrows a row's cells evaluates afterwards.* A filter moved into SQL has to join the readable ids, or "is
   empty" gives another result.
 
@@ -1220,7 +1228,7 @@ row. It is asked for after a refresh of the copy, when the board opens and when 
   that can't be right is refused on the device, also among those of `relatedGroups`.
 
 **Filled in by** C8.1 (`rowIds`, `@page`: done, in the lists of today), C8.5 (the iPad's menu: done), C2.3 (`$blocked`:
-done, in the lists of today), C8.2 (groups of a relation: done), C11 (`categories`), C14.1 (the tree, `any_of`, the
+done, in the lists of today), C8.2 (groups of a relation: done), C11 (`categories`: done, in the lists of today; the iPad's editor with C11.2), C14.1 (the tree, `any_of`, the
 migration), C14.3 and C14.5 (the editors).
 
 ## Writing links

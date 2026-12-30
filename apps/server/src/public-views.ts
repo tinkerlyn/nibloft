@@ -15,6 +15,7 @@ import {
   FormulaError,
   GROUP_SETTINGS,
   groupRows,
+  groupsByCategory,
   hasOptions,
   isActiveFilter,
   isOffered,
@@ -240,6 +241,8 @@ function rowsShown(
       const inTarget = (id: string) => Object.hasOwn(named, id) && named[id]!.databaseId === prop.config.databaseId;
       return isActiveFilter(f, ctx) && !!namedRows(f, ctx.page)?.every(inTarget);
     }
+    // On categories: only while the column is a status.
+    if (f.categories) return isActiveFilter(f, ctx);
     if (["text", "url", "email", "phone"].includes(prop.type) && f.operator === "not_contains" && isPerson(f.value)) return false;
     return !hasOptions(prop.type) || !f.value || !!prop.config.options?.some((o) => o.id === f.value);
   };
@@ -879,11 +882,13 @@ function publicConfig(view: DatabaseViewInfo, all: DatabaseProperty[], ctx: View
   for (const key of ["groupBy", "subGroupBy", "dateProperty"] as const) if (config[key] && !sent.has(config[key])) config[key] = null;
   // Groups are named by their values: only those visitors see, not those of rows left out or of a column grouped by before.
   for (const by of ["groupBy", "subGroupBy"] as const) {
-    const { order, collapsed: folded } = GROUP_SETTINGS[by];
+    const { order, collapsed: folded, categories } = GROUP_SETTINGS[by];
     const prop = ctx.properties.find((p) => p.id === config[by]);
     // Grouped by rows the link says nothing of, all are in the same group: not grouped then. A board keeps that one column.
     if (prop?.type === "relation" && !published(prop.config.databaseId ?? "") && (by === "subGroupBy" || view.type !== "board")) config[by] = null;
-    const keys = new Set(prop && groupRows(prop, ctx.rows, ctx).map((g) => g.key));
+    const byCategory = groupsByCategory(prop, view.config, by);
+    if (!byCategory) delete config[categories];
+    const keys = new Set(prop && groupRows(prop, ctx.rows, ctx, null, undefined, null, byCategory).map((g) => g.key));
     for (const key of [order, folded]) if (config[key]) config[key] = config[key].filter((k) => keys.has(k));
   }
   return {

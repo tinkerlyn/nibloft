@@ -38,7 +38,7 @@ export function groupMenu({ t, scheme, info, prop, item: { row }, group, rowActi
         (index) => {
           const target = targets[index];
           if (!target) return;
-          void rowActions.move!({ rowId: row.row.id, writes: cardMoveWrites(row.row, { prop, from: group, to: target.key }) }).then(
+          void rowActions.move!({ rowId: row.row.id, writes: cardMoveWrites(row.row, { prop, from: group, to: target.key }, undefined, info.schema.properties) }).then(
             () => AccessibilityInfo.announceForAccessibility(t("mobileBoard.moved", { name: target.label })),
             (error: unknown) => Alert.alert(t(failureKey(error))),
           );

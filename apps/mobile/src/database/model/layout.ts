@@ -8,6 +8,7 @@ import {
   formulaReferences,
   parseFormula,
   groupRows,
+  groupsByCategory,
   nestRows,
   optionsOfBoard,
   prepareView,
@@ -368,10 +369,10 @@ export class ViewLayout {
     const lanes = axis("subGroupBy", subGroup);
     // A board has a column for each option that is offered there, and for those its cards have.
     const offered = board && group ? optionsOfBoard(ctx, this.view!, group) : null;
-    const groups = group ? groupRows(group, ordered, ctx, config.groupOrder, columns?.related, offered) : [];
+    const groups = group ? groupRows(group, ordered, ctx, config.groupOrder, columns?.related, offered, groupsByCategory(group, config)) : [];
     // Boards show their empty columns, so that cards can be dropped in them.
     const presentedGroups = board ? groups : groups.filter(({ rows }) => rows.length > 0);
-    const subGroups = subGroup ? groupRows(subGroup, ordered, ctx, config.subGroupOrder, lanes?.related) : [];
+    const subGroups = subGroup ? groupRows(subGroup, ordered, ctx, config.subGroupOrder, lanes?.related, null, groupsByCategory(subGroup, config, "subGroupBy")) : [];
     // Where the view leaves out related rows, their cards aren't in any column (or row of columns).
     const inLanes = lanes?.related?.only && subGroups.length ? new Set(subGroups.flatMap(({ rows }) => rows)) : undefined;
     const leaves = (columns?.related?.only || inLanes) && !columns?.state.more && !lanes?.state.more;

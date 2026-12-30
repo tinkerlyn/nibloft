@@ -442,7 +442,13 @@ describe("options", () => {
     };
     const names = (expected: string[]) => act(async () => vi.waitFor(async () => expect((await now())?.map(({ name }) => name)).toEqual(expected), 5_000));
     await press("Stage, " + t("type.status"));
-    await press(t("status.addOption"));
+    await element("pressable", t("status.addOption"));
+    // One for each category: backlog, to do, in progress, done, cancelled.
+    const add = [...native.elements.values()].filter(
+      ({ kind, props }) => kind === "pressable" && (props.accessibilityLabel ?? childText(props.children)) === t("status.addOption"),
+    );
+    expect(add).toHaveLength(5);
+    await act(async () => add[1]!.props.onPress!());
     await names(["Plan", "Build", "Test", t("status.newOption")]);
     await type(t("option.name"), "Review");
     await names(["Plan", "Review", "Build", "Test"]);

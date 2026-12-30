@@ -9,7 +9,6 @@ import {
   ICON_MAX_BYTES,
   NOTION_DETAILS_MAX,
   OPTION_COLORS,
-  STATUS_GROUPS,
   normalizeOptions,
   t,
   type StatusGroup,
@@ -172,15 +171,19 @@ const colorOf = (c: string): SelectOption["color"] => ((OPTION_COLORS as readonl
 const toOptions = (options: { id: string; name: string; color: string }[] = []): SelectOption[] =>
   options.filter((o) => o.name.trim()).map((o) => ({ id: (o.id || randomUUID()).slice(0, 64), name: o.name.trim().slice(0, 100), color: colorOf(o.color) }));
 
+/** Notion's own three groups, in its order. Not `STATUS_GROUPS`, which has more: a group is told by its place. */
+const NOTION_GROUPS = ["todo", "in_progress", "done"] as const satisfies readonly StatusGroup[];
+
 /**
  * Category of each option of a Notion status column, by option id. Notion always has three groups,
- * in workflow order (To-do, In progress, Complete), whose names depend on the language.
+ * in workflow order (To-do, In progress, Complete), whose names depend on the language. Which of the options of "Complete"
+ * stand for something cancelled isn't said there, and not guessed here.
  */
 export function statusGroups(status: NotionPropertySchema["status"]): Map<string, StatusGroup> {
   const out = new Map<string, StatusGroup>();
   const byName: Record<string, StatusGroup> = { "to-do": "todo", "to do": "todo", "in progress": "in_progress", complete: "done", done: "done" };
   (status?.groups ?? []).forEach((g, i) => {
-    const group = byName[g.name.trim().toLowerCase()] ?? STATUS_GROUPS[Math.min(i, STATUS_GROUPS.length - 1)]!;
+    const group = byName[g.name.trim().toLowerCase()] ?? NOTION_GROUPS[Math.min(i, NOTION_GROUPS.length - 1)]!;
     for (const id of g.option_ids ?? []) out.set(id, group);
   });
   return out;

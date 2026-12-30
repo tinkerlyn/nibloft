@@ -390,7 +390,7 @@ function OptionsEditor({ prop, data, onChange }: { prop: DatabaseProperty; data:
   return (
     <div>
       <span className="mb-0.5 block text-xs text-neutral-500">{t("property.options")}</span>
-      <div className="max-h-72 space-y-1 overflow-y-auto">
+      <div className={`${status ? "max-h-96" : "max-h-72"} space-y-1 overflow-y-auto`}>
         {status
           ? STATUS_GROUPS.map((g) => (
               <div key={g} className="space-y-1 pb-1">

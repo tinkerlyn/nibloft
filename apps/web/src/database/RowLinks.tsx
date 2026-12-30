@@ -3,7 +3,8 @@ import { Link } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Ban, Check, Plus, X } from "lucide-react";
 import { MAX_LINKED_ROWS, statusGroupOf, subItemProps, t } from "@nibloft/shared";
-import { closingOptions, linkedRowOf, linkGroups, newLinkedValues, statusColumn, type LinkedRow, type LinkGroup } from "@nibloft/shared/link-kinds";
+import { closingOptions, linkedRowOf, linkGroups, linkProgress, newLinkedValues, statusColumn, type LinkedRow, type LinkGroup } from "@nibloft/shared/link-kinds";
+import { isClosedCategory } from "@nibloft/shared/property-meanings";
 import { holdsOne, type LinkRole } from "@nibloft/shared/property-meanings";
 import { LinkItem } from "../components/LateDialogs";
 import { createRow } from "../lib/api";
@@ -168,8 +169,8 @@ export function RowLinks({
           groups={groups}
           first={open.role}
           anchor={open.from}
-          // Offered while the item isn't done already.
-          closing={statusGroupOf(statusOf(data)) === "done" ? [] : closingOptions(properties, row.values)}
+          // Offered while the item isn't closed already.
+          closing={isClosedCategory(statusGroupOf(statusOf(data))) ? [] : closingOptions(properties, row.values)}
           limit={MAX_LINKED_ROWS}
           creates={!template}
           actions={actions}
@@ -187,19 +188,18 @@ const statusOf = ({ properties, row }: RowData) => {
 
 function Group({ group: { role, rows }, onRemove, children }: { group: LinkGroup; onRemove?: (row: LinkedRow) => void; children: ReactNode }) {
   const kind = role === "children" ? t("subItems.title") : t(`links.${role}`);
-  const done = rows.filter((row) => row.done).length;
-  // How far the sub-items are, where something tells.
-  const progress = role === "children" && rows.every((row) => row.done !== null);
+  // How far the sub-items are, where something tells, and unless all of them are cancelled.
+  const { done, total } = linkProgress(rows);
   return (
     <section aria-label={kind} className="mt-1" data-link-group={role}>
       <h3 className="flex flex-wrap items-center gap-2 py-1 text-xs text-neutral-500">
         <span className="font-medium">{kind}</span>
-        {progress ? (
+        {role === "children" && done !== null && total > 0 ? (
           <>
             <span aria-hidden className="h-1.5 w-24 overflow-hidden rounded-full bg-neutral-200 dark:bg-neutral-700">
-              <span className="block h-full rounded-full bg-green-500" style={{ width: `${(done / rows.length) * 100}%` }} />
+              <span className="block h-full rounded-full bg-green-500" style={{ width: `${(done / total) * 100}%` }} />
             </span>
-            <span className="tabular-nums">{t("subItems.progress", { done, count: rows.length })}</span>
+            <span className="tabular-nums">{t("subItems.progress", { done, count: total })}</span>
           </>
         ) : (
           <span className="tabular-nums">{rows.length}</span>
@@ -212,10 +212,10 @@ function Group({ group: { role, rows }, onRemove, children }: { group: LinkGroup
               {row.done !== null && (
                 <span
                   role="img"
-                  aria-label={t(row.done ? "links.done" : "links.notDone")}
-                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${row.done ? "border-green-500 bg-green-500 text-white" : "border-neutral-300 dark:border-neutral-600"}`}
+                  aria-label={t(row.done ? "links.done" : row.cancelled ? "status.group.cancelled" : "links.notDone")}
+                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${row.done ? "border-green-500 bg-green-500 text-white" : `border-neutral-300 dark:border-neutral-600 ${row.cancelled ? "text-neutral-500 dark:text-neutral-400" : ""}`}`}
                 >
-                  {row.done && <Check size={11} aria-hidden />}
+                  {row.done ? <Check size={11} aria-hidden /> : row.cancelled && <X size={11} aria-hidden />}
                 </span>
               )}
               {(row.icon || isTypedBody(row.pageType)) && (
@@ -224,7 +224,7 @@ function Group({ group: { role, rows }, onRemove, children }: { group: LinkGroup
                 </span>
               )}
               {row.key && <span className="shrink-0 tabular-nums text-neutral-500">{row.key}</span>}
-              <span className={`min-w-0 flex-1 truncate ${row.done ? "text-neutral-400 line-through" : ""}`}>{pageTitle(row.title)}</span>
+              <span className={`min-w-0 flex-1 truncate ${row.done || row.cancelled ? "text-neutral-400 line-through" : ""}`}>{pageTitle(row.title)}</span>
               {row.status && (
                 <span className="flex max-w-[40%] shrink-0">
                   <OptionChip option={row.status} status />

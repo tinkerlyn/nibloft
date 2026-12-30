@@ -129,11 +129,11 @@ test("a board has empty groups once it is newly grouped by another database, and
   assert.equal(relatedGroupsOf(view("table", { relatedGroups: "all" }), "groupBy"), "used");
 
   const [board, table] = (["board", "table"] as const).map((type) => ({ type, databaseId: "tasks" })) as [{ type: "board"; databaseId: string }, { type: "table"; databaseId: string }];
-  assert.deepEqual(groupedBy("groupBy", sprint, board), { groupBy: "sprint", collapsedGroups: [], groupOrder: [], relatedGroups: "all" });
-  assert.deepEqual(groupedBy("subGroupBy", sprint, board), { subGroupBy: "sprint", collapsedSubGroups: [], subGroupOrder: [], relatedSubGroups: "all" });
+  assert.deepEqual(groupedBy("groupBy", sprint, board), { groupBy: "sprint", collapsedGroups: [], groupOrder: [], relatedGroups: "all", groupCategories: undefined });
+  assert.deepEqual(groupedBy("subGroupBy", sprint, board), { subGroupBy: "sprint", collapsedSubGroups: [], subGroupOrder: [], relatedSubGroups: "all", subGroupCategories: undefined });
   // Its own rows would each be a column, and a setting of the former groups goes.
   for (const [prop, on] of [[parent, board], [null, board], [sprint, table]] as const)
-    assert.deepEqual(groupedBy("groupBy", prop, on), { groupBy: prop?.id ?? null, collapsedGroups: [], groupOrder: [], relatedGroups: undefined });
+    assert.deepEqual(groupedBy("groupBy", prop, on), { groupBy: prop?.id ?? null, collapsedGroups: [], groupOrder: [], relatedGroups: undefined, groupCategories: undefined });
 });
 
 test("beyond the rows asked for so far, groups stand where they will be once those are asked for", () => {

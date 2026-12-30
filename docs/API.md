@@ -404,6 +404,7 @@ Operators, by column type:
 | date | `within` | `past_week`, `past_month`, `past_year`, `next_week`, `next_month`, `next_year` |
 | checkbox | `checked`, `unchecked` | none |
 | select, status | `is`, `is_not` | option name or id |
+| status | `is`, `is_not` | none: `categories`, see below |
 | multi_select | `contains`, `not_contains` | option name or id |
 | person, created_by, last_edited_by | `contains`, `not_contains` | user id, or `me` for you |
 | relation, file | `contains`, `not_contains` | text found in a linked row's title or a file's name |
@@ -416,8 +417,14 @@ To filter a relation on exactly these rows, give their ids as `rowIds` instead o
 filter takes up to 100 ids, a view up to 1,000. In a linked view, `"@page"` among the ids is the page the view lies on. A
 query or a view of the database itself that asks for it has no such page: `400 view_needs_page`.
 
+To filter a status column on the categories of its options, give `categories` instead of `value`: one or more of `backlog`,
+`todo`, `in_progress`, `done` and `cancelled`, with `is` or `is_not`. "Not closed" is `{ "propertyId": "Status", "operator":
+"is_not", "categories": ["done", "cancelled"] }`. A row without a status is in no category. The same five are the `group` of a
+status column's options. In a view's settings, `groupCategories: true` beside `groupBy` (`subGroupCategories` beside
+`subGroupBy`) groups by category; its groups have the keys `$backlog`, `$todo`, `$in_progress`, `$done` and `$cancelled`.
+
 `$blocked` as `propertyId` stands for "is blocked": `checked` lets through the rows that wait for a row, under "Blocked by",
-which isn't done, `unchecked` all the others. Only blockers that the caller can read count, and none in the trash. In a
+which isn't closed (done or cancelled), `unchecked` all the others. Only blockers that the caller can read count, and none in the trash. In a
 database without dependencies a query with it is refused (`400 unknown_property`), and a view that has it skips it.
 
 ## Files

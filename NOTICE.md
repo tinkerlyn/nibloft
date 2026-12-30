@@ -234,3 +234,5 @@ Newest last. Keep this list up to date with each significant change.
   before those to later changes of the same rows.
 - 2026-12-30: in the iPad app, "@" finds the rows of databases by title and key, a key written in a page becomes a link with one
   tap, also offline, and links to items show key, title and status and can be opened.
+- 2026-12-30: an option of a status column can also be of the category "Backlog" or "Cancelled". Cancelled items are closed:
+  nobody waits for them any more, but they don't count as done. Views can be filtered on a category and grouped by category.

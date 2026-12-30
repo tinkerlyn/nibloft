@@ -215,6 +215,25 @@ describe("the section on an item's page", () => {
     expect(f.openRow).toHaveBeenCalledExactlyOnceWith("c");
   });
 
+  it("leaves cancelled sub-items out of how far they are, and says that they are cancelled", async () => {
+    const cancelled = property("status", "status", "Status", {
+      options: [...status.config.options!, { id: "dropped", name: "Won't do", color: "brown", group: "cancelled" }],
+    });
+    const f = await mount(
+      {
+        me: { key: 1, status: "open", children: ["a", "b", "c", "d"] },
+        a: { key: 2, status: "done", parent: ["me"] },
+        b: { key: 3, status: "done", parent: ["me"] },
+        c: { key: 4, status: "dropped", parent: ["me"] },
+        d: { key: 5, status: "open", parent: ["me"] },
+      },
+      { properties: all.map((one) => (one.id === "status" ? cancelled : one)) },
+    );
+    await f.page("me");
+    await f.until(() => expect(f.headings()).toContain("Sub-items, 2 of 3 done"));
+    expect(f.labels()).toContain("Sub-items, WEB 4, Title c, Won't do, Cancelled");
+  });
+
   it("names the first five it waits for, and counts the rest, which stand in the group below", async () => {
     const ids = [..."abcdefg"];
     const f = await mount({ me: { key: 1, blockedBy: ids }, ...Object.fromEntries(ids.map((id, at) => [id, { key: at + 2, status: "open", blocks: ["me"] }])) });

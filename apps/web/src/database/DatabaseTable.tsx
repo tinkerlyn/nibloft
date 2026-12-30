@@ -12,8 +12,9 @@ import {
   canGroupBy,
   canMoveBetweenGroups,
   groupRows,
+  groupsByCategory,
   newRowValues,
-  moveToGroup,
+  moveInputs,
   type DatabaseViewInfo,
   type ViewContext,
   calcLabel,
@@ -171,9 +172,10 @@ export function TableView({
   const groupProp = data.properties.find((p) => p.id === view?.config.groupBy && canGroupBy(p.type));
   // Empty groups are left out of tables (boards show them, to drop cards in).
   const groupOrder = view?.config.groupOrder;
+  const byCategory = groupsByCategory(groupProp, view?.config ?? {});
   const groups = useMemo(
-    () => (groupProp ? groupRows(groupProp, rows, ctx, groupOrder).filter((g) => g.rows.length) : null),
-    [groupProp, rows, ctx, groupOrder],
+    () => (groupProp ? groupRows(groupProp, rows, ctx, groupOrder, undefined, null, byCategory).filter((g) => g.rows.length) : null),
+    [groupProp, rows, ctx, groupOrder, byCategory],
   );
   const collapsed = new Set(view?.config.collapsedGroups ?? []);
   // Groups are moved by their title, when the view's settings can be changed.
@@ -223,7 +225,7 @@ export function TableView({
     () =>
       tree?.slice(0, limit).map(({ row, ...place }) => {
         const progress = place.childCount ? subItemsOf(data.properties, data.rows, row) : null;
-        return { row, lead: { ...place, open: !folded.has(row.id), done: progress?.done ?? null, total: progress?.items.length ?? 0 } };
+        return { row, lead: { ...place, open: !folded.has(row.id), done: progress?.done ?? null, total: progress?.total ?? 0 } };
       }),
     [tree, limit, data.properties, data.rows, folded],
   );
@@ -274,7 +276,7 @@ export function TableView({
     const moved = data.rows.find((r) => r.id === rowId);
     if (!moved) return;
     if (sorts.length) saySorted(sorts);
-    const values = groupProp && from !== undefined && group !== undefined && from !== group ? { [groupProp.id]: moveToGroup(groupProp, moved.values[groupProp.id] ?? null, from, group) } : {};
+    const values = groupProp && from !== undefined && group !== undefined ? moveInputs(data.properties, moved, [{ prop: groupProp, from, to: group }]) : {};
     const beside = placedAs(target).id;
     const place = sorts.length || rowId === beside ? undefined : before ? { before: beside } : { after: beside };
     if (place || Object.keys(values).length) actions.updateCell.mutate({ rowId, values, ...(place && { place }) });

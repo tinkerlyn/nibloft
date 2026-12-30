@@ -1,3 +1,4 @@
+import type { StatusGroup } from "../../../src/reuse/database";
 import { isValidElement, type ReactNode } from "react";
 import { Linking } from "react-native";
 import { expect, it, vi } from "vitest";
@@ -240,13 +241,15 @@ it("resolves subpage links against the live catalog even when the downloaded blo
 
 it("shows a link to an item with its key, title and status, and never a title that nobody can vouch for", () => {
   const blocks = readBlocks({ type: "doc", content: [{ type: "paragraph", content: [{ type: "pageLink", attrs: { pageId: ids.page, title: "Stored" } }] }] });
-  const status = { id: "s", name: "Doing", color: "blue" as const, group: "in_progress" as const };
+  const status = { id: "s", name: "Doing", color: "blue" as const, group: "in_progress" as StatusGroup };
   const link = (title: string | null | false | undefined, item?: { key: string; status?: typeof status }) =>
     all(render(blocks, { pageTitle: () => title, pageItem: () => item }).tree, (host) => host.props.accessibilityRole === "link")[0]!;
   const shown = link("Fix login", { key: "WEB-12", status });
   expect(text([shown])).toBe("WEB-12 Fix login  ◐\u00a0Doing");
   expect(shown.props.accessibilityLabel).toBe("WEB 12, Fix login, Doing");
   expect(text([link("Fix login", { key: "WEB-12" })])).toBe("WEB-12 Fix login");
+  const signs = (["backlog", "todo", "done", "cancelled"] as const).map((group) => text([link("Fix", { key: "WEB-1", status: { ...status, group } })]));
+  expect(signs).toEqual(["◌", "○", "●", "✕"].map((sign) => `WEB-1 Fix  ${sign}\u00a0Doing`));
   // One this person can't read looks like one that is gone, and so does what a key would have told.
   expect(text([link(null, { key: "WEB-12", status })])).toBe("🔒 Page not found");
   expect(text([link(false, { key: "WEB-12", status })])).toBe("Not on this iPad");

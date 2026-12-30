@@ -26,8 +26,8 @@ function descriptor(base = issuer, id = instanceId) {
   return {
     issuer: base,
     instanceId: id,
-    contractVersion: 3,
-    minContractVersion: 3,
+    contractVersion: 4,
+    minContractVersion: 4,
     version: "test",
     sourceCodeUrl: "https://example.test/source",
     oauthMetadataUrl: base + "/.well-known/oauth-authorization-server",
@@ -75,7 +75,7 @@ class FakeVault implements CredentialVault {
   }
 }
 
-function fixture(contract = 3) {
+function fixture(contract = 4) {
   const vault = new FakeVault();
   const calls: WireRequest[] = [];
   const attempts: { token: string; id: string }[] = [];
@@ -200,7 +200,7 @@ function fixture(contract = 3) {
       installed = secondId;
     },
     requireUpgrade() {
-      min = 4;
+      min = 5;
     },
     advance(ms: number, wall = ms) {
       now = { ...now, elapsedMs: now.elapsedMs + ms, wallMs: now.wallMs + wall };
@@ -246,8 +246,9 @@ describe("discovery and canonical identity", () => {
   });
 
   it.each([
-    [reply(200, { contractVersion: 3, minContractVersion: 3 }), "malformed"],
-    [reply(200, { contractVersion: 5, minContractVersion: 4 }), "upgrade_required"],
+    [reply(200, { contractVersion: 4, minContractVersion: 4 }), "malformed"],
+    [reply(200, { contractVersion: 6, minContractVersion: 5 }), "upgrade_required"],
+    [reply(200, { ...descriptor(), contractVersion: 3, minContractVersion: 3 }), "update_server"],
     [reply(200, { contractVersion: 1, minContractVersion: 0 }), "malformed"],
     [reply(200, { healthy: true }), "not_nibloft"],
     [reply(503, { error: "mobile_unavailable" }), "update_server"],
@@ -262,10 +263,10 @@ describe("discovery and canonical identity", () => {
     ).rejects.toMatchObject({ code });
   });
 
-  it("signs in and checks the account through /v1 after negotiating contract 3", async () => {
+  it("signs in and checks the account through /v1 after negotiating contract 4", async () => {
     const f = fixture();
     const connection = await f.client.connectServer(issuer);
-    expect(connection.contractVersion).toBe(3);
+    expect(connection.contractVersion).toBe(4);
     const identity = await f.signIn();
     await f.client.checkAccount(identity);
     const sessions = f.calls.filter(({ url }) => url.endsWith("/sessions/current"));
@@ -855,7 +856,7 @@ describe("account transport", () => {
 
 describe("link dispatch", () => {
   const root = "https://notes.example.test";
-  const profile = { issuer, instanceId, descriptor: descriptor(), contractVersion: 3 };
+  const profile = { issuer, instanceId, descriptor: descriptor(), contractVersion: 4 };
   const profiles: ProfileConnection[] = [
     { profile, state: "online" },
     { profile: { ...profile, issuer: root, instanceId: secondId }, state: "online" },

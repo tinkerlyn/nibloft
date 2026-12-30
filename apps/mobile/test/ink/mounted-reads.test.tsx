@@ -1830,11 +1830,11 @@ async function connectedInk(owner: AccountIdentity, wire: WireTransport) {
   const { inkTransports } = await vi.importActual<typeof import("../../src/ink/sync/transport")>("../../src/ink/sync/transport");
   const profile = {
     ...owner,
-    contractVersion: 3,
+    contractVersion: 4,
     descriptor: {
       ...owner,
-      contractVersion: 3,
-      minContractVersion: 3,
+      contractVersion: 4,
+      minContractVersion: 4,
       version: "test",
       sourceCodeUrl: "https://example.test/source",
       oauthMetadataUrl: owner.issuer + "/.well-known/oauth-authorization-server",

@@ -7,6 +7,28 @@ Switching one on adds its columns. A link set on one row shows on the other row 
 Turning a kind off deletes its columns and the links in them; the rows stay. Nibloft names the columns and says how many
 rows have such links before it does so. Deleting one of the two columns of a kind deletes the other as well.
 
+## Statuses and their categories
+
+Each option of a status column belongs to one of five categories, in this order: **Backlog**, **To do**, **In
+progress**, **Done** and **Cancelled**. A new status column starts with three options, one each for To do, In progress
+and Done. If you need the other two categories, open the column's menu: its options are listed by category, with a **+**
+for each, and the two arrows beside an option open the list of categories to move it to.
+
+- **Done** and **Cancelled** both close an item: nobody waits for it any more. Only "Done" counts as done. The
+  progress of sub-items leaves cancelled ones out: with two done, one cancelled and one open it says `2/3`.
+- A filter on a status column can ask for a category instead of an option: "Category: In progress", or, once the
+  column has a cancelled option, **Closed (done or cancelled)**. "Is not closed" is a single condition, and it keeps
+  working when options are added or renamed. A row without a status isn't closed.
+- Views can be grouped **by category** as well as by option: "Status, by category" in the group menu. The groups come
+  in the order above, for the categories the column has options of. A card moved to a category gets the first option
+  offered there.
+- To change the options and their categories, you need to edit the whole database, not only some of its rows.
+- An import from Notion sorts the options into To do, In progress and Done, which are Notion's three groups. If some
+  of them mean "cancelled", move them there afterwards.
+- On the iPad, progress, blocked items and views go by the same rules, and all five categories are there when options
+  are edited. For now, a view is grouped by category, or filtered on one, in the browser; the iPad then shows it that
+  way.
+
 ## Links on the page of a row
 
 In a database with one of these kinds, the page of a row has a section **Links** under its properties. It lists what the
@@ -26,8 +48,8 @@ themselves aren't listed among the properties; tables show them as before.
   numbered by a project, the new row has only its title, the link and what the default template gives. In the browser it
   needs the connection to the server, and isn't offered on the page of a row template. Existing rows can be linked in both
   cases; a link made offline is sent later.
-- For **Duplicates**, you can set the status of the row you are on as well, to one of the category "done". Unless you
-  choose one, it stays as it is.
+- For **Duplicates**, you can set the status of the row you are on as well, to one that closes it, as done or as
+  cancelled. Unless you choose one, it stays as it is.
 - People who can only read the database see the links without a way to change them. Links to rows that you can't open
   aren't shown, and nothing says that there are any.
 - **On the iPad** the section is the same, at the end of the properties, and all of it works without a connection: links
@@ -42,7 +64,7 @@ themselves aren't listed among the properties; tables show them as before.
 "Sub-items" adds a **Parent item** column and its twin, **Sub-items**. A row with a parent shows under it in tables,
 indented, and a parent has an arrow to fold or unfold its sub-items (remembered in your browser) and the share of
 them that is done, such as `1/3`. A row counts as done when its first status column is in the "Done" category, or,
-without a status column, when its first checkbox is checked.
+without a status column, when its first checkbox is checked. Cancelled rows are in neither number.
 
 - To make a row a sub-item, pick its parent in the "Parent item" cell, or add rows to a parent's "Sub-items" cell.
   "Add a sub-item" in the row menu (right click or ⋮⋮) creates one directly; on the row's page, type a title
@@ -61,12 +83,12 @@ without a status column, when its first checkbox is checked.
 
 "Dependencies" adds a **Blocked by** column and its twin, **Blocking**. On a timeline, an arrow goes from the end of
 each row's bar to the start of every row waiting on it; it turns red when a row starts before the row it waits on
-ends. A row that waits for another one which isn't done carries a **mark** beside its title, on cards, in tables and in
+ends. A row that waits for another one which isn't closed carries a **mark** beside its title, on cards, in tables and in
 lists; pointing at it names those rows. The row opened as a page names them too, with links. The mark goes when the last of
-them is done. On the iPad it is the same, also without a connection.
+them is closed. On the iPad it is the same, also without a connection.
 
-- "Done" is what the progress of sub-items goes by: the first status column has an option of the category "done", or, in a
-  database without a status column, the first checkbox is ticked. With neither, no row is marked.
+- "Closed" is done or cancelled: the first status column has an option of one of these two categories, or, in a database
+  without a status column, the first checkbox is ticked. With neither, no row is marked.
 - A row in the trash blocks nothing, and neither does one that you can't open: nothing tells you of it.
 - **Blocked** in the list of filters gives a view the rows that are blocked ("is blocked"), or all the others ("is not
   blocked"). It is there while dependencies are on; switched off, the filter is skipped, and a public page that has it

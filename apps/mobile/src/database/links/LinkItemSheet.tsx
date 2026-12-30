@@ -5,7 +5,7 @@ import { linkEntries } from "../model/overlay";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { colors, hitTarget, optionChip, radius, space, typography } from "../../design/tokens";
 import { filterText, holdsOne, statusGroupOf, type FoundRow } from "../../reuse/database";
-import { closingOptions, MAX_LINKED_ROWS, statusColumn, type LinkedRow, type LinkGroup, type LinkRole } from "../../reuse/links";
+import { closingOptions, isClosedCategory, MAX_LINKED_ROWS, statusColumn, type LinkedRow, type LinkGroup, type LinkRole } from "../../reuse/links";
 import { nativePageId } from "../../sync/native";
 import { ChoiceField, Field, Note, styles, type OpenPicker } from "../view-config/controls";
 import { relatedRowsOf, useRelatedRows } from "../view-config/relatedRows";
@@ -88,9 +88,9 @@ function Target({
   const rows = full ? [] : found.rows;
   const known = useLinkedRows(item, rows);
   const statuses = statusColumn(properties);
-  const isDone = statusGroupOf(statuses?.config.options?.find(({ id }) => id === self.values[statuses.id])) === "done";
-  // Offered while the item isn't done already.
-  const closing = role === "duplicates" && !isDone ? closingOptions(properties, self.values) : [];
+  const isClosed = isClosedCategory(statusGroupOf(statuses?.config.options?.find(({ id }) => id === self.values[statuses.id])));
+  // Offered while the item isn't closed already.
+  const closing = role === "duplicates" && !isClosed ? closingOptions(properties, self.values) : [];
   // A change made elsewhere can take the choice away while the sheet is open: what isn't seen any more isn't set.
   const alsoSet = closing.some(({ id }) => id === status) ? status : undefined;
 

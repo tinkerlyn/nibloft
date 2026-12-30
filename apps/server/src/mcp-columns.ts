@@ -18,9 +18,9 @@ import {
   type PropertyType,
   type RelatedRow,
   type SelectOption,
-  type StatusGroup,
 } from "@nibloft/shared";
 import type { ShowWhen } from "@nibloft/shared/presentation";
+import { CATEGORY_COLORS } from "@nibloft/shared/property-meanings";
 import { usesOfColumn } from "@nibloft/shared/task-columns";
 import { canControl } from "@nibloft/shared/show-when";
 import { withLocale } from "./i18n.js";
@@ -89,7 +89,7 @@ export const columnSpec = {
   type: z
     .enum(COLUMN_TYPES)
     .describe(
-      "A status column has options in groups (todo, in_progress, done). created_time, last_edited_time, created_by, last_edited_by and unique_id fill themselves.",
+      "A status column has options in groups, the categories: backlog, todo, in_progress, done, cancelled (closed, without counting as done). created_time, last_edited_time, created_by, last_edited_by and unique_id fill themselves.",
     ),
   options: z
     .array(optionSpec)
@@ -132,8 +132,6 @@ export const columnsOf = async (call: Call, databaseId: string) =>
 
 export const column = (properties: DatabaseProperty[], key: string) => named(properties, key, "column", (p) => p.name);
 
-const GROUP_COLORS = { todo: "gray", in_progress: "blue", done: "green" } as const satisfies Record<StatusGroup, string>;
-
 /** What an option is offered for, as the API stores it. */
 async function conditionOf(call: Call, properties: DatabaseProperty[], given: OfferedFor): Promise<ShowWhen | null> {
   if (!given) return null;
@@ -161,7 +159,7 @@ async function newOption(call: Call, properties: DatabaseProperty[], type: Prope
 function plainOption(type: PropertyType, { name, color, group }: Pick<SelectOption, "name"> & Partial<SelectOption>, at: number): SelectOption {
   if (type === "status") {
     if (!group) throw new ApiError(`The status option "${name}" needs a group: ${STATUS_GROUPS.join(", ")}.`);
-    return { id: randomUUID().slice(0, 8), name, color: color ?? GROUP_COLORS[group], group };
+    return { id: randomUUID().slice(0, 8), name, color: color ?? CATEGORY_COLORS[group], group };
   }
   if (group) throw new ApiError(`Only status options have a group, not "${name}".`);
   return { id: randomUUID().slice(0, 8), name, color: color ?? OPTION_COLORS[(at + 1) % OPTION_COLORS.length]! };

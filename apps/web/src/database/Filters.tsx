@@ -16,6 +16,8 @@ import {
   RELATIVE_DATES,
   RELATIVE_DIRECTIONS,
   RELATIVE_UNITS,
+  STATUS_GROUPS,
+  statusGroupOf,
   VALUELESS_OPERATORS,
   filterKind,
   withFilterOperator,
@@ -41,9 +43,11 @@ import {
   type FilterOperator,
   type RelationOperator,
   type RelativePeriod,
+  type StatusGroup,
   type ViewConfig,
   type ViewFilter,
 } from "@nibloft/shared";
+import { CLOSED_CATEGORIES } from "@nibloft/shared/property-meanings";
 import { Popover } from "./Popover";
 import { pageTitle } from "../lib/tree";
 import { PropertyIcon } from "./icons";
@@ -53,6 +57,7 @@ import { PageTypeIcon, pageTypeLabel } from "../page-types/PageTypeIcon";
 import { useUserDirectory } from "../lib/queries";
 import { getSessionUser } from "../lib/session";
 import { toldApart } from "./offers";
+import { statusGroupLabel } from "./OptionPicker";
 import { MakeExact, RowsPicker } from "./RowFilter";
 
 /**
@@ -72,6 +77,20 @@ export function rowName(id: string, data: Pick<DatabaseData, "related">): string
   if (id === THIS_PAGE) return t("filter.thisPage");
   const row = data.related[id];
   return row ? pageTitle(row.title) : t("filter.hiddenRow");
+}
+
+const sameCategories = (a: readonly StatusGroup[], b: readonly StatusGroup[]) => a.length === b.length && a.every((category) => b.includes(category));
+
+/** What a filter on the categories of a status column is on: "Category: Done", or "Closed" for the two that close an item. */
+export const categoriesLabel = (categories: readonly StatusGroup[]): string =>
+  sameCategories(categories, CLOSED_CATEGORIES) ? t("filter.statusClosed") : t("filter.statusCategory", { names: categories.map(statusGroupLabel).join(", ") });
+
+/** The categories to filter a status column on: those it has options of, "Closed" once it tells done from cancelled, and what is asked for already. */
+function filterCategories(prop: DatabaseProperty, chosen?: StatusGroup[]): StatusGroup[][] {
+  const used = new Set((prop.config.options ?? []).map(statusGroupOf));
+  const sets: StatusGroup[][] = STATUS_GROUPS.filter((category) => used.has(category)).map((category) => [category]);
+  if (used.has("cancelled")) sets.push([...CLOSED_CATEGORIES]);
+  return chosen && !sets.some((set) => sameCategories(set, chosen)) ? [...sets, chosen] : sets;
 }
 
 /** The conditions to choose from, the chosen one, and the filter with another one. */
@@ -153,8 +172,9 @@ function useFilterSummary(prop: FilterField, kind: FilterKind, f: ViewFilter, da
     const names = f.rowIds.map((id) => rowName(id, data)).join(", ");
     return f.operator === "contains" ? names : `${t(operatorKey(f.operator, f.rowIds))} ${names}`;
   }
-  const v = f.value!;
   const withOp = (s: string) => `${operatorLabel(f.operator)} ${s}`;
+  if (f.categories) return f.operator === "is" ? categoriesLabel(f.categories) : withOp(categoriesLabel(f.categories));
+  const v = f.value!;
   switch (kind) {
     case "date": {
       if (f.operator === "within") return relativePeriodLabel(parseRelativePeriod(v)!);
@@ -655,10 +675,15 @@ function FieldValue({
   /** Of the view: what else it is filtered on says which options are offered. */
   config: ViewConfig;
 }) {
-  const setValue = (value: ViewFilter["value"]) => onChange({ ...filter, value });
+  // Categories stay in a filter whose column is no status any more: a value takes their place.
+  const setValue = (value: ViewFilter["value"]) => {
+    const { categories: _, ...rest } = filter;
+    onChange({ ...rest, value });
+  };
   if (prop.type === "blocked") return null;
   if (prop.type === "page_type") return <PageTypeValue data={data} value={filter.value} onChange={setValue} />;
   if (prop.type === "relation" && isExactFilter(filter)) return <RowsValue data={data} prop={prop} filter={filter} onChange={onChange} compact={compact} />;
+  if (prop.type === "status") return <StatusValue data={data} config={config} prop={prop} filter={filter} onChange={onChange} />;
   const value = <FilterValue data={data} config={config} prop={prop} kind={kind} filter={filter} onChange={setValue} compact={compact} />;
   if (prop.type !== "relation") return value;
   return (
@@ -808,6 +833,35 @@ function filterOptions(prop: DatabaseProperty, chosen: unknown, data: DatabaseDa
   const options = orderedOptions(prop).filter(({ id }) => offered.has(id) || id === chosen);
   const apart = toldApart(options, data);
   return options.map(({ id, name }) => ({ value: id, label: apart.has(id) ? `${name} (${apart.get(id)})` : name }));
+}
+
+const CATEGORIES = "$";
+
+/** A status to filter on, or a category: whichever status of it a row has. */
+function StatusValue({ data, config, prop, filter, onChange }: { data: DatabaseData; config: ViewConfig; prop: DatabaseProperty; filter: ViewFilter; onChange: (filter: ViewFilter) => void }) {
+  const { categories, value, ...condition } = filter;
+  const keyOf = (set: StatusGroup[]) => CATEGORIES + set.join();
+  const sets = filterCategories(prop, categories);
+  const chosen = categories && sets.find((set) => sameCategories(set, categories));
+  const choose = (key: string) => {
+    const set = sets.find((one) => keyOf(one) === key);
+    onChange(set ? { ...condition, categories: set } : { ...condition, value: key || null });
+  };
+  return (
+    <select aria-label={t("filter.value")} value={chosen ? keyOf(chosen) : String(value ?? "")} onChange={(e) => choose(e.target.value)} className={`${control} w-full`}>
+      <option value="">{t("common.choose")}</option>
+      {filterOptions(prop, value, data, config).map((o) => (
+        <option key={o.value} value={o.value}>
+          {o.label}
+        </option>
+      ))}
+      {sets.map((set) => (
+        <option key={keyOf(set)} value={keyOf(set)}>
+          {categoriesLabel(set)}
+        </option>
+      ))}
+    </select>
+  );
 }
 
 function FilterValue({

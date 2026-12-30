@@ -351,8 +351,8 @@ it.each(routes)("binds $route to what was shown and executes once", async ({ rou
 it("advertises per-family admission without changing the existing discovery contract version", async () => {
   const response = status(await anon.get("/api/mobile/discovery"), 200);
   expect(response.json()).toMatchObject({
-    contractVersion: 3,
-    minContractVersion: 3,
+    contractVersion: 4,
+    minContractVersion: 4,
     operatorAdmission: {
       requestStepUp: 1,
       families: {

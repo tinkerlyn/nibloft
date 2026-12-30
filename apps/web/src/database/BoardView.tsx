@@ -4,10 +4,10 @@ import { MoveRight, Plus } from "lucide-react";
 import {
   canGroupBy,
   groupRows,
+  groupsByCategory,
   newRowValues,
-  moveInput,
+  moveInputs,
   optionsOfBoard,
-  type CellInput,
   type CellValue,
   type DatabaseData,
   type DatabaseRow,
@@ -107,9 +107,10 @@ export function BoardView({
   const columns = useRelatedGroups(data, view, ctx, "groupBy", prop);
   // Null: every option is a column, also without a card.
   const offered = useMemo(() => (prop ? optionsOfBoard(ctx, view, prop) : null), [ctx, view, prop]);
+  const byCategory = groupsByCategory(prop, view.config);
   const groups = useMemo(
-    () => (prop ? groupRows(prop, rows, ctx, groupOrder, columns.related, offered) : []),
-    [prop, rows, ctx, groupOrder, columns.related, offered],
+    () => (prop ? groupRows(prop, rows, ctx, groupOrder, columns.related, offered, byCategory) : []),
+    [prop, rows, ctx, groupOrder, columns.related, offered, byCategory],
   );
   const subProp = data.properties.find((p) => p.id === view.config.subGroupBy && p.id !== prop?.id && canGroupBy(p.type));
   const laneRows = useRelatedGroups(data, view, ctx, "subGroupBy", subProp);
@@ -141,9 +142,9 @@ export function BoardView({
   const printing = usePrinting();
   const limitOf = (key: string) => (printing ? Infinity : (counts[key] ?? CARDS_BATCH));
   const showMore = (key: string) => setShown({ view: view.id, counts: { ...counts, [key]: limitOf(key) + CARDS_BATCH } });
-  const cardProps = orderedColumns(data.properties, view.config.columns).filter(
-    (c) => !c.col.hidden && c.prop.type !== "title" && c.prop.id !== prop?.id && c.prop.id !== sub?.id,
-  );
+  // What the column says needs no saying on the card. A category doesn't say which status it is.
+  const said = [byCategory ? undefined : prop?.id, groupsByCategory(sub, view.config, "subGroupBy") ? undefined : sub?.id];
+  const cardProps = orderedColumns(data.properties, view.config.columns).filter((c) => !c.col.hidden && c.prop.type !== "title" && !said.includes(c.prop.id));
   const movable = editable && !!prop && takesDroppedRows(prop.type) && columns.writable;
   const laneMovable = movable && !!sub && takesDroppedRows(sub.type) && laneRows.writable;
   const sorts = sortedBy(data, view);
@@ -172,10 +173,10 @@ export function BoardView({
   const moveCard = (rowId: string, from: { column: string; lane: string | null }, to: { column: string; lane: string | null }, place?: RowPlace) => {
     const row = data.rows.find((r) => r.id === rowId);
     if (!row || !actions) return;
-    const values: Record<string, CellInput> = {};
-    if (from.column !== to.column) values[prop.id] = moveInput(prop, row.values[prop.id] ?? null, from.column, to.column);
-    if (sub && laneMovable && to.lane !== null && from.lane !== null && from.lane !== to.lane)
-      values[sub.id] = moveInput(sub, row.values[sub.id] ?? null, from.lane, to.lane);
+    const values = moveInputs(data.properties, row, [
+      { prop, from: from.column, to: to.column },
+      ...(sub && laneMovable && to.lane !== null && from.lane !== null ? [{ prop: sub, from: from.lane, to: to.lane }] : []),
+    ]);
     if (place || Object.keys(values).length) actions.updateCell.mutate({ rowId, values, ...(place && { place }) });
   };
   /** Whether the dragged card can go to this column, and there to another place: not one it would then not show in. */

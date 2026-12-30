@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { DatabaseProperty, PropertyConfig, PropertyType, SelectOption, StatusGroup } from "./databases.js";
+import type { DatabaseProperty, OptionColor, PropertyConfig, PropertyType, SelectOption, StatusGroup } from "./databases.js";
 import { projectKeySchema } from "./row-keys.js";
 
 /**
@@ -9,12 +9,23 @@ import { projectKeySchema } from "./row-keys.js";
 
 const id = z.string().min(1).max(64);
 
-/** Categories of a status column's options, in workflow order. `STATUS_GROUPS` has the middle three until C11. */
+/** Categories of a status column's options, in workflow order: the one list of them, which `STATUS_GROUPS` and every order of options follow. */
 export const STATUS_CATEGORIES = ["backlog", "todo", "in_progress", "done", "cancelled"] as const;
 export type StatusCategory = (typeof STATUS_CATEGORIES)[number];
 
-/** Category of a status option (options without one count as "to do"). Here, as `views.ts` needs it before `databases.ts`. */
-export const statusGroupOf = (o: Pick<SelectOption, "group"> | undefined): StatusGroup => o?.group ?? "todo";
+/** The colour of an option nobody chose one for, and of the category itself where rows are grouped by it. */
+export const CATEGORY_COLORS = { backlog: "gray", todo: "gray", in_progress: "blue", done: "green", cancelled: "brown" } as const satisfies Record<StatusCategory, OptionColor>;
+
+/**
+ * Category of a status option. One without a category counts as "to do", and so does one whose category only a newer version
+ * knows: it is shown there and keeps its own, as a list made without it would delete it. Here, as `views.ts` needs it before
+ * `databases.ts`.
+ */
+export const statusGroupOf = (o: Pick<SelectOption, "group"> | undefined): StatusGroup => STATUS_CATEGORIES.find((category) => category === o?.group) ?? "todo";
+
+/** The categories of an item nobody has to do anything about any more. Only "done" counts as done: see `rowState`. */
+export const CLOSED_CATEGORIES = ["done", "cancelled"] as const satisfies readonly StatusCategory[];
+export const isClosedCategory = (category: StatusCategory): boolean => (CLOSED_CATEGORIES as readonly StatusCategory[]).includes(category);
 
 /**
  * Kinds of links between rows of one database, by the role of the relation column. `twin` is the role of the other side

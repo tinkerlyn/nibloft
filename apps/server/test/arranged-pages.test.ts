@@ -376,6 +376,15 @@ describe("whether a view shows only rows that meet a condition", () => {
       expect(shows(type, { filters: [filter(operator)] }), type).toBe(false);
       expect(shows(type, { filters: [filter(operator === "is" ? "is_not" : "not_contains", "c")] }), type).toBe(false);
     }
+    // A filter on categories of a status allows the options in them, which have to be among the values.
+    const options = (["a", "b", "c"] as const).map((id) => ({ id, name: id, color: "gray" as const, group: id === "c" ? ("cancelled" as const) : ("done" as const) }));
+    const inCategory = (operator: "is" | "is_not", ...categories: NonNullable<ViewFilter["categories"]>) =>
+      shownFor({ filters: [{ propertyId: "by", operator, categories }] }, when, { id: "by", type: "status", config: { options } }, null, () => []);
+    expect(inCategory("is", "done")).toBe(true);
+    expect(inCategory("is", "cancelled")).toBe(false);
+    expect(inCategory("is", "done", "cancelled")).toBe(false);
+    expect(inCategory("is", "backlog")).toBe(false);
+    expect(inCategory("is_not", "cancelled")).toBe(false);
     // "Me" is somebody else for each reader.
     expect(shows("person", { filters: [filter("contains", "me")] })).toBe(false);
     const ticked = { propertyId: "by", isAnyOf: ["true"] };

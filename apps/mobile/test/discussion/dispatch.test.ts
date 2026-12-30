@@ -23,11 +23,11 @@ async function pinAccount(wire: WireTransport) {
   const account = { issuer: identity.canonicalOrigin, instanceId: identity.instanceId, userId: identity.accountId };
   const profile = {
     ...account,
-    contractVersion: 3,
+    contractVersion: 4,
     descriptor: {
       ...account,
-      contractVersion: 3,
-      minContractVersion: 3,
+      contractVersion: 4,
+      minContractVersion: 4,
       version: "test",
       sourceCodeUrl: "https://example.test/source",
       oauthMetadataUrl: account.issuer + "/.well-known/oauth-authorization-server",

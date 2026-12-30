@@ -44,6 +44,7 @@ import {
   atLeast,
   boardGroupProp,
   groupedBy,
+  groupsByCategory,
   orderedColumns,
   type GroupAxis,
 } from "@nibloft/shared";
@@ -160,6 +161,26 @@ export function ViewBar({
   if (!showViews && !showTools) return null;
 
   const on = { type: view.type, databaseId: data.id };
+  /** The columns to group by; a status column also by the categories of its options. `without`: the column that is taken already. */
+  const groupChoices = (axis: GroupAxis, current: DatabaseProperty | undefined, without?: string) =>
+    data.properties
+      .filter((p) => canGroupBy(p.type) && p.id !== without)
+      .flatMap((p) => (p.type === "status" ? [false, true] : [false]).map((byCategory) => ({ p, byCategory })))
+      .map(({ p, byCategory }) => {
+        const saved = groupsByCategory(p, config, axis);
+        // A board's cards can't be grouped by their columns' property.
+        const ungroup = axis === "groupBy" && config.subGroupBy === p.id && groupedBy("subGroupBy", null, on);
+        const choose = () => {
+          if (p.id !== config[axis] || byCategory !== saved) save({ ...groupedBy(axis, p, on, byCategory), ...ungroup });
+          close();
+        };
+        return (
+          <button key={`${p.id}${byCategory}`} className={menuItem} onClick={choose}>
+            <PropertyIcon type={p.type} /> <span className="truncate">{byCategory ? t("view.groupByCategory", { name: p.name }) : p.name}</span>
+            {current?.id === p.id && byCategory === saved && <span className="ml-auto text-blue-600">✓</span>}
+          </button>
+        );
+      });
   /** Which rows of the related database are groups, under the list the relation was picked from. */
   const relatedSetting = (axis: GroupAxis, prop: DatabaseProperty | undefined, anchor: HTMLElement) =>
     prop?.type === "relation" && (
@@ -373,22 +394,7 @@ export function ViewBar({
             {view.type === "board" && (
               <>
                 <div className="px-2 py-1 text-xs text-neutral-500">{t("view.columnPerValue")}</div>
-                {data.properties
-                  .filter((p) => canGroupBy(p.type))
-                  .map((p) => (
-                    <button
-                      key={p.id}
-                      className={menuItem}
-                      // The cards can't be grouped by their columns' property.
-                      onClick={() => (
-                        p.id !== config.groupBy && save({ ...groupedBy("groupBy", p, on), ...(config.subGroupBy === p.id && groupedBy("subGroupBy", null, on)) }),
-                        close()
-                      )}
-                    >
-                      <PropertyIcon type={p.type} /> <span className="truncate">{p.name}</span>
-                      {groupProp?.id === p.id && <span className="ml-auto text-blue-600">✓</span>}
-                    </button>
-                  ))}
+                {groupChoices("groupBy", groupProp)}
                 {relatedSetting("groupBy", groupProp, menu.anchor)}
                 <div className="my-1 border-t border-neutral-200 dark:border-neutral-700" />
               </>
@@ -402,14 +408,7 @@ export function ViewBar({
                   <button className={menuItem} onClick={() => (save(groupedBy(axis, null, on)), close())}>
                     <span className="w-3.5" /> {t("calc.none")} {!current && <span className="ml-auto text-blue-600">✓</span>}
                   </button>
-                  {data.properties
-                    .filter((p) => canGroupBy(p.type) && !(view.type === "board" && p.id === groupProp?.id))
-                    .map((p) => (
-                      <button key={p.id} className={menuItem} onClick={() => (p.id !== config[axis] && save(groupedBy(axis, p, on)), close())}>
-                        <PropertyIcon type={p.type} /> <span className="truncate">{p.name}</span>
-                        {current?.id === p.id && <span className="ml-auto text-blue-600">✓</span>}
-                      </button>
-                    ))}
+                  {groupChoices(axis, current, view.type === "board" ? groupProp?.id : undefined)}
                 </>
               );
             })()}
