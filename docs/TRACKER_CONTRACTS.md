@@ -1359,7 +1359,7 @@ row. It is asked for after a refresh of the copy, when the board opens and when 
   that can't be right is refused on the device, also among those of `relatedGroups`.
 
 **Filled in by** C8.1 (`rowIds`, `@page`: done, in the lists of today), C8.5 (the iPad's menu: done), C2.3 (`$blocked`:
-done, in the lists of today), C8.2 (groups of a relation: done), C11 (`categories`: done, in the lists of today; the iPad's editor with C11.2), C14.1 (the tree, `any_of`, the
+done, in the lists of today), C8.2 (groups of a relation: done), C11 (`categories`: done, in the lists of today and the iPad's editor), C14.1 (the tree, `any_of`, the
 migration), C14.3 and C14.5 (the editors).
 
 ## Writing links

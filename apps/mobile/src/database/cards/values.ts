@@ -4,9 +4,11 @@ import { plainPluginValue } from "../../plugins/registry";
 import type { DatabaseProperty, MessageKey } from "../../reuse/database";
 import { cellKey, cellValue, formatCell, markLabel, type CellFormat } from "../cells/core/value";
 import { showValue } from "../gallery/layout";
+import { optionMark } from "../statusMark";
 import type { WindowRow } from "../table/window";
 
-export type CardValue = { prop: DatabaseProperty; text: string; spoken?: string; chip?: (typeof optionChip)[OptionColor]; mark?: string };
+/** `sign`: before the text, that of a status's category. */
+export type CardValue = { prop: DatabaseProperty; text: string; spoken?: string; chip?: (typeof optionChip)[OptionColor]; sign?: string; mark?: string };
 
 /**
  * The property values a card shows under its title (gallery, board): the view's visible properties that hold a value,
@@ -27,7 +29,7 @@ export function cardValues(
       const text = prop.type === "plugin" ? (plainPluginValue(value) ?? "") : formatCell(prop, value, format, account, cellKey(item.row, prop));
       const spoken = prop.type === "plugin" ? text : formatCell(prop, value, { ...format, spoken: true }, account, cellKey(item.row, prop));
       const option = (prop.type === "select" || prop.type === "status") && prop.config.options?.find(({ id }) => id === value);
-      return { prop, text, ...(spoken !== text && { spoken }), chip: option ? optionChip[option.color ?? "gray"] : undefined, mark: mark && t(markLabel(mark)) };
+      return { prop, text, ...(spoken !== text && { spoken }), chip: option ? optionChip[option.color ?? "gray"] : undefined, sign: optionMark(prop, option), mark: mark && t(markLabel(mark)) };
     });
 }
 

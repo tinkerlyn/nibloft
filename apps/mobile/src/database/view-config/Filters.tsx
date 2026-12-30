@@ -4,6 +4,7 @@ import { colors } from "../../design/tokens";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import {
   BLOCKED_FILTER_ID,
+  CLOSED_CATEGORIES,
   dayIn,
   localDay,
   dependencyProps,
@@ -24,6 +25,8 @@ import {
   RELATIVE_DATES,
   RELATIVE_DIRECTIONS,
   RELATIVE_UNITS,
+  STATUS_GROUPS,
+  statusGroupOf,
   VALUELESS_OPERATORS,
   operatorKey,
   offeredOptions,
@@ -38,6 +41,7 @@ import {
   type FoundRow,
   type RelationOperator,
   type RelativePeriod,
+  type StatusGroup,
   type ViewConfig,
   type ViewFilter,
 } from "../../reuse/database";
@@ -60,6 +64,22 @@ export function rowName(id: string, { related, hiddenRows }: Pick<ViewEditorOpti
   const row = related[id];
   if (row) return row.title.trim() || t("common.untitled");
   return t(hiddenRows.includes(id) ? "filter.hiddenRow" : "mobileView.rowUnnamed");
+}
+
+const sameCategories = (a: readonly StatusGroup[], b: readonly StatusGroup[]) => a.length === b.length && a.every((category) => b.includes(category));
+
+/** What a filter on the categories of a status column is on, in the words of the web: "Closed" for the two that close an item. */
+export const categoriesLabel = (categories: readonly StatusGroup[], t: Translate): string =>
+  sameCategories(categories, CLOSED_CATEGORIES)
+    ? t("filter.statusClosed")
+    : t("filter.statusCategory", { names: categories.map((category) => t(`status.group.${category}`)).join(", ") });
+
+/** As on the web, the categories a status column has options of, "Closed" once it tells done from cancelled, and what is asked for already. */
+export function filterCategories(prop: DatabaseProperty, chosen?: StatusGroup[]): StatusGroup[][] {
+  const used = new Set((prop.config.options ?? []).map(statusGroupOf));
+  const sets: StatusGroup[][] = STATUS_GROUPS.filter((category) => used.has(category)).map((category) => [category]);
+  if (used.has("cancelled")) sets.push([...CLOSED_CATEGORIES]);
+  return chosen && !sets.some((set) => sameCategories(set, chosen)) ? [...sets, chosen] : sets;
 }
 
 type Props = {
@@ -192,7 +212,12 @@ export function Filters({ properties, options, rows: source, openRows, choose, c
                       people={options.people}
                       today={today}
                       open={open}
-                      change={(value) => setRule({ ...rule, value })}
+                      change={(value) => {
+                        // Categories stay in a filter whose column is no status any more: a value takes their place.
+                        const { categories: _, ...rest } = rule;
+                        setRule({ ...rest, value });
+                      }}
+                      chooseCategories={(categories) => setRule({ propertyId: rule.propertyId, operator: rule.operator, categories })}
                     />
                   )}
                   {relation?.config.databaseId && typeof rule.value === "string" && !!rule.value.trim() && (
@@ -232,6 +257,7 @@ function FilterValue({
   today,
   open,
   change,
+  chooseCategories,
 }: {
   kind: FilterKind;
   rule: ViewFilter;
@@ -242,6 +268,8 @@ function FilterValue({
   today: () => string;
   open: OpenPicker;
   change: (value: ViewFilter["value"]) => void;
+  /** Status columns: whichever option of these categories a row has. */
+  chooseCategories: (categories: StatusGroup[]) => void;
 }) {
   const { t } = useAccountPresentation();
   const label = t("filter.value");
@@ -257,6 +285,27 @@ function FilterValue({
         label: PAGE_TYPES.find((type) => type === id) ? t(`pageType.${id as (typeof PAGE_TYPES)[number]}`) : id,
       })),
     );
+  if (prop?.type === "status") {
+    const sets = new Map(filterCategories(prop, rule.categories).map((set) => ["$" + set.join(), set]));
+    const chosen = rule.categories && [...sets].find(([, set]) => sameCategories(set, rule.categories!))?.[0];
+    return (
+      <ChoiceField
+        label={label}
+        value={chosen ?? value}
+        open={open}
+        options={[
+          { id: "", label: t("common.choose") },
+          ...optionChoices(prop, value),
+          ...[...sets].map(([id, set]) => ({ id, label: categoriesLabel(set, t) })),
+        ]}
+        change={(id) => {
+          const set = sets.get(id);
+          if (set) chooseCategories(set);
+          else change(id || null);
+        }}
+      />
+    );
+  }
   if (kind === "select" || kind === "multi_select")
     return choose(prop ? optionChoices(prop, value) : []);
   if (kind === "date") {

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BoardView } from "../../src/database/board/BoardView";
 import { boardColumnWidth, columnGap } from "../../src/database/board/layout";
 import type { RowActions } from "../../src/database/rowActions";
+import { optionChip } from "../../src/design/tokens";
 import { commitRowMove, type RowMove } from "../../src/database/writes";
 import { KeyedWindows } from "../../src/database/windows/keyed";
 import type { MobileDatabaseFrame, ViewConfig } from "../../src/reuse/database";
@@ -241,6 +242,20 @@ it("sends one move, with the column, the row of columns and the place, when a ca
       },
     ],
   ]);
+});
+
+it("says on a card which status it has where the columns are categories, in the colours and with the sign of each", async () => {
+  const texts = () => root.container.all().flatMap(({ kind, text, props }) => (kind === "Text" ? [[text, props.style] as const] : []));
+  const styleOf = (name: string) => Object.assign({}, ...[texts().find(([text]) => text === name)![1]].flat(9).filter(Boolean)) as { color?: string };
+  await open(false);
+  expect(texts().filter(([text]) => text === "○\u00a0todo")).toHaveLength(1);
+  await root.unmount();
+  root = nativeRoot();
+  await open(false, { config: { groupCategories: true } });
+  // The options of this column have no category, and so are all "to do": its one column, and the empty one.
+  expect(texts().map(([text]) => text)).toContain("○\u00a0To do");
+  expect(texts().filter(([text]) => text === "○\u00a0todo")).toHaveLength(2);
+  expect(styleOf("○\u00a0To do").color).toBe(optionChip.gray.label.light);
 });
 
 it.each([true, false])(

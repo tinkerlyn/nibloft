@@ -7,6 +7,7 @@ import { colors, hitTarget, optionChip, radius, space, typography } from "../../
 import { filterText, holdsOne, statusGroupOf, type FoundRow } from "../../reuse/database";
 import { closingOptions, isClosedCategory, MAX_LINKED_ROWS, statusColumn, type LinkedRow, type LinkGroup, type LinkRole } from "../../reuse/links";
 import { nativePageId } from "../../sync/native";
+import { statusMark } from "../statusMark";
 import { ChoiceField, Field, Note, styles, type OpenPicker } from "../view-config/controls";
 import { relatedRowsOf, useRelatedRows } from "../view-config/relatedRows";
 import { linkItem, linkNewItem, type LinkedItem } from "./actions";
@@ -269,7 +270,7 @@ function Choosable({ row, usual, disabled, press }: { row: LinkedRow; usual: boo
     >
       {!!row.key && <Text style={[own.key, { color: colors.labelSecondary[scheme] }]}>{row.key}</Text>}
       <Text style={[own.name, { color: colors.labelPrimary[scheme] }]}>{row.title.trim() || t("common.untitled")}</Text>
-      {chip && <Text numberOfLines={1} style={[own.chip, { color: chip.label[scheme], backgroundColor: chip.fill[scheme] }]}>{row.status!.name}</Text>}
+      {chip && <Text numberOfLines={1} style={[own.chip, { color: chip.label[scheme], backgroundColor: chip.fill[scheme] }]}>{statusMark(row.status!) + row.status!.name}</Text>}
     </Pressable>
   );
 }

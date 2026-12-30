@@ -15,6 +15,7 @@ import {
 } from "../../reuse/database";
 import { nativePageId } from "../../sync/native";
 import { ChoiceField, Note, SavedField, SettingsGroup, SettingsRow, styles, type OpenPicker } from "../view-config/controls";
+import { optionMark } from "../statusMark";
 import { PropertyEditError } from "./definition";
 import { movedOption, newOption, optionGroups, optionName } from "./options";
 import type { ChangeColumn } from "./useColumns";
@@ -30,12 +31,12 @@ export const editOptions = (
     return options && { kind: "update", expected: current, config: { ...current.config, options }, named };
   });
 
-export function OptionChip({ option, name }: { option: Pick<SelectOption, "color">; name: string }) {
+export function OptionChip({ option, name, prop }: { option: Pick<SelectOption, "color" | "group">; name: string; prop: Pick<DatabaseProperty, "type"> }) {
   const { scheme } = useAccountPresentation();
   const { fill, label } = optionChip[option.color ?? "gray"];
   return (
-    <Text numberOfLines={1} style={[own.chip, { backgroundColor: fill[scheme], color: label[scheme] }]}>
-      {name}
+    <Text numberOfLines={1} accessibilityLabel={name} style={[own.chip, { backgroundColor: fill[scheme], color: label[scheme] }]}>
+      {optionMark(prop, option) + name}
     </Text>
   );
 }
@@ -82,11 +83,11 @@ export function OptionList({
         >
           {offeredFor && option.name ? (
             <View style={own.offered}>
-              <OptionChip option={option} name={option.name} />
+              <OptionChip option={option} name={option.name} prop={property} />
               <Text style={[own.offeredFor, { color: colors.labelSecondary[scheme] }]}>{offeredFor(option)}</Text>
             </View>
           ) : (
-            <OptionChip option={option} name={optionName(option, t)} />
+            <OptionChip option={option} name={optionName(option, t)} prop={property} />
           )}
           <NativeShellSymbol name="chevron.right" color={colors.labelTertiary[scheme]} style={styles.chevron} />
         </Pressable>
@@ -139,7 +140,7 @@ export function OptionEditor({
   return (
     <>
       <View style={styles.row}>
-        <OptionChip option={option} name={name} />
+        <OptionChip option={option} name={name} prop={property} />
       </View>
       {option.name ? (
         <>

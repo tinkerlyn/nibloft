@@ -249,7 +249,7 @@ it("shows a link to an item with its key, title and status, and never a title th
   expect(shown.props.accessibilityLabel).toBe("WEB 12, Fix login, Doing");
   expect(text([link("Fix login", { key: "WEB-12" })])).toBe("WEB-12 Fix login");
   const signs = (["backlog", "todo", "done", "cancelled"] as const).map((group) => text([link("Fix", { key: "WEB-1", status: { ...status, group } })]));
-  expect(signs).toEqual(["◌", "○", "●", "✕"].map((sign) => `WEB-1 Fix  ${sign}\u00a0Doing`));
+  expect(signs).toEqual(["◎", "○", "●", "✕"].map((sign) => `WEB-1 Fix  ${sign}\u00a0Doing`));
   // One this person can't read looks like one that is gone, and so does what a key would have told.
   expect(text([link(null, { key: "WEB-12", status })])).toBe("🔒 Page not found");
   expect(text([link(false, { key: "WEB-12", status })])).toBe("Not on this iPad");

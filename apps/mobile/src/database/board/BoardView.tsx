@@ -17,9 +17,10 @@ import {
 import { NativeShellSymbol } from "../../../modules/shell";
 import { useAccountPreferences, useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { PageMenu } from "../../design/PageAction";
-import { colors, hitTarget, optionChip, radius, space, typography } from "../../design/tokens";
-import { moveGroup, spokenKey, type DatabaseProperty, type DatabaseRow, type GroupAxis, type RowPlace, type ViewConfig } from "../../reuse/database";
+import { colors, hitTarget, radius, space, typography } from "../../design/tokens";
+import { groupsByCategory, moveGroup, spokenKey, type DatabaseProperty, type DatabaseRow, type GroupAxis, type RowPlace, type ViewConfig } from "../../reuse/database";
 import { cardValues } from "../cards/values";
+import { GroupLabel } from "../GroupLabel";
 import { cellFormat, cellValue, cellWriteReason, writeReason } from "../cells/core/value";
 import { GalleryIcon } from "../gallery/GalleryPreview";
 import { galleryProperties } from "../gallery/layout";
@@ -177,10 +178,11 @@ function Board({
   const [localFolds, setLocalFolds] = useState<readonly string[]>();
   const folds = new Set(configure ? (config.collapsedSubGroups ?? NO_KEYS) : (localFolds ?? config.collapsedSubGroups ?? NO_KEYS));
   const lanes = useMemo(() => (sub ? boardLanes(info) : undefined), [sub, info]);
-  const cardProperties = useMemo(
-    () => galleryProperties(properties, config).filter((prop) => prop.type !== "title" && prop.id !== group?.id && prop.id !== sub?.id),
-    [properties, config, group?.id, sub?.id],
-  );
+  const cardProperties = useMemo(() => {
+    // What the column says needs no saying on the card. A category doesn't say which status it is.
+    const said = [groupsByCategory(group, config) ? undefined : group?.id, groupsByCategory(sub, config, "subGroupBy") ? undefined : sub?.id];
+    return galleryProperties(properties, config).filter((prop) => prop.type !== "title" && !said.includes(prop.id));
+  }, [properties, config, group, sub]);
   const movable = !flat && takesCards(info, "groupBy", group) && !writeReason(info) && !!rowActions.move;
   const laneMovable = movable && takesCards(info, "subGroupBy", sub);
   const sorts = sortedBy(info);
@@ -699,8 +701,6 @@ function Board({
 
 function ColumnChip({ prop, column, name }: { prop?: DatabaseProperty; column: ViewGroup; name: string }) {
   const { scheme } = useAccountPresentation();
-  const option = prop?.config.options?.find(({ id }) => id === column.key);
-  const chip = option && optionChip[option.color ?? "gray"];
   const row = column.related;
   if (row) {
     return (
@@ -713,19 +713,7 @@ function ColumnChip({ prop, column, name }: { prop?: DatabaseProperty; column: V
       </View>
     );
   }
-  return (
-    <Text
-      numberOfLines={1}
-      style={[
-        styles.columnName,
-        { color: colors.labelPrimary[scheme] },
-        chip && styles.chip,
-        chip && { color: chip.label[scheme], backgroundColor: chip.fill[scheme] },
-      ]}
-    >
-      {name}
-    </Text>
-  );
+  return <GroupLabel prop={prop} group={column} name={name} style={styles.columnName} chipStyle={styles.chip} />;
 }
 
 function ColumnHeader({

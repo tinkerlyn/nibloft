@@ -116,6 +116,7 @@ export {
   formulaCalcInput,
   groupRows,
   groupsByCategory,
+  categoryOfGroup,
   matchesFilter,
   operatorKey,
   THIS_PAGE,
@@ -242,6 +243,8 @@ export {
   type ViewContext,
 } from "@nibloft/shared";
 export {
+  CATEGORY_COLORS,
+  CLOSED_CATEGORIES,
   canHoldOne,
   holdsOne,
   NEXT_NUMBER_MAX,

@@ -1,7 +1,7 @@
 // The filter menu as people use it, over a replica: choosing rows, "This page", "Make exact", limits, and what it says offline.
 import { createRequire } from "node:module";
 import { act, isValidElement, useId, useLayoutEffect, type ReactNode } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectionError } from "../../src/connection/errors";
 import type { DatabaseSelection } from "../../src/database/model";
 import type { DatabaseTransport } from "../../src/database/model/types";
@@ -555,6 +555,99 @@ it("doesn't leave the categories of a status behind when a view is grouped by so
   const s = await board({ groupBy: "state", groupCategories: true, groupOrder: ["$done"] }, { properties: [relation, team, status] });
   await choose(t("view.columnPerValue"), "Team");
   expect(await s.saveView()).toEqual({ set: { groupBy: "team", collapsedGroups: [], groupOrder: [] }, unset: ["groupCategories"] });
+});
+
+describe("by the categories of a status", () => {
+  const state = property("state", "status", "State", {
+    options: [
+      { id: "open", name: "Open", color: "gray", group: "todo" },
+      { id: "shipped", name: "Shipped", color: "green", group: "done" },
+      { id: "dropped", name: "Dropped", color: "brown", group: "cancelled" },
+    ],
+  });
+  const byCategory = t("view.groupByCategory", { name: "State" });
+  const groupBy = t("view.groupBy");
+  const properties = [state, team];
+  const closed = t("filter.statusClosed");
+
+  it("groups a board's rows of columns with the settings the web stores", async () => {
+    const s = await board({ groupBy: "team", subGroupBy: "state", collapsedSubGroups: ["open"] }, { properties });
+    await choose(groupBy, byCategory);
+    expect(shown(groupBy)).toBe(byCategory);
+    expect(await s.saveView()).toEqual({ set: { subGroupCategories: true, collapsedSubGroups: [], subGroupOrder: [] } });
+  });
+
+  it("groups a board's columns, and its cards no longer by the same status", async () => {
+    // The cards can't be grouped by their columns' status: what was said of that goes too.
+    const both = await board({ groupBy: "team", subGroupBy: "state", subGroupCategories: true }, { properties });
+    await choose(t("view.columnPerValue"), byCategory);
+    expect([shown(t("view.columnPerValue")), shown(groupBy)]).toEqual([byCategory, t("calc.none")]);
+    expect(await both.saveView()).toEqual({
+      set: { groupBy: "state", groupCategories: true, collapsedGroups: [], groupOrder: [], subGroupBy: null, collapsedSubGroups: [], subGroupOrder: [] },
+      unset: ["subGroupCategories"],
+    });
+  });
+
+  it("groups a table", async () => {
+    const table = await menu({ section: "group", properties });
+    await choose(groupBy, byCategory);
+    expect(await table.saveView()).toEqual({ set: { groupBy: "state", groupCategories: true, collapsedGroups: [], groupOrder: [] } });
+  });
+
+  const grouped = { groupBy: "state", groupCategories: true, collapsedGroups: ["$done"] };
+  it("changes nothing when the same is chosen", async () => {
+    const same = await menu({ section: "group", properties, config: grouped });
+    expect(shown(groupBy)).toBe(byCategory);
+    await choose(groupBy, byCategory);
+    await press(t("common.save"));
+    await until(() => expect(same.close).toHaveBeenCalled());
+    expect(await same.sent()).toBeUndefined();
+  });
+
+  it("goes back to the options", async () => {
+    const s = await menu({ section: "group", properties, config: grouped });
+    await choose(groupBy, "State");
+    expect(await s.saveView()).toEqual({ set: { collapsedGroups: [], groupOrder: [] }, unset: ["groupCategories"] });
+  });
+
+  const category = (name: string) => t("filter.statusCategory", { names: name });
+  it("filters on “not closed” with one condition", async () => {
+    const s = await menu({ properties });
+    await addFilter("State");
+    await press(t("filter.value"));
+    const values = [...native.elements.values()].flatMap(({ props }) => (props.accessibilityRole === "radio" ? [childText(props.children)] : []));
+    // Only the categories the column has options of.
+    expect(values).toEqual([t("common.choose"), "Open", "Shipped", "Dropped", category("To do"), category("Done"), category("Cancelled"), closed]);
+    await press(closed);
+    await choose(t("filter.condition"), t("filter.op.is_not"));
+    expect(value()).toBe(closed);
+    expect(await s.save()).toEqual({ simpleFilters: [{ propertyId: "state", operator: "is_not", categories: ["done", "cancelled"] }] });
+  });
+
+  const config = { filters: [{ propertyId: "state", operator: "is" as const, categories: ["done" as const] }] };
+  it("filters on an option again", async () => {
+    const back = await menu({ properties, config });
+    expect(value()).toBe(category("Done"));
+    await choose(t("filter.value"), "Open");
+    expect(await back.save()).toEqual({ filters: [{ propertyId: "state", operator: "is", value: "open" }] });
+  });
+
+  it("leaves the category out of “is empty”", async () => {
+    const empty = await menu({ properties, config });
+    await choose(t("filter.condition"), t("filter.op.is_empty"));
+    expect(has(t("filter.value"))).toBe(false);
+    expect(await empty.save()).toEqual({ filters: [{ propertyId: "state", operator: "is_empty", value: null }] });
+  });
+
+  it("shows and keeps a combination the menu doesn't offer, and a category it doesn't know", async () => {
+    const both: ViewFilter = { propertyId: "state", operator: "is", categories: ["backlog", "todo"] };
+    const newer = { propertyId: "state", operator: "is", categories: ["paused"] } as unknown as ViewFilter;
+    const s = await menu({ properties, config: { filters: [both, newer] } });
+    expect(value()).toBe(t("filter.statusCategory", { names: "Backlog, To do" }));
+    expect(says(`State · ${t("mobileView.keptCondition")}`)).toBe(true);
+    await choose(t("filter.condition"), t("filter.op.is_not"));
+    expect(await s.save()).toEqual({ filters: [{ ...both, operator: "is_not" }, newer] });
+  });
 });
 
 it("sets the groups of cards apart from the columns, and clears them when both would be the same", async () => {

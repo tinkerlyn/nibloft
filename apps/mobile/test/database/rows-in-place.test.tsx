@@ -4,6 +4,7 @@ import { act, Profiler } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DatabasePage } from "../../src/database/DatabasePage";
 import { liveTiming } from "../../src/database/model/live";
+import { optionChip } from "../../src/design/tokens";
 import type { DatabaseTransport } from "../../src/database/model";
 import type { MobileDatabaseFrame, ViewConfig } from "../../src/reuse/database";
 import { LINK_ROLES, type LinkRole } from "../../src/reuse/links";
@@ -199,6 +200,7 @@ async function open(views: Views, rows: Rows, properties = [title, team]) {
     view,
     settle,
     shown,
+    texts: (text: string) => tree.container.all().filter((element) => element.kind === "Text" && element.text === text),
     send,
     frames: frame,
     /** The rows as the copy has them. */
@@ -251,6 +253,24 @@ describe.each(["table", "list"] as const)("a row let go in a %s", (type) => {
     await s.settle();
     expect(s.frames.map((frame) => frame.split(" ").slice(0, 6).join(" "))).toEqual(["red1 b blue3 c a d"]);
     expect(await s.read("v", "blue")).toEqual(["c", "a", "d"]);
+  });
+
+  it("stands under the category of its status in a view grouped by category, drawn as on the web", async () => {
+    const state = property("state", "status", "State", {
+      options: [
+        { id: "open", name: "Open", color: "pink", group: "todo" },
+        { id: "shipped", name: "Shipped", color: "pink", group: "done" },
+        { id: "dropped", name: "Dropped", color: "pink", group: "cancelled" },
+      ],
+    });
+    const s = await open({ v: { type, config: { groupBy: state.id, groupCategories: true } } }, { a: { state: "open" }, b: { state: "dropped" } }, [title, state]);
+    await s.view("v");
+    expect(s.shown().slice(0, 4).map((line) => line.replace("\u00a0", " "))).toEqual(["○ Todo1", "a", "✕ Cancelled1", "b"]);
+    const [heading] = s.texts("✕\u00a0Cancelled");
+    expect(Object.assign({}, ...[heading!.props.style].flat(9).filter(Boolean))).toMatchObject({
+      color: optionChip.brown.label.light,
+      backgroundColor: optionChip.brown.fill.light,
+    });
   });
 
   it("goes back when the move is refused, and says so once", async () => {

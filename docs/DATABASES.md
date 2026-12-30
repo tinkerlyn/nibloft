@@ -25,9 +25,8 @@ for each, and the two arrows beside an option open the list of categories to mov
 - To change the options and their categories, you need to edit the whole database, not only some of its rows.
 - An import from Notion sorts the options into To do, In progress and Done, which are Notion's three groups. If some
   of them mean "cancelled", move them there afterwards.
-- On the iPad, progress, blocked items and views go by the same rules, and all five categories are there when options
-  are edited. For now, a view is grouped by category, or filtered on one, in the browser; the iPad then shows it that
-  way.
+- On the iPad it is the same, also without a connection: all five categories are there when options are edited, views are
+  grouped by category and filtered on one in the view's settings, and progress and blocked items follow at once.
 
 ## Links on the page of a row
 

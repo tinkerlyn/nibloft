@@ -1,5 +1,5 @@
 import type { MobileDatabaseCommand } from "../../reuse/contracts";
-import { FILTER_OPERATORS, viewFilterSchema, type DatabaseViewInfo, type ViewConfig } from "../../reuse/database";
+import { FILTER_OPERATORS, STATUS_GROUPS, viewFilterSchema, type DatabaseViewInfo, type ViewConfig } from "../../reuse/database";
 import { equalValue, type FieldValue, type FieldValues } from "../../sync/editValues";
 
 export const nativeViewTypes = ["table", "board", "list", "gallery", "calendar", "timeline"] as const;
@@ -81,11 +81,12 @@ export function knownFilter(filter: unknown): boolean {
  */
 export function foreignFilter(filter: unknown): boolean {
   if (typeof filter !== "object" || !filter || Array.isArray(filter)) return true;
-  const { propertyId: _property, operator, value, rowIds, ...more } = filter as Record<string, unknown>;
+  const { propertyId: _property, operator, value, rowIds, categories, ...more } = filter as Record<string, unknown>;
   return (
     Object.values(more).some((extra) => extra !== undefined) ||
     (typeof operator === "string" && !FILTER_OPERATORS.some((known) => known === operator)) ||
     (value != null && typeof value !== "string" && typeof value !== "number") ||
-    (rowIds !== undefined && !Array.isArray(rowIds))
+    (rowIds !== undefined && !Array.isArray(rowIds)) ||
+    (categories !== undefined && !(Array.isArray(categories) && categories.every((category) => STATUS_GROUPS.some((known) => known === category))))
   );
 }

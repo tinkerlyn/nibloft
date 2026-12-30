@@ -11,6 +11,7 @@ import { formatCell, markLabel, type CellFormat, type editKind } from "./value";
 import type { CellMark } from "../../model";
 import { notOffered, optionsToChoose, type OfferRow } from "../../offers";
 import { optionName } from "../../schema/options";
+import { optionMark } from "../../statusMark";
 
 /** Whose text can hold the key of a row. */
 const keyTypes: ReadonlySet<string> = new Set(["unique_id", "relation", "rollup"]);
@@ -108,7 +109,7 @@ export const Cell = memo(function Cell({
             ["number", "currency", "percent"].includes(prop.type) && styles.number,
           ]}
         >
-          {text || (mark ? "—" : "")}
+          {optionMark(prop, option) + text || (mark ? "—" : "")}
         </Text>
       )}
       {prop.type === "url" && typeof value === "string" && /^https?:\/\//i.test(value) && (
