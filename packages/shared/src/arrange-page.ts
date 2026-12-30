@@ -20,6 +20,7 @@ import {
   type PresentationSection,
   type PropertyShow,
   type ShowWhen,
+  type ViewSection,
 } from "./presentation.js";
 import { canControl, conditionOf } from "./show-when.js";
 
@@ -50,6 +51,12 @@ export type EditedSection = PropertiesSection | (Exclude<KnownSection, { kind: "
 export const isEdited = (section: PresentationSection): section is EditedSection =>
   isPropertiesSection(section) || (SINGLE_KINDS as readonly string[]).includes(section.kind);
 
+export type { ViewSection };
+export type PluginSection = Extract<KnownSection, { kind: "plugin" }>;
+/** What the web's editor lists: beside those above, views and what plugins show. A page can have several of each. */
+export type ListedSection = EditedSection | ViewSection | PluginSection;
+export const isListed = (section: PresentationSection): section is ListedSection => isEdited(section) || section.kind === "view" || section.kind === "plugin";
+
 const newSection = (id: string, title = ""): PropertiesSection => ({ id, kind: "properties", title, folded: false, items: [] });
 const newSingle = (id: string, kind: SingleKind): EditedSection => ({ id, kind, title: "", folded: false });
 /** The standard page: everything on it is named, so that what is missing later was taken away. */
@@ -68,11 +75,11 @@ export const arrangedSections = (document: PresentationDocument): PropertiesSect
 export const sectionsIn = (document: PresentationDocument, column: PageColumn): PropertiesSection[] =>
   arrangedTabs(document).flatMap((tab) => tab[column].filter(isPropertiesSection));
 export const arrangedTabs = (document: PresentationDocument): LayoutTab[] => arrangedLayout(document)?.tabs ?? [];
+const allAt = (document: PresentationDocument, { tab, column }: Place): PresentationSection[] =>
+  arrangedTabs(document).find(({ id }) => id === tab)?.[column] ?? [];
+export const sectionsAt = (document: PresentationDocument, place: Place): EditedSection[] => allAt(document, place).filter(isEdited);
 /** What the web's editor lists in a place. */
-export const sectionsAt = (document: PresentationDocument, { tab, column }: Place): EditedSection[] =>
-  arrangedTabs(document)
-    .find(({ id }) => id === tab)
-    ?.[column].filter(isEdited) ?? [];
+export const listedAt = (document: PresentationDocument, place: Place): ListedSection[] => allAt(document, place).filter(isListed);
 /** Where a section stands. */
 export function placeOf(document: PresentationDocument, id: string): Place | undefined {
   for (const tab of arrangedTabs(document))
@@ -139,6 +146,10 @@ const change = (document: PresentationDocument, id: string, next: (section: Prop
     arrangedSections(document).map((section) => (section.id === id ? next(section) : section)),
   );
 
+/** The same for a section of any kind. */
+const changeAny = (document: PresentationDocument, id: string, next: (section: ListedSection) => PresentationSection) =>
+  inLists(document, (list) => list.map((section) => (section.id === id && isListed(section) ? next(section) : section)));
+
 /** The layout's lists of sections, tab by tab, the main column before the side one. */
 const listsOf = (layout: PresentationLayout) => layout.tabs.flatMap(({ main, side }) => [main, side]);
 const withLists = (document: PresentationDocument, lists: readonly PresentationSection[][]): PresentationDocument => {
@@ -183,16 +194,26 @@ export function addSingle(document: PresentationDocument, newId: () => string, k
     ? document
     : addAt(document, place, (list) => [...list, newSingle(newId(), kind)]);
 }
+/** A view of a database, last in a place. */
+export const addView = (document: PresentationDocument, place: Place, view: Pick<ViewSection, "id" | "databaseId" | "viewId" | "within">) =>
+  addAt(document, place, (list) => [...list, { kind: "view", title: "", folded: false, ...view }]);
+/** Which of the view's rows a section shows: those that name the page in this column, or all (null). */
+export const setWithin = (document: PresentationDocument, id: string, propertyId: string | null) =>
+  changeAny(document, id, (section) => {
+    if (section.kind !== "view") return section;
+    const { within: _former, ...rest } = section as ViewSection;
+    return { ...rest, ...(propertyId && { within: propertyId }) };
+  });
 /** The kinds that aren't on the page. */
 export const missingKinds = (document: PresentationDocument): SingleKind[] => {
   const layout = arrangedLayout(document);
   return SINGLE_KINDS.filter((kind) => !layout || !layoutSections(layout).some((section) => section.kind === kind));
 };
-export const renameSection = (document: PresentationDocument, id: string, title: string) => change(document, id, (section) => ({ ...section, title }));
+export const renameSection = (document: PresentationDocument, id: string, title: string) => changeAny(document, id, (section) => ({ ...section, title }));
 export const foldSection = (document: PresentationDocument, id: string, folded: boolean) => change(document, id, (section) => ({ ...section, folded }));
 /** Its properties are then under "More". The text always stays. */
 export const deleteSection = (document: PresentationDocument, id: string) =>
-  inLists(document, (list) => list.filter((section) => !isEdited(section) || section.kind === "text" || section.id !== id));
+  inLists(document, (list) => list.filter((section) => !isListed(section) || section.kind === "text" || section.id !== id));
 
 /** Any section into a place, before the section `before` or last. The text needs the width of a main column. */
 export function placeSection(document: PresentationDocument, id: string, place: Place, before: string | null = null): PresentationDocument {
@@ -365,12 +386,12 @@ export function stepInPlaces(
   document: PresentationDocument,
   id: string,
   step: Step,
-  listed: (section: EditedSection) => boolean = () => true,
+  listed: (section: ListedSection) => boolean = () => true,
 ): PresentationDocument {
   const text = arrangedTabs(document).some(({ main, side }) => [...main, ...side].some((section) => section.id === id && section.kind === "text"));
   const columns = text ? (["main"] as const) : PAGE_COLUMNS;
   const places = arrangedTabs(document).flatMap(({ id: tab }) => columns.map((column): Place => ({ tab, column })));
-  const lists = places.map((place) => sectionsAt(document, place).flatMap((section) => (listed(section) ? [section.id] : [])));
+  const lists = places.map((place) => listedAt(document, place).flatMap((section) => (listed(section) ? [section.id] : [])));
   const at = lists.findIndex((ids) => ids.includes(id));
   if (at < 0) return document;
   const ids = lists[at]!;
@@ -419,7 +440,7 @@ export function limitProperty(document: PresentationDocument, propertyId: string
   return { ...document, properties: when ? { ...others, [propertyId]: when } : others };
 }
 export const limitSection = (document: PresentationDocument, id: string, when: ShowWhen | null) =>
-  change(document, id, ({ when: _former, ...section }) => ({ ...section, ...(when && { when }) }));
+  changeAny(document, id, ({ when: _former, ...section }) => ({ ...section, ...(when && { when }) }));
 
 /** Whether something in the document depends on this column: it can then have no condition itself. */
 export const controlsSomething = (document: PresentationDocument, propertyId: string) => conditionsOf(document).some((when) => when.propertyId === propertyId);

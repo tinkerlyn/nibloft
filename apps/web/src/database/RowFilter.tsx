@@ -49,7 +49,8 @@ export function RowsPicker({
   const ids = filter.rowIds ?? [];
   // Listed first as they were when the menu was opened: what is chosen now stays where it is.
   const [listed] = useState(ids);
-  const page = data.linked?.pageId;
+  // One of the database's own views is shown there too, where there is no page.
+  const page = data.linked?.section?.shared ? undefined : data.linked?.pageId;
   // Offered where the view lies on a page that this column can name.
   const thisPage = offersThisPage(page ? data.related[page] : undefined, prop.config.databaseId) || listed.includes(THIS_PAGE);
 

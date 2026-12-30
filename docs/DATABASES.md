@@ -258,6 +258,14 @@ locked.
 - **What stands on the page.** Besides sections with properties: the links between rows, the text of the page, its comments, the
   pages that link to it and its [activity](#activity). Choose the tab and the column of each, or take it off the page. The text always stays: it can go to
   another tab, and has no condition. The comments are in the panel beside the page in any case.
+- **A view of a database.** *Add something else… › View of a database…* puts a table, board, list or any other view on the page: on the page
+  of a project, for example, the items of that project. Choose the database and one of its views, or a new view for this place. *Shows* says
+  which rows: those with this page in one of their relations, or all. The same section shows the items of the next project on
+  the next project's page. Rows are opened, changed and added there as in a linked view, and a new one belongs to the project from the
+  start. Filters, sorting and columns are set on the page. A new view is changed only there; one of the database's own views is changed in both places,
+  and so is that of a layout you made as a copy: take the section out there and add it anew for a view of its own.
+  A long view has a limited height; *Open in full* shows all of it. Whoever can't open the database sees nothing of the section, and no tab that holds nothing else.
+  In print, all rows are on paper. Public pages, row templates and, for now, the iPad app don't show such sections.
 - **Side column.** Sections, and the links between rows, can stand beside the text: drag a section there or choose the
   column in its settings. In a narrow window and on a phone the side column comes below the main one, and in print after it.
 - **Order and sections.** Drag a property by its handle, or focus the handle and press the arrow keys; on a phone, tap
@@ -307,7 +315,7 @@ hold a handle to drag, or tap it to choose the section; with VoiceOver, use the 
 to…*; with a keyboard, open a property or section and press the arrow keys. Links to other rows aren't in the list there
 either, and stand under "More" on the iPad's page. The iPad shows everything in one column: tab after tab, each under its name,
 the sections of the side column last. A row has the page of its type there too. *Customise page* on the iPad changes the layout for
-all other rows and keeps those with a rule. It keeps the header, the tabs and the side column as they were set in a browser; it doesn't
+all other rows and keeps those with a rule, and all views of databases. It keeps the header, the tabs and the side column as they were set in a browser; it doesn't
 change them, except that a section moved between those of the main column stands there from then on, and that *Back to standard*
 removes them, with all layouts.
 

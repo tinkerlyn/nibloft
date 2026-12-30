@@ -19,6 +19,8 @@ import { useEditedProperty } from "./useEditedProperty";
 export interface RowPageOptions {
   locked?: boolean;
   view?: PropertiesView;
+  /** A row template: no row names it, so there is nothing to show in a view of those that do. */
+  template?: boolean;
 }
 
 /**
@@ -28,7 +30,7 @@ export interface RowPageOptions {
  *
  * `databaseId` null: not a row, nothing is asked for.
  */
-export function useRowPage(databaseId: string | null, rowId: string, { locked = false, view = "all" }: RowPageOptions = {}) {
+export function useRowPage(databaseId: string | null, rowId: string, { locked = false, view = "all", template = false }: RowPageOptions = {}) {
   const qc = useQueryClient();
   const id = databaseId ?? "";
   const { pending } = useOfflineQueue();
@@ -59,8 +61,9 @@ export function useRowPage(databaseId: string | null, rowId: string, { locked = 
   /** Whether a section shows whatever the cells say: true and false are known, undefined isn't. */
   const certain = (section: PresentationSection): boolean | undefined => {
     if (view === "hidden" && (section.kind === "properties" || section.kind === "links")) return false;
+    if (template && section.kind === "view") return false;
     if ("when" in section && section.when) return undefined;
-    if (section.kind === "text" || section.kind === "comments" || section.kind === "backlinks" || section.kind === "activity") return true;
+    if (["view", "plugin", "text", "comments", "backlinks", "activity"].includes(section.kind)) return true;
     const always =
       view === "all" && isPropertiesSection(section) && section.items.some(({ propertyId, show }) => show === "always" && !conditionOf(document!, propertyId));
     return always || undefined;
@@ -72,7 +75,9 @@ export function useRowPage(databaseId: string | null, rowId: string, { locked = 
   const absent =
     data && layout
       ? layoutSections(layout)
-          .filter((section) => !isPropertiesSection(section) && !sectionApplies(section, data.properties, data.row.values))
+          .filter(
+            (section) => (template && section.kind === "view") || (!isPropertiesSection(section) && !sectionApplies(section, data.properties, data.row.values)),
+          )
           .map(({ id }) => id)
           .join("\n")
       : "";

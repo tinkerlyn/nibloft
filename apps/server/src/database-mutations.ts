@@ -69,6 +69,16 @@ export function requireViewEditor(db: DbLike, userId: string, databaseId: string
   return access;
 }
 
+export function mayEditViews(db: DbLike, userId: string, databaseId: string, owner: ViewOwner | null): boolean {
+  try {
+    requireViewEditor(db, userId, databaseId, owner);
+    return true;
+  } catch (error) {
+    if (error instanceof HttpError && error.statusCode < 500) return false;
+    throw error;
+  }
+}
+
 /** Checks the settings of a rollup against the columns of its database. `before`: what the rollup was until now. */
 function checkRollupConfig(db: DbLike, userId: string, properties: DatabaseProperty[], config: PropertyConfig, before?: PropertyConfig) {
   if (!config.relationPropertyId) return;
@@ -366,6 +376,9 @@ export function createDatabaseView(db: DbLike, userId: string, databaseId: strin
   db.insert(databaseViews)
     .values({ ...view, ownerPageId: owner?.pageId ?? null, ownerBlockId: owner?.blockId ?? null })
     .run();
+  // For a section of the pages of a database's rows: kept once a layout that shows it is saved (`settleSectionViews`).
+  if (owner && db.select({ kind: pages.kind }).from(pages).where(eq(pages.id, owner.pageId)).get()?.kind === "database")
+    db.update(databaseViews).set({ orphanedAt: Date.now() }).where(eq(databaseViews.id, id)).run();
   const { databaseId: _databaseId, ...made } = view;
   return { view: readableGroups(db, databaseId, listProperties(db, databaseId), [made], canReadAs(db, userId))[0]! };
 }

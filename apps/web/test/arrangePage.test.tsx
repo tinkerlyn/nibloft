@@ -11,6 +11,9 @@ import { button, find, findAll, hasButton, must, text, type Item } from "./machi
 const server = vi.hoisted(() => ({
   state: null as unknown,
   data: null as unknown,
+  items: null as unknown,
+  shown: null as unknown,
+  databases: [] as unknown[],
   saved: [] as unknown[],
   save: (() => {}) as (body: any) => unknown,
   preview: (() => undefined) as (changed: any) => unknown,
@@ -45,7 +48,14 @@ vi.mock("../src/database/Cell", () => ({
   ReadOnlyCell: ({ prop, row }: { prop: { id: string }; row: { values: Record<string, unknown> } }) => String(row.values[prop.id] ?? ""),
 }));
 vi.mock("../src/database/icons", () => ({ PropertyIcon: () => null }));
-vi.mock("../src/database/hooks", () => ({ dbKey: (id: string) => ["database", id], useDatabase: () => ({ data: server.data }) }));
+vi.mock("../src/database/hooks", () => ({
+  dbKey: (id: string) => ["database", id],
+  useDatabase: (id: string, at?: { section?: string }) => ({
+    data: at?.section ? server.shown : id === "db" ? server.data : id === "items" ? server.items : undefined,
+  }),
+  useDatabaseList: () => ({ data: server.databases }),
+}));
+vi.mock("../src/database/ViewBar", () => ({ viewTypeLabel: (type: string) => type }));
 vi.mock("../src/database/presentation", () => ({
   presentationKey: (id: string) => ["presentation", id],
   wholePresentation: () => ({ queryKey: ["presentation"] }),
@@ -581,8 +591,8 @@ it("gives the page tabs, names and orders them, and moves sections between them 
     ["Report", "Plan", "comments"],
     ["Work", "text", "backlinks"],
   ]);
-  // What is on the page isn't offered again.
-  expect(text(focused("kind-side t"))).toBe("Add something else…Activity");
+  // What is on the page isn't offered again, but for what a page can have several of.
+  expect(text(focused("kind-side t"))).toBe("Add something else…View of a database…Activity");
   // The text always stays, in a main column.
   expect(hasButton(items, "Take “Text of the page” off the page")).toBe(false);
   expect(find(items, having("data-focus", "column-text"))).toBeUndefined();
@@ -748,4 +758,80 @@ it("lets no column be limited that decides something in another layout", async (
   expect(text(items)).toContain("The condition holds in every layout.");
   await act(applyButton(), "onClick");
   expect(lastSaved().document!.properties).toEqual({ browser: { propertyId: "done", isAnyOf: ["true"] } });
+});
+
+it("adds a view of a database: a new one that belongs to the section, or one that is there, for the items of the page or all", async () => {
+  server.databases = [
+    { id: "notes", title: "Notes" },
+    { id: "items", title: "Items" },
+  ];
+  server.data = {
+    ...(server.data as DatabaseData),
+    properties: [...properties, { id: "work", name: "Work", type: "relation", config: { databaseId: "items" } }],
+  };
+  const relation = { id: "in", name: "Part of", type: "relation", config: { databaseId: "db" } };
+  server.items = {
+    id: "items",
+    title: "Items",
+    properties: [{ id: "t", name: "Name", type: "title", config: {} }, relation],
+    views: [{ id: "open", name: "Open work" }],
+  };
+  const asked = server.save;
+  redraw();
+  const adding = () => findAll(items, having("data-add-view"));
+  const selectWith = (label: string) => must(adding(), (el) => el.tag === "select" && text(el).includes(label), label);
+  const start = async (view?: string) => {
+    await choose(must(items, having("aria-label", "Add something else…"), "add"), "view");
+    // Those linked with this database come first.
+    expect(text(selectWith("Choose a database"))).toMatch(/Items.*Notes/);
+    await choose(selectWith("Choose a database"), "items");
+    if (view) await choose(selectWith("Open work"), view);
+  };
+  await start();
+  server.save = () => ({ view: { id: "own" } });
+  await act(
+    must(adding(), (el) => el.tag === "button" && text(el) === "Add", "Add"),
+    "onClick",
+  );
+  const [method, path, body] = server.saved.at(-1) as [string, string, { type: string; owner: { pageId: string; blockId: string } }];
+  expect([method, path, body.type, body.owner.pageId]).toEqual(["POST", "/databases/items/views", "table", "db"]);
+  expect(adding()).toEqual([]);
+
+  await start("open");
+  await choose(selectWith("All items of the view"), "");
+  await act(
+    must(adding(), (el) => el.tag === "button" && text(el) === "Add", "Add"),
+    "onClick",
+  );
+  const cards = () => findAll(items, having("data-view-card"));
+  expect(cards().map((card) => card.props["aria-label"])).toEqual(["Items", "Items"]);
+  expect(text(cards()[0]!)).toContain("of its own");
+  expect(text(cards()[1]!)).toContain("“Open work”");
+
+  server.save = asked;
+  await act(applyButton(), "onClick");
+  const { document } = lastSaved();
+  presentationDocumentSchema.parse(document);
+  expect(document!.layouts[0]!.tabs[0]!.main.filter(({ kind }) => kind === "view")).toEqual([
+    { id: body.owner.blockId, kind: "view", title: "", folded: false, databaseId: "items", viewId: "own", within: "in" },
+    { id: expect.any(String), kind: "view", title: "", folded: false, databaseId: "items", viewId: "open" },
+  ]);
+});
+
+it("says of a section whose view was deleted what the page says, and what to do", async () => {
+  server.items = { id: "items", title: "Items", properties: [], views: [{ id: "open", name: "Open work" }] };
+  const section = (id: string, viewId: string) => ({ id, kind: "view", title: "", folded: false, databaseId: "items", viewId });
+  const layouts = [{ id: "l", name: "", tabs: [{ id: "t", name: "", main: [section("a", "own"), section("b", "open")], side: [] }] }];
+  const cards = (views: object[]) => {
+    server.shown = { ...(server.items as object), views };
+    kept({ version: 1, document: { format: 1, properties: {}, layouts } });
+    redraw();
+    return findAll(items, having("data-view-card")).map(text);
+  };
+  const [own, shared] = cards([{ id: "own", name: "Its own" }]);
+  expect([own, shared]).toEqual([expect.stringContaining("of its own"), expect.stringContaining("“Open work”")]);
+  const [gone, still] = cards([]);
+  expect(gone).toContain("was deleted. Remove the section");
+  expect(gone).not.toContain("of its own");
+  expect(still).toBe(shared);
 });

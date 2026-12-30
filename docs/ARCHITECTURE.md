@@ -408,6 +408,9 @@ tabs, and `TabChange` does what a change of tabs needs. With one tab there is no
   when a field is left would else be lost with it.
 - *Another layout*, because the type of the item changed, is such a new arrangement: nothing is loaded again. Its tabs are others, so the open
   one is found by its name; without one of that name the tab with the text opens.
+- *A view of a database* (`database/ViewSlot.tsx`) loads its code (`ViewSection.tsx`) and its rows once it comes near the screen, or for
+  printing (`data-print-wait` in `lib/print.ts`). It is the table of linked views with another owner: `ShownAt` in `database/hooks.ts` names page
+  and section, and `ViewContext.within` keeps the rows to those that name the page.
 - *A new kind of section* needs its kind in `presentation.ts`, a name and help text for the editor (`SINGLE_KINDS` in
   `arrange-page.ts`, `ArrangePage.tsx`), a part in `PagePage.tsx` and `SurfaceFrame.tsx`, its name in `DRAWN`
   (`LayoutSlots.tsx`), and a line in the iPad's editor. A tab with only sections of kinds that aren't in `DRAWN` isn't

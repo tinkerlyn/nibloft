@@ -826,7 +826,7 @@ function DebouncedInput({ value, onChange, numeric }: { value: string; onChange:
 /** The options to filter on: those offered in the view, and the one that is chosen. */
 function filterOptions(prop: DatabaseProperty, chosen: unknown, data: DatabaseData, config: ViewConfig) {
   const offered = new Set(
-    offeredOptions(prop, offersOfView({ properties: data.properties, rows: data.rows, me: getSessionUser()?.id, page: data.linked?.pageId }, config)).map(
+    offeredOptions(prop, offersOfView({ properties: data.properties, rows: data.rows, me: getSessionUser()?.id, page: data.linked?.pageId, within: data.linked?.section?.within }, config)).map(
       ({ id }) => id,
     ),
   );

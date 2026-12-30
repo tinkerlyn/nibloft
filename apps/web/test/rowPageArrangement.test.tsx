@@ -11,6 +11,7 @@ import { useArrangePage } from "../src/database/ArrangeItem";
 import { rowKey, type RowData } from "../src/database/hooks";
 import { keepPresentation, presentationQuery } from "../src/database/presentation";
 import { RowProperties } from "../src/database/RowProperties";
+import { useRowPage } from "../src/database/rowPage";
 import { keys } from "../src/lib/queries";
 
 vi.mock("react", async (original) => ({
@@ -324,4 +325,17 @@ it("offers “Customise page” to people who may change the columns of the data
   expect(menu({ role: "editor", locked: false }, false)).toBe("");
   expect(menu(null, false)).toBe("");
   expect(menu({ role: "editor", locked: false }, true, "page")).toBe("");
+});
+
+it("has no views of a database on a row template: no row names one", () => {
+  const view = { id: "items", kind: "view", title: "", folded: false, databaseId: "other", viewId: "v" };
+  page({}, document([section("s", "", [item("Browser")]), view]));
+  const Absent = ({ template }: { template: boolean }) => <>{useRowPage("db", "r", { template }).absent}</>;
+  const absent = (template: boolean) =>
+    renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <Absent template={template} />
+      </QueryClientProvider>,
+    );
+  expect([absent(false), absent(true)]).toEqual(["", "items"]);
 });

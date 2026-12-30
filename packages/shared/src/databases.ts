@@ -461,7 +461,16 @@ export interface DatabaseData {
    * Shown in a linked view (another page): `views` are that block's own, and these say whether the reader may change
    * them (an editor of the page may, even if they can only read the database).
    */
-  linked?: { pageId: string; blockId: string; canEditViews: boolean };
+  linked?: {
+    pageId: string;
+    blockId: string;
+    canEditViews: boolean;
+    /**
+     * Shown as a section of that page, whose id is `blockId`: `views` has the one it shows, or none when that is gone. `within`:
+     * the relation in which the rows name the page (`ViewContext.within`). `shared`: the view is one of the database's own.
+     */
+    section?: { within?: string; shared: boolean };
+  };
   /** On a public page: the rows that each blocked row waits for, as far as visitors are shown both. Elsewhere see `openBlockers`. */
   blockers?: Record<string, string[]>;
   /** Those of `views` a public link shows, when there are any: changing them changes what visitors see. */

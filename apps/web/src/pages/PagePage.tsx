@@ -70,6 +70,7 @@ import { closeSuggestions } from "../editor/suggestion";
 import { DatabaseTable } from "../database/DatabaseTable";
 import { PinnedProperties } from "../database/PinnedProperties";
 import { useRowPage } from "../database/rowPage";
+import { PluginSections, ViewSections } from "../database/ViewSlot";
 import { RowPropertyList, useRowContents } from "../database/RowProperties";
 import { dbKey } from "../database/hooks";
 import { Popover } from "../database/Popover";
@@ -304,7 +305,7 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
 
   const toggleLock = () => save({ locked: !page.locked });
   // How the database arranges the pages of its rows. For other pages, and where that can't be known, as the standard page.
-  const row = useRowPage(databaseId, page.id, { locked: page.locked, view: page.propertiesView });
+  const row = useRowPage(databaseId, page.id, { locked: page.locked, view: page.propertiesView, template: page.template });
   useLayoutEffect(() => {
     const el = titleRef.current;
     if (el) {
@@ -493,6 +494,8 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
                     <Activity pageId={page.id} databaseId={databaseId} whole={column === "side" || !text} waits={text && documentBody && !textShown} />
                   )
                 : undefined,
+            view: (sections) => <ViewSections sections={sections} row={row} />,
+            plugin: (sections) => <PluginSections sections={sections} />,
             comments: () => (
               <CommentDraftsContext.Provider value={drafts.current}>
                 {/* The page isn't rearranged while somebody writes here. */}

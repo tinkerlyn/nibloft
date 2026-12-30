@@ -45,7 +45,7 @@ it("does not print an old page after access is lost while the print dialog is pr
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
   vi.stubGlobal("document", {
     documentElement: { classList: { contains: () => false, remove() {} }, dataset: {} },
-    querySelector: () => ({ querySelectorAll: () => [] }),
+    querySelector: () => ({ querySelector: () => null, querySelectorAll: () => [] }),
   });
   try {
     beginAuthorization("editor", false, false);

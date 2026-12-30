@@ -194,6 +194,7 @@ of body. A row directly shared with the caller can be read through the single-ro
 | `POST /api/databases/:id/presentation/preview` | What saving `{ "document" }` would do to the views, for the same people. Changes nothing. `{ "columns": [{ "propertyId", "hidden", "kept" }] }`, for each column whose condition is new or another one: how many views would hide it, and how many go on showing it because of their filters. |
 | `GET /api/databases/:id/properties` | The database title and columns (`{ title, properties }`). Requires read access and skips loading rows. |
 | `GET /api/databases/:id?page=…&block=…` | The same database as shown in a linked view: `views` are those of the block `block` (its `linkId`) in the page `page`, made from the database's first view the first time. |
+| `GET /api/databases/:id?page=…&section=…` | The same database as shown by a section of the kind `view` on the page `page` of a row: `views` has the one view of the section, and `linked.section.within` the relation in which rows must name the page. All rows are in the answer; those of the section are the ones that name it. Answers `404` when there is no such section for you. `…/export` and `…/groups` take the same two. |
 | `POST /api/databases/:id/query` | Rows filtered and sorted, including typed rows, a page at a time (below). |
 | `POST /api/databases` | Creates one: `{ "workspaceId", "parentId": null, "title" }`. A typed parent returns `409 page_type_leaf`. Sending a type returns `409 page_type_immutable`. |
 | `POST /api/databases/:id/rows` | Adds a row: `{ "values": { … }, "pageType"?, "markdown"?, "after"?, "keys"? }`. `keys` asks for a key of your own: see [Wished keys](#wished-keys). With `after` (a row id, or `null` for first), the row is placed right after that row instead of last. Enabled Notebook and Whiteboard rows start with an empty body and supplied cells. Use PDF upload to create a File row. |
@@ -231,6 +232,13 @@ The document of `PUT /api/databases/:id/presentation` holds one or more layouts.
 - A document has 20 layouts at most, and one without `when` at most. Its place in the list doesn't matter.
 - The whole document is saved: send back the layouts you don't change, as you read them.
 - A `when` on a column that was deleted, or on options that all were, holds for no row. The layout stays in the document.
+- A section `{ "id", "kind": "view", "title", "folded": false, "databaseId", "viewId", "within"? }` shows a view of a database on the page. `within` is a
+  relation of that database that leads to the rows of this one: only the rows that name the page in it are shown. `viewId` is one of the
+  database's own views, or one made for the section by `POST /api/databases/:databaseId/views` with
+  `"owner": { "pageId": "<the database whose rows are arranged>", "blockId": "<id of the section>" }`.
+- You don't get sections that show a database you can't open. They stay in the document when you save it.
+- A section `{ "id", "kind": "plugin", "title", "folded": false, "pluginId", "name", "fallback" }` is kept for a plugin (`name`: which of its sections). For now, its title and the
+  sentence `fallback` stand on the page.
 - The ids are yours to choose, up to 64 characters. Those of tabs are in addresses (`?tab=`), so keep them.
 
 ### Kinds of links between rows

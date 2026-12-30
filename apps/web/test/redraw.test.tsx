@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { PageTree } from "../src/components/PageTree";
-import { TableView } from "../src/database/DatabaseTable";
+import { DatabaseViews, TableView } from "../src/database/DatabaseTable";
 
 // What the entries of the sidebar, and the rows and cells of a table, are given each time they could be drawn again.
 const { given } = vi.hoisted(() => ({ given: [] as { name: string; props: Record<string, unknown> }[] }));
@@ -94,6 +94,23 @@ it("a table says beside a row how many of its sub-items are done, without the ca
   expect(badge("done", "done", "cancelled", "todo")).toBe("2/3");
   expect(badge("done", "cancelled")).toBe("1/1");
   expect(badge("cancelled")).toBeUndefined();
+});
+
+it("a section on the page of a row shows only the rows that name the page", () => {
+  const relation = { id: "in", name: "Project", type: "relation" as const, config: { databaseId: "projects" }, position: 2 };
+  const rows = ["web", "shop"].map((project) => ({ ...row, id: project, title: `Of the ${project}`, values: { in: [project] } }));
+  const shownOn = (pageId: string, within?: string) => {
+    const shown = { ...data, properties: [...data.properties, relation], rows, linked: { pageId, blockId: "s", canEditViews: false, section: { shared: true, within } } };
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <DatabaseViews data={shown} rowHref={rowHref} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    return ["web", "shop"].filter((project) => html.includes(`Of the ${project}`));
+  };
+  expect([shownOn("web", "in"), shownOn("shop", "in"), shownOn("other", "in"), shownOn("web")]).toEqual([["web"], ["shop"], [], ["web", "shop"]]);
 });
 
 afterEach(() => {

@@ -20,7 +20,7 @@ import { releaseKeyColumn } from "./numbering.js";
 import { assertUnlocked } from "./locks.js";
 import { CAN_CREATE_ROOT_PAGES, pageReader, requirePageRole, requireWorkspaceRole } from "./permissions.js";
 import { getPageMeta, listDescendants, type PageMeta } from "./pages.js";
-import { copyPresentation, databasesShownIn } from "./presentations.js";
+import { copyPresentation } from "./presentations.js";
 import { recordChanges } from "./row-changes.js";
 import { beginStorageWrites, consumeStorage, pageStorageWorkspace } from "./storage-quota.js";
 
@@ -189,7 +189,8 @@ export async function copyTree(
   const references = new Set<string>();
   if (target.requireReadableReferences) {
     for (const p of sources) if (p.contentJson) collectReferences(p.contentJson as ProseMirrorNode, references);
-    for (const view of views) if (view.ownerPageId && ids.has(view.ownerPageId)) references.add(view.databaseId);
+    // Those of a database's sections are left out where they can't be read (`copyPresentation`).
+    for (const view of views) if (view.ownerPageId && ids.has(view.ownerPageId) && !databases.includes(view.ownerPageId)) references.add(view.databaseId);
     for (const prop of props) if (prop.type === "relation" && typeof prop.config.databaseId === "string") references.add(prop.config.databaseId);
     // The source pages themselves already have individual grant checks, including at commit.
     for (const id of pageIds) references.delete(id);
@@ -249,9 +250,6 @@ export async function copyTree(
       for (const p of sources) {
         const { page: liveSource } = requirePageRole(tx, target.userId, p.id, "viewer");
         if (liveSource.parentId !== p.parentId || liveSource.workspaceId !== p.workspaceId || liveSource.template !== p.template) throw notFound();
-      }
-      if (target.requireReadableReferences) {
-        for (const id of databases) for (const shown of databasesShownIn(tx, id)) if (!ids.has(shown)) references.add(shown);
       }
       if (references.size) {
         const readable = pageReader(tx, target.userId, references);
@@ -332,6 +330,7 @@ export async function copyTree(
       for (const v of views) {
         // A linked view's views go with its page: copied with it, left behind when it isn't copied.
         if (v.ownerPageId && !ids.has(v.ownerPageId)) continue;
+        if (v.ownerPageId && databases.includes(v.ownerPageId) && canRead.grants(v.databaseId) !== true) continue;
         const columns = narrowed.get(v.databaseId);
         const config = columns ? readableGroups(tx, v.databaseId, columns, [toViewInfo(v)], canRead)[0]!.config : (v.config as ViewConfig);
         tx.insert(databaseViews)

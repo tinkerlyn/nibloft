@@ -42,6 +42,7 @@ import { PinnedProperties } from "../database/PinnedProperties";
 import { usePresentation } from "../database/presentation";
 import { useRowPage } from "../database/rowPage";
 import { RowPropertyList, useRowContents } from "../database/RowProperties";
+import { PluginSections, ViewSections } from "../database/ViewSlot";
 import { api } from "../lib/api";
 import { useRegisterActions } from "../lib/actions";
 import { useCapabilities } from "../lib/capabilities";
@@ -141,7 +142,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   const databaseId = page.kind === "row" ? page.parentId : null;
   const arrangement = usePresentation(databaseId, page.id);
   const tabbed = !!arrangement?.layouts.some((layout) => layout.tabs.length > 1);
-  const row = useRowPage(expanded || tabbed ? databaseId : null, page.id, { locked: page.locked, view: page.propertiesView });
+  const row = useRowPage(expanded || tabbed ? databaseId : null, page.id, { locked: page.locked, view: page.propertiesView, template: page.template });
   const layout = useMemo(() => surfaceLayout(row.layout, row.absent.split("\n")), [row.layout, row.absent]);
   const contents = useRowContents(row, layout, page.locked);
   const commentsTab = layout.tabs.find(({ main, side }) => [...main, ...side].some(({ kind }) => kind === "comments"));
@@ -466,6 +467,16 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
                   </div>
                 )
               : undefined,
+          view: (sections) => (
+            <div className={detailsColumn}>
+              <ViewSections sections={sections} row={row} />
+            </div>
+          ),
+          plugin: (sections) => (
+            <div className={detailsColumn}>
+              <PluginSections sections={sections} />
+            </div>
+          ),
           comments: (_, { text }) => (
             <CommentDraftsContext.Provider value={drafts.current}>
               <div className={text ? "pt-2" : detailsColumn} {...row.watch("comments", false)}>

@@ -44,13 +44,23 @@ import { busyRetry, pollingAfter } from "../lib/busy-read";
 import { isPart, keepPresentation, presentationKey, rereadPart } from "./presentation";
 
 export const dbKey = (id: string) => ["database", id] as const;
+/**
+ * Where a database is shown with views of its own: a linked view, or a section on the page of a row. Of a section, `blockId` is its
+ * id and `section` says what it shows, so that another choice is read anew.
+ */
+export type ShownAt = ViewOwner & { section?: string };
 /** A linked view's copy: the same database with that block's views (refreshed along with the database's key). */
-const linkedKey = (id: string, owner?: ViewOwner | null) => (owner ? (["database", id, owner.pageId, owner.blockId] as const) : dbKey(id));
+const linkedKey = (id: string, owner?: ShownAt | null) =>
+  owner ? (["database", id, owner.pageId, owner.blockId, ...(owner.section === undefined ? [] : [owner.section])] as const) : dbKey(id);
 /** The rows its relations are grouped by. Not under "database": everything there is taken for a database. */
 export const relatedGroupsKey = (id: string) => ["database-groups", id] as const;
 /** Groups made of the rows of this database, in views of others. */
 const groupedByRowsOf = (id: string) => ({ predicate: ({ queryKey: [kind, , target] }: Query) => kind === "database-groups" && target === id });
-const linkedQuery = (owner?: ViewOwner | null) => (owner ? `?${new URLSearchParams({ page: owner.pageId, block: owner.blockId })}` : "");
+const linkedQuery = (owner?: ShownAt | null) =>
+  owner ? `?${new URLSearchParams({ page: owner.pageId, [owner.section === undefined ? "block" : "section"]: owner.blockId })}` : "";
+/** For what else is asked of a view that a section shows: from which page, and in which section. */
+export const sectionQuery = ({ linked }: Pick<DatabaseData, "linked">): Record<string, string> =>
+  linked?.section ? { page: linked.pageId, section: linked.blockId } : {};
 
 interface RowResponse {
   row: DatabaseRow;
@@ -129,7 +139,7 @@ const versions = new WeakMap<object, string>();
 const savedSince = new WeakSet<object>();
 
 /** How a database is read and kept, for `useQuery` and `prefetchQuery`; with `owner`, as shown in that linked view. */
-export const databaseQuery = (id: string, owner?: ViewOwner | null) =>
+export const databaseQuery = (id: string, owner?: ShownAt | null) =>
   queryOptions({
     ...busyRetry,
     queryKey: linkedKey(id, owner) as readonly string[],
@@ -160,7 +170,7 @@ export const databaseQuery = (id: string, owner?: ViewOwner | null) =>
   });
 
 /** A database; with `owner`, as shown in that linked view (its own views). */
-export function useDatabase(id: string, owner?: ViewOwner | null) {
+export function useDatabase(id: string, owner?: ShownAt | null) {
   const { pending, locked } = useOfflineQueue();
   const withEdits = useCellEdits(id);
   const polling = useChangePolling("database", 5000);
@@ -367,7 +377,7 @@ export const changeOf = (prop: DatabaseProperty, config: ChangedConfig) => ({
 });
 
 /** Mutations of a database, with the local copy updated right away. */
-export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
+export function useDatabaseActions(id: string, owner?: ShownAt | null) {
   const qc = useQueryClient();
   const key = linkedKey(id, owner);
   const patch = (fn: (d: DatabaseData) => DatabaseData) => qc.setQueryData<DatabaseData>(key, (d) => (d ? fn(d) : d));

@@ -5,6 +5,7 @@ import {
   addSection,
   addSingle,
   addTab,
+  addView,
   arrangedHeader,
   arrangedSections,
   arrangedTabs,
@@ -20,6 +21,7 @@ import {
   limitLayout,
   limitProperty,
   limitSection,
+  listedAt,
   missingKinds,
   moveLayout,
   moveProperty,
@@ -37,7 +39,9 @@ import {
   ruledLayouts,
   ruleIsTaken,
   sectionsIn,
+  sectionsAt,
   setHeader,
+  setWithin,
   showProperty,
   startDocument,
   stepPinned,
@@ -591,4 +595,35 @@ test("a rule that can't hold is known, also one whose values are taken by the la
     document.layouts.filter(({ id }) => ruleIsTaken(document, id)).map(({ id }) => id),
     ["c"],
   );
+});
+
+test("views and what plugins show are placed, named, limited and taken off like other sections, and a copied layout shows the same view", () => {
+  let count = 0;
+  const newId = () => `id${count++}`;
+  const start = startDocument([{ id: "budget", type: "number" }], newId);
+  const place = { tab: arrangedTabs(start)[0]!.id, column: "main" as const };
+  const plugin = { id: "calls", kind: "plugin" as const, title: "", folded: false, pluginId: "calls", name: "calls", fallback: "" };
+  const layout = start.layouts[0]!;
+  const withPlugin = { ...start, layouts: [{ ...layout, tabs: [{ ...layout.tabs[0]!, side: [plugin] }] }] };
+  let next = addView(withPlugin, place, { id: "items", databaseId: "d", viewId: "v", within: "project" });
+  const shown = (document: PresentationDocument) => listedAt(document, place).at(-1);
+  assert.deepEqual(shown(next), { id: "items", kind: "view", title: "", folded: false, databaseId: "d", viewId: "v", within: "project" });
+  // The iPad lists neither.
+  assert.ok(sectionsAt(next, place).every(({ kind }) => kind !== "view"));
+  const when = { propertyId: "kind", isAnyOf: ["bug"] };
+  next = limitSection(renameSection(next, "items", "Work"), "items", when);
+  assert.deepEqual(shown(setWithin(next, "items", null)), { id: "items", kind: "view", title: "Work", folded: false, databaseId: "d", viewId: "v", when });
+  assert.deepEqual(setWithin(setWithin(next, "items", null), "items", "project"), next);
+  const beside = stepInPlaces(next, "items", 1);
+  assert.deepEqual(
+    listedAt(beside, { ...place, column: "side" }).map(({ id }) => id),
+    ["items", "calls"],
+  );
+  const twice = addLayout(next, layout.id, when, "", newId);
+  const views = twice.layouts.flatMap(({ tabs }) => tabs.flatMap(({ main }) => main.filter(({ kind }) => kind === "view")));
+  assert.equal(new Set(views.map(({ id }) => id)).size, 2);
+  assert.deepEqual(views[0], { ...views[1], id: views[0]!.id });
+  assert.deepEqual(deleteSection(next, "items"), withPlugin);
+  assert.equal(listedAt(deleteSection(next, "calls"), { ...place, column: "side" }).length, 0);
+  presentationDocumentSchema.parse(twice);
 });

@@ -378,10 +378,15 @@ describe("somebody with access to single rows", () => {
     const placeless = await page();
     expect(placeless.page.parentId).toBeNull();
     expect(placeless).not.toHaveProperty("presentation");
-    // Somebody with the whole database gets it as it is, whatever row they name.
+    // Somebody with the whole database gets it as it is, whatever row they name: but not a view of a database they can't open.
     expect(await read(alice, db.id, row)).toEqual({ version: 1, document });
     await share(db.id, eve);
-    expect(await read(eve, db.id, row)).toEqual({ version: 1, document });
+    const opened = (section: PresentationSection) => section.kind !== "view";
+    const layouts = document.layouts.map((one) => ({
+      ...one,
+      tabs: one.tabs.map((tab) => ({ ...tab, main: tab.main.filter(opened), side: tab.side.filter(opened) })),
+    }));
+    expect(await read(eve, db.id, row)).toEqual({ version: 1, document: { ...document, layouts } });
   });
 
   it("gets nothing when nothing is left, like a database without a document", async () => {
