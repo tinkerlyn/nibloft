@@ -36,6 +36,17 @@ D03 opens the model with `openAccountDatabaseModel(identity)` from `src/sync/nat
 
 A condition that this version of the app doesn't know (another operator, further fields) is kept as it is, at its place, whenever other conditions change. The view then shows the server's list, or says that it is not exact.
 
+## Rows to link to
+
+`readRelationChoices(selection, propertyId, { text, offset, ids })` (`relationChoices.ts`) gives the picker of a relation cell its rows, forty at a time: in the manual order of the related database, those that fit a text best first, as `findRows` on the server lists them for the browser. Rows created or renamed on this iPad are among them. When the related database isn't followed itself, only the rows that cells and filters name are here, without their places, so they are listed by title.
+
+## When somebody else was faster
+
+An edit that this iPad doesn't take throws `EditRefused` (`../refusals.ts`) with the key of a text that says why and what the person can do. `failureKey(error)` gives the text for any error, `heldReason(reason, locked)` the one for a change in "Changes not sent" whose kind has no words of its own. Throw a plain `Error` only for what the interface can't bring about.
+
+- **A column.** `replacePropertyFailure(record)` replaces only the version the person was shown. When the column changed once more, it keeps the present version with the held change (`review_values` in the outbox), so that "Changes not sent" shows it, and throws `PropertyChangedAgain` with a record to ask about again. A deleted column throws `PropertyEditError("deleted")`.
+- **Settings of a view.** `changeView` with `expected`, the settings as the sheet read them, throws `ViewChanged` when a setting it writes is now neither what the sheet read nor what the person wants. `current` holds the present values: saving again with them as `expected` replaces that version, and asks again only if there is yet another. When the view already is what the person wants, nothing is sent.
+
 ## Keys of rows
 
 A row's key (`WEB-12`) comes from the server in `row.keys`, its earlier ones in `formerKeys`; the app never makes one, so a row created offline has an empty ID until it is synced. `rowKeys.ts` keeps both in `database_row_keys` (migration **507**), by prefix and number: `putBatch` writes a row's keys in the transaction that writes its frame, and a trigger removes them with the frame, so an unfollowed, denied or cleared selection leaves none behind. A frame with fewer keys drops the others. The migration fills the table from the copies that are there. `keyLookup.ts` reads it for search, the pickers and links to items. Cost: about 50 bytes and 7 µs a row (1 MB at 20,000 rows; 0.1 s of CPU time on their first download).

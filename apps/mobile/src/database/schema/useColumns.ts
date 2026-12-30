@@ -3,20 +3,13 @@ import { Alert } from "react-native";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import type { DatabaseProperty, MessageKey } from "../../reuse/database";
 import type { DatabaseModel, DatabaseSelection } from "../model";
+import { failureKey } from "../refusals";
 import { PropertyEditError } from "./definition";
 import type { PropertyAction } from "./writes";
 
 export type Columns = NonNullable<Awaited<ReturnType<DatabaseModel["readColumns"]>>>;
 /** Changes one column from what it is now. Resolves to whether that was saved. */
 export type ChangeColumn = (change: (current: DatabaseProperty) => PropertyAction | undefined) => Promise<boolean>;
-
-const problems = {
-  unavailable: "mobileProperty.unavailable",
-  changed: "mobileProperty.changed",
-  base: "mobileProperty.refresh",
-  waiting: "mobileProperty.waiting",
-  limit: "mobileForm.limit",
-} as const satisfies Record<PropertyEditError["reason"], MessageKey>;
 
 /**
  * The columns for the editor, and their changes one after the other: each starts from what the one before left, as
@@ -68,7 +61,7 @@ export function useColumns(model: DatabaseModel, selection: DatabaseSelection, s
           return true;
         },
         (error: unknown) => {
-          const key = error instanceof PropertyEditError ? problems[error.reason] : "mobileSidebar.editFailed";
+          const key = failureKey(error);
           if (open.current) setProblem(key);
           else Alert.alert(t(key));
           return false;

@@ -6,6 +6,7 @@ import { holdsOne, valueSchema, type DatabaseProperty, type DateOrder, type Loca
 import { isLinkColumn } from "../reuse/links";
 import { displayText } from "../connection/errors";
 import type { DatabaseModel } from "./model";
+import { heldReason } from "./refusals";
 
 export type DatabaseFailure = NotSent & {
   propertyNames: Record<string, string>;
@@ -111,7 +112,7 @@ export function describeDatabaseFailure(failure: NotSent | DatabaseFailure, fall
               ? t("mobileSidebar.reviewEditBase")
               : reason === "exact_cell_bases_unavailable"
                 ? t("mobileDatabase.retryAfterUpdate")
-                : t(command.type === "row.create" ? "mobileDatabase.createFailed" : "mobileSidebar.editFailed")),
+                : t(command.type === "row.create" ? "mobileDatabase.createFailed" : heldReason(reason))),
   };
 }
 

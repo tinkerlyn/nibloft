@@ -169,6 +169,40 @@ it("searches only source dependency labels or the target's readable root, in win
   expect(await model.readRelationChoices(selection, relation.id)).toBeUndefined();
 });
 
+it("lists the rows to link in the order of their database, as the browser does, and without it by title", async () => {
+  const label = (id: string, title: string): MobileDatabaseFrame => ({
+    type: "relatedRow",
+    databaseId: target.databaseId,
+    raw: { id, title, values: {} },
+    label: { title, databaseId: target.databaseId, icon: null },
+  });
+  const f = fakeProjection([...dataset(1, 5).filter(({ type }) => type !== "relatedRow"), label("a", "Website"), label("b", "App"), label("c", "Docs")]);
+  const local = await device(f.transport);
+  cleanup.push(local.close);
+  const { model } = local;
+  await follow(model);
+  const titles = async (text = "") => (await model.readRelationChoices(selection, relation.id, { text }))!.rows.map(({ title }) => title);
+  expect(await titles()).toEqual(["App", "Docs", "Website"]);
+  // By hand: Website, New web shop, Docs, Web. Their ids say nothing about it.
+  const places = [
+    ["z", "Website"],
+    ["b", "New web shop"],
+    ["y", "Docs"],
+    ["a", "Web"],
+  ] as const;
+  f.snapshot(target.databaseId, [
+    { type: "schema", databaseId: target.databaseId, properties: [], role: "viewer", database: { title: "Projects", locked: false, icon: null } },
+    ...places.map(([id, title], index) => {
+      const frame = row(id, places[index - 1]?.[0] ?? null, {});
+      return { ...frame, row: { ...frame.row, title } };
+    }),
+  ]);
+  await follow(model, target);
+  expect(await titles()).toEqual(["Website", "New web shop", "Docs", "Web"]);
+  // A text: the very name, then what begins with it, then the rest, as `GET /api/databases/:id/rows/search` finds them.
+  expect(await titles("web")).toEqual(["Web", "Website", "New web shop"]);
+});
+
 it("only uses related rows whose projected source matches this property", async () => {
   const frames = dataset(1, 5);
   if (linkedRow.type !== "relatedRow") throw new Error("Missing related-row fixture.");

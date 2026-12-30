@@ -43,6 +43,7 @@ import { rowMenu, type RowActions, type RowMenuItem } from "../rowActions";
 import type { WindowRow } from "../table/window";
 import type { KeyedSnapshot, KeyedWindows } from "../windows/keyed";
 import { calendarTitle, fullDay, shortDay, timeText, weekdayNames } from "./format";
+import { failureKey } from "../refusals";
 import { calendarLayout, cellCapacity, shownInCell, type CalendarMetrics } from "./layout";
 
 export type CalendarWrite = { prop: NonNullable<ReturnType<typeof calendarProperty>>; value: CellValue; previous: CellValue };
@@ -134,7 +135,7 @@ function Calendar({
   const month = dateOf(anchor).getMonth();
 
   const announce = (text: string) => AccessibilityInfo.announceForAccessibility(text);
-  const failed = () => Alert.alert(t("mobileSidebar.editFailed"));
+  const failed = (error: unknown) => Alert.alert(t(failureKey(error)));
   const count = (day: string) => info.cells?.[calendarDayKey(day)] ?? 0;
   const rowsOf = (day: string) => snapshot.rows.get(calendarDayKey(day));
 

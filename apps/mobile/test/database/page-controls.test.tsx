@@ -4,13 +4,14 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { DatabaseToolbar } from "../../src/database/DatabaseToolbar";
 import { newRowChoices } from "../../src/database/rowActions";
 import { tableColumns } from "../../src/database/table/columns";
-import { colors, hitTarget, type Scheme } from "../../src/design/tokens";
+import { colors, hitTarget, space, type Scheme } from "../../src/design/tokens";
 import { tIn, type MessageKey } from "../../src/reuse/i18n";
 import { property } from "./fixture";
 
 type Props = {
   children?: ReactNode;
   label?: string;
+  title?: string;
   style?: unknown;
   menu?: string;
   onPress?: () => void;
@@ -81,7 +82,13 @@ function mount(scheme: Scheme = "light") {
   return {
     ...props,
     show: (changes: Partial<ComponentProps<typeof DatabaseToolbar>> = {}) => act(async () => root.render(<DatabaseToolbar {...props} {...changes} />)),
-    resize: (width: number) => act(async () => nodes("view").find((view) => view.onLayout)!.onLayout!({ nativeEvent: { layout: { width } } })),
+    /** The room for the views, beside the actions. */
+    resize: (width: number, actions = 150) =>
+      act(async () => {
+        const [buttons, row] = nodes("view").filter((view) => view.onLayout);
+        buttons!.onLayout!({ nativeEvent: { layout: { width: actions } } });
+        row!.onLayout!({ nativeEvent: { layout: { width: width + actions + space[1] } } });
+      }),
   };
 }
 
@@ -162,6 +169,37 @@ it("uses the current pane width even without a native size event, then responds 
   await toolbar.show({ info: { view, views: [view] } });
   expect(nodes("segments")).toHaveLength(0);
   expect(nodes("menu").some(({ label }) => label?.includes(view.name))).toBe(true);
+});
+
+it("gives the name of the view all the room it takes, and moves the actions to a second line before it is cut", async () => {
+  const toolbar = mount();
+  const views = ["WEB table", "Board", "List", "Calendar", "Timeline"].map((name, position) => ({
+    ...toolbar.info.view,
+    position,
+    id: String(position),
+    name,
+  }));
+  await toolbar.show({ info: { views, view: views[0]! } });
+  await toolbar.resize(500);
+  const containing = (type: string) =>
+    nodes("view").find(({ children }) => [children].flat().some((child) => (child as { type?: { name: string } } | undefined)?.type?.name === type))!;
+  // The box of the names is as wide as they are, not a fixed width, and the row wraps.
+  expect(style(containing("PageMenu"))).toMatchObject({ flexBasis: "auto", flexGrow: 1, maxWidth: "100%" });
+  expect(style(containing("PageMenu"))).not.toHaveProperty("flexShrink");
+  expect(nodes("view").map((view) => style(view))).toContainEqual(expect.objectContaining({ flexDirection: "row", flexWrap: "wrap" }));
+  // What is reserved for UIKit's button: the symbol and the 3 points that the button takes on top of its parts.
+  expect(nodes("view").map((view) => style(view)?.width)).toContain(22);
+  expect(nodes("text").find((node) => node.children === "WEB table")).toMatchObject({ numberOfLines: 1 });
+});
+
+it("decides by the row and its actions, not by where they are, so that segments and menu don't take turns", async () => {
+  const toolbar = mount();
+  const view = { ...toolbar.info.view, name: "Séminaire de littérature" };
+  await toolbar.show({ info: { view, views: [view] } });
+  await toolbar.resize(100, 200);
+  expect([nodes("segments").length, menu(t("view.tabs") + ", " + view.name)?.title]).toEqual([0, view.name]);
+  await toolbar.resize(400, 200);
+  expect(nodes("segments")).toHaveLength(1);
 });
 
 it("keeps the native menu for many views, with the localized fallback name and the view cap intact", async () => {

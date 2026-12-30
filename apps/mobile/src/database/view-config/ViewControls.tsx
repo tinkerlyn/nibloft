@@ -25,21 +25,23 @@ import {
   type DatabaseViewInfo,
   type FoundRow,
   type GroupAxis,
+  type MessageKey,
   type RelatedRow,
   type ViewConfig,
   type ViewSort,
 } from "../../reuse/database";
-import { equalValue } from "../../sync/editValues";
+import { equalValue, type FieldValues } from "../../sync/editValues";
 import { boardGroupProperty, boardSubGroupProperty } from "../model/board";
 import { calendarProperty, calendarPropertyTypes } from "../model/calendar";
 import { boardRelation } from "../model/relatedGroups";
 import type { RelatedColumns, ViewEditorOptions, ViewInfo } from "../model/types";
-import { isNativeView, nativeViewTypes, viewField, viewIntent, type NativeViewType, type ViewPatch } from "./command";
+import { failureKey } from "../refusals";
+import { isNativeView, nativeViewTypes, viewField, viewIntent, withFields, type NativeViewType, type ViewPatch } from "./command";
 import { Action, ChoiceField, Field, Heading, InputDraft, InputValidity, Note, SettingsGroup, SettingsRow, styles, type Choice, type OpenPicker } from "./controls";
 import { editorToday, Filters, rowName, type FilterSetting } from "./Filters";
 import type { RelatedRows } from "./relatedRows";
 import { RowsPicker } from "./RowsPicker";
-import type { ViewAction } from "./writes";
+import { ViewChanged, type ViewAction } from "./writes";
 
 type Mode = "layout" | "menu" | "rename" | "create" | "filter" | "sort" | "group" | "date" | "columns" | "calculations";
 type Picker = { label: string; value: string; options: readonly Choice[]; change: (value: string) => void };
@@ -95,7 +97,10 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
   const { scheme, t } = useAccountPresentation();
   const { fontScale } = useWindowDimensions();
   const [mode, setMode] = useState(initial);
-  const [base] = useState(info.view);
+  /** The view as it was when these settings were opened: a save says that it starts from this. The menu shows it as it is now. */
+  const [read, setRead] = useState(info.view);
+  const live = info.views.find(({ id }) => id === read?.id) ?? read;
+  const base = mode === "menu" ? live : read;
   const [picker, setPicker] = useState<Picker>();
   const [loaded, setOptions] = useState<ViewEditorOptions>();
   /** The condition whose rows are being chosen. */
@@ -110,7 +115,9 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
   const [name, setName] = useState(base?.name ?? "");
   const [type, setType] = useState<NativeViewType>("table");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<MessageKey>();
+  /** Fields that hold what is typed start anew when another version is loaded. */
+  const [version, setVersion] = useState(0);
   const [invalid, setInvalid] = useState<ReadonlySet<string>>(() => new Set());
   const markInvalid = useCallback((id: string, value: boolean) => {
     setInvalid((prior) => {
@@ -149,14 +156,36 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
     else if (filtering) setFiltering(undefined);
     else close();
   };
+  /** Somebody else changed the same setting while the sheet was open. */
+  function chooseVersion(action: Extract<ViewAction, { kind: "update" }>, { current }: ViewChanged) {
+    const theirs = base && otherVersion(withFields(live ?? base, current));
+    Alert.alert(t("mobileView.conflict"), [theirs, t("mobileView.chooseVersion")].filter(Boolean).join("\n\n"), [
+      { text: t("common.cancel"), style: "cancel" },
+      { text: t("mobileView.loadTheirs"), onPress: () => loadTheirs(current) },
+      { text: t("mobileView.useMine"), onPress: () => void run({ ...action, expected: { ...action.expected, ...current } }) },
+    ]);
+  }
+  function loadTheirs(current: FieldValues) {
+    if (!base) return;
+    const theirs = withFields(live ?? base, current);
+    setRead(theirs);
+    setDraft({});
+    setName(theirs.name);
+    setInvalid(new Set());
+    setPicker(undefined);
+    setRowsOf(undefined);
+    setFiltering(undefined);
+    setVersion((prior) => prior + 1);
+  }
   const run = async (action: ViewAction) => {
     setBusy(true);
-    setError(false);
+    setError(undefined);
     try {
       await submit(action);
       close();
-    } catch {
-      setError(true);
+    } catch (error) {
+      if (error instanceof ViewChanged && action.kind === "update") chooseVersion(action, error);
+      else setError(failureKey(error));
     } finally {
       setBusy(false);
     }
@@ -168,11 +197,11 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
       (result) => {
         if (active) {
           setOptions(result);
-          setError(!result);
+          setError(result ? undefined : "mobileDatabase.loadFailed");
         }
       },
       () => {
-        if (active) setError(true);
+        if (active) setError("mobileDatabase.loadFailed");
       },
     );
     return () => {
@@ -230,7 +259,9 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
 
   const changeMode = (next: Mode) => {
     setDraft({});
-    setError(false);
+    setError(undefined);
+    setRead(live);
+    setName(live?.name ?? "");
     setMode(next);
   };
   const viewIndex = info.views.findIndex(({ id }) => id === base?.id);
@@ -316,36 +347,71 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
   }
 
   /** The current value shown on each settings row, as in Settings. */
-  function sectionValue(section: "filter" | "sort" | "group" | "date" | "columns" | "calculations") {
+  function sectionValue(section: "filter" | "sort" | "group" | "date" | "columns" | "calculations", { type, config }: DatabaseViewInfo) {
     const none = t("calc.none");
     switch (section) {
       case "filter": {
-        const count = (initialConfig.filters?.length ?? 0) + (initialConfig.simpleFilters?.length ?? 0);
+        const count = (config.filters?.length ?? 0) + (config.simpleFilters?.length ?? 0);
         return count ? String(count) : none;
       }
       case "sort":
         return (
-          (initialConfig.sorts ?? [])
+          (config.sorts ?? [])
             .map(({ propertyId }) => propertyName(propertyId))
             .filter(Boolean)
             .join(", ") || none
         );
       case "group":
-        if (base?.type === "board") {
-          const sub = boardSubGroupProperty(props, initialConfig)?.name;
-          return [boardGroupProperty(props, initialConfig)?.name ?? none, sub].filter(Boolean).join(", ");
+        if (type === "board") {
+          const sub = boardSubGroupProperty(props, config)?.name;
+          return [boardGroupProperty(props, config)?.name ?? none, sub].filter(Boolean).join(", ");
         }
-        return propertyName(initialConfig.groupBy) ?? none;
+        return propertyName(config.groupBy) ?? none;
       case "date":
-        return calendarProperty(props, initialConfig)?.name ?? none;
+        return calendarProperty(props, config)?.name ?? none;
       case "columns": {
-        const all = orderedColumns(props, initialConfig.columns);
+        const all = orderedColumns(props, config.columns);
         return all.filter(({ col }) => !col.hidden).length + " / " + all.length;
       }
       case "calculations": {
-        const count = Object.values(initialConfig.calculations ?? {}).filter(Boolean).length;
+        const count = Object.values(config.calculations ?? {}).filter(Boolean).length;
         return count ? String(count) : none;
       }
+    }
+  }
+
+  /** What the open setting is in somebody else's version, in a line. */
+  function otherVersion(theirs: DatabaseViewInfo) {
+    const { config } = theirs;
+    const line = (setting: string, value: string) => t("mobileView.otherVersion", { setting, value });
+    const named = (ids: string[]) => [...new Set(ids.map((id) => propertyName(id) ?? t("mobileDatabase.deletedProperty")))].join(", ");
+    switch (mode) {
+      case "menu":
+      case "create":
+        return;
+      case "rename":
+        return line(t("view.name"), theirs.name);
+      case "layout":
+        return line(
+          t("view.layout"),
+          [
+            t(config.cardSize === "small" ? "view.cardSmall" : config.cardSize === "large" ? "view.cardLarge" : "view.cardMedium"),
+            `${t("view.showPreview")}: ${t(config.showPreview === false ? "view.hidden" : "view.shown")}`,
+          ].join(", "),
+        );
+      case "filter": {
+        const rules = [...(config.filters ?? []), ...(config.simpleFilters ?? [])];
+        const columns = named(rules.map(({ propertyId }) => propertyId));
+        return line(t("view.filter"), rules.length ? `${t("filter.rules", { count: rules.length })} (${columns})` : t("calc.none"));
+      }
+      case "sort":
+        return line(
+          t("view.sort"),
+          config.sorts?.map(({ propertyId, direction }) => `${named([propertyId])} (${t(direction === "desc" ? "sort.desc" : "sort.asc")})`).join(", ") ||
+            t("calc.none"),
+        );
+      default:
+        return line(t(labels[mode]), sectionValue(mode, theirs));
     }
   }
 
@@ -417,10 +483,10 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
           >
             {error && (
               <Text accessibilityRole="alert" style={{ color: colors.labelPrimary[scheme] }}>
-                {t("mobileSidebar.editFailed")}
+                {t(error)}
               </Text>
             )}
-            <InputValidity.Provider value={markInvalid}>
+            <InputValidity.Provider key={version} value={markInvalid}>
               {mode === "menu" && base && (
                 <>
                   <Heading>{base.name}</Heading>
@@ -440,7 +506,7 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
                         <SettingsRow
                           key={section}
                           label={t(labels[section])}
-                          value={sectionValue(section)}
+                          value={sectionValue(section, base)}
                           press={() => changeMode(section)}
                           disabled={busy}
                           last={index === all.length - 1}

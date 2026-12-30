@@ -1,6 +1,7 @@
 import { AccessibilityInfo, Alert } from "react-native";
 import type { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { createEditSession } from "../../database/cells/core/editSession";
+import { failureKey } from "../../database/refusals";
 import type { CellValue } from "../../reuse/database";
 import { RatingConflict } from "./conflict";
 import { ratingEdit, type RatingEdit } from "./value";
@@ -28,7 +29,7 @@ export async function saveRating(current: CellValue, next: string | null, commit
       { text: t("mobileDiscussion.keepServer"), style: "cancel" },
       { text: t("mobileDatabase.replaceValue"), onPress: () => void saveRating(actual, next, commit, t) },
     ]);
-  } else Alert.alert(t("mobileSidebar.editFailed"));
+  } else Alert.alert(t(failureKey(failure)));
   return false;
 }
 

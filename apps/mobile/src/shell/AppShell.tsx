@@ -20,7 +20,8 @@ import { BacklinksButton, BacklinksPanel } from "../library/BacklinksPanel";
 import { LibraryScreen } from "../library/LibraryScreen";
 import { GraphScreen } from "../graph/GraphScreen";
 import { isPresentationCommand } from "../database/presentation/command";
-import { isPropertyCommand, severalEntries } from "../database/schema/definition";
+import { isPropertyCommand, PropertyChangedAgain, severalEntries } from "../database/schema/definition";
+import { failureKey } from "../database/refusals";
 import { isViewCommand } from "../database/view-config/command";
 import { PageActions, type LifecycleResult } from "../page-actions/edits";
 import { canDuplicateRow, headerMenu, lifecycleMessages, offersPageAction, trashUnavailableMessage } from "../page-actions/model";
@@ -169,6 +170,7 @@ import { sidebarUpdate } from "../sidebar/updates";
 import { openAdministration } from "../sidebar/administration";
 import { useSidebarDownloads } from "../sidebar/downloads";
 import { describeNotSent } from "../sidebar/notSent";
+import type { NotSent } from "../sync/types";
 import { useSendRefused } from "../sync/useSendRefused";
 import { isCommentWrite } from "../sync/personal/commands";
 import { useShortcutLayout } from "../account/preferences/sidebarShortcutLayout";
@@ -903,7 +905,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }
 
   function editError(error?: unknown) {
-    Alert.alert(t(error instanceof RetryParentFirst ? error.key : "mobileSidebar.editFailed"));
+    Alert.alert(t(error instanceof RetryParentFirst ? error.key : failureKey(error)));
   }
 
   /** A Retry of work a storage limit refused sends nothing when the server can't be asked first. */
@@ -1838,19 +1840,25 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                         return;
                       }
                       if (isPropertyCommand(command)) {
-                        Alert.alert(keepsFirst ? t("property.oneEntryKeepFirst") : message, keepsFirst ? intent : current, [
-                          { text: t("common.cancel"), style: "cancel" },
-                          { text: t("mobileDiscussion.keepServer"), onPress: () => void replica.engine?.discardNotSent(command.id).catch(editError) },
-                          {
-                            text: t(keepsFirst ? "property.oneEntryKeepFirst" : "mobileDatabase.replaceValue"),
-                            onPress: () => {
-                              void openAccountDatabaseModel(account.identity)
-                                .then((model) => model.replacePropertyFailure(record))
-                                .then(replica.send)
-                                .catch(editError);
+                        // Changed elsewhere once more: the choice is offered again, with the column as it is now.
+                        const choose = (held: NotSent, title: string, text?: string) =>
+                          Alert.alert(title, text, [
+                            { text: t("common.cancel"), style: "cancel" },
+                            { text: t("mobileDiscussion.keepServer"), onPress: () => void replica.engine?.discardNotSent(command.id).catch(editError) },
+                            {
+                              text: t(keepsFirst ? "property.oneEntryKeepFirst" : "mobileDatabase.replaceValue"),
+                              onPress: () => {
+                                void openAccountDatabaseModel(account.identity)
+                                  .then((model) => model.replacePropertyFailure(held))
+                                  .then(replica.send)
+                                  .catch((error: unknown) => {
+                                    if (!(error instanceof PropertyChangedAgain)) return editError(error);
+                                    choose(error.record, t(error.label), describeNotSent(error.record, catalog, t, presentation).current);
+                                  });
+                              },
                             },
-                          },
-                        ]);
+                          ]);
+                        choose(record, keepsFirst ? t("property.oneEntryKeepFirst") : message, keepsFirst ? intent : current);
                         return;
                       }
                       if (isViewCommand(command)) {

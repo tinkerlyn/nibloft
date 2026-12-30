@@ -15,6 +15,7 @@ import type { DownloadQueue } from "../../src/downloads/queue";
 import type { GalleryStatus } from "../../src/gallery/creation";
 import { tIn } from "../../src/reuse/i18n";
 import type { SearchLocator } from "../../src/search/query";
+import { PropertyChangedAgain, PropertyEditError } from "../../src/database/schema/definition";
 import { AppShell } from "../../src/shell/AppShell";
 import type { Translate } from "../../src/sidebar/model";
 import { appendDocumentUpdate, type Replica } from "../../src/storage";
@@ -45,6 +46,7 @@ const native = vi.hoisted(() => ({
   identity: undefined as object | undefined,
   drafts: undefined as DocumentDrafts | undefined,
   wake: vi.fn(),
+  replaceColumn: vi.fn<(record: NotSent) => Promise<string | undefined>>(),
   /** What the shell last gave each of these screens; the reader and the row page while a pane's content is drawn. */
   screens: {} as { reader?: { pageId: string; place?: Place }; row?: { rowId: string; place?: Place }; search?: SearchProps; tasks?: TasksProps },
 }));
@@ -134,7 +136,7 @@ vi.mock("../../src/connection/runtime", () => ({
 vi.mock("../../src/sync/native", () => ({
   openAccountSync: native.engine,
   nativePageId: vi.fn(),
-  openAccountDatabaseModel: async () => ({ observeRowTitle: () => () => {} }),
+  openAccountDatabaseModel: async () => ({ observeRowTitle: () => () => {}, replacePropertyFailure: native.replaceColumn }),
   openDocumentDrafts: async () => native.drafts,
   flushDocumentDrafts: () => undefined,
   wakeAccountSync: native.wake,
@@ -470,6 +472,38 @@ it.each([
   expect(native.alert.mock.calls).toEqual([[t(message)]]);
   // Only a sync can lock what the person may no longer change.
   expect(native.wake).toHaveBeenCalledTimes(syncs);
+});
+
+it("asks again with the newer version when a column changed once more before Replace, and says when it is gone", async () => {
+  const { f, account, event } = await mount([space("a"), { ...page("tasks", "a"), kind: "database", role: "full" }]);
+  native.drawn = new Map();
+  const column = (name: string) => ({ name, type: "text", config: {} });
+  const held = (current: string) =>
+    ({
+      command: { id: "rename", type: "property.update", payload: { databaseId: "tasks", id: "stage", name: "Mine" }, base: {}, dependsOn: [] },
+      reason: "conflicted",
+      outcome: null,
+      values: { property: { intent: column("Mine"), base: column("Stage"), current: column(current) } },
+    }) as unknown as NotSent;
+  Object.assign(await native.engine(), { readNotSent: async () => [held("Theirs")] });
+  const nav = makeWindow();
+  const navigation = { ...nav, main: openTab(nav.main, { type: "destination" as const, id: "status" }) };
+  await act(async () => event("restoreWorkspace", JSON.stringify({ version: 1, account: accountKey(account.identity), navigation })));
+  await act(async () => void (await f.replica.write((tx) => tx.run({ table: "sync_catalog", key: "seq" }, "UPDATE sync_catalog SET session = session"))));
+  const text = (version: string) => expect.stringContaining(version);
+  const replace = () => act(async () => native.alert.mock.lastCall![2]!.at(-1)!.onPress!());
+  await act(async () => [...native.drawn!.values()].find(({ kind, text }) => kind === "button" && text === t("mobileDatabase.replaceValue"))!.press!());
+  expect(native.alert).toHaveBeenLastCalledWith(t("mobileProperty.conflict"), text("Theirs"), expect.any(Array));
+  for (const version of ["Newer", "Newest"]) {
+    native.replaceColumn.mockRejectedValueOnce(new PropertyChangedAgain(held(version)));
+    await replace();
+    expect(native.alert).toHaveBeenLastCalledWith(t("mobileProperty.changedAgain"), text(version), expect.any(Array));
+  }
+  native.replaceColumn.mockRejectedValueOnce(new PropertyEditError("deleted", "The property was deleted."));
+  await replace();
+  expect(native.alert.mock.lastCall).toEqual([t("mobileProperty.deleted")]);
+  // Each answer was about the version that was shown.
+  expect(native.replaceColumn.mock.calls.map(([{ values }]) => (values.property!.current as { name: string }).name)).toEqual(["Theirs", "Newer", "Newest"]);
 });
 
 it("opens a search result's page itself at its block, one without a block at its top, and the same result again", async () => {

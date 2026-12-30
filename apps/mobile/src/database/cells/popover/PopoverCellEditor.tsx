@@ -6,6 +6,7 @@ import { intlLocale, type CellValue, type DatabaseProperty, type DateValue, type
 import { nativePageId } from "../../../sync/native";
 import type { RelatedRowDraft } from "../../model";
 import { choiceNames, normalizeChoice, relationWindowSize } from "../../model/relationChoices";
+import { failureKey } from "../../refusals";
 import { refusalText } from "../../links/kinds";
 import { AdvancedCellContext } from "../advanced/context";
 import { dateDraft, dateValue } from "../advanced/date";
@@ -205,8 +206,8 @@ export function PopoverCellEditor({ prop, value, format, rowTitle, editorRef, co
     try {
       const id = await createOption(name, option);
       if (id) await take(id);
-    } catch {
-      Alert.alert(t("mobileSidebar.editFailed"));
+    } catch (error) {
+      Alert.alert(t(failureKey(error)));
     }
   }
 

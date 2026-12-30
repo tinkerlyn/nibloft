@@ -3,6 +3,7 @@ import { FormControls } from "../forms/admin/FormControls";
 import { canConfigureForms } from "../forms/admin/projection";
 import { viewField } from "./view-config/command";
 import { relatedRowsOf } from "./view-config/relatedRows";
+import { failureKey } from "./refusals";
 import { ViewControls } from "./view-config/ViewControls";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AccessibilityInfo, ActionSheetIOS, Alert, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
@@ -183,7 +184,7 @@ function DatabaseView({
     else if (info.view?.type === "list" || info.view?.type === "board" || info.view?.type === "calendar" || info.view?.type === "timeline") inspectRow(id);
   };
   const insert = (choice: string, after?: string, group?: string, lane?: string, values?: Record<string, CellValue>) =>
-    void createRow(choice, after, group, lane, values).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
+    void createRow(choice, after, group, lane, values).catch((error: unknown) => Alert.alert(t(failureKey(error))));
   /** `values`: a calendar's new row takes the day it was added on. */
   function chooseRow(after?: string, group?: string, lane?: string, values?: Record<string, CellValue>) {
     const choices = after ? newRowChoices(t, rowTypes) : rowChoices;
@@ -244,7 +245,7 @@ function DatabaseView({
         if (!keyed) await viewport?.show(row.id, group);
         AccessibilityInfo.announceForAccessibility(t("order.now", { name: row.title || t("common.untitled"), place: to.index + 1, count: to.count }));
       };
-      void run().catch(() => Alert.alert(t("mobileSidebar.editFailed")));
+      void run().catch((error: unknown) => Alert.alert(t(failureKey(error))));
     };
   }
   /** As "Add a sub-item" on the web: a row whose parent is `parent`, placed after its last sub-item. */
@@ -292,7 +293,7 @@ function DatabaseView({
     hidden: (id: string) => !!viewColumns.find(({ propertyId }) => propertyId === id)?.hidden,
     setHidden: (id: string, hidden: boolean) =>
       configureView({ columns: viewColumns.map((col) => (col.propertyId === id ? { ...col, hidden } : col)) })
-        .catch(() => Alert.alert(t("mobileSidebar.editFailed"))),
+        .catch((error: unknown) => Alert.alert(t(failureKey(error)))),
   } : undefined;
   const canEditForms = !!(model?.supportsPropertyCommands() && canConfigureForms(selection, info.schema));
   const canEditColumns = !!model && canEditProperties(model, selection, info);

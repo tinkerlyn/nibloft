@@ -46,16 +46,19 @@ function mergedOptions(base: readonly SelectOption[], mine: readonly SelectOptio
   return [...kept, ...current.filter(({ id }) => !chosen.has(id) && !before.has(id))];
 }
 
-/** What a refused change of settings comes to on top of the present ones: only what the person changed is changed again. */
+/**
+ * What a refused change of settings comes to on top of the present ones: only what the person changed is changed again.
+ * Without `base`, the settings they started from, nothing counts as taken away: what they didn't have may be somebody else's.
+ */
 export function rebasedConfig(base: PropertyConfig | undefined, mine: PropertyConfig, current: PropertyConfig): PropertyConfig {
   const next: Record<string, unknown> = { ...current };
-  const old: Record<string, unknown> = base ?? current;
+  const old: Record<string, unknown> = base ?? {};
   const own: Record<string, unknown> = mine;
   for (const key of new Set([...Object.keys(old), ...Object.keys(own)])) {
     if (key === "options" || same(old[key], own[key])) continue;
     if (own[key] === undefined) delete next[key];
     else next[key] = own[key];
   }
-  if (mine.options) next.options = mergedOptions(base?.options ?? current.options ?? [], mine.options, current.options ?? []);
+  if (mine.options) next.options = mergedOptions(base?.options ?? [], mine.options, current.options ?? []);
   return next as PropertyConfig;
 }

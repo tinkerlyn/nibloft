@@ -24,6 +24,7 @@ import { minimumTitleWidth, tableColumns } from "./columns";
 import { DatabaseKeys, type GridKeysHandle } from "./DatabaseKeys";
 import { nextCell, type GridKey, type GridPosition } from "./keyboard";
 import { RecyclingRows } from "./RecyclingRows";
+import { failureKey } from "../refusals";
 import type { Anchor, makeLayout, Range, WindowRow } from "./window";
 
 export type RendererProps = {
@@ -153,7 +154,7 @@ export function TableView({
     }
     if (rating?.cell?.kind === "rating") return;
     if (prop.type === "checkbox") {
-      void rowActions.commit(row.row.id, prop, value !== true).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
+      void rowActions.commit(row.row.id, prop, value !== true).catch((error: unknown) => Alert.alert(t(failureKey(error))));
       return;
     }
     setEditing({ rowId: row.row.id, propertyId: column.prop.id });

@@ -221,3 +221,6 @@ Newest last. Keep this list up to date with each significant change.
   these settings.
 - 2026-12-29: a key such as WEB-12 written or pasted in a page on the web becomes a link that shows the item's key, title and
   status and follows them, also on public pages and in older versions; Markdown and AI assistants keep such links.
+- 2026-12-30: on the iPad, a change that met a newer one can always be settled: "Replace" and the settings of a view ask again
+  with the newer version, and a refused change says why. The names of views are shown whole where there is room, and items to
+  link to are listed in the order of the web, also offline.

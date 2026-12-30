@@ -3,6 +3,7 @@ import { ConnectionError } from "../../src/connection/errors";
 import type { PageFrame } from "../../src/sync/types";
 import { canWriteProperties } from "../../src/database/schema/choices";
 import { parsePropertyInput, propertyChoicesPermit, type SchemaChoices } from "../../src/database/schema/definition";
+import { rebasedConfig } from "../../src/database/schema/options";
 import { device, fakeProjection, follow, price, property, relation, selection, target, opened } from "./fixture";
 
 const choices: SchemaChoices = {
@@ -41,6 +42,15 @@ it("allows only readable relation and rollup targets, editable twins, and valid 
   expect(propertyChoicesPermit(rollup, { ...choices, relations: [] })).toBe(false);
   expect(propertyChoicesPermit(rollup, { ...choices, relations: [{ property: relation, targets: [] }] })).toBe(false);
   expect(propertyChoicesPermit(rollup, { ...choices, relations: [{ property: relation, targets: [property(price.id, "text")] }] })).toBe(false);
+});
+
+it("takes away what the person took away, and nothing when it isn't known what they started from", () => {
+  const option = (id: string, name = id) => ({ id, name, color: "gray" as const });
+  const base = { options: [option("a"), option("b")], single: true as const };
+  const mine = { options: [option("a", "Mine")] };
+  const current = { options: [option("a"), option("b"), option("c")], single: true as const };
+  expect(rebasedConfig(base, mine, current)).toEqual({ options: [option("a", "Mine"), option("c")] });
+  expect(rebasedConfig(undefined, mine, current)).toEqual({ options: [option("a", "Mine"), option("b"), option("c")], single: true });
 });
 
 describe("with an open database", () => {

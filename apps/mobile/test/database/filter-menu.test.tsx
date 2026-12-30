@@ -7,7 +7,14 @@ import type { DatabaseSelection } from "../../src/database/model";
 import type { DatabaseTransport } from "../../src/database/model/types";
 import { relatedRowsOf } from "../../src/database/view-config/relatedRows";
 import { ViewControls } from "../../src/database/view-config/ViewControls";
-import type { DatabaseProperty, DatabaseViewInfo, MobileDatabaseFrame, MobileDatabaseRows, ViewFilter } from "../../src/reuse/database";
+import {
+  mobileDatabaseFrameKey,
+  type DatabaseProperty,
+  type DatabaseViewInfo,
+  type MobileDatabaseFrame,
+  type MobileDatabaseRows,
+  type ViewFilter,
+} from "../../src/reuse/database";
 import type { MobileCatalogEntry } from "../../src/reuse/contracts";
 import { tIn } from "../../src/reuse/i18n";
 import { readOutbox } from "../../src/sync/outbox";
@@ -34,6 +41,7 @@ type NativeProps = {
   onValueChange?: (on: boolean) => void;
 };
 const native = vi.hoisted(() => ({
+  alert: vi.fn<(title: string, message?: string, buttons?: { text: string; onPress?: () => void }[]) => void>(),
   elements: new Map<string, { kind: string; props: NativeProps }>(),
 }));
 
@@ -54,7 +62,7 @@ function record(kind: string, renderChildren = true) {
 const Item = ({ children }: { children: ReactNode }) => children;
 
 vi.mock("react-native", () => ({
-  Alert: { alert() {} },
+  Alert: { alert: native.alert },
   AppState: { addEventListener: () => ({ remove() {} }) },
   FlatList: record("list"),
   Keyboard: { dismiss() {} },
@@ -130,6 +138,7 @@ beforeEach(() => {
 afterEach(async () => {
   for (const stop of cleanup.splice(0).reverse()) await stop();
   native.elements.clear();
+  native.alert.mockReset();
   vi.unstubAllGlobals();
 });
 
@@ -181,7 +190,7 @@ type Options = {
   sprintProperties?: DatabaseProperty[];
   type?: DatabaseViewInfo["type"];
   /** The settings that are opened first. */
-  section?: "filter" | "group";
+  section?: "filter" | "group" | "sort" | "columns" | "menu";
 };
 async function menu({
   config = {},
@@ -253,21 +262,21 @@ async function menu({
   };
   await act(draw);
   /** Changes of others arrive while the sheet is open. */
-  const arrives = (...changes: MobileDatabaseFrame[]) =>
+  const arrives = (...changes: MobileDatabaseFrame[]) => receives(() => projection.nextFrames(changes));
+  const receives = (change: () => void) =>
     act(async () => {
-      projection.nextFrames(changes);
+      change();
       expect(await model.refresh(scope)).toBe("current");
       await draw();
     });
   cleanup.push(async () => act(async () => root.unmount()));
-  if (section === "group") {
+  if (section === "group" || section === "sort" || section === "columns") {
+    const label = t(({ group: "view.groupBy", sort: "view.sort", columns: "view.columns" } as const)[section]) + ",";
     await until(() =>
-      expect(
-        [...native.elements.values()].some(({ kind, props }) => kind === "pressable" && props.accessibilityLabel?.startsWith(t("view.groupBy") + ",")),
-      ).toBe(true),
+      expect([...native.elements.values()].some(({ kind, props }) => kind === "pressable" && props.accessibilityLabel?.startsWith(label))).toBe(true),
     );
-    await press([...native.elements.values()].find(({ props }) => props.accessibilityLabel?.startsWith(t("view.groupBy") + ","))!.props.accessibilityLabel!);
-  } else {
+    await press([...native.elements.values()].find(({ props }) => props.accessibilityLabel?.startsWith(label))!.props.accessibilityLabel!);
+  } else if (section === "filter") {
     const count = (config.filters?.length ?? 0) + (config.simpleFilters?.length ?? 0);
     await press(`${t("view.filter")}, ${count || t("calc.none")}`);
     await element("text", t("filter.advanced"));
@@ -286,7 +295,7 @@ async function menu({
     const { config: set, unsetConfig } = (await sent())!.command.payload as { config?: object; unsetConfig?: string[] };
     return { ...(set && { set }), ...(unsetConfig && { unset: unsetConfig }) };
   };
-  return { ...local, asked, save, saveView, sent, close, arrives };
+  return { ...local, projection, receives, asked, save, saveView, sent, close, arrives };
 }
 /** What VoiceOver reads of the picker's rows, with the chosen ones marked. */
 const listed = () =>
@@ -670,4 +679,130 @@ it("keeps an open list of values, a typed text and what was chosen when changes 
   await press("Second");
   await until(() => expect(shown("pressable", "Second")).toBeDefined());
   expect(shown("input", "typed")).toBeDefined();
+});
+
+const viewWith = (config: DatabaseViewInfo["config"], name = "Table"): MobileDatabaseFrame => ({
+  type: "view",
+  view: { id: "view", type: "table", name, position: 0, config },
+});
+const priority = property("priority", "number", "Priority");
+const due = property("due", "date", "Due");
+const by = (propertyId: string, direction: "asc" | "desc" = "asc") => ({ propertyId, direction });
+/** Answers the question that is open, by the text of its button. */
+const answer = async (text: string) => {
+  const [title, , buttons] = native.alert.mock.lastCall!;
+  expect([title, buttons!.map((button) => button.text)]).toEqual([
+    t("mobileView.conflict"),
+    [t("common.cancel"), t("mobileView.loadTheirs"), t("mobileView.useMine")],
+  ]);
+  await act(async () => buttons!.find((button) => button.text === text)!.onPress?.());
+};
+/** What the open question says of the other version. */
+const asked = () => native.alert.mock.lastCall![1]!.split("\n\n");
+const other = (setting: string, value: string) => [t("mobileView.otherVersion", { setting, value }), t("mobileView.chooseVersion")];
+const addSort = async (name: string) => {
+  await press(t("sort.add"));
+  await press(name);
+};
+const sorting = () =>
+  [...native.elements.values()].flatMap(({ props }) => (props.accessibilityLabel === t("view.sort") ? [props.accessibilityValue?.text] : []));
+
+it("closes when somebody else saved the same sorting meanwhile, with nothing to send", async () => {
+  const s = await menu({ properties: [priority, due], section: "sort" });
+  await addSort("Priority");
+  await s.arrives(viewWith({ sorts: [by("priority")] }));
+  await press(t("common.save"));
+  await until(() => expect(s.close).toHaveBeenCalled());
+  expect([native.alert.mock.calls, await s.sent()]).toEqual([[], undefined]);
+});
+
+it("asks which sorting to keep when another was saved meanwhile, again when it changes again, and saves mine", async () => {
+  const s = await menu({ properties: [priority, due], section: "sort" });
+  await addSort("Priority");
+  await s.arrives(viewWith({ sorts: [by("due")] }));
+  await press(t("common.save"));
+  await until(() => expect(native.alert).toHaveBeenCalledOnce());
+  expect(asked()).toEqual(other("Sort", "Due (Ascending)"));
+  // Cancel keeps the sheet and what was chosen.
+  await answer(t("common.cancel"));
+  expect(sorting()).toEqual(["Priority"]);
+  await press(t("common.save"));
+  await until(() => expect(native.alert).toHaveBeenCalledTimes(2));
+  await s.arrives(viewWith({ sorts: [by("due", "desc")] }));
+  await answer(t("mobileView.useMine"));
+  await until(() => expect(native.alert).toHaveBeenCalledTimes(3));
+  expect(asked()).toEqual(other("Sort", "Due (Descending)"));
+  expect(s.close).not.toHaveBeenCalled();
+  await answer(t("mobileView.useMine"));
+  await until(() => expect(s.close).toHaveBeenCalled());
+  expect((await s.sent())!.command.payload).toMatchObject({ config: { sorts: [by("priority")] } });
+});
+
+it("loads the other sorting into the sheet, from where it can be changed and saved", async () => {
+  const s = await menu({ properties: [priority, due], section: "sort" });
+  await addSort("Priority");
+  await s.arrives(viewWith({ sorts: [by("due")] }));
+  await press(t("common.save"));
+  await until(() => expect(native.alert).toHaveBeenCalled());
+  await answer(t("mobileView.loadTheirs"));
+  expect(sorting()).toEqual(["Due"]);
+  await addSort("Priority");
+  await press(t("common.save"));
+  await until(() => expect(s.close).toHaveBeenCalled());
+  expect(native.alert).toHaveBeenCalledOnce();
+  expect((await s.sent())!.command.payload).toMatchObject({ config: { sorts: [by("due"), by("priority")] } });
+});
+
+it.each([
+  [
+    "filter",
+    { filters: [{ propertyId: "gone", operator: "is_empty" }], simpleFilters: [is("s3")] },
+    ["Filter", "2 rules (Unavailable property, Related)"],
+    async () => (await addFilter("Related"), await press(t("filter.value")), await press("Sprint 1"), await press(t("common.back"))),
+  ],
+  ["group", { groupBy: "due" }, ["Group by", "Due"], () => choose(t("view.groupBy"), "Priority")],
+  [
+    "columns",
+    { columns: [{ propertyId: "title" }, { propertyId: "due", hidden: true }] },
+    ["Columns", "3 / 4"],
+    async () =>
+      press(
+        [...native.elements.values()].findLast(({ props }) => props.accessibilityLabel === t("view.shown") || childText(props.children) === t("view.shown"))!
+          .props.accessibilityLabel ?? t("view.shown"),
+      ),
+  ],
+] as const)("settles a conflict in the settings for %s too, and leaves other settings alone", async (section, theirs, [setting, value], change) => {
+  const s = await menu({
+    properties: [relation, { ...priority, type: "select", config: { options: [] } }, { ...due, type: "select", config: { options: [] } }],
+    section,
+    whole: true,
+  });
+  await change();
+  // Somebody else's sorting is no conflict and stays.
+  await s.arrives(viewWith({ ...(theirs as DatabaseViewInfo["config"]), sorts: [by("due")] }));
+  await press(t("common.save"));
+  await until(() => expect(native.alert).toHaveBeenCalledOnce());
+  expect(asked()).toEqual(other(setting, value));
+  await answer(t("mobileView.useMine"));
+  await until(() => expect(s.close).toHaveBeenCalled());
+  expect((await s.sent())!.command.payload).not.toHaveProperty("config.sorts");
+});
+
+it("shows in the menu what the view is now, and starts from that", async () => {
+  const s = await menu({ properties: [priority, due], section: "menu" });
+  await s.arrives(viewWith({ sorts: [by("due")] }, "Renamed"));
+  await press(`${t("view.sort")}, Due`);
+  expect(sorting()).toEqual(["Due"]);
+  await addSort("Priority");
+  await press(t("common.save"));
+  await until(() => expect(s.close).toHaveBeenCalled());
+  expect(native.alert).not.toHaveBeenCalled();
+});
+
+it("says that the view is gone", async () => {
+  const s = await menu({ properties: [priority], section: "sort" });
+  await addSort("Priority");
+  await s.receives(() => s.projection.next([{ op: "remove", key: mobileDatabaseFrameKey(viewWith({})) }]));
+  await press(t("common.save"));
+  await until(() => expect(says(t("mobileView.deleted"))).toBe(true));
 });

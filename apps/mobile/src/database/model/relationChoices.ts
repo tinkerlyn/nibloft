@@ -1,5 +1,6 @@
-import { parseItemKey, rowKeyText, spokenKey, type DatabaseProperty, type RowKeys } from "../../reuse/database";
+import { filterText, parseItemKey, rowKeyText, searchRows, spokenKey, type DatabaseProperty, type RowKeys } from "../../reuse/database";
 import type { ReadTransaction, Task } from "../../storage";
+import { namedRows, wholeRows } from "./filterRows";
 import { findRowKeys } from "./keyLookup";
 import { rowCommands, rowCreates } from "./overlay";
 import { frameBodies, frameKey, projectionState, readableProjection } from "./replica";
@@ -19,7 +20,6 @@ export type RelationChoices = {
 };
 
 export const relationWindowSize = 40;
-const scanSize = 128;
 
 export function normalizeChoice(s: string) {
   return s
@@ -36,7 +36,8 @@ export function choiceNames({ title, key }: RelationChoice, untitled: string): {
 
 /**
  * The rows a relation can link to. A text finds a row by its title, by a part of its key and, in a database that is on
- * this iPad, by a whole key it had before; whose key it is comes first.
+ * this iPad, by a whole key it had before; whose key it is comes first. The others are in the order of their database, or by
+ * their titles when only some of them are here.
  *
  * Look only at the target's readable root projection or this source's authorized dependency frames.
  */
@@ -74,7 +75,6 @@ export function* readRelationChoices(
     targetSchema?.type === "schema" &&
     (targetSchema.role === "full" || targetSchema.role === "editor");
   const prerequisites: Record<string, string> = {};
-  const query = normalizeChoice(text.trim());
   const requested = ids ? new Set(ids) : undefined;
   const rows: RelationChoice[] = [];
   if (full && requested?.size) {
@@ -118,24 +118,15 @@ export function* readRelationChoices(
   first.sort((a, b) => named.indexOf(a.id) - named.indexOf(b.id));
   const before = new Set(first.map(({ id }) => id));
   rows.push(...first.slice(offset));
-  let skipped = first.length;
-  let after = "";
-  for (;;) {
-    const page = yield* rowsAmong("subject > ? AND (? = '' OR subject IN (SELECT value FROM json_each(?))) ORDER BY subject LIMIT ?", [
-      after,
-      ids === undefined ? "" : "ids",
-      JSON.stringify(ids ?? []),
-      scanSize,
-    ]);
-    for (const row of page) {
-      if (before.has(row.id)) continue;
-      const found = choice(row);
-      if (!requested && !normalizeChoice(row.title.trim() || untitled).includes(query) && !normalizeChoice(found.key ?? "").includes(query)) continue;
-      if (!requested && skipped++ < offset) continue;
-      rows.push(found);
-      if (!requested && rows.length > relationWindowSize) return window(true);
-    }
-    if (page.length < scanSize) return window(false);
-    after = page.at(-1)!.id;
+  if (requested) {
+    rows.push(...(yield* rowsAmong("subject IN (SELECT value FROM json_each(?)) ORDER BY subject", [JSON.stringify(ids)])).map(choice));
+    return window(false);
   }
+  // As the browser lists them: in the order of the database, those that fit a text best first.
+  const all = (full && (yield* wholeRows(tx, root, databaseId, account))) || (yield* namedRows(tx, source, databaseId));
+  const others = all.rows.flatMap((row) => (before.has(row.id) ? [] : [row.title.trim() ? row : { ...row, titleText: filterText(untitled) }]));
+  const skipped = Math.max(0, offset - first.length);
+  const found = searchRows(others, text, skipped + relationWindowSize + 1 - rows.length);
+  rows.push(...found.rows.slice(skipped).map(({ id, title, key }) => (key ? { id, title, key } : { id, title })));
+  return window(rows.length > relationWindowSize);
 }

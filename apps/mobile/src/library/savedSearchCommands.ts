@@ -1,5 +1,6 @@
 import { LOCALES, tIn } from "../reuse/i18n";
 import type { Task, WriteTransaction } from "../storage";
+import { heldReason } from "../database/refusals";
 import type { MobileSavedSearchCommand } from "../reuse/discovery";
 
 export function isSavedSearchCommand(command: { type: string }): command is MobileSavedSearchCommand {
@@ -36,6 +37,6 @@ export function savedSearchRefusalMessage(reason: string, detail?: string) {
     case "conflicted":
       return "mobileSidebar.syncConflicted";
     default:
-      return "mobileSidebar.editFailed";
+      return heldReason(reason);
   }
 }

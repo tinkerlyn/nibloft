@@ -118,7 +118,8 @@ export function* planPropertyChange(
     if (schema.properties.some((property) => property.id === id)) throw changed();
     const twins = input.type === "relation" && input.twoWay && input.config.databaseId === databaseId ? 2 : 1;
     if (schema.properties.length + twins > maxProperties) throw new PropertyEditError("limit", "This database has too many properties.");
-    if (!propertyChoicesPermit(input, yield* readPropertyChoices(tx, state, schema))) throw new Error("The related database or property is unavailable.");
+    if (!propertyChoicesPermit(input, yield* readPropertyChoices(tx, state, schema)))
+      throw new PropertyEditError("related", "The related database or property is unavailable.");
     const relation = createdBy(input.config.relationPropertyId);
     if (relation) after(relation);
     return finish(
@@ -181,7 +182,7 @@ export function* planPropertyChange(
   if ((type || config) && columns.retyped.has(id) && absorbs?.command.type !== "property.create") throw waiting();
   if (config && current.type === "rollup") {
     if (!completeRollup(config) || !propertyChoicesPermit({ type: current.type, config }, yield* readPropertyChoices(tx, state, schema))) {
-      throw new Error("The related database or property is unavailable.");
+      throw new PropertyEditError("related", "The related database or property is unavailable.");
     }
     const relation = createdBy(config.relationPropertyId);
     if (relation) after(relation);

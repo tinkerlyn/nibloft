@@ -5,6 +5,7 @@ import { Toast } from "../design/feedback";
 import { PageAction } from "../design/PageAction";
 import { colors, space, typography } from "../design/tokens";
 import type { DatabaseProperty, ViewConfig } from "../reuse/database";
+import { failureKey } from "./refusals";
 import { sortNames } from "./ordering";
 
 /** What a view is sorted by, where rows look as if they could be put in order, and the way out for those who may change the view. */
@@ -27,7 +28,7 @@ export function OrderNote({
           scheme={scheme}
           label={t("order.byHand")}
           title={t("order.byHand")}
-          onPress={() => void configure({ sorts: [] }).catch(() => Alert.alert(t("mobileSidebar.editFailed")))}
+          onPress={() => void configure({ sorts: [] }).catch((error: unknown) => Alert.alert(t(failureKey(error))))}
         />
       )}
     </View>

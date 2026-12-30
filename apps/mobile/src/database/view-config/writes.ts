@@ -6,6 +6,7 @@ import { equalValue, type FieldValues } from "../../sync/editValues";
 import type { CommandDraft } from "../../sync/types";
 import { frameBodies, readableProjection } from "../model/replica";
 import type { DatabaseSelection } from "../model/types";
+import { EditRefused } from "../refusals";
 import { isNativeView, isViewCommand, viewField, viewIntent, viewScopeKey, type ViewCommand, type ViewPatch } from "./command";
 import { canConfigureViews, projectViews, storedViews, viewEntries, viewLocks } from "./projection";
 
@@ -16,6 +17,13 @@ export type ViewAction =
   | { kind: "delete"; id: string }
   | { kind: "move"; id: string; direction: -1 | 1 };
 
+/** Another change of the same settings came first. `current`: what they are now, to save against once the person has chosen. */
+export class ViewChanged extends EditRefused {
+  constructor(readonly current: FieldValues) {
+    super("mobileView.changedMeanwhile", "The view settings changed while editing.");
+  }
+}
+
 export function writeView(
   enqueue: SyncEngine["enqueueViews"],
   selection: DatabaseSelection,
@@ -25,14 +33,14 @@ export function writeView(
 ): Promise<string> {
   const key = viewScopeKey(selection);
   return enqueue(function* (tx, queue) {
-    if (!canWrite() || selection.rowId) throw new Error("View commands are unavailable.");
+    if (!canWrite() || selection.rowId) throw new EditRefused("mobileView.unavailable", "View commands are unavailable.");
     const state = yield* readableProjection(tx, key);
-    if (!state?.session || !state.generation) throw new Error("The database is unavailable offline.");
+    if (!state?.session || !state.generation) throw new EditRefused("mobileDatabase.unavailableHere", "The database is unavailable offline.");
     const context = { session: state.session, generation: state.generation };
     const [schema] = yield* frameBodies(tx, key, ["schema"]);
     const { sourceLocked, hostLocked } = yield* viewLocks(tx, selection);
     if (schema?.type !== "schema" || !canConfigureViews(selection, schema, sourceLocked, hostLocked)) {
-      throw new Error("This placement does not permit view changes.");
+      throw new EditRefused("mobileView.unavailable", "This placement does not permit view changes.");
     }
     const saved = yield* storedViews(tx, key);
     const entries = yield* viewEntries(tx, state);
@@ -43,8 +51,8 @@ export function writeView(
     function* create(input: Extract<ViewAction, { kind: "create" }>, source?: DatabaseViewInfo) {
       if (views.some(({ id }) => id === input.id) || !canWrite()) throw new Error("This view cannot be created.");
       const owned = schema?.type === "schema" && schema.linked?.inherited ? views.some(({ id }) => !saved.some((view) => view.id === id)) : true;
-      if (owned && views.length >= 64) throw new Error("This placement has too many views.");
-      if (input.duplicateOf && !source) throw new Error("The view to duplicate is unavailable.");
+      if (owned && views.length >= 64) throw new EditRefused("mobileView.limit", "This placement has too many views.");
+      if (input.duplicateOf && !source) throw new EditRefused("mobileView.deleted", "The view to duplicate is unavailable.");
       const previous =
         source && entries.findLast(({ command }) => isViewCommand(command) && command.payload.id === source.id && command.type !== "view.delete");
       const { id, name, type, duplicateOf } = input;
@@ -92,8 +100,9 @@ export function writeView(
           if (revision) base[field] = revision;
         }
       }
-      if (supersedes && fields.some((field) => !base[field])) throw new Error("Refresh the placement before reapplying this edit.");
-      if (!canWrite()) throw new Error("View commands are unavailable.");
+      if (supersedes && fields.some((field) => !base[field]))
+        throw new EditRefused("mobileView.refreshFirst", "Refresh the placement before reapplying this edit.");
+      if (!canWrite()) throw new EditRefused("mobileView.unavailable", "View commands are unavailable.");
       const { id: _id, ...draft } = command;
       return yield* queue({ ...draft, base, dependsOn: [...dependsOn] }, { view: { original, named } }, context, supersedes);
     }
@@ -105,10 +114,10 @@ export function writeView(
       );
       return action.id;
     }
-    if (!view) throw new Error("This view is unavailable.");
+    if (!view) throw new EditRefused("mobileView.deleted", "This view is unavailable.");
     const inherited = schema.linked?.inherited === true && saved.some(({ id }) => id === view.id);
     if (action.kind === "delete") {
-      if (inherited || views.length <= 1) throw new Error("Keep at least one view in this placement.");
+      if (inherited || views.length <= 1) throw new EditRefused("error.lastView", "Keep at least one view in this placement.");
       yield* change({ id: "", type: "view.delete", payload: payload(view.id), base: {}, dependsOn: [] }, view);
       return view.id;
     }
@@ -148,11 +157,17 @@ export function writeView(
     };
     const intent = viewIntent(update);
     if (!Object.keys(intent).length) return view.id;
-    if (action.expected && Object.keys(intent).some((field) => !equalValue(action.expected?.[field], viewField(view, field)))) {
-      throw new Error("The view settings changed while editing.");
+    // What the view already is needs no question, whoever made it so.
+    const { expected } = action;
+    if (
+      expected &&
+      Object.keys(intent).some((field) => !equalValue(expected[field], viewField(view, field)) && !equalValue(intent[field], viewField(view, field)))
+    ) {
+      throw new ViewChanged(Object.fromEntries(Object.keys(intent).map((field) => [field, viewField(view, field)])));
     }
     if (Object.entries(intent).every(([field, value]) => equalValue(value, viewField(view, field)))) {
-      if (supersedes && !(yield* discardNotSent(tx, supersedes))) throw new Error("The edit is no longer available for review.");
+      if (supersedes && !(yield* discardNotSent(tx, supersedes)))
+        throw new EditRefused("mobileSidebar.heldGone", "The edit is no longer available for review.");
       return view.id;
     }
     // Also those of the edits still waiting: if the server refuses them all, this one may be applied again alone.

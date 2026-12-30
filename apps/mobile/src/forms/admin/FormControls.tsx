@@ -8,6 +8,7 @@ import type { DatabaseModel, DatabaseSelection } from "../../database/model";
 import { Action, ChoiceField, Field, Heading, styles, SwitchRow, type Choice } from "../../database/view-config/controls";
 import { colors } from "../../design/tokens";
 import type { DatabaseProperty } from "../../reuse/database";
+import { failureKey } from "../../database/refusals";
 import { FormError, formFieldLimit, moveFormField, readButton, splitOptions, type FormEdit } from "./draft";
 
 type Props = {
@@ -92,7 +93,7 @@ function FormSheet({ model, selection, newId, send, close }: Props & { close: ()
       send();
       setEditor(undefined);
     } catch (failure) {
-      setError(failure instanceof FormError ? failure.messageFor(t) : t(failure instanceof RangeError ? "mobileForm.tooLarge" : "mobileSidebar.editFailed"));
+      setError(failure instanceof FormError ? failure.messageFor(t) : t(failure instanceof RangeError ? "mobileForm.tooLarge" : failureKey(failure)));
     } finally {
       saving.current = false;
       setBusy(false);

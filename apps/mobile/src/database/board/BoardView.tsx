@@ -36,6 +36,7 @@ import { BoardCard, CardFace, CardPlaceholder, cardStyles, type CardMove } from 
 import { boardColumnWidth, columnAt, columnGap, columnRange, columnUnder, edgeScroll, gapAt, laneBatch, neighbour } from "./layout";
 import { placeAmong, recount, useMoved, withMoved, type Moved } from "../drag/moved";
 import { frameOf, Lifted, useDrag } from "../drag/useDrag";
+import { failureKey } from "../refusals";
 import { ALL_ROWS, type KeyedSnapshot, type KeyedWindows } from "../windows/keyed";
 
 export type BoardProps = {
@@ -219,7 +220,7 @@ function Board({
   const cellKey = ({ column, lane }: Spot) => (lane === undefined ? column : boardCellKey(lane, column));
   const [sortedDrop, saySorted] = useSortedDrop(sorts);
   const announce = (text: string) => AccessibilityInfo.announceForAccessibility(text);
-  const failed = () => Alert.alert(t("mobileSidebar.editFailed"));
+  const failed = (error: unknown) => Alert.alert(t(failureKey(error)));
 
   function save(patch: ViewConfig) {
     if (configure) void configure(patch).catch(failed);

@@ -430,6 +430,12 @@ export function* discardNotSent(tx: WriteTransaction, id: string): Task<boolean>
   return result.changes > 0;
 }
 
+/** Keeps what the server has now with a change that waits for a decision, so that it is shown beside it. */
+export function* reviewed(tx: WriteTransaction, id: string, values: FieldValues): Task<void> {
+  if (yield* recoveryLocked(tx)) return;
+  yield* tx.run(change, "UPDATE sync_outbox SET review_values = ? WHERE id = ? AND state = 'not_sent'", [JSON.stringify(values), id]);
+}
+
 /** Run in the transaction that resolves the reviewed draft, even when it already matches the server. */
 export function* supersedeHeldCells(tx: WriteTransaction, reviewed: Entry): Task<void> {
   if (reviewed.command.type !== "row.setCells") return;

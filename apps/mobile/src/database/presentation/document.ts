@@ -12,6 +12,7 @@ import type { DatabaseSelection } from "../model/types";
 import { canConfigureProperties, canWriteProperties } from "../schema/choices";
 import { viewScopeSql } from "../view-config/command";
 import { isPresentationCommand, presentationCommandSql, type PresentationDraft } from "./command";
+import { EditRefused } from "../refusals";
 
 /** The document was changed by somebody else while it was edited: read it again before saving. */
 export class PresentationChanged extends Error {
@@ -74,7 +75,8 @@ export function writePresentation(
 ): Promise<string | undefined> {
   return enqueue(function* (tx, queue) {
     const stored = yield* storedPresentation(tx, { databaseId });
-    if (!canWrite() || !stored?.state.session || !stored.state.generation) throw new Error("The database is unavailable offline.");
+    if (!canWrite() || !stored?.state.session || !stored.state.generation)
+      throw new EditRefused("mobileDatabase.unavailableHere", "The database is unavailable offline.");
     const { state, environment, frame } = stored;
     const [schema] = yield* frameBodies(tx, state.key, ["schema"]);
     const [catalog] = yield* tx.all<{ frame: string }>("SELECT frame FROM sync_frames WHERE key = ?", ["page:" + databaseId]);
@@ -84,16 +86,18 @@ export function writePresentation(
       !canConfigureProperties({ databaseId }, schema) ||
       !canWriteProperties(catalog && (JSON.parse(catalog.frame) as PageFrame))
     )
-      throw new Error("This database does not permit changes of its structure.");
+      throw new EditRefused("mobileArrange.unavailable", "This database does not permit changes of its structure.");
     const previous = yield* lastChange(tx, state);
     const current = previous ? previous.document : frame.document;
     if (!same(current, from)) throw new PresentationChanged();
     if (same(current, document)) {
-      if (supersedes && !(yield* discardNotSent(tx, supersedes))) throw new Error("The edit is no longer available for review.");
+      if (supersedes && !(yield* discardNotSent(tx, supersedes)))
+        throw new EditRefused("mobileSidebar.heldGone", "The edit is no longer available for review.");
       return;
     }
     const revision = environment.presentationRevision;
-    if (!previous && revision?.version !== frame.version) throw new Error("Refresh the database before changing its presentation.");
+    if (!previous && revision?.version !== frame.version)
+      throw new EditRefused("mobileProperty.refresh", "Refresh the database before changing its presentation.");
     const draft: PresentationDraft = {
       type: "presentation.update",
       // The command's own schema leaves this to the server: better refused here, while the person is still at it.
