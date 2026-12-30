@@ -1052,6 +1052,9 @@ export const ordersByFormulas = (
 /** `ids`, with the formula and rollup columns they read: what to compute for them. */
 export const columnsToCompute = (properties: DatabaseProperty[], ids: string[]) => computedColumns(properties, ids, parseCached);
 
+/** Not among the stored cells of a row: `toRow` has them from the page. */
+const FROM_THE_PAGE: ReadonlySet<PropertyType> = new Set(["created_time", "last_edited_time", "created_by", "last_edited_by"]);
+
 /** The stored columns that decide on these ones: themselves, and what the formulas and rollups among them read of the row. */
 export function storedInputs(properties: DatabaseProperty[], ids: string[]): Set<string> {
   const wanted = new Set(ids);
@@ -1067,7 +1070,7 @@ export function storedInputs(properties: DatabaseProperty[], ids: string[]): Set
         if (!(error instanceof FormulaError)) throw error;
       }
   }
-  return new Set(properties.flatMap(({ id }) => (wanted.has(id) && !computed.has(id) ? [id] : [])));
+  return new Set(properties.flatMap(({ id, type }) => (wanted.has(id) && !computed.has(id) && !FROM_THE_PAGE.has(type) ? [id] : [])));
 }
 
 /**

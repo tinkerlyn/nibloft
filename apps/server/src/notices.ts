@@ -11,8 +11,8 @@ import { notifications, pages, users } from "./db/schema.js";
 import { announceEvent, type EventHandler, type OtherOffer, type RowOffer, type Wish } from "./event-handlers.js";
 import type { PersonalEvent } from "./event-readers.js";
 import { getPageRole, historyStart, kept } from "./permissions.js";
-import { kindNumber, operationBytes } from "./row-changes.js";
-import { isWatchingView, viewFor, viewsEntered, viewsShowing, viewsWatched, type WatchersOfView } from "./view-watching.js";
+import { kindNumber, operationBytes, sourceNumber } from "./row-changes.js";
+import { broughtInto, viewsEntered, viewsShowing, viewsWatched, type WatchersOfView } from "./view-watching.js";
 import { isWatching, watchByItself, watcherIds } from "./watching.js";
 
 /**
@@ -164,8 +164,10 @@ function aboutRows(tx: DbLike) {
     if (!views) watched.set(databaseId, (views = viewsWatched(tx, databaseId)));
     if (!views.length) return null;
     const made = kind !== "row.changed";
+    // What changed with its column (an option or the column was deleted, or got another type) is no news of each item that had it.
+    const changed = Object.entries(cells ?? {}).flatMap(([id, [, , labels]]) => (labels?.by ? [] : [id]));
     const found = views
-      .filter(({ columns }) => made || Object.keys(cells ?? {}).some((id) => columns.has(id)))
+      .filter(({ columns }) => made || changed.some((id) => columns.has(id)))
       .map((view) => ({ ...view, users: others(view.users) }))
       .filter(({ users }) => users.length);
     if (!found.length) return null;
@@ -453,10 +455,11 @@ const importedQuery = `
   WHERE c.database_id = ? AND c.id >= ? AND c.operation = ? AND c.kind = ${kindNumber("row.created")} AND p.parent_id = c.database_id
     AND p.deleted_at IS NULL AND EXISTS (SELECT 1 FROM json_each(p.props, '$."' || ? || '"') WHERE value = ?)`;
 
-/** How many of the rows that an import made or changed are still there. */
+/** What an import did to the rows that are still there, the last first: what it changed in them, or null if it made them. */
 const touchedQuery = `
-  SELECT count(DISTINCT p.id) FROM row_changes c JOIN pages p ON p.id = c.row_id
-  WHERE c.database_id = ? AND c.id >= ? AND c.operation = ? AND p.parent_id = c.database_id AND p.deleted_at IS NULL`;
+  SELECT c.row_id AS rowId, c.cells FROM row_changes c JOIN pages p ON p.id = c.row_id
+  WHERE c.database_id = ? AND c.id >= ? AND c.operation = ? AND c.source = ${sourceNumber("import")}
+    AND c.kind IN (${kindNumber("row.created")}, ${kindNumber("row.changed")}) AND p.parent_id = c.database_id AND p.deleted_at IS NULL ORDER BY c.id DESC`;
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
@@ -486,11 +489,13 @@ function leftToTell(tx: DbLike, line: typeof notifications.$inferSelect): Left |
   }
   if (imported) {
     const view = content.entered?.[0];
-    if (!view || !imported.row || !isWatchingView(tx, userId, view) || !viewFor(tx, userId, view)?.watchable) return null;
-    if (imported.items === 1)
-      return viewsShowing(tx, userId, imported.row, [view]).length ? { pageId: imported.row, content: { ...left, entered: [view] } } : null;
-    const there = kept<[string, number, Buffer], number>(tx, touchedQuery).pluck().get(pageId, imported.from, operationBytes(imported.operation)) as number;
-    const items = Math.min(there, imported.items ?? 0);
+    if (!view || !imported.row) return null;
+    const { from, operation, row } = imported;
+    // Counted again, with their rights of this moment: some may be out of the view, in the trash, or not theirs to know of.
+    const lines = kept<[string, number, Buffer], { rowId: string; cells: string | null }>(tx, touchedQuery).all(pageId, from, operationBytes(operation));
+    const there = broughtInto(tx, userId, pageId, view, lines);
+    const items = Math.min(there.length, imported.items ?? 0);
+    if (items === 1) return { pageId: there.includes(row) ? row : there[0]!, content: { ...left, entered: [view] } };
     return items ? { pageId, content: { ...left, entered: [view], imported: { ...imported, items } } } : null;
   }
   const entered = content.entered?.length ? viewsShowing(tx, userId, pageId, content.entered) : [];
@@ -546,8 +551,8 @@ export function aboutWhat({ assigned, ...others }: NoticeContent): GivenNotice["
   return [...(assigned ? ["assigned" as const] : []), ...(strongest(others) ? ["watched" as const] : [])];
 }
 
-/** Gives a portion of the notices that have waited long enough. Returns how many there were. */
-function giveDue(db: Db, now: number, log: Log): number {
+/** Gives a portion of the notices that have waited long enough. Returns whether there may be more. */
+function giveDue(db: Db, now: number, log: Log): boolean {
   return db.transaction(
     (tx) => {
       const due = tx
@@ -579,8 +584,10 @@ function giveDue(db: Db, now: number, log: Log): number {
             .where(eq(notifications.id, line.id))
             .run();
         }
+        // All rows of the import are looked at once more: others get their turn before the next.
+        if (line.content.imported && line.content.entered) return true;
       }
-      return due.length;
+      return due.length === PORTION;
     },
     { behavior: "immediate" },
   );
@@ -594,7 +601,7 @@ export function createNotices(db: Db, log: Log) {
   let stopped = false;
   let working: Promise<void> | undefined;
   const work = async (now: number) => {
-    while (!stopped && giveDue(db, now, log) === PORTION) await nextTurn();
+    while (!stopped && giveDue(db, now, log)) await nextTurn();
   };
   /** `now`: for tests. */
   const tick = (now = Date.now()) => (working ??= work(now).finally(() => (working = undefined)));

@@ -3,7 +3,9 @@ import type { AddableWatcher, Notice, NoticeGroup, ViewConfig, WatchedView, Watc
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setAccessColumn } from "../src/access-columns.js";
+import { newOperation } from "../src/change-context.js";
 import { NOTICE_WAIT } from "../src/notices.js";
+import { recordChanges } from "../src/row-changes.js";
 import { Client, inviteUser, makeApp, setupAdmin, usePartialDatabases } from "./helpers.js";
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -39,13 +41,56 @@ const view = async (name: string, config: ViewConfig, more: object = {}, on = ta
   ok(await boris.patch(`/api/databases/${on}/views/${made}`, { config }));
   return made;
 };
-const watchView = async (viewId: string, watching: boolean, by: Client) => ok<{ views: WatchedView[] }>(await by.put(`/api/views/${viewId}/watch`, { watching })).views;
-const wait = async () => {
-  await app.eventDelivery.idle();
-  await app.notices.tick(Date.now() + NOTICE_WAIT + 1000);
+const watchView = async (viewId: string, watching: boolean, by: Client) =>
+  ok<{ views: WatchedView[] }>(await by.put(`/api/views/${viewId}/watch`, { watching })).views;
+/** What was done so far is worked out, and waits for its five minutes. */
+const settle = async () => {
   await app.eventDelivery.idle();
   await app.mailer.idle();
 };
+/** The five minutes are over. */
+const give = async () => {
+  await app.notices.tick(Date.now() + NOTICE_WAIT + 1000);
+  await settle();
+};
+const wait = async () => {
+  await settle();
+  await give();
+};
+/** Every handler gets its events once more, as after a stop of the server in the middle. */
+const deliverAgain = (which = "") => raw().exec(`UPDATE event_deliveries SET state = 'waiting', next_at = 0, finished_at = NULL ${which}`);
+const filtered = (...filters: object[]) => ({ filters }) as unknown as ViewConfig;
+const isOpen = () => view("Open", filtered({ propertyId: col.status, operator: "is", value: "open" }));
+const importCsv = async (...lines: string[]) =>
+  ok(await boris.post(`/api/databases/${tasks}/import`, { csv: ["Name,Status", ...lines].join("\n"), createColumns: false }));
+const rowId = (title: string) => raw().prepare("SELECT id FROM pages WHERE parent_id = ? AND title = ?").pluck().get(tasks, title) as string;
+const trash = async (...titles: string[]) => ok(await boris.post(`/api/databases/${tasks}/rows/delete`, { ids: titles.map(rowId) }));
+/** With how many items, where a notice tells of several. */
+const counted = async (by: Client) =>
+  (await groups(by)).flatMap(({ title, notices }) => notices.map(({ items }) => (items ? `${title}: ${items}` : title))).sort();
+/** A linked view on a page of Boris that only Alice can open besides, and how to take the page away from her. */
+const onSharedPage = async () => {
+  const pageId = ok(await boris.post("/api/pages", { workspaceId: await privately(), title: "Mine" })).page.id as string;
+  await share(pageId, id.alice, "viewer");
+  const linked = await view("Private name", {}, { owner: { pageId, blockId: "block" } });
+  return { linked, takeAway: async () => ok(await boris.delete(`/api/pages/${pageId}/shares/${id.alice}`)) };
+};
+/** A view that asks for an item of a project which Carl can read and Alice can't. */
+const aboutHush = async () => {
+  const secrets = await database("Secrets", await privately());
+  const secret = await column(tasks, "Secret", "relation", { databaseId: secrets });
+  const hush = await add("Hush", {}, boris, secrets);
+  await share(secrets, id.carl, "viewer");
+  return { hidden: await view("About Hush", filtered({ propertyId: secret, operator: "contains", rowIds: [hush] })), secrets, secret, hush };
+};
+const useMail = async () =>
+  ok(
+    await boris.put("/api/admin/mail", {
+      provider: "smtp",
+      from: "Nibloft <nibloft@example.com>",
+      smtp: { host: "127.0.0.1", port: 25, security: "none", user: "" },
+    }),
+  );
 const groups = async (by: Client) => ok<{ groups: NoticeGroup[] }>(await by.get("/api/notices")).groups;
 const inbox = async (by: Client): Promise<Notice[]> => (await groups(by)).flatMap(({ notices }) => notices);
 /** The items somebody is told of, and what of them. */
@@ -93,7 +138,11 @@ describe("watching a view", () => {
     const inApp = await add("New in App", { [col.project]: [other] });
     await wait();
     expect(await groups(alice)).toMatchObject([
-      { pageId: inWeb, title: "New in Web", notices: [{ kind: "entered", actorName: "Boris", views: [{ id: webView, name: "Project is Web" }], unread: true }] },
+      {
+        pageId: inWeb,
+        title: "New in Web",
+        notices: [{ kind: "entered", actorName: "Boris", views: [{ id: webView, name: "Project is Web" }], unread: true }],
+      },
     ]);
     // It stays there, whatever else changes.
     await edit(inWeb, { [col.status]: "done" });
@@ -146,13 +195,8 @@ describe("watching a view", () => {
 
   it("decides with the rights and as the person who watches: “me”, and projects they can't read", async () => {
     const mine = await view("Mine", { filters: [{ propertyId: col.who, operator: "contains", value: "me" }] } as ViewConfig);
-    const secretSpace = ok(await boris.post("/api/workspaces", { name: "Secret" })).workspace.id as string;
-    const secrets = await database("Secrets", secretSpace);
-    const secret = await column(tasks, "Secret", "relation", { databaseId: secrets });
-    const hush = await add("Hush", {}, boris, secrets);
-    const hidden = await view("About Hush", { filters: [{ propertyId: secret, operator: "contains", rowIds: [hush] }] } as ViewConfig);
+    const { hidden, secret, hush } = await aboutHush();
     for (const who of [alice, carl]) for (const one of [mine, hidden]) await watchView(one, true, who);
-    await share(secrets, id.carl, "viewer");
     await add("For Alice", { [col.who]: [id.alice] });
     await add("Quiet", { [secret]: [hush] });
     await wait();
@@ -186,7 +230,12 @@ describe("watching a view", () => {
     const open = await view("Open", { filters: [{ propertyId: col.status, operator: "is", value: "open" }] } as ViewConfig);
     const done = await view("Done", { filters: [{ propertyId: col.status, operator: "is", value: "done" }] } as ViewConfig);
     for (const one of [open, done]) await watchView(one, true, alice);
-    ok(await boris.post(`/api/databases/${tasks}/import`, { csv: ["Name,Status", "One,Open", "Two,Open", "Three,Done", "Four,Open", "Five,"].join("\n"), createColumns: false }));
+    ok(
+      await boris.post(`/api/databases/${tasks}/import`, {
+        csv: ["Name,Status", "One,Open", "Two,Open", "Three,Done", "Four,Open", "Five,"].join("\n"),
+        createColumns: false,
+      }),
+    );
     await wait();
     expect((await groups(alice)).map(({ title, kind, notices }) => [title, kind, notices.map(({ items, kind }) => [kind, items])]).sort()).toEqual([
       ["Tasks", "page", [["entered", 3]]],
@@ -199,16 +248,15 @@ describe("watching a view", () => {
     await watchView(webView, true, alice);
     await add("Once", { [col.project]: [web] });
     await app.eventDelivery.idle();
-    raw().prepare("UPDATE event_deliveries SET state = 'waiting', next_at = 0, finished_at = NULL").run();
+    deliverAgain();
     await wait();
-    raw().prepare("UPDATE event_deliveries SET state = 'waiting', next_at = 0, finished_at = NULL").run();
+    deliverAgain();
     await wait();
     expect(await told(alice)).toEqual(["Once: entered"]);
   });
 
   it("by e-mail only to who wants it, and not after they stopped", async () => {
-    const smtp = { provider: "smtp", from: "Nibloft <nibloft@example.com>", smtp: { host: "127.0.0.1", port: 25, security: "none", user: "" } };
-    ok(await boris.put("/api/admin/mail", smtp));
+    await useMail();
     for (const who of [alice, carl]) await watchView(webView, true, who);
     ok(await alice.put("/api/account/email", { watched: true }));
     await add("Mailed", { [col.project]: [web] });
@@ -224,6 +272,168 @@ describe("watching a view", () => {
   });
 });
 
+describe("what brings an item into a view", () => {
+  it("who made it and when, though no cell says so", async () => {
+    const [by, at] = [await column(tasks, "By", "created_by"), await column(tasks, "Made", "created_time")];
+    const byCarl = { propertyId: by, operator: "contains", value: id.carl };
+    const views = {
+      "By Carl": filtered(byCarl),
+      "This week": filtered({ propertyId: at, operator: "within", value: "this:week" }),
+      "Open, by Carl": filtered({ propertyId: col.status, operator: "is", value: "open" }, byCarl),
+    };
+    for (const [name, config] of Object.entries(views)) await watchView(await view(name, config), true, alice);
+    const row = await add("New", {}, carl);
+    await add("By Boris");
+    await wait();
+    const names = async () => (await inbox(alice)).map(({ views }) => views!.map(({ name }) => name).sort()).sort();
+    expect(await names()).toEqual([["By Carl", "This week"], ["This week"]]);
+    await edit(row, { [col.status]: "open" }, carl);
+    await wait();
+    expect(await names()).toEqual([["By Carl", "This week"], ["Open, by Carl"], ["This week"]]);
+  });
+
+  it("not who edited it last: only a new item, or another column of the filter", async () => {
+    const by = await column(tasks, "Edited by", "last_edited_by");
+    const byCarl = { propertyId: by, operator: "contains", value: id.carl };
+    await watchView(await view("Edited by Carl", filtered(byCarl)), true, alice);
+    await watchView(await view("Open, edited by Carl", filtered(byCarl, { propertyId: col.status, operator: "is", value: "open" })), true, alice);
+    const old = await add("Old");
+    await wait();
+    ok(await carl.patch(`/api/databases/${tasks}/rows/${old}`, { title: "Old one" }));
+    await wait();
+    expect(await inbox(alice)).toEqual([]);
+    await edit(old, { [col.status]: "open" }, carl);
+    await wait();
+    expect((await inbox(alice)).map(({ views }) => views!.map(({ name }) => name))).toEqual([["Open, edited by Carl"]]);
+  });
+
+  it("not a change of the column itself: an option or a column that is deleted, or another type", async () => {
+    await importCsv("A,Open", "B,Open", "C,Open");
+    const text = await column(tasks, "Size", "text");
+    for (const title of ["A", "B", "C"]) await edit(rowId(title), { [text]: "big", [col.project]: [web] });
+    const without = (propertyId: string) => ({ propertyId, operator: "is_empty", value: null });
+    for (const propertyId of [col.status, text, col.project]) await watchView(await view(`Without ${propertyId}`, filtered(without(propertyId))), true, alice);
+    const url = (property: string, on = tasks) => `/api/databases/${on}/properties/${property}`;
+    const { properties } = ok(await boris.get(`/api/databases/${tasks}`)).database;
+    const { config } = properties.find((p: { id: string }) => p.id === col.status);
+    ok(await boris.patch(url(col.status), { config: { ...config, options: config.options.filter((option: { id: string }) => option.id !== "open") } }));
+    expect(raw().prepare("SELECT count(*) FROM pages WHERE parent_id = ? AND props ->> ? = 'open'").pluck().get(tasks, `$."${col.status}"`)).toBe(0);
+    ok(await boris.patch(url(text), { type: "number" }));
+    // The other side of the links goes with it.
+    ok(await boris.delete(url(col.items, projects)));
+    await wait();
+    expect(await told(alice)).toEqual([]);
+    // Emptied by hand it is news.
+    await edit(await add("D", { [col.status]: "done" }), { [col.status]: null });
+    await wait();
+    expect((await told(alice)).length).toBe(1);
+  });
+
+  it("is judged by who watched at the change, and by the item as it was then", async () => {
+    const open = await isOpen();
+    const notDone = await view("Not done", filtered({ propertyId: col.status, operator: "is_not", value: "done" }));
+    await watchView(open, true, alice);
+    await watchView(notDone, true, carl);
+    const row = await add("A", { [col.status]: "done" });
+    await edit(row, { [col.status]: "open" });
+    await settle();
+    await watchView(open, true, carl);
+    raw().prepare("UPDATE pages SET props = json_set(props, ?, 'done') WHERE id = ?").run(`$."${col.status}"`, row);
+    raw().exec("DELETE FROM notifications; UPDATE event_deliveries SET effects = '{}'");
+    deliverAgain();
+    await settle();
+    const lines = raw().prepare("SELECT user_id, content ->> '$.entered' FROM notifications").raw().all() as [string, string][];
+    expect(Object.fromEntries(lines)).toEqual({ [id.alice]: JSON.stringify([open]), [id.carl]: JSON.stringify([notDone]) });
+  });
+});
+
+describe("an import, counted again when it is told", () => {
+  it("only what the view shows then, and nothing if that is none", async () => {
+    await watchView(await isOpen(), true, alice);
+    await importCsv("A,Open", "B,Open", "C,Open", "D,Done");
+    await settle();
+    await edit(rowId("A"), { [col.status]: "done" });
+    await give();
+    expect(await counted(alice)).toEqual(["Tasks: 2"]);
+    // One is left: a notice of that item, though it wasn't the first.
+    await importCsv("E,Open", "F,Open", "G,Open");
+    await settle();
+    await trash("E");
+    await edit(rowId("F"), { [col.status]: "done" });
+    await give();
+    expect(await counted(alice)).toEqual(["G", "Tasks: 2"]);
+    await importCsv("H,Open", "I,Open", "J,Done");
+    await settle();
+    await trash("H", "I");
+    await importCsv("K,Open", "L,Done");
+    await settle();
+    await edit(rowId("K"), { [col.status]: "done" });
+    await give();
+    expect(await counted(alice)).toEqual(["G", "Tasks: 2"]);
+  });
+
+  it("not what was in the view before, though the import changed it", async () => {
+    await watchView(await view("Not closed", filtered({ propertyId: col.status, operator: "is_not", value: "done" })), true, alice);
+    const [stays, one, two] = [
+      await add("Stays", { [col.status]: "open" }, alice),
+      await add("One", { [col.status]: "done" }, alice),
+      await add("Two", { [col.status]: "done" }, alice),
+    ];
+    const set = raw().prepare("UPDATE pages SET props = json_set(props, ?, ?), title = title || '!' WHERE id = ?");
+    const refresh = (cells: [string, string | null][]) =>
+      recordChanges(app.db, newOperation("import", id.boris), () => {
+        for (const [row, status] of cells) set.run(`$."${col.status}"`, status, row);
+      });
+    refresh([[stays, null], [one, "open"], [two, "open"]]); // prettier-ignore
+    await settle();
+    await edit(one, { [col.status]: "done" });
+    await edit(two, { [col.status]: "done" });
+    await give();
+    expect(await inbox(alice)).toEqual([]);
+    refresh([[stays, "open"], [one, "open"], [two, "open"]]); // prettier-ignore
+    await wait();
+    expect(await counted(alice)).toEqual(["Tasks: 2"]);
+  });
+
+  it("with the rights of that moment: a project they can't read any more", async () => {
+    const { hidden, secrets, secret, hush } = await aboutHush();
+    await watchView(hidden, true, carl);
+    recordChanges(app.db, newOperation("import", id.boris), () => {
+      for (const title of ["A", "B"])
+        raw()
+          .prepare(
+            "INSERT INTO pages (id, workspace_id, parent_id, kind, title, props, position, created_at, updated_at) VALUES (?, ?, ?, 'row', ?, ?, 1, ?, ?)",
+          )
+          .run(`imported-${title}`, space, tasks, title, JSON.stringify({ [secret]: [hush] }), Date.now(), Date.now());
+    });
+    await settle();
+    expect(raw().prepare("SELECT content ->> '$.imported.items' FROM notifications WHERE user_id = ?").pluck().get(id.carl)).toBe(2);
+    ok(await boris.delete(`/api/pages/${secrets}/shares/${id.carl}`));
+    await give();
+    expect(raw().prepare("SELECT count(*) FROM notifications").pluck().get()).toBe(0);
+  });
+
+  it("not to whoever stopped meanwhile, nor through a view on a page that was taken away, before or after", async () => {
+    const open = await isOpen();
+    const { linked, takeAway } = await onSharedPage();
+    for (const one of [open, linked]) await watchView(one, true, alice);
+    await importCsv("A,Open", "B,Open");
+    await wait();
+    expect((await inbox(alice)).map(({ items, views }) => [views![0]!.name, items]).sort()).toEqual([
+      ["Open", 2],
+      ["Private name", 2],
+    ]);
+    await importCsv("C,Open", "D,Open");
+    await settle();
+    await watchView(open, false, alice);
+    await takeAway();
+    await give();
+    // The old notice of the view they can still open stays; the other isn't shown nor counted.
+    expect([(await inbox(alice)).map(({ views }) => views![0]!.name), ok(await alice.get("/api/notices/count")).unread]).toEqual([["Open"], 1]);
+    expect(raw().prepare("SELECT count(*) FROM notifications").pluck().get()).toBe(2);
+  });
+});
+
 describe("which views can be watched", () => {
   it("not one that asks for “this page”, nor one that isn't there or can't be opened: these are answered alike", async () => {
     const page = ok(await boris.post("/api/pages", { workspaceId: space, title: "Board" })).page.id as string;
@@ -235,14 +445,37 @@ describe("which views can be watched", () => {
     // The page it lies on is taken away.
     const outsider = await inviteUser(app, boris, { name: "Dora", email: "dora@example.com", password: "password-dora", locale: "en" });
     await share(tasks, await outsider.id(), "viewer");
-    const [hidden, unknown] = [await outsider.put(`/api/views/${linked}/watch`, { watching: true }), await outsider.put("/api/views/nothing/watch", { watching: true })];
+    const [hidden, unknown] = [
+      await outsider.put(`/api/views/${linked}/watch`, { watching: true }),
+      await outsider.put("/api/views/nothing/watch", { watching: true }),
+    ];
     expect([hidden.statusCode, hidden.json()]).toEqual([404, unknown.json()]);
     expect(unknown.statusCode).toBe(404);
     expect(await watchView(webView, true, outsider)).toHaveLength(1);
     const stranger = await inviteUser(app, boris, { name: "Eve", email: "eve@example.com", password: "password-eve", locale: "en" });
     expect((await stranger.put(`/api/views/${webView}/watch`, { watching: true })).statusCode).toBe(404);
     // To stop asks no right, and says nothing.
-    expect(ok(await stranger.put(`/api/views/${webView}/watch`, { watching: false }))).toEqual(ok(await stranger.put("/api/views/nothing/watch", { watching: false })));
+    expect(ok(await stranger.put(`/api/views/${webView}/watch`, { watching: false }))).toEqual(
+      ok(await stranger.put("/api/views/nothing/watch", { watching: false })),
+    );
+  });
+
+  it("not the section of a layout, nor a view whose block is gone: answered like one that isn't there, and told of to nobody", async () => {
+    const missing = await alice.put("/api/views/nothing/watch", { watching: true });
+    await watchView(webView, true, alice);
+    const states = [
+      `owner_page_id = '${tasks}', owner_block_id = 'section', orphaned_at = NULL`,
+      "owner_page_id = NULL, owner_block_id = NULL, orphaned_at = 1",
+    ];
+    for (const state of states) {
+      raw().exec(`UPDATE database_views SET ${state} WHERE id = '${webView}'`);
+      const answer = await alice.put(`/api/views/${webView}/watch`, { watching: true });
+      expect([answer.statusCode, answer.body]).toEqual([404, missing.body]);
+      expect(ok(await alice.get("/api/account/watched-views")).views).toEqual([]);
+      await add("Told to nobody", { [col.project]: [web] });
+    }
+    await wait();
+    expect(await inbox(alice)).toEqual([]);
   });
 
   it("the database says which ones its reader watches, also when it is asked again", async () => {
@@ -258,7 +491,11 @@ describe("which views can be watched", () => {
 
   it("a view that begins to ask for “this page” tells nothing, and one that is changed is followed as it is then", async () => {
     await watchView(webView, true, alice);
-    ok(await boris.patch(`/api/databases/${tasks}/views/${webView}`, { config: { filters: [{ propertyId: col.project, operator: "contains", rowIds: [other] }] } }));
+    ok(
+      await boris.patch(`/api/databases/${tasks}/views/${webView}`, {
+        config: { filters: [{ propertyId: col.project, operator: "contains", rowIds: [other] }] },
+      }),
+    );
     await add("Web item", { [col.project]: [web] });
     await add("App item", { [col.project]: [other] });
     await wait();
@@ -277,9 +514,29 @@ describe("who may know", () => {
     await leave(id.alice);
     await add("After", { [col.project]: [web] });
     await wait();
-    expect([await groups(alice), ok(await alice.get("/api/notices/count")).unread, ok(await alice.get("/api/account/watched-views")).views]).toEqual([[], 0, []]);
+    expect([await groups(alice), ok(await alice.get("/api/notices/count")).unread, ok(await alice.get("/api/account/watched-views")).views]).toEqual([
+      [],
+      0,
+      [],
+    ]);
     expect((await told(carl)).length).toBe(3);
     expect(raw().prepare("SELECT count(*) FROM notifications WHERE user_id = ?").pluck().get(id.alice)).toBe(1);
+  });
+
+  it("what waits is not told once they can't read the project it is about, or their account is disabled", async () => {
+    const { hidden, secrets, secret, hush } = await aboutHush();
+    for (const who of [alice, carl]) await watchView(await isOpen(), true, who);
+    await watchView(hidden, true, carl);
+    await add("About a secret", { [secret]: [hush] });
+    await add("Open one", { [col.status]: "open" });
+    await settle();
+    expect(raw().prepare("SELECT count(*) FROM notifications").pluck().get()).toBe(3);
+    ok(await boris.delete(`/api/pages/${secrets}/shares/${id.carl}`));
+    const disable = raw().prepare("UPDATE users SET disabled = ? WHERE id = ?");
+    disable.run(1, id.alice);
+    await give();
+    disable.run(0, id.alice);
+    expect([await told(alice), await told(carl)]).toEqual([[], ["Open one: entered"]]);
   });
 
   it("with only a part of the database there are no views: neither the items one can read nor the others are told through one", async () => {
@@ -303,14 +560,12 @@ describe("who may know", () => {
   });
 
   it("a view on a page that was taken away is not named and tells nothing", async () => {
-    const owner = { pageId: ok(await boris.post("/api/pages", { workspaceId: await privately(), title: "Mine" })).page.id as string, blockId: "block" };
-    const linked = await view("Private name", {}, { owner });
-    await share(owner.pageId, id.alice, "viewer");
+    const { linked, takeAway } = await onSharedPage();
     await watchView(linked, true, alice);
     await add("One");
     await wait();
     expect(await told(alice)).toEqual(["One: entered"]);
-    ok(await boris.delete(`/api/pages/${owner.pageId}/shares/${id.alice}`));
+    await takeAway();
     await add("Two");
     await wait();
     expect(await groups(alice)).toEqual([]);
@@ -319,7 +574,8 @@ describe("who may know", () => {
 });
 
 describe("adding people to those who watch", () => {
-  const people = async (page: string, by: Client) => ok<{ people: AddableWatcher[] }>(await by.get(`/api/pages/${page}/watch/people`)).people.map(({ name }) => name);
+  const people = async (page: string, by: Client) =>
+    ok<{ people: AddableWatcher[] }>(await by.get(`/api/pages/${page}/watch/people`)).people.map(({ name }) => name);
   const addTo = (page: string, userIds: string[], by: Client) => by.post(`/api/pages/${page}/watch/people`, { userIds });
 
   it("they are told once who did it, and can stop; whoever watches already isn't told", async () => {
@@ -381,5 +637,38 @@ describe("adding people to those who watch", () => {
     ok(await boris.delete(`/api/pages/${page}/shares/${id.alice}`));
     await wait();
     expect([await inbox(alice), ok(await boris.get(`/api/pages/${page}/watch`)).people]).toEqual([[], []]);
+  });
+
+  it("neither offers nor accepts whom the one who adds doesn't know, though they can read it, nor a disabled account", async () => {
+    const row = await add("Item");
+    const guest = await inviteUser(app, boris, { name: "Gina", email: "gina@example.com", password: "password-gina", locale: "en" });
+    raw()
+      .prepare("UPDATE users SET role = 'guest' WHERE id = ?")
+      .run(await guest.id());
+    await share(row, await guest.id(), "commenter");
+    expect(await people(row, guest)).not.toContain("Alice");
+    const [unknown, nobody] = [await addTo(row, [id.alice], guest), await addTo(row, ["nobody"], guest)];
+    expect([unknown.statusCode, unknown.body]).toEqual([400, nobody.body]);
+    raw().prepare("UPDATE users SET disabled = 1 WHERE id = ?").run(id.carl);
+    expect(await people(row, alice)).not.toContain("Carl");
+    expect((await addTo(row, [id.carl], alice)).json().error).toBe("not_addable");
+  });
+
+  it("no e-mail to whoever stopped, also when the notice was there already", async () => {
+    await useMail();
+    ok(await alice.put("/api/account/email", { watched: true }));
+    const open = await isOpen();
+    await watchView(open, true, alice);
+    const row = await add("Added");
+    ok(await addTo(row, [id.alice], carl));
+    await add("Entered", { [col.status]: "open" });
+    await wait();
+    expect(mails.length).toBe(2);
+    await watchView(open, false, alice);
+    ok(await alice.put(`/api/pages/${row}/watch`, { watching: false }));
+    raw().exec("UPDATE event_deliveries SET effects = '{}'");
+    deliverAgain("WHERE event_id IN (SELECT id FROM events WHERE kind = 'notice.given')");
+    await settle();
+    expect(mails.length).toBe(2);
   });
 });

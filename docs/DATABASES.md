@@ -191,8 +191,9 @@ the person responsible and the due date. The columns can have any name.
   notification; your own never tell you anything.
 - **Watching a view.** The bell beside the names of the views watches the one that is open. You are told when an item comes into it:
   a new one that fits its filter, or one that is changed so that it fits. One that was in it already tells you nothing, nor does
-  one that fits only because time passes or because another item changed. An import tells you once how many came in. A view that
-  asks for "this page" can't be watched. **My account > Notifications** lists the views you watch.
+  one that fits only because time passes, because another item changed or because of who edited it last, nor when an option or a
+  column is deleted. An import tells you once how many of its items are in the view by then. A view that asks for "this page"
+  can't be watched. **My account > Notifications** lists the views you watch.
 - **Adding others.** If you may comment on a page or item, its bell lets you add people you know who can read it. They are told
   once that you did, and can stop at any time. Somebody who had stopped watches again when they are added.
 - **By itself** you watch the items that you create, are assigned to, comment on or are mentioned in. **My account >

@@ -1216,7 +1216,9 @@ database gets a notice for each item instead: the number would tell of items the
 
 **Watching a view** (`view-watching.ts`). The question looks up the watched views of the database (one query for each operation) and
 asks of a changed row only whether a column changed that a filter reads, through formulas, rollups and `$blocked` too
-(`storedInputs`, `blockedInputs`). It keeps those columns with the event. The delivery works out for each watcher, with their
+(`storedInputs`, `blockedInputs`). A cell that changed with its column (`labels.by`: an option or the column was deleted, or got
+another type) doesn't count: one act on a column is no news of each item that had it. It keeps those columns with the event; who
+made or last edited the row, and when, is no cell and is read from the page. The delivery works out for each watcher, with their
 rights and as "me", whether the view shows the row as it was after the change and whether it did before (the change undone).
 Only "not before, but now" is told; a new row, or one moved from another database, was not there before. At the giving the view has
 to show the row still. All of it goes through `viewFor`: whoever can open the database, and of a linked view the page it lies on.
@@ -1225,8 +1227,10 @@ no views of it today, so nothing is told or named through one, not even of items
 place; then `viewsEntered` also has to take what `forPerson` cut from the change that brought a row to them as "not before".
 
 *Not told:* what comes in because time passes, or because another row changed (a rollup, the title of a linked page, a blocker
-that is closed or opened again), an item that is restored, and a change of the view's filter. *An import* is one line for each
-view, counted as its rows are delivered; a single one becomes a notice of that item.
+that is closed or opened again), an item that is restored, and a change of the view's filter. Nor what an edit brings into a view
+only because of who edited it last, or when: how that was before isn't recorded. *An import* is one line for each view, counted as
+its rows are delivered, and once more when it is given (`broughtInto`): those that the view shows then with the watcher's rights, and
+didn't show before the import. A single one becomes a notice of that item; if none is left, nothing is told.
 
 **Adding others** needs the role commenter. Offered and accepted are only people whom the one who adds knows and who can read the
 page then (`addableWatchers`); anybody else is refused alike (`not_addable`), whether they exist or not. Whoever watches already
