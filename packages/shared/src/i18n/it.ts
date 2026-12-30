@@ -3440,6 +3440,7 @@ export const it: Catalogue = {
   "mobileView.conflict": "La stessa impostazione della vista è cambiata sul server.",
   "mobileView.changedMeanwhile": "Nel frattempo la vista è stata modificata altrove, quindi la tua modifica non è stata salvata. Guarda la vista com’è ora, poi riprova.",
   "mobileView.chooseVersion": "«Usa la mia versione» sostituisce l’altra versione per tutti. «Carica l’altra versione» la mostra qui al posto delle tue modifiche.",
+  "mobileView.otherVersion": "{setting} nell’altra versione: {value}",
   "mobileView.useMine": "Usa la mia versione",
   "mobileView.loadTheirs": "Carica l’altra versione",
   "mobileView.unavailable": "Al momento le viste non possono essere modificate qui: la pagina è bloccata o non hai più il permesso.",

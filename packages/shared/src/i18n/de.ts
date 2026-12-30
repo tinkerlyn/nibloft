@@ -3448,6 +3448,7 @@ export const de: Catalogue = {
   "mobileView.conflict": "Dieselbe Ansichtseinstellung wurde auf dem Server geändert.",
   "mobileView.changedMeanwhile": "Die Ansicht wurde inzwischen anderswo geändert, deshalb wurde deine Änderung nicht gespeichert. Sieh dir die Ansicht an, wie sie jetzt ist, und versuche es dann noch einmal.",
   "mobileView.chooseVersion": "„Meine Fassung verwenden“ ersetzt die andere Fassung für alle. „Andere Fassung laden“ zeigt sie hier anstelle deiner Änderungen.",
+  "mobileView.otherVersion": "{setting} in der anderen Fassung: {value}",
   "mobileView.useMine": "Meine Fassung verwenden",
   "mobileView.loadTheirs": "Andere Fassung laden",
   "mobileView.unavailable": "Die Ansichten können hier gerade nicht geändert werden: Die Seite ist gesperrt, oder du hast keine Berechtigung mehr.",

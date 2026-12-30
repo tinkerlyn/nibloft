@@ -3407,6 +3407,7 @@ export const en = {
   "mobileView.conflict": "The same view setting changed on the server.",
   "mobileView.changedMeanwhile": "The view was changed elsewhere in the meantime, so your change wasn’t saved. Look at the view as it is now, then try again.",
   "mobileView.chooseVersion": "“Use mine” replaces the other version for everybody. “Load theirs” shows it here instead of your changes.",
+  "mobileView.otherVersion": "{setting} in the other version: {value}",
   "mobileView.useMine": "Use mine",
   "mobileView.loadTheirs": "Load theirs",
   "mobileView.unavailable": "The views can’t be changed here at the moment: the page is locked, or you no longer have permission.",

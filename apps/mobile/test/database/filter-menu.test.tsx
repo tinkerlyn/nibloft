@@ -697,6 +697,9 @@ const answer = async (text: string) => {
   ]);
   await act(async () => buttons!.find((button) => button.text === text)!.onPress?.());
 };
+/** What the open question says of the other version. */
+const asked = () => native.alert.mock.lastCall![1]!.split("\n\n");
+const other = (setting: string, value: string) => [t("mobileView.otherVersion", { setting, value }), t("mobileView.chooseVersion")];
 const addSort = async (name: string) => {
   await press(t("sort.add"));
   await press(name);
@@ -719,6 +722,7 @@ it("asks which sorting to keep when another was saved meanwhile, again when it c
   await s.arrives(viewWith({ sorts: [by("due")] }));
   await press(t("common.save"));
   await until(() => expect(native.alert).toHaveBeenCalledOnce());
+  expect(asked()).toEqual(other("Sort", "Due (Ascending)"));
   // Cancel keeps the sheet and what was chosen.
   await answer(t("common.cancel"));
   expect(sorting()).toEqual(["Priority"]);
@@ -727,6 +731,7 @@ it("asks which sorting to keep when another was saved meanwhile, again when it c
   await s.arrives(viewWith({ sorts: [by("due", "desc")] }));
   await answer(t("mobileView.useMine"));
   await until(() => expect(native.alert).toHaveBeenCalledTimes(3));
+  expect(asked()).toEqual(other("Sort", "Due (Descending)"));
   expect(s.close).not.toHaveBeenCalled();
   await answer(t("mobileView.useMine"));
   await until(() => expect(s.close).toHaveBeenCalled());
@@ -751,20 +756,22 @@ it("loads the other sorting into the sheet, from where it can be changed and sav
 it.each([
   [
     "filter",
-    { simpleFilters: [is("s3")] },
+    { filters: [{ propertyId: "gone", operator: "is_empty" }], simpleFilters: [is("s3")] },
+    ["Filter", "2 rules (Unavailable property, Related)"],
     async () => (await addFilter("Related"), await press(t("filter.value")), await press("Sprint 1"), await press(t("common.back"))),
   ],
-  ["group", { groupBy: "due" }, () => choose(t("view.groupBy"), "Priority")],
+  ["group", { groupBy: "due" }, ["Group by", "Due"], () => choose(t("view.groupBy"), "Priority")],
   [
     "columns",
-    { columns: [{ propertyId: "title" }, { propertyId: "due" }] },
+    { columns: [{ propertyId: "title" }, { propertyId: "due", hidden: true }] },
+    ["Columns", "3 / 4"],
     async () =>
       press(
         [...native.elements.values()].findLast(({ props }) => props.accessibilityLabel === t("view.shown") || childText(props.children) === t("view.shown"))!
           .props.accessibilityLabel ?? t("view.shown"),
       ),
   ],
-] as const)("settles a conflict in the settings for %s too, and leaves other settings alone", async (section, theirs, change) => {
+] as const)("settles a conflict in the settings for %s too, and leaves other settings alone", async (section, theirs, [setting, value], change) => {
   const s = await menu({
     properties: [relation, { ...priority, type: "select", config: { options: [] } }, { ...due, type: "select", config: { options: [] } }],
     section,
@@ -775,6 +782,7 @@ it.each([
   await s.arrives(viewWith({ ...(theirs as DatabaseViewInfo["config"]), sorts: [by("due")] }));
   await press(t("common.save"));
   await until(() => expect(native.alert).toHaveBeenCalledOnce());
+  expect(asked()).toEqual(other(setting, value));
   await answer(t("mobileView.useMine"));
   await until(() => expect(s.close).toHaveBeenCalled());
   expect((await s.sent())!.command.payload).not.toHaveProperty("config.sorts");

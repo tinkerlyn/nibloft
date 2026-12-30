@@ -4,6 +4,7 @@ import { afterEach, expect, it } from "vitest";
 import { describeNotSent } from "../../src/sidebar/notSent";
 import { viewField } from "../../src/database/view-config/command";
 import { tIn } from "../../src/reuse/i18n";
+import { inviteUser } from "../../../server/test/helpers.ts";
 import { fixture, follow, ok } from "../sync/cell-edit-fixture.mjs";
 
 const cleanup = [];
@@ -112,6 +113,51 @@ it("says that the column is gone when it was deleted before the choice", async (
   const [now] = await w.page();
   expect(now.shown).toMatchObject({ canRetry: false, message: t("mobileProperty.deleted") });
   expect(await w.engine.discardNotSent(now.record.command.id)).toBe(true);
+}, 60_000);
+
+// The iPad forgets what it knew of a space it lost, also the column as it was before my change: what somebody else added
+// can't be told from what I took away.
+it("keeps an option somebody else added, and the items that have it, when access was lost and given back before the choice", async () => {
+  const f = await fixture(cleanup);
+  const { browser } = f;
+  const member = await inviteUser(f.instance.app, browser, { name: "Member", email: "member@example.test", password: "member-password" });
+  const workspaceId = ok(await browser.post("/api/workspaces", { name: "Team" })).workspace.id;
+  const members = `/api/workspaces/${workspaceId}/members`;
+  const userId = await member.id();
+  ok(await browser.put(members, { userId, role: "editor" }));
+  const { database } = ok(await browser.post("/api/databases", { workspaceId, parentId: null, title: "Tasks" }));
+  const db = "/api/databases/" + database.id;
+  const [a, b, c] = ["a", "b", "c"].map((id) => ({ id, name: id.toUpperCase(), color: "gray" }));
+  const { property: stage } = ok(await browser.post(db + "/properties", { type: "select", name: "Stage", config: { options: [a, b] } }));
+  const { engine, model } = await f.open(await f.connect(member.cookie));
+  const selection = { databaseId: database.id };
+  await engine.sync();
+  await follow(model, selection);
+
+  f.instance.setOffline(true);
+  const expected = (await model.readColumns(selection)).properties.find(({ id }) => id === stage.id);
+  await model.changeProperty(selection, { kind: "update", expected, config: { options: [{ ...a, name: "Mine" }, b] } });
+  f.instance.setOffline(false);
+  ok(await browser.patch(`${db}/properties/${stage.id}`, { config: { options: [a, b, c] } }));
+  const { row } = ok(await browser.post(db + "/rows", { title: "Has C", values: { [stage.id]: "c" } }));
+  await engine.sync();
+  expect((await engine.readNotSent())[0].values.property.base).toBeDefined();
+
+  ok(await browser.delete(`${members}/${userId}`));
+  await engine.sync();
+  ok(await browser.put(members, { userId, role: "editor" }));
+  await engine.sync();
+  const [held] = await engine.readNotSent();
+  expect(held.values.property?.base).toBeUndefined();
+  const error = await model.replacePropertyFailure(held).catch((error) => error);
+  expect(error).toMatchObject({ label: "mobileProperty.changedAgain" });
+  await model.replacePropertyFailure(error.record);
+  await engine.sync();
+
+  expect(await engine.readNotSent()).toEqual([]);
+  const { properties } = ok(await browser.get(db)).database;
+  expect(properties.find(({ id }) => id === stage.id).config.options.map(({ name }) => name)).toEqual(["Mine", "B", "C"]);
+  expect(ok(await browser.post(db + "/query", {})).rows.find(({ id }) => id === row.id).values[stage.id]).toBe("c");
 }, 60_000);
 
 /** The sheet for the sorting is open since before the browser saved: it saves against what it showed when it was opened. */

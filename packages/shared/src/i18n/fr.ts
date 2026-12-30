@@ -3444,6 +3444,7 @@ export const fr: Messages = {
   "mobileView.conflict": "Le même réglage de la vue a changé sur le serveur.",
   "mobileView.changedMeanwhile": "La vue a été modifiée ailleurs entre-temps, votre modification n’a donc pas été enregistrée. Regardez la vue telle qu’elle est maintenant, puis réessayez.",
   "mobileView.chooseVersion": "« Utiliser ma version » remplace l’autre version pour tout le monde. « Charger l’autre version » l’affiche ici à la place de vos modifications.",
+  "mobileView.otherVersion": "{setting} dans l’autre version : {value}",
   "mobileView.useMine": "Utiliser ma version",
   "mobileView.loadTheirs": "Charger l’autre version",
   "mobileView.unavailable": "Les vues ne peuvent pas être modifiées ici pour le moment : la page est verrouillée ou vous n’avez plus l’autorisation.",
