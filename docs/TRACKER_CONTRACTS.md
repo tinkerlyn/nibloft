@@ -806,13 +806,19 @@ first, for the browser and API tokens. It isn't open to devices yet: C6.2 opens 
   full. Ids are hashes, and a cursor is the time and the id of the last entry that was **sent**: a number of the record
   would tell how much happened in between. `unrecorded` (the first line is gone, or there never was one) is told only to
   who may see all of the past.
+- *No limit to what is read for one answer.* A page that ended early would say that there is something the reader isn't sent,
+  and one that said "nothing more" would leave out what they may see. After every 1,000 lines others get their answers, and
+  the reader's access is asked for anew. 50,000 lines that aren't for a reader take half a
+  second to a second, and nobody else waits longer than about 0.1 s.
 - *Numbers the server gives* (`unique_id`) are left out for everybody: they'd name the key in the former project.
 - *Who did it.* `person` is responsible, `via` carried it out. The name of an automation goes to editors of its database, that
-  of a button to who is sent its column; those of tokens and plugins to everybody, as in the versions of a page.
+  of a button to who is sent its column; those of tokens and plugins to everybody, as in the versions of a page. For C28.6:
+  the name of a token only for its owner and for who has a role on the whole database, here and in the versions together.
 - *Sentences* are made by `activityLine` (`@nibloft/shared/activity`), from the kind, the source and the cells, for every app.
   It gives keys of texts, not texts. **A new kind or source needs its sentence there**, and a line in the test beside it.
 - *Live.* No event of its own: the web asks again when the row, a comment on it or the reader's rights change, and only
   while the list is on the screen. Edits of the text show when it asks the next time.
+- *Not on paper.* No way of printing an item prints its activity, nor the name of a tab that has nothing else.
 - *What it can't say.* There is no source for templates, so a row made from one reads as made by the person. A CSV import reads like
   any other.
 

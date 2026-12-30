@@ -143,6 +143,8 @@ function changeOf({ change, column, type }: ActivityCell) {
   if (column === "deleted") return change.type === "some" ? "ColumnGone" : "ColumnDeleted";
   if (change.type === "some") return column === "type" ? "TypeOnly" : "Some";
   if (column === "option") return "OptionDeleted";
+  // Nobody took these out by hand: the new type has no room for them.
+  if (change.type === "list" && column === "type") return change.added.length ? "Type" : "TypeLost";
   if (change.type === "list") return !change.removed.length ? "Added" : !change.added.length ? "Removed" : "Replaced";
   const { before, after } = change;
   if (column === "type") return after.length ? (before.length ? "Type" : "TypeOnly") : "TypeLost";

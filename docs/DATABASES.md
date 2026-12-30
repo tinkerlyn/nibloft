@@ -272,7 +272,7 @@ locked.
 
 The address of a page says which tab is open, so a link you copy opens it. Otherwise the page opens on the tab you last chose
 in that database, in this browser. A link to a comment, a to-do or a place in the text opens the tab with the text. Printing puts
-all tabs on paper, one after the other.
+all tabs on paper, one after the other, without the activity.
 
 On the page, a line such as "2 hidden properties · show" opens what is hidden, for this visit. When the value that
 decides changes, the page follows at once, also when somebody else changes it. A field that you are editing stays until
@@ -323,7 +323,7 @@ opens the others. *All*, *Changes* and *Comments* choose what is listed.
 - Changes are on record since version 0.5.0. For older items the list says at the end that there is no
   record of what happened before; their comments and versions of the text are there. If your space keeps
   history for a limited time, older entries go as well.
-- Public pages never show it. The iPad app doesn't yet.
+- It isn't printed with the item. Public pages never show it. The iPad app doesn't yet.
 
 ## Options for some projects only
 

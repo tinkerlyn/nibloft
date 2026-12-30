@@ -234,6 +234,58 @@ describe("a column that changes", () => {
   });
 });
 
+/** Every type whose values become others, with a value, and how that value reads. The types of one line keep each other's values as they are. */
+const KEPT_ALIKE = [
+  ["text", "url", "email", "phone"],
+  ["number", "currency", "percent"],
+  ["select", "status"],
+];
+const VALUES: Record<string, [value: unknown, said: string, config?: object]> = {
+  text: ["12", "12"],
+  url: ["https://example.test", "https://example.test"],
+  email: ["ada@example.test", "ada@example.test"],
+  phone: ["+36 1", "+36 1"],
+  number: [12, "12"],
+  currency: [12, "12"],
+  percent: [12, "12"],
+  date: [{ start: "2026-12-01", end: null }, "2026-12-01"],
+  select: ["red", "Red", options("Red")],
+  status: ["red", "Red", options("Red")],
+  multi_select: [["red", "blue"], "Red, Blue", options("Red", "Blue")],
+  checkbox: [true, "ticked"],
+  person: [[], "Ada"],
+};
+/** How a value reads that the server stored under the new type. Null: there is none. */
+const reads = (value: unknown, names: Map<string, string>): string | null => {
+  if (value === null || value === undefined) return null;
+  if (Array.isArray(value)) return value.map((one) => reads(one, names)).join(", ") || null;
+  if (typeof value === "boolean") return value ? "ticked" : "not ticked";
+  if (typeof value === "object") return (value as { start: string }).start;
+  return names.get(String(value)) ?? String(value);
+};
+
+describe("a column of another type", () => {
+  it.each(Object.keys(VALUES))("from %s: says what it was and what became of it, and never that somebody took it out", async (from) => {
+    const [value, said, config = {}] = VALUES[from]!;
+    let lost = 0;
+    for (const to of Object.keys(VALUES)) {
+      if (to === from) continue;
+      const { id } = await addColumn("Column", from, config);
+      const row = await add("A", { [id]: from === "person" ? [adaId] : value });
+      const lines = await added(row, async () => ok(await boris.patch(url(`/properties/${id}`), { type: to })));
+      const props = JSON.parse(raw().prepare("SELECT props FROM pages WHERE id = ?").pluck().get(row) as string) as Record<string, unknown>;
+      const names = raw().prepare("SELECT config FROM database_properties WHERE id = ?").pluck().get(id) as string;
+      const after = reads(props[id], new Map(((JSON.parse(names).options ?? []) as { id: string; name: string }[]).map((option) => [option.id, option.name])));
+      if (after === null) lost++;
+      if (KEPT_ALIKE.some((alike) => alike.includes(from) && alike.includes(to))) expect(lines, to).toEqual([]);
+      else if (after === null) expect(lines, to).toEqual([`Boris changed the type of Column, which emptied it (was ${said})`]);
+      else expect(lines, to).toEqual([`Boris changed the type of Column: ${said} became ${after}`]);
+      ok(await boris.delete(url(`/properties/${id}`)));
+    }
+    expect(lost).toBeGreaterThan(0);
+  });
+});
+
 describe("an item", () => {
   it("made, put in the trash and restored", async () => {
     const row = await add("A");

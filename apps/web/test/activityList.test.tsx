@@ -67,12 +67,12 @@ afterEach(async () => {
   client.clear();
 });
 const settle = () => act(() => new Promise((done) => setTimeout(done, 20)));
-const draw = async (whole: boolean) => {
+const draw = async (whole: boolean, waits = false) => {
   await act(async () =>
     root.render(
       <QueryClientProvider client={client}>
         <MemoryRouter>
-          <Activity pageId="row" databaseId="db" whole={whole} />
+          <Activity pageId="row" databaseId="db" whole={whole} waits={waits} />
         </MemoryRouter>
       </QueryClientProvider>,
     ),
@@ -108,6 +108,22 @@ it("asks for nothing before its place is about to be seen, then shows the newest
   await press("Show more");
   expect([lines().length, asked.length, has("Show more"), has("Show older")]).toEqual([7, 1, false, false]);
   expect(shown.all().filter((node) => node.tagName === "INPUT")).toHaveLength(3);
+});
+
+it("doesn't look where it stands before the text is there, which moves it down", async () => {
+  answer.of = () => page(1, 1);
+  await draw(false, true);
+  expect([seen.length, asked, has("Activity")]).toEqual([0, [], true]);
+  await draw(false);
+  expect([seen.length, asked]).toEqual([1, []]);
+  await look();
+  expect(asked).toHaveLength(1);
+});
+
+it("isn't printed", async () => {
+  answer.of = () => page(1, 1);
+  await draw(true);
+  expect(propsOf(shown.having("data-activity")[0]!).className).toMatch(/(^| )print:hidden( |$)/);
 });
 
 it("shows all it has in a tab of its own, older ones when asked, and what isn't on record at the end alone", async () => {

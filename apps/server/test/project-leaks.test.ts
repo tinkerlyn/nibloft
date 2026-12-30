@@ -13,12 +13,14 @@ import { arrangePage } from "@nibloft/shared/page-arrangement";
 import { eq } from "drizzle-orm";
 import fastify, { type FastifyInstance, type LightMyRequestResponse } from "fastify";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { listActivity } from "../src/activity.js";
 import { timeOrderedId } from "../src/audit.js";
 import { mobileGeneration } from "../src/mobile/commands/generation.js";
 import { listProperties } from "../src/databases.js";
 import { pages } from "../src/db/schema.js";
 import { linkWrites } from "../src/link-writes.js";
 import { getPageRole } from "../src/permissions.js";
+import { told } from "./activity-text.js";
 import { Client, makeApp, usePartialDatabases } from "./helpers.js";
 import { collect, deviceDatabase, responsePage } from "./mobile-database-fixture.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
@@ -1125,6 +1127,113 @@ describe.each([
       for (const account of partial)
         expect((await list(account, page.alone)).entries[0], account).toMatchObject({ cells: [{ propertyId: column.area, change: { type: "some" } }] });
       await write(page.alone, { [column.area]: "used", [column.sprint]: [page.sprint], [column.blockedBy]: [page.plain, page.inB, page.two] });
+    });
+
+    const make = async (title: string, project: string) =>
+      ok(await tracker.client.O.post(`/api/databases/${tracker.page.items}/rows`, { title, values: { [tracker.column.project]: [project] } })).row.id as string;
+    /** What comes next has a later moment. */
+    const later = () => new Promise((done) => setTimeout(done, 5));
+
+    it("says of the operation with which the item came only that it came: not its old title, nor the other cells", async () => {
+      const { page, column, client } = tracker;
+      const id = await make(`${SECRET} old name`, page.b);
+      await later();
+      const values = { [column.estimate]: 42, [column.project]: [page.a] };
+      ok(await client.O.patch(`/api/databases/${page.items}/rows/${id}`, { title: "Clean", values }));
+      expect((await list("O", id)).entries.map(told)[0]).toContain(`${SECRET} old name`);
+      for (const account of ["G", "E", "V", "H"] as const)
+        expect((await list(account, id)).entries.map(told), account).toEqual([expect.stringMatching(/ added Project A to Project$/)]);
+      await remove(id);
+    });
+
+    it("has nobody's edits of the text that may be from before the item came", async () => {
+      const { page, column, ids } = tracker;
+      const id = await make("Text", page.b);
+      const sqlite = app.db.$client;
+      const version = (at: number, who: string) =>
+        sqlite
+          .prepare("INSERT INTO page_snapshots (id, page_id, title, content, created_at, authors) VALUES (?, ?, 'x', '{}', ?, ?)")
+          .run(randomUUID(), id, at, JSON.stringify([who]));
+      const editors = async () => (await list("E", id)).entries.flatMap((entry) => (entry.type === "text" ? [entry.person?.id] : []));
+      sqlite.prepare("DELETE FROM page_snapshots WHERE page_id = ?").run(id);
+      version(Date.now() - 5000, ids.S);
+      await later();
+      await write(id, { [column.project]: [page.a] });
+      await later();
+      // Whose edits it has began before.
+      version(Date.now(), ids.T);
+      expect(await editors()).toEqual([]);
+      version(Date.now() + 5, ids.O);
+      expect(await editors()).toEqual([ids.O]);
+      await remove(id);
+    });
+
+    it("doesn't say that an item they couldn't open was linked, once it is deleted", async () => {
+      const { page, column, client } = tracker;
+      const [id, gone] = [await make("Gone", page.a), await make(`${SECRET} gone`, page.b)];
+      await write(id, { [column.blockedBy]: [gone] });
+      ok(await client.O.delete(`/api/pages/${gone}`));
+      expect((await list("O", id)).entries.map(told).join()).toContain("a deleted item");
+      for (const account of ["G", "E", "V", "H"] as const)
+        expect((await list(account, id)).entries.map(told), account).toEqual([expect.stringMatching(/ created this item$/)]);
+      await remove(id);
+      ok(await client.O.delete(`/api/pages/${gone}/permanent`));
+    });
+
+    it("names an automation to those who may see it, and nobody a number the item had in another project", async () => {
+      const { page, column, client } = tracker;
+      const id = await make("Automated", page.a);
+      const rule = {
+        name: `${SECRET} rule`,
+        trigger: { type: "property_changed", propertyId: column.estimate },
+        steps: [{ type: "update_row", values: { [column.area]: "everywhere" } }],
+      };
+      const { automation } = ok(await client.O.post(`/api/databases/${page.items}/automations`, rule));
+      await write(id, { [column.estimate]: 9 });
+      await app.automations.idle();
+      expect((await list("O", id)).entries.map(told)[0]).toMatch(new RegExp(`^Automation “${SECRET} rule” `));
+      // T reads the whole database, and edits nothing in it.
+      for (const account of ["T", "G", "E", "V", "H"] as const) {
+        const { entries } = await list(account, id);
+        expect(told(entries[0]!), account).toMatch(/^An automation /);
+        expect(JSON.stringify(entries), account).not.toContain(SECRET);
+      }
+      ok(await client.O.delete(`/api/automations/${automation.id}`));
+
+      const moved = await make("Numbered", page.b);
+      await later();
+      await write(moved, { [column.project]: [page.a] });
+      expect(app.db.$client.prepare("SELECT count(*) FROM row_changes WHERE row_id = ? AND cells LIKE ?").pluck().get(moved, `%${column.id}%`)).toBeGreaterThan(0);
+      for (const account of ["O", "G", "E", "V", "H"] as const) expect(JSON.stringify(await list(account, moved)), account).not.toContain(column.id);
+      for (const one of [id, moved]) await remove(one);
+    });
+
+    it("lets others go first while it looks through many lines that aren't for them, and asks for their access again then", async () => {
+      const { page, column, ids } = tracker;
+      const id = await make("Many", page.a);
+      const line = app.db.$client.prepare(
+        "INSERT INTO row_changes (row_id, database_id, at, operation, depth, kind, source, actor_id, cells) SELECT row_id, database_id, ?, randomblob(16), 0, 1, source, actor_id, ? FROM row_changes WHERE row_id = ? LIMIT 1",
+      );
+      const start = Date.now() + 1000;
+      const hidden = JSON.stringify({ [column.ofB]: [null, SECRET, { column: `${SECRET} column of B` }] });
+      app.db.$client.transaction(() => {
+        for (let i = 0; i < 3500; i++) line.run(start + i, hidden, id);
+      })();
+      let others = 0;
+      let done = false;
+      const count = () => void (done || (others++, setImmediate(count)));
+      setImmediate(count);
+      // All of it is read, so nothing says how much there was.
+      const { entries, next } = await listActivity(app.db, ids.E, id);
+      done = true;
+      expect([entries.map(told), next]).toEqual([[expect.stringMatching(/ created this item$/)], null]);
+      expect(others).toBeGreaterThanOrEqual(3);
+
+      const reading = listActivity(app.db, ids.E, id);
+      app.db.$client.prepare("UPDATE pages SET deleted_at = 1 WHERE id = ?").run(id);
+      await expect(reading).rejects.toMatchObject({ statusCode: 404 });
+      app.db.$client.prepare("UPDATE pages SET deleted_at = NULL WHERE id = ?").run(id);
+      await remove(id);
     });
 
     it("counts its pages and its cursor by what they read", async () => {

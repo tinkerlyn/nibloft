@@ -185,7 +185,8 @@ export function LayoutSlots({
   const printed = (some: readonly LayoutTab[]) =>
     paper &&
     some.map((one) => (
-      <section key={one.id}>
+      // Nothing of a tab with the activity alone is printed, nor its name.
+      <section key={one.id} className="not-has-[>[data-layout-column]>:not([data-activity])]:hidden">
         {heading(one)}
         {column(one.main, parts, { column: "main", text: false })}
         {column(one.side, parts, { column: "side", text: false })}

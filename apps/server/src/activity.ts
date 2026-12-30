@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { setImmediate } from "node:timers/promises";
 import { atLeast, commentMentions, commentPlainText, hasOptions, type DatabaseProperty, type PageRole, type SelectOption } from "@nibloft/shared";
 import {
   ACTIVITY_FILTERS,
@@ -44,6 +45,8 @@ const EXCERPT = 280;
 const HOUR = 3_600_000;
 /** How many lines are looked at together. */
 const PORTION = 100;
+/** After so many, others get their answers first. There can be any number of lines that aren't for a reader before one that is. */
+const AT_A_STRETCH = 1000;
 
 type Version = { id: string; at: number; authors: string; restored: number | null; agent: string | null };
 type Comment = { id: string; at: number; threadId: string; authorId: string; body: string; reply: 0 | 1 };
@@ -61,17 +64,26 @@ function readCursor(cursor: string) {
   return { at: Number(at), id };
 }
 
-export function listActivity(
-  db: DbLike,
-  userId: string,
-  rowId: string,
-  { filter = "all", cursor, pluginName = () => null }: { filter?: ActivityFilter; cursor?: string; pluginName?: (id: string) => string | null } = {},
-): ActivityPage {
+interface Asked {
+  filter?: ActivityFilter;
+  cursor?: string;
+  pluginName?: (id: string) => string | null;
+}
+
+/** What this person may see of the row at this moment. */
+function openFor(db: DbLike, userId: string, rowId: string, pluginName: For["pluginName"]) {
   const { page, role } = requirePageRole(db, userId, rowId, "viewer");
   if (page.kind !== "row" || !page.parentId) throw notFound();
   const start = historyStart(db, userId, rowId);
   if (start === null) throw notFound();
-  if (page.template) return { entries: [], next: null, unrecorded: false };
+  return { template: page.template, start, reader: entryReader(db, { userId, rowId, databaseId: page.parentId, role, start, pluginName }) };
+}
+
+export async function listActivity(db: DbLike, userId: string, rowId: string, asked: Asked = {}): Promise<ActivityPage> {
+  const { filter = "all", cursor, pluginName = () => null } = asked;
+  const { template, start, ...opened } = openFor(db, userId, rowId, pluginName);
+  let { reader } = opened;
+  if (template) return { entries: [], next: null, unrecorded: false };
 
   const lines = filter === "comments" ? [] : linesOf(db, rowId, start);
   const texts = filter === "comments" ? [] : textEdits(versionsOf(db, rowId), start);
@@ -83,19 +95,29 @@ export function listActivity(
     ...texts.map((text) => ({ at: text.at, text })),
   ].sort((a, b) => b.at - a.at);
 
-  const reader = entryReader(db, { userId, rowId, databaseId: page.parentId, role, start, pluginName });
   const entries: ActivityEntry[] = [];
   const from = cursor === undefined ? null : readCursor(cursor);
   // Those of the cursor's moment are looked at again: it names one of them.
   let next = from ? places.findIndex(({ at }) => at <= from.at) : 0;
   let after = from && places[next]?.at === from.at ? from : null;
+  let looked = 0;
   while (next >= 0 && next < places.length && entries.length <= ACTIVITY_PAGE_SIZE) {
+    // To stop here instead would tell a reader how much there is that isn't for them.
+    if (looked >= AT_A_STRETCH) {
+      looked = 0;
+      await setImmediate();
+      // Meanwhile their access may have changed.
+      const now = openFor(db, userId, rowId, pluginName);
+      if (now.start !== start) return listActivity(db, userId, rowId, asked);
+      reader = now.reader;
+    }
     let portion = places.slice(next, next + PORTION);
     if (after) {
       const moment = places.slice(next).findIndex(({ at }) => at < after!.at);
       portion = places.slice(next, moment < 0 ? undefined : next + moment);
     }
     next += portion.length;
+    looked += portion.length;
     const found = reader(portion);
     // Without it, all of its moment were there before.
     entries.push(...(after ? found.slice(found.findIndex(({ id }) => id === after!.id) + 1 || found.length) : found));

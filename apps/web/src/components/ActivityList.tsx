@@ -39,7 +39,7 @@ const EMPTY = { all: "itemActivity.empty", changes: "itemActivity.emptyChanges",
   string
 >;
 
-export function ActivityList({ pageId, databaseId, whole }: ActivityProps) {
+export function ActivityList({ pageId, databaseId, whole }: Omit<ActivityProps, "waits">) {
   const [filter, setFilter] = useState<ActivityFilter>("all");
   const [more, setMore] = useState(false);
   const list = useRef<HTMLUListElement>(null);
@@ -52,7 +52,7 @@ export function ActivityList({ pageId, databaseId, whole }: ActivityProps) {
   const goOnFrom = (at: number) => requestAnimationFrame(() => list.current?.children[at]?.querySelector<HTMLElement>("[tabindex]")?.focus());
 
   return (
-    <div className={entries ? undefined : "print:hidden"}>
+    <div>
       {open && <Filter value={filter} onChange={setFilter} />}
       <ReadState read={read} lost={null} lines={3} className="mt-3" />
       {entries && !entries.length && <p className="mt-3 text-neutral-500">{t(EMPTY[filter])}</p>}
@@ -89,14 +89,12 @@ export function ActivityList({ pageId, databaseId, whole }: ActivityProps) {
   );
 }
 
-const More = (props: React.ComponentProps<"button">) => (
-  <Button type="button" variant="ghost" {...props} className="mt-1 -ml-3 text-neutral-500! print:hidden" />
-);
+const More = (props: React.ComponentProps<"button">) => <Button type="button" variant="ghost" {...props} className="mt-1 -ml-3 text-neutral-500!" />;
 
 function Filter({ value, onChange }: { value: ActivityFilter; onChange: (filter: ActivityFilter) => void }) {
   const name = useId();
   return (
-    <fieldset className="mt-3 inline-flex rounded-md bg-neutral-100 p-0.5 print:hidden dark:bg-neutral-800">
+    <fieldset className="mt-3 inline-flex rounded-md bg-neutral-100 p-0.5 dark:bg-neutral-800">
       <legend className="sr-only">{t("itemActivity.filter")}</legend>
       {ACTIVITY_FILTERS.map((filter) => (
         <label
@@ -114,7 +112,7 @@ function Filter({ value, onChange }: { value: ActivityFilter; onChange: (filter:
 function Entry({ entry, pageId }: { entry: ActivityEntry; pageId: string }) {
   const line = activityLine(entry);
   return (
-    <li className="flex gap-2.5 break-inside-avoid" data-activity-entry={entry.type === "change" ? `${entry.kind} ${entry.source}` : entry.type}>
+    <li className="flex gap-2.5" data-activity-entry={entry.type === "change" ? `${entry.kind} ${entry.source}` : entry.type}>
       <Sign line={line} entry={entry} />
       {/* Where "Show more" goes on from: not a stop of its own for the keyboard. */}
       <div className="min-w-0 flex-1 leading-6 break-words outline-none" tabIndex={-1}>

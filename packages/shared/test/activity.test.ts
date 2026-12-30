@@ -58,6 +58,7 @@ const cells: ActivityCell[] = [
   cell(value(["a"], ["b"]), { column: "type" }),
   cell(value(["a"], []), { column: "type" }),
   cell({ type: "some" }, { column: "type" }),
+  cell(list(["a"], []), { column: "type" }),
 ];
 
 test("every kind, source and change of a cell has its sentence in every language, with a place for all it has to say", () => {
@@ -120,4 +121,14 @@ test("says who and by which way", () => {
   assert.deepEqual(said({ source: "github", via: { type: "github", name: null }, person: null }), ["whoGithub"]);
   assert.deepEqual(said({ source: "import" }), ["Anna", "wayImport"]);
   assert.deepEqual(said({ source: "unknown", person: null }), [null]);
+});
+
+test("a list that a new type emptied was emptied by that, not by hand", () => {
+  const emptied = cell(list(["Ada", "Ben"], []), { column: "type" });
+  const line = activityLine(change({ cells: [emptied] }));
+  assert.equal(line.key, "itemActivity.oneTypeLost");
+  assert.equal(activityCellKey(emptied), "itemActivity.cellTypeLost");
+  // The sentence asks for what was there before.
+  assert.deepEqual(activityValues(emptied, "before").values, [text("Ada"), text("Ben")]);
+  assert.equal(activityLine(change({ cells: [cell(list(["Ada"], []))] })).key, "itemActivity.oneRemoved");
 });
