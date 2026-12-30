@@ -1,4 +1,4 @@
-import { EMAIL_KINDS, readerPreferenceValues, type EmailKind, type MobileCommand, type MobileCommandTarget } from "@nibloft/shared";
+import { EMAIL_KINDS, readerPreferenceValues, type AccountEmailKind, type MobileCommand, type MobileCommandTarget } from "@nibloft/shared";
 import { eq, sql } from "drizzle-orm";
 import type { DbLike } from "../../../db/index.js";
 import { users } from "../../../db/schema.js";
@@ -45,7 +45,7 @@ export function preferencesTarget(db: DbLike, userId: string, revisions: ReturnT
   return { ...revisions.project(TARGET, user.createdAt.getTime(), clock, cells), clocks };
 }
 
-export function writeEmailPreferences(db: DbLike, userId: string, input: Partial<Record<EmailKind, boolean>>) {
+export function writeEmailPreferences(db: DbLike, userId: string, input: Partial<Record<AccountEmailKind, boolean>>) {
   const stored = db.select({ prefs: users.emailPrefs }).from(users).where(eq(users.id, userId)).get()?.prefs ?? {};
   db.update(users)
     .set({ emailPrefs: { ...stored, ...input } })

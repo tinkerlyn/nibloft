@@ -95,6 +95,7 @@ import { createNotifier, type Notifier, type PushSender } from "./reminders.js";
 import { reminderRoutes } from "./routes/reminders.js";
 import { noticeRoutes } from "./routes/notices.js";
 import { createNotices, noticeHandler, type Notices } from "./notices.js";
+import { noticeMailHandler } from "./notice-mail.js";
 import { apiTokenRoutes } from "./routes/api-tokens.js";
 import { auditRoutes } from "./routes/audit.js";
 import { browserDraftRecoveryRoutes } from "./routes/team-draft-recovery.js";
@@ -389,6 +390,7 @@ export async function buildApp(opts: {
   app.decorate("eventDelivery", eventDelivery);
   // The handlers belong to the connection: another server on it has this one already (tests).
   if (!eventDelivery.handlers.has(noticeHandler.name)) eventDelivery.register(noticeHandler);
+  if (!eventDelivery.handlers.has("notice-mail")) eventDelivery.register(noticeMailHandler(opts.db, mailer));
   const notices = createNotices(opts.db, app.log);
   app.decorate("notices", notices);
   app.addHook("onReady", async () => notices.start());

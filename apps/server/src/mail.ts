@@ -2,14 +2,16 @@ import { setImmediate } from "node:timers/promises";
 import { and, eq, gt, lte, or, sql } from "drizzle-orm";
 import nodemailer from "nodemailer";
 import {
+  ACCOUNT_EMAIL_KINDS,
   appName,
   dateTimeFormat,
-  EMAIL_KINDS,
+  EMAIL_DEFAULTS,
   intlLocale,
   mailSecretFate,
   mailSettingsInput,
   t,
   tIn,
+  type DateOrder,
   type EmailKind,
   type EmailPrefs,
   type Locale,
@@ -40,6 +42,13 @@ export interface Mail {
   action?: { label: string; url: string };
   /** Small print under the button (why this e-mail, how to stop it). */
   footer?: string;
+}
+
+/** A notification as it is e-mailed: what happened, more of it, and the address in the app that it opens. */
+export interface Notification {
+  title: string;
+  body: string;
+  url: string;
 }
 
 const escape = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -164,10 +173,10 @@ export function createMailer(opts: {
     }
   }
 
-  /** A user's e-mail preferences, every kind on unless turned off. */
+  /** Which kinds of e-mail a user wants. */
   function prefs(userId: string): EmailPrefs {
     const stored = db.select({ p: users.emailPrefs }).from(users).where(eq(users.id, userId)).get()?.p ?? {};
-    return Object.fromEntries(EMAIL_KINDS.map((k) => [k, stored[k] !== false])) as EmailPrefs;
+    return Object.fromEntries(ACCOUNT_EMAIL_KINDS.map((k) => [k, stored[k] ?? EMAIL_DEFAULTS[k]])) as EmailPrefs;
   }
 
   // Notifications are e-mailed in the background; idle() waits for them (tests, shutdown).
@@ -176,7 +185,7 @@ export function createMailer(opts: {
     const p = work.finally(() => pending.delete(p));
     pending.add(p);
   }
-  function notifyLater(userId: string, kind: EmailKind, n: { title: string; body: string; url: string }) {
+  function notifyLater(userId: string, kind: EmailKind, n: Notification) {
     track(notify(userId, kind, n));
   }
   const idle = () => Promise.all([...pending]).then(() => undefined);
@@ -241,26 +250,37 @@ export function createMailer(opts: {
     });
   }
 
-  /** E-mails a notification (reminder, mention, reply) unless the user turned that kind off. Never throws. */
-  async function notify(userId: string, kind: EmailKind, n: { title: string; body: string; url: string }) {
+  /**
+   * E-mails a notification to its user, in their language. It is composed just before it goes; null: there is nothing for them.
+   * Throws when it can't be sent.
+   */
+  async function sendNotification(userId: string, compose: (user: { locale: Locale; dateOrder: DateOrder | null }) => Notification | null) {
     if (!enabled()) return;
-    const u = db.select({ email: users.email, locale: users.locale, disabled: users.disabled }).from(users).where(eq(users.id, userId)).get();
-    if (!u || u.disabled || !prefs(userId)[kind]) return;
-    const locale = u.locale as Locale;
+    const { email, locale, dateOrder, disabled } = users;
+    const u = db.select({ email, locale, dateOrder, disabled }).from(users).where(eq(users.id, userId)).get();
+    if (!u || u.disabled) return;
+    const lang = u.locale as Locale;
+    const n = compose({ locale: lang, dateOrder: u.dateOrder });
+    if (!n) return;
+    await send({
+      to: u.email,
+      subject: n.title,
+      text: n.body ? `${n.title}\n\n${n.body}` : n.title,
+      action: { label: tIn(lang, "mail.open"), url: new URL(n.url, opts.appUrl).toString() },
+      footer: tIn(lang, "mail.footer", { url: `${opts.appUrl}/account/notifications` }),
+    });
+  }
+
+  /** E-mails a reminder, a mention or a reply unless the user turned that kind off. Never throws. */
+  async function notify(userId: string, kind: EmailKind, n: Notification) {
     try {
-      await send({
-        to: u.email,
-        subject: n.title,
-        text: n.body ? `${n.title}\n\n${n.body}` : n.title,
-        action: { label: tIn(locale, "mail.open"), url: new URL(n.url, opts.appUrl).toString() },
-        footer: tIn(locale, "mail.footer", { url: `${opts.appUrl}/account/emails` }),
-      });
+      await sendNotification(userId, () => (prefs(userId)[kind] ? n : null));
     } catch (err) {
       opts.log.warn({ err }, "Couldn't send an e-mail");
     }
   }
 
-  return { get, save, remove, enabled, send, prefs, notify, notifyLater, deviceNoticeLater, idle };
+  return { get, save, remove, enabled, send, prefs, sendNotification, notify, notifyLater, deviceNoticeLater, idle };
 }
 
 export type Mailer = ReturnType<typeof createMailer>;

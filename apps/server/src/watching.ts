@@ -1,4 +1,4 @@
-import type { WatchInfo, WatchReason } from "@nibloft/shared";
+import { AUTOMATIC_WATCHING, type WatchInfo, type WatchPrefs } from "@nibloft/shared";
 import { taskColumns } from "@nibloft/shared/task-columns";
 import { and, asc, eq } from "drizzle-orm";
 import { withoutTokenScope } from "./api-tokens.js";
@@ -25,9 +25,23 @@ const watchQuery = `
  * Has these people watch a row because of something they did, or that was done with them. Whoever watches already, or stopped,
  * stays as they are, and so does everybody who doesn't want this reason. Plain pages are only watched by hand.
  */
-export function watchByItself(db: DbLike, pageId: string, userIds: Iterable<string>, reason: Exclude<WatchReason, "manual">, at = Date.now()) {
+export function watchByItself(db: DbLike, pageId: string, userIds: Iterable<string>, reason: keyof WatchPrefs, at = Date.now()) {
   const insert = kept<[string, number, string, string, string], never>(db, watchQuery);
   for (const userId of userIds) insert.run(reason, at, userId, pageId, reason);
+}
+
+/** Which reasons have somebody watch by themselves. All of them unless turned off. */
+export function watchPrefs(db: DbLike, userId: string): WatchPrefs {
+  const stored = db.select({ prefs: users.watchPrefs }).from(users).where(eq(users.id, userId)).get()?.prefs ?? {};
+  return Object.fromEntries(AUTOMATIC_WATCHING.map((reason) => [reason, stored[reason] !== false])) as WatchPrefs;
+}
+
+/** For what happens from now on: what they watch already stays as it is. */
+export function setWatchPrefs(db: DbLike, userId: string, input: Partial<WatchPrefs>) {
+  db.update(users)
+    .set({ watchPrefs: { ...watchPrefs(db, userId), ...input } })
+    .where(eq(users.id, userId))
+    .run();
 }
 
 const watchersQuery = "SELECT user_id FROM page_watches WHERE page_id = ? AND watching = 1 ORDER BY user_id";

@@ -12,8 +12,8 @@ export interface SettingsSection {
 
 /**
  * The section a settings area shows, from its address (`/admin/sso`). Without one, or with an unknown one, it gives
- * where to go instead: the section an old link names (`/admin#sso`, or an id it used to have in `aliases`), else the
- * first one. `ready` false while the sections are still being worked out (one that shows only once something loads):
+ * where to go instead: the section an old link names (`/admin#sso`, or an id it used to have in `aliases`, also as
+ * `/account/emails`), else the first one. `ready` false while the sections are still being worked out (one that shows only once something loads):
  * nothing is redirected meanwhile.
  */
 export function useSettingsSection(base: string, sections: SettingsSection[], aliases: Record<string, string> = {}, ready = true) {
@@ -22,7 +22,7 @@ export function useSettingsSection(base: string, sections: SettingsSection[], al
   const known = (id: string | undefined) => (id && sections.some((s) => s.id === id) ? id : null);
   const current = known(section);
   if (current || !ready) return { current, redirect: null };
-  const old = hash.slice(1);
+  const old = hash.slice(1) || section || "";
   const target = known(aliases[old] ?? old) ?? sections[0]!.id;
   return { current: null, redirect: <Navigate to={`${base}/${target}`} replace /> };
 }

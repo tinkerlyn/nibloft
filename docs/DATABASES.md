@@ -178,6 +178,20 @@ the person responsible and the due date. The columns can have any name.
 - You need the right to edit the whole database, and it must not be locked. A copy of the database is a task list too.
 - So far, nothing else in Nibloft changes with it. On the iPad it can't be set yet, and stays as it is.
 
+## Watching items, and what you are told
+
+- **Assigned to you.** When somebody puts you into the column that the task list has as its assignee, you find it under
+  **Notifications** in the sidebar. An import tells you once how many items it gave you.
+- **Watching.** The bell of a page or item turns watching on and off and shows who else watches. You are told about comments, and
+  in a task list about changes of the status, the assignee and the due date. Several quick changes by one person are one
+  notification; your own never tell you anything.
+- **By itself** you watch the items that you create, are assigned to, comment on or are mentioned in. **My account >
+  Notifications** turns each of these off, for what happens from then on. An item you stopped watching stays that way.
+- **By e-mail**, if the server can send any: the same page has a switch for each kind. Items assigned to you are on, comments
+  and changes of what you watch are off until you turn them on.
+
+What you can't read any more isn't told, neither in Nibloft nor by e-mail.
+
 ## Links and the trash
 
 A row in the trash isn't shown in the cells that link it, and its links stay as they are: once it is restored, both sides

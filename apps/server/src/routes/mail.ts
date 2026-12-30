@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
 import { and, eq, gt, isNull } from "drizzle-orm";
-import { emailPrefsInput, forgotPasswordInput, mailSettingsInput, resetPasswordInput, t, tIn, type Locale } from "@nibloft/shared";
+import { accountEmailInput, forgotPasswordInput, mailSettingsInput, resetPasswordInput, t, tIn, type Locale } from "@nibloft/shared";
 import { z } from "zod";
 import { hashPassword } from "../auth/password.js";
 import { deleteUserSessions } from "../auth/sessions.js";
@@ -59,7 +59,7 @@ export const mailRoutes: FastifyPluginAsync = async (app) => {
 
   app.put("/account/email", async (req) => {
     const user = requireUser(req);
-    const input = parseBody(emailPrefsInput, req.body);
+    const input = parseBody(accountEmailInput, req.body);
     writeEmailPreferences(db, user.id, input);
     return { enabled: mailer.enabled(), prefs: mailer.prefs(user.id) };
   });

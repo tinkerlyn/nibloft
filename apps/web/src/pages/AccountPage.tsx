@@ -8,16 +8,14 @@ import { DeviceSessions } from "../components/DeviceSessions";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, Bot, ExternalLink, Import, SquarePen, Languages, Mail, Monitor, Moon, Palette, Plug, Settings, ShieldCheck, Sparkles, Sun, Trash2, UserRound, Users } from "lucide-react";
+import { Bell, BookOpen, Bot, ExternalLink, Import, SquarePen, Languages, Mail, Monitor, Moon, Palette, Plug, Settings, ShieldCheck, Sparkles, Sun, Trash2, UserRound, Users } from "lucide-react";
 import {
   AVATAR_MAX_BYTES,
-  EMAIL_KINDS,
   type ConnectedAccount,
   SIDEBAR_ITEMS,
   t,
   type DateOrder,
   type SidebarItem,
-  type EmailKind,
   type EmailPrefs,
   type Locale,
   type PublicUser,
@@ -55,13 +53,14 @@ import { useRefreshPages, useWorkspaces } from "../lib/queries";
 import { Credits } from "../components/Credits";
 import { useVersion } from "../components/UpdateNotice";
 import { SettingsLayout, useSettingsSection, type SettingsSection } from "../components/SettingsLayout";
+import { EmailSettings, WatchSettings } from "../notices/NoticeSettings";
 import { ReadingSettings } from "../components/ReadingSettings";
 import { CaptureSettings } from "../components/CaptureSettings";
 import { PluginBoundary } from "../plugins/PluginBoundary";
 import { pluginAccountSections, pluginSidebarItems, useAppPluginsVersion, usePlugins } from "../plugins/registry";
 
-/** Ids the sections had when they were all on one page (links to /account#mcp), and where they are now. */
-const OLD_IDS: Record<string, string> = { "two-factor": "security", passkeys: "security", email: "emails", mcp: "api" };
+/** Ids that sections had before, all on one page (links to /account#mcp) or on their own, and where they are now. */
+const OLD_IDS: Record<string, string> = { "two-factor": "security", passkeys: "security", email: "notifications", emails: "notifications", mcp: "api" };
 
 export function AccountPage() {
   const { user } = useSession();
@@ -84,7 +83,7 @@ export function AccountPage() {
     { id: "language", icon: Languages, label: () => t("account.language") },
     { id: "appearance", icon: Palette, label: () => t("account.appearance") },
     { id: "reading", icon: BookOpen, label: () => t("reading.title") },
-    { id: "emails", icon: Mail, label: () => t("account.emails") },
+    { id: "notifications", icon: Bell, label: () => t("reminders.title") },
     ...(member
       ? [
           ...(teamSection("draft-recovery") ? [{ id: "draft-recovery", icon: ShieldCheck, label: () => t("teamDraft.title") }] : []),
@@ -195,8 +194,17 @@ function AccountSection({ id, user, services }: { id: string; user: PublicUser; 
           <ReadingSettings />
         </Section>
       );
-    case "emails":
-      return <EmailPrefsSection />;
+    case "notifications":
+      return (
+        <>
+          <Section title={t("watch.auto")}>
+            <WatchSettings />
+          </Section>
+          <Section title={t("account.emails")}>
+            <EmailSettings />
+          </Section>
+        </>
+      );
     case "import":
       return <ImportSection />;
     case "demo":
@@ -837,39 +845,6 @@ function SidebarSection({ user }: { user: PublicUser }) {
         ))}
       </div>
       <ErrorText error={error} />
-    </Section>
-  );
-}
-
-/** Which e-mails the user gets (once administrators set up e-mail). */
-function EmailPrefsSection() {
-  const qc = useQueryClient();
-  const prefs = useQuery({ queryKey: ["email-prefs"], queryFn: () => api<{ enabled: boolean; prefs: EmailPrefs }>("/account/email") });
-  const toggle = async (kind: EmailKind, on: boolean) => {
-    const data = await api<{ enabled: boolean; prefs: EmailPrefs }>("/account/email", { method: "PUT", body: { [kind]: on } });
-    qc.setQueryData(["email-prefs"], data);
-  };
-  if (!prefs.data) return null;
-  return (
-    <Section title={t("account.emails")}>
-      {!prefs.data.enabled ? (
-        <p className="text-sm text-neutral-500">{t("account.emailsOff")}</p>
-      ) : (
-        <div className="space-y-2">
-          <p className="mb-3 text-sm text-neutral-600 dark:text-neutral-400">{t("account.emailsHelp")}</p>
-          {EMAIL_KINDS.map((kind) => (
-            <label key={kind} className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                className="h-4 w-4 accent-blue-600"
-                checked={prefs.data.prefs[kind]}
-                onChange={(e) => void toggle(kind, e.target.checked)}
-              />
-              {t(`account.email_${kind}`)}
-            </label>
-          ))}
-        </div>
-      )}
     </Section>
   );
 }

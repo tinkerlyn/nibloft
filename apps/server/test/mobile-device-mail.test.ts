@@ -292,8 +292,9 @@ it("logs only the error class or code for a failed send and leaves both grants u
 it("sends security notices even when the member has turned off all optional email", async () => {
   const member = await inviteUser(app, admin, MEMBER);
   await enableMail();
-  const response = await member.put("/api/account/email", { security: false, reminders: false, mentions: false, replies: false });
-  expect(response.json().prefs).toEqual({ reminders: false, mentions: false, replies: false });
+  const off = { assigned: false, mentions: false, replies: false, watched: false, reminders: false };
+  const response = await member.put("/api/account/email", { security: false, ...off });
+  expect(response.json().prefs).toEqual(off);
   await reuse(await signInDevice(anon, member));
   await app.mailer.idle();
   expect(sender).toHaveBeenCalledTimes(2);

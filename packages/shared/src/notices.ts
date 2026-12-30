@@ -7,6 +7,14 @@ import type { DateValue, SelectOption } from "./databases.js";
 export const WATCH_REASONS = ["manual", "created", "assigned", "commented", "mentioned"] as const;
 export type WatchReason = (typeof WATCH_REASONS)[number];
 
+/** Those that begin by themselves. Each person can turn each of them off. */
+export const AUTOMATIC_WATCHING = ["created", "assigned", "commented", "mentioned"] as const satisfies readonly WatchReason[];
+export type WatchPrefs = Record<(typeof AUTOMATIC_WATCHING)[number], boolean>;
+/** `PUT /api/account/watching`: only what is to change. */
+export const watchPrefsInput = z
+  .strictObject(Object.fromEntries(AUTOMATIC_WATCHING.map((reason) => [reason, z.boolean()])) as Record<keyof WatchPrefs, z.ZodBoolean>)
+  .partial();
+
 export interface WatchInfo {
   watching: boolean;
   /** Why; null when they never did. */
