@@ -1,16 +1,14 @@
 import { CHANGE_SOURCES, ROW_CHANGE_KINDS, type CellChange, type RecordedChange } from "@nibloft/shared/row-events";
-import { and, desc, eq, gt, inArray, lt, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, lt, notInArray, sql } from "drizzle-orm";
 import { DEFAULT_HISTORY_RETENTION_GRACE_DAYS } from "./config.js";
 import type { DbLike } from "./db/index.js";
-import { historyRetentionReviews, pages, rowChanges, rowChangeStarts } from "./db/schema.js";
+import { historyRetentionReviews, pages, rowChanges, rowChangeStarts, unannouncedRows } from "./db/schema.js";
 import { recordCutoff } from "./history-retention.js";
 import { notFound } from "./http.js";
 import { pageReader, requirePageRole } from "./permissions.js";
-import { cellChange, isLongText, kindNumber, operationBytes } from "./row-changes.js";
+import { cellChange, executorOf, isLongText, kindNumber, operationBytes, operationText } from "./row-changes.js";
 
 /** Reading the change record of database rows (written by row-changes.ts), and deleting its old lines. */
-
-const operationText = (bytes: Buffer) => bytes.toString("hex").replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
 
 /** The line an operation wrote for a row. Without an operation: the one of the moment the row was made. */
 export function lineOf(db: DbLike, rowId: string, operationId?: string) {
@@ -37,7 +35,6 @@ function toChange(line: typeof rowChanges.$inferSelect): RecordedChange | null {
     if (!even.length && kind === "row.changed") return null;
     cells = even.length ? Object.fromEntries(even) : null;
   }
-  const [type, ...id] = line.executor?.split(":") ?? [];
   return {
     id: line.id,
     operationId: operationText(line.operation),
@@ -47,7 +44,7 @@ function toChange(line: typeof rowChanges.$inferSelect): RecordedChange | null {
     depth: line.depth,
     causeId: line.cause,
     actorId: line.actorId,
-    executor: type ? ({ type, id: id.length ? id.join(":") : null } as RecordedChange["executor"]) : null,
+    executor: executorOf(line.executor),
     databaseId: line.databaseId,
     rowId: line.rowId,
     cells,
@@ -158,7 +155,14 @@ export async function cleanRowChanges(db: DbLike, graceDays = DEFAULT_HISTORY_RE
           const old = tx
             .select({ id: rowChanges.id })
             .from(rowChanges)
-            .where(and(eq(rowChanges.databaseId, id), lt(rowChanges.id, first)))
+            // A row that handlers still have to hear of needs its line.
+            .where(
+              and(
+                eq(rowChanges.databaseId, id),
+                lt(rowChanges.id, first),
+                notInArray(rowChanges.id, tx.select({ id: unannouncedRows.changeId }).from(unannouncedRows)),
+              ),
+            )
             .orderBy(rowChanges.id)
             .limit(CHUNK);
           const { changes } = tx.delete(rowChanges).where(inArray(rowChanges.id, old)).run();

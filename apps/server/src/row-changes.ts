@@ -40,10 +40,26 @@ interface RowState {
 interface Recorder {
   client: Database.Database;
   write(operation: Operation): void;
-  announce(tx: DbLike, context: ChangeContext, rows: [rowId: string, line: { changeId: number; at: number }][]): boolean;
+  /** Asks handlers about a portion of the new rows that wait for it. False: none is left. */
+  announceWaiting(tx: DbLike, which: Waiting): boolean;
+  /** The last line of the record so far. */
+  lastLine(): number;
 }
-/** Rows made by an operation that isn't over yet, with the line each got: see `recordChanges`. */
-export type UnfinishedRows = Map<string, { changeId: number; at: number }>;
+/** Which new rows: those of one operation, or all whose lines go up to this one. */
+type Waiting = { operationId: string } | { upTo: number };
+/** A new row that handlers haven't been asked about, with its line (`unannounced_rows`). */
+interface WaitingRow {
+  changeId: number;
+  rowId: string;
+  restored: 0 | 1;
+  at: number;
+  operation: Buffer;
+  source: number;
+  depth: number;
+  causeId: number | null;
+  actorId: string | null;
+  executor: string | null;
+}
 interface Operation {
   recorder: Recorder;
   tx: DbLike;
@@ -52,7 +68,8 @@ interface Operation {
   source: ChangeSource;
   /** `before` is null for a row made in this operation. */
   rows: Map<string, { before: RowState | null; source: ChangeSource }>;
-  unfinished: UnfinishedRows | null;
+  /** New rows aren't complete at its end. */
+  unfinished: boolean;
   /** Columns that this operation changed or deleted, as they were: what the cells meant until then. */
   formerColumns: Map<string, StoredColumn>;
 }
@@ -71,6 +88,12 @@ export const net: { caught: ((rowId: string) => void) | null } = { caught: null 
 export const kindNumber = (kind: RowChangeKind) => ROW_CHANGE_KINDS.indexOf(kind);
 const sourceNumber = (source: ChangeSource) => CHANGE_SOURCES.indexOf(source);
 export const operationBytes = (id: string) => Buffer.from(id.replaceAll("-", ""), "hex");
+export const operationText = (bytes: Buffer) => bytes.toString("hex").replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
+/** What carried a change out, as the record has it: `plugin:timer`. */
+export function executorOf(stored: string | null): ChangeContext["executor"] {
+  const [type, ...id] = stored?.split(":") ?? [];
+  return type ? ({ type, id: id.length ? id.join(":") : null } as ChangeContext["executor"]) : null;
+}
 
 // --- Writing ---
 
@@ -91,15 +114,16 @@ function recorderOf(db: DbLike): Recorder {
  * it: with a transaction around, this is a second level, and SQLite copies each page before it changes it.
  *
  * `unfinished` is for an operation of many transactions, which adds a row in one and fills it in another (the Notion
- * import). All of them get the same context and the same map. A new row then has its one line, like anywhere else: filling it
- * writes no other, unless somebody changed the row in between. Events for the new rows wait for `finishRows`, and are lost if
- * the server stops before ("Known faults of events" in the contracts).
+ * import). All of them get the same context. A new row then has its one line, like anywhere else: filling it writes no other,
+ * unless somebody changed the row in between. Handlers of events are asked about it by `finishRows`. Until then it is noted
+ * in `unannounced_rows`, in the transaction that adds it, so that nothing is lost: whoever changes the row first has them
+ * asked before (`write`), and what a stop of the server leaves is asked about at the next start (`announceRowsLeftBehind`).
  */
 export function recordChanges<T>(
   tx: DbLike,
   given: ChangeContext,
   run: () => T,
-  { immediate = false, unfinished = null }: { immediate?: boolean; unfinished?: UnfinishedRows | null } = {},
+  { immediate = false, unfinished = false }: { immediate?: boolean; unfinished?: boolean } = {},
 ): T {
   const recorder = recorderOf(tx);
   if (current?.recorder === recorder) return run();
@@ -119,17 +143,21 @@ export function recordChanges<T>(
   return immediate ? recorded.immediate() : recorded();
 }
 
-/** Of an operation with `unfinished` rows: they are complete, so handlers of events are asked about them. Empties the map. */
-export async function finishRows(db: Db, given: ChangeContext, unfinished: UnfinishedRows) {
+/** Of an operation with `unfinished` rows: they are complete, so handlers of events are asked about them. */
+export const finishRows = (db: Db, { operationId }: ChangeContext) => announceWaiting(db, { operationId });
+
+/**
+ * When the server starts: asks handlers about the new rows that the last run left, because it ended in the middle of an import.
+ * They are as they are, perhaps without some of their cells. There can be very many, so the server doesn't wait for it: a row
+ * that somebody changes in the meantime is announced by that change (`write`). Rows of an import that starts in the meantime
+ * aren't left behind, and wait for its end. `signal` ends it after a portion; the rest is for the next start.
+ */
+export const announceRowsLeftBehind = async (db: Db, signal?: AbortSignal) => announceWaiting(db, { upTo: recorderOf(db).lastLine() }, signal);
+
+async function announceWaiting(db: Db, which: Waiting, signal?: AbortSignal) {
   const recorder = recorderOf(db);
-  const rows = [...unfinished];
-  unfinished.clear();
-  // In portions: the server answers others in between.
-  for (let i = 0; i < rows.length; i += 500) {
-    const wanted = recorder.client.transaction(() => recorder.announce(db, given, rows.slice(i, i + 500))).immediate();
-    if (!wanted) return;
-    await nextTurn();
-  }
+  // In portions, each with its events in one transaction: the server answers others in between.
+  while (!signal?.aborted && recorder.client.transaction(() => recorder.announceWaiting(db, which)).immediate()) await nextTurn();
 }
 
 /** What the server writes in other rows because of the change: part of the operation, with a source of its own. */
@@ -201,17 +229,42 @@ function prepareWriter(client: Database.Database) {
     return { titleOf, cellsOf };
   };
 
-  const announce: Recorder["announce"] = (tx, context, rows) => {
-    const offer = handlers.askAboutRows(tx, context.depth);
-    if (!offer) return false;
+  // CROSS JOIN fixes the order: the few rows that wait, then the line of each. Left to itself, SQLite reads the whole record
+  // for those of one operation, which has no index, and the record is kept for years.
+  const waiting = (which: string) => `
+    SELECT w.change_id AS changeId, w.row_id AS rowId, w.restored, c.at, c.operation, c.source, c.depth, c.cause AS causeId, c.actor_id AS actorId, c.executor
+    FROM unannounced_rows w CROSS JOIN row_changes c ON c.id = w.change_id ${which}`;
+  const waitingRow = client.prepare<[string], WaitingRow>(waiting("WHERE w.row_id = ?"));
+  const waitingOf = client.prepare<[Buffer, number], WaitingRow>(waiting("WHERE c.operation = ? ORDER BY w.change_id LIMIT ?"));
+  const waitingUpTo = client.prepare<[number, number], WaitingRow>(waiting("WHERE w.change_id <= ? ORDER BY w.change_id LIMIT ?"));
+  const readLastLine = client.prepare<[], number>("SELECT coalesce(max(id), 0) FROM row_changes").pluck();
+  const anyWaiting = client.prepare("SELECT 1 FROM unannounced_rows LIMIT 1");
+  const wait = client.prepare<[number | bigint, string]>("INSERT INTO unannounced_rows (change_id, row_id) VALUES (?, ?)");
+  const stopWaiting = client.prepare<[number]>("DELETE FROM unannounced_rows WHERE change_id = ?");
+
+  /**
+   * Asks handlers about a new row that waits for it, once: it is off the list in the same transaction. With what its line says
+   * of who and how, whoever changes the row now.
+   */
+  const announcer = (tx: DbLike) => {
+    const offers = new Map<string, ReturnType<typeof handlers.askAboutRows>>();
     const { cellsOf } = cellReader();
-    for (const [rowId, line] of rows) {
-      const row = readRow.get(rowId);
-      if (!row?.databaseId || row.template || row.deletedAt !== null) continue;
+    return ({ changeId, rowId, restored, at, depth, causeId, actorId, ...line }: WaitingRow, row: RowState | undefined) => {
+      stopWaiting.run(changeId);
+      const operationId = operationText(line.operation);
+      let offer = offers.get(operationId);
+      if (offer === undefined) offers.set(operationId, (offer = handlers.askAboutRows(tx, depth, { restored: !!restored })));
+      if (!offer || !row?.databaseId || row.deletedAt !== null) return;
       let all: Cells | undefined;
       offer({
-        ...context,
-        ...line,
+        operationId,
+        source: CHANGE_SOURCES[line.source]!,
+        depth,
+        causeId,
+        actorId,
+        executor: executorOf(line.executor),
+        changeId,
+        at,
         kind: "row.created",
         databaseId: row.databaseId,
         rowId,
@@ -221,8 +274,15 @@ function prepareWriter(client: Database.Database) {
           return (all ??= cellsOf(row));
         },
       });
-    }
-    return true;
+    };
+  };
+
+  const PORTION = 500;
+  const announceWaiting: Recorder["announceWaiting"] = (tx, which) => {
+    const rows = "upTo" in which ? waitingUpTo.all(which.upTo, PORTION) : waitingOf.all(operationBytes(which.operationId), PORTION);
+    const announce = announcer(tx);
+    for (const row of rows) announce(row, readRow.get(row.rowId));
+    return rows.length === PORTION;
   };
 
   const write = ({ tx, context, rows, unfinished, formerColumns }: Operation) => {
@@ -276,6 +336,8 @@ function prepareWriter(client: Database.Database) {
     };
 
     const { titleOf, cellsOf } = cellReader();
+    // Hardly ever: only while an import fills its rows.
+    const announce = anyWaiting.get() ? announcer(tx) : null;
 
     for (const [rowId, { before, source }] of rows) {
       const after = readRow.get(rowId);
@@ -301,8 +363,13 @@ function prepareWriter(client: Database.Database) {
         }
         if (changed.length) cells = Object.fromEntries(changed);
         else if (kind === "row.changed") continue;
-        const made = unfinished?.get(rowId);
-        if (made && kind === "row.changed" && readLatest.get(rowId) === made.changeId) continue;
+        const made = announce && waitingRow.get(rowId);
+        if (made) {
+          // The operation that added the row fills it: still the same line.
+          if (unfinished && kind === "row.changed" && made.operation.equals(operation) && readLatest.get(rowId) === made.changeId) continue;
+          // Somebody else changes it: handlers hear first that it is there, as it was until now.
+          announce(made, before);
+        }
       }
       const kept = cells && Object.fromEntries(Object.entries(cells).map(([id, [was, is, ...labels]]) => [id, [shortened(was), shortened(is), ...labels]]));
       const line = insert.run(
@@ -319,7 +386,7 @@ function prepareWriter(client: Database.Database) {
         kept && JSON.stringify(kept),
       );
       if (!before && unfinished) {
-        unfinished.set(rowId, { changeId: Number(line.lastInsertRowid), at });
+        wait.run(line.lastInsertRowid, rowId);
         continue;
       }
       if (!offer) continue;
@@ -342,7 +409,7 @@ function prepareWriter(client: Database.Database) {
       });
     }
   };
-  return { write, announce };
+  return { write, announceWaiting, lastLine: () => readLastLine.get() as number };
 }
 
 /** A value of `json_each` as JSON, a long text as its length. */
@@ -354,7 +421,7 @@ const jsonText = (text: string) => `CASE WHEN length(${text}) > ${RECORD_MAX_TEX
 /** Installs the recorder and the net on a connection. Temporary triggers: they live with it, and need no migration. */
 export function installRowChangeRecorder(client: Database.Database) {
   // The tests of older migrations open a database from before the record.
-  if (!client.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'row_changes'").get()) return;
+  if (!client.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'unannounced_rows'").get()) return;
   const recorder: Recorder = { client, ...prepareWriter(client) };
   const operation = () => (current?.recorder === recorder ? current : null);
   /** 1: the recorder wants to know how the row was. */

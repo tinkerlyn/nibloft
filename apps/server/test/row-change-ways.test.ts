@@ -1,18 +1,22 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { GALLERY_BLUEPRINT_VERSION, type CellValue, type DatabaseProperty } from "@nibloft/shared";
 import { CHANGE_SOURCES, ROW_CHANGE_KINDS, type CellChange, type RowEvent } from "@nibloft/shared/row-events";
 import { and, eq } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import yazl from "yazl";
+import { buildApp } from "../src/app.js";
 import { newOperation, withChangeOrigin } from "../src/change-context.js";
 import { listProperties, syncTwin, syncTwinsOfNewRows } from "../src/databases.js";
+import { openDb } from "../src/db/index.js";
 import { pages } from "../src/db/schema.js";
 import type { Delivery } from "../src/event-delivery.js";
 import type { RowOffer } from "../src/event-handlers.js";
 import { mobileGeneration } from "../src/mobile/commands/generation.js";
-import { recordChanges } from "../src/row-changes.js";
+import { announceRowsLeftBehind, finishRows, recordChanges } from "../src/row-changes.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
@@ -601,6 +605,158 @@ describe("events of an import", () => {
         });
       expect(event.content).not.toMatch(/Secret|Row \d/);
     }
+  });
+
+  it("rows that wait to be complete: each once and in their order, whoever ends the operation, also two at once", async () => {
+    const change = newOperation("import", borisId, { executor: { type: "import", id: null } });
+    const got = handler("all", () => true);
+    const names = Array.from({ length: 1200 }, (_, i) => `waits-${i}`);
+    const insert = raw().prepare(
+      "INSERT INTO pages (id, workspace_id, parent_id, kind, title, position, created_at, updated_at) VALUES (?, ?, ?, 'row', '', 0, 0, 0)",
+    );
+    recordChanges(app.db, change, () => names.forEach((id) => insert.run(id, space, items)), { immediate: true, unfinished: true });
+    expect([count("unannounced_rows"), count("events")]).toEqual([1200, 0]);
+    // Another operation has nothing to do with them. The server's start and the import that ends are two that want them all.
+    await finishRows(app.db, newOperation("import", borisId));
+    expect(count("events")).toBe(0);
+    await Promise.all([finishRows(app.db, change), announceRowsLeftBehind(app.db)]);
+    expect(count("unannounced_rows")).toBe(0);
+    expect(raw().prepare("SELECT page_id FROM events ORDER BY id").pluck().all()).toEqual(names);
+    await app.eventDelivery.idle();
+    expect(new Set(got.map(({ event }) => event.pageId)).size).toBe(1200);
+    expect(got).toHaveLength(1200);
+    expect(got[0]!.unfiltered()).toMatchObject({
+      operationId: change.operationId,
+      source: "import",
+      depth: 0,
+      actorId: borisId,
+      executor: { type: "import", id: null },
+    });
+  });
+
+  it("a row that waits for one import and is filled by another: first the new row, then the change", async () => {
+    const got = handler("all", () => true);
+    const [first, second] = [newOperation("import", borisId), newOperation("import", borisId)];
+    const o = { immediate: true, unfinished: true };
+    const add = (id: string) => app.db.insert(pages).values({ id, workspaceId: space, parentId: items, kind: "row", title: id }).run();
+    const fill = (id: string) =>
+      app.db
+        .update(pages)
+        .set({ title: `${id}, filled` })
+        .where(eq(pages.id, id))
+        .run();
+    recordChanges(app.db, first, () => (add("a"), add("b")), o);
+    recordChanges(app.db, first, () => fill("a"), o);
+    expect(count("events")).toBe(0);
+    recordChanges(app.db, second, () => fill("b"), o);
+    const { operationId: one } = first;
+    const events = () => raw().prepare("SELECT page_id, kind, json_extract(content, '$.operationId') FROM events ORDER BY id").raw().all();
+    expect(events()).toEqual([
+      ["b", "row.created", one],
+      ["b", "row.changed", second.operationId],
+    ]);
+    await finishRows(app.db, first);
+    expect(events().slice(2)).toEqual([["a", "row.created", one]]);
+    await app.eventDelivery.idle();
+    expect(got).toHaveLength(3);
+  });
+
+  describe("very many rows that the last run left", () => {
+    const ROWS = 5000;
+    const id = (i: number) => `left-${String(i).padStart(5, "0")}`;
+    let dir: string;
+    let open: FastifyInstance[];
+    beforeEach(async () => {
+      open = [];
+      const insert = raw().prepare(
+        "INSERT INTO pages (id, workspace_id, parent_id, kind, title, position, created_at, updated_at) VALUES (?, ?, ?, 'row', '', 0, 0, 0)",
+      );
+      const add = () => Array.from({ length: ROWS }, (_, i) => insert.run(id(i), space, items));
+      recordChanges(app.db, newOperation("import", borisId), add, { immediate: true, unfinished: true });
+      dir = await fs.mkdtemp(path.join(os.tmpdir(), "nibloft-left-"));
+      await fs.writeFile(path.join(dir, "nibloft.db"), raw().serialize());
+    });
+    afterEach(async () => {
+      for (const server of open) await end(server);
+      await fs.rm(dir, { recursive: true, force: true });
+    });
+    /** A server on the folder, with a handler from the beginning. */
+    async function begin() {
+      const server = await buildApp({ db: openDb(path.join(dir, "nibloft.db")), config: { ...app.config, dataDir: dir } });
+      open.push(server);
+      server.eventDelivery.register({
+        name: "all",
+        label: () => "All",
+        reach: "inside",
+        parallel: 50,
+        rows: () => () => ({ decision: null }),
+        deliver: () => undefined,
+      });
+      const { $client } = server.db;
+      const number = (sql: string, ...values: string[]) =>
+        $client
+          .prepare(sql)
+          .pluck()
+          .get(...values) as number;
+      return {
+        server,
+        error: vi.spyOn(server.log, "error"),
+        left: () => number("SELECT count(*) FROM unannounced_rows"),
+        waits: (row: string) => number("SELECT count(*) FROM unannounced_rows WHERE row_id = ?", row),
+        kinds: (row: string) => $client.prepare("SELECT kind FROM events WHERE page_id = ? ORDER BY id").pluck().all(row),
+        created: () => $client.prepare("SELECT page_id FROM events WHERE kind = ? ORDER BY id").pluck().all("row.created") as string[],
+      };
+    }
+    async function end(server: FastifyInstance) {
+      open = open.filter((other) => other !== server);
+      await server.close();
+      server.db.$client.close();
+    }
+
+    it("don't hold up the start; a change, a new import and a stop in the meantime keep the order and lose nothing", async () => {
+      const { server, error, left, waits, kinds } = await begin();
+      await server.ready();
+      expect(left()).toBeGreaterThan(1000);
+      // Somebody changes one that hasn't had its turn.
+      const last = id(ROWS - 1);
+      expect(waits(last)).toBe(1);
+      const rename = () => server.db.update(pages).set({ title: "Changed" }).where(eq(pages.id, last)).run();
+      recordChanges(server.db, newOperation("web", borisId), rename);
+      expect(kinds(last)).toEqual(["row.created", "row.changed"]);
+      // The server ends before all had theirs. Nothing goes on with the closed database.
+      await end(server);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(error).not.toHaveBeenCalled();
+
+      const next = await begin();
+      const [before, already] = [next.left(), next.created()];
+      expect(before).toBeGreaterThan(0);
+      expect(before + already.length).toBe(ROWS);
+      await next.server.ready();
+      // An import that starts now: its rows aren't left behind.
+      const change = newOperation("import", borisId);
+      const add = () => next.server.db.insert(pages).values({ id: "new", workspaceId: space, parentId: items, kind: "row", title: "" }).run();
+      recordChanges(next.server.db, change, add, { immediate: true, unfinished: true });
+      await vi.waitFor(() => expect(next.left()).toBe(1), { timeout: 20_000, interval: 20 });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect([next.waits("new"), next.kinds("new")]).toEqual([1, []]);
+      await finishRows(next.server.db, change);
+      const created = next.created();
+      expect(created).toHaveLength(ROWS + 1);
+      expect(new Set(created).size).toBe(ROWS + 1);
+      expect(next.kinds(last)).toEqual(["row.created", "row.changed"]);
+      expect(next.error).not.toHaveBeenCalled();
+    });
+
+    it("an error is logged, and the server runs", async () => {
+      const { server, error, left, created } = await begin();
+      server.db.$client.exec("CREATE TEMP TRIGGER fails BEFORE DELETE ON main.unannounced_rows BEGIN SELECT raise(ABORT, 'On purpose'); END");
+      await server.ready();
+      await vi.waitFor(() => expect(error).toHaveBeenCalled());
+      expect(error.mock.calls).toMatchObject([[{ err: { message: "On purpose" } }, "Couldn't announce the rows that an import left"]]);
+      expect([left(), created()]).toEqual([ROWS, []]);
+      expect((await server.inject("/api/setup")).statusCode).toBe(200);
+    });
   });
 
   it("of one row arrive in their order, and what a handler does is one step further away", async () => {

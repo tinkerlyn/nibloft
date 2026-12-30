@@ -43,7 +43,7 @@ import { getPageMeta, nextPosition } from "../pages.js";
 import { reservedPageId } from "../page-ids.js";
 import { assertDocumentBody, assertMayHaveChildren } from "../page-types.js";
 import { settleOwnedLists } from "../property-meanings.js";
-import { finishRows, recordChanges, tidying, type UnfinishedRows } from "../row-changes.js";
+import { finishRows, recordChanges, tidying } from "../row-changes.js";
 import { CAN_CREATE_ROOT_PAGES, getPageRole, requirePageRole, requireWorkspaceRole } from "../permissions.js";
 import { getInstanceSettings } from "../settings.js";
 import { checkStorageTransfer, writeStoredAttachment } from "../storage-quota.js";
@@ -202,16 +202,15 @@ const emojiOf = (icon: NotionIcon) => (icon?.type === "emoji" ? icon.emoji : nul
  * Run again, it updates what was imported before (pages changed in Notion get their new content) and adds the rest.
  */
 export async function runNotionImport(o: ImportOptions): Promise<void> {
-  const unfinished: UnfinishedRows = new Map();
   try {
-    await importPages(o, unfinished);
+    await importPages(o);
   } finally {
     // An import that stops halfway leaves its rows as well.
-    await finishRows(o.db, o.change, unfinished);
+    await finishRows(o.db, o.change);
   }
 }
 
-async function importPages(o: ImportOptions, unfinished: UnfinishedRows): Promise<void> {
+async function importPages(o: ImportOptions): Promise<void> {
   const { db, client, job } = o;
   const report = job.report;
   report.details ??= {};
@@ -310,7 +309,7 @@ async function importPages(o: ImportOptions, unfinished: UnfinishedRows): Promis
     if (!page || !atLeast(getPageRole(tx, o.userId, pageId, { includeTrashed: true }), "editor")) throw new PageOutOfReach();
     return page;
   };
-  const recorded = <T>(write: (tx: DbLike) => T): T => recordChanges(db, o.change, () => write(db), { immediate: true, unfinished });
+  const recorded = <T>(write: (tx: DbLike) => T): T => recordChanges(db, o.change, () => write(db), { immediate: true, unfinished: true });
   const writeTo = <T>(pageId: string, write: (tx: DbLike) => T): T =>
     recorded((tx) => {
       requireEditable(tx, pageId);
@@ -806,7 +805,7 @@ async function importPages(o: ImportOptions, unfinished: UnfinishedRows): Promis
     await unlessOutOfReach(key, () => writeTo(dbId, (tx) => (settleKeys(tx, dbId), tidying("other_side", () => settleOwnedLists(tx, dbId)))));
   }
 
-  await finishRows(db, o.change, unfinished);
+  await finishRows(db, o.change);
 
   // --- 5. Page contents --------------------------------------------------------------------------
   const store = fileStore(o.dataDir);

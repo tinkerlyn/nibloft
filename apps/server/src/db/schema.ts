@@ -921,6 +921,24 @@ export const rowChangeStarts = sqliteTable("row_change_starts", {
 });
 
 /**
+ * New rows that no handler of events has been asked about yet, because the operation that added them still fills them (the
+ * Notion import). Written with the row, and gone with the question (row-changes.ts). What a stop of the server left here is
+ * asked about at the next start.
+ */
+export const unannouncedRows = sqliteTable("unannounced_rows", {
+  /** The line of the record that says the row was made: who, when, by which way. */
+  changeId: integer("change_id")
+    .primaryKey()
+    .references(() => rowChanges.id, { onDelete: "cascade" }),
+  rowId: text("row_id")
+    .notNull()
+    .unique()
+    .references(() => pages.id, { onDelete: "cascade" }),
+  /** It came back with a backup: what reaches outside may have been told of it since. */
+  restored: integer("restored", { mode: "boolean" }).notNull().default(false),
+});
+
+/**
  * What happened, for the handlers that wanted to know of it when it was written (event-handlers.ts). Not every change has
  * one, and it goes soon after. It holds values of cells, long texts in full: nobody is sent it as it is.
  */

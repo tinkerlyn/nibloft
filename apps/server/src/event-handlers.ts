@@ -109,8 +109,11 @@ export class EventHandlers {
     this.all.set(handler.name, handler as EventHandler);
   }
 
-  /** What to call with each changed row of an operation. Null: nobody has a question about it. */
-  askAboutRows(tx: DbLike, depth: number): ((change: RowOffer) => void) | null {
+  /**
+   * What to call with each changed row of an operation. Null: nobody has a question about it. `restored`: it is asked late,
+   * after a backup came back, so what reaches outside is given up (`giveUpOutsideDeliveries`).
+   */
+  askAboutRows(tx: DbLike, depth: number, { restored = false } = {}): ((change: RowOffer) => void) | null {
     const asked = this.questions(depth, (handler) => handler.rows?.(tx));
     if (!asked.length) return null;
     return (change) => {
@@ -120,7 +123,8 @@ export class EventHandlers {
       const columns = source === "other_side" ? [] : answers.flatMap((answer) => answer.snapshot);
       const snapshot = columns.length ? Object.fromEntries(columns.map((id) => [id, change.after[id] ?? null])) : null;
       const content = { operationId, source, causeId, executor, databaseId, cells, snapshot };
-      this.write({ at, kind, pageId: rowId, actorId, depth, changeId, content }, rowId, answers);
+      const event = this.write({ at, kind, pageId: rowId, actorId, depth, changeId, content }, rowId, answers);
+      if (restored) giveUpOutsideDeliveries(this.client, Date.now(), event);
     };
   }
 
@@ -181,6 +185,7 @@ export class EventHandlers {
     for (const { handler, decision, columns } of answers)
       this.inserts.delivery.run(id, handler.name, stream ?? `event ${id}`, handler.reach === "outside" ? 1 : 0, now, decision, columns);
     this.wake();
+    return Number(id);
   }
 }
 
@@ -218,11 +223,18 @@ export function announceEvent(
 
 /**
  * After a backup was restored: what was waiting to go outside may have gone out since the backup was made. It is given up,
- * and administrators decide. What happens inside Nibloft goes on: what it had done came back with the backup, too.
+ * and administrators decide. What happens inside Nibloft goes on: what it had done came back with the backup, too. The same
+ * for the rows that handlers still have to be asked about. `event`: only the deliveries of this one.
  */
-export function giveUpOutsideDeliveries(client: Database.Database, now = Date.now()): number {
+export function giveUpOutsideDeliveries(client: Database.Database, now = Date.now(), event: number | null = null): number {
   // The tests of older migrations open a database from before events.
-  if (!client.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'event_deliveries'").get()) return 0;
-  return client.prepare("UPDATE event_deliveries SET state = 'given_up', error = 'restored', finished_at = ? WHERE state = 'waiting' AND outside = 1").run(now)
-    .changes;
+  const has = (table: string) => client.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
+  if (event === null && has("unannounced_rows")) client.prepare("UPDATE unannounced_rows SET restored = 1").run();
+  if (!has("event_deliveries")) return 0;
+  return client
+    .prepare(
+      `UPDATE event_deliveries SET state = 'given_up', error = 'restored', finished_at = ?
+       WHERE state = 'waiting' AND outside = 1 ${event === null ? "" : "AND event_id = ?"}`,
+    )
+    .run(now, ...(event === null ? [] : [event])).changes;
 }

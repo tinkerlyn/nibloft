@@ -230,3 +230,5 @@ Newest last. Keep this list up to date with each significant change.
 - 2026-12-30: the page of a database's row can have several tabs, each with a main and a side column that hold properties, links, the
   text, comments and backlinks, chosen in "Customise page" on the web; the iPad app shows the tabs one after the other and keeps
   them.
+- 2026-12-30: reactions to new rows from a Notion import are no longer lost when the server stops during the import, and come
+  before those to later changes of the same rows.
