@@ -700,6 +700,38 @@ it("keeps the header and the side column of the web, whatever is changed here", 
   expect(f.inSheet().some(({ props }) => String(props.accessibilityLabel).includes(t("arrange.sideColumn")))).toBe(false);
 });
 
+it("keeps the tabs of the web and what stands in them, and says on which one a section is", async () => {
+  const plain = (kind: string) => ({ id: kind, kind, title: "", folded: false });
+  const [main] = plan.layouts[0]!.tabs;
+  const start = presentationDocumentSchema.parse({
+    ...plan,
+    layouts: [
+      {
+        ...plan.layouts[0]!,
+        tabs: [
+          { ...main, name: "Report", main: [...main!.main, plain("text")] },
+          { id: "talk", name: "", main: [plain("comments"), plain("backlinks")], side: [] },
+          { id: "work", name: "Work", main: [plain("links")], side: [section("Beside", ["who", "tags"])] },
+        ],
+      },
+    ],
+  });
+  const f = await mount(start);
+  await f.page();
+  expect(f.behind()).toEqual(["# Plan", "kind", "budget", "# Bug", "steps", "done", "# Beside", "who", "tags", "# More", "state", "project"]);
+  const headings = f.all().flatMap(({ kind, props, text }) => (kind === "Text" && props.accessibilityRole === "header" ? [text] : []));
+  expect(headings).toEqual(expect.arrayContaining(["Report", "Work"]));
+  await f.open();
+  expect(f.has("Pressable", `Section, Beside, Work · ${t("arrange.sideColumn")}`)).toBe(true);
+  await f.act("budget", "down");
+  await f.openLine("Beside");
+  await f.type(t("arrange.sectionName"), "At the side");
+  await f.back();
+  await f.submit();
+  await f.until(async () => expect(await f.commands()).toHaveLength(1));
+  expect(await f.sent()).toEqual(renameSection(stepProperty(start, columns, "budget", 1), "Beside", "At the side"));
+});
+
 describe("a change that wasn't sent", () => {
   const mine = renameSection(plan, "Plan", "Mine");
   const theirs = renameSection(plan, "Plan", "Theirs");

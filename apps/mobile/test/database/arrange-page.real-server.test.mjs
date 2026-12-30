@@ -4,14 +4,19 @@ import { inviteUser, usePartialDatabases } from "../../../server/test/helpers.ts
 import { needsRepair, onTopOf } from "../../src/database/presentation/editor";
 import {
   addSection,
+  addSingle,
+  addTab,
   arrangedSections,
+  arrangedTabs,
   deleteSection,
   limitProperty,
   limitSection,
   moveProperty,
   pinProperty,
-  placeLinks,
+  placeOf,
+  placeSection,
   renameSection,
+  renameTab,
   setHeader,
   startDocument,
   stepProperty,
@@ -153,41 +158,60 @@ it.each(["mine", "theirs"])("keeps both versions when somebody saved in between,
   expect(await device.replica.read("SELECT 1 FROM sync_outbox")).toEqual([]);
 });
 
-/** The header, the side column and the place of the links, which only the web's editor changes. */
+/** The header, the tabs, the side column and the places of the links, the text and the comments, which only the web's editor changes. */
 const arrangedOnTheWeb = async (f) => {
   const { properties } = await f.read();
-  let document = addSection(startDocument(properties, f.newId), f.newId, "Beside", "side");
+  let document = startDocument(properties, f.newId);
+  const [first] = arrangedTabs(document);
+  document = renameTab(addTab(document, f.newId), first.id, "Report");
+  const second = arrangedTabs(document)[1].id;
+  document = renameTab(document, second, "Work");
+  document = addSection(document, f.newId, "Beside", { tab: second, column: "side" });
   const [main, side] = arrangedSections(document);
   document = moveProperty(document, f.note, side.id);
   document = setHeader(document, { icon: "beside", cover: false }, f.newId);
   for (const id of [f.note, f.project]) document = pinProperty(document, properties, id, null, { max: 15, newId: f.newId });
-  document = placeLinks(document, "side", f.newId);
+  const single = (kind) => first.main.find((section) => section.kind === kind).id;
+  document = placeSection(document, single("links"), { tab: second, column: "side" });
+  document = addSingle(document, f.newId, "comments", { tab: second, column: "main" });
+  document = placeSection(document, single("text"), { tab: second, column: "main" });
   const [layout] = document.layouts;
   expect(layout.header).toEqual({ icon: "beside", cover: false, pinned: [f.note, f.project] });
-  expect(layout.tabs[0].side).toMatchObject([{ id: side.id }, { kind: "links" }]);
+  expect(layout.tabs.map(({ name, main, side }) => [name, main.map(({ kind }) => kind), side.map(({ kind }) => kind)])).toEqual([
+    ["Report", ["properties", "backlinks"], []],
+    ["Work", ["comments", "text"], ["properties", "links"]],
+  ]);
   await f.save(0, document);
   await f.refresh();
   return { properties, document, main, side };
 };
 /** Everything of a layout that the iPad's editor doesn't show. */
-const kept = ({ layouts: [{ header, tabs }] }) => [header, tabs.map(({ main, side }) => [main.map(({ id }) => id), side.map(({ id }) => id)])];
+const kept = ({ layouts: [{ header, tabs }] }) => [
+  header,
+  tabs.map(({ id, name, main, side }) => [id, name, main.map(({ id }) => id), side.map(({ id }) => id)]),
+];
 
-it.each([false, true])("keeps the header and the side column of the web when the iPad changes the arrangement (without a connection: %s)", async (offline) => {
-  const f = await setup();
-  const { device, databaseId, note, project, open } = f;
-  const { properties, document, main, side } = await arrangedOnTheWeb(f);
-  expect(await device.model.readPresentation({ databaseId })).toMatchObject({ document, pending: false });
-  device.setOffline(offline);
-  let mine = renameSection(document, side.id, "Renamed on the iPad");
-  mine = limitSection(stepProperty(mine, properties, note, -1), main.id, { propertyId: project, isAnyOf: [open] });
-  await f.apply(mine);
-  await f.send();
-  const saved = await f.server();
-  expect(saved).toEqual({ version: 2, document: mine });
-  expect(kept(saved.document)).toEqual(kept(document));
-  expect(arrangedSections(saved.document)).toMatchObject([{ id: main.id, when: { propertyId: project } }, { title: "Renamed on the iPad" }]);
-  expect(await device.engine.readNotSent()).toEqual([]);
-});
+it.each([false, true])(
+  "keeps the header, the tabs and the side column of the web when the iPad changes the arrangement (without a connection: %s)",
+  async (offline) => {
+    const f = await setup();
+    const { device, databaseId, note, project, open } = f;
+    const { properties, document, main, side } = await arrangedOnTheWeb(f);
+    expect(await device.model.readPresentation({ databaseId })).toMatchObject({ document, pending: false });
+    device.setOffline(offline);
+    let mine = renameSection(document, side.id, "Renamed on the iPad");
+    // Up from the first of one tab into the last section of the other.
+    mine = limitSection(stepProperty(mine, properties, note, -1), main.id, { propertyId: project, isAnyOf: [open] });
+    expect(placeOf(mine, main.id).tab).not.toBe(placeOf(mine, side.id).tab);
+    await f.apply(mine);
+    await f.send();
+    const saved = await f.server();
+    expect(saved).toEqual({ version: 2, document: mine });
+    expect(kept(saved.document)).toEqual(kept(document));
+    expect(arrangedSections(saved.document)).toMatchObject([{ id: main.id, when: { propertyId: project } }, { title: "Renamed on the iPad" }]);
+    expect(await device.engine.readNotSent()).toEqual([]);
+  },
+);
 
 it("keeps them too when mine is chosen over somebody else's, without a property pinned that was deleted since", async () => {
   const f = await setup();
