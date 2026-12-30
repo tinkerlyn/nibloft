@@ -6,7 +6,7 @@ import type { PresentationDocument } from "@nibloft/shared/presentation";
 import type { Db } from "./db/index.js";
 import { requireUser, unauthorized } from "./http.js";
 import { getChain, getPageChains, getPageRole, isTrashed, pageRolesFromChains, roleFromChain, sharedPageIdsOf, type ChainEntry } from "./permissions.js";
-import { presentationFor } from "./presentations.js";
+import { opensPart, presentationFor } from "./presentations.js";
 import { requestCredential, resolveCredential } from "./request-credentials.js";
 import { storedPresentation } from "./stored-presentation.js";
 import { guestsAllowed, isGuest } from "./guests.js";
@@ -273,9 +273,10 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       for (const userId of clients.keys()) {
         if (whole.has(userId)) continue;
         withoutTokenScope(() => {
+          const opens = opensPart(db, userId);
           // What they get of it depends on the row. One message is enough: it names the database.
           const changed = readableRows(userId, databaseId).find((row) => {
-            const [was, is] = [old, now].map((stored) => JSON.stringify(presentationFor(db, userId, databaseId, row, stored)));
+            const [was, is] = [old, now].map((stored) => JSON.stringify(presentationFor(db, userId, databaseId, row, stored, opens)));
             return was !== is;
           });
           if (changed) send(userId, { type: "presentation", pageId: changed.id, databaseId });

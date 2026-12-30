@@ -278,3 +278,5 @@ Newest last. Keep this list up to date with each significant change.
 - 2026-12-31: a comment can be given reactions on the web, one of each of twelve signs by each person. Its author gets one notice for
   all of them.
 - 2026-12-31: AI agents connected through MCP can read, write, answer and resolve comments, within the spaces of their token.
+- 2026-12-31: prepared, and still switched off: whoever has one project, and no access to the database of its items, can see those
+  items on the project's page, in views as a table, board, calendar or timeline, and nothing that tells of others.

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Copy, CornerDownRight, ExternalLink, Link2, Maximize2, SmilePlus, Star, Trash2 } from "lucide-react";
-import { intlLocale, ORDER_STEPS, subItemProps, t, type DatabaseData, type DatabaseRow } from "@nibloft/shared";
+import { atLeast, intlLocale, ORDER_STEPS, subItemProps, t, type DatabaseData, type DatabaseRow } from "@nibloft/shared";
 import { addSubItem } from "./subItems";
 import { STEP_ICONS, stepLabel, type OrderSteps } from "./ordering";
 import { api } from "../lib/api";
@@ -53,6 +53,7 @@ export function RowMenu({
   rows: DatabaseRow[];
   anchor: MenuAnchor;
   actions: Actions;
+  /** All of these rows can be changed. */
   editable: boolean;
   /** Up and down in the manual order, for one row in a view without a sort. */
   steps?: OrderSteps;
@@ -66,7 +67,9 @@ export function RowMenu({
   const navigate = useNavigate();
   const qc = useQueryClient();
   const favorites = useFavorites();
-  const { creatable } = useCapabilities(editable);
+  // A copy and a sub-item are new rows of the database.
+  const adds = editable && atLeast(data.role, "editor");
+  const { creatable } = useCapabilities(adds);
   const [query, setQuery] = useState("");
   const [picking, setPicking] = useState(false);
   const element = useMemo(() => toElement(anchor), [anchor]);
@@ -122,7 +125,7 @@ export function RowMenu({
       entries.push({ key: `order-${step}`, section: i ? undefined : "", icon: <Icon size={15} />, label: stepLabel(step), run: close(steps[step]!) });
     }
   }
-  if (editable && row && subItemProps(data.properties)) {
+  if (adds && row && subItemProps(data.properties)) {
     entries.push({
       key: "subItem",
       section: "",
@@ -134,7 +137,7 @@ export function RowMenu({
   if (editable) {
     const section = row ? undefined : t("rowMenu.rows", { count: rows.length });
     // A File row can be copied only while File creation is on.
-    const duplicable = canDuplicateTypes(rows, creatable);
+    const duplicable = adds && canDuplicateTypes(rows, creatable);
     if (duplicable)
       entries.push({ key: "duplicate", section, icon: <Copy size={15} />, label: t("page.duplicate"), shortcut: `${MOD}D`, run: close(duplicate) });
     entries.push({

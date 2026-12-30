@@ -18,7 +18,7 @@ import {
   type ViewFilter,
   type ViewOwner,
   type createPropertyInput,
-  type createViewInput,
+  type newViewInput,
   type updatePropertyInput,
   type updateViewInput,
 } from "@nibloft/shared";
@@ -27,18 +27,20 @@ import { withStoredMeaning } from "@nibloft/shared/property-meanings";
 import { and, eq, max, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { columnsByHand, settleControlled, startingColumns } from "./conditional-columns.js";
-import type { DbLike } from "./db/index.js";
+import { asSent, readPart, settingsFromPart, toldAmong, viewOfPart, type ReadPart } from "./database-part.js";
+import type { Db, DbLike } from "./db/index.js";
 import { databaseProperties, databaseViews, pages } from "./db/schema.js";
-import { canReadAs, checkFormula, columnAsSent, convertColumn, findView, keepUnreadGroups, listProperties, listRowPages, needsPageError, readableGroups, toRow, toViewInfo, viewScope, wholeOrNothing } from "./databases.js";
+import { canReadAs, checkFormula, columnAsSent, convertColumn, findView, keepUnreadGroups, listProperties, listRowPages, listViews, needsPageError, readableGroups, toRow, toViewInfo, viewScope, wholeOrNothing } from "./databases.js";
 import { HttpError, notFound } from "./http.js";
 import { addKeys, clearNumbers, settleKeys } from "./item-keys.js";
 import { releaseKeyColumn } from "./numbering.js";
 import { tidying } from "./row-changes.js";
 import { assertUnlocked } from "./locks.js";
 import { optionsToStore, releaseOldLimits, settleOptions } from "./option-conditions.js";
-import { requirePageRole } from "./permissions.js";
+import { databaseAccess, requirePageRole } from "./permissions.js";
 import { requirePluginRequestPage, requirePlugins } from "./plugin-policy.js";
 import { workspaceScope } from "./policy.js";
+import { publishesViewsOn } from "./public-views.js";
 import { requireDatabase } from "./row-creation.js";
 import { storedPresentation } from "./stored-presentation.js";
 import { roleTwin } from "./subitems.js";
@@ -69,9 +71,24 @@ export function requireViewEditor(db: DbLike, userId: string, databaseId: string
   return access;
 }
 
+/**
+ * The same for the browser and the API, where somebody with only a part of the database (then returned) may change the views on
+ * a page they edit. Not where visitors see them: a public link shows what its author may read, and each new condition would tell
+ * its editor something of rows that are hidden from them.
+ */
+function viewEditor(db: DbLike, userId: string, databaseId: string, owner: ViewOwner | null): ReadPart | null {
+  const access = owner && databaseAccess(db, userId, databaseId);
+  if (!owner || access?.kind !== "part") return (requireViewEditor(db, userId, databaseId, owner), null);
+  const host = access.opens && requirePageRole(db, userId, owner.pageId, "editor");
+  if (!host) throw notFound();
+  assertUnlocked(host.page);
+  if (publishesViewsOn(db as Db, databaseId, owner.pageId)) throw notFound();
+  return readPart(db, userId, access);
+}
+
 export function mayEditViews(db: DbLike, userId: string, databaseId: string, owner: ViewOwner | null): boolean {
   try {
-    requireViewEditor(db, userId, databaseId, owner);
+    viewEditor(db, userId, databaseId, owner);
     return true;
   } catch (error) {
     if (error instanceof HttpError && error.statusCode < 500) return false;
@@ -207,6 +224,11 @@ export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: s
     if (!input.config.role) delete input.config.role;
     if (input.config.shiftDependents === undefined) delete input.config.shiftDependents;
   }
+  // The column a rollup shows may be one they aren't told of: saved without it, it stays.
+  const { relationPropertyId, targetPropertyId } = prop.config;
+  if (input.config && prop.type === "rollup" && targetPropertyId && !input.config.targetPropertyId && input.config.relationPropertyId === relationPropertyId) {
+    if (!columnAsSent(db, userId, databaseId, prop.id)?.config.targetPropertyId) input.config = { ...input.config, targetPropertyId };
+  }
   // A plugin column's type stays what it is.
   if (input.config && prop.type === "plugin") input.config = { ...input.config, plugin: prop.config.plugin };
   const { options: saved, ...settings } = input.config ?? {};
@@ -337,16 +359,18 @@ export function updateDatabaseView(db: DbLike, userId: string, databaseId: strin
     .from(databaseViews)
     .where(and(eq(databaseViews.id, viewId), eq(databaseViews.databaseId, databaseId)))
     .get();
-  requireViewEditor(db, userId, databaseId, ownerOf(view));
+  const part = viewEditor(db, userId, databaseId, ownerOf(view));
   if (!view) throw notFound();
+  if (part) viewOfPart(part, viewId);
   // Only on a page is there "this page".
   if (input.config && !view.ownerPageId && needsPage(input.config)) throw needsPageError();
-  const config = input.config && withColumnsByHand(db, databaseId, view.config as ViewConfig, input.config);
+  const saved = input.config && part ? settingsFromPart(part, input.config, toViewInfo(view)) : input.config;
+  const config = saved && withColumnsByHand(db, databaseId, view.config as ViewConfig, saved);
   db.update(databaseViews)
     .set({
       ...(input.name ? { name: input.name } : {}),
       ...(input.type ? { type: input.type } : {}),
-      ...(config ? { config: { ...keepUnreadGroups(db, databaseId, listProperties(db, databaseId), toViewInfo(view), config, canReadAs(db, userId)) } } : {}),
+      ...(config ? { config: { ...(part ? config : keepUnreadGroups(db, databaseId, listProperties(db, databaseId), toViewInfo(view), config, canReadAs(db, userId))) } } : {}),
       ...(input.position !== undefined ? { position: input.position } : {}),
     })
     .where(eq(databaseViews.id, view.id))
@@ -354,15 +378,24 @@ export function updateDatabaseView(db: DbLike, userId: string, databaseId: strin
   return { ok: true };
 }
 
-export function createDatabaseView(db: DbLike, userId: string, databaseId: string, id: string, input: z.infer<typeof createViewInput>) {
+export function createDatabaseView(db: DbLike, userId: string, databaseId: string, id: string, input: z.infer<typeof newViewInput>) {
   const owner = input.owner ?? null;
-  requireViewEditor(db, userId, databaseId, owner);
+  const part = viewEditor(db, userId, databaseId, owner);
   const columns = startingColumns(storedPresentation(db, databaseId).document);
   let config: Record<string, unknown> = columns.length ? { columns } : {};
+  if (input.config) {
+    if (!owner && needsPage(input.config)) throw needsPageError();
+    const given = part ? settingsFromPart(part, input.config) : input.config;
+    config = { ...config, ...withColumnsByHand(db, databaseId, config as ViewConfig, given) };
+    // Those with a condition that aren't listed stay as in any new view.
+    const listed = new Set((config as ViewConfig).columns?.map(({ propertyId }) => propertyId));
+    const others = columns.filter(({ propertyId }) => !listed.has(propertyId));
+    if (others.length) config.columns = [...((config as ViewConfig).columns ?? []), ...others];
+  }
   if (input.duplicateOf) {
     // Any view of the database: a linked view may start from one of the original's. Another linked view's only for
     // those who can read the page showing it.
-    const source = findView(db, userId, databaseId, input.duplicateOf);
+    const source = part ? viewOfPart(part, input.duplicateOf) : findView(db, userId, databaseId, input.duplicateOf);
     if (!source) throw notFound();
     const { view, page } = source;
     config = (owner || !page ? view.config : withoutPage(view.config, page)) as Record<string, unknown>;
@@ -380,6 +413,8 @@ export function createDatabaseView(db: DbLike, userId: string, databaseId: strin
   if (owner && db.select({ kind: pages.kind }).from(pages).where(eq(pages.id, owner.pageId)).get()?.kind === "database")
     db.update(databaseViews).set({ orphanedAt: Date.now() }).where(eq(databaseViews.id, id)).run();
   const { databaseId: _databaseId, ...made } = view;
+  // Its place is that among those they are told of.
+  if (part) return { view: asSent(part, toldAmong(part, listViews(db, databaseId, owner)).find((told) => told.id === id) ?? made) };
   return { view: readableGroups(db, databaseId, listProperties(db, databaseId), [made], canReadAs(db, userId))[0]! };
 }
 
@@ -390,9 +425,12 @@ export function deleteDatabaseView(db: DbLike, userId: string, databaseId: strin
     .where(and(eq(databaseViews.id, viewId), eq(databaseViews.databaseId, databaseId)))
     .get();
   const owner = ownerOf(view);
-  requireViewEditor(db, userId, databaseId, owner);
+  const part = viewEditor(db, userId, databaseId, owner);
   if (!view) throw notFound();
-  const views = db.select({ id: databaseViews.id }).from(databaseViews).where(viewScope(databaseId, owner)).limit(2).all();
+  if (part) viewOfPart(part, viewId);
+  const views = part
+    ? toldAmong(part, listViews(db, databaseId, owner))
+    : db.select({ id: databaseViews.id }).from(databaseViews).where(viewScope(databaseId, owner)).limit(2).all();
   if (views.length === 1) throw new HttpError(400, "last_view", t("error.lastView"));
   db.delete(databaseViews).where(eq(databaseViews.id, viewId)).run();
   return { ok: true };

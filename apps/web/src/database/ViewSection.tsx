@@ -50,14 +50,24 @@ export function ViewSectionBody({ section, pageId }: { section: ViewSection; pag
     : within && !data.properties.some(({ id, type }) => id === within && type === "relation")
       ? t("view.sectionColumnGone")
       : null;
+  const heading = (
+    <>
+      <span aria-hidden>{pageIcon(data.icon) ?? "🗃"}</span>
+      <span className="truncate">{name}</span>
+    </>
+  );
   return (
     <section aria-label={name} className="mt-4">
       <div className="flex items-center gap-2">
         <h2 className="min-w-0 flex-1 font-semibold">
-          <Link to={`/page/${databaseId}`} title={t("linkedView.openOriginal")} className="inline-flex max-w-full items-center gap-1.5 hover:underline">
-            <span aria-hidden>{pageIcon(data.icon) ?? "🗃"}</span>
-            <span className="truncate">{name}</span>
-          </Link>
+          {data.partial ? (
+            // With only a part of the database, there is no page of it to open.
+            <span className="inline-flex max-w-full items-center gap-1.5">{heading}</span>
+          ) : (
+            <Link to={`/page/${databaseId}`} title={t("linkedView.openOriginal")} className="inline-flex max-w-full items-center gap-1.5 hover:underline">
+              {heading}
+            </Link>
+          )}
         </h2>
         {!gone && (cut || full) && (
           <button

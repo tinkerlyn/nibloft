@@ -19,7 +19,8 @@ import { catalogPublicationError } from "../changes/publication.js";
 import type { MobileArea } from "../index.js";
 import { turnNow } from "../../formula-turns.js";
 import { shownInSection } from "../../presentations.js";
-import { groupsAccess, relationGroups } from "../../relation-groups.js";
+import { openedDatabase } from "../../database-part.js";
+import { relationGroups } from "../../relation-groups.js";
 import { requireDatabase } from "../../row-creation.js";
 import { databaseMembership } from "./membership.js";
 import { databasePeople } from "./people.js";
@@ -161,7 +162,7 @@ export const mobileArea: MobileArea = {
         await grouping.call(app, req, reply);
         const groups = await app.reads.member(
           req,
-          (userId) => groupsAccess(app.db, userId, databaseId),
+          (userId) => openedDatabase(app.db, userId, databaseId),
           (access, userId) =>
             app.db.transaction((tx) => {
               recheckMobileAccess(tx, req);

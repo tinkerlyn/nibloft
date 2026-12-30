@@ -191,7 +191,8 @@ function useFilterSummary(prop: FilterField, kind: FilterKind, f: ViewFilter, da
     case "select":
     case "multi_select": {
       if (prop.type === "page_type" || prop.type === "blocked") return "";
-      const name = prop.config.options?.find((o) => o.id === v)?.name ?? String(v);
+      // Somebody with a part of the database isn't sent the options that no row of theirs has.
+      const name = prop.config.options?.find((o) => o.id === v)?.name ?? (data.partial ? t("filter.otherOption") : String(v));
       return f.operator === "is" || f.operator === "contains" ? name : withOp(name);
     }
     case "people": {

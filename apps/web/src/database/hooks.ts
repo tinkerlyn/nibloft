@@ -29,7 +29,8 @@ import type {
   DatabaseViewInfo,
   ViewOwner,
 } from "@nibloft/shared";
-import { atLeast, changeWithout, isLinkChange, withRowPlaced, writtenCell } from "@nibloft/shared";
+import { atLeast, changeWithout, isLinkChange, roleOfRow, UNSAVED_VIEW, withRowPlaced, writtenCell } from "@nibloft/shared";
+import { viewTypeLabel } from "./viewTypeLabel";
 import { isLinkColumn, linkedIds, linkedRowOf, type LinkedRow, type RowLinks, type SetStructure } from "@nibloft/shared/link-kinds";
 import type { SetPropertyMeaning } from "@nibloft/shared/property-meanings";
 import type { OptionBefore } from "@nibloft/shared/narrow-database";
@@ -71,6 +72,9 @@ interface RowResponse {
   links?: RowLinks;
 }
 
+/** A row as an answer to a change has it, with what only a copy of its database says of it: the role on it. */
+const withRoleOf = (row: DatabaseRow, shown: DatabaseRow | undefined): DatabaseRow => (shown?.role ? { ...row, role: shown.role } : row);
+
 /** One row opened as a page, with what its cells need of its database. */
 export interface RowData extends Pick<DatabaseData, "properties" | "role" | "people" | "related" | "rollupTargets"> {
   row: DatabaseRow;
@@ -104,8 +108,8 @@ export function rowFromDatabase(qc: QueryClient, databaseId: string, rowId: stri
   for (const [, data] of qc.getQueriesData<DatabaseData>({ queryKey: dbKey(databaseId) })) {
     const row = data?.rows.find((r) => r.id === rowId);
     if (!data || !row) continue;
-    const { properties, role, people, related, rollupTargets } = data;
-    return { row, properties, role, people, related, rollupTargets, ...linksFrom(data, row) };
+    const { properties, people, related, rollupTargets } = data;
+    return { row, properties, role: roleOfRow(data, row), people, related, rollupTargets, ...linksFrom(data, row) };
   }
 }
 
@@ -300,7 +304,7 @@ export const cellMutation = (qc: QueryClient, id: string) =>
        * are for a change to another row, and reading again after each would go on for as long as one keeps editing.
        */
       const newer = (key: QueryKey, r = shownIn(key)) =>
-        later.length > 0 || lacksOne || (readSince(key, since) && (!r || (r.updatedAt >= row.updatedAt && replaceEqualDeep(r, row) !== r)));
+        later.length > 0 || lacksOne || (readSince(key, since) && (!r || (r.updatedAt >= row.updatedAt && replaceEqualDeep(r, withRoleOf(row, r)) !== r)));
       // The same objects when the answer names nobody and nothing new: every cell on screen is given them.
       const merge = <T extends Pick<DatabaseData, "related" | "people">>(d: T) => ({
         ...d,
@@ -310,7 +314,7 @@ export const cellMutation = (qc: QueryClient, id: string) =>
       // An answer that may be older than what is shown only brings its own cells, those still current.
       const own = without(cells, later);
       const updated = (key: QueryKey, r: DatabaseRow, properties: DatabaseProperty[]) =>
-        !newer(key, r) ? row : Object.keys(own).length ? withCells(r, own, properties) : r;
+        !newer(key, r) ? withRoleOf(row, r) : Object.keys(own).length ? withCells(r, own, properties) : r;
 
       // What may be newer than this answer is read again after the update. So is what is being read: a read sent before
       // this answer may still bring the old value.
@@ -341,6 +345,7 @@ export const cellMutation = (qc: QueryClient, id: string) =>
         void qc.invalidateQueries({ queryKey: rowKey(row.id) });
         void qc.invalidateQueries({ queryKey: presentationKey(id) });
       }
+      for (const [queryKey, copy] of qc.getQueriesData<DatabaseData>({ queryKey: dbKey(id) })) if (copy?.partial) void qc.invalidateQueries({ queryKey, exact: true });
 
       const known = qc.getQueryData<RowData>(rowKey(row.id)) ?? rowFromDatabase(qc, id, row.id);
       const touchesOtherRows = !!known?.properties.some((p) => p.id in cells && ((p.type === "relation" && p.config.databaseId === id) || p.type === "date"));
@@ -375,6 +380,9 @@ export const changeOf = (prop: DatabaseProperty, config: ChangedConfig) => ({
   config,
   ...(config.options && { optionsBefore: (prop.config.options ?? []).map(({ id, when }): OptionBefore => ({ id, ...(when && { when }) })) }),
 });
+
+/** Views on their way to being stored for the first time, by where they are shown. */
+const beingStored = new Map<string, Promise<string>>();
 
 /** Mutations of a database, with the local copy updated right away. */
 export function useDatabaseActions(id: string, owner?: ShownAt | null) {
@@ -494,9 +502,34 @@ export function useDatabaseActions(id: string, owner?: ShownAt | null) {
     onSettled: refresh,
   });
 
+  /**
+   * Stores the view that is shown where none is stored yet, as it is shown, and gives its id. A change made meanwhile is one of
+   * the same view. Null: the views there are stored.
+   */
+  const storeShown = (): Promise<string> | null => {
+    const shown = qc.getQueryData<DatabaseData>(key)?.views.find((view) => view.id === UNSAVED_VIEW);
+    const at = JSON.stringify(key);
+    if (!shown || !owner) return beingStored.get(at) ?? null;
+    const { type, config, name } = shown;
+    const stored =
+      beingStored.get(at) ??
+      api<{ view: DatabaseViewInfo }>(`/databases/${id}/views`, { method: "POST", body: { name: name || viewTypeLabel(type), type, config, owner } })
+        .then(({ view }) => {
+          patch((d) => ({ ...d, views: d.views.map((v) => (v.id === UNSAVED_VIEW ? { ...v, id: view.id, name: v.name || view.name } : v)) }));
+          return view.id;
+        })
+        .finally(() => beingStored.delete(at));
+    beingStored.set(at, stored);
+    return stored;
+  };
+
   const updateView = useMutation({
-    mutationFn: ({ viewId, ...body }: { viewId: string; config?: ViewConfig; name?: string; type?: ViewType }) =>
-      api(`/databases/${id}/views/${viewId}`, { method: "PATCH", body }),
+    mutationFn: async ({ viewId, ...body }: { viewId: string; config?: ViewConfig; name?: string; type?: ViewType }) => {
+      // The first change stores it with that change.
+      const first = viewId === UNSAVED_VIEW && !beingStored.has(JSON.stringify(key));
+      const stored = viewId === UNSAVED_VIEW ? await storeShown() : viewId;
+      return first ? undefined : api(`/databases/${id}/views/${stored}`, { method: "PATCH", body });
+    },
     onMutate: ({ viewId, ...changes }) => patch((d) => ({ ...d, views: d.views.map((v) => (v.id === viewId ? { ...v, ...changes } : v)) })),
     // Which related rows are groups is asked of the server by the view: it may have been asked before this arrived.
     onSuccess: (_res, { config }) => config && qc.invalidateQueries({ queryKey: relatedGroupsKey(id) }),
@@ -507,7 +540,12 @@ export function useDatabaseActions(id: string, owner?: ShownAt | null) {
   });
 
   const createView = useMutation({
-    mutationFn: (body: { name: string; type: ViewType; duplicateOf?: string }) => api<{ view: DatabaseViewInfo }>(`/databases/${id}/views`, { method: "POST", body: owner ? { ...body, owner } : body }),
+    mutationFn: async (body: { name: string; type: ViewType; duplicateOf?: string }) => {
+      // The one on screen stays beside the new one.
+      const shown = await storeShown();
+      const from = body.duplicateOf === UNSAVED_VIEW && shown ? { ...body, duplicateOf: shown } : body;
+      return api<{ view: DatabaseViewInfo }>(`/databases/${id}/views`, { method: "POST", body: owner ? { ...from, owner } : from });
+    },
     onMutate: readMark,
     onSuccess: ({ view }, _sent, since) => add(since, "views", view.id, (d) => ({ ...d, views: [...d.views, view] })),
     onError: toastError,

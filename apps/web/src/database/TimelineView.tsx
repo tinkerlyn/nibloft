@@ -26,6 +26,7 @@ import {
   type TimelineEdit,
   type TimelineScale,
 } from "@nibloft/shared";
+import { mayChange } from "./rowRights";
 import type { MoreViewProps } from "./MoreViews";
 import { isTypedBody, RowGlyph, RowTitle } from "../lib/icons";
 import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progressive";
@@ -59,9 +60,11 @@ export function TimelineView(props: MoreViewProps) {
   const total = groups ? countGroupRows(groups, isOpen) : allRows.length;
   const prop = calendarDateProp(data.properties, view.config.dateProperty);
   const [localScale, setLocalScale] = useState<Scale>("week");
-  const scale = actions ? (view.config.timelineScale ?? "week") : localScale;
+  // Somebody with a part who can't change the view chooses for this screen.
+  const [chosen, setChosen] = useState<Scale | null>(null);
+  const scale = actions ? ((!viewEditable && chosen) || (view.config.timelineScale ?? "week")) : localScale;
   const setScale = (s: Scale) =>
-    actions && viewEditable ? actions.updateView.mutate({ viewId: view.id, config: { ...view.config, timelineScale: s } }) : setLocalScale(s);
+    actions && viewEditable ? actions.updateView.mutate({ viewId: view.id, config: { ...view.config, timelineScale: s } }) : data.partial ? setChosen(s) : setLocalScale(s);
   const { px, span } = TIMELINE_SCALE[scale];
   const today = localDay(new Date());
   // First day shown: a little before today, then moved by the arrows.
@@ -69,7 +72,7 @@ export function TimelineView(props: MoreViewProps) {
   const [drag, setDrag] = useState<Drag | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const dragRef = useRef<Drag | null>(null);
-  const editableDates = editable && prop?.type === "date" && !!actions;
+  const dated = prop?.type === "date" && !!actions;
   const deps = dependencyProps(data.properties);
   const arrows = useDependencyArrows(scroller, deps ? deps.blocks.id : null, rows, [drag, from, scale]);
 
@@ -110,7 +113,7 @@ export function TimelineView(props: MoreViewProps) {
   };
 
   const startDrag = (e: React.PointerEvent, row: DatabaseRow, kind: Drag["kind"]) => {
-    if (!editableDates) return;
+    if (!dated || !mayChange(data, row)) return;
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     dragRef.current = { rowId: row.id, kind, x: e.clientX, delta: 0, moved: false };
@@ -150,6 +153,7 @@ export function TimelineView(props: MoreViewProps) {
 
   const renderRow = (row: DatabaseRow, groupKey?: string) => {
     const r = range(row);
+    const editableDates = dated && mayChange(data, row);
     const [start, end] = r ? shown(row, r) : ["", ""];
     const visible = r && end >= from && start <= days[days.length - 1]!;
     const barWidth = r ? Math.max(px, (daysBetween(start, end) + 1) * px) : 0;

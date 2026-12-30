@@ -10,7 +10,7 @@ import {
   placeOf,
   savePropertyInput,
   updateViewInput,
-  createViewInput,
+  newViewInput,
   atLeast,
   type DatabaseSummary,
   applyView,
@@ -24,8 +24,9 @@ import {
   type CellValue,
   type DatabaseData,
   type DatabaseProperty,
+  type ViewOwner,
 } from "@nibloft/shared";
-import { presentationInput, presentationPreviewInput } from "@nibloft/shared/presentation";
+import { presentationInput, presentationPreviewInput, type PresentationState } from "@nibloft/shared/presentation";
 import { setStructureInput } from "@nibloft/shared/link-kinds";
 import { numberBySchema, setPropertyMeaningInput } from "@nibloft/shared/property-meanings";
 import { setTaskColumnsInput } from "@nibloft/shared/task-columns";
@@ -33,7 +34,7 @@ import { wishedKeysInput, type KeyImportPreview, type RefusedKey } from "@niblof
 import { and, eq, inArray, isNull, max } from "drizzle-orm";
 import { databaseProperties, pages } from "../db/schema.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import { CAN_CREATE_ROOT_PAGES, pageReader, requirePageRole, requireWorkspaceRole } from "../permissions.js";
+import { accessColumnOf, CAN_CREATE_ROOT_PAGES, pageReader, requirePageRole, requireWorkspaceRole } from "../permissions.js";
 import { byRowid, nextPosition, treeKinds } from "../pages.js";
 import { assertDocumentCreation, assertMayHaveChildren, assertPageTypeUnspecified } from "../page-types.js";
 import { createOfflineSurfaceRow, dispatchSurfaceRowCreation, offlineSurfaceCreate } from "../surface-creation.js";
@@ -66,6 +67,7 @@ import {
   syncTwinsOfNewRows,
   toRow,
   canReadAs,
+  type CanRead,
   columnsAsSent,
   optionValueById,
   readableColumns,
@@ -95,10 +97,11 @@ import {
 } from "../row-creation.js";
 import { creationReceipt, declaredPageType, findCreation, readCreationKey, recordCreation } from "../page-creation.js";
 import { readRow } from "../narrowing.js";
-import { groupsAccess, relationGroups } from "../relation-groups.js";
+import { relationGroups } from "../relation-groups.js";
 import { publishedViewIds } from "../public-views.js";
+import { loadPart, openedDatabase, partVersion, readPart, sectionPlace, viewInSection, viewOfPart, type PartPlace, type ReadPart } from "../database-part.js";
 import { watchedAmong } from "../view-watching.js";
-import { databasesShownIn, presentationFor, previewPresentation, readPresentation, savePresentation, shownInSection } from "../presentations.js";
+import { databasesShownIn, opensPart, presentationFor, previewPresentation, readPresentation, savePresentation, shownInSection, type ShownView } from "../presentations.js";
 import { setStructure } from "../link-kinds.js";
 import { previewNumbering } from "../numbering.js";
 import { setPropertyMeaning, setTaskColumns } from "../property-meanings.js";
@@ -153,6 +156,28 @@ const queryInput = z.object({
 export const databaseRoutes: FastifyPluginAsync = async (app) => {
   const db = app.db;
 
+  /** Where somebody is shown their part of a database: in a linked view or a section, with what is stored for it. */
+  const placeOfPart = (
+    userId: string,
+    databaseId: string,
+    { owner, place, shown }: { owner?: ViewOwner; place?: z.infer<typeof sectionInput>; shown?: ShownView },
+  ): PartPlace => {
+    if (place && shown)
+      return {
+        ...sectionPlace(place.page, shown),
+        linked: {
+          pageId: place.page,
+          blockId: place.section,
+          // One of the database's own isn't there for them: nothing says that there is one.
+          canEditViews: !!shown.owner && mayEditViews(db, userId, databaseId, shown.owner),
+          section: { shared: false, ...(shown.section.within && { within: shown.section.within }) },
+        },
+      };
+    if (!owner) return {};
+    // Never made on first sight, as for a reader of the whole: opening a page stores nothing.
+    return { page: owner.pageId, views: listViews(db, databaseId, owner), linked: { ...owner, canEditViews: mayEditViews(db, userId, databaseId, owner) } };
+  };
+
   // Where a route takes a row of this database, its key does too (WEB-12). One that names no row this person may read
   // stays as it is: a row that doesn't exist. Devices name rows by their ids.
   app.addHook("preHandler", async (req) => {
@@ -206,7 +231,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // `page` and `block`: shown in a linked view, with that block's own views. `page` and `section`: on the page of a row, as a section
-  // of its layout, with the view that shows.
+  // of its layout, with the view that shows. Whoever has only a part of the database gets that part (database-part.ts).
   app.get<{ Params: { id: string }; Querystring: { page?: string; block?: string; section?: string } }>("/:id", async (req, reply) => {
     requireUser(req);
     const owner = req.query.page && req.query.block ? parseBody(viewOwnerSchema, { pageId: req.query.page, blockId: req.query.block }) : undefined;
@@ -214,11 +239,21 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const { version, database, presentation } = await app.reads.member(
       req,
       (userId) => ({
-        ...requireDatabase(db, userId, req.params.id, "viewer"),
+        opened: openedDatabase(db, userId, req.params.id),
         host: owner && requirePageRole(db, userId, owner.pageId, "viewer"),
-        shown: place && shownInSection(db, userId, req.params.id, place),
+        shown: place && shownInSection(db, userId, req.params.id, place, opensPart(db, userId)),
       }),
-      ({ page, role, host, shown }, userId) => {
+      ({ opened, host, shown }, userId): { version?: string; database?: DatabaseData; presentation?: PresentationState } => {
+        if (opened.kind === "part") {
+          const part = readPart(db, userId, opened);
+          const at = placeOfPart(userId, req.params.id, { owner: host && owner, place, shown });
+          const version = partVersion(part, at);
+          if (req.headers["if-none-match"] === version) return { version };
+          const { data } = loadPart(part, at);
+          // How the pages of its rows are arranged depends on the row, and is asked with it.
+          return { version: formulasWithheld() === "long" ? undefined : version, database: data };
+        }
+        const { page, role } = opened;
         const canRead = canReadAs(db, userId);
         const linked: DatabaseData["linked"] =
           place && shown
@@ -241,13 +276,17 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         const watchedViews = watchedAmong(db, userId, (views ?? listViews(db, page.id, linked || null)).map((view) => view.id));
         if (watchedViews.length) version = `${version.slice(0, -1)}:${createHash("sha1").update(`watched ${watchedViews.join()}`).digest("base64url").slice(0, 10)}"`;
         // Sent along, so that the first row opened from a table doesn't wait for another request.
-        const presentation = presentationFor(db, userId, page.id, null);
+        const presentation = presentationFor(db, userId, page.id, null, undefined, opensPart(db, userId));
         if (presentation.version) version = `${version.slice(0, -1)}:${presentation.version}"`;
         // Which sections they get also depends on what they can open.
         const sections = databasesShownIn(presentation.document);
         if (sections.length) version = `${version.slice(0, -1)}:${createHash("sha1").update(sections.join()).digest("base64url").slice(0, 10)}"`;
+        // The rows they may change, of a database they may only read.
+        const more = !atLeast(role, "editor") && accessColumnOf(db, page.id) ? opened.more : null;
+        if (more?.size) version = `${version.slice(0, -1)}:${createHash("sha1").update(JSON.stringify([...more].sort())).digest("base64url").slice(0, 10)}"`;
         if (req.headers["if-none-match"] === version) return { version };
         const database = { ...loadDatabase(db, page, role, canRead, linked, undefined, views), ...(publicViews.length && { publicViews }), ...(watchedViews.length && { watchedViews }) };
+        if (more?.size) for (const row of database.rows) if (more.has(row.id)) row.role = more.get(row.id);
         // Formulas that took too long this time may not the next: the answer isn't one to keep.
         return { version: formulasWithheld() === "long" ? undefined : version, database, presentation };
       },
@@ -258,17 +297,31 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     return database ? { database, presentation } : reply.code(304).send();
   });
 
+  /** What a query looks through: all rows of the database, or those of somebody's part of it. */
+  const rowsOfAll = (databaseId: string, properties: DatabaseProperty[], canRead: CanRead) => {
+    const rows = listRowPages(db, databaseId).map((r) => toRow(r, properties));
+    const { related, rollupTargets, undecided } = enrichRows(db, properties, rows, canRead);
+    return { rows, related, rollupTargets, undecided, people: collectPeople(db, properties, rows, rollupTargets), columns: null };
+  };
+  const rowsOfPart = (part: ReadPart) => {
+    const { data, undecided } = loadPart(part);
+    const { rows, related, rollupTargets, people, properties } = data;
+    return { rows, related, rollupTargets, undecided, people, columns: properties };
+  };
+
   // Rows filtered and sorted (by a view's settings, or by the ones given), a page at a time. For the API.
   app.post<{ Params: { id: string } }>("/:id/query", async (req) => {
     requireUser(req);
     const input = parseBody(queryInput, req.body ?? {});
     return app.reads.member(
       req,
-      (userId) => requireDatabase(db, userId, req.params.id, "viewer"),
-      ({ page }, userId) => {
+      (userId) => openedDatabase(db, userId, req.params.id),
+      (opened, userId) => {
+        const { page } = opened;
         const canRead = canReadAs(db, userId);
-        const properties = listProperties(db, page.id);
-        const found = input.viewId ? findView(db, userId, page.id, input.viewId) : undefined;
+        const part = opened.kind === "part" ? readPart(db, userId, opened, canRead) : null;
+        const properties = part?.properties ?? listProperties(db, page.id);
+        const found = input.viewId ? (part ? viewOfPart(part, input.viewId) : findView(db, userId, page.id, input.viewId)) : undefined;
         if (input.viewId && !found) throw notFound();
         const view = found?.view;
         const idOf = (key: string) => {
@@ -276,7 +329,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
           if (!prop) throw new HttpError(400, "unknown_property", t("error.unknownColumnName", { name: key }));
           return prop.id;
         };
-        const sent = readableColumns(db, page.id, properties, canRead);
+        const sent = part ? properties : readableColumns(db, page.id, properties, canRead);
         // Of options with the same name, the one offered for what the other filters ask for is meant.
         const offers = offersOfView(
           { properties, rows: [], me: userId, page: found?.page },
@@ -303,10 +356,8 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         };
         // "This page" is the one the view lies on, never one the request names.
         if (!found?.page && needsPage(config)) throw needsPageError();
-        const all = listRowPages(db, page.id).map((r) => toRow(r, properties));
-        const { related, rollupTargets, undecided } = enrichRows(db, properties, all, canRead);
+        const { rows: all, related, rollupTargets, undecided, people, columns } = part ? rowsOfPart(part) : rowsOfAll(page.id, properties, canRead);
         if (ordersByFormulas(properties, rollupTargets, config)) requireFormulas();
-        const people = collectPeople(db, properties, all, rollupTargets);
         const rows = applyView(
           { properties, rows: all, people, related, rollupTargets, me: userId, page: found?.page, undecided },
           config,
@@ -315,7 +366,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         const start = Number(input.cursor ?? 0);
         const slice = rows.slice(start, start + input.limit);
         const next = start + input.limit < rows.length ? String(start + input.limit) : null;
-        return { properties: sent, rows: slice, total: rows.length, nextCursor: next, people, related };
+        return { properties: columns ?? sent, rows: slice, total: rows.length, nextCursor: next, people, related };
       },
       { without: ["text"] },
     );
@@ -410,10 +461,11 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const input = parseBody(groupsInput, req.query);
     return app.reads.member(
       req,
-      (userId) => groupsAccess(db, userId, req.params.id),
+      (userId) => openedDatabase(db, userId, req.params.id),
       (access, userId) => {
         const { page, section } = input;
-        return relationGroups(db, userId, req.params.id, access, input, page && section ? shownInSection(db, userId, req.params.id, { page, section }) : undefined);
+        const shown = page && section ? shownInSection(db, userId, req.params.id, { page, section }, opensPart(db, userId)) : undefined;
+        return relationGroups(db, userId, req.params.id, access, input, shown, access.kind === "part" ? readPart(db, userId, access) : undefined);
       },
       { without: ["text"] },
     );
@@ -461,20 +513,21 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   // How the pages of the rows are arranged. `row`: for somebody who may read that row and not the database.
   app.get<{ Params: { id: string }; Querystring: { row?: string } }>("/:id/presentation", async (req) => {
     const { row } = req.query;
-    return readPresentation(db, requireUser(req).id, req.params.id, typeof row === "string" ? row : undefined);
+    const { id } = requireUser(req);
+    return readPresentation(db, id, req.params.id, typeof row === "string" ? row : undefined, opensPart(db, id));
   });
 
   app.put<{ Params: { id: string } }>("/:id/presentation", async (req) => {
     const user = requireUser(req);
     const input = parseBody(presentationInput, req.body);
-    return db.transaction((tx) => savePresentation(tx, user.id, req.params.id, input), { behavior: "immediate" });
+    return db.transaction((tx) => savePresentation(tx, user.id, req.params.id, input, opensPart(tx, user.id)), { behavior: "immediate" });
   });
 
   // What saving it would do to the views: changes nothing.
   app.post<{ Params: { id: string } }>("/:id/presentation/preview", async (req, reply) => {
     const user = requireUser(req);
     contentBudget(req, reply);
-    return previewPresentation(db, user.id, req.params.id, parseBody(presentationPreviewInput, req.body).document);
+    return previewPresentation(db, user.id, req.params.id, parseBody(presentationPreviewInput, req.body).document, req.mobilePrincipal ? undefined : opensPart(db, user.id));
   });
 
   app.get<{ Params: { id: string; rowId: string } }>("/:id/rows/:rowId", async (req) =>
@@ -597,7 +650,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
 
   app.post<{ Params: { id: string } }>("/:id/views", async (req) => {
     const user = requireUser(req);
-    const input = parseBody(createViewInput, req.body);
+    const input = parseBody(newViewInput, req.body);
     return createDatabaseView(db, user.id, req.params.id, randomUUID(), input);
   });
 
@@ -608,20 +661,45 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
 
   // --- Export / import ---
 
-  app.get<{ Params: { id: string }; Querystring: { viewId?: string; format?: string; sep?: string; page?: string; section?: string } }>("/:id/export", async (req, reply) => {
+  const wholeDatabase = (userId: string, databaseId: string) => {
+    const { page, role } = requireDatabase(db, userId, databaseId, "viewer");
+    return { kind: "whole" as const, page, role };
+  };
+
+  /** The rows of somebody's part of a database, as a view on a page they can read shows them. `page` and `block` without a view: as the page shows it before one is stored. */
+  const exportOfPart = (part: ReadPart, { viewId, page, block }: { viewId?: string; page?: string; block?: string }, place?: z.infer<typeof sectionInput>) => {
+    const { userId, databaseId } = part;
+    const shown = place && shownInSection(db, userId, databaseId, place, opensPart(db, userId));
+    const host = !shown && !viewId && page && block ? requirePageRole(db, userId, page, "viewer").page.id : null;
+    const named = viewId ? (shown ? { view: viewInSection(part, viewId, shown), page: place.page } : viewOfPart(part, viewId)) : null;
+    const at = named?.page ?? place?.page ?? host;
+    const { data, undecided } = loadPart(part, {
+      ...(at && { page: at }),
+      ...(named && { views: [named.view] }),
+      ...(place && shown && { linked: placeOfPart(userId, databaseId, { place, shown }).linked }),
+    });
+    const [view] = data.views;
+    if (ordersByFormulas(data.properties, data.rollupTargets, view!.config)) requireFormulas();
+    return { data, rows: applyView({ ...data, me: userId, page: at, within: shown?.section.within, undecided }, view!.config, new Date(turnNow())) };
+  };
+
+  app.get<{ Params: { id: string }; Querystring: { viewId?: string; format?: string; sep?: string; page?: string; section?: string; block?: string } }>("/:id/export", async (req, reply) => {
     requireUser(req);
     // From a section on the page of a row: the rows it shows there.
     const place = req.query.page && req.query.section ? parseBody(sectionInput, req.query) : undefined;
     const mobile = mobileExport(req, reply);
     const { data, rows } = await app.reads.member(
       req,
-      (userId) => requireDatabase(db, userId, req.params.id, "viewer"),
-      ({ page, role }, userId) => {
+      // A device has no copy of a part yet, and exports none.
+      (userId) => (mobile ? wholeDatabase(userId, req.params.id) : openedDatabase(db, userId, req.params.id)),
+      (opened, userId) => {
+        const { page } = opened;
         if (mobile) checkDatabaseExport(db, page.id);
-        const { data, undecided } = loadDecided(db, page, role, canReadAs(db, userId));
+        if (opened.kind === "part") return exportOfPart(readPart(db, userId, opened), req.query, place);
+        const { data, undecided } = loadDecided(db, page, opened.role, canReadAs(db, userId));
         // A linked view's view is exported as well. A view that isn't there, or that one can't read, is not found.
         let owner: string | null = null;
-        const shown = place && shownInSection(db, userId, page.id, place);
+        const shown = place && shownInSection(db, userId, page.id, place, mobile ? undefined : opensPart(db, userId));
         if (place && shown) {
           if (!shown.view || shown.view.id !== req.query.viewId) throw notFound();
           data.views = readableGroups(db, page.id, listProperties(db, page.id), [shown.view], canReadAs(db, userId));

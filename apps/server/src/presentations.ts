@@ -21,7 +21,7 @@ import { databasePresentations, databaseViews } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
 import { narrowedToRow } from "./narrowing.js";
 import { checkConditionValues } from "./option-conditions.js";
-import { getPageRole, requirePageRole } from "./permissions.js";
+import { databaseAccess, getPageRole, requirePageRole } from "./permissions.js";
 import { requireDatabase, requireRow } from "./row-creation.js";
 import { storedPresentation } from "./stored-presentation.js";
 
@@ -33,16 +33,23 @@ import { storedPresentation } from "./stored-presentation.js";
 
 const isView = (section: PresentationSection): section is ViewSection => isKnownSection(section) && section.kind === "view";
 
-/** Whether somebody can open a database: asked once for each. One that is in the trash or gone is open to nobody. */
-function openFor(db: DbLike, userId: string) {
+const remembered = (ask: (databaseId: string) => boolean) => {
   const known = new Map<string, boolean>();
   return (databaseId: string) => {
     let opens = known.get(databaseId);
-    if (opens === undefined) known.set(databaseId, (opens = readsWhole(db, userId, databaseId)));
+    if (opens === undefined) known.set(databaseId, (opens = ask(databaseId)));
     return opens;
   };
-}
-type Opens = ReturnType<typeof openFor>;
+};
+/** Whether somebody can open the whole of a database: asked once for each. One that is in the trash or gone is open to nobody. */
+const openFor = (db: DbLike, userId: string) => remembered((databaseId) => readsWhole(db, userId, databaseId));
+/** Whether views of a database are shown to somebody: also when they have only a part of it. For the browser: a device has no copy of a part yet. */
+export const opensPart = (db: DbLike, userId: string) =>
+  remembered((databaseId) => {
+    const access = databaseAccess(db, userId, databaseId);
+    return !!access && (access.kind === "whole" || access.opens);
+  });
+export type Opens = ReturnType<typeof openFor>;
 
 /** Without the sections that show a database they can't open, nor the tabs with nothing else. Nothing says that something is left out. */
 function withoutClosed(document: PresentationDocument | null, opens: Opens): PresentationDocument | null {
@@ -112,7 +119,8 @@ function withClosed(stored: PresentationDocument | null, saved: PresentationDocu
 
 /**
  * What of a database's document a person gets: all they can open of it, or with `row` what somebody gets who may read that row and has no
- * role on the database. Whether they may is the caller's to check. `stored`: another state than the present one.
+ * role on the database. Whether they may is the caller's to check. `stored`: another state than the present one. `opens`: of which
+ * databases it may show views; the same for whoever reads the document and then saves it.
  */
 export function presentationFor(
   db: DbLike,
@@ -120,19 +128,20 @@ export function presentationFor(
   databaseId: string,
   row: { id: string; role: PageRole } | null,
   stored = storedPresentation(db, databaseId),
+  opens?: Opens,
 ): PresentationState {
   const { document } = stored;
-  if (!row) return { version: stored.version, document: withoutClosed(document, openFor(db, userId)) };
-  return { version: null, document: document && narrowedToRow(db, userId, databaseId, row.id, row.role, { document }).document };
+  if (!row) return { version: stored.version, document: withoutClosed(document, opens ?? openFor(db, userId)) };
+  return { version: null, document: document && narrowedToRow(db, userId, databaseId, row.id, row.role, { document, opens }).document };
 }
 
 export const readsWhole = (db: DbLike, userId: string, databaseId: string) => atLeast(getPageRole(db, userId, databaseId), "viewer");
 
 /** For readers of the database, or of the row named. Everything else is answered like a database that doesn't exist. */
-export function readPresentation(db: DbLike, userId: string, databaseId: string, rowId?: string): PresentationState {
+export function readPresentation(db: DbLike, userId: string, databaseId: string, rowId?: string, opens?: Opens): PresentationState {
   const part = rowId && !readsWhole(db, userId, databaseId) ? requireRow(db, userId, databaseId, rowId, "viewer") : null;
   if (!part) requireDatabase(db, userId, databaseId, "viewer");
-  return presentationFor(db, userId, databaseId, part && { id: part.page.id, role: part.role });
+  return presentationFor(db, userId, databaseId, part && { id: part.page.id, role: part.role }, undefined, opens);
 }
 
 /** The view a section shows, for somebody who gets that section on a page they can read. */
@@ -149,10 +158,10 @@ export interface ShownView {
  * that section. Everything else is answered like something that doesn't exist. Whether they may read the shown database is the
  * caller's to check.
  */
-export function shownInSection(db: DbLike, userId: string, databaseId: string, at: { page: string; section: string }): ShownView {
+export function shownInSection(db: DbLike, userId: string, databaseId: string, at: { page: string; section: string }, opens?: Opens): ShownView {
   const { page } = requirePageRole(db, userId, at.page, "viewer");
   if (page.kind !== "row" || !page.parentId) throw notFound();
-  const { document } = readPresentation(db, userId, page.parentId, page.id);
+  const { document } = readPresentation(db, userId, page.parentId, page.id, opens);
   const isIt = (section: PresentationSection): section is ViewSection => isView(section) && section.id === at.section && section.databaseId === databaseId;
   let found = (document?.layouts ?? []).flatMap((layout) => layoutSections(layout).filter(isIt));
   if (found.length > 1) {
@@ -273,11 +282,11 @@ export function savePresentation(
   userId: string,
   databaseId: string,
   input: { baseVersion: number; document: PresentationDocument | null },
+  opens: Opens = openFor(db, userId),
 ): PresentationState {
   requireDatabase(db, userId, databaseId, "editor", { structure: true });
   const stored = storedPresentation(db, databaseId);
   if (stored.version !== input.baseVersion) throw new HttpError(409, "presentation_changed", t("error.presentationChanged"), { version: stored.version });
-  const opens = openFor(db, userId);
   if (input.document) checkReferences(db, userId, databaseId, input.document, withoutClosed(stored.document, opens));
   const document = input.document && withClosed(stored.document, input.document, opens);
   const next = { version: stored.version + 1, document, changedBy: userId, changedAt: new Date() };
@@ -291,10 +300,10 @@ export function savePresentation(
 }
 
 /** What saving the document would do to the database's views. For those who may save it; changes nothing. */
-export function previewPresentation(db: DbLike, userId: string, databaseId: string, document: PresentationDocument): PresentationPreview {
+export function previewPresentation(db: DbLike, userId: string, databaseId: string, document: PresentationDocument, opens: Opens = openFor(db, userId)): PresentationPreview {
   requireDatabase(db, userId, databaseId, "editor", { structure: true });
   const stored = storedPresentation(db, databaseId).document;
-  checkReferences(db, userId, databaseId, document, withoutClosed(stored, openFor(db, userId)));
+  checkReferences(db, userId, databaseId, document, withoutClosed(stored, opens));
   return { columns: conditionEffects(db, userId, databaseId, stored, document) };
 }
 

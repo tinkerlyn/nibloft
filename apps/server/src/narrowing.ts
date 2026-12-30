@@ -2,7 +2,7 @@ import { atLeast, COMPUTED_TYPES, type DatabaseProperty, type DatabaseRow, type 
 import { namedInPart, narrowDatabase } from "@nibloft/shared/narrow-database";
 import type { PresentationDocument } from "@nibloft/shared/presentation";
 import { eq } from "drizzle-orm";
-import { canReadAs, collectPeople, enrichRows, keepReadableRelations, listProperties, readableColumns, toRow, withoutButtonSteps, type CanRead } from "./databases.js";
+import { canReadAs, collectPeople, enrichRows, keepReadableRelations, listProperties, readableColumns, toRow, withoutButtonSteps, withoutFormula, type CanRead } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { pages, users } from "./db/schema.js";
 import { notFound } from "./http.js";
@@ -23,13 +23,14 @@ export interface PartRow {
  * The columns and the layout of a database for somebody who may read these rows and has no role on the database. Who has one
  * gets everything: ask `canRead.grants(databaseId) === true` first. What the settings and the layout name is asked about in
  * one batch. Not through `databaseAccess`, which has no answer for a single row while access to a part is switched off.
+ * `opens`: of which databases the layout may show views, if not only those they read as a whole.
  */
 export function narrowedTo(
   db: DbLike,
   userId: string,
   databaseId: string,
   rows: readonly PartRow[],
-  given: { canRead?: CanRead; properties?: DatabaseProperty[]; document?: PresentationDocument | null } = {},
+  given: { canRead?: CanRead; properties?: DatabaseProperty[]; document?: PresentationDocument | null; opens?: (databaseId: string) => boolean } = {},
 ) {
   const { canRead = canReadAs(db, userId), properties = listProperties(db, databaseId), document = storedPresentation(db, databaseId).document } = given;
   const named = namedInPart({ properties, document });
@@ -45,7 +46,7 @@ export function narrowedTo(
       rows: seen.map(({ values }) => values),
       choosing: rows.flatMap(({ role, values, next = values }) => (atLeast(role, "editor") ? [next] : [])),
     },
-    { row: readable, person: (id) => !known || known.has(id), database: readable, gone: (id) => canRead.knows(null, id, databaseId) },
+    { row: readable, person: (id) => !known || known.has(id), database: given.opens ?? readable, gone: (id) => canRead.knows(null, id, databaseId) },
   );
   return { ...part, properties: withoutButtonSteps(part.properties) };
 }
@@ -83,6 +84,12 @@ export function columnsToWrite(db: DbLike, userId: string, databaseId: string, r
 }
 
 /**
+ * The columns of somebody with a part of the database, without the text of formulas, which may name a hidden option or project:
+ * the server works them out.
+ */
+export const withoutFormulas = (properties: DatabaseProperty[]) => properties.map(withoutFormula);
+
+/**
  * One row as somebody gets it who may read it, with the columns of its database, and the related rows and people in its
  * cells: for a read of its own, the answer to a change, and an export. `role`: theirs on the row.
  */
@@ -100,7 +107,7 @@ export function readRow(db: DbLike, userId: string, databaseId: string, rowId: s
   row.values = forColumns(properties, row.values);
   row.keys = keysFor(properties, row.keys);
   const targets = forColumns(properties, rollupTargets);
-  return { properties, row, people: collectPeople(db, properties, [row], targets), related, rollupTargets: targets };
+  return { properties: canRead.part(databaseId) ? withoutFormulas(properties) : properties, row, people: collectPeople(db, properties, [row], targets), related, rollupTargets: targets };
 }
 
 /**

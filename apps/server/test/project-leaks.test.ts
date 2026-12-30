@@ -1,12 +1,18 @@
 import { randomUUID } from "node:crypto";
 import {
+  applyView,
+  BLOCKED_FILTER_ID,
+  groupRows,
   openBlockers,
+  roleOfRow,
+  THIS_PAGE,
   type DatabaseData,
   type DatabaseProperty,
   type DatabaseRow,
   type MobileDatabaseFrame,
   type PageRole,
   type SelectOption,
+  type ViewConfig,
   mobileRowActivitySchema,
 } from "@nibloft/shared";
 import type { ActivityPage } from "@nibloft/shared/activity";
@@ -19,12 +25,16 @@ import { timeOrderedId } from "../src/audit.js";
 import { mobileGeneration } from "../src/mobile/commands/generation.js";
 import { listProperties } from "../src/databases.js";
 import { pages } from "../src/db/schema.js";
+import { exportPagesZip } from "../src/export.js";
+import { computingOutside } from "../src/formula-turns.js";
 import { linkWrites } from "../src/link-writes.js";
+import { getPageMeta } from "../src/pages.js";
 import { getPageRole } from "../src/permissions.js";
 import { told } from "./activity-text.js";
 import { Client, makeApp, usePartialDatabases } from "./helpers.js";
 import { collect, deviceDatabase, responsePage } from "./mobile-database-fixture.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
+import { unzip } from "./unzip.js";
 import { makeLeakTracker, searched, SECRET, withoutTrace, type LeakTracker } from "./project-leaks-data.js";
 import { accounts, aside, closed, matrix, type Account } from "./project-leaks-matrix.js";
 
@@ -60,6 +70,8 @@ const ok = (answer: LightMyRequestResponse) => {
   expect(answer.statusCode, answer.body).toBe(200);
   return answer.json();
 };
+/** Without the text of formulas: a device works them out itself, and still gets it (C28.8). */
+const withoutTexts = (properties: DatabaseProperty[]) => properties.map(({ config: { expression: _expression, ...config }, ...property }) => ({ ...property, config }));
 const byName = (properties: DatabaseProperty[], name: string) => properties.find((property) => property.name === name);
 const optionsOf = (properties: DatabaseProperty[], id: string) => properties.find((property) => property.id === id)?.config.options as SelectOption[];
 
@@ -287,7 +299,7 @@ describe.each([
           expect(row.values[column.estimate] ?? null).toBe(value);
           const { frames } = await collect(deviceDatabase(app, await tracker.device("S")), { databaseId: page.items, rowId: page.alone });
           const schema = frames.get("schema");
-          expect(schema?.type === "schema" && schema.properties).toEqual(properties);
+          expect(schema?.type === "schema" && withoutTexts(schema.properties)).toEqual(withoutTexts(properties));
           // Nothing says what it is meant for.
           const shown = ok(await searched(tracker, "S").get(`${url}?row=${page.alone}`));
           for (const said of [properties, shown, [...frames.values()]]) expect(JSON.stringify(said)).not.toContain(page.a);
@@ -409,7 +421,7 @@ describe.each([
           expect(answer).not.toHaveProperty("propertyRevisions");
         withoutTrace(tracker, JSON.stringify([...frames.values()]), `${account}: device`);
         const schema = frames.get("schema");
-        expect(schema?.type === "schema" && schema.properties).toEqual(properties);
+        expect(schema?.type === "schema" && withoutTexts(schema.properties)).toEqual(withoutTexts(properties));
         const sent = frames.get(JSON.stringify(["row", id]));
         if (sent?.type !== "row") throw new Error("no row");
         for (const [name, { value }] of Object.entries(sent.computed)) expect(value, name).toEqual(row.values[name]);
@@ -1725,6 +1737,797 @@ describe.each([
     });
   });
 
+  // --- A part of the database, opened as a database (C28.3) ---
+
+  // The item that came from B still has an option of B in it, which is then theirs to know ("Names of options"). For the rest it has none.
+  // The history of the item keeps no trace of it: other lines count its changes.
+  const areaOfMoved = (area: string | null) => {
+    const last = app.db.$client.prepare("SELECT coalesce(max(rowid), 0) FROM row_changes").pluck().get();
+    app.db.$client
+      .prepare("UPDATE pages SET props = json_set(props, '$.\"' || ? || '\"', ?) WHERE id = ?")
+      .run(tracker.column.area, area, tracker.page.moved);
+    app.db.$client.prepare("DELETE FROM row_changes WHERE rowid > ? AND row_id = ?").run(last, tracker.page.moved);
+  };
+  describe("the part of a database", () => {
+  beforeAll(() => areaOfMoved(null));
+  afterAll(() => areaOfMoved("of-b"));
+
+  /** Those with a project of the tracker: they open it, with these rows. */
+  const opening = ["G", "E", "V", "H"] as const;
+  const editing = ["E", "H"] as const;
+  const readable = () => [tracker.page.inA, tracker.page.alone, tracker.page.plain, tracker.page.moved];
+  const partOf = async (account: Account, query = "") => ok(await searched(tracker, account).get(`/api/databases/${tracker.page.items}${query}`)).database as DatabaseData;
+  /** Switched off, what somebody with a part asks for is answered like a database that never was. */
+  const unknownTo = async (account: Account, method: string, path: string, body?: unknown) => {
+    const answer = await searched(tracker, account).request(method, `/api/databases/${tracker.page.items}${path}`, body);
+    const invented = await tracker.client[account].request(method, `/api/databases/${randomUUID()}${path}`, body);
+    expect([answer.statusCode, answer.body], `${account}: ${method} ${path}`).toEqual([404, invented.body]);
+  };
+  const at = (pageId: string, blockId: string) => `?${new URLSearchParams({ page: pageId, block: blockId })}`;
+  /** A view on a page, made by the owner. */
+  const viewOn = async (pageId: string, blockId: string, config: ViewConfig = {}, type = "table", name = "View") =>
+    ok(await tracker.client.O.post(`/api/databases/${tracker.page.items}/views`, { name, type, owner: { pageId, blockId }, config })).view.id as string;
+  const removeView = async (id: string) => {
+    app.db.$client.prepare("DELETE FROM database_views WHERE id = ?").run(id);
+  };
+  const storedViews = () => app.db.$client.prepare("SELECT count(*) FROM database_views").pluck().get() as number;
+  const ownView = async () => (ok(await tracker.client.O.get(`/api/databases/${tracker.page.items}`)).database as DatabaseData).views[0]!.id;
+
+  describe(line("The database with its rows"), () => {
+    it.runIf(!on)("is unknown to everybody with a part of it", async () => {
+      for (const account of partial) await unknownTo(account, "GET", "");
+    });
+
+    it.runIf(on)("holds the rows of their projects, with what these say of other rows left out", async () => {
+      const { page, column } = tracker;
+      await unknownTo("S", "GET", "");
+      for (const account of opening) {
+        const data = await partOf(account);
+        expect(data.rows.map(({ id }) => id).sort(), account).toEqual(readable().sort());
+        expect(data).toMatchObject({ role: "viewer", partial: true });
+        const inA = data.rows.find(({ id }) => id === page.inA)!;
+        expect(inA.values).toMatchObject({ [column.blockedBy]: [page.plain], [column.project]: [page.a], [column.effort]: { kind: "number", value: 3 } });
+        expect(inA.values[column.sprint] ?? []).toEqual([]);
+        expect(inA.values[column.parent] ?? []).toEqual([]);
+        const changes = (editing as readonly Account[]).includes(account);
+        expect(new Set(data.rows.map((row) => roleOfRow(data, row)))).toEqual(new Set([changes ? "editor" : account === "G" ? "commenter" : "viewer"]));
+        expect(data.createIn!.sort()).toEqual(account === "E" ? [page.a, page.empty].sort() : account === "H" ? [page.a] : []);
+        expect(data.templates.map(({ id }) => id)).toEqual([page.template]);
+      }
+    });
+
+    it("is whole for whoever reads all of it, and says which rows they may change", async () => {
+      const { page, client } = tracker;
+      const answer = ok(await client.T.get(`/api/databases/${page.items}`));
+      const data = answer.database as DatabaseData;
+      const all = (ok(await client.O.get(`/api/databases/${page.items}`)).database as DatabaseData).rows;
+      expect(data.rows.map(({ id }) => id)).toEqual(all.map(({ id }) => id));
+      expect(data.partial).toBeUndefined();
+      expect(answer.presentation).toBeDefined();
+      expect(data.rows.filter((row) => roleOfRow(data, row) === "editor").map(({ id }) => id).sort()).toEqual(readable().sort());
+      expect(all.some((row) => row.role)).toBe(false);
+    });
+
+    it.runIf(on)("loses an item that leaves the project, and is gone when the share ends", async () => {
+      const { page, column, client } = tracker;
+      const url = `/api/databases/${page.items}`;
+      const move = async (project: string) => ok(await client.O.patch(`${url}/rows/${page.moved}`, { values: { [column.project]: [project] } }));
+      const { etag } = (await client.V.get(url)).headers;
+      await move(page.b);
+      try {
+        expect((await partOf("V")).rows.map(({ id }) => id)).not.toContain(page.moved);
+        expect((await client.V.request("GET", url, undefined, { "if-none-match": etag as string })).statusCode).toBe(200);
+      } finally {
+        await move(page.a);
+      }
+      const unknown = (await client.V.get(`/api/databases/${randomUUID()}`)).body;
+      app.db.$client.exec("BEGIN");
+      try {
+        for (const id of [page.a, page.empty]) tracker.unshare("V", id);
+        const answer = await client.V.request("GET", url, undefined, { "if-none-match": etag as string });
+        expect([answer.statusCode, answer.body]).toEqual([404, unknown]);
+      } finally {
+        app.db.$client.exec("ROLLBACK");
+      }
+    });
+
+    it.runIf(on)("has a tag that stays when something hidden changes, and changes with what they get", async () => {
+      const { page, column, client } = tracker;
+      const view = await viewOn(page.a, "tagged");
+      const urls = ["", at(page.a, "tagged")].map((query) => `/api/databases/${page.items}${query}`);
+      const tags = async (account: Account) => Promise.all(urls.map(async (url) => (await searched(tracker, account).get(url)).headers.etag));
+      const before = await Promise.all(opening.map(tags));
+      expect(before.flat().every(Boolean)).toBe(true);
+      const rows = `/api/databases/${page.items}/rows`;
+      ok(await client.O.patch(`${rows}/${page.inB}`, { title: `${SECRET} item of B, again`, values: { [column.estimate]: 98 } }));
+      const added = ok(await client.O.post(rows, { title: `${SECRET} new item`, values: { [column.project]: [page.b] } })).row.id;
+      const hiddenView = await viewOn(page.b, "elsewhere", {}, "board", `${SECRET} view`);
+      ok(await client.O.patch(`/api/databases/${page.items}/views/${await ownView()}`, { name: `${SECRET} own view` }));
+      const project = ok(await client.O.post(`/api/databases/${page.projects}/rows`, { title: `${SECRET} new project` })).row.id;
+      expect(await Promise.all(opening.map(tags))).toEqual(before);
+      for (const url of urls) {
+        const etag = before[0]![urls.indexOf(url)] as string;
+        expect((await client.G.request("GET", url, undefined, { "if-none-match": etag })).statusCode).toBe(304);
+      }
+      for (const id of [added, project]) ok(await client.O.delete(`/api/pages/${id}/permanent`).then(async (gone) => (gone.statusCode === 200 ? gone : (await client.O.delete(`/api/pages/${id}`), client.O.delete(`/api/pages/${id}/permanent`)))));
+      ok(await client.O.patch(`${rows}/${page.inB}`, { title: `${SECRET} item of B`, values: { [column.estimate]: 1000 } }));
+      await removeView(hiddenView);
+      expect(await Promise.all(opening.map(tags))).toEqual(before);
+
+      // What they do see, and what they may do.
+      const changes: Record<string, [() => Promise<unknown> | unknown, () => Promise<unknown> | unknown]> = {
+        "a cell": [
+          async () => ok(await client.O.patch(`${rows}/${page.inA}`, { values: { [column.estimate]: 6 } })),
+          async () => ok(await client.O.patch(`${rows}/${page.inA}`, { values: { [column.estimate]: 5 } })),
+        ],
+        "their role on the project": [
+          () => app.db.$client.prepare("UPDATE page_permissions SET role = 'editor' WHERE page_id = ? AND user_id = ?").run(page.a, tracker.ids.V),
+          () => app.db.$client.prepare("UPDATE page_permissions SET role = 'viewer' WHERE page_id = ? AND user_id = ?").run(page.a, tracker.ids.V),
+        ],
+        "one project less": [() => tracker.unshare("V", page.empty), () => tracker.share("V", page.empty, "viewer")],
+      };
+      for (const [name, [change, undo]] of Object.entries(changes)) {
+        const had = await tags("V");
+        await change();
+        const now = await tags("V");
+        for (const i of urls.keys()) expect(now[i], name).not.toBe(had[i]);
+        await undo();
+      }
+      const had = await tags("V");
+      ok(await client.O.patch(`/api/databases/${page.items}/views/${view}`, { name: "Renamed" }));
+      const now = await tags("V");
+      expect([now[0] === had[0], now[1] === had[1]]).toEqual([true, false]);
+      await removeView(view);
+    });
+  });
+
+  describe(line("Empty shared project"), () => {
+    it.runIf(on)("opens with no rows, for somebody whose only project it is", async () => {
+      const { page, ids, column } = tracker;
+      app.db.$client.exec("BEGIN");
+      try {
+        for (const account of ["V", "E"] as const) {
+          tracker.unshare(account, page.a);
+          const data = await partOf(account, at(page.empty, "anywhere"));
+          expect(data.rows).toEqual([]);
+          expect(data.views).toEqual([expect.objectContaining({ id: "", name: "", type: "table" })]);
+          expect(data.views[0]!.config.simpleFilters).toEqual([{ propertyId: column.project, operator: "contains", rowIds: [THIS_PAGE] }]);
+          // An editor may choose from what is offered there; a reader has no row that uses anything.
+          expect(optionsOf(data.properties, column.area)?.map(({ id }) => id) ?? []).toEqual(account === "E" ? ["everywhere"] : []);
+          expect(data.createIn).toEqual(account === "E" ? [page.empty] : []);
+          const { total, rows } = ok(await searched(tracker, account).post(`/api/databases/${page.items}/query`, {}));
+          expect([total, rows]).toEqual([0, []]);
+          tracker.unshare(account, page.empty);
+          await unknownTo(account, "GET", at(page.a, "anywhere"));
+        }
+        expect(getPageRole(app.db, ids.V, page.empty)).toBeNull();
+      } finally {
+        app.db.$client.exec("ROLLBACK");
+      }
+    });
+    it.runIf(!on)("is a project whose items are unknown", async () => {
+      await unknownTo("E", "GET", at(tracker.page.empty, "anywhere"));
+    });
+  });
+
+  describe(line("Linked view on the project page"), () => {
+    it("is unknown to whoever may not open the items, and at a page they can't read", async () => {
+      const { page } = tracker;
+      for (const account of partial) {
+        if (!on || account === "S") await unknownTo(account, "GET", at(page.a, "b1"));
+        await unknownTo(account, "GET", at(page.b, "b1"));
+      }
+    });
+
+    it.runIf(on)("shows this project's items, and stores no view until somebody who may changes one", async () => {
+      const { page, column, client } = tracker;
+      const stored = storedViews();
+      for (const account of [...opening, "T"] as const) {
+        // With a role on the whole, and on the page, opening it still stores a view, as ever.
+        if (account === "T") expect(storedViews()).toBe(stored);
+        // T reads all of it, with names that are hidden from the others.
+        const { database: data } = ok(await client[account].get(`/api/databases/${page.items}${at(page.a, "fresh")}`)) as { database: DatabaseData };
+        if (account !== "T") await partOf(account, at(page.a, "fresh"));
+        expect(data.linked).toEqual({ pageId: page.a, blockId: "fresh", canEditViews: !["G", "V"].includes(account) });
+        expect(data.views, account).toHaveLength(1);
+        if (account === "T") continue;
+        expect(data.views[0]).toMatchObject({ id: "", name: "", type: "table", config: { simpleFilters: [{ propertyId: column.project, operator: "contains", rowIds: [THIS_PAGE] }] } });
+        const shown = applyView({ ...data, me: tracker.ids[account], page: page.a }, data.views[0]!.config, new Date());
+        expect(shown.map(({ id }) => id).sort()).toEqual(readable().sort());
+      }
+      app.db.$client.prepare("DELETE FROM database_views WHERE owner_block_id = 'fresh'").run();
+      const input = { name: "Board", type: "board", owner: { pageId: page.a, blockId: "fresh" }, config: { groupBy: column.area, simpleFilters: [{ propertyId: column.project, operator: "contains", rowIds: [THIS_PAGE] }] } };
+      for (const account of ["G", "V", "S"] as const) await unknownTo(account, "POST", "/views", input);
+      const { view } = ok(await searched(tracker, "E").post(`/api/databases/${page.items}/views`, input));
+      expect(view).toMatchObject({ name: "Board", type: "board", config: { groupBy: column.area } });
+      // Everybody who reads the page has it from now on, whoever made it.
+      for (const account of opening) expect((await partOf(account, at(page.a, "fresh"))).views.map(({ id, name }) => [id, name])).toEqual([[view.id, "Board"]]);
+      ok(await searched(tracker, "H").patch(`/api/databases/${page.items}/views/${view.id}`, { name: "Ours", config: { ...view.config, sorts: [{ propertyId: column.estimate, direction: "desc" }] } }));
+      expect((ok(await client.O.get(`/api/databases/${page.items}${at(page.a, "fresh")}`)).database as DatabaseData).views[0]).toMatchObject({ name: "Ours", config: { sorts: [{ propertyId: column.estimate, direction: "desc" }] } });
+      const last = await searched(tracker, "E").delete(`/api/databases/${page.items}/views/${view.id}`);
+      expect(last.statusCode).toBe(400);
+      const copy = ok(await searched(tracker, "E").post(`/api/databases/${page.items}/views`, { name: "Copy", type: "board", owner: input.owner, duplicateOf: view.id })).view.id;
+      ok(await searched(tracker, "E").delete(`/api/databases/${page.items}/views/${copy}`));
+      await removeView(view.id);
+    });
+
+    it.runIf(on)("is refused in the words of what doesn't exist when a setting names something hidden", async () => {
+      const { page, column, client } = tracker;
+      const owner = { pageId: page.a, blockId: "refused" };
+      const id = await viewOn(page.a, "refused");
+      const url = `/api/databases/${page.items}/views`;
+      const save = async (config: ViewConfig) => {
+        const answers = [
+          await searched(tracker, "E").patch(`${url}/${id}`, { config }),
+          await searched(tracker, "E").post(url, { name: "New", type: "table", owner, config }),
+        ];
+        return answers.map(({ statusCode, body }) => `${statusCode} ${body}`);
+      };
+      const naming = (rowId: string, propertyId = column.project): ViewConfig => ({ filters: [{ propertyId, operator: "contains", rowIds: [rowId] }] });
+      for (const [propertyId, ids] of [
+        [column.project, [page.b, page.unshared]],
+        [column.blockedBy, [page.inB, page.none]],
+        [column.sprint, [page.sprint]],
+      ] as const)
+        for (const hidden of ids) {
+          const answers = await save(naming(hidden, propertyId));
+          expect(answers).toEqual([expect.stringMatching(/^400 .*unknown_row/), expect.stringMatching(/^400 .*unknown_row/)]);
+          expect(answers).toEqual(await save(naming(randomUUID(), propertyId)));
+        }
+      const column4 = (propertyId: string): ViewConfig => ({ filters: [{ propertyId, operator: "is_empty" }] });
+      const onHidden = await save(column4(column.ofB));
+      expect(onHidden[0]).toMatch(/^400 .*unknown_property/);
+      expect(onHidden).toEqual(await save(column4(randomUUID())));
+      for (const propertyId of [column.blockedBy, column.names, column.text])
+        expect(await save({ filters: [{ propertyId, operator: "contains", value: "x" }] })).toEqual(Array(2).fill(expect.stringMatching(/^400 .*text_condition/)));
+      const count = app.db.$client.prepare("SELECT count(*) FROM database_views WHERE owner_block_id = 'refused'").pluck().get();
+      expect(count).toBe(1);
+      // What is named by no condition is left out, without a word.
+      ok(await searched(tracker, "E").patch(`${url}/${id}`, { config: { groupBy: column.ofB, columns: [{ propertyId: column.ofB, hidden: false }], sorts: [{ propertyId: column.ofB, direction: "asc" }] } }));
+      const view = (ok(await client.O.get(`/api/databases/${page.items}${at(page.a, "refused")}`)).database as DatabaseData).views[0]!;
+      expect([view.config.groupBy ?? null, view.config.sorts]).toEqual([null, []]);
+      await removeView(id);
+    });
+
+    it.runIf(on)("keeps what was left out of a view that they save", async () => {
+      const { page, column, client } = tracker;
+      const stored: ViewConfig = {
+        columns: [{ propertyId: column.ofB, hidden: false }, { propertyId: column.estimate, hidden: false }],
+        sorts: [{ propertyId: column.ofB, direction: "asc" }, { propertyId: column.estimate, direction: "asc" }],
+        calculations: { [column.ofB]: "count_values", [column.estimate]: "sum" },
+        groupBy: column.sprint,
+        groupOrder: [page.sprint, ""],
+        collapsedGroups: [page.sprint],
+      };
+      const id = await viewOn(page.a, "kept", stored);
+      const seen = (await partOf("E", at(page.a, "kept"))).views[0]!.config;
+      expect(seen).toMatchObject({ sorts: [{ propertyId: column.estimate, direction: "asc" }], calculations: { [column.estimate]: "sum" }, groupBy: column.sprint, groupOrder: [""] });
+      ok(await searched(tracker, "E").patch(`/api/databases/${page.items}/views/${id}`, { config: { ...seen, sorts: [{ propertyId: column.estimate, direction: "desc" }] } }));
+      const after = (ok(await client.O.get(`/api/databases/${page.items}${at(page.a, "kept")}`)).database as DatabaseData).views[0]!.config;
+      expect(after.sorts).toEqual([{ propertyId: column.ofB, direction: "asc" }, { propertyId: column.estimate, direction: "desc" }]);
+      expect(after.columns!.map(({ propertyId }) => propertyId)).toEqual(expect.arrayContaining([column.ofB, column.estimate]));
+      expect(after.calculations).toEqual(stored.calculations);
+      expect(after.groupOrder!.slice().sort()).toEqual(["", page.sprint].sort());
+      expect(after.collapsedGroups).toEqual([page.sprint]);
+      await removeView(id);
+    });
+
+    it.runIf(on)("can't be changed by them where a public link shows it to visitors", async () => {
+      const { page, client } = tracker;
+      const id = await viewOn(page.a, "public");
+      // One page over both: a link on it shows the items, and so the views of them on the pages of the projects.
+      const above = await client.O.createPage(tracker.workspaceId, `${SECRET} page above`);
+      const put = app.db.$client.prepare("UPDATE pages SET parent_id = ? WHERE id = ?");
+      for (const one of [page.projects, page.items]) put.run(above, one);
+      ok(await client.O.put(`/api/pages/${above}/public-link`, { includeSubpages: true }));
+      try {
+        expect((await partOf("E", at(page.a, "public"))).linked!.canEditViews).toBe(false);
+        await unknownTo("E", "PATCH", `/views/${id}`, { name: "Mine" });
+        await unknownTo("E", "POST", "/views", { name: "New", type: "table", owner: { pageId: page.a, blockId: "public" } });
+      } finally {
+        for (const one of [page.projects, page.items]) put.run(null, one);
+        ok(await client.O.delete(`/api/pages/${above}/public-link`));
+        ok(await client.O.delete(`/api/pages/${above}`));
+        ok(await client.O.delete(`/api/pages/${above}/permanent`));
+        await removeView(id);
+      }
+    });
+  });
+
+  describe(line("Views: those of the database, conditions naming B, a text condition on a relation, folded and ordered groups"), () => {
+    it("are unknown by their id, whatever is asked of them", async () => {
+      const { page, column } = tracker;
+      const rows = (propertyId: string, rowIds: string[], operator = "contains"): ViewConfig => ({ filters: [{ propertyId, operator, rowIds }] as ViewConfig["filters"] });
+      const text = (propertyId: string, operator = "contains"): ViewConfig => ({ filters: [{ propertyId, operator, value: SECRET }] as ViewConfig["filters"] });
+      const configs: Record<string, ViewConfig> = {
+        "names B": rows(column.project, [page.b]),
+        "names A and B": rows(column.project, [page.a, page.b]),
+        "leaves B out": rows(column.project, [page.b], "not_contains"),
+        "names a hidden item": rows(column.blockedBy, [page.inB]),
+        "names a hidden sprint": { simpleFilters: rows(column.sprint, [page.sprint]).filters },
+        "a text on a relation": text(column.project),
+        "a text on a relation, turned round": text(column.project, "not_contains"),
+        "a text on a rollup of titles": text(column.names),
+        "a text on a formula that joins them": text(column.text),
+        "a column of B": { filters: [{ propertyId: column.ofB, operator: "is_empty" }] },
+      };
+      const ids = { "the database's own": await ownView() } as Record<string, string>;
+      const owners: string[] = [];
+      for (const [name, config] of Object.entries(configs)) {
+        const block = `closed-${owners.length}`;
+        ids[name] = await viewOn(page.a, block, config, "table", `${SECRET} ${name}`);
+        owners.push(block);
+      }
+      ids["on a page they can't read"] = await viewOn(page.b, "of-b", {}, "table", `${SECRET} view of B`);
+      const invented: Record<string, unknown[]> = {};
+      for (const account of partial)
+        for (const [name, id] of Object.entries(ids)) {
+          const requests: [string, string, unknown?][] = [
+            ["PATCH", `/views/${id}`, { name: "Mine" }],
+            ["DELETE", `/views/${id}`],
+            ["POST", "/query", { viewId: id }],
+            ["GET", `/export?viewId=${id}`],
+            ["GET", `/export?viewId=${id}&format=json`],
+            ["GET", `/groups?${new URLSearchParams({ property: column.project, viewId: id })}`],
+            ["POST", "/views", { name: "Copy", type: "table", owner: { pageId: page.a, blockId: "copy" }, duplicateOf: id }],
+          ];
+          for (const [i, [method, path, body]] of requests.entries()) {
+            const ask = async (named: string) => {
+              const answer = await searched(tracker, account).request(method, `/api/databases/${page.items}${path.replace(id, named)}`, body && JSON.parse(JSON.stringify(body).replace(id, named)));
+              return [answer.statusCode, answer.body];
+            };
+            const answer = await ask(id);
+            expect(answer[0], `${account}: ${name}: ${method} ${path}`).toBe(404);
+            expect(answer, `${account}: ${name}: ${method} ${path}`).toEqual((invented[`${account} ${i}`] ??= await ask(randomUUID())));
+          }
+          const watching = await searched(tracker, account).put(`/api/views/${id}/watch`, { watching: true });
+          expect([watching.statusCode, watching.json().error]).toEqual([404, "not_found"]);
+        }
+      // Where all views of a place are such, it looks like one where nothing is stored.
+      if (on)
+        for (const account of opening) {
+          const fresh = await partOf(account, at(page.a, "never-used"));
+          for (const block of owners) {
+            const { views } = await partOf(account, at(page.a, block));
+            expect(views, account).toEqual(fresh.views);
+          }
+          expect(JSON.stringify(await partOf(account, at(page.a, owners[0]!)))).not.toContain("closed-0-");
+        }
+      for (const [name, id] of Object.entries(ids)) if (name !== "the database's own") await removeView(id);
+    }, 20_000);
+
+    it.runIf(on)("name no hidden group in the order of groups, and none that is folded", async () => {
+      const { page, column } = tracker;
+      const config: ViewConfig = { groupBy: column.project, groupOrder: [page.b, page.a, page.unshared], collapsedGroups: [page.b], subGroupBy: column.area, subGroupOrder: ["of-b", "used"], collapsedSubGroups: ["of-b"] };
+      const id = await viewOn(page.a, "groups", config, "board");
+      const labels = await viewOn(page.a, "groups", { groupBy: column.labels, groupOrder: ["label-b", "label"], collapsedGroups: ["label-b"] }, "board");
+      for (const account of opening) {
+        const { views } = await partOf(account, at(page.a, "groups"));
+        const of = (viewId: string) => views.find((view) => view.id === viewId)!.config;
+        expect(of(id)).toMatchObject({ groupOrder: [page.a], subGroupOrder: ["used"] });
+        expect(of(labels)).toMatchObject({ groupOrder: ["label"] });
+        // An empty list would say that something was folded.
+        for (const one of [id, labels]) expect(Object.keys(of(one)).filter((key) => key.startsWith("collapsed"))).toEqual([]);
+        const answer = ok(await searched(tracker, account).get(`/api/databases/${page.items}/groups?${new URLSearchParams({ property: column.project, viewId: id })}`));
+        expect(JSON.stringify(answer)).toContain(page.a);
+      }
+      for (const one of [id, labels]) await removeView(one);
+    });
+  });
+
+  describe(line("Query and row search"), () => {
+    const query = (account: Account, body: object) => searched(tracker, account).post(`/api/databases/${tracker.page.items}/query`, body);
+    it.runIf(!on)("is unknown to everybody with a part of it", async () => {
+      for (const account of partial) await unknownTo(account, "POST", "/query", {});
+    });
+
+    it.runIf(on)("finds and counts the readable rows only", async () => {
+      const { page, column } = tracker;
+      await unknownTo("S", "POST", "/query", {});
+      for (const account of opening) {
+        const all = ok(await query(account, {}));
+        expect([all.total, all.nextCursor, all.rows.map(({ id }: DatabaseRow) => id).sort()]).toEqual([4, null, readable().sort()]);
+        const first = ok(await query(account, { limit: 3 }));
+        expect([first.total, first.nextCursor, first.rows.length]).toEqual([4, "3", 3]);
+        const rest = ok(await query(account, { limit: 3, cursor: "3" }));
+        expect([rest.nextCursor, rest.rows.length]).toEqual([null, 1]);
+        const sum = (rows: DatabaseRow[]) => rows.reduce((total, row) => total + Number(row.values[column.estimate] ?? 0), 0);
+        expect(sum(all.rows)).toBe(20);
+        const found = async (filter: object) => ok(await query(account, { filters: [filter] })).rows.map(({ id }: DatabaseRow) => id).sort();
+        expect(await found({ propertyId: column.blockedBy, operator: "contains", value: SECRET })).toEqual([]);
+        expect(await found({ propertyId: column.blockedBy, operator: "contains", rowIds: [page.inB] })).toEqual([]);
+        expect(await found({ propertyId: column.sprint, operator: "is_not_empty" })).toEqual([]);
+        expect(await found({ propertyId: column.parent, operator: "is_not_empty" })).toEqual(await found({ propertyId: column.parent, operator: "contains", rowIds: [page.inA] }));
+        for (const operator of ["contains", "not_contains"]) {
+          const text = ok(await query(account, { filters: [{ propertyId: column.blockedBy, operator, value: SECRET }] }));
+          const other = ok(await query(account, { filters: [{ propertyId: column.blockedBy, operator, value: "never written" }] }));
+          expect(text).toEqual(other);
+        }
+        // A column that is left out is one that doesn't exist, by its id and by its name.
+        for (const propertyId of [column.ofB, `${SECRET} column of B`])
+          for (const body of [{ filters: [{ propertyId, operator: "is_empty" }] }, { sorts: [{ propertyId, direction: "asc" }] }]) {
+            const answer = await tracker.client[account].post(`/api/databases/${page.items}/query`, body);
+            expect(answer.statusCode).toBe(400);
+            expect(answer.json()).toMatchObject({ error: "unknown_property" });
+          }
+      }
+    });
+
+    it.runIf(on)("tells whether an item waits, and for what, from the readable blockers alone", async () => {
+      const { page, client } = tracker;
+      const at = `/api/databases/${page.items}`;
+      // The column that says whether an item is done: without one, nothing waits.
+      const done = ok(await client.O.post(`${at}/properties`, { name: "Done", type: "checkbox" })).property.id as string;
+      const tick = async (id: string, value: boolean) => ok(await client.O.patch(`${at}/rows/${id}`, { values: { [done]: value } }));
+      const waiting = async (account: Account) => {
+        const { rows, total } = ok(await query(account, { filters: [{ propertyId: BLOCKED_FILTER_ID, operator: "checked" }] })) as { rows: DatabaseRow[]; total: number };
+        expect(total).toBe(rows.length);
+        const { properties, rows: all } = await partOf(account);
+        const open = openBlockers(properties, all);
+        expect([...open.keys()].sort()).toEqual(rows.map(({ id }) => id).sort());
+        return Object.fromEntries([...open].map(([id, blockers]) => [id, blockers.map((row) => row.id)]));
+      };
+      try {
+        for (const account of opening) {
+          // Blocked by an item they read and by two hidden ones, and then by hidden ones only.
+          expect(await waiting(account), account).toEqual({ [page.inA]: [page.plain], [page.alone]: [page.plain] });
+          await tick(page.plain, true);
+          expect(await waiting(account), account).toEqual({});
+          await tick(page.inB, true);
+          expect(await waiting(account), account).toEqual({});
+          for (const id of [page.plain, page.inB]) await tick(id, false);
+        }
+        expect(ok(await client.O.post(`${at}/query`, { filters: [{ propertyId: BLOCKED_FILTER_ID, operator: "checked" }] })).total).toBeGreaterThan(2);
+      } finally {
+        ok(await client.O.delete(`${at}/properties/${done}`));
+      }
+    });
+  });
+
+  describe(line("Columns, layout, templates, buttons"), () => {
+    it.runIf(on)("are those of A and those meant for every project", async () => {
+      const { column, page } = tracker;
+      for (const account of opening) {
+        const { properties, templates, defaultTemplateId } = await partOf(account);
+        const ids = properties.map(({ id }) => id);
+        expect(ids).toContain(column.estimate);
+        expect(ids).not.toContain(column.ofB);
+        expect(properties.map(({ position }) => position)).toEqual(properties.map((_, i) => i));
+        expect(properties.find(({ id }) => id === column.id)!.config.numberBy).not.toHaveProperty("prefix");
+        expect(properties.find(({ id }) => id === column.ofBlockers)?.config.targetPropertyId).toBeUndefined();
+        expect([templates.map(({ id }) => id), defaultTemplateId]).toEqual([[page.template], null]);
+      }
+    });
+    it("has no layout for the database as a whole, and nobody with a part changes any of it", async () => {
+      for (const account of partial) {
+        await unknownTo(account, "GET", "/presentation");
+        await unknownTo(account, "PUT", "/presentation", { baseVersion: 0, document: null });
+        await unknownTo(account, "POST", "/templates", {});
+      }
+    });
+  });
+
+  describe(line("Names of options"), () => {
+    it.runIf(!on)("come with the rows they may read, one by one", async () => {
+      for (const account of partial) await unknownTo(account, "GET", "/properties");
+    });
+    it.runIf(on)("are those that a readable row uses, and for an editor those offered in their projects", async () => {
+      const { column } = tracker;
+      const used = { G: false, V: false, E: true, H: true };
+      for (const account of opening) {
+        const { properties } = await partOf(account);
+        const areas = optionsOf(properties, column.area).map(({ id }) => id);
+        expect(areas, account).toEqual(used[account] ? ["everywhere", "of-a", "used"] : ["used"]);
+        expect(optionsOf(properties, column.labels).map(({ id }) => id)).toEqual(["label"]);
+      }
+    });
+    it.runIf(on)("hold one that came along with an item from another project, as long as the item uses it", async () => {
+      const { column, page } = tracker;
+      areaOfMoved("of-b");
+      try {
+        for (const account of opening) {
+          const { properties } = ok(await tracker.client[account].get(`/api/databases/${page.items}`)).database as DatabaseData;
+          const option = optionsOf(properties, column.area).find(({ id }) => id === "of-b");
+          expect(option, account).toEqual({ id: "of-b", name: `${SECRET} option of B`, color: "gray" });
+        }
+      } finally {
+        areaOfMoved(null);
+      }
+    });
+    it.runIf(on)("are left out of a condition's answer like one that never was", async () => {
+      const { column, page, client } = tracker;
+      const found = async (value: string) => {
+        const answer = await client.V.post(`/api/databases/${page.items}/query`, { filters: [{ propertyId: column.area, operator: "is", value }] });
+        return [answer.statusCode, answer.body.replaceAll(value, "…")];
+      };
+      expect(await found("of-b")).toEqual(await found("invented"));
+      expect(await found(`${SECRET} option of B`)).toEqual(await found("An invented option"));
+    });
+  });
+
+  describe(line("The tag (ETag) of a database that links to the tracker"), () => {
+    it.runIf(on)("stays when a hidden item changes, and changes with a readable one", async () => {
+      const { page, column, client } = tracker;
+      const tag = async (account: Account) => (await searched(tracker, account).get(`/api/databases/${page.reports}`)).headers.etag;
+      const rows = `/api/databases/${page.items}/rows`;
+      for (const account of ["G", "E"] as const) {
+        const before = await tag(account);
+        ok(await client.O.patch(`${rows}/${page.inB}`, { title: `${SECRET} item, renamed`, values: { [column.estimate]: 7 } }));
+        expect(await tag(account)).toBe(before);
+        ok(await client.O.patch(`${rows}/${page.plain}`, { values: { [column.estimate]: 4 } }));
+        expect(await tag(account)).not.toBe(before);
+        ok(await client.O.patch(`${rows}/${page.plain}`, { values: { [column.estimate]: 3 } }));
+        ok(await client.O.patch(`${rows}/${page.inB}`, { title: `${SECRET} item of B`, values: { [column.estimate]: 1000 } }));
+      }
+    });
+    it.runIf(!on)("is the same for everybody without a part", async () => {
+      const { page, column, client } = tracker;
+      const tag = async () => (await client.E.get(`/api/databases/${page.reports}`)).headers.etag;
+      const before = await tag();
+      ok(await client.O.patch(`/api/databases/${page.items}/rows/${page.inB}`, { values: { [column.estimate]: 7 } }));
+      expect(await tag()).toBe(before);
+      ok(await client.O.patch(`/api/databases/${page.items}/rows/${page.inB}`, { values: { [column.estimate]: 1000 } }));
+    });
+  });
+
+  describe(line("A rollup elsewhere that shows a column of the tracker that is left out"), () => {
+    it("names no column that its reader doesn't get", async () => {
+      const { page, column, client } = tracker;
+      const { properties } = ok(await client.O.get(`/api/databases/${page.reports}`)).database as DatabaseData;
+      const relationPropertyId = byName(properties, "Items")!.id;
+      const config = { relationPropertyId, targetPropertyId: column.ofB, rollupFunction: "count_all" };
+      const id = ok(await client.O.post(`/api/databases/${page.reports}/properties`, { name: "Count", type: "rollup", config })).property.id;
+      try {
+        for (const account of ["G", "E"] as const) {
+          for (const path of ["", "/properties", `/rows/${page.report}`]) {
+            const answer = ok(await (on ? searched(tracker, account) : client[account]).get(`/api/databases/${page.reports}${path}`));
+            const sent = (answer.database ?? answer).properties as DatabaseProperty[];
+            expect(sent.find((property) => property.id === id), `${account} ${path}`).toBeDefined();
+          }
+          if (on) ok(await searched(tracker, account).post(`/api/databases/${page.reports}/query`, {}));
+        }
+        // Saved without it, by an editor who wasn't told, it stays.
+        if (on) ok(await client.E.patch(`/api/databases/${page.reports}/properties/${id}`, { name: "Counted", config: { relationPropertyId, rollupFunction: "count_values" } }));
+        const whole = ok(await client.O.get(`/api/databases/${page.reports}/properties`)).properties as DatabaseProperty[];
+        expect(whole.find((property) => property.id === id)!.config.targetPropertyId).toBe(column.ofB);
+      } finally {
+        ok(await client.O.delete(`/api/databases/${page.reports}/properties/${id}`));
+      }
+    });
+  });
+
+  describe(line("Charts, calendar, timeline, calendar feed"), () => {
+    const lines = (body: string) => body.replace(/\r\n /g, "").split("\r\n");
+    const events = async (path: string) => {
+      const answer = await app.inject({ method: "GET", url: path });
+      withoutTrace(tracker, `${JSON.stringify(answer.headers)}\n${answer.body}`, path);
+      return lines(answer.body).filter((one) => one.startsWith("SUMMARY:")).map((one) => one.slice(8)).sort();
+    };
+    /** A date column with a day in every item, for the length of a test. */
+    async function dated(body: (due: string) => Promise<void>) {
+      const { page, client } = tracker;
+      const at = `/api/databases/${page.items}`;
+      const due = ok(await client.O.post(`${at}/properties`, { name: "Due", type: "date" })).property.id as string;
+      const before = app.db.$client.prepare("SELECT content_json FROM pages WHERE id = ?").pluck().get(page.a);
+      try {
+        for (const id of [...readable(), page.inB, page.none, page.two]) ok(await client.O.patch(`${at}/rows/${id}`, { values: { [due]: { start: "2027-02-03", end: null } } }));
+        await body(due);
+      } finally {
+        app.db.$client.prepare("UPDATE pages SET content_json = ? WHERE id = ?").run(before, page.a);
+        ok(await client.O.delete(`${at}/properties/${due}`));
+      }
+    }
+    const withCalendar = (due: string) =>
+      app.db
+        .update(pages)
+        .set({ contentJson: { type: "doc", content: [{ type: "calendarBlock", attrs: { id: "cal", sources: [{ databaseId: tracker.page.items, propertyId: due, color: "blue" }] } }] } })
+        .where(eq(pages.id, tracker.page.a))
+        .run();
+
+    it("a feed holds the items they may read, and loses them as soon as the share ends", () =>
+      dated(async (due) => {
+        withCalendar(due);
+        const path = async (account: Account) => new URL(ok(await searched(tracker, account).post(`/api/calendar-feeds/${tracker.page.a}/cal`)).feed.url).pathname;
+        const titles = ["Item moved to A", "Item of A", "Item shared alone", "Plain item"];
+        for (const account of opening) expect(await events(await path(account)), account).toEqual(on ? titles : []);
+        expect((await searched(tracker, "S").post(`/api/calendar-feeds/${tracker.page.a}/cal`)).statusCode).toBe(404);
+        // V keeps the page with the calendar, through another share, and no project: it is gone with all it held.
+        const feed = await path("V");
+        if (on) expect((await app.inject({ method: "GET", url: feed })).headers["cache-control"]).toContain("no-store");
+        app.db.$client.exec("BEGIN");
+        try {
+          tracker.unshare("V", tracker.page.a);
+          expect((await app.inject({ method: "GET", url: feed })).statusCode).toBe(404);
+        } finally {
+          app.db.$client.exec("ROLLBACK");
+        }
+        ok(await tracker.client.O.patch(`/api/databases/${tracker.page.items}/rows/${tracker.page.plain}`, { values: { [tracker.column.project]: [tracker.page.b] } }));
+        expect(await events(feed)).toEqual(on ? titles.slice(0, 3) : []);
+        ok(await tracker.client.O.patch(`/api/databases/${tracker.page.items}/rows/${tracker.page.plain}`, { values: { [tracker.column.project]: [tracker.page.a] } }));
+      }));
+
+    it.runIf(on)("a calendar, a timeline and a chart have no more to draw from than the readable rows", () =>
+      dated(async (due) => {
+        const { page, column } = tracker;
+        const ids = [
+          await viewOn(page.a, "drawn", { dateProperty: due }, "calendar"),
+          await viewOn(page.a, "drawn", { dateProperty: due, groupBy: column.sprint }, "timeline"),
+          await viewOn(page.a, "drawn", { groupBy: column.area }, "list"),
+          await viewOn(page.a, "drawn", { groupBy: column.sprint, calculations: { [column.estimate]: "sum" } }, "board"),
+        ];
+        for (const account of opening) {
+          const data = await partOf(account, at(page.a, "drawn"));
+          expect(data.views.map(({ type }) => type)).toEqual(["calendar", "timeline", "list", "board"]);
+          expect(data.rows.map((row) => row.values[due])).toEqual(Array(4).fill({ start: "2027-02-03", end: null }));
+          const [, timeline, list, board] = data.views;
+          // One group: without a sprint. That there is a sprint for some isn't said.
+          for (const view of [timeline!, board!]) expect(groupRows(data.properties.find(({ id }) => id === view.config.groupBy)!, data.rows, data).filter(({ rows }) => rows.length).map(({ key }) => key)).toEqual([""]);
+          const areas = groupRows(data.properties.find(({ id }) => id === list!.config.groupBy)!, data.rows, data);
+          expect(Object.fromEntries(areas.filter(({ rows }) => rows.length).map(({ key, rows }) => [key, rows.length]))).toEqual({ used: 3, "": 1 });
+        }
+        for (const id of ids) await removeView(id);
+      }));
+  });
+
+  describe(line("Export as CSV and ZIP"), () => {
+    it.runIf(!on)("is unknown to everybody with a part of it", async () => {
+      for (const account of partial) for (const format of ["csv", "json"]) await unknownTo(account, "GET", `/export?format=${format}`);
+    });
+
+    it.runIf(on)("writes the readable rows, as a view shows them", async () => {
+      const { page, column } = tracker;
+      for (const format of ["csv", "json"]) await unknownTo("S", "GET", `/export?format=${format}`);
+      const id = await viewOn(page.a, "exported", { sorts: [{ propertyId: column.estimate, direction: "desc" }], filters: [{ propertyId: column.estimate, operator: "gt", value: 4 }] });
+      for (const account of opening) {
+        const read = async (query: string) => (await searched(tracker, account).get(`/api/databases/${page.items}/export?${query}`)).body;
+        const csv = await read("");
+        for (const title of ["Item of A", "Item shared alone", "Plain item", "Item moved to A"]) expect(csv).toContain(title);
+        expect(csv.trim().split("\n")).toHaveLength(5);
+        const ofView = JSON.parse(await read(`viewId=${id}&format=json`));
+        const titles = (exported: { rows: { id: string }[] }) => exported.rows.map(({ id }) => id);
+        expect(titles(ofView)[0]).toBe(page.moved);
+        expect(titles(ofView).sort()).toEqual([page.moved, page.inA, page.alone].sort());
+        // Where nothing is stored yet, the place says what is written. H has no share of the empty project.
+        for (const [place, count] of [[page.empty, 0], [page.a, 4]] as const) if (account !== "H" || place === page.a) expect(titles(JSON.parse(await read(`format=json&${at(place, "nothing").slice(1)}`)))).toHaveLength(count);
+      }
+      await removeView(id);
+    });
+
+    it("a ZIP with a page and a database that link to the items finishes, and is refused if the share ended meanwhile", async () => {
+      const { page, ids, workspaceId } = tracker;
+      for (const account of ["G", "E"] as const)
+        for (const id of [page.a, page.reports, page.inA]) {
+          const answer = await searched(tracker, account).get(`/api/pages/${id}/export`);
+          expect(answer.statusCode, answer.body).toBe(200);
+          const files = await unzip(answer.rawPayload);
+          for (const [name, text] of Object.entries(files)) withoutTrace(tracker, `${name}\n${text}`, `${account}: ${name}`);
+          if (id === page.reports) expect(Object.keys(files).sort()).toEqual(["Reports.csv", "Reports.json", "Reports/Report about nothing.md", "Reports/Report.md"]);
+          if (id === page.reports) expect(files["Reports.csv"]!.includes("Plain item")).toBe(on);
+        }
+      expect(workspaceId).toBeTruthy();
+      const write = (meanwhile: () => void) =>
+        exportPagesZip(app.db, { dataDir: app.config.dataDir, appUrl: app.config.appUrl }, ids.E, [getPageMeta(app.db, page.reports)!], async (read) => {
+          const result = computingOutside(read);
+          meanwhile();
+          return result;
+        });
+      // Switched off, nothing of the items is read for them, and so nothing can end.
+      if (!on) return;
+      const { stream } = await write(() => {});
+      stream.resume();
+      app.db.$client.exec("SAVEPOINT ended");
+      try {
+        // They still read one item of A, shared alone: another part of the database than the one that was read.
+        await expect(write(() => tracker.unshare("E", page.a))).rejects.toMatchObject({ statusCode: 404 });
+      } finally {
+        app.db.$client.exec("ROLLBACK TO ended; RELEASE ended");
+      }
+    });
+  });
+
+  describe(line("Public view whose author has no role on the database any more"), () => {
+    it("shows nothing, also when a part of the rows is left to them, and shows it again once somebody with a role saves the settings", async () => {
+      const { page, client, ids } = tracker;
+      app.db.$client.prepare("UPDATE page_permissions SET role = 'full' WHERE page_id = ? AND user_id = ?").run(page.items, ids.T);
+      const { token } = ok(await client.T.put(`/api/pages/${page.items}/public-link`, {})).link;
+      const url = `/api/public/${token}/databases/${page.items}`;
+      const visitor = async (path: string) => app.inject({ method: "GET", url: path });
+      const rows = async () => (ok(await visitor(url)).database as DatabaseData).rows.length;
+      try {
+        expect(await rows()).toBeGreaterThan(4);
+        tracker.unshare("T", page.items);
+        // T keeps what they have on A: these items are still theirs to read.
+        expect(getPageRole(app.db, ids.T, page.inA)).toBe("editor");
+        const answer = await visitor(url);
+        expect(ok(answer).database).toMatchObject({ rows: [], views: [], related: {} });
+        withoutTrace(tracker, answer.body, "the public view");
+        for (const id of [page.inA, page.inB]) expect((await visitor(`/api/public/${token}/pages/${id}`)).statusCode).toBe(404);
+        expect(ok(await client.O.put(`/api/pages/${page.items}/public-link`, {})).link.token).toBe(token);
+        expect(await rows()).toBeGreaterThan(4);
+      } finally {
+        ok(await client.O.delete(`/api/pages/${page.items}/public-link`));
+        tracker.unshare("T", page.items);
+        tracker.share("T", page.items, "viewer");
+      }
+    });
+  });
+
+  describe(line("Public link and form"), () => {
+    it("of the project page shows visitors nothing of the items that its author reads through the project", async () => {
+      const { page, client, ids } = tracker;
+      app.db.$client.prepare("UPDATE page_permissions SET role = 'full' WHERE page_id = ? AND user_id = ?").run(page.a, ids.E);
+      const before = app.db.$client.prepare("SELECT content_json FROM pages WHERE id = ?").pluck().get(page.a);
+      const id = await viewOn(page.a, "shown");
+      app.db.update(pages).set({ contentJson: { type: "doc", content: [{ type: "databaseLink", attrs: { databaseId: page.items, blockId: "shown", id: "shown" } }] } }).where(eq(pages.id, page.a)).run();
+      try {
+        const { token } = ok(await client.E.put(`/api/pages/${page.a}/public-link`, { includeSubpages: true })).link;
+        const visitor = async (path: string) => {
+          const answer = await app.inject({ method: "GET", url: `/api/public/${token}${path}` });
+          withoutTrace(tracker, answer.body, path);
+          return answer;
+        };
+        expect((await visitor("")).statusCode).toBe(200);
+        for (const path of [`/databases/${page.items}`, `/databases/${page.items}?${new URLSearchParams({ page: page.a, block: "shown" })}`]) {
+          const answer = await visitor(path);
+          if (answer.statusCode !== 404) expect(answer.json().database).toMatchObject({ rows: [], views: [] });
+          for (const title of ["Item of A", "Plain item"]) expect(answer.body).not.toContain(title);
+        }
+        for (const item of [page.inA, page.alone, page.below, page.inB]) expect((await visitor(`/pages/${item}`)).statusCode).toBe(404);
+        // Nor does anybody publish an item through its project.
+        for (const account of partial) {
+          const [hidden, invented] = [page.inB, randomUUID()].map((id) => searched(tracker, account).put(`/api/pages/${id}/public-link`, {}));
+          expect([(await hidden)!.statusCode, (await hidden)!.body], account).toEqual([(await invented)!.statusCode, (await invented)!.body]);
+        }
+      } finally {
+        await client.O.delete(`/api/pages/${page.a}/public-link`);
+        app.db.$client.prepare("UPDATE page_permissions SET role = 'editor' WHERE page_id = ? AND user_id = ?").run(page.a, ids.E);
+        app.db.$client.prepare("UPDATE pages SET content_json = ? WHERE id = ?").run(before, page.a);
+        await removeView(id);
+      }
+    });
+
+    it("a form adds no row to the items for an author who has only a part of them", async () => {
+      const { page, client } = tracker;
+      const before = app.db.$client.prepare("SELECT content_json FROM pages WHERE id = ?").pluck().get(page.a);
+      const make = (databaseId: string) => {
+        const config = { label: "Send", color: "gray", form: { title: "Form", fields: [{ id: "name", label: "Name", type: "text", required: false }] }, steps: [{ type: "add_row", databaseId, values: {} }] };
+        app.db.update(pages).set({ contentJson: { type: "doc", content: [{ type: "buttonBlock", attrs: { id: "form", config } }] } }).where(eq(pages.id, page.a)).run();
+        return { pageId: page.a, blockId: "form", publish: config };
+      };
+      try {
+        const answer = await searched(tracker, "E").put("/api/buttons/public-link", make(page.items));
+        const invented = await client.E.put("/api/buttons/public-link", make(randomUUID()));
+        expect(answer.statusCode).toBeGreaterThanOrEqual(400);
+        expect([answer.statusCode, answer.body]).toEqual([invented.statusCode, invented.body]);
+      } finally {
+        app.db.$client.prepare("UPDATE pages SET content_json = ? WHERE id = ?").run(before, page.a);
+      }
+    });
+  });
+
+  describe(line("Settings of a button column that name a hidden project"), () => {
+    it.runIf(on)("come without the steps, for whoever has a part of the database", async () => {
+      const { page, column, client } = tracker;
+      const at = `/api/databases/${page.items}`;
+      const steps = [{ type: "update_row", values: { [column.project]: page.b, [column.ofB]: SECRET } }, { type: "webhook", url: `https://example.test/${SECRET}` }];
+      const id = ok(await client.O.post(`${at}/properties`, { name: "Move", type: "button", config: { button: { label: "Move it", color: "blue", steps } } })).property.id;
+      try {
+        const button = (properties: DatabaseProperty[]) => properties.find((property) => property.id === id)?.config.button;
+        const expected = expect.objectContaining({ label: "Move it", color: "blue", steps: [], runs: true });
+        for (const account of opening) {
+          expect(button((await partOf(account)).properties), account).toEqual(expected);
+          expect(button(ok(await searched(tracker, account).get(`${at}/rows/${page.inA}`)).properties)).toEqual(expected);
+          expect(button(ok(await searched(tracker, account).post(`${at}/query`, {})).properties)).toEqual(expected);
+        }
+        expect(button(ok(await searched(tracker, "S").get(`${at}/rows/${page.alone}`)).properties)).toEqual(expected);
+        expect(button(ok(await client.T.get(at)).database.properties)!.steps).toHaveLength(2);
+      } finally {
+        ok(await client.O.delete(`${at}/properties/${id}`));
+      }
+    });
+  });
+  });
+
   describe("everything else is closed", () => {
     /** Every route that asks `requireDatabase`, with what somebody with the whole database could send. */
     const routes = (
@@ -1785,8 +2588,11 @@ describe.each([
       ];
       expect(Object.keys(routes("x")).concat(single).sort()).toEqual([...registered].filter((route) => route.includes(" /api/databases/:id")).sort());
       const unknown = Object.values(routes(randomUUID()));
+      // With a project, these are answered from the part it gives: see "The database with its rows" and the lines after it.
+      const opened = ["GET /api/databases/:id", "POST /api/databases/:id/query", "GET /api/databases/:id/export"];
       for (const account of partial)
         for (const [i, [route, [url, body]]] of Object.entries(routes(tracker.page.items)).entries()) {
+          if (on && account !== "S" && opened.includes(route)) continue;
           const method = route.split(" ")[0]!;
           const answer = await searched(tracker, account).request(method, url, body);
           const invented = await tracker.client[account].request(method, unknown[i]![0], unknown[i]![1]);
@@ -1951,21 +2757,20 @@ describe.each([
     const selector = { databaseId: page.items, rowId: page.inA };
     const copy = await collect(read, selector);
     const streams = (["G", "E", "S"] as const).map((account) => tracker.stream(account));
-    /** Every answer, with its tag: of these, only a database has one. */
+    /** Every answer, with its tag: of these, only a database has one, for those who open it. */
     const all = async () => {
       const answers: unknown[] = [];
       for (const account of partial)
         for (const url of [...places, `/api/databases/${page.items}/rows/${page.alone}`]) {
           const { statusCode, headers, body } = await client[account].get(url);
-          expect(headers.etag, url).toBeUndefined();
-          answers.push([account, url, statusCode, body]);
+          expect(!!headers.etag, url).toBe(on && account !== "S" && url === `/api/databases/${page.items}`);
+          answers.push([account, url, statusCode, body, headers.etag]);
         }
       // They read the whole of this one, which links to the tracker.
       for (const account of ["G", "E"] as const) {
         const { statusCode, headers, body } = await client[account].get(`/api/databases/${page.reports}`);
         expect([statusCode, headers.etag]).toEqual([200, expect.stringMatching(/^W?\/?".+"$/)]);
-        // With a part of the tracker, the tag still changes: a line of its own in the matrix, pending.
-        answers.push([account, body, on ? null : headers.etag]);
+        answers.push([account, body, headers.etag]);
       }
       return answers;
     };

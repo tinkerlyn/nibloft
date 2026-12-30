@@ -3,8 +3,9 @@ import { calendarDateProp, calendarSources, type CalendarSource, type DateValue 
 import { pages } from "./db/schema.js";
 import type { Db } from "./db/index.js";
 import type { ProseMirrorNode } from "./collab.js";
-import { getPageMeta, type PageMeta } from "./pages.js";
-import { getPageRole } from "./permissions.js";
+import { readPart } from "./database-part.js";
+import type { PageMeta } from "./pages.js";
+import { databaseAccess, getPageRole, type DatabaseAccess } from "./permissions.js";
 import { listProperties, listRowPages, toRow } from "./databases.js";
 import { featureSetting } from "./sharing-policy.js";
 
@@ -51,9 +52,10 @@ function readableCalendar(db: Db, userId: string, pageId: string, blockId: strin
   const page = db.select({ title: pages.title, workspaceId: pages.workspaceId, content: pages.contentJson }).from(pages).where(eq(pages.id, pageId)).get();
   const sources = findCalendarBlock(page?.content as ProseMirrorNode | null, blockId);
   if (!page || !sources) return null;
-  const databases = sources.flatMap((source): { source: CalendarSource; meta: PageMeta }[] => {
-    const meta = getPageMeta(db, source.databaseId);
-    return meta?.kind === "database" && getPageRole(db, userId, meta.id) ? [{ source, meta }] : [];
+  const databases = sources.flatMap((source): { source: CalendarSource; meta: PageMeta; access: DatabaseAccess }[] => {
+    const access = databaseAccess(db, userId, source.databaseId);
+    // Whoever was only given rows of it has no calendar of it.
+    return access && (access.kind === "whole" || access.opens) ? [{ source, meta: access.page, access }] : [];
   });
   return { page, databases };
 }
@@ -69,7 +71,8 @@ export function calendarFeedLeftOut(db: Db, userId: string, pageId: string, bloc
  * Dated rows of a calendar block for its feed, as one user sees them: databases they can no longer read are left out.
  * Whoever has the feed's address reads it without signing in, like a public link: nothing of a space whose owner has
  * turned public links off is in it, neither rows nor the page's title. `managed` tells that a policy speaks of public
- * links in a space concerned: the answer is then not to be kept. Null when the user can't read the page, or the block
+ * links in a space concerned, or that the rows are those of projects shared with them, which can end at any time: the answer is
+ * then not to be kept. Null when the user can't read the page, or the block
  * was removed.
  */
 export function calendarEvents(
@@ -84,7 +87,7 @@ export function calendarEvents(
   const spaces = publicLinkSettings(db);
   const title = spaces.off(calendar.page.workspaceId) ? "" : calendar.page.title;
   const events: CalendarEvent[] = [];
-  for (const { source, meta } of calendar.databases) {
+  for (const { source, meta, access } of calendar.databases) {
     if (spaces.off(meta.workspaceId)) continue;
     // In old data a row can belong to another space than its database: then that space's owner decides too.
     const elsewhere = db
@@ -93,10 +96,10 @@ export function calendarEvents(
       .where(and(eq(pages.parentId, meta.id), ne(pages.workspaceId, meta.workspaceId)))
       .all();
     const leftOut = new Set(elsewhere.filter((r) => spaces.off(r.workspaceId)).map((r) => r.id));
-    const properties = listProperties(db, meta.id);
+    const properties = access.kind === "whole" ? listProperties(db, meta.id) : readPart(db, userId, access).properties;
     const prop = calendarDateProp(properties, source.propertyId);
     if (!prop) continue;
-    for (const r of listRowPages(db, meta.id)) {
+    for (const r of listRowPages(db, meta.id, access.kind === "whole" ? {} : { ids: access.rows.keys() })) {
       if (leftOut.has(r.id)) continue;
       const value = toRow(r, properties).values[prop.id] as DateValue | string | null;
       if (!value) continue;
@@ -114,7 +117,8 @@ export function calendarEvents(
       });
     }
   }
-  return { title, events, managed: spaces.managed() };
+  const parts = calendar.databases.some(({ access }) => access.kind === "part");
+  return { title, events, managed: parts || spaces.managed() };
 }
 
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;

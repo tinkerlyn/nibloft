@@ -25,7 +25,7 @@ const groupsQuery = ({ id: databaseId, linked }: DatabaseData, prop: DatabasePro
     // The setting too: with another one the view has other groups.
     queryKey: [...relatedGroupsKey(databaseId), target, prop?.id ?? "", viewId, JSON.stringify(chosen)] as const,
     queryFn: async ({ pageParam, signal }) => {
-      const asked = new URLSearchParams({ property: prop!.id, viewId, ...sectionQuery({ linked }), ...(pageParam && { cursor: pageParam }) });
+      const asked = new URLSearchParams({ property: prop!.id, ...(viewId && { viewId }), ...sectionQuery({ linked }), ...(pageParam && { cursor: pageParam }) });
       const page = await api<RelatedGroupsPage>(`/databases/${databaseId}/groups?${asked}`, { signal });
       // Kept for use without a connection, from before one of them was lost.
       return { ...page, rows: hasPageAccessLoss(target) ? [] : page.rows.filter(({ id }) => !hasPageAccessLoss(id)) };

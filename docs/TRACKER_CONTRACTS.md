@@ -494,8 +494,8 @@ columns hidden.
   - *Reading it.* `GET /api/databases/:id?page=…&section=…` answers for the page, the section and the database together
     (`shownInSection`), and like something that doesn't exist when one of them isn't for the reader. `ViewContext.within` is the
     condition; the web, exports and groups of a relation use it.
-  - *Somebody with one project alone* has no role on the database of items, and so gets no section until C28.3. It can build on
-    `shownInSection`: page, section and `within` say which rows are meant.
+  - *Somebody with one project alone* (C28.3, while the switch is on) gets the section with their part of the database of items:
+    `opensPart` tells `presentations.ts` so, for the browser only. A device gets none until C28.8.
   - *On the iPad* (C5.2) the rows come from the copy of the shown database, with `ViewContext.within`. A view that isn't among those of the
     copy was made for the section: `GET /api/mobile/v1/database/section` tells it, with the checks of the web's route and without the
     rows, and it is kept beside the copy (`database_section_views`), once for all pages. It is asked for when the section comes into
@@ -1431,7 +1431,11 @@ gives places, never positions: `after` or `before` a row, in `PATCH` of the row,
   of a database they can't read, whatever row they name.
 
 **Partial readers** get views only on pages they can read, and of those none that names a hidden row or has a text
-condition on a relation: such a condition compares titles, and nobody can tell whether it names a hidden project.
+condition on a relation: such a condition compares titles, and nobody can tell whether it names a hidden project. The same
+holds for a text condition on a rollup or formula that reads a relation, a column with conditional options or, for whoever
+doesn't know everybody, people; for one on a column they aren't sent; and for one that names a person they don't know or an
+option offered for hidden things alone. Saving such a condition is refused like one that names nothing. The places of the views are
+counted anew, a list of settings that nothing is left in isn't sent, and the tag is made from the settings as they are sent.
 People with a role on the whole database see "an item you can't see" for a target they can't read.
 
 **iPad.** Part of the view frame, evaluated on the device. The rows named in `rowIds` are part of the copy, as related
@@ -1609,6 +1613,9 @@ do.
 | `databaseAccess(db, userId, databaseId)` | What somebody may do with a database and its rows; null = "not found" | C28.2 |
 | `canReadAs(db, userId)`: `CanRead` | May this database, `row` or part of it be read? It remembers its answers: make one for each answer | C28.2 |
 | `narrowDatabase(part, reader)` (shared) | Columns and presentation document without what a partial reader must not get. On the server through `narrowing.ts` | C28.2, C28.3 |
+| `openedDatabase`, `readPart`, `loadPart` (`database-part.ts`) | The database as it is opened: whole, part, or "not found"; the rows and columns of a part; the answer with its views | C28.3 |
+| `partVersion(part, place)` | The tag of a part's answer, made from nothing but what is in it. Ask it before `loadPart` | C28.3 |
+| `viewOfPart`, `settingsFromPart`, `asSent` | A view by its id, or "not found"; settings somebody with a part saves for a view; that view as they get it | C28.3 |
 | `getPageRole`, `roleFromChain`, `pageRolesFromChains` | The role on a page, through shares and projects | C28.1 |
 | `historyStart(db, userId, pageId)` | From when on somebody may see an item's past, in milliseconds; 0 = everything | C28.2 |
 | `entranceOf(db, rowId, databaseId, start)` | The line of the record with which an item came to somebody whose past of it begins at `start`: what it was before isn't theirs | C10.1 |
@@ -1649,7 +1656,11 @@ type DatabaseAccess =
   "the whole database": structure, automations and import stay behind it.
 - One readable row allows its title and values in relations of other rows. Only `opens` allows the frame of the
   database: title, columns, list of rows, live events, device copy.
-- The role of a single row comes from `getPageRole` of the row.
+- The role of a single row comes from `getPageRole` of the row. In an answer it is `role` on the row where it is higher than the
+  database's, and `roleOfRow(database, row)` (shared) reads it: a button that changes a row asks that, one that makes a row or
+  changes the order or a column asks `database.role`.
+- A part is asked for by `kind`, and then read through `database-part.ts`: never `loadDatabase` with fewer rows. Its columns,
+  options and views are made from its rows, so whatever is added to the answer of a database is added there too, or stays away.
 - Rows are filtered **before** counting, limits, pages and sorting, in SQL where a limit is in SQL.
 - *Links*: the choice of a new target is checked, the server's tidying up isn't. The other side is always written, also
   in hidden rows, and the answer doesn't mention it.
@@ -1677,13 +1688,14 @@ type DatabaseAccess =
 
 | Part | A partial reader gets |
 | --- | --- |
-| Columns | All, except those limited to other projects. Such a column is sent if a readable row has a value there, or if it is meant for a row they may edit (its condition holds there): it is theirs to fill in, and comes without that condition. What a formula or a rollup gives is no value. Places are counted anew. A formula that names a column left out comes without its expression. A rollup of one comes without `targetPropertyId`, unless the column is sent with it as its target (`namedTargets`) |
-| Options | Those a readable row uses, and those they may choose: offered (`when`) in a row they may edit. `when` names what they can read; an option offered only for something hidden comes without `when`. If a condition of a view names another one, that option is sent **without name and colour**; an editor shows it as "hidden option" and keeps it: the iPad sends it back as `{ id, group? }`, and the server leaves name and colour as stored (C20.2) |
+| Columns | All, except those limited to other projects. Such a column is sent if a readable row has a value there, or if it is meant for a row they may edit (its condition holds there): it is theirs to fill in, and comes without that condition. What a formula or a rollup gives is no value. Places are counted anew. A formula comes without its expression, which may name a hidden option or project; in the iPad's copy of one row only where it names a column left out, until C28.8. A rollup of one comes without `targetPropertyId`, unless the column is sent with it as its target (`namedTargets`) |
+| Options | Those a readable row uses, and those they may choose: offered (`when`) in a row they may edit. `when` names what they can read; an option offered only for something hidden comes without `when`. If a condition of a view names one that is offered everywhere, or for something they can read, the condition stays and the option isn't sent: the browser says "another option". A view that names one offered for hidden things alone is withheld. The iPad has the option **without name and colour** in its copy, shows it as "hidden option" and sends it back as `{ id, group? }`; the server leaves name and colour as stored (C20.2) |
 | ID column | Current keys of readable rows. Prefixes and "next number" of readable projects only |
-| Views of the database | None, not even their names. Views on a page they can read: see [the filter tree](#the-filter-tree) |
+| Views of the database | None, not even their names, also where a section of a layout shows one: there is a plain table then. Views made for a page they can read: those that [name nothing hidden](#the-filter-tree). Where none is left there is one table that isn't stored (`UNSAVED_VIEW`, with an empty id and name), of the rows of that page. It says nothing of whether others are stored. The first change by an editor of the page stores it, with `config` in `POST …/views` |
+| Watching a view, the presentation of the whole database | Nothing: "not found", as for the database itself |
 | Order and folding of groups | Groups that readable rows have. For a relation this holds for whole readers too (C8.2): keys of related rows they can't read, or that are in the trash, are left out of the settings they get (`readableGroups`), and kept when they save the view (`keepUnreadGroups`): each behind the nearest group that stood before it, so an order they didn't change stays as it was. The same on the web, in a device's copy of a view, and in the revisions and answers of its commands (`viewState`) |
 | Relations, rollups, formulas | From readable rows |
-| Button columns | Label, question and form, not the steps |
+| Button columns | Label, question and form, not the steps; `runs` says whether there are any |
 | Row templates | Those of a readable project, without hidden ids |
 | Which views are public, `accessPropertyId` | Nothing |
 
@@ -1700,8 +1712,7 @@ is refused like one that doesn't exist.
 to ask about (`test/project-leaks-data.ts`: everything hidden has the word HIDDEN in it, and its id on a list) and three
 general tests: it searches every answer for hidden texts and ids (`searched`, `withoutTrace`); it changes only hidden rows
 and expects equal answers, ETag and order included; and it lists all routes, each by its method and path, so that a new one
-fails until it is entered. One ETag still tells of hidden rows, that of a database that links to the tracker: a line of its
-own, for C28.3.
+fails until it is entered.
 All of it runs with `partialDatabases` off and on. **Each package adds its routes, live events and frames in the same pull
 request**, and a review checks that first. To take over a line of the table: remove its `pending` and write
 `describe(line("…"))` with the same name; without one of the two the suite fails.

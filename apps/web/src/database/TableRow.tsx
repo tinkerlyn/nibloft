@@ -52,13 +52,14 @@ export interface RowsProps extends Pick<DatabaseData, "properties" | "people" | 
   databaseId: string;
   columns: ShownColumn[];
   widths: Record<string, number>;
-  editable: boolean;
+  /** Rows can be added below others. */
+  adds: boolean;
+  /** There is a column with the boxes that select rows. */
+  gutter: boolean;
   /** Whether the columns can be changed (new options). */
   structure: boolean;
   /** Whether there is a menu, with the buttons in the margin. */
   menu: boolean;
-  /** The rows can be dragged: to another place, or in a sorted view to another group. */
-  movable: boolean;
   rowHref: (row: DatabaseRow) => string;
   fileUrl?: (id: string) => string;
   /** Rows can be blocked by others: there is a place for the mark, so that its coming and going leaves the title's cell as it is. */
@@ -77,6 +78,10 @@ export interface RowsProps extends Pick<DatabaseData, "properties" | "people" | 
 interface RowProps extends RowsProps, Partial<RowLead> {
   row: DatabaseRow;
   group?: string;
+  /** Its cells can be changed. */
+  editable: boolean;
+  /** It can be dragged: to another place, or in a sorted view to another group. */
+  movable: boolean;
   selected: boolean;
   /** The open menu acts on it. */
   highlighted: boolean;
@@ -144,7 +149,7 @@ export const TableRow = memo(function TableRow(props: RowProps) {
           className="absolute right-full top-0 flex h-full items-start pr-0.5 pt-1.5 opacity-0 group-hover:opacity-100 has-[:focus-visible]:opacity-100"
           data-row-handle
         >
-          {editable && (
+          {props.adds && (
             <button
               type="button"
               title={t("table.addRowBelow")}
@@ -157,7 +162,7 @@ export const TableRow = memo(function TableRow(props: RowProps) {
           )}
           <button
             type="button"
-            title={movable ? t("table.rowHandle") : editable && !context ? t("table.rowHandleSorted") : t("rowMenu.label")}
+            title={movable ? t("table.rowHandle") : props.adds && !context ? t("table.rowHandleSorted") : t("rowMenu.label")}
             aria-label={t("rowMenu.label")}
             aria-haspopup="menu"
             draggable={movable}
@@ -176,7 +181,7 @@ export const TableRow = memo(function TableRow(props: RowProps) {
           </button>
         </div>
       )}
-      <div className={`${gutterClass(editable)} flex items-center justify-center`}>
+      <div className={`${gutterClass(props.gutter)} flex items-center justify-center`}>
         {editable && (
           <input
             type="checkbox"

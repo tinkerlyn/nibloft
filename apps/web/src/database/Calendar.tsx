@@ -15,6 +15,7 @@ import {
   type DateValue,
   type OptionColor,
 } from "@nibloft/shared";
+import { mayChange } from "./rowRights";
 import { useAddRow, type MoreViewProps } from "./MoreViews";
 import { RowTitle } from "../lib/icons";
 import { NewRowControl, type RowButton } from "./NewRowControl";
@@ -252,19 +253,22 @@ export function CalendarView(props: MoreViewProps) {
   const { add, prefill, open } = useAddRow(props);
   const prop = calendarDateProp(data.properties, view.config.dateProperty);
   const [localMode, setLocalMode] = useState<CalendarMode>("month");
-  const mode = actions ? (view.config.calendarMode ?? "month") : localMode;
+  // Somebody with a part who can't change the view chooses for this screen.
+  const settable = data.partial ? !!actions && !!props.viewEditable : !!actions && editable && !data.locked;
+  const [chosen, setChosen] = useState<CalendarMode | null>(null);
+  const mode = actions ? ((!settable && chosen) || (view.config.calendarMode ?? "month")) : localMode;
   const setMode = (m: CalendarMode) =>
-    actions && editable && !data.locked ? actions.updateView.mutate({ viewId: view.id, config: { ...view.config, calendarMode: m } }) : setLocalMode(m);
-  const movable = editable && prop?.type === "date";
+    data.partial && !settable ? setChosen(m) : settable ? actions!.updateView.mutate({ viewId: view.id, config: { ...view.config, calendarMode: m } }) : setLocalMode(m);
+  const dated = !!actions && prop?.type === "date";
 
   const entries = useMemo(() => {
     const map = new Map<string, CalendarEntry[]>();
     if (prop)
       for (const row of rows) {
-        placeRow(map, { key: row.id, row, href: rowHref(row), movable }, prop);
+        placeRow(map, { key: row.id, row, href: rowHref(row), movable: dated && mayChange(data, row) }, prop);
       }
     return map;
-  }, [prop, rows, rowHref, movable]);
+  }, [prop, rows, rowHref, dated, data]);
 
   if (!prop) {
     return <p className="rounded border border-dashed border-neutral-300 px-3 py-4 text-sm text-neutral-500 dark:border-neutral-700">{t("calendar.noDate")}</p>;
@@ -276,14 +280,14 @@ export function CalendarView(props: MoreViewProps) {
       onMode={setMode}
       entries={entries}
       onMove={
-        movable && actions
+        dated
           ? ({ row }, from, to) => {
               const value = row.values[prop.id] as DateValue | null | undefined;
               if (value) actions.updateCell.mutate({ rowId: row.id, propId: prop.id, value: moveDate(value, daysBetween(from, to)) });
             }
           : undefined
       }
-      onAdd={movable ? (day) => add({ [prop.id]: { start: day, end: null } }) : undefined}
+      onAdd={dated && editable ? (day) => add({ [prop.id]: { start: day, end: null } }) : undefined}
       wrapAdd={(day, primary) => (
         <NewRowControl
           databaseId={props.data.id}

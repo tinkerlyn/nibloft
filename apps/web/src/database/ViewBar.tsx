@@ -28,7 +28,6 @@ import {
 } from "lucide-react";
 import {
   t,
-  type MessageKey,
   canGroupBy,
   canSortBy,
   calendarDateProp,
@@ -48,7 +47,9 @@ import {
   groupsByCategory,
   orderedColumns,
   type GroupAxis,
+  UNSAVED_VIEW,
 } from "@nibloft/shared";
+import { viewTypeLabel } from "./viewTypeLabel";
 import type { KeyImportPreview } from "@nibloft/shared/row-keys";
 import { Popover } from "./Popover";
 import { TemplatesMenu } from "./TemplatesMenu";
@@ -71,8 +72,6 @@ export interface Chrome {
   hideViews?: boolean;
   hideTools?: boolean;
 }
-
-export const viewTypeLabel = (type: ViewType) => t(`view.${type}` as MessageKey);
 
 const VIEW_ICONS: Record<ViewType, typeof Table2> = { table: Table2, board: SquareKanban, list: List, gallery: LayoutGrid, calendar: CalendarDays, timeline: GanttChart };
 const DATE_TYPES = ["date", "created_time", "last_edited_time"];
@@ -118,7 +117,11 @@ export function ViewBar({
   const [groupFilter, setGroupFilter] = useState<{ axis: GroupAxis; anchor: HTMLElement } | null>(null);
   // A section on a page shows one view, chosen in "Customise page".
   const single = !!data.linked?.section;
-  const place = single ? `&${new URLSearchParams(sectionQuery(data))}` : "";
+  /** What an export is of: the view, and where it is shown if that takes saying, as for one that isn't stored yet. */
+  const exported = (settings: Record<string, string>, ofView = true) => {
+    const place = single ? sectionQuery(data) : ofView && view.id === UNSAVED_VIEW && data.linked ? { page: data.linked.pageId, block: data.linked.blockId } : {};
+    return `/api/databases/${data.id}/export?${new URLSearchParams({ ...(ofView && view.id && { viewId: view.id }), ...settings, ...place })}`;
+  };
   const exportEvents = contentLinkEvents(captureContentAccess(data.id), close);
   const [automations, setAutomations] = useState(false);
   const [taskList, setTaskList] = useState<HTMLElement | null>(null);
@@ -132,7 +135,8 @@ export function ViewBar({
   const save = (patch: Partial<ViewConfig>) => actions?.updateView.mutate({ viewId: view.id, config: { ...config, ...patch } });
   // The chip whose popover is open, for the view it belongs to.
   const [focused, setFocused] = useState<{ viewId: string; focus: FilterFocus }>({ viewId: view.id, focus: null });
-  const filterFocus = focused.viewId === view.id ? focused.focus : null;
+  // The first change of a view that wasn't stored gives it an id.
+  const filterFocus = focused.viewId === view.id || focused.viewId === UNSAVED_VIEW ? focused.focus : null;
   const setFilterFocus = (focus: FilterFocus) => setFocused({ viewId: view.id, focus });
   const simpleFilters = config.simpleFilters ?? [];
   const advancedFilters = config.filters ?? [];
@@ -214,7 +218,7 @@ export function ViewBar({
             onClick={(e) => (v.id === view.id ? editable && setMenu({ kind: "view", anchor: e.currentTarget }) : onSelect(v.id))}
             className={`flex items-center gap-1.5 rounded px-2 py-1 ${v.id === view.id ? "bg-neutral-100 font-medium text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"}`}
           >
-            <ViewIcon type={v.type} /> <span className="max-w-40 truncate">{v.name}</span>
+            <ViewIcon type={v.type} /> <span className="max-w-40 truncate">{v.name || viewTypeLabel(v.type)}</span>
           </button>
         ))}
         {editable && !single && (
@@ -229,7 +233,7 @@ export function ViewBar({
         )}
       </div>
       {/* Not one that depends on the page it is shown on: it lets no row in without it. */}
-      {actions && showViews && !single && !needsPage(view.config) && (
+      {actions && showViews && !single && !data.partial && !needsPage(view.config) && (
         <span data-print-hide>
           <ViewWatchButton key={view.id} data={data} view={view} />
         </span>
@@ -281,12 +285,17 @@ export function ViewBar({
               <button className={tool(false)} onClick={(e) => setMenu({ kind: "props", anchor: e.currentTarget })}>
                 <Eye size={14} /> {t("row.properties")}
               </button>
-              <button className={tool(data.templates.length > 0)} onClick={(e) => setMenu({ kind: "templates", anchor: e.currentTarget })}>
-                <LayoutTemplate size={14} /> {t("template.button")}
-              </button>
-              <button className={tool(false)} onClick={() => setAutomations(true)} data-automations-button>
-                <Zap size={14} /> {t("automation.button")}
-              </button>
+              {/* Those of the whole database, which somebody with a part of it can't open. */}
+              {!data.partial && (
+                <>
+                  <button className={tool(data.templates.length > 0)} onClick={(e) => setMenu({ kind: "templates", anchor: e.currentTarget })}>
+                    <LayoutTemplate size={14} /> {t("template.button")}
+                  </button>
+                  <button className={tool(false)} onClick={() => setAutomations(true)} data-automations-button>
+                    <Zap size={14} /> {t("automation.button")}
+                  </button>
+                </>
+              )}
             </>
           )}
           <button aria-label={t("view.exportImport")} className={tool(false)} onClick={(e) => setMenu({ kind: "more", anchor: e.currentTarget })}>
@@ -324,13 +333,13 @@ export function ViewBar({
               <ListTodo size={14} /> {t("taskList.use")}…
             </button>
           )}
-          <a className={menuItem} href={`/api/databases/${data.id}/export?viewId=${view.id}${place}`} download {...exportEvents}>
+          <a className={menuItem} href={exported({})} download {...exportEvents}>
             <Download size={14} /> {t("view.exportCsv")}
           </a>
-          <a className={menuItem} href={`/api/databases/${data.id}/export?viewId=${view.id}&sep=semicolon${place}`} download {...exportEvents}>
+          <a className={menuItem} href={exported({ sep: "semicolon" })} download {...exportEvents}>
             <Download size={14} /> {t("view.exportExcel")}
           </a>
-          <a className={menuItem} href={`/api/databases/${data.id}/export?format=json${single ? `&viewId=${view.id}${place}` : ""}`} download {...exportEvents}>
+          <a className={menuItem} href={exported({ format: "json" }, single)} download {...exportEvents}>
             <Download size={14} /> {t("view.exportJson")}
           </a>
           {editable && atLeast(data.role, "editor") && (
@@ -556,6 +565,7 @@ function ViewMenu({
         autoFocus
         aria-label={t("view.name")}
         value={name}
+        placeholder={viewTypeLabel(view.type)}
         onChange={(e) => setName(e.target.value)}
         onBlur={rename}
         onKeyDown={(e) => e.key === "Enter" && (rename(), onClose())}
@@ -573,7 +583,7 @@ function ViewMenu({
         className={menuItem}
         onClick={async () => {
           onClose();
-          const { view: copy } = await actions.createView.mutateAsync({ name: t("view.copyName", { name: view.name }), type: view.type, duplicateOf: view.id });
+          const { view: copy } = await actions.createView.mutateAsync({ name: t("view.copyName", { name: view.name || viewTypeLabel(view.type) }), type: view.type, duplicateOf: view.id });
           onDuplicated(copy.id);
         }}
       >

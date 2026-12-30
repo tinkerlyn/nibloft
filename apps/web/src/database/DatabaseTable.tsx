@@ -61,6 +61,7 @@ import { RowMenu } from "./RowMenu";
 import type { MenuAnchor } from "../components/PageMenu";
 import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progressive";
 import { useFoldedRows } from "./subItems";
+import { mayChange } from "./rowRights";
 import { BlockersContext, blockersOf } from "./blocked";
 import { GroupDropLine, GroupGrip, saveGroupOrder, useGroupDrag } from "./grouping";
 
@@ -149,7 +150,7 @@ export function DatabaseViews(props: ViewProps) {
           <CalendarView {...props} view={view} ctx={ctx} rows={rows} editable={editable} viewEditable={viewsEditable} />
         </div>
       ) : (
-        <TableView {...props} view={view} ctx={ctx} rows={rows} />
+        <TableView {...props} view={view} ctx={ctx} rows={rows} viewEditable={viewsEditable} />
       )}
     </div>
     </BlockersContext.Provider>
@@ -165,9 +166,16 @@ export function TableView({
   view,
   ctx,
   rows,
-}: ViewProps & { view: DatabaseViewInfo | undefined; ctx: ViewContext; rows: DatabaseRow[] }) {
+  viewEditable,
+}: ViewProps & { view: DatabaseViewInfo | undefined; ctx: ViewContext; rows: DatabaseRow[]; viewEditable?: boolean }) {
   const editable = !!actions && (data.role === "editor" || data.role === "full");
   const structure = editable && !data.locked;
+  // Somebody with a part of the database arranges the view of a page they edit, and not the columns themselves.
+  const arranges = structure || (!!data.partial && !!viewEditable);
+  /** The rows they may change, whatever they may do with the database. */
+  const acts = !!actions;
+  const changeable = useMemo(() => new Set(acts ? data.rows.flatMap((row) => (mayChange(data, row) ? [row.id] : [])) : []), [acts, data]);
+  const changesRows = editable || changeable.size > 0;
   const groupProp = data.properties.find((p) => p.id === view?.config.groupBy && canGroupBy(p.type));
   // Empty groups are left out of tables (boards show them, to drop cards in).
   const groupOrder = view?.config.groupOrder;
@@ -176,16 +184,19 @@ export function TableView({
     () => (groupProp ? groupRows(groupProp, rows, ctx, groupOrder, undefined, null, byCategory).filter((g) => g.rows.length) : null),
     [groupProp, rows, ctx, groupOrder, byCategory],
   );
-  const collapsed = new Set(view?.config.collapsedGroups ?? []);
+  // Folded on this screen only, by somebody with a part who can't change the view.
+  const [foldedHere, setFoldedHere] = useState<string[] | null>(null);
+  const collapsed = new Set((!arranges && foldedHere) || (view?.config.collapsedGroups ?? []));
   // Groups are moved by their title, when the view's settings can be changed.
   const groupDrag = useGroupDrag(
-    view && actions && structure && groups ? (key, target, after) => saveGroupOrder(actions, view, "groupOrder", groups, key, target, after) : undefined,
+    view && actions && arranges && groups ? (key, target, after) => saveGroupOrder(actions, view, "groupOrder", groups, key, target, after) : undefined,
   );
   // Thousands of rows: only the first ones are put on the page, the next ones come while scrolling.
   const { limit, more } = useShownRows(`${data.id}|${view?.id}|${groupProp?.id}`);
   const toggleGroup = (key: string) => {
-    if (!view || !actions || !structure) return;
+    if (!view || !actions || (!arranges && !data.partial)) return;
     const next = collapsed.has(key) ? [...collapsed].filter((k) => k !== key) : [...collapsed, key];
+    if (!arranges) return setFoldedHere(next);
     actions.updateView.mutate({ viewId: view.id, config: { ...view.config, collapsedGroups: next } });
   };
   const prefill = (group?: { prop: DatabaseProperty; key: string }) => newRowValues(ctx, view?.config ?? {}, group);
@@ -216,7 +227,7 @@ export function TableView({
   const [dropAt, setDropAt] = useState<{ rowId: string; group?: string; before: boolean | null } | null>(null);
   // Rows keep a manual order; a sorted view shows its own.
   const sorts = sortedBy(data, view);
-  const regroups = editable && !!groupProp && canMoveBetweenGroups(groupProp.type);
+  const regroups = changesRows && !!groupProp && canMoveBetweenGroups(groupProp.type);
   const groupOf = useMemo(() => new Map((groups ?? []).flatMap((g) => g.rows.map((r) => [r.id, g.key] as const))), [groups]);
   // Sub-items: rows under their parent (grouped tables stay flat, a row being in one group only).
   const parentProp = subItemProps(data.properties)?.parent.id;
@@ -264,7 +275,7 @@ export function TableView({
   };
 
   /** Whether the dragged row can go beside a row of this group. */
-  const takes = (group: string | undefined) => !!rowDrag.current && (rowDrag.current.group === group ? !sorts.length : regroups);
+  const takes = (group: string | undefined) => !!rowDrag.current && (rowDrag.current.group === group ? editable && !sorts.length : regroups);
 
   /** Beside a row, and into its group as on a board: one change. */
   function dropRow(target: DatabaseRow, group: string | undefined, before: boolean) {
@@ -279,7 +290,7 @@ export function TableView({
     if (sorts.length) saySorted(sorts);
     const values = groupProp && from !== undefined && group !== undefined ? moveInputs(data.properties, moved, [{ prop: groupProp, from, to: group }]) : {};
     const beside = placedAs(target).id;
-    const place = sorts.length || rowId === beside ? undefined : before ? { before: beside } : { after: beside };
+    const place = !editable || sorts.length || rowId === beside ? undefined : before ? { before: beside } : { after: beside };
     if (place || Object.keys(values).length) actions.updateCell.mutate({ rowId, values, ...(place && { place }) });
   }
 
@@ -305,7 +316,7 @@ export function TableView({
   const widthOf = (c: ShownColumn) => columnWidth(c, widths);
 
   function saveColumns(next: ViewColumn[]) {
-    if (view && actions && structure) actions.updateView.mutate({ viewId: view.id, config: { ...view.config, columns: next } });
+    if (view && actions && arranges) actions.updateView.mutate({ viewId: view.id, config: { ...view.config, columns: next } });
   }
   const currentColumns = () => columns.map((c) => ({ ...c.col, width: widths[c.prop.id] ?? c.col.width }));
   const setColumn = (propId: string, patch: Partial<ViewColumn>) => saveColumns(currentColumns().map((c) => (c.propertyId === propId ? { ...c, ...patch } : c)));
@@ -341,8 +352,9 @@ export function TableView({
     actions!.updateProperty.mutateAsync({ propId: prop.id, ...changeOf(prop, { ...prop.config, options: change(prop.config.options ?? []) }) });
 
   const menuProp = menu && data.properties.find((p) => p.id === menu.propId);
-  const allSelected = rows.length > 0 && rows.every((r) => selected.has(r.id));
-  const gutter = gutterClass(editable);
+  const selectable = rows.filter((r) => changeable.has(r.id));
+  const allSelected = selectable.length > 0 && selectable.every((r) => selected.has(r.id));
+  const gutter = gutterClass(changesRows);
 
   const inTopHalf = (e: React.DragEvent) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -371,7 +383,7 @@ export function TableView({
         return;
       }
       e.preventDefault();
-      const before = sorts.length ? null : inTopHalf(e);
+      const before = !editable || sorts.length ? null : inTopHalf(e);
       if (dropAt?.rowId !== row.id || dropAt.group !== group || dropAt.before !== before) setDropAt({ rowId: row.id, group, before });
     },
     drop: (e, row, group) => {
@@ -390,10 +402,10 @@ export function TableView({
     rollupTargets: data.rollupTargets,
     columns: visible,
     widths,
-    editable,
+    adds: editable,
+    gutter: changesRows,
     structure,
     menu: !!actions,
-    movable: editable && (!sorts.length || (regroups && !!groups && groups.length > 1)),
     rowHref,
     fileUrl,
     // A public page may show one of the two columns only: there the server says what is blocked.
@@ -409,6 +421,8 @@ export function TableView({
       {...shared}
       {...lead}
       group={group}
+      editable={changeable.has(row.id)}
+      movable={changeable.has(row.id) && ((editable && !sorts.length) || (regroups && !!groups && groups.length > 1))}
       selected={selected.has(row.id)}
       highlighted={!!menuTargets?.has(row.id)}
       naming={naming === row.id}
@@ -417,7 +431,7 @@ export function TableView({
   );
 
   const renderCalcs = (calcRows: DatabaseRow[]) =>
-    (structure || Object.keys(view?.config.calculations ?? {}).length > 0) && (
+    (arranges || Object.keys(view?.config.calculations ?? {}).length > 0) && (
             <div role="row" aria-label={t("table.calculations")} className="group/calc flex">
               <div className={gutter} />
               {visible.map((c) => {
@@ -427,7 +441,7 @@ export function TableView({
                   <button
                     key={c.prop.id}
                     style={{ width: widthOf(c) }}
-                    disabled={!structure}
+                    disabled={!arranges}
                     aria-label={t("table.calcOf", { name: c.prop.name })}
                     onClick={(e) => setCalcMenu({ propId: c.prop.id, anchor: e.currentTarget })}
                     className="flex shrink-0 items-center justify-end gap-1 truncate px-2 py-1.5 text-xs text-neutral-500 enabled:hover:bg-neutral-100 dark:enabled:hover:bg-neutral-800"
@@ -467,7 +481,7 @@ export function TableView({
   return (
     <div className="text-sm">
       {editable && groups && view && <SortedNote sorts={sorts} view={view} actions={actions} viewEditable={structure} />}
-      {editable && selected.size > 0 && (
+      {changesRows && selected.size > 0 && (
         <div className="mb-1 flex items-center gap-2 text-neutral-600 dark:text-neutral-300">
           <span>{t("table.selected", { count: selected.size })}</span>
           <button
@@ -488,14 +502,14 @@ export function TableView({
           {/* Header */}
           <div role="row" className="flex border-b border-neutral-200 text-neutral-500 dark:border-neutral-800">
             <div className={`${gutter} flex items-center justify-center`}>
-              {editable && (
+              {changesRows && (
                 <input
                   type="checkbox"
                   aria-label={t("table.selectAll")}
                   data-print-hide
                   className="h-3.5 w-3.5 accent-blue-600 opacity-40 hover:opacity-100 checked:opacity-100"
                   checked={allSelected}
-                  onChange={() => setSelected(allSelected ? new Set() : new Set(rows.map((r) => r.id)))}
+                  onChange={() => setSelected(allSelected ? new Set() : new Set(selectable.map((r) => r.id)))}
                 />
               )}
             </div>
@@ -504,9 +518,9 @@ export function TableView({
                 key={c.prop.id}
                 role="columnheader"
                 style={{ width: widthOf(c) }}
-                draggable={structure && c.prop.type !== "title"}
+                draggable={arranges && c.prop.type !== "title"}
                 onDragStart={() => (drag.current = c.prop.id)}
-                onDragOver={(e) => structure && drag.current && c.prop.type !== "title" && e.preventDefault()}
+                onDragOver={(e) => arranges && drag.current && c.prop.type !== "title" && e.preventDefault()}
                 onDrop={() => drag.current && move(drag.current, c.prop.id)}
                 onDragEnd={() => (drag.current = null)}
                 className="relative shrink-0 border-r border-neutral-200 dark:border-neutral-800"
@@ -521,7 +535,7 @@ export function TableView({
                     {c.prop.name}
                   </span>
                 </button>
-                {structure && (
+                {arranges && (
                   <div
                     onPointerDown={(e) => startResize(e, c.prop.id, widthOf(c))}
                     className="absolute -right-1 top-0 z-10 h-full w-2 cursor-col-resize hover:bg-blue-400/40"
@@ -628,7 +642,7 @@ export function TableView({
           rows={menuRows(rowMenu.rowId)}
           anchor={rowMenu.anchor}
           actions={actions}
-          editable={editable}
+          editable={menuRows(rowMenu.rowId).every((r) => changeable.has(r.id))}
           steps={stepsOf(rowMenu)}
           rowHref={rowHref}
           onClose={() => setRowMenu(null)}
@@ -752,7 +766,7 @@ export function TableView({
           {hidden.map((c) => (
             <button
               key={c.prop.id}
-              disabled={!structure}
+              disabled={!arranges}
               onClick={() => {
                 setColumn(c.prop.id, { hidden: false });
                 if (hidden.length === 1) setShowHidden(null);
@@ -763,7 +777,7 @@ export function TableView({
               <span className="truncate" title={c.prop.name}>
                 {c.prop.name}
               </span>
-              {structure && <span className="ml-auto text-xs text-blue-600">{t("common.show")}</span>}
+              {arranges && <span className="ml-auto text-xs text-blue-600">{t("common.show")}</span>}
             </button>
           ))}
         </Popover>

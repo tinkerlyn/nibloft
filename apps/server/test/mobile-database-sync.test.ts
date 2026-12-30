@@ -351,7 +351,8 @@ it("reads only referenced rows using set queries across a large fixture", async 
   expect(projected.frames.size).toBeGreaterThan(count);
   expect(readCounts.sort((a, b) => a - b)).toEqual([1, 1, count + 2]);
   const readings = work.mock.calls.filter(([sql]) => sql.includes('from "pages"') || sql.includes("FROM pages"));
-  expect(readings.length).toBeLessThan(80);
+  // None for each row. Two of them ask, once for each answer, whether a rollup shows a database that is read only in part.
+  expect(readings.length).toBeLessThan(84);
   work.mockRestore();
   const link = sqlite.prepare("UPDATE pages SET props = ? WHERE id = ?");
   sqlite.transaction(() => {
