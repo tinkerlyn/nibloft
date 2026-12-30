@@ -15,6 +15,9 @@ import { offeredIn, type ChangeOptions } from "./offers";
 import { usePresentation } from "./presentation";
 import { useEditedProperty } from "./useEditedProperty";
 
+/** Sections that are there for every row, whatever is in it. */
+const ALWAYS: ReadonlySet<string> = new Set(["text", "comments", "files", "backlinks", "activity", "view", "plugin"]);
+
 /** What is arranged of the row: all of it, only what has a value, or none, as chosen for this row in its page menu. */
 export interface RowPageOptions {
   locked?: boolean;
@@ -63,7 +66,7 @@ export function useRowPage(databaseId: string | null, rowId: string, { locked = 
     if (view === "hidden" && (section.kind === "properties" || section.kind === "links")) return false;
     if (template && section.kind === "view") return false;
     if ("when" in section && section.when) return undefined;
-    if (["view", "plugin", "text", "comments", "backlinks", "activity"].includes(section.kind)) return true;
+    if (ALWAYS.has(section.kind)) return true;
     const always =
       view === "all" && isPropertiesSection(section) && section.items.some(({ propertyId, show }) => show === "always" && !conditionOf(document!, propertyId));
     return always || undefined;

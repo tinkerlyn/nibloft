@@ -395,8 +395,8 @@ section  { id, kind, title, folded, when?, … }
 - In a layout, a property stands in one section at most, and the text in one. Properties in no section appear in the
   last section, "More".
 - *Tabs and sections* (C4.3). A layout has 1 to 20 tabs. With one, the page has no row of tabs. The kinds are `properties`, `text`,
-  `links`, `comments`, `backlinks`, `activity` (C9.2), `view` and `plugin`; `files` is stored, and nothing shows it yet. The text stands
-  in a layout at most once. The editor also gives a page one section of links, comments, backlinks and activity at most; the API takes more.
+  `links`, `comments`, `backlinks`, `activity` (C9.2), `files` (C4.5), `view` and `plugin`. The text stands
+  in a layout at most once. The editor also gives a page one section of links, comments, files, backlinks and activity at most; the API takes more.
   - **A layout that names the `text` says everything that is on the page.** What it leaves out isn't shown, except that a
     layout always has one section of properties: without one, "More" stands at the top of the text's tab.
   - **A layout that doesn't name it** is one for properties alone, as version 0.5.0 stored them: links (if no section has them), text,
@@ -854,6 +854,24 @@ first, for the browser and API tokens. It isn't open to devices yet: C6.2 opens 
 - *Not on paper.* No way of printing an item prints its activity, nor the name of a tab that has nothing else.
 - *What it can't say.* There is no source for templates, so a row made from one reads as made by the person. A CSV import reads like
   any other.
+
+**The files of a page** (C4.5): `GET /api/pages/:id/attachments` gives what is attached to a page (`page-files.ts`), for the browser and
+API tokens; `PATCH` and `DELETE /api/pages/:id/attachments/:fileId` rename and delete one, for the browser. It isn't open to devices
+yet: C4.6 opens it.
+
+- *It is on no page by itself.* `files` isn't one of the standard sections: somebody puts it there in "Customise page".
+- *Which files*: those whose `page_id` is the page, but for what another part of the page shows and would break without: its cover,
+  the PDF of a File page, a cover a device is still choosing, and files that are in a cell of the row, or were according to the change
+  record. Taking a file out of a cell can be undone, and not everybody who reads the row is sent every column.
+- *Access* is the role on this page, and nothing else is asked: a guest with one item has its files, though the database is "not
+  found" for them. Every refusal is the 404 of a page that isn't there; a locked page answers 423 to who may edit it.
+- *In the text* is decided on the server for each answer: the ids that stand in the stored text and, while somebody has the page
+  open, in the text as it is being typed. The client sends and loads nothing for it. It is looked at again when a file is deleted
+  (409 `file_in_text`, `file_in_other_text`, unless `?used=1`), so a list that is a moment old can't delete one in use unasked.
+- *Live*: the event `files` with the page, to the people who can read it. A page made in the same burst sends none.
+  Edits of the text send none either: the mark changes when the list is read the next time, which is also when the window gets the
+  focus.
+- *Not on paper, not on public pages*, like the activity: neither the list nor the name of the section or of a tab with nothing else.
 
 **Rules for events** (C22)
 

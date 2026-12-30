@@ -253,3 +253,5 @@ Newest last. Keep this list up to date with each significant change.
   A status shows the sign of its category before its name, and the groups of lists and timelines have the colours of the web.
 - 2026-12-30: each person chooses what they watch by themselves and which notifications come by e-mail. Items assigned to them (on)
   and comments and changes of what they watch (off) are new there; access is checked again when an e-mail is sent.
+- 2026-12-30: the page of a database's row can have a section with its files on the web: add them with a button, by dropping or by
+  pasting, look at them, download, rename and delete them. Files can no longer be uploaded to a locked page.

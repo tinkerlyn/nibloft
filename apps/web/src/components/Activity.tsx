@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef } from "react";
 import { History } from "lucide-react";
 import { t } from "@nibloft/shared";
+import { useNear } from "../lib/near";
 import { activityList } from "../lib/screens";
 import { lazyPart } from "./LazyPart";
 import { SkeletonLines } from "./Skeleton";
@@ -23,13 +24,7 @@ const List = lazyPart(activityList, (m) => m.ActivityList, { fallback: <Skeleton
  */
 export function Activity({ waits = false, ...props }: ActivityProps) {
   const place = useRef<HTMLElement>(null);
-  const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
-  useEffect(() => {
-    if (near || waits) return;
-    const observer = new IntersectionObserver((entries) => entries.some((entry) => entry.isIntersecting) && setNear(true), { rootMargin: "200px 0px" });
-    observer.observe(place.current!);
-    return () => observer.disconnect();
-  }, [near, waits]);
+  const near = useNear(place, waits);
   return (
     <section
       ref={place}

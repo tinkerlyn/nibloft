@@ -39,7 +39,7 @@ export const STANDARD_DOCUMENT = standard("links", "text", "backlinks", "activit
 /** The same for a page whose body fills the window. It has no panel. */
 export const STANDARD_SURFACE = standard("links", "backlinks", "comments", "activity", "text");
 
-const DRAWN: ReadonlySet<string> = new Set(["text", "comments", "backlinks", "activity", "view", "plugin"] satisfies KnownSection["kind"][]);
+const DRAWN: ReadonlySet<string> = new Set(["text", "comments", "files", "backlinks", "activity", "view", "plugin"] satisfies KnownSection["kind"][]);
 /**
  * Whether the pages draw a section, one that isn't of the row's columns (properties, links). A tab with nothing but others isn't
  * offered. Who gives the pages a part for one more kind (`LayoutParts`) adds it here.
@@ -185,8 +185,8 @@ export function LayoutSlots({
   const printed = (some: readonly LayoutTab[]) =>
     paper &&
     some.map((one) => (
-      // Nothing of a tab with the activity alone is printed, nor its name.
-      <section key={one.id} className="not-has-[>[data-layout-column]>:not([data-activity])]:hidden">
+      // Nothing of a tab with the activity or the files alone is printed, nor its name.
+      <section key={one.id} className="not-has-[>[data-layout-column]>:not([data-activity],[data-files])]:hidden">
         {heading(one)}
         {column(one.main, parts, { column: "main", text: false })}
         {column(one.side, parts, { column: "side", text: false })}

@@ -142,7 +142,7 @@ const GATEWAY_ERRORS = new Set([502, 503, 504]);
 const changesStorage = (path: string, method?: string) =>
   method === "POST"
     ? /^\/(?:pages\/[^/?]+\/(?:move|duplicate|cover\/(?:import|photo))|databases\/[^/?]+\/rows\/[^/?]+\/duplicate)$/.test(path)
-    : method === "DELETE" && /^\/(?:pages\/[^/?]+\/permanent|workspaces\/[^/?]+\/content)$/.test(path);
+    : method === "DELETE" && /^\/(?:pages\/[^/?]+\/(?:permanent|attachments\/[^/?]+(?:\?used=1)?)|workspaces\/[^/?]+\/content)$/.test(path);
 
 interface RequestOptions {
   method?: string;

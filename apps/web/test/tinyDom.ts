@@ -36,6 +36,9 @@ export class TinyNode {
   get nextSibling(): TinyNode | null {
     return this.parentNode?.childNodes[this.parentNode.childNodes.indexOf(this) + 1] ?? null;
   }
+  get parentElement(): TinyNode | null {
+    return this.parentNode?.nodeType === 1 ? this.parentNode : null;
+  }
   get textContent(): string {
     return this.nodeType === 3 ? this.nodeValue : this.childNodes.map((child) => child.textContent).join("");
   }

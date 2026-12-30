@@ -269,7 +269,7 @@ locked.
   column and a side column. Drag a tab by its handle or use the arrows to order them; when you delete one, its sections go to the
   tab next to it. With one tab the page has no row of tabs. A tab that has nothing to show for a row isn't offered there.
 - **What stands on the page.** Besides sections with properties: the links between rows, the text of the page, its comments, the
-  pages that link to it and its [activity](#activity). Choose the tab and the column of each, or take it off the page. The text always stays: it can go to
+  pages that link to it, its [activity](#activity) and its [files](#files), which you add with *Add something else…*. Choose the tab and the column of each, or take it off the page. The text always stays: it can go to
   another tab, and has no condition. The comments are in the panel beside the page in any case.
 - **A view of a database.** *Add something else… › View of a database…* puts a table, board, list or any other view on the page: on the page
   of a project, for example, the items of that project. Choose the database and one of its views, or a new view for this place. *Shows* says
@@ -300,7 +300,7 @@ locked.
 
 The address of a page says which tab is open, so a link you copy opens it. Otherwise the page opens on the tab you last chose
 in that database, in this browser. A link to a comment, a to-do or a place in the text opens the tab with the text. Printing puts
-all tabs on paper, one after the other, without the activity.
+all tabs on paper, one after the other, without the activity and the list of files.
 
 **Templates and layouts.** A template fills a new row in, and its type decides how the page looks: a row made from the template "Bug"
 has the page of bugs because the template sets the type to Bug. Change the type and the page follows at once, for everybody who
@@ -358,6 +358,24 @@ opens the others. *All*, *Changes* and *Comments* choose what is listed.
 - Changes are on record since version 0.5.0. For older items the list says at the end that there is no
   record of what happened before; their comments and versions of the text are there. If your space keeps
   history for a limited time, older entries go as well.
+- It isn't printed with the item. Public pages never show it. The iPad app doesn't yet.
+
+## Files
+
+The page of an item can list the files attached to it: name, size, who added it and when. In **Customise page**, choose *Add
+something else…* › *Files* in the column where the list shall stand, or give it a tab of its own.
+
+- **Add** files with *Add a file*, drop them on the list, or paste them. In a tab without the text, what you paste goes to the list
+  wherever you clicked on the page; elsewhere click the list first. You can go to another tab while files are being sent.
+- Click a picture to see it large, with the arrows for the next one. Other files open in the reader, and the button beside each
+  file downloads it. Its menu renames or deletes it.
+- The list also has the files that are in the text of the page, marked **in the text**. Deleting one asks first, because it would be
+  missing in the text; so does deleting one that the text of another page shows. Any earlier version or other page that still shows it loses it too, and a deleted file can't be brought back. A new name is for
+  the list and for downloads: a file in the text keeps the name that is written there.
+- Not in the list: the cover, the PDF of a File page, and files of a *File* column, also after they were taken out of it. They have
+  their own places.
+- Who can open the page sees its list, and who can edit the page can change it, also with this one item and nothing else of the
+  database. On a locked page nobody changes the files.
 - It isn't printed with the item. Public pages never show it. The iPad app doesn't yet.
 
 ## Options for some projects only

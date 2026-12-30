@@ -28,6 +28,7 @@ const MAX_STREAMS = 32;
  * - "comments": the comments of a page changed;
  * - "notices": your inbox changed;
  * - "watching": who watches a page changed;
+ * - "files": the files attached to a page changed (its section "Files");
  * - "annotations": the annotations of an attached file changed: readers showing it ask what changed (GET …?since=).
  * The tab asks for the changes with its usual access checks. Plugins can also send their own data to one user.
  */
@@ -41,6 +42,7 @@ export type LiveEvent =
   | { type: "notices" }
   | { type: "watching"; pageId: string }
   | { type: "surface"; pageId: string; seq: number }
+  | { type: "files"; pageId: string }
   | { type: "annotations"; attachmentId: string }
   | { type: "plugin"; pluginId: string; data: unknown };
 
@@ -52,6 +54,8 @@ type Edit = { databaseId: string; userId: string; id: string };
 const MAX_EDITS = 100;
 /** Of a burst with more pages whose watchers changed (an import that assigns people), nobody is told: a bell that is opened asks. */
 const MAX_WATCHED = 20;
+/** A burst that changes the files of more pages (a space deleted) tells of none: whoever looks at one sees it the next time. */
+const MAX_FILE_PAGES = 100;
 
 /**
  * Tells the people concerned when the page tree changes. The changes are caught by triggers of the database itself,
@@ -80,6 +84,10 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
   const changedComments = new Set<string>();
   const changedInboxes = new Set<string>();
   const changedWatchers = new Set<string>();
+  // Pages with a file added, renamed or deleted.
+  const changedPageFiles = new Set<string>();
+  // Nobody can have the list of a page open that is made in the same burst: a batch of File pages, an import, a copy.
+  const newPages = new Set<string>();
   // With the edits that made all the changes of the burst (`answeredTo`), or null when something else changed too. For the
   // views of a linked view, the id of the page showing it follows the database's.
   const changedDatabases = new Map<string, Set<Edit> | null>();
@@ -207,6 +215,10 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     changedInboxes.clear();
     const watched = changedWatchers.size <= MAX_WATCHED ? [...changedWatchers] : [];
     changedWatchers.clear();
+    const older = [...changedPageFiles].filter((id) => !newPages.has(id));
+    const filed = older.length > MAX_FILE_PAGES ? [] : older;
+    changedPageFiles.clear();
+    newPages.clear();
     const arranged = [...changedPresentations];
     changedPresentations.clear();
     if (!clients.size) return changedUsers.clear();
@@ -279,6 +291,10 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       const found = reach(pageId);
       for (const userId of found?.users ?? []) send(userId, { type: "watching", pageId }, false, found!);
     }
+    for (const pageId of filed) {
+      const found = reach(pageId);
+      for (const userId of found?.users ?? []) send(userId, { type: "files", pageId }, false, found!);
+    }
     // Annotations: only to the people connected who can read the file's page.
     const pageOf = sqlite.prepare("SELECT page_id AS pageId FROM attachments WHERE id = ?");
     for (const attachmentId of files) {
@@ -346,6 +362,8 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       file: changedFiles,
       surface: changedSurfaces,
       comments: changedComments,
+      files: changedPageFiles,
+      made: newPages,
       user: changedUsers,
       inbox: changedInboxes,
       watchers: changedWatchers,
@@ -427,6 +445,14 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       BEGIN SELECT nibloft_changed('watchers', NEW.page_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_watch_update AFTER UPDATE OF watching ON main.page_watches WHEN OLD.watching <> NEW.watching
       BEGIN SELECT nibloft_changed('watchers', NEW.page_id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_page_made AFTER INSERT ON main.pages WHEN NEW.kind <> 'block'
+      BEGIN SELECT nibloft_changed('made', NEW.id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_attachment_insert AFTER INSERT ON main.attachments
+      BEGIN SELECT nibloft_changed('files', NEW.page_id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_attachment_update AFTER UPDATE OF filename ON main.attachments WHEN OLD.filename IS NOT NEW.filename
+      BEGIN SELECT nibloft_changed('files', NEW.page_id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_attachment_delete AFTER DELETE ON main.attachments
+      BEGIN SELECT nibloft_changed('files', OLD.page_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_guest_policy AFTER INSERT ON main.mobile_catalog_changes
       WHEN NEW.entity = 'user_grants' AND NEW.scope_id = '${guestPolicyJournalScope}'
       BEGIN SELECT nibloft_changed('user', NEW.entity_id); END;

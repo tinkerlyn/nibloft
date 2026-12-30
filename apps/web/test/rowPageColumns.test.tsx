@@ -57,6 +57,10 @@ vi.mock("../src/lib/prefetch", () => ({}));
 vi.mock("../src/database/Cell", () => ({ Cell: ({ prop }: { prop: DatabaseProperty }) => <i data-cell={prop.id} />, ReadOnlyCell: () => null }));
 vi.mock("../src/components/Backlinks", () => ({ Backlinks: () => <i data-part="backlinks" /> }));
 vi.mock("../src/components/Activity", () => ({ Activity: ({ whole }: { whole: boolean }) => <i data-part={whole ? "whole activity" : "activity"} /> }));
+vi.mock("../src/components/Files", () => ({
+  usePageUploads: () => ({}),
+  Files: ({ whole, alone }: { whole: boolean; alone: boolean }) => <i data-part={`${whole ? "whole " : ""}files${alone ? " alone" : ""}`} />,
+}));
 vi.mock("../src/comments/CommentsPanel", async () => ({
   CommentDraftsContext: (await import("react")).createContext(null),
   CommentsPanel: ({ inline }: { inline?: boolean }) => (inline ? <i data-part="comments" /> : null),
@@ -517,7 +521,8 @@ describe("with tabs", () => {
     });
   });
 
-  it.each(["files", "of a newer version"])("offers no tab that has only sections nothing draws: %s", async (kind) => {
+  it("offers no tab that has only sections nothing draws", async () => {
+    const kind = "of a newer version";
     const unseen = tab("x", "Unseen", [plain(kind)]);
     await start("/page/p", tabbed(report, unseen, work));
     expect(names()).toEqual(["*Report", "Work"]);
@@ -534,6 +539,17 @@ describe("with tabs", () => {
     expect(names()).toEqual(["*Report", "Work"]);
     await press("Work");
     expect(shown.having("data-hidden-properties").length).toBe(1);
+  });
+
+  it("offers a tab with only the files, whose address opens it at once, and gives it what is pasted there", async () => {
+    const papers = tab("p", "Papers", [plain("files")]);
+    await start("/page/p?tab=p", tabbed(report, papers, work));
+    expect([names(), under(), address.path]).toEqual([["Report", "*Papers", "Work"], ["whole files alone"], "?tab=p"]);
+    await press("Report");
+    expect(under()).toEqual(["main notes", "TEXT"]);
+    // Beside the text a picture that is pasted is for the text.
+    await save(tabbed({ ...report, side: [plain("files")] }, work));
+    expect(under()).toEqual(["main notes", "TEXT", "whole files"]);
   });
 
   it("puts every tab on paper, one after the other under its name, and the text once", async () => {
