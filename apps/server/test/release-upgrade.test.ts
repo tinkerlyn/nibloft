@@ -790,8 +790,9 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
         const layout = completeLayout(resolveLayout(document, properties, (await read(row)).values)!);
         return layout.tabs.map(({ main, side }) => [main, side].map((sections) => sections.map(({ id, kind }) => (kind === "properties" ? id : `(${kind})`))));
       };
-      expect(await shown(items.header)).toEqual([[["what", "(links)", "(text)", "(backlinks)"], []]]);
-      expect(await shown(items.offline)).toEqual([[["properties", "(links)", "(text)", "(backlinks)"], []]]);
+      // The activity list came later, for every page whose layout is for its properties alone.
+      expect(await shown(items.header)).toEqual([[["what", "(links)", "(text)", "(backlinks)", "(activity)"], []]]);
+      expect(await shown(items.offline)).toEqual([[["properties", "(links)", "(text)", "(backlinks)", "(activity)"], []]]);
     });
 
     it("shows the views as the release did: cards in the order made by hand, exact filters, this page and what is blocked", async () => {

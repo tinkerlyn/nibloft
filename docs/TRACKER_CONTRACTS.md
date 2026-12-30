@@ -389,12 +389,12 @@ section  { id, kind, title, folded, when?, … }
 - In a layout, a property stands in one section at most, and the text in one. Properties in no section appear in the
   last section, "More".
 - *Tabs and sections* (C4.3). A layout has 1 to 20 tabs. With one, the page has no row of tabs. The kinds are `properties`, `text`,
-  `links`, `comments` and `backlinks`; `files`, `activity`, `view` and `plugin` are stored, and nothing shows them yet. The text stands
-  in a layout at most once. The editor also gives a page one section of links, comments and backlinks at most; the API takes more.
+  `links`, `comments`, `backlinks` and `activity` (C9.2); `files`, `view` and `plugin` are stored, and nothing shows them yet. The text stands
+  in a layout at most once. The editor also gives a page one section of links, comments, backlinks and activity at most; the API takes more.
   - **A layout that names the `text` says everything that is on the page.** What it leaves out isn't shown, except that a
     layout always has one section of properties: without one, "More" stands at the top of the text's tab.
-  - **A layout that doesn't name it** is one for properties alone, as version 0.5.0 stored them: links (if no section has them), text and
-    backlinks follow in the main column of its first tab. `completeLayout` is this rule, and the only place that has it; migration
+  - **A layout that doesn't name it** is one for properties alone, as version 0.5.0 stored them: links (if no section has them), text,
+    backlinks and activity follow in the main column of its first tab. `completeLayout` is this rule, and the only place that has it; migration
     0102 took other sections out of such layouts as the API had accepted and nothing had shown.
   - The text takes no `when`: a page is never without it. The editors put it in main columns only.
   - No `comments` section takes comments from nobody: a document has them in the panel beside it either way, and a page that
@@ -725,8 +725,9 @@ CREATE INDEX row_changes_database ON row_changes(database_id, id);
 | A list: relation, several options, people, files | `[removed ids, added ids]` | the same |
 | A column that got another type | whole values before and after, also when one is a list | the same |
 
-`labels` is `{ column, names?, databaseId? }`: the column's name, the names of options and files by id, and once per
-relation the other database. **Never the title of a row or the name of a person.**
+`labels` is `{ column, names?, databaseId?, by? }`: the column's name, the names of options and files by id, and once per
+relation the other database. `by` (since C9.2) says that the cell changed with its column: this was `deleted`, got another
+`type`, or lost the `option` the cell had. Older lines don't have it. **Never the title of a row or the name of a person.**
 
 **Rules for the record**
 
@@ -786,8 +787,40 @@ relation the other database. **Never the title of a row or the name of a person.
   page versions (HISTORY-RETENTION.md). Without a limit they stay.
 - `kind` and `source` are stored as the position in their lists in `row-events.ts`. New ones are added at the end.
 - *Reading*: only `changesOfRow` and `changesOfDatabase` (`row-change-log.ts`), which ask for the reader and check the
-  role on each row. There is no route. They give what is stored, so before anybody sees it, related rows the reader
-  can't open have to go (C9.2).
+  role on each row, and the activity list (`activity.ts`, below). The first two give what is stored: nothing of them goes to
+  anybody as it is.
+
+**The activity list** (C9.2): `GET /api/pages/:id/activity?filter=all|changes|comments&cursor=…` gives 50 entries of a row, newest
+first, for the browser and API tokens. It isn't open to devices yet: C6.2 opens it as it is.
+
+- *From three places*, merged by time: the change record, the comments (one entry each, with the beginning of the text), and
+  the versions of the page's text (one entry per person, hour and token, a restored version its own).
+- *Three questions for each entry*, all asked on the server; a client leaves nothing out itself.
+  1. The role on the row (`requirePageRole`). Else 404, as for a page that isn't there. The same for pages that are no rows.
+  2. The time: nothing before `historyStart`. Of the line with which the row came to the reader, only the column that gives
+     access is told, since the other cells changed while the row wasn't theirs. A version of the text counts only when
+     the one before it is from their time too: it says who edited since that one. A comment counts by its own time.
+  3. Each value. Columns are those the row itself is sent with (`readableColumns`, `narrowedToRow`); each related row is
+     checked by itself; option names are those the column is sent with. See "Partial readers" for what is gone.
+- *Nothing says that something is missing.* An entry with nothing left isn't sent. The pages are counted after that, so each is
+  full. Ids are hashes, and a cursor is the time and the id of the last entry that was **sent**: a number of the record
+  would tell how much happened in between. `unrecorded` (the first line is gone, or there never was one) is told only to
+  who may see all of the past.
+- *No limit to what is read for one answer.* A page that ended early would say that there is something the reader isn't sent,
+  and one that said "nothing more" would leave out what they may see. After every 1,000 lines others get their answers, and
+  the reader's access is asked for anew. 50,000 lines that aren't for a reader take half a
+  second to a second, and nobody else waits longer than about 0.1 s.
+- *Numbers the server gives* (`unique_id`) are left out for everybody: they'd name the key in the former project.
+- *Who did it.* `person` is responsible, `via` carried it out. The name of an automation goes to editors of its database, that
+  of a button to who is sent its column; those of tokens and plugins to everybody, as in the versions of a page. For C28.6:
+  the name of a token only for its owner and for who has a role on the whole database, here and in the versions together.
+- *Sentences* are made by `activityLine` (`@nibloft/shared/activity`), from the kind, the source and the cells, for every app.
+  It gives keys of texts, not texts. **A new kind or source needs its sentence there**, and a line in the test beside it.
+- *Live.* No event of its own: the web asks again when the row, a comment on it or the reader's rights change, and only
+  while the list is on the screen. Edits of the text show when it asks the next time.
+- *Not on paper.* No way of printing an item prints its activity, nor the name of a tab that has nothing else.
+- *What it can't say.* There is no source for templates, so a row made from one reads as made by the person. A CSV import reads like
+  any other.
 
 **Rules for events** (C22)
 
@@ -918,8 +951,9 @@ from this reader, so they count as hidden for everybody without a role on the wh
 - A column or an option that is there and isn't sent to somebody is never named to them, whole reader or not. So the
   reader of the record looks at the stored column to tell "deleted" from "not sent".
 
-The reader of the record (C9.2) has to do this: the functions of `row-change-log.ts` give what is stored. `eventForPerson` is
-stricter, and leaves both out for everybody.
+The activity list does this (`isGone` and `readCell` in `activity.ts`); the functions of `row-change-log.ts` give what is stored.
+Where a name is held back, the entry says that the column changed and nothing else, whether the option was deleted or isn't sent.
+`eventForPerson` is stricter, and leaves both out for everybody.
 
 **iPad.** Gets neither. Its commands are recorded like changes on the web, with the source `ipad`. It loads the
 activity list online.

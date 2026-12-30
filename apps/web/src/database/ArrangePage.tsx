@@ -115,10 +115,13 @@ const ICON_NAMES = { above: "arrange.iconAbove", beside: "arrange.iconBeside", n
   string
 >;
 const COLUMN_NAMES = { main: "arrange.mainColumn", side: "arrange.sideColumn" } as const satisfies Record<PageColumn, string>;
-const KIND_NAMES = { text: "arrange.text", links: "links.title", comments: "comments.title", backlinks: "arrange.backlinks" } as const satisfies Record<
-  SingleKind,
-  string
->;
+const KIND_NAMES = {
+  text: "arrange.text",
+  links: "links.title",
+  comments: "comments.title",
+  backlinks: "arrange.backlinks",
+  activity: "arrange.activity",
+} as const satisfies Record<SingleKind, string>;
 const editedName = (section: EditedSection) => (isPropertiesSection(section) ? sectionName(section) : t(KIND_NAMES[section.kind]));
 /** What the editor starts with: every section of the page is in it. */
 const starting = (document: PresentationDocument | null, data: DatabaseData) => {

@@ -178,7 +178,7 @@ const arrangedOnTheWeb = async (f) => {
   const [layout] = document.layouts;
   expect(layout.header).toEqual({ icon: "beside", cover: false, pinned: [f.note, f.project] });
   expect(layout.tabs.map(({ name, main, side }) => [name, main.map(({ kind }) => kind), side.map(({ kind }) => kind)])).toEqual([
-    ["Report", ["properties", "backlinks"], []],
+    ["Report", ["properties", "backlinks", "activity"], []],
     ["Work", ["comments", "text"], ["properties", "links"]],
   ]);
   await f.save(0, document);

@@ -25,7 +25,7 @@ export const textTab = (layout: PresentationLayout): LayoutTab =>
   layout.tabs.find((tab) => tabSections(tab).some(({ kind }) => kind === "text")) ?? layout.tabs[0]!;
 
 /** The sections of the standard page that a layout stored for its properties alone doesn't name, in their order. */
-export const STANDARD_KINDS = ["links", "text", "backlinks"] as const;
+export const STANDARD_KINDS = ["links", "text", "backlinks", "activity"] as const;
 
 /**
  * A stored layout as the page shows it. One that names the text says what is on the page: what it leaves out is left out. One that

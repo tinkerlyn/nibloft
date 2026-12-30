@@ -215,7 +215,20 @@ export const matrix: Line[] = [
     routes: ["GET /api/pages/:id/backlinks", "GET /api/pages/graph", "POST /api/mobile/v1/library/links"],
   },
   {
-    place: "The past: versions, activity, comments, time in status",
+    place: "Activity of the item",
+    expected: {
+      a: "from the entry on; S and O all",
+      b: 404,
+      none: 404,
+      points: "entry without it, or none",
+      moved: "since it is in A",
+      ended: 404,
+      counts: "pages and cursor: readable entries only",
+    },
+    routes: ["GET /api/pages/:id/activity"],
+  },
+  {
+    place: "The past: versions, comments, time in status",
     expected: {
       a: "from the entry on; S and O all",
       b: 404,

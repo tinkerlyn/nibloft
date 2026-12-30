@@ -42,6 +42,7 @@ import { readFileBody } from "../file-pages.js";
 import { recordVisit } from "../home.js";
 import { copyTree } from "../templates.js";
 import { syncReminders } from "../reminders.js";
+import { activityQuery, listActivity } from "../activity.js";
 import { listBacklinks } from "../backlinks.js";
 import {
   finishHistoryRestore,
@@ -260,6 +261,12 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     requirePageRole(db, user.id, req.params.id, "viewer");
     return { pages: listBacklinks(db, user.id, req.params.id) };
+  });
+
+  // Who changed what in a row, when and how, with its comments: what this person may see of it.
+  app.get<{ Params: { id: string } }>("/:id/activity", async (req) => {
+    const user = requireUser(req);
+    return listActivity(db, user.id, req.params.id, { ...parseBody(activityQuery, req.query), pluginName: (id) => app.plugins.nameOf(id) });
   });
 
   // What the links in its text show, in one go: the titles of the pages, and the keys and states of items. What people are

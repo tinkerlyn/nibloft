@@ -22,7 +22,8 @@ export function lineOf(db: DbLike, rowId: string, operationId?: string) {
     .get();
 }
 
-function toChange(line: typeof rowChanges.$inferSelect): RecordedChange | null {
+/** A line as the contract has it. Null: one of the net in which nothing changed after all. */
+export function readRecordedLine(line: typeof rowChanges.$inferSelect): RecordedChange | null {
   const kind = ROW_CHANGE_KINDS[line.kind]!;
   const source = CHANGE_SOURCES[line.source]!;
   let cells = line.cells === null ? null : (JSON.parse(line.cells) as Record<string, CellChange>);
@@ -69,7 +70,7 @@ export function changesOfRow(db: DbLike, userId: string, rowId: string, { before
       .limit(limit)
       .all();
     for (const line of lines) {
-      const change = toChange(line);
+      const change = readRecordedLine(line);
       if (change && found.push(change) === limit) return found;
     }
     if (lines.length < limit) return found;
@@ -98,7 +99,7 @@ export function changesOfDatabase(
       .all();
     const canRead = pageReader(db, userId, new Set(lines.map((line) => line.rowId)));
     for (const line of lines) {
-      const change = canRead(line.rowId) ? toChange(line) : null;
+      const change = canRead(line.rowId) ? readRecordedLine(line) : null;
       if (change && found.push(change) === limit) return found;
     }
     if (lines.length < PAGE) return found;

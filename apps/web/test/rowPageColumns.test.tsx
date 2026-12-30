@@ -56,6 +56,7 @@ vi.mock("../src/lib/prefetch", () => ({}));
 // A cell is a field with the name of its column.
 vi.mock("../src/database/Cell", () => ({ Cell: ({ prop }: { prop: DatabaseProperty }) => <i data-cell={prop.id} />, ReadOnlyCell: () => null }));
 vi.mock("../src/components/Backlinks", () => ({ Backlinks: () => <i data-part="backlinks" /> }));
+vi.mock("../src/components/Activity", () => ({ Activity: ({ whole }: { whole: boolean }) => <i data-part={whole ? "whole activity" : "activity"} /> }));
 vi.mock("../src/comments/CommentsPanel", async () => ({
   CommentDraftsContext: (await import("react")).createContext(null),
   CommentsPanel: ({ inline }: { inline?: boolean }) => (inline ? <i data-part="comments" /> : null),
@@ -182,7 +183,7 @@ const lasting = () => [shown.all().find(({ nodeName }) => nodeName === "TEXTAREA
 it("has the header, the text and both columns as the layout says, with the title above all of it", async () => {
   const side = [list("Beside", "due")];
   await open(arrange([list("Main", "state")], side, { pinned: ["notes", "state"] }));
-  const main = ["title notes", "title state", "main state", "TEXT", "backlinks", "side due", "side notes"];
+  const main = ["title notes", "title state", "main state", "TEXT", "backlinks", "activity", "side due", "side notes"];
   expect(order()).toEqual(["cover", "icon", "TITLE", ...main]);
   const [title, text] = lasting();
   const moves = [title!.moves, text!.moves];
@@ -197,7 +198,7 @@ it("has the header, the text and both columns as the layout says, with the title
     expect(order()).toEqual([...above, ...main.slice(2)]);
   }
   await save(null);
-  expect(order()).toEqual(["cover", "icon", "TITLE", ...ids.map((id) => `main ${id}`), "TEXT", "backlinks"]);
+  expect(order()).toEqual(["cover", "icon", "TITLE", ...ids.map((id) => `main ${id}`), "TEXT", "backlinks", "activity"]);
   // The same title and text all along, where they were.
   expect(lasting()).toEqual([title, text]);
   expect([title!.moves, text!.moves]).toEqual(moves);
@@ -214,7 +215,7 @@ it.each([
   const theirs = arrange([list("Beside", "due", "notes")], [list("Main", "state")], { icon: "none", pinned: ["due"] });
   await open(mine);
   const before = order();
-  expect(before).toEqual(["cover", "icon", "TITLE", "title notes", "main state", "TEXT", "backlinks", "side due", "side notes"]);
+  expect(before).toEqual(["cover", "icon", "TITLE", "title notes", "main state", "TEXT", "backlinks", "activity", "side due", "side notes"]);
   const [title, text] = lasting();
 
   // The focus in its field, as React tells the element around it.
@@ -236,7 +237,7 @@ it.each([
     for (const [type, listener] of [...listeners]) if (type === "focusout") listener({ type });
     await drawn();
   });
-  expect(order()).toEqual(["cover", "TITLE", "title due", "main due", "main notes", "TEXT", "backlinks", "side state"]);
+  expect(order()).toEqual(["cover", "TITLE", "title due", "main due", "main notes", "TEXT", "backlinks", "activity", "side state"]);
   expect(lasting()).toEqual([title, text]);
   expect(text!.moves).toBe(1);
   expect(pool).toEqual({ opened: 1, closed: 0 });
@@ -266,7 +267,7 @@ describe("opened by its address, with nothing known", () => {
     if (when) Object.assign(document.layouts[0]!, { when });
     return document;
   };
-  const whole = ["cover", "icon beside", "TITLE", "title notes", "main state", "TEXT", "backlinks", "side due", "side notes"];
+  const whole = ["cover", "icon beside", "TITLE", "title notes", "main state", "TEXT", "backlinks", "activity", "side due", "side notes"];
   const row = "/databases/db/rows/p";
 
   it.each([
@@ -293,7 +294,7 @@ describe("opened by its address, with nothing known", () => {
     // No layout is for this row.
     const kind = { id: "kind", name: "kind", type: "select", config: {}, position: 9 } as DatabaseProperty;
     await answer(row, { ...cells({ kind: "task" }), properties: [...properties, kind] });
-    expect(seen()).toEqual(["cover", "icon", "TITLE", ...[...ids, "kind"].map((id) => `main ${id}`), "TEXT", "backlinks"]);
+    expect(seen()).toEqual(["cover", "icon", "TITLE", ...[...ids, "kind"].map((id) => `main ${id}`), "TEXT", "backlinks", "activity"]);
   });
 
   it("shows nothing before the cells where they decide whether there is a side column, which makes the page wider", async () => {
@@ -303,19 +304,19 @@ describe("opened by its address, with nothing known", () => {
     await answer("/pages/p", { page: detail, presentation: { version: 4, document } });
     expect(seen()).toEqual([]);
     await answer(row, cells({ due: "x" }));
-    expect(seen()).toEqual(["cover", "icon beside", "TITLE", "main state", "TEXT", "backlinks", "side due"]);
+    expect(seen()).toEqual(["cover", "icon beside", "TITLE", "main state", "TEXT", "backlinks", "activity", "side due"]);
   });
 
   it("shows the text at once for a row that hides its properties", async () => {
     await visit();
     await answer("/pages/p", { page: { ...detail, propertiesView: "hidden" }, presentation: { version: 4, document: arranged() } });
-    expect(seen()).toEqual(["cover", "icon beside", "TITLE", "TEXT", "backlinks"]);
+    expect(seen()).toEqual(["cover", "icon beside", "TITLE", "TEXT", "backlinks", "activity"]);
   });
 
   it("waits for nothing without an arrangement", async () => {
     await visit();
     await answer("/pages/p", { page: detail, presentation: { version: 0, document: null } });
-    expect(seen()).toEqual(["cover", "icon", "TITLE", "TEXT", "backlinks"]);
+    expect(seen()).toEqual(["cover", "icon", "TITLE", "TEXT", "backlinks", "activity"]);
   });
 
   it("shows the text when the cells can't be read", async () => {
@@ -325,7 +326,7 @@ describe("opened by its address, with nothing known", () => {
       server.answers.get(row)!(Promise.reject(new Error("busy")));
       await drawn();
     });
-    expect(seen()).toEqual(["cover", "icon beside", "TITLE", "TEXT", "backlinks"]);
+    expect(seen()).toEqual(["cover", "icon beside", "TITLE", "TEXT", "backlinks", "activity"]);
   });
 });
 
@@ -516,7 +517,7 @@ describe("with tabs", () => {
     });
   });
 
-  it.each(["files", "activity", "view", "plugin", "of a newer version"])("offers no tab that has only sections nothing draws: %s", async (kind) => {
+  it.each(["files", "view", "plugin", "of a newer version"])("offers no tab that has only sections nothing draws: %s", async (kind) => {
     const more = { databaseId: "db", viewId: "v", pluginId: "jira", name: "x", fallback: "" };
     const unseen = tab("x", "Unseen", [plain(kind, more)]);
     await start("/page/p", tabbed(report, unseen, work));

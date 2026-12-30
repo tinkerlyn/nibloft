@@ -98,6 +98,7 @@ export function PageEditor({
   onEmpty,
   comments,
   settled = true,
+  onShown,
 }: {
   page: PageDetail;
   /** When the page was asked for (`performance.now()`): the lines that stood for it until now go on as they were. */
@@ -107,6 +108,8 @@ export function PageEditor({
   comments?: EditorComments;
   /** Whether what stands above the text is there: a place that the address asks for is scrolled to once it is, or it would be pushed away. */
   settled?: boolean;
+  /** Whether the text is on the page, or that it can't be. Until then lines stand for it, which take less room. */
+  onShown?: (shown: boolean) => void;
 }) {
   const [collab, setCollab] = useState<(PooledDocument & { connection: CollabWatch; since: number }) | null>(null);
   const plugins = usePlugins();
@@ -133,8 +136,12 @@ export function PageEditor({
       release(document);
     };
   }, [page.id, qc, accountId, canWrite]);
+  const failed = plugins.isError && !plugins.data;
+  useEffect(() => {
+    if (failed) onShown?.(true);
+  }, [failed, onShown]);
   // The editor's schema needs the plugins' blocks: without them, it would only show placeholders for them.
-  if (plugins.isError && !plugins.data) return <p className="text-sm text-red-600">{t("editor.pluginsFailed")}</p>;
+  if (failed) return <p className="text-sm text-red-600">{t("editor.pluginsFailed")}</p>;
   // The text to come, under the line of people and of the connection's state.
   if (!collab || !plugins.data) return <WaitingLines since={opened} className="pt-9" />;
   return (
@@ -146,6 +153,7 @@ export function PageEditor({
       onEmpty={onEmpty}
       comments={comments}
       settled={settled}
+      onShown={onShown}
       doc={collab.doc}
       provider={collab.provider}
       local={local}
@@ -162,6 +170,7 @@ function CollabEditor({
   onEmpty,
   comments,
   settled,
+  onShown,
   doc,
   provider,
   local,
@@ -174,6 +183,7 @@ function CollabEditor({
   onEmpty?: (empty: boolean, blank: boolean) => void;
   comments?: EditorComments;
   settled: boolean;
+  onShown?: (shown: boolean) => void;
   doc: Y.Doc;
   provider: HocuspocusProvider;
   local: IndexeddbPersistence | null;
@@ -321,6 +331,7 @@ function CollabEditor({
 
   const online = useOnline();
   const { waiting, notice, writable } = editorShows(state, { online, reading: !!local && hasLocal === null, hasLocal: !!hasLocal, slow: slowSave });
+  useEffect(() => onShown?.(!waiting && (!!editor || stuck)), [onShown, waiting, editor, stuck]);
   // Refused by the server, nothing typed would be saved; nor is a page to be typed in before its text is known.
   const editable = canEdit && writable;
   const uploads = useEditorUploads(editor, page.id, editable);

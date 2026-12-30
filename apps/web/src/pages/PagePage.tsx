@@ -59,6 +59,7 @@ import { hasTypedBody } from "../page-types/type";
 import { Button } from "../components/ui";
 import { EditedAt } from "../components/EditedAt";
 import { HistoryDialog, PrintDialog, ShareDialog, TemplateGallery } from "../components/LateDialogs";
+import { Activity } from "../components/Activity";
 import { Backlinks } from "../components/Backlinks";
 import { IconPicker } from "../components/IconPicker";
 import { documentLayout, hasSideColumn, LayoutSlots, type LayoutPart } from "../components/LayoutSlots";
@@ -195,6 +196,8 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
   const pane = usePane();
   // Comments: the panel, the open thread, and the passage picked for a new one. "?comment=<thread>" opens a thread.
   const documentBody = hasDocumentBody(page);
+  /** The text is on the page, not the lines that stand for it. */
+  const [textShown, setTextShown] = useState(false);
   const hasComments = page.kind !== "database";
   const canComment = atLeast(page.role, "commenter");
   const [search, setSearch] = useSearchParams();
@@ -483,6 +486,13 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
                   const own = column === "side" || !text;
                   return <Backlinks pageId={page.id} compact={own} empty={own} />;
                 },
+            // Of a template there is none.
+            activity:
+              databaseId && !page.template
+                ? (_, { column, text }) => (
+                    <Activity pageId={page.id} databaseId={databaseId} whole={column === "side" || !text} waits={text && documentBody && !textShown} />
+                  )
+                : undefined,
             comments: () => (
               <CommentDraftsContext.Provider value={drafts.current}>
                 {/* The page isn't rearranged while somebody writes here. */}
@@ -521,6 +531,7 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
                     opened={opened}
                     canEdit={canEdit}
                     settled={row.settled}
+                    onShown={setTextShown}
                     onEmpty={offerTemplates || galleryAccount ? reportEmpty : undefined}
                     comments={{
                       // The passage of a comment being written shows as the open one.

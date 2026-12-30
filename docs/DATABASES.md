@@ -249,8 +249,8 @@ locked.
 - **Tabs.** *Add tab* splits the page into several, for instance "Report", "Work" and "Discussion". Each has a name, a main
   column and a side column. Drag a tab by its handle or use the arrows to order them; when you delete one, its sections go to the
   tab next to it. With one tab the page has no row of tabs. A tab that has nothing to show for a row isn't offered there.
-- **What stands on the page.** Besides sections with properties: the links between rows, the text of the page, its comments and the
-  pages that link to it. Choose the tab and the column of each, or take it off the page. The text always stays: it can go to
+- **What stands on the page.** Besides sections with properties: the links between rows, the text of the page, its comments, the
+  pages that link to it and its [activity](#activity). Choose the tab and the column of each, or take it off the page. The text always stays: it can go to
   another tab, and has no condition. The comments are in the panel beside the page in any case.
 - **Side column.** Sections, and the links between rows, can stand beside the text: drag a section there or choose the
   column in its settings. In a narrow window and on a phone the side column comes below the main one, and in print after it.
@@ -272,7 +272,7 @@ locked.
 
 The address of a page says which tab is open, so a link you copy opens it. Otherwise the page opens on the tab you last chose
 in that database, in this browser. A link to a comment, a to-do or a place in the text opens the tab with the text. Printing puts
-all tabs on paper, one after the other.
+all tabs on paper, one after the other, without the activity.
 
 On the page, a line such as "2 hidden properties · show" opens what is hidden, for this visit. When the value that
 decides changes, the page follows at once, also when somebody else changes it. A field that you are editing stays until
@@ -304,6 +304,26 @@ change it first, or keep what is there.
 
 A copied database has the arrangement too. If two people change the arrangement at the same time, the second one is asked
 whether to load the other's or to replace it.
+
+## Activity
+
+The page of an item says at its end what happened to it: "Anna changed Status from Todo to In progress", "Automation “Sprint
+planning” set Sprint to Sprint 13", "Ben imported this item", "Clara moved this item to the trash". The newest five stand there, **Show more**
+opens the others. *All*, *Changes* and *Comments* choose what is listed.
+
+- Several properties changed at once are one entry. It says how it was done if that wasn't in the browser: on the iPad, by a button,
+  with an API token, by an automation.
+- Of texts over 1,000 characters, the list says that they changed, by whom and when. Edits of the page's text are one line for each
+  person and hour; what was changed is in the version history.
+- Comments are listed with their beginning. Click one to open it.
+- Everybody sees only what they may see: no items they can't open, no columns they don't get. Who can open an item because of its
+  project sees what happened since it came there. Nothing says that something was left out.
+- In **Customise page** the section can go to another place or tab, or be taken off the page. A page that is arranged already gets it
+  when somebody adds it there: *Add something else…* › *Activity*.
+- Changes are on record since version 0.5.0. For older items the list says at the end that there is no
+  record of what happened before; their comments and versions of the text are there. If your space keeps
+  history for a limited time, older entries go as well.
+- It isn't printed with the item. Public pages never show it. The iPad app doesn't yet.
 
 ## Options for some projects only
 

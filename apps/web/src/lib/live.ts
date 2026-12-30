@@ -14,6 +14,7 @@ import { flush } from "./offline";
 import { dbKey } from "../database/hooks";
 import { isPart, presentationKey } from "../database/presentation";
 import { commentsKey } from "../comments/queries";
+import { activityKey } from "./activity";
 import { refreshClientPolicy } from "./client-policy";
 
 export const surfaceLiveEvent = "nibloft:surface-live";
@@ -117,6 +118,12 @@ function rereadRows(qc: QueryClient, databaseId: string) {
     void reread(qc, queryKey);
 }
 
+/** The activity of its rows, on screen. Of one's own changes too: they are in it only once the server has them. */
+function rereadActivity(qc: QueryClient, databaseId: string) {
+  for (const { queryKey } of qc.getQueryCache().findAll({ queryKey: ["activity"], type: "active", predicate: ({ meta }) => meta?.databaseId === databaseId }))
+    void reread(qc, queryKey);
+}
+
 export const refreshSharingViews = (qc: QueryClient) =>
   Promise.all([
     qc.resetQueries({ queryKey: teamDirectoryKey }),
@@ -135,6 +142,7 @@ export function refreshGrantAccess(qc: QueryClient) {
     // Which rows, options and names one gets hangs on what one may open elsewhere.
     qc.invalidateQueries({ queryKey: ["database"] }),
     qc.invalidateQueries({ queryKey: ["database-row"] }),
+    qc.resetQueries({ queryKey: ["activity"] }),
     qc.invalidateQueries({ queryKey: ["file-info"] }),
     qc.invalidateQueries({ queryKey: ["presentation"] }),
     // The people and groups one sees are those one shares something with.
@@ -223,6 +231,7 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
       void reread(qc, ["presentation"]);
       void reread(qc, ["database-row"]);
       void reread(qc, ["comments"]);
+      void reread(qc, ["activity"]);
     };
     const onError = () => {
       heard = 0;
@@ -250,6 +259,7 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
       // Not the page: only what it lists.
       else if (event.type === "database") {
         if (!isOwnEdit(event.edits)) rereadDatabase(qc, event.pageId);
+        rereadActivity(qc, event.pageId);
         // Of one's own changes too: only the database shows them already.
         for (const { queryKey } of qc.getQueryCache().findAll({ predicate: linksToRowsOf(event.pageId) })) void reread(qc, queryKey);
       } else if (event.type === "presentation") {
@@ -257,7 +267,10 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
         // Which columns somebody gets who reads only some of the rows depends on it.
         if (isPart(qc, event.databaseId)) rereadRows(qc, event.databaseId);
       }
-      else if (event.type === "comments") void reread(qc, commentsKey(event.pageId));
+      else if (event.type === "comments") {
+        void reread(qc, commentsKey(event.pageId));
+        void reread(qc, activityKey(event.pageId));
+      }
       // Annotations of a file changed: a reader showing it asks for what changed since its cursor (reader/annotations.ts).
       else if (event.type === "annotations")
         void Promise.all([

@@ -70,6 +70,8 @@ const cellLabelsSchema = z.strictObject({
   names: z.record(id, z.string()).optional(),
   /** Relations: the database of the rows. */
   databaseId: id.optional(),
+  /** The cell changed with its column: that was deleted, got another type, or lost the option the cell had. */
+  by: z.enum(["deleted", "type", "option"]).optional(),
 });
 
 /**

@@ -236,3 +236,5 @@ Newest last. Keep this list up to date with each significant change.
   tap, also offline, and links to items show key, title and status and can be opened.
 - 2026-12-30: an option of a status column can also be of the category "Backlog" or "Cancelled". Cancelled items are closed:
   nobody waits for them any more, but they don't count as done. Views can be filtered on a category and grouped by category.
+- 2026-12-30: the page of a database's row has a list of its activity on the web: who changed what, when and how, with its comments and
+  edits of its text, as far as the reader may see them. It is a section of the page in "Customise page"; the iPad app keeps it.

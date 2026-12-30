@@ -48,6 +48,7 @@ vi.mock("../src/database/RowProperties", async (original) => {
   return { ...(await original<object>()), RowProperties, RowPropertyList: RowProperties };
 });
 vi.mock("../src/components/Backlinks", () => ({ Backlinks: () => <i data-part="backlinks" /> }));
+vi.mock("../src/components/Activity", () => ({ Activity: ({ whole }: { whole: boolean }) => <i data-part={whole ? "whole activity" : "activity"} /> }));
 vi.mock("../src/comments/CommentsPanel", async () => ({
   CommentDraftsContext: (await import("react")).createContext(null),
   CommentsPanel: () => <i data-part="comments" />,
@@ -112,6 +113,7 @@ const parts: LayoutParts = {
   links: row,
   backlinks: () => <i data-part="backlinks" />,
   comments: () => <i data-part="comments" />,
+  activity: () => <i data-part="activity" />,
 };
 
 it("has standard layouts that could be stored as they are", () => {
@@ -129,7 +131,9 @@ it("arranges a document and a page that fills the window as they always were", a
     );
     return order();
   };
-  expect(await open({})).toEqual(["properties+links", "text", "backlinks"]);
+  expect(await open({})).toEqual(["properties+links", "text", "backlinks", "activity"]);
+  // Pages that are no items have none, nor has a template of them.
+  expect(await open({ template: true })).toEqual(["properties+links", "text", "backlinks"]);
   expect(await open({ kind: "page", parentId: null })).toEqual(["text", "backlinks"]);
   expect(await open({ kind: "page", parentId: null, home: true })).toEqual(["text"]);
 });
@@ -146,7 +150,7 @@ it("keeps the body of a page that fills the window where it is, with and without
   expect(order()).toEqual(["text"]);
   const body = place();
   await frame(true);
-  expect(order()).toEqual(["properties+links", "backlinks", "comments", "text"]);
+  expect(order()).toEqual(["properties+links", "backlinks", "comments", "activity", "text"]);
   await frame(true, { kind: "page", parentId: null, title: "Renamed" });
   expect(order()).toEqual(["backlinks", "comments", "text"]);
   expect([place() === body, body.moves]).toEqual([true, 1]);
@@ -198,16 +202,16 @@ it("takes the page of a document from the stored layout, with what one made for 
   };
   expect(documentLayout(null)).toBe(STANDARD_DOCUMENT);
   // As version 0.5.0 stored them.
-  expect(columns(stored([list("a"), list("b")], []))).toEqual([["a", "b", "(links)", "(text)", "(backlinks)"], []]);
+  expect(columns(stored([list("a"), list("b")], []))).toEqual([["a", "b", "(links)", "(text)", "(backlinks)", "(activity)"], []]);
   expect(hasSideColumn(STANDARD_DOCUMENT)).toBe(false);
-  expect(columns(stored([list("a")], [list("b")]))).toEqual([["a", "(links)", "(text)", "(backlinks)"], ["b"]]);
+  expect(columns(stored([list("a")], [list("b")]))).toEqual([["a", "(links)", "(text)", "(backlinks)", "(activity)"], ["b"]]);
   expect(columns(stored([list("a")], [list("b"), section("links")]))).toEqual([
-    ["a", "(text)", "(backlinks)"],
+    ["a", "(text)", "(backlinks)", "(activity)"],
     ["b", "(links)"],
   ]);
   // Only the links beside it: what no section lists needs one to stand with.
-  expect(columns(stored([], [section("links")]))).toEqual([["properties", "(text)", "(backlinks)"], ["(links)"]]);
-  expect(columns(stored([], [list("b")]))).toEqual([["(links)", "(text)", "(backlinks)"], ["b"]]);
+  expect(columns(stored([], [section("links")]))).toEqual([["properties", "(text)", "(backlinks)", "(activity)"], ["(links)"]]);
+  expect(columns(stored([], [list("b")]))).toEqual([["(links)", "(text)", "(backlinks)", "(activity)"], ["b"]]);
   // One that names the text says all of it: what it leaves out isn't on the page.
   expect(columns(stored([section("text"), list("a")], [section("comments")]))).toEqual([["(text)", "a"], ["(comments)"]]);
   // Those whose condition doesn't hold for the row, by their ids.
@@ -257,7 +261,7 @@ it("mounts the editor once and leaves it connected in one place, whatever the la
     // A layout that doesn't name the text, as those saved for properties alone; one with a kind that isn't known.
     [layout(tab("a", ["properties"]), work), undefined, ["properties", "text"]],
     [layout(tab("a", ["constructor", "text", "files"])), undefined, ["text"]],
-    [STANDARD_DOCUMENT, undefined, ["properties+links", "text", "backlinks"]],
+    [STANDARD_DOCUMENT, undefined, ["properties+links", "text", "backlinks", "activity"]],
   ];
   for (const [now, open, expected] of steps) {
     await show(now, open);
