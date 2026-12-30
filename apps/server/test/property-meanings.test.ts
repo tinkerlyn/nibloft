@@ -1,14 +1,18 @@
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { DatabaseData, DatabaseProperty } from "@nibloft/shared";
+import { taskColumns } from "@nibloft/shared/task-columns";
 import { eq, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { timeOrderedId } from "../src/audit.js";
 import { newOperation } from "../src/change-context.js";
 import { databaseProperties, pages } from "../src/db/schema.js";
+import { listProperties } from "../src/databases.js";
 import { databaseRoles, settleOwnedLists } from "../src/property-meanings.js";
 import { recordChanges } from "../src/row-changes.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
 let app: FastifyInstance;
 let boris: Client;
@@ -433,5 +437,164 @@ describe("switching one entry only on", () => {
     expect(refused.statusCode, refused.body).toBe(404);
     expect(projectOf(several)).toEqual([garden, house]);
     expect(app.db.select().from(databaseProperties).where(eq(databaseProperties.id, project)).get()!.config).not.toHaveProperty("single");
+  });
+});
+
+describe("a task list", () => {
+  let stage: string;
+  let due: string;
+  const declare = (body: object, client = boris) => client.put(`/api/databases/${tasks}/task-columns`, body);
+  const list = () => {
+    const found = taskColumns({ properties: listProperties(app.db, tasks) });
+    return found && { status: found.status.id, assignee: found.assignee?.id, due: found.due?.id };
+  };
+  const meanings = () => Object.fromEntries(listProperties(app.db, tasks).flatMap(({ name, config }) => (config.meaning ? [[name, config.meaning]] : [])));
+  const none = { status: null, assignee: null, due: null };
+
+  beforeEach(async () => {
+    stage = (await column(tasks, { name: "Où ça en est", type: "status" })).id;
+    due = (await column(tasks, { name: "Pour le", type: "date" })).id;
+    ok(await setMeaning(tasks, who, { meaning: [] }));
+  });
+
+  it("is declared with columns of any name, changed and switched off, and keeps everything else", async () => {
+    const before = await getDb(tasks);
+    expect(list()).toBeUndefined();
+    const { properties } = ok(await declare({ status: stage, assignee: who, due }));
+    expect(properties).toEqual((await getDb(tasks)).properties);
+    expect(list()).toEqual({ status: stage, assignee: who, due });
+    expect(await configOf(tasks, who)).toMatchObject({ single: true });
+
+    const second = (await column(tasks, { name: "Relecture", type: "person" })).id;
+    ok(await declare({ status: stage, assignee: second, due: null }));
+    expect(list()).toEqual({ status: stage, assignee: second, due: undefined });
+    ok(await boris.delete(`/api/databases/${tasks}/properties/${second}`));
+    expect(list()).toEqual({ status: stage, assignee: undefined, due: undefined });
+
+    ok(await declare({ status: stage, assignee: who, due }));
+    ok(await declare(none));
+    expect(list()).toBeUndefined();
+    expect(await getDb(tasks)).toEqual(before);
+  });
+
+  it("keeps the other meanings of its columns", async () => {
+    ok(await setMeaning(tasks, who, { meaning: ["tracker.owner"] }));
+    ok(await declare({ status: stage, assignee: who, due }));
+    expect(meanings()).toMatchObject({ Responsable: ["tracker.owner", "task.assignee"], Projet: ["tracker.project"] });
+    ok(await declare(none));
+    expect(meanings()).toEqual({ Responsable: ["tracker.owner"], Projet: ["tracker.project"] });
+  });
+
+  it("changes nothing when one of the three can't be used", async () => {
+    ok(await declare({ status: stage, assignee: null, due }));
+    const second = (await column(tasks, { name: "État", type: "status" })).id;
+    const before = meanings();
+    for (const [body, status] of [
+      [{ status: second, assignee: due, due: null }, 400],
+      [{ status: second, assignee: who, due: "missing" }, 404],
+      [{ status: due, assignee: who, due }, 400],
+      [{ status: null, assignee: who, due }, 400],
+      [{ status: second }, 400],
+    ] as const) {
+      expect((await declare(body)).statusCode, JSON.stringify(body)).toBe(status);
+      expect(meanings()).toEqual(before);
+    }
+  });
+
+  it("is mended when its status is gone or two columns have a part", async () => {
+    ok(await declare({ status: stage, assignee: who, due }));
+    ok(await boris.patch(`/api/databases/${tasks}/properties/${stage}`, { type: "select" }));
+    expect(list()).toBeUndefined();
+    expect(meanings()).toMatchObject({ Responsable: ["task.assignee"], "Pour le": ["task.due"] });
+    const [first, second] = [(await column(tasks, { name: "A", type: "status" })).id, (await column(tasks, { name: "B", type: "status" })).id];
+    for (const id of [first, second])
+      app.db
+        .update(databaseProperties)
+        .set({ config: { options: [], meaning: ["task.status"] } })
+        .where(eq(databaseProperties.id, id))
+        .run();
+    expect(list()).toBeUndefined();
+    ok(await declare({ status: second, assignee: who, due }));
+    expect(list()).toEqual({ status: second, assignee: who, due });
+    expect(meanings()).not.toHaveProperty("A");
+  });
+
+  it("outlives a new name and ordinary changes of its columns, which can't give it either", async () => {
+    ok(await declare({ status: stage, assignee: who, due }));
+    const before = meanings();
+    for (const id of [stage, who, due])
+      for (const config of [{}, { meaning: [] }, { meaning: ["tracker.owner"] }] as { meaning?: string[] }[]) {
+        const sent = config.meaning?.length ?? 1;
+        expect((await boris.patch(`/api/databases/${tasks}/properties/${id}`, { config })).statusCode).toBe(sent ? 200 : 400);
+        expect(meanings()).toEqual(before);
+      }
+    ok(await boris.patch(`/api/databases/${tasks}/properties/${due}`, { name: "Rendu", config: { includeTime: true } }));
+    expect(list()).toEqual({ status: stage, assignee: who, due });
+    ok(await boris.patch(`/api/databases/${tasks}/properties/${due}`, { type: "text" }));
+    ok(await boris.patch(`/api/databases/${tasks}/properties/${due}`, { type: "date" }));
+    expect(list()).toEqual({ status: stage, assignee: who, due: undefined });
+    ok(await declare(none));
+    ok(await boris.patch(`/api/databases/${tasks}/properties/${stage}`, { config: { meaning: ["task.status"] } }));
+    const made = await column(tasks, { name: "Autre", type: "status", config: { meaning: ["task.status"] } });
+    expect(made.config).not.toHaveProperty("meaning");
+    expect(list()).toBeUndefined();
+  });
+
+  it("is declared by people who may change the columns only, by the web, a token and an iPad", async () => {
+    const invited = (name: string) => inviteUser(app, boris, { name, email: `${name}@example.com`, password: `${name}-password` });
+    const [viewer, guest, stranger] = [await invited("vera"), await invited("gil"), await invited("sam")];
+    ok(await boris.put(`/api/workspaces/${ws}/members`, { userId: await viewer.id(), role: "viewer" }));
+    const row = await addRow(tasks, "Tondre");
+    // An editor of one row, and somebody who reads the whole database.
+    ok(await boris.put(`/api/pages/${row}/shares`, { userId: await guest.id(), role: "editor" }));
+    const body = { status: stage, assignee: who, due };
+    const missing = await boris.put("/api/databases/missing/task-columns", body);
+    for (const client of [viewer, guest, stranger]) {
+      const workspaceIds = [client === viewer ? ws : await client.personalWorkspace()];
+      const { token } = ok(await client.post("/api/tokens", { name: "Script", workspaceIds, readOnly: false, expiresInDays: null }));
+      const authorization = { authorization: `Bearer ${token}` };
+      const device = bearer((await signInDevice(new Client(app), client)).access_token);
+      for (const [url, sent] of [
+        ["task-columns", body],
+        [`properties/${stage}/meaning`, { meaning: ["task.status"] }],
+      ] as const) {
+        const at = `/api/databases/${tasks}/${url}`;
+        for (const answer of [await client.put(at, sent), await new Client(app).request("PUT", at, sent, authorization)])
+          expect([answer.statusCode, answer.json().error]).toEqual([404, missing.json().error]);
+      }
+      const { incarnation } = ok(await new Client(app).request("GET", "/api/mobile/v1/catalog/snapshot", undefined, device)).watermark;
+      const command = {
+        id: timeOrderedId(),
+        type: "property.setMeaning",
+        dependsOn: [],
+        base: { property: `0.0.${"0".repeat(64)}.${"0".repeat(64)}` },
+        payload: { id: stage, databaseId: tasks, meaning: ["task.status"] },
+      };
+      const { outcomes } = ok(await new Client(app).post("/api/mobile/v1/commands", { incarnation, commands: [command] }, device));
+      expect(outcomes).toMatchObject([{ outcome: "refused" }]);
+      expect(list()).toBeUndefined();
+    }
+    ok(await boris.patch(`/api/pages/${tasks}`, { locked: true }));
+    expect((await declare(body)).statusCode).toBe(423);
+    ok(await boris.patch(`/api/pages/${tasks}`, { locked: false }));
+
+    // A token of somebody who may, unless it only reads.
+    const send = async (readOnly: boolean) => {
+      const { token } = ok(await alice.post("/api/tokens", { name: "Script", workspaceIds: [ws], readOnly, expiresInDays: null }));
+      return new Client(app).request("PUT", `/api/databases/${tasks}/task-columns`, body, { authorization: `Bearer ${token}` });
+    };
+    expect((await send(true)).statusCode).toBe(403);
+    expect(list()).toBeUndefined();
+    ok(await send(false));
+    expect(list()).toEqual(body);
+  });
+
+  it("isn't told on public pages", async () => {
+    ok(await declare({ status: stage, assignee: who, due }));
+    await addRow(tasks, "Tondre");
+    const { link } = ok(await boris.put(`/api/pages/${tasks}/public-link`, {}));
+    const { database } = ok(await new Client(app).get(`/api/public/${link.token ?? link.url.split("/").pop()}/databases/${tasks}`));
+    expect(database.properties.map(({ id }: DatabaseProperty) => id)).toContain(stage);
+    expect(JSON.stringify(database)).not.toMatch(/meaning|task\./);
   });
 });

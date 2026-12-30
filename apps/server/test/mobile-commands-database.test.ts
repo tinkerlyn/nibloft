@@ -10,11 +10,13 @@ import {
   type MobileCommandTarget,
   type MobileDatabaseCommand,
 } from "@nibloft/shared";
+import { taskColumns } from "@nibloft/shared/task-columns";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { newToken } from "../src/auth/tokens.js";
 import { databaseProperties, databaseViews, pagePermissions, pages, workspaceMembers, workspaces } from "../src/db/schema.js";
+import { listProperties } from "../src/databases.js";
 import { deviceCredential } from "../src/mobile/sessions/store.js";
 import { createCommandStore } from "../src/mobile/commands/store.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
@@ -1633,6 +1635,46 @@ it("sets what a column means through its own command, and an ordinary change lea
   await applied(command("property.update", { ...p, type: "text" }, bases(await propertyRevision(who, db), "property", "cells")));
   expect(stored()).not.toHaveProperty("meaning");
   expect(stored()).not.toHaveProperty("single");
+});
+
+it("declares a task list with one command for each column, moves a part to another column, and takes it away", async () => {
+  const db = await database();
+  const add = (name: string, type: string) => property(db, { name, type });
+  const [stage, who, second, due] = [await add("Stage", "status"), await add("Who", "person"), await add("Reviewer", "person"), await add("When", "date")];
+  const mean = async (id: string, ...meaning: string[]) =>
+    command("property.setMeaning", { id, databaseId: db, meaning }, bases(await propertyRevision(id, db), "property"));
+  const list = () => {
+    const found = taskColumns({ properties: listProperties(app.db, db) });
+    return found && { status: found.status.id, assignee: found.assignee?.id, due: found.due?.id };
+  };
+  await applied(await mean(due, "task.due"));
+  await applied(await mean(who, "task.assignee"));
+  expect(list()).toBeUndefined();
+  await applied(await mean(stage, "task.status"));
+  expect(list()).toEqual({ status: stage, assignee: who, due });
+  for (const id of [stage, who, due])
+    await applied(command("property.update", { id, databaseId: db, name: `New ${id}`, config: {} }, bases(await propertyRevision(id, db), "property")));
+  expect(list()).toEqual({ status: stage, assignee: who, due });
+  // The copy on the device has them.
+  const { frames } = await collect(deviceDatabase(app, headers), { databaseId: db });
+  const schema = frames.get("schema");
+  if (schema?.type !== "schema") throw new Error("no schema");
+  expect(schema.properties.flatMap(({ id, config }) => (config.meaning ? [[id, config.meaning]] : []))).toEqual([
+    [stage, ["task.status"]],
+    [who, ["task.assignee"]],
+    [due, ["task.due"]],
+  ]);
+  // One column at a time has a part, of its type.
+  for (const [id, meaning] of [
+    [second, "task.assignee"],
+    [second, "task.due"],
+  ] as const)
+    expect((await outcomes([await mean(id, meaning)]))[0]).toMatchObject({ outcome: "refused" });
+  await applied(await mean(who));
+  await applied(await mean(second, "task.assignee"));
+  expect(list()).toEqual({ status: stage, assignee: second, due });
+  await applied(await mean(stage));
+  expect(list()).toBeUndefined();
 });
 
 it("asks before cells are cut down to one entry, needs the cells the person saw, and the right to do it", async () => {

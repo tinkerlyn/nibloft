@@ -575,6 +575,7 @@ export const closed: Record<string, string[]> = {
     "PUT /api/databases/:id/properties/:propId/meaning",
     "GET /api/databases/:id/properties/:propId/numbering",
     "PUT /api/databases/:id/structure",
+    "PUT /api/databases/:id/task-columns",
     "POST /api/databases/:id/templates",
   ),
   "Schedules and templates, which belong to the structure": routes(

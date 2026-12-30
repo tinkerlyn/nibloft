@@ -6,7 +6,7 @@ import { afterEach, expect, it } from "vitest";
 import { describeNotSent } from "../../src/sidebar/notSent";
 import { createDatabaseRow } from "../../src/database/writes";
 import { movedOption, newOption } from "../../src/database/schema/options";
-import { CREATABLE_TYPES, defaultPropertyConfig, emptyButtonConfig, STRUCTURAL_TYPES } from "../../src/reuse/database";
+import { CREATABLE_TYPES, defaultPropertyConfig, emptyButtonConfig, STRUCTURAL_TYPES, taskColumns } from "../../src/reuse/database";
 import { tIn } from "../../src/reuse/i18n";
 import { inviteUser } from "../../../server/test/helpers.ts";
 import { fixture, follow, ok } from "../sync/cell-edit-fixture.mjs";
@@ -255,6 +255,46 @@ it("switches on one entry only offline and keeps the first entry in each row tha
   await model.changeProperty(w.selection, { kind: "meaning", expected: await w.read(id), change: { single: false } });
   await w.online();
   expect((await w.properties()).find((property) => property.id === id).config.single).toBeUndefined();
+}, 60_000);
+
+it("keeps a task list declared through every ordinary change of its columns, and a new type ends that part only", async () => {
+  const w = await world();
+  const stage = await w.column("status", "Stage");
+  const who = await w.column("person", "Who");
+  const due = await w.column("date", "When");
+  const other = await w.column("date", "Other");
+  ok(await w.browser.put(w.db + "/task-columns", { status: stage.id, assignee: who.id, due: due.id }));
+  const list = async () => {
+    const found = taskColumns({ properties: await w.properties() });
+    return found && { status: found.status.id, assignee: found.assignee?.id, due: found.due?.id };
+  };
+  const { model } = await w.open();
+  const meanings = async () => Promise.all([stage, who, due, other].map(async ({ id }) => (await w.read(id)).config.meaning));
+  const declared = [["task.status"], ["task.assignee"], ["task.due"], undefined];
+  expect(await meanings()).toEqual(declared);
+  w.offline();
+  await w.change(stage.id, { name: "Phase", config: { ...(await w.read(stage.id)).config, options: [newOption("Waiting", [], randomUUID(), "todo")] } });
+  await model.changeProperty(w.selection, { kind: "meaning", expected: await w.read(who.id), change: { single: true } });
+  await w.change(who.id, { name: "Owner" });
+  // Settings made without the meaning, or with one: neither changes it.
+  await w.change(due.id, { config: { includeTime: true } });
+  await w.change(other.id, { config: { includeTime: true, meaning: ["task.due"] } });
+  await w.online();
+  expect(await w.notSent()).toEqual([]);
+  expect(await list()).toEqual({ status: stage.id, assignee: who.id, due: due.id });
+  const stored = await w.properties();
+  expect(stored.find(({ id }) => id === stage.id)).toMatchObject({ name: "Phase", config: { options: [{ name: "Waiting" }] } });
+  expect(stored.find(({ id }) => id === who.id)).toMatchObject({ name: "Owner", config: { single: true } });
+  expect(stored.find(({ id }) => id === due.id).config.includeTime).toBe(true);
+  await model.refresh(w.selection);
+  expect(await meanings()).toEqual(declared);
+
+  w.offline();
+  await w.change(due.id, { type: "text" });
+  expect((await w.read(due.id)).config.meaning).toBeUndefined();
+  await w.online();
+  expect(await w.notSent()).toEqual([]);
+  expect(await list()).toEqual({ status: stage.id, assignee: who.id, due: undefined });
 }, 60_000);
 
 it("names the templates and trashed rows it doesn't have when the server refuses one entry only, and keeps the first on request", async () => {

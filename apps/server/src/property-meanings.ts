@@ -10,8 +10,9 @@ import {
   type SeveralEntries,
   type SpaceOf,
 } from "@nibloft/shared/property-meanings";
+import { TASK_PARTS, type SetTaskColumns } from "@nibloft/shared/task-columns";
 import { and, eq, sql } from "drizzle-orm";
-import { columnAsSent, listProperties, liveRowOf } from "./databases.js";
+import { columnAsSent, columnsAsSent, listProperties, liveRowOf } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { databaseProperties, pages } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
@@ -88,6 +89,30 @@ export function setPropertyMeaning(db: DbLike, userId: string, databaseId: strin
   };
   tidying("column", () => db.transaction(write));
   return { property: columnAsSent(db, userId, databaseId, prop.id)! };
+}
+
+/**
+ * Makes a database a task list, with all three columns at once, or none any more: carries out
+ * `PUT /api/databases/:id/task-columns`. Everything or nothing, so that nobody meets half a task list.
+ */
+export function setTaskColumns(db: DbLike, userId: string, databaseId: string, input: SetTaskColumns) {
+  requireDatabase(db, userId, databaseId, "editor", { structure: true });
+  db.transaction((tx) => {
+    for (const part of TASK_PARTS) {
+      const name = `task.${part}` as const;
+      const columns = listProperties(tx, databaseId);
+      // The column that had it gives it up first, also one that no longer fits.
+      for (const { id, config } of columns) {
+        if (id === input[part] || !config.meaning?.includes(name)) continue;
+        setPropertyMeaning(tx, userId, databaseId, id, { meaning: config.meaning.filter((meaning) => meaning !== name) });
+      }
+      const chosen = input[part];
+      if (chosen === null) continue;
+      const had = columns.find(({ id }) => id === chosen)?.config.meaning ?? [];
+      if (!had.includes(name)) setPropertyMeaning(tx, userId, databaseId, chosen, { meaning: [...had, name] });
+    }
+  });
+  return { properties: columnsAsSent(db, userId, databaseId) };
 }
 
 /**

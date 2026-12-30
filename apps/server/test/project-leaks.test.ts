@@ -1466,6 +1466,7 @@ describe.each([
         "GET /api/databases/:id/properties/:propId/numbering": [`${at}/properties/${counted}/numbering`],
         "DELETE /api/databases/:id/properties/:propId": [`${at}/properties/${column}`],
         "PUT /api/databases/:id/structure": [`${at}/structure`, { subItems: true }],
+        "PUT /api/databases/:id/task-columns": [`${at}/task-columns`, { status: null, assignee: null, due: null }],
         "POST /api/databases/:id/rows": [`${at}/rows`, { title: "New" }],
         "POST /api/databases/:id/rows/:rowId/duplicate": [`${at}/rows/${row}/duplicate`, {}],
         "POST /api/databases/:id/rows/:rowId/move": [`${at}/rows/${row}/move`, { after: null }],
@@ -1518,6 +1519,28 @@ describe.each([
           const device = await app.inject({ method: method as "GET", url, headers, ...payload });
           expect([device.statusCode, device.body], `${account}'s device: ${route}`).toEqual([404, invented.body]);
         }
+    });
+
+    it("refuses a device's command that says what a column means like one for a column that never was", async () => {
+      const { page, column, client } = tracker;
+      const before = ok(await client.O.get(`/api/databases/${page.items}`)).database.properties;
+      for (const account of partial) {
+        const headers = await tracker.device(account);
+        const { incarnation } = ok(await app.inject({ method: "GET", url: "/api/mobile/v1/catalog/snapshot", headers })).watermark;
+        const answers = [];
+        for (const [databaseId, id] of [
+          [page.items, column.estimate],
+          [randomUUID(), randomUUID()],
+        ]) {
+          const payload = { id, databaseId, meaning: ["task.status"] };
+          const command = { id: timeOrderedId(), type: "property.setMeaning", dependsOn: [], base: { property: `0.0.${"0".repeat(64)}.${"0".repeat(64)}` }, payload };
+          const answer = await app.inject({ method: "POST", url: "/api/mobile/v1/commands", headers, payload: { incarnation, commands: [command] } });
+          answers.push(`${answer.statusCode} ${answer.body.replaceAll(command.id, "…")}`);
+        }
+        expect(answers[0], account).toMatch(/"outcome":"refused"/);
+        expect(answers[0], account).toBe(answers[1]);
+      }
+      expect(ok(await client.O.get(`/api/databases/${page.items}`)).database.properties).toEqual(before);
     });
 
     it("says nothing of the order by hand: a place beside a hidden row is refused like one beside a row that never was", async () => {

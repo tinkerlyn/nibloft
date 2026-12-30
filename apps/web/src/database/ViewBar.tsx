@@ -10,6 +10,7 @@ import {
   LayoutTemplate,
   EyeOff,
   ListFilter,
+  ListTodo,
   Lock,
   MoreHorizontal,
   Plus,
@@ -58,7 +59,7 @@ import { toast, toastError } from "../components/Toasts";
 import { useIsMobile } from "../lib/mobile";
 import { code } from "../lib/screens";
 import { lazyPart } from "../components/LazyPart";
-import { AutomationsDialog, NumberPer, RelatedGroupsFilter, RelatedGroupsSetting } from "../components/LateDialogs";
+import { AutomationsDialog, NumberPer, RelatedGroupsFilter, RelatedGroupsSetting, TaskList } from "../components/LateDialogs";
 
 type Actions = ReturnType<typeof useDatabaseActions>;
 
@@ -114,10 +115,13 @@ export function ViewBar({
   const [groupFilter, setGroupFilter] = useState<{ axis: GroupAxis; anchor: HTMLElement } | null>(null);
   const exportEvents = contentLinkEvents(captureContentAccess(data.id), close);
   const [automations, setAutomations] = useState(false);
+  const [taskList, setTaskList] = useState<HTMLElement | null>(null);
   const mobile = useIsMobile();
   const [numbering, setNumbering] = useState<string | null>(null);
   const [withKeys, setWithKeys] = useState<{ csv: string; preview: KeyImportPreview } | null>(null);
   const numbered = data.properties.find((p) => p.id === numbering && p.type === "unique_id");
+  // In a linked view, `editable` comes from the page it lies on: the columns take the right on the database itself.
+  const structure = editable && atLeast(data.role, "editor") && !data.locked;
   const config = view.config;
   const save = (patch: Partial<ViewConfig>) => actions?.updateView.mutate({ viewId: view.id, config: { ...config, ...patch } });
   // The chip whose popover is open, for the view it belongs to.
@@ -263,9 +267,31 @@ export function ViewBar({
         <KeyImport preview={withKeys.preview} onImport={(keepKeys) => runImport(withKeys.csv, keepKeys)} onClose={() => setWithKeys(null)} />
       )}
       {automations && <AutomationsDialog data={data} onClose={() => setAutomations(false)} />}
+      {taskList && actions && (
+        <TaskList
+          data={data}
+          refresh={actions.refresh}
+          onClose={() => {
+            setTaskList(null);
+            // The menu it was opened from is gone: people who use the keyboard go on from its button.
+            taskList.focus();
+          }}
+        />
+      )}
       {menu?.kind === "more" && actions && (
-        <Popover anchor={menu.anchor} onClose={close} width={editable ? 300 : 260}>
-          {editable && <LinkKinds data={data} actions={actions} />}
+        <Popover anchor={menu.anchor} onClose={close} width={structure ? 300 : 260}>
+          {structure && <LinkKinds data={data} actions={actions} />}
+          {structure && (
+            <button
+              className={menuItem}
+              onClick={() => {
+                close();
+                setTaskList(menu.anchor);
+              }}
+            >
+              <ListTodo size={14} /> {t("taskList.use")}…
+            </button>
+          )}
           <a className={menuItem} href={`/api/databases/${data.id}/export?viewId=${view.id}`} download {...exportEvents}>
             <Download size={14} /> {t("view.exportCsv")}
           </a>

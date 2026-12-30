@@ -242,7 +242,6 @@ export {
 } from "@nibloft/shared";
 export {
   canHoldOne,
-  featuresUsing,
   holdsOne,
   NEXT_NUMBER_MAX,
   numberingPreviewSchema,
@@ -257,4 +256,5 @@ export {
   type SeveralEntries,
   type UnfitKeys,
 } from "@nibloft/shared/property-meanings";
+export { taskColumns, usesOfColumn } from "@nibloft/shared/task-columns";
 export { keyMatchesSchema, parseItemKey, projectKeySchema, rowKeyText, spokenKey, type KeyMatch, type RowKeys } from "@nibloft/shared/row-keys";

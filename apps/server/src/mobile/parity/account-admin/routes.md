@@ -118,6 +118,7 @@ The owning area names the device contract, where one exists. For outside routes,
 | `GET` | `/api/databases/:id/rows/search` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `POST` | `/api/databases/:id/rows/delete` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `PUT` | `/api/databases/:id/structure` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
+| `PUT` | `/api/databases/:id/task-columns` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `POST` | `/api/databases/:id/templates` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `POST` | `/api/databases/:id/views` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `DELETE`, `PATCH` | `/api/databases/:id/views/:viewId` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |

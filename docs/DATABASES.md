@@ -145,6 +145,18 @@ the person in charge of a task or the project it belongs to.
   `PUT /api/databases/:id/properties/:propertyId/meaning` with `{ "single": true }`, and `"keep": "first"` to keep the
   first entries; an ordinary change of the column leaves it as it is.
 
+## Task lists
+
+**Use as a task list…** in the database's "⋯" menu tells Nibloft that every row is a task, and which columns are the status,
+the person responsible and the due date. The columns can have any name.
+
+- Nibloft suggests columns by their type and name. A status column is needed; the other two can be left out.
+- Open the same dialog again to choose other columns or to stop. Stopping changes no column and no row.
+- Renaming a column changes nothing. Before you delete one of the three or change its type, Nibloft says what ends. Without
+  the status, the database is no longer a task list until you choose another status column.
+- You need the right to edit the whole database, and it must not be locked. A copy of the database is a task list too.
+- So far, nothing else in Nibloft changes with it. On the iPad it can't be set yet, and stays as it is.
+
 ## Links and the trash
 
 A row in the trash isn't shown in the cells that link it, and its links stay as they are: once it is restored, both sides

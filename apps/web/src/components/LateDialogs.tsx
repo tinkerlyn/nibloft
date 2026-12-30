@@ -55,6 +55,7 @@ export const PrintDialog = late((m) => m.PrintDialog);
 export const RelatedGroupsFilter = late((m) => m.RelatedGroupsFilter);
 export const ShareDialog = late((m) => m.ShareDialog);
 export const TemplateGallery = late((m) => m.TemplateGallery);
+export const TaskList = late((m) => m.TaskList);
 const TourDialog = late((m) => m.TourDialog);
 const WhatsNewDialog = late((m) => m.WhatsNewDialog);
 /** A part of a menu, not a dialog: it says in its place that it couldn't be loaded. */
