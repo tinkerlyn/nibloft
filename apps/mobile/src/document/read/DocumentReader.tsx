@@ -54,6 +54,8 @@ type Props = {
   control?: Ref<DocumentControl>;
   /** Whether the text is being typed in. */
   onTyping?: (typing: boolean) => void;
+  /** Called when the text of a page that can only be read stands there, or it is known that there is none to show. */
+  onReady?: () => void;
 };
 
 /**
@@ -111,7 +113,7 @@ function EditableRoute(props: Props) {
  * `live`: the page is on screen here alone, not under the editor or in its place, so its live room is joined here and
  * its unsent edits are told of here. `editable`: the native editor takes the place of a draft that has gone over to it.
  */
-function ReadBody({ pageId, pages, otherwise, place, scroller: own, access, local = true, live = false, editable = false }: Props & {
+function ReadBody({ pageId, pages, otherwise, place, scroller: own, onReady, access, local = true, live = false, editable = false }: Props & {
   access: ReturnType<typeof usePageReader>;
   local?: boolean;
   live?: boolean;
@@ -175,6 +177,10 @@ function ReadBody({ pageId, pages, otherwise, place, scroller: own, access, loca
 
   const state = readerState({ queue: !!queue, document, readiness });
   const { scheme, t } = presentation;
+  const settledState = state !== "pending" && state !== "loading" && state !== "blocks";
+  useEffect(() => {
+    if (settledState) onReady?.();
+  }, [settledState, onReady]);
   let content: ReactNode = state === "pending" ? null : otherwise;
   if (state === "blocks") {
     content = (
@@ -191,7 +197,7 @@ function ReadBody({ pageId, pages, otherwise, place, scroller: own, access, loca
             {t(reasons[readiness.reason])}
           </Text>
         )}
-        <DocumentBody key={pageId} blocks={document!.blocks} jump={jump} scroller={scroller} settled={settled} />
+        <DocumentBody key={pageId} blocks={document!.blocks} jump={jump} scroller={scroller} settled={settled} onReady={onReady} />
       </ReaderContext.Provider>
     );
   }
@@ -219,7 +225,7 @@ function formatBytes(bytes: number) {
 }
 
 /** The page's blocks, mounted a batch per frame after the first screenful. A newer text keeps the place it is read at. */
-function DocumentBody({ blocks, ...to }: { blocks: readonly ReadBlock[]; jump: Jump | undefined; scroller: Scroller | undefined; settled: () => void }) {
+function DocumentBody({ blocks, onReady, ...to }: { blocks: readonly ReadBlock[]; onReady?: () => void; jump: Jump | undefined; scroller: Scroller | undefined; settled: () => void }) {
   const { scheme, t } = useContext(ReaderContext)!;
   const [shown, setShown] = useState(Math.min(blocks.length, FIRST_BATCH));
   useEffect(() => {
@@ -227,6 +233,10 @@ function DocumentBody({ blocks, ...to }: { blocks: readonly ReadBlock[]; jump: J
     const frame = requestAnimationFrame(() => setShown((count) => Math.min(blocks.length, count + NEXT_BATCH)));
     return () => cancelAnimationFrame(frame);
   }, [shown, blocks.length]);
+  const whole = shown >= blocks.length;
+  useEffect(() => {
+    if (whole) onReady?.();
+  }, [whole, onReady]);
   if (!blocks.length) {
     return <Text style={[typeStyle(typography.stateMessage), { color: colors.labelTertiary[scheme] }]}>{t("documentReader.empty")}</Text>;
   }

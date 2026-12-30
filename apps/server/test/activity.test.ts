@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { mobileCommandResultsSchema, type ButtonConfigInput, type DatabaseData, type DatabaseProperty } from "@nibloft/shared";
+import { mobileCommandResultsSchema, mobileRowActivitySchema, type ButtonConfigInput, type DatabaseData, type DatabaseProperty } from "@nibloft/shared";
 import type { ActivityFilter, ActivityPage } from "@nibloft/shared/activity";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -40,8 +40,12 @@ const edit = async (row: string, values: Record<string, unknown>, by = boris, id
 const raw = () => app.db.$client;
 const options = (...names: string[]) => ({ options: names.map((name) => ({ id: name.toLowerCase(), name })) });
 
-const activity = async (row: string, { by = boris, filter, cursor }: { by?: Client; filter?: ActivityFilter; cursor?: string } = {}) =>
-  ok<ActivityPage>(await by.get(`/api/pages/${row}/activity?${new URLSearchParams({ ...(filter && { filter }), ...(cursor && { cursor }) }).toString()}`));
+const activity = async (row: string, { by = boris, filter, cursor }: { by?: Client; filter?: ActivityFilter; cursor?: string } = {}) => {
+  const page = ok<ActivityPage>(await by.get(`/api/pages/${row}/activity?${new URLSearchParams({ ...(filter && { filter }), ...(cursor && { cursor }) }).toString()}`));
+  // An iPad knows everything that is told here.
+  expect(mobileRowActivitySchema.parse(page)).toEqual(page);
+  return page;
+};
 /** What `write` added to the list of a row, newest first. */
 async function added(row: string, write: () => unknown, by?: Client) {
   const before = new Set((await activity(row, { by })).entries.map(({ id }) => id));
@@ -381,6 +385,59 @@ describe("a visitor", () => {
     expect(shown.body).not.toMatch(/activity|earlier note/);
     expect((await visitor.get(`/api/pages/${row}/activity`)).statusCode).toBe(401);
     expect((await visitor.get(`/api/public/${link.token}/pages/${row}/activity`)).statusCode).toBe(404);
+  });
+});
+
+describe("an iPad", () => {
+  it("gets the list the browser of the same person gets, with the same filters and pages, and says that it can", async () => {
+    const row = await add("A");
+    ok(await ada.post(`/api/pages/${row}/comments`, { body: "Looks good" }));
+    for (let i = 0; i < 55; i++) await edit(row, { [column.estimate]: i });
+    const anon = new Client(app);
+    const viewer = await inviteUser(app, boris, { name: "Vera", email: "vera@example.test", password: "vera-passphrase" });
+    ok(await boris.put(`/api/pages/${items}/shares`, { userId: await viewer.id(), role: "viewer" }));
+    const guest = await inviteUser(app, boris, { name: "Gil", email: "gil@example.test", password: "gil-passphrase" });
+    ok(await boris.put(`/api/pages/${row}/shares`, { userId: await guest.id(), role: "viewer" }));
+    const stranger = await inviteUser(app, boris, { name: "Sam", email: "sam@example.test", password: "sam-passphrase" });
+    const other = await add("B");
+    const gone = await add("C");
+    ok(await boris.delete(`/api/pages/${gone}`));
+
+    for (const [by, reads] of [
+      [boris, [row, other]],
+      [viewer, [row, other]],
+      [guest, [row]],
+      [stranger, []],
+    ] as const) {
+      const headers = bearer((await signInDevice(anon, by)).access_token);
+      const on = (path: string) => anon.request("GET", path, undefined, headers);
+      for (const id of [row, other, gone, items, randomUUID()]) {
+        const first = await on(`/api/pages/${id}/activity`);
+        expect(first.statusCode).toBe(reads.some((one) => one === id) ? 200 : 404);
+        expect(first.body).toBe((await by.get(`/api/pages/${id}/activity`)).body);
+        if (first.statusCode !== 200 || id !== row) continue;
+        const { entries, next } = ok<ActivityPage>(first);
+        expect([entries.length, typeof next]).toEqual([50, "string"]);
+        for (const query of [`?cursor=${next}`, "?filter=changes", "?filter=comments"])
+          expect((await on(`/api/pages/${id}/activity${query}`)).body).toBe((await by.get(`/api/pages/${id}/activity${query}`)).body);
+      }
+    }
+    expect(ok(await anon.get("/api/mobile/discovery")).operations.database.activity).toBe(true);
+  });
+
+  it("asks at most 120 times a minute", async () => {
+    const row = await add("A");
+    const anon = new Client(app);
+    const headers = bearer((await signInDevice(anon, boris)).access_token);
+    vi.useFakeTimers({ toFake: ["Date"], now: Math.ceil(Date.now() / 60_000) * 60_000 });
+    try {
+      const statuses: number[] = [];
+      for (let i = 0; i < 121; i++) statuses.push((await anon.request("GET", `/api/pages/${row}/activity`, undefined, headers)).statusCode);
+      expect([new Set(statuses.slice(0, 120)), statuses[120]]).toEqual([new Set([200]), 429]);
+      expect((await boris.get(`/api/pages/${row}/activity`)).statusCode).toBe(200);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

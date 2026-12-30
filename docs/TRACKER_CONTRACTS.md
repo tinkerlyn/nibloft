@@ -557,7 +557,7 @@ columns nor tabs yet (C6.4): it lists the sections of the side column after thos
 section where it stands. What the web set there goes back unchanged with whatever is changed on the iPad. A section moved there takes
 the tab and column of the place it is moved to.
 
-**Filled in by** C3.1 (table, route, frame, command), C3.2 (`properties`, conditions), C6.1 (the page on the iPad), C6.2 (header, tabs, columns and comments there), C6.3 (the editor there), C4.2 (header, side column), C4.3 (tabs,
+**Filled in by** C3.1 (table, route, frame, command), C3.2 (`properties`, conditions), C6.1 (the page on the iPad), C6.2 (header, tabs, columns, comments and activity there), C6.3 (the editor there), C4.2 (header, side column), C4.3 (tabs,
 sections), C5 (several layouts, `view`), C7 (pages outside databases: a space as a second kind of owner).
 
 ## Row keys
@@ -825,7 +825,7 @@ relation the other database. `by` (since C9.2) says that the cell changed with i
   anybody as it is.
 
 **The activity list** (C9.2): `GET /api/pages/:id/activity?filter=all|changes|comments&cursor=…` gives 50 entries of a row, newest
-first, for the browser and API tokens. It isn't open to devices yet: C6.2 opens it as it is.
+first, for the browser, API tokens and, since C6.2, devices (discovery flag `database.activity`), which get what the browser gets.
 
 - *From three places*, merged by time: the change record, the comments (one entry each, with the beginning of the text), and
   the versions of the page's text (one entry per person, hour and token, a restored version its own).
@@ -1008,7 +1008,9 @@ Where a name is held back, the entry says that the column changed and nothing el
 `eventForPerson` is stricter, and leaves both out for everybody.
 
 **iPad.** Gets neither. Its commands are recorded like changes on the web, with the source `ipad`. It loads the
-activity list online.
+activity list online, when the section comes into sight, and keeps the entries it was sent (`database_row_activity`) for the
+time without a connection: the plain list, without a filter. They go with the row's copy, and as soon as the server answers that the
+row can't be read.
 
 **In use:** the change record, since C9.1, and for every way of writing rows since C9.4 (the table above):
 `row-changes.ts` (writing, the net), `row-change-log.ts` (reading, old lines), `change-context.ts` (who and by what) on the

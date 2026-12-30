@@ -24,6 +24,7 @@ const sameAnswer = new Set([
   "PUT /api/databases/:id/structure",
   "GET /api/items/by-key/:key",
   "GET /api/pages/:id/links",
+  "GET /api/pages/:id/activity",
 ]);
 let app: FastifyInstance;
 
@@ -35,8 +36,8 @@ afterEach(async () => {
 it("matches the route inventory to the registry and records each online policy", async () => {
   app = await makeApp();
   await app.ready();
-  expect(contentInventory).toHaveLength(33);
-  expect(admittedContent.size).toBe(28);
+  expect(contentInventory).toHaveLength(34);
+  expect(admittedContent.size).toBe(29);
   expect(contentInventory.filter(({ deviceBehavior }) => deviceBehavior !== "—").map(({ browser }) => browser)).toEqual([
     "POST /api/databases/:id/rows",
     "GET /api/databases/:id/export",

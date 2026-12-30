@@ -1,24 +1,36 @@
 import { act } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { DiscussionPanel } from "../../src/discussion/DiscussionPanel";
+import { askForThread } from "../../src/discussion/asked";
 import { tIn } from "../../src/reuse/i18n";
 import { nativeRoot, type Element } from "../database/native-tree";
 
-const ui = vi.hoisted(() => ({ engine: undefined as unknown, passage: vi.fn(), focus: vi.fn(), online: true }));
+const ui = vi.hoisted(() => ({ engine: undefined as unknown, passage: vi.fn(), focus: vi.fn(), scrollToIndex: vi.fn(), online: true }));
 vi.mock("react", async () => {
   const { createRequire } = await import("node:module");
   return createRequire(new URL("../../../web/package.json", import.meta.url))("react");
 });
 vi.mock("react-native", async () => {
   const { native } = await import("../database/native-tree");
-  const { useImperativeHandle } = await import("react");
+  const { Fragment, useImperativeHandle } = await import("react");
+  const List = native("FlatList");
   const Input = native("Input");
   return {
     AccessibilityInfo: { announceForAccessibility: vi.fn(), isReduceMotionEnabled: async () => true, addEventListener: () => ({ remove() {} }) },
     ActionSheetIOS: {},
     Alert: { alert: vi.fn() },
     Animated: { View: native("View"), Value: class {}, loop: () => ({ start() {}, stop() {} }), sequence: vi.fn(), timing: vi.fn() },
-    FlatList: native("FlatList"),
+    FlatList: ({ ref, ListHeaderComponent, data, renderItem, keyExtractor }: any) => {
+      useImperativeHandle(ref, () => ({ scrollToIndex: ui.scrollToIndex, scrollToOffset: vi.fn() }));
+      return (
+        <List>
+          {ListHeaderComponent}
+          {data.map((item: unknown) => (
+            <Fragment key={keyExtractor(item)}>{renderItem({ item })}</Fragment>
+          ))}
+        </List>
+      );
+    },
     Keyboard: { dismiss: vi.fn(), addListener: () => ({ remove() {} }) },
     Pressable: native("Pressable"),
     StyleSheet: { create: (rules: unknown) => rules, hairlineWidth: 0.5 },
@@ -76,7 +88,7 @@ afterEach(async () => {
   vi.clearAllMocks();
   ui.online = true;
 });
-async function mount({ canComment = true, online = true } = {}) {
+async function mount({ canComment = true, online = true, inline = true, more = [] as object[] } = {}) {
   ui.online = online;
   const queue = vi.fn(async () => "id");
   ui.engine = {
@@ -85,7 +97,7 @@ async function mount({ canComment = true, online = true } = {}) {
       status: "ready",
       canComment,
       entries: [],
-      threads: [thread("roof", { anchor: { start: "START", end: "END" }, quote: "the roof" }), thread("page")],
+      threads: [thread("roof", { anchor: { start: "START", end: "END" }, quote: "the roof" }), thread("page"), ...more],
     }),
     subscribeDiscussion: () => () => {},
     subscribeStatus: () => () => {},
@@ -98,7 +110,7 @@ async function mount({ canComment = true, online = true } = {}) {
   cleanup.push(tree.unmount);
   const all = () => tree.container.all();
   const show = async () => {
-    await tree.render(<DiscussionPanel account={identity} pageId="item" inline onWriting={onWriting} />);
+    await tree.render(<DiscussionPanel account={identity} pageId="item" inline={inline} onWriting={onWriting} />);
     await vi.waitFor(() => act(async () => expect(all().some(({ text }) => text === "About roof")).toBe(true)));
   };
   await show();
@@ -155,4 +167,27 @@ it("has a half-written new comment open again when its tab is back", async () =>
   expect(f.input()!.props.value).toBe("Half a");
   // It waits to be touched: no keyboard comes up unasked.
   expect(ui.focus).not.toHaveBeenCalled();
+});
+
+it("beside the page goes to a comment that was asked for on the page, also to a resolved one, and can answer it", async () => {
+  const f = await mount({ inline: false, more: [thread("done", { resolvedAt: "2026-12-11T10:00:00Z" })] });
+  const shown = () => f.all().filter(({ text, kind }) => kind === "Text" && text.startsWith("About")).map(({ text }) => text);
+  expect(shown()).toEqual(["About roof", "About page"]);
+  await act(async () => askForThread("item", "page"));
+  expect(ui.scrollToIndex).toHaveBeenLastCalledWith({ index: 1, viewPosition: 0 });
+  await act(async () => f.input()!.props.onChangeText("Half an answer"));
+  await act(async () => askForThread("item", "done"));
+  expect(shown()).toEqual(["About roof", "About page", "About done"]);
+  expect(ui.scrollToIndex).toHaveBeenLastCalledWith({ index: 2, viewPosition: 0 });
+  expect(f.input()!.props.value).toBe("");
+  // The same one again, and what was written for it is there.
+  await act(async () => askForThread("item", "page"));
+  expect(ui.scrollToIndex).toHaveBeenCalledTimes(3);
+  expect(f.input()!.props.value).toBe("Half an answer");
+});
+
+it("beside the page goes there when it is only opened by that", async () => {
+  askForThread("item", "page");
+  await mount({ inline: false });
+  await vi.waitFor(() => expect(ui.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ index: 1, viewPosition: 0 }));
 });

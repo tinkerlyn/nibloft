@@ -12,6 +12,7 @@ import { databaseCopyMigration } from "../../../src/database/model/copyState";
 import { rowKeysMigration } from "../../../src/database/model/rowKeys";
 import { sectionFoldsMigration } from "../../../src/database/presentation/folds";
 import { lastTabMigration } from "../../../src/database/presentation/lastTab";
+import { rowActivityMigration } from "../../../src/database/model/rowActivityStore";
 import { relatedGroupsMigration } from "../../../src/database/model/relatedGroupsStore";
 import { replicaMigrations } from "../../../src/storage/migrations";
 import { page } from "../../downloads/fixtures";
@@ -38,8 +39,8 @@ const columns = async (replica: Replica, table: string) =>
 const newest = replicaMigrations.slice(0, replicaMigrations.indexOf(documentRecordMigration));
 
 describe("migration 608, the records of editor rows", () => {
-  it("comes after every migration of the build before it, and only the search's 403 and the database's 506 to 510 after it", () => {
-    expect(replicaMigrations.slice(newest.length)).toEqual([documentRecordMigration, searchLinkTitlesMigration, databaseCopyMigration, rowKeysMigration, sectionFoldsMigration, relatedGroupsMigration, lastTabMigration]);
+  it("comes after every migration of the build before it, and only the search's 403 and the database's 506 to 511 after it", () => {
+    expect(replicaMigrations.slice(newest.length)).toEqual([documentRecordMigration, searchLinkTitlesMigration, databaseCopyMigration, rowKeysMigration, sectionFoldsMigration, relatedGroupsMigration, lastTabMigration, rowActivityMigration]);
   });
 
   it("keeps every row of a replica of build 11, a sent draft, an unsent one and recovery text, and each has no record", async () => {

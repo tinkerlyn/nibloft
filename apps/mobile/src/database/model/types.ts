@@ -1,3 +1,4 @@
+import type { ActivityFilter, ActivityPage } from "../../reuse/activity";
 import type { MobileCommandTarget } from "../../reuse/contracts";
 import type { FilterKind, MobileDatabaseGroups, MobileDatabaseMembership, MobileDatabasePeople, MobileDatabaseRows, PropertyType } from "../../reuse/database";
 import type { PresentationDocument, PresentationPreview } from "../../reuse/presentation";
@@ -61,6 +62,9 @@ export type DatabaseTransport = {
   /** The server advertises `operations.database.groups`: the rows of a related database a board has columns for. */
   supportsGroups?(): boolean;
   groups?(ask: { databaseId: string; property: string; viewId: string; cursor?: string }, session: string, signal?: AbortSignal): Promise<MobileDatabaseGroups>;
+  /** The server advertises `operations.database.activity`: who changed what in a row, as the browser of the same person gets it. */
+  supportsActivity?(): boolean;
+  activity?(ask: { rowId: string; filter: ActivityFilter; cursor: string | null }, session: string, signal?: AbortSignal): Promise<ActivityPage>;
   /** The server advertises `operations.commands.rowPlace`: `row.setCells` takes a row's place in the manual order. */
   supportsRowPlace?(): boolean;
   /** The server advertises `operations.commands.linkChanges`: a relation cell can be written as the links to add and to remove. */

@@ -1,11 +1,13 @@
 import { z } from "zod";
-import type { CellValue, DatabaseProperty, DatabaseRow, DatabaseViewInfo, RelatedRow } from "./databases.js";
+import type { ActivityPage } from "./activity.js";
+import { OPTION_COLORS, PROPERTY_TYPES, STATUS_GROUPS, type CellValue, type DatabaseProperty, type DatabaseRow, type DatabaseViewInfo, type RelatedRow } from "./databases.js";
 import type { EvaluationInput, EvaluationRelatedDatabase, EvaluationRow } from "./database-evaluation.js";
 import type { Locale } from "./i18n/index.js";
 import type { PageRole } from "./pages.js";
 import { mobileCatalogClockSchema } from "./mobile-catalog.js";
 import type { PresentationState } from "./presentation.js";
 import { FOUND_ROWS } from "./relation-filter.js";
+import { CHANGE_EXECUTORS, CHANGE_SOURCES, ROW_CHANGE_KINDS } from "./row-events.js";
 
 export const MOBILE_DATABASE_MAX_LIMIT = 500;
 export const mobileDatabaseCursorSchema = z.strictObject({
@@ -68,6 +70,61 @@ export const mobileDatabaseGroupsSchema = z.object({
   writable: z.boolean(),
 });
 export type MobileDatabaseGroups = z.infer<typeof mobileDatabaseGroupsSchema>;
+
+/**
+ * The activity of a row, as `GET /api/pages/:id/activity` answers a browser and a device alike. A device reads the answer
+ * with this, so that what it keeps and draws is of a kind it knows. A kind or a way that is new to it fails the answer: an entry
+ * left out would say that nothing happened.
+ */
+const activityValueSchema = z.union([
+  z.object({ type: z.literal("text"), text: z.string() }),
+  z.object({ type: z.literal("number"), number: z.number() }),
+  z.object({ type: z.literal("date"), start: z.string(), end: z.string().nullable() }),
+  z.object({ type: z.literal("checkbox"), checked: z.boolean() }),
+  z.object({ type: z.literal("option"), option: z.object({ name: z.string(), color: z.enum(OPTION_COLORS), group: z.enum(STATUS_GROUPS).optional() }) }),
+  z.object({ type: z.literal("person"), name: z.string().nullable() }),
+  z.object({ type: z.literal("file"), name: z.string() }),
+  z.object({ type: z.literal("row"), id: groupId, title: z.string(), icon: z.string().nullable(), pageType: z.string().nullable(), key: z.string().nullable() }),
+  z.object({ type: z.literal("row"), id: z.null() }),
+]);
+const activityValues = z.array(activityValueSchema);
+const activityMore = z.number().int().nonnegative();
+const activityBase = {
+  id: groupId,
+  at: z.iso.datetime(),
+  person: z.object({ id: z.string(), name: z.string(), avatarUrl: z.string().nullable() }).nullable(),
+};
+export const mobileRowActivitySchema = z.object({
+  entries: z.array(
+    z.discriminatedUnion("type", [
+      z.object({
+        ...activityBase,
+        type: z.literal("change"),
+        kind: z.enum(ROW_CHANGE_KINDS),
+        source: z.enum(CHANGE_SOURCES),
+        via: z.object({ type: z.enum(CHANGE_EXECUTORS), name: z.string().nullable() }).nullable(),
+        cells: z.array(
+          z.object({
+            propertyId: z.string().nullable(),
+            name: z.string(),
+            type: z.enum(PROPERTY_TYPES).nullable(),
+            format: z.object({ decimals: z.number().optional(), currency: z.string().optional() }).optional(),
+            change: z.discriminatedUnion("type", [
+              z.object({ type: z.literal("value"), before: activityValues, after: activityValues }),
+              z.object({ type: z.literal("list"), removed: activityValues, added: activityValues, moreRemoved: activityMore, moreAdded: activityMore }),
+              z.object({ type: z.literal("some") }),
+            ]),
+            column: z.enum(["deleted", "type", "option"]).optional(),
+          }),
+        ),
+      }),
+      z.object({ ...activityBase, type: z.literal("comment"), threadId: groupId, reply: z.boolean(), text: z.string() }),
+      z.object({ ...activityBase, type: z.literal("text"), agent: z.string().nullable(), restored: z.boolean() }),
+    ]),
+  ),
+  next: z.string().min(1).max(500).nullable(),
+  unrecorded: z.boolean(),
+}) satisfies z.ZodType<ActivityPage>;
 
 /**
  * Saved-view membership (archive issue 246): which rows a saved view of a database or linked placement shows the

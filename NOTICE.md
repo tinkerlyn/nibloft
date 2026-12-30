@@ -257,3 +257,5 @@ Newest last. Keep this list up to date with each significant change.
   pasting, look at them, download, rename and delete them. Files can no longer be uploaded to a locked page.
 - 2026-12-30: in the iPad app, a database can be used as a task list too: which columns are the status, the person responsible and
   the due date is chosen in the database's menu, also without a connection, and all three change together or not at all.
+- 2026-12-30: in the iPad app, the page of a database's row shows its activity too, with the same entries as on the web. The
+  entries loaded last can be read offline.

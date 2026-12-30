@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DatabaseRowPage } from "../../src/database/DatabaseRowPage";
 import type { DocumentControl } from "../../src/document/edit/DocumentEditor";
 import { showPassage } from "../../src/document/passages";
+import type { DatabaseTransport } from "../../src/database/model";
+import type { ActivityEntry, ActivityPage } from "../../src/reuse/activity";
 import type { CellValue, DatabaseProperty, MobileDatabaseFrame } from "../../src/reuse/database";
 import { tIn } from "../../src/reuse/i18n";
 import { presentationDocumentSchema, type PresentationDocument } from "../../src/reuse/presentation";
@@ -17,6 +19,8 @@ const ui = vi.hoisted(() => ({
   scrollTo: vi.fn(),
   editable: true,
   width: 1194,
+  /** Where a view stands in the window, for those that ask: all of them in sight else. */
+  y: undefined as ((props: { style?: unknown; onLayout?: unknown }) => number) | undefined,
   /** What the text is told, and what it says of itself. */
   text: { log: [] as string[], typing: false, mounted: 0, onTyping: undefined as ((typing: boolean) => void) | undefined },
 }));
@@ -32,6 +36,7 @@ vi.mock("react-native", async () => {
   return {
     Alert: { alert: vi.fn() },
     ActivityIndicator: native("ActivityIndicator"),
+    AccessibilityInfo: { sendAccessibilityEvent: vi.fn() },
     AppState: { addEventListener: () => ({ remove() {} }) },
     Image: native("Image"),
     Keyboard: { dismiss() {}, addListener: () => ({ remove() {} }) },
@@ -46,7 +51,9 @@ vi.mock("react-native", async () => {
     TextInput: { State: { currentlyFocusedInput: () => null } },
     useWindowDimensions: () => ({ width: ui.width, fontScale: 1 }),
     View: ({ ref, ...props }: { ref?: Ref<unknown> }) => {
-      useImperativeHandle(ref, () => ({ measureInWindow: (done: (...at: number[]) => void) => done(0, 0, ui.width, 800) }));
+      useImperativeHandle(ref, () => ({
+        measureInWindow: (done: (...at: number[]) => void) => done(0, ui.y?.(props) ?? 0, ui.width, 800),
+      }));
       return <Plain {...props} />;
     },
   };
@@ -55,7 +62,10 @@ vi.mock("../../modules/shell", async () => {
   const { native } = await import("./native-tree");
   return { NativeShellSymbol: native("Symbol"), NativeDiscussionViewport: native("Viewport") };
 });
-vi.mock("../../modules/popover", async () => ({ NativeMenuButton: (await import("./native-tree")).native("Menu") }));
+vi.mock("../../modules/popover", async () => {
+  const { native } = await import("./native-tree");
+  return { NativeMenuButton: native("Menu"), NativeSegmented: native("Segmented") };
+});
 vi.mock("../../src/discussion/DiscussionPanel", async () => ({ DiscussionPanel: (await import("./native-tree")).native("Discussion") }));
 vi.mock("../../src/database/page/BacklinksSection", async () => ({ BacklinksSection: (await import("./native-tree")).native("Backlinks") }));
 vi.mock("../../src/database/page/ItemCover", async () => ({ ItemCover: (await import("./native-tree")).native("Cover") }));
@@ -112,7 +122,7 @@ vi.mock("../../src/database/cells", async () => {
 const identity = { issuer: "https://example.test", instanceId: "a".repeat(32), userId: "owner" };
 const cleanup: (() => Promise<unknown>)[] = [];
 beforeEach(() => {
-  Object.assign(ui, { editable: true, width: 1194 });
+  Object.assign(ui, { editable: true, width: 1194, y: undefined });
   Object.assign(ui.text, { log: [], typing: false, mounted: 0 });
   ui.scrollTo.mockClear();
   // The page scrolls to the text in the next frame.
@@ -148,8 +158,11 @@ const talk = tab("talk", "", [plain("comments")]);
 const more = tab("more", "Details", [plain("backlinks"), plain("links")]);
 const three = arrangement([work, talk, more]);
 
-type Options = { role?: "full" | "editor" | "viewer"; version?: number | null; single?: boolean; pageType?: string; properties?: DatabaseProperty[] };
-async function mount(document: PresentationDocument | null, { role = "full", version = 1, single = false, pageType = "document", properties = columns }: Options = {}) {
+type Options = {
+  /** What the server says of the activity of the row, each time it is asked. */
+  activity?: (ask: { filter: string; cursor: string | null }) => ActivityPage;
+  role?: "full" | "editor" | "viewer"; version?: number | null; single?: boolean; pageType?: string; properties?: DatabaseProperty[] };
+async function mount(document: PresentationDocument | null, { role = "full", version = 1, single = false, pageType = "document", properties = columns, activity }: Options = {}) {
   const item = (id: string, after: string | null) => {
     const frame = row(id, after, { kind: "bug", budget: 5, steps: "Open it" } as Record<string, CellValue>);
     return { ...frame, row: { ...frame.row, pageType, icon: "🏠", cover: "gradient:ocean" } };
@@ -158,7 +171,16 @@ async function mount(document: PresentationDocument | null, { role = "full", ver
   const catalog = single
     ? [{ ...page("one"), kind: "row" as const, parentId: selection.databaseId, pageType, role }]
     : [{ ...page(selection.databaseId), kind: "database" as const, role }];
-  const d = await device(projection.transport, undefined, { catalog });
+  const asked: string[] = [];
+  const transport: DatabaseTransport = {
+    ...projection.transport,
+    supportsActivity: () => !!activity,
+    activity: async (ask) => {
+      asked.push(ask.filter);
+      return activity!(ask);
+    },
+  };
+  const d = await device(transport, undefined, { catalog });
   cleanup.push(d.close);
   const scope = single ? { ...selection, rowId: "one" } : selection;
   expect(await follow(d.model, scope)).toBe("current");
@@ -181,6 +203,7 @@ async function mount(document: PresentationDocument | null, { role = "full", ver
     );
   return {
     ...d,
+    asked,
     tree,
     all,
     until,
@@ -493,4 +516,121 @@ it("gives a canvas the page below what is on its tab, and the whole page to the 
   await f.choose("Details");
   expect(f.scroll().props.style).not.toHaveProperty("maxHeight");
   expect(visible.at(-1)).toBe(false);
+});
+
+describe("the activity", () => {
+  const entry = (id: string, more: Partial<ActivityEntry> = {}) =>
+    ({
+      id,
+      at: "2026-12-01T10:42:00.000Z",
+      person: { id: "ada", name: "Ada Lind", avatarUrl: null },
+      type: "change",
+      kind: "row.changed",
+      source: "web",
+      via: null,
+      cells: [{ propertyId: "budget", name: `Budget ${id}`, type: "number", change: { type: "some" } }],
+      ...more,
+    }) as ActivityEntry;
+  const several = (count: number) => Array.from({ length: count }, (_, at) => entry(String(count - at)));
+  const answer = (entries: ActivityEntry[], next: string | null = null) => ({ entries, next, unrecorded: !next });
+  const alone = arrangement([work, tab("past", "Past", [plain("activity")])]);
+  const lines = (f: Awaited<ReturnType<typeof mount>>) => f.all().flatMap(({ kind, text }) => (kind === "Text" && /^Ada Lind changed Budget \S+ ·/.test(text) ? [/Budget (\S+)/.exec(text)![1]!] : []));
+  const press = (f: Awaited<ReturnType<typeof mount>>, label: string) =>
+    act(async () => f.all().find(({ props }) => props.accessibilityLabel === label && props.onPress)!.props.onPress());
+
+  it("alone on a tab is offered, and asked for when that is opened: all of it, with its filter and older ones", async () => {
+    const f = await mount(alone, { activity: ({ filter, cursor }) => (filter === "comments" ? answer([]) : cursor ? answer([entry("old")]) : answer(several(8), "next")) });
+    await f.show("one", { online: true });
+    expect(f.tabs()).toEqual(["[Work]", "Past"]);
+    expect(f.asked).toEqual([]);
+    await f.choose("Past");
+    await f.until(() => expect(lines(f)).toEqual(["8", "7", "6", "5", "4", "3", "2", "1"]));
+    expect(f.asked).toEqual(["all"]);
+    await press(f, t("itemActivity.showOlder"));
+    await f.until(() => expect(lines(f).at(-1)).toBe("old"));
+    expect(f.all().some(({ text }) => text === t("itemActivity.unrecorded"))).toBe(true);
+    const filter = f.all().find(({ kind }) => kind === "Segmented")!;
+    expect(JSON.parse(filter.props.items).map(({ title }: { title: string }) => title)).toEqual(["All", "Changes", "Comments"]);
+    await act(async () => filter.props.onSelect({ nativeEvent: { id: "comments" } }));
+    await f.until(() => expect(f.all().some(({ text }) => text === t("itemActivity.emptyComments"))).toBe(true));
+  });
+
+  it("isn't offered by a server that can't tell", async () => {
+    const f = await mount(alone);
+    await f.show("one", { online: true });
+    expect(f.tabs()).toEqual([]);
+  });
+
+  it("with the text starts folded, then with the newest five, and nothing is asked before it is unfolded", async () => {
+    const f = await mount(arrangement([tab("one", "", [plain("text"), plain("activity")])]), { activity: () => answer(several(8)) });
+    await f.show("one", { online: true });
+    const heading = () => f.all().find(({ props }) => props.accessibilityRole === "header" && props.accessibilityLabel === "Activity")!;
+    expect(heading().props.accessibilityState).toEqual({ expanded: false });
+    expect(f.asked).toEqual([]);
+    await act(async () => heading().props.onPress());
+    await f.until(() => expect(lines(f)).toEqual(["8", "7", "6", "5", "4"]));
+    expect(f.kinds("Segmented")).toEqual([]);
+    await press(f, t("itemActivity.showMore"));
+    expect(lines(f)).toHaveLength(8);
+    expect(f.kinds("Segmented")).toEqual(["Segmented"]);
+  });
+
+  it("under a text that is read is asked for when that text is there and the page is scrolled near it", async () => {
+    ui.editable = false;
+    let y = 3000;
+    ui.y = ({ onLayout, style }) => (onLayout && (style as { minHeight?: number })?.minHeight === 1 ? y : 0);
+    const f = await mount(arrangement([tab("one", "", [plain("text"), plain("activity")])]), { activity: () => answer(several(2)) });
+    await f.show("one", { online: true });
+    y = 300;
+    await f.scrolled(10);
+    // It stands there only because the text is still short.
+    expect(f.asked).toEqual([]);
+    y = 1500;
+    await act(async () => f.reader()!.props.onReady());
+    await f.scrolled(20);
+    expect(f.asked).toEqual([]);
+    y = 990;
+    await f.scrolled(500);
+    await f.until(() => expect(lines(f)).toEqual(["2", "1"]));
+    expect(f.asked).toEqual(["all"]);
+  });
+
+  it("without a connection is what was loaded last, and says that it may be old; before that, that it needs one", async () => {
+    const f = await mount(alone, { activity: () => answer(several(3), "next") });
+    await f.show("one", { online: false });
+    await f.choose("Past");
+    await f.until(() => expect(f.all().some(({ text }) => text === t("mobileActivity.needsConnection"))).toBe(true));
+    await f.show("one", { online: true });
+    await f.until(() => expect(lines(f)).toEqual(["3", "2", "1"]));
+    const old = () => f.all().find(({ kind, text }) => kind === "Text" && text.endsWith("This may be out of date."))?.text;
+    expect(old()).toBeUndefined();
+    await f.tree.render(null);
+    await f.show("one", { online: false });
+    await f.until(() => expect(lines(f)).toEqual(["3", "2", "1"]));
+    expect(old()).toMatch(/^As of \d+ \w+|^As of \w+ \d+/);
+    expect(f.asked).toEqual(["all"]);
+    expect(f.all().some(({ text }) => text === t("itemActivity.showOlder"))).toBe(false);
+    expect(f.all().some(({ text }) => text === t("mobileActivity.olderNeedsConnection"))).toBe(true);
+  });
+
+  it("opens the items it names and the comments it tells of", async () => {
+    const item = { type: "row" as const, id: "other", title: "Other", icon: null, pageType: "document", key: "WEB-2" };
+    const comment = entry("c", { type: "comment", threadId: "thread", reply: false, text: "Looks good" } as Partial<ActivityEntry>);
+    const relation = property("project", "relation", "Project", { databaseId: "projects" });
+    const linked = (propertyId: string | null, id: string) =>
+      entry("l" + id, { cells: [{ propertyId, name: "Project", type: "relation", change: { type: "list", removed: [], added: [{ ...item, id }], moreRemoved: 0, moreAdded: 0 } }] } as Partial<ActivityEntry>);
+    const f = await mount(alone, { properties: [...columns, relation], activity: () => answer([comment, linked("project", "other"), linked(null, "two"), linked(null, "unknown")]) });
+    const openPage = vi.fn();
+    const openComments = vi.fn();
+    await f.show("one", { online: true, openPage, openComments });
+    await f.choose("Past");
+    await f.until(() => expect(f.all().filter(({ props }) => props.accessibilityRole === "link")).toHaveLength(3));
+    const links = f.all().filter(({ props }) => props.accessibilityRole === "link");
+    expect(links[0]!.text).toBe("WEB-2 Other");
+    for (const link of links) await act(async () => link.props.onPress());
+    // One is of a column's database, one is known here, and nothing is known of the last.
+    expect(openPage.mock.calls).toEqual([["other", "projects"], ["two", selection.databaseId]]);
+    await press(f, "Looks good");
+    expect(openComments).toHaveBeenCalledOnce();
+  });
 });

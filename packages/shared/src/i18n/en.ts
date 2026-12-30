@@ -4672,6 +4672,11 @@ export const en = {
   // iPad sidebar
   "mobileItem.looking": "Looking for {key}…",
   "mobileItem.notOnDevice": "No item with this key is on this iPad. Connect to look on the server too.",
+  "mobileActivity.asOf": "As of {date}. This may be out of date.",
+  "mobileActivity.failed": "The activity couldn’t be loaded.",
+  "mobileActivity.needsConnection": "The activity shows here once there is a connection.",
+  "mobileActivity.olderNeedsConnection": "Older entries need a connection.",
+  "mobileActivity.showComment": "Show the comment",
   "mobileItem.notHere": "Not on this iPad",
   "mobileItem.notHereHelp": "Nibloft couldn’t look it up on the server. Check the connection and try again.",
   "mobileItem.otherServer": "This link belongs to a server you have no account of on this iPad.",

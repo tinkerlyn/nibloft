@@ -140,7 +140,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
         documents: { snapshot: true, snapshots: true, updates: true, strictUpdates: true, changes: true, links: true, liveRead: true, presence: true, livePath: "/collab?device=1" },
         assets: { ...legacyAssetOperations, fileCellUpload: true },
         annotations: { reconcile: true },
-        database: { projection: true, deltas: true, people: true, membership: true, rowSearch: true, itemKeys: true, groups: true, structure: true },
+        database: { projection: true, deltas: true, people: true, membership: true, rowSearch: true, itemKeys: true, groups: true, structure: true, activity: true },
         surfaces: { read: true, commands: true },
         personal: {
           tasks: true,
