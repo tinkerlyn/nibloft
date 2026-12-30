@@ -94,6 +94,7 @@ const CHANGED: Record<string, string[]> = {
   mobile_database_clock: ["seq"],
   mobile_database_revisions: ["seq"],
   mobile_database_delta_events: [],
+  sqlite_sequence: ["seq"],
 };
 function expectRowsKept(before: Tables, after: Tables) {
   const without = (rows: Row[], columns: string[]) => rows.map((row) => Object.fromEntries(Object.entries(row).filter(([name]) => !columns.includes(name))));
