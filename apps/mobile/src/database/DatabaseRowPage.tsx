@@ -464,7 +464,7 @@ export function DatabaseRowPage(props: Props) {
   );
   const arrangeSheet = arranging && (
     <Suspense fallback={null}>
-      <ArrangeSheet model={model} databaseId={databaseId} online={online} send={send} close={closeArranging} />
+      <ArrangeSheet model={model} databaseId={databaseId} online={online} send={send} close={closeArranging} layoutId={stored?.id} />
     </Suspense>
   );
   const onTouchEnd = document

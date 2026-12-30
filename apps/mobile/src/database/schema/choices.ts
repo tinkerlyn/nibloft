@@ -13,7 +13,8 @@ export function canConfigureProperties(selection: DatabaseSelection, schema: Dat
   return !selection.rowId && !selection.owner && !schema.database?.locked && (schema.role === "editor" || schema.role === "full");
 }
 
-export function* readPropertyChoices(tx: ReadTransaction, state: ProjectionState, schema: DatabaseSchema): Task<SchemaChoices> {
+/** The databases that this person can open, by title. */
+export function* readableDatabases(tx: ReadTransaction): Task<PageFrame[]> {
   const pages = yield* tx.all<{ frame: string }>(
     `SELECT frame FROM sync_frames
        LEFT JOIN database_selections ON database_selections.key = json_array(json_extract(frame, '$.id'), NULL, NULL, NULL)
@@ -21,10 +22,11 @@ export function* readPropertyChoices(tx: ReadTransaction, state: ProjectionState
        AND (COALESCE(database_selections.fence, 0) = 0 OR database_selections.state IS NOT NULL)
        ORDER BY json_extract(frame, '$.title'), sync_frames.key`,
   );
-  const databases = pages.map(({ frame }) => {
-    const page = JSON.parse(frame) as PageFrame;
-    return { id: page.id, title: page.title, twoWay: canWriteProperties(page) };
-  });
+  return pages.map(({ frame }) => JSON.parse(frame) as PageFrame);
+}
+
+export function* readPropertyChoices(tx: ReadTransaction, state: ProjectionState, schema: DatabaseSchema): Task<SchemaChoices> {
+  const databases = (yield* readableDatabases(tx)).map((page) => ({ id: page.id, title: page.title, twoWay: canWriteProperties(page) }));
   const relations: SchemaChoices["relations"] = [];
   for (const property of schema.properties) {
     const databaseId = property.config.databaseId;

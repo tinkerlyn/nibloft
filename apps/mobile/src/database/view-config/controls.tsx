@@ -9,11 +9,25 @@ export const InputValidity = createContext<(id: string, invalid: boolean) => voi
 export type Choice = { id: string; label: string };
 export type OpenPicker = (label: string, value: string, options: readonly Choice[], change: (value: string) => void) => void;
 
-export function Action({ label, press, disabled, selected }: { label: string; press: () => void; disabled?: boolean; selected?: boolean }) {
+/** `spoken`: what is read out in place of the label, where several with the same one stand on a page. */
+export function Action({
+  label,
+  spoken,
+  press,
+  disabled,
+  selected,
+}: {
+  label: string;
+  spoken?: string;
+  press: () => void;
+  disabled?: boolean;
+  selected?: boolean;
+}) {
   const { scheme } = useAccountPresentation();
   return (
     <Pressable
       accessibilityRole={selected === undefined ? "button" : "radio"}
+      accessibilityLabel={spoken}
       accessibilityState={selected === undefined ? { disabled } : { disabled, checked: selected }}
       disabled={disabled}
       onPress={press}

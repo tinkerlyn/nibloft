@@ -1,6 +1,9 @@
 export {
   PRESENTATION_MAX_BYTES,
+  PRESENTATION_MAX_LAYOUTS,
+  PRESENTATION_MAX_PINNED,
   PRESENTATION_MAX_SECTIONS,
+  PRESENTATION_MAX_TABS,
   presentationDocumentSchema,
   PROPERTY_SHOW,
 } from "@nibloft/shared/presentation";

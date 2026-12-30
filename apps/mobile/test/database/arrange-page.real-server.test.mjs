@@ -6,13 +6,18 @@ import { itemContents, itemLayout, openTab } from "../../src/database/page/conte
 import { rowSections } from "../../src/database/rowSections";
 import { queueDiscussion } from "../../src/discussion/model";
 import {
+  addLayout,
   addSection,
   addSingle,
   addTab,
+  addView,
   arrangedSections,
   arrangedTabs,
   deleteSection,
+  deleteTab,
   headerOf,
+  inLayout,
+  limitLayout,
   limitProperty,
   limitSection,
   moveProperty,
@@ -23,6 +28,7 @@ import {
   renameTab,
   resolveLayout,
   setHeader,
+  setWithin,
   startDocument,
   stepProperty,
 } from "../../src/reuse/presentation";
@@ -163,7 +169,7 @@ it.each(["mine", "theirs"])("keeps both versions when somebody saved in between,
   expect(await device.replica.read("SELECT 1 FROM sync_outbox")).toEqual([]);
 });
 
-/** The header, the tabs, the side column and the places of the links, the text and the comments, which only the web's editor changes. */
+/** With a header, two tabs, a side column, and the links, the text and the comments in other places than on the standard page. */
 const arrangedOnTheWeb = async (f) => {
   const { properties } = await f.read();
   let document = startDocument(properties, f.newId);
@@ -190,7 +196,7 @@ const arrangedOnTheWeb = async (f) => {
   await f.refresh();
   return { properties, document, main, side };
 };
-/** Everything of a layout that the iPad's editor doesn't show. */
+/** The header, and what stands where. */
 const kept = ({ layouts: [{ header, tabs }] }) => [
   header,
   tabs.map(({ id, name, main, side }) => [id, name, main.map(({ id }) => id), side.map(({ id }) => id)]),
@@ -238,6 +244,171 @@ it("keeps them too when mine is chosen over somebody else's, without a property 
   const [header, columns] = kept(document);
   expect(kept(saved)).toEqual([{ ...header, pinned: [project] }, columns]);
   expect(JSON.stringify(saved)).not.toContain(note);
+});
+
+/** Changes the header, the tabs and what stands on them, and makes a layout for the items of one project. */
+const arrangedOnTheIpad = (f, document, properties) => {
+  let next = addTab(document, f.newId, "Talk");
+  const [first, second] = arrangedTabs(next);
+  next = addSingle(next, f.newId, "comments", { tab: second.id, column: "side" });
+  next = placeSection(next, first.main.find(({ kind }) => kind === "text").id, { tab: second.id, column: "main" });
+  next = setHeader(next, { icon: "none", cover: false }, f.newId);
+  next = pinProperty(next, properties, f.project, null, { max: 15, newId: f.newId });
+  const before = new Set(next.layouts.map(({ id }) => id));
+  next = addLayout(next, next.layouts.at(-1).id, { propertyId: f.project, isAnyOf: [] }, "Of the open one", f.newId);
+  const { id } = next.layouts.find((layout) => !before.has(layout.id));
+  next = limitLayout(next, id, { propertyId: f.project, isAnyOf: [f.open] });
+  return { id, document: inLayout(next, id, (alone) => deleteTab(renameTab(alone, arrangedTabs(alone)[1].id, "Only here"), arrangedTabs(alone)[0].id)) };
+};
+
+it.each([false, true])("brings tabs, the header and a layout for a type from the iPad to the browser and back (without a connection: %s)", async (offline) => {
+  const f = await setup();
+  const { device, databaseId, item } = f;
+  const { properties } = await f.read();
+  const made = arrangedOnTheIpad(f, startDocument(properties, f.newId), properties);
+  device.setOffline(offline);
+  await f.apply(made.document);
+  await f.send();
+  expect(await f.server()).toEqual({ version: 1, document: made.document });
+  // The item is one of that project: its page in the browser has the new layout.
+  const page = ok(await f.browser.get(`/api/databases/${databaseId}/presentation?rowId=${item}`)).document;
+  expect(resolveLayout(page, properties, { [f.project]: [f.open] })).toMatchObject({ id: made.id, header: { icon: "none" }, tabs: [{ name: "Only here" }] });
+
+  const theirs = inLayout(made.document, made.id, (alone) =>
+    renameTab(setHeader(alone, { icon: "beside" }, f.newId), arrangedTabs(alone)[0].id, "From the web"),
+  );
+  device.setOffline(offline);
+  await f.save(1, theirs);
+  device.setOffline(false);
+  await f.refresh();
+  expect(await device.model.readPresentation({ databaseId })).toMatchObject({ document: theirs, pending: false });
+  expect(await device.engine.readNotSent()).toEqual([]);
+});
+
+it("loses no layout when one is made on the iPad without a connection and another in the browser", async () => {
+  const f = await setup();
+  const { device } = f;
+  const { properties } = await f.read();
+  const start = startDocument(properties, f.newId);
+  await f.save(0, start);
+  await f.refresh();
+  device.setOffline(true);
+  const { document: mine } = arrangedOnTheIpad(f, start, properties);
+  await f.apply(mine);
+  const theirs = addLayout(start, start.layouts[0].id, { propertyId: f.project, isAnyOf: [f.secret] }, "Of the web", f.newId);
+  await f.save(1, theirs);
+  await f.send();
+  await f.refresh();
+  expect(await f.server()).toEqual({ version: 2, document: theirs });
+  const [{ command }] = await device.engine.readNotSent();
+  expect(await f.read(command.id)).toMatchObject({ document: theirs, held: { document: mine, reason: "conflicted" } });
+  await f.apply(mine, command.id);
+  await f.send();
+  expect(await f.server()).toEqual({ version: 3, document: mine });
+});
+
+it("puts a view of another database on the pages, with the rows that name the page, as the browser does", async () => {
+  const f = await setup();
+  const { device, databaseId, browser, item } = f;
+  const workspaceId = await browser.personalWorkspace();
+  const tasks = ok(await browser.post("/api/databases", { workspaceId, parentId: null, title: "Tasks" })).database;
+  const column = async (name) => ok(await browser.post(`/api/databases/${tasks.id}/properties`, { name, type: "relation", config: { databaseId } })).property.id;
+  const [first, second] = [await column("Item"), await column("Blocked by")];
+  const viewId = tasks.views[0].id;
+  // One that was made for a section elsewhere isn't there to be chosen.
+  ok(await browser.post(`/api/databases/${tasks.id}/views`, { name: "Of a section", type: "list", owner: { pageId: databaseId, blockId: "elsewhere" } }));
+
+  await f.send();
+  await f.refresh();
+  expect(await device.model.readShownDatabase(tasks.id)).toBeUndefined();
+  const release = await device.model.retainForViewing({ databaseId: tasks.id });
+  expect(await device.model.refreshForViewing({ databaseId: tasks.id })).toBe("current");
+  const { views, relations } = await device.model.readShownDatabase(tasks.id);
+  expect(views).toEqual([{ id: viewId, name: tasks.views[0].name }]);
+  expect(relations.map(({ id }) => id)).toEqual([first, second]);
+  expect((await f.read()).databases[tasks.id]).toBe("Tasks");
+
+  const start = startDocument((await f.read()).properties, f.newId);
+  const place = { tab: arrangedTabs(start)[0].id, column: "side" };
+  const added = addView(start, place, { id: "tasks", databaseId: tasks.id, viewId, within: first });
+  device.setOffline(true);
+  await f.apply(added);
+  await f.send();
+  expect(await f.server()).toEqual({ version: 1, document: added });
+  const shown = `/api/databases/${tasks.id}?page=${item}&section=tasks`;
+  expect(ok(await browser.get(shown)).database.views.map(({ id }) => id)).toEqual([viewId]);
+  await f.refresh();
+  // By their names, for the list and for comparing two versions.
+  expect((await f.read()).shown).toMatchObject({ [viewId]: tasks.views[0].name, [first]: "Item" });
+
+  await f.apply(setWithin(added, "tasks", second));
+  await f.send();
+  expect((await f.server()).document).toEqual(setWithin(added, "tasks", second));
+  release();
+});
+
+it("leaves sections and tabs alone that the iPad's person isn't told of, as a save from their browser does", async () => {
+  const f = await setup(async (f) => {
+    const person = await member(f, "editor");
+    ok(await f.browser.put(`/api/pages/${f.open}/shares`, { userId: await person.id(), role: "viewer" }));
+    return person;
+  });
+  const { device, databaseId, browser, guest } = f;
+  const { properties } = await f.read();
+  // A database of the owner alone, and a view of it on the pages: beside the text, and on a tab with nothing else.
+  const workspaceId = await browser.personalWorkspace();
+  const hidden = ok(await browser.post("/api/databases", { workspaceId, parentId: null, title: "Payroll" })).database;
+  const viewId = hidden.views[0].id;
+  const view = (id, title) => ({ id, kind: "view", title, folded: false, databaseId: hidden.id, viewId });
+  const start = startDocument(properties, f.newId);
+  const [layout] = start.layouts;
+  const [tab] = layout.tabs;
+  const whole = {
+    ...start,
+    layouts: [
+      {
+        ...layout,
+        tabs: [
+          { ...tab, main: [tab.main[0], view("beside", "Salaries"), ...tab.main.slice(1)] },
+          { id: "closed", name: "Board only", main: [view("alone", "Bonuses")], side: [] },
+          { id: "last", name: "Talk", main: [{ id: "comments", kind: "comments", title: "", folded: false }], side: [] },
+        ],
+      },
+    ],
+  };
+  await f.save(0, whole);
+  await f.refresh();
+  const told = (await f.read()).document;
+  expect(told.layouts[0].tabs.map(({ id, main }) => [id, main.map(({ id }) => id)])).toEqual([
+    [tab.id, tab.main.map(({ id }) => id)],
+    ["last", ["comments"]],
+  ]);
+  const said = JSON.stringify([await device.replica.read("SELECT body FROM database_frames"), await device.replica.read("SELECT frame FROM sync_frames")]);
+  for (const name of [hidden.id, viewId, "Salaries", "Board only", "Bonuses"]) expect(said).not.toContain(name);
+
+  // They change nearly everything they see: the tab beside the hidden one goes, and another layout comes.
+  const { id, document: changed } = arrangedOnTheIpad(f, told, properties);
+  const mine = deleteTab(changed, "last");
+  device.setOffline(true);
+  await f.apply(mine);
+  await f.send();
+  expect(await device.engine.readNotSent()).toEqual([]);
+  const { version, document: saved } = await f.server();
+  expect(version).toBe(2);
+  const tabs = saved.layouts.find(({ when }) => !when).tabs;
+  expect(tabs.map(({ name }) => name)).toEqual(["", "Board only", "Talk"]);
+  expect(tabs[0].main[1]).toEqual(view("beside", "Salaries"));
+  expect(tabs[1].main).toEqual([view("alone", "Bonuses")]);
+  // The layout they made is a copy of what they saw.
+  expect(JSON.stringify(saved.layouts.find((one) => one.id === id))).not.toContain(hidden.id);
+  // Without what is hidden it is what they saved, and that is what they still get.
+  await f.refresh();
+  expect((await f.read()).document).toEqual(mine);
+
+  // The same from their browser makes the same.
+  await f.save(2, whole);
+  ok(await guest.put(`/api/databases/${databaseId}/presentation`, { baseVersion: 3, document: mine }));
+  expect((await f.server()).document).toEqual(saved);
 });
 
 it("sends two changes made without a connection in order", async () => {
@@ -372,7 +543,13 @@ it("puts an item's page together as the web arranged it, also without a connecti
   const { device, databaseId, item, note, project, secret, browser, instance, local } = f;
   const extra = ok(await browser.post(`/api/databases/${databaseId}/properties`, { name: "Extra", type: "text", config: {} })).property.id;
   const plain = (kind) => ({ id: kind, kind, title: "", folded: false });
-  const fields = (id, ids, extra = {}) => ({ ...plain("properties"), id, title: id, items: ids.map((propertyId) => ({ propertyId, show: "always" })), ...extra });
+  const fields = (id, ids, extra = {}) => ({
+    ...plain("properties"),
+    id,
+    title: id,
+    items: ids.map((propertyId) => ({ propertyId, show: "always" })),
+    ...extra,
+  });
   const document = (name) => ({
     format: 1,
     layouts: [
@@ -381,7 +558,12 @@ it("puts an item's page together as the web arranged it, also without a connecti
         name: "",
         header: { icon: "beside", cover: false, pinned: [project, note] },
         tabs: [
-          { id: "a", name, main: [fields("Plan", [note]), plain("text")], side: [fields("Of the secret", [extra], { when: { propertyId: project, isAnyOf: [secret] } })] },
+          {
+            id: "a",
+            name,
+            main: [fields("Plan", [note]), plain("text")],
+            side: [fields("Of the secret", [extra], { when: { propertyId: project, isAnyOf: [secret] } })],
+          },
           { id: "b", name: "Talk", main: [plain("comments"), plain("backlinks")], side: [] },
         ],
       },
@@ -400,7 +582,12 @@ it("puts an item's page together as the web arranged it, also without a connecti
       const { sections, hidden, pinned } = rowSections({ document: arrangement.document, layout: stored, folds: {}, properties, values, view: "all" });
       const contents = itemContents({ layout, sections, hidden: hidden.length, links: false, draws: () => true, folds: {} });
       const { tabs } = openTab({ layout, contents, writing: false });
-      return { icon: headerOf(stored).icon, pinned: pinned.map(({ name }) => name), tabs: tabs.map(({ name }) => name), sections: sections.map(({ title }) => title) };
+      return {
+        icon: headerOf(stored).icon,
+        pinned: pinned.map(({ name }) => name),
+        tabs: tabs.map(({ name }) => name),
+        sections: sections.map(({ title }) => title),
+      };
     } finally {
       view.close();
     }

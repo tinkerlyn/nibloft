@@ -74,7 +74,8 @@ type ContentsInput = {
   edited?: string;
 };
 
-const drawn: readonly string[] = ["text", "comments", "backlinks", "files", "activity", "view"] satisfies DrawnKind[];
+/** Also those that "Customise page" lets somebody change here (`presentation/editor.ts`). */
+export const drawn: readonly string[] = ["text", "comments", "backlinks", "files", "activity", "view"] satisfies DrawnKind[];
 
 export function itemContents({ layout, sections, hidden, links, draws, folds, kept, edited }: ContentsInput) {
   const lists = layoutSections(layout).filter(isPropertiesSection);
