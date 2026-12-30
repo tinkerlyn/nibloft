@@ -71,7 +71,8 @@ const unknownSectionSchema = z.looseObject({
     .string()
     .min(1)
     .max(40)
-    .refine((kind) => !isKnownKind(kind)),
+    // A wrong section of a known kind isn't one of an unknown kind. The checks of the whole document would run on it otherwise.
+    .refine((kind) => !isKnownKind(kind), { abort: true }),
 });
 
 export const presentationSectionSchema = z.union([knownSectionSchema, unknownSectionSchema]);

@@ -83,6 +83,8 @@ test("a section of an unknown kind is kept whole; a known kind has to be right",
   assert.deepEqual(section, later);
   assert(!isKnownSection(section));
   assert(!accepts(withSections({ id: "s", kind: "view", anything: 1 })));
+  // Refused, not an error in the checks of the whole document that come after.
+  assert(!accepts(withSections({ id: "s", kind: "properties", title: "", folded: false })));
   assert(!accepts(withSections({ kind: "chart" })));
 });
 

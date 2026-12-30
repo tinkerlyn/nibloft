@@ -205,6 +205,17 @@ describe("the presentation document of a database", () => {
     expect(ok(await put(boris, db.id, 0, later)).document).toEqual(later);
   });
 
+  it("refuses a section without what its kind needs, by the route and the preview", async () => {
+    const { db, kind } = await items();
+    const { items: _items, ...bare } = fields("bare", kind.id) as Extract<PresentationSection, { kind: "properties" }>;
+    for (const section of [bare, { ...bare, items: null }, { ...bare, items: [null] }, { id: "v", kind: "view", title: "", folded: false }]) {
+      const document = doc([layout("l", [section as PresentationSection])]);
+      expect((await put(boris, db.id, 0, document)).statusCode, JSON.stringify(section)).toBe(400);
+      expect((await boris.post(`${url(db.id)}/preview`, { document })).statusCode).toBe(400);
+    }
+    expect(await read(boris, db.id)).toEqual({ version: 0, document: null });
+  });
+
   it("refuses columns, options, rows, people and views that aren't there or can't be read, in the same words", async () => {
     const { db, kind, budget, project, projects, open, secret } = await items();
     const other = await createDb("Other");
