@@ -131,7 +131,9 @@ export const presentationDocumentSchema = z
       if (!distinct(layout.tabs.map((tab) => tab.id))) refuse("Two tabs have the same id.", path);
       if (!distinct(sections.map((entry) => entry.id))) refuse("Two sections have the same id.", path);
       // The editor of a page's text exists once.
-      if (known.filter((entry) => entry.kind === "text").length > 1) refuse("The text can only be in one section.", path);
+      const texts = known.filter((entry) => entry.kind === "text");
+      if (texts.length > 1) refuse("The text can only be in one section.", path);
+      if (texts.some((entry) => entry.when)) refuse("The text can't have a condition.", path);
       const items = known.flatMap((entry) => (entry.kind === "properties" ? entry.items : []));
       if (!distinct(items.map((item) => item.propertyId))) refuse("A property can only be in one section.", path);
     });

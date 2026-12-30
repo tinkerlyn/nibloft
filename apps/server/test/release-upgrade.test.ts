@@ -5,7 +5,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { MOBILE_CLIENT_ID, type MobileDatabaseCursor, type MobileDatabaseFrame } from "@nibloft/shared";
+import { MOBILE_CLIENT_ID, type DatabaseProperty, type MobileDatabaseCursor, type MobileDatabaseFrame } from "@nibloft/shared";
+import { completeLayout, resolveLayout } from "@nibloft/shared/page-arrangement";
+import { presentationDocumentSchema, type PresentationDocument } from "@nibloft/shared/presentation";
 import Database from "better-sqlite3";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -83,11 +85,23 @@ const columnsOf = (db: Database.Database) =>
     ]),
   );
 const schemaOf = (db: Database.Database) => db.prepare<[], Row>("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name").all();
-/** Only the two lists of applied migrations may change in the tables the release had. */
+/**
+ * What an upgrade may change in the tables the release had: the two lists of applied migrations, and the arrangements of item pages,
+ * which have a test of their own. A change of one counts on for the devices, so that they get it.
+ */
+const CHANGED: Record<string, string[]> = {
+  database_presentations: ["version", "document"],
+  mobile_database_clock: ["seq"],
+  mobile_database_revisions: ["seq"],
+  mobile_database_delta_events: [],
+};
 function expectRowsKept(before: Tables, after: Tables) {
+  const without = (rows: Row[], columns: string[]) => rows.map((row) => Object.fromEntries(Object.entries(row).filter(([name]) => !columns.includes(name))));
   for (const [name, rows] of before) {
     const now = after.get(name)!;
     if (name === "__drizzle_migrations" || name === "_nibloft_mobile_migrations") expect(now, name).toEqual(expect.arrayContaining(rows));
+    else if (before.get("database_presentations")?.length && Object.hasOwn(CHANGED, name))
+      expect(without(now, CHANGED[name]!), name).toEqual(expect.arrayContaining(without(rows, CHANGED[name]!)));
     else expect(now, name).toEqual(rows);
   }
 }
@@ -701,7 +715,10 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
     it("reads items as the release did: links of every kind, conditions, the customised page, options by project, and a guest's one item", async () => {
       // The database, its linked view, the projects, the arrangement, 7 items, and one of them for the guest
       expect(readings).toHaveLength(12);
-      for (const { reader, url, answer } of readings) expect(ok(await browser(reader as "admin").get(url)), `${reader} ${url}`).toMatchObject(answer);
+      for (const { reader, url, answer } of readings) {
+        // The arrangement is written anew: it has the next test.
+        if (!url.endsWith("/presentation")) expect(ok(await browser(reader as "admin").get(url)), `${reader} ${url}`).toMatchObject(answer);
+      }
 
       const cells = async (row: string) => (await read(row)).values;
       expect(await cells(items.header)).toMatchObject({ [link.parent]: [items.early], [link.blocks]: [items.wanderer], [link.duplicatedBy]: [items.copyOf] });
@@ -709,11 +726,6 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
       expect(await cells(items.wanderer)).toMatchObject({ [link.blockedBy]: [items.header] });
       expect(await cells(items.copyOf)).toMatchObject({ [link.duplicates]: [items.header] });
       expect(await cells(items.offline)).toMatchObject({ [link.related]: [items.early, items.loose] });
-
-      const { version: saved, document } = ok(await browser("admin").get(`${url}/presentation`));
-      expect(saved).toBe(2);
-      expect(document.properties).toEqual({ [columns.severity]: { propertyId: columns.type, isAnyOf: ["bug"] } });
-      expect(document.layouts[0].tabs[0].main.map(({ id }: { id: string }) => id)).toEqual(["what", "body", "links"]);
 
       const { properties } = ok(await browser("admin").get(`${url}/properties`)) as {
         properties: { id: string; config: { options?: { id: string; when?: object }[] } }[];
@@ -734,6 +746,28 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
       const seen = (await visitor().get(`${url}/rows/${items.header}`)).body;
       for (const hidden of [items.early, products.app, "In TestFlight"]) expect(seen, hidden).not.toContain(hidden);
       expect(ok(await visitor().get(`${url}/rows/${items.header}`)).role).toBe("editor");
+    });
+
+    it("arranges the page of an item as the release did, though its layout names other sections", async () => {
+      const { version: saved, document } = ok(await browser("admin").get(`${url}/presentation`)) as { version: number; document: PresentationDocument };
+      // Changed by the upgrade, which whoever kept a copy has to notice.
+      expect(saved).toBe(3);
+      expect(presentationDocumentSchema.parse(document)).toEqual(document);
+      expect(document.properties).toEqual({ [columns.severity]: { propertyId: columns.type, isAnyOf: ["bug"] } });
+      const { document: before } = released.rows.get("database_presentations")!.find((row) => row.database_id === work)!;
+      const former = (JSON.parse(String(before)) as PresentationDocument).layouts;
+      // The release took the header and the sections with properties from it, and nothing else: no comments beside the text.
+      expect(former[0]!.tabs[0]!.side.map(({ kind }) => kind)).toEqual(["comments"]);
+      expect(document.layouts.map(({ tabs: _tabs, ...layout }) => layout)).toEqual(former.map(({ tabs: _tabs, ...layout }) => layout));
+      expect(document.layouts[0]!.tabs[0]!.main).toEqual(former[0]!.tabs[0]!.main.filter(({ kind }) => kind === "properties"));
+
+      const { properties } = ok(await browser("admin").get(`${url}/properties`)) as { properties: DatabaseProperty[] };
+      const shown = async (row: string) => {
+        const layout = completeLayout(resolveLayout(document, properties, (await read(row)).values)!);
+        return layout.tabs.map(({ main, side }) => [main, side].map((sections) => sections.map(({ id, kind }) => (kind === "properties" ? id : `(${kind})`))));
+      };
+      expect(await shown(items.header)).toEqual([[["what", "(links)", "(text)", "(backlinks)"], []]]);
+      expect(await shown(items.offline)).toEqual([[["properties", "(links)", "(text)", "(backlinks)"], []]]);
     });
 
     it("shows the views as the release did: cards in the order made by hand, exact filters, this page and what is blocked", async () => {
@@ -797,8 +831,8 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
       expect(placed).toEqual([items.copyOf, items.early, items.header, items.wanderer, items.brought, items.offline, items.loose]);
 
       const { document } = ok(await admin.get(`${url}/presentation`));
-      expect((await admin.put(`${url}/presentation`, { baseVersion: 1, document })).statusCode).toBe(409);
-      expect(ok(await admin.put(`${url}/presentation`, { baseVersion: 2, document }))).toEqual({ version: 3, document });
+      expect((await admin.put(`${url}/presentation`, { baseVersion: 2, document })).statusCode).toBe(409);
+      expect(ok(await admin.put(`${url}/presentation`, { baseVersion: 3, document }))).toEqual({ version: 4, document });
 
       await change(items.offline, { values: { [columns.stage]: "finished" } });
       await expect.poll(async () => (await read(items.offline)).values[columns.doneBy]).toBe("Boris");

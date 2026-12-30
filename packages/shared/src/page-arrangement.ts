@@ -1,5 +1,5 @@
 import { cellHasValue, type CellValue, type PropertyType } from "./databases.js";
-import type { LayoutHeader, PresentationDocument, PresentationLayout, PresentationSection, PropertyShow, ShowWhen } from "./presentation.js";
+import type { KnownSection, LayoutHeader, PresentationDocument, PresentationLayout, PresentationSection, PropertyShow, ShowWhen } from "./presentation.js";
 import { conditionHolds, hiddenProperties, type Cells } from "./show-when.js";
 
 export { canControl, conditionHolds, CONTROLLING_TYPES, hiddenProperties } from "./show-when.js";
@@ -17,6 +17,53 @@ type Column = { id: string; type: PropertyType };
 export type PropertiesSection = Extract<PresentationSection, { kind: "properties"; items: unknown }>;
 export const isPropertiesSection = (section: PresentationSection): section is PropertiesSection => section.kind === "properties";
 export const layoutSections = (layout: PresentationLayout): PresentationSection[] => layout.tabs.flatMap((tab) => [...tab.main, ...tab.side]);
+
+export type LayoutTab = PresentationLayout["tabs"][number];
+const tabSections = ({ main, side }: LayoutTab) => [...main, ...side];
+/** The tab with the page's text. A complete layout has one. */
+export const textTab = (layout: PresentationLayout): LayoutTab =>
+  layout.tabs.find((tab) => tabSections(tab).some(({ kind }) => kind === "text")) ?? layout.tabs[0]!;
+
+/** The sections of the standard page that a layout stored for its properties alone doesn't name, in their order. */
+export const STANDARD_KINDS = ["links", "text", "backlinks"] as const;
+
+/**
+ * A stored layout as the page shows it. One that names the text says what is on the page: what it leaves out is left out. One that
+ * doesn't was made for the properties alone (all before C4.3, and those that an iPad of then still sends): the other sections
+ * have their usual place, after what it has on its first tab.
+ *
+ * Properties that no section lists, and the hidden ones, stand with the last section of properties. So there is always one: above
+ * the text, where a layout has none, or a reader gets none of them.
+ */
+export function completeLayout(layout: PresentationLayout): PresentationLayout {
+  const sections = layoutSections(layout);
+  const has = (kind: string) => sections.some((section) => section.kind === kind);
+  const taken = new Set(sections.map(({ id }) => id));
+  const idFor = (kind: string): string => (taken.has(kind) ? idFor(`${kind}-`) : kind);
+  const missing = has("text") ? [] : STANDARD_KINDS.filter((kind) => !has(kind));
+  if (!missing.length && has("properties")) return layout;
+  const added = missing.map((kind): KnownSection => ({ id: idFor(kind), kind, title: "", folded: false }));
+  const tabs = layout.tabs.map((tab, at) => (at ? tab : { ...tab, main: [...tab.main, ...added] }));
+  if (!has("properties")) {
+    const home = textTab({ ...layout, tabs });
+    const properties: KnownSection = { id: idFor("properties"), kind: "properties", title: "", folded: false, items: [] };
+    tabs[tabs.indexOf(home)] = { ...home, main: [properties, ...home.main] };
+  }
+  return { ...layout, tabs };
+}
+
+/** Whether a section is for a row: it has no condition, or that holds. The text has none. */
+export const sectionApplies = (section: PresentationSection, properties: readonly { id: string; type: string }[], values: Cells, gone = true): boolean => {
+  const when = (section as { when?: ShowWhen }).when;
+  return !when || section.kind === "text" || conditionHolds(when, properties.find(({ id }) => id === when.propertyId)?.type, values, gone);
+};
+
+/**
+ * The tabs a page offers: those with something to show for this row. `keep`: the open one, which stays until it is left, also when
+ * its last value was just emptied. There is always the one with the text.
+ */
+export const shownTabs = (layout: PresentationLayout, shows: (section: PresentationSection) => boolean, keep?: string | null): LayoutTab[] =>
+  layout.tabs.filter((tab) => tab.id === keep || tab === textTab(layout) || tabSections(tab).some(shows));
 
 /** The header of a page whose layout says nothing of it. */
 export const STANDARD_HEADER: LayoutHeader = { icon: "above", cover: true, pinned: [] };

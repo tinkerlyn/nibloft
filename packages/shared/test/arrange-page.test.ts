@@ -2,30 +2,39 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   addSection,
+  addSingle,
+  addTab,
   arrangedHeader,
   arrangedSections,
+  arrangedTabs,
+  completeDocument,
   controllingColumns,
   controlsSomething,
   deleteSection,
+  deleteTab,
   foldSection,
   limitProperty,
   limitSection,
-  linksColumn,
+  missingKinds,
   moveProperty,
   moveSection,
+  moveTab,
   pinnedColumns,
   pinProperty,
   placedColumns,
-  placeLinks,
+  placeOf,
+  placeSection,
   renameSection,
+  renameTab,
   sectionsIn,
   setHeader,
   showProperty,
   startDocument,
   stepPinned,
+  stepInPlaces,
   stepProperty,
   stepSection,
-  stepSectionInColumns,
+  stepTab,
   unpinProperty,
   unplaced,
   withoutColumns,
@@ -281,37 +290,118 @@ const beside = (main: string[], side: string[], more: object = {}) =>
     properties: {},
   });
 
-test("a section goes into the side column and back, and the others stay in theirs", () => {
-  let document = beside(["a", "b"], []);
-  document = moveSection(document, "b", null, "side");
-  assert.deepEqual(columnsOf(document), [["a"], ["b"]]);
-  document = moveSection(document, "a", "b", "side");
-  assert.deepEqual(columnsOf(document), [[], ["a", "b"]]);
-  document = moveSection(document, "b", null, "main");
-  assert.deepEqual(columnsOf(document), [["b"], ["a"]]);
-  // What it shall stand before is in the other column: then last.
-  assert.deepEqual(columnsOf(moveSection(beside(["a", "b"], ["c"]), "c", "gone", "main")), [["a", "b", "c"], []]);
-  assert.deepEqual(
-    (["main", "side"] as const).map((column) => columnsOf(addSection(beside(["a"], ["b"]), () => "n", "", column))),
-    [
-      [["a", "n"], ["b"]],
-      [["a"], ["b", "n"]],
-    ],
-  );
-  assert.deepEqual(columnsOf(addSection({ format: 1, layouts: [], properties: {} }, ids(), "", "side")), [[], ["n1"]]);
+const plain = (kind: "text" | "links" | "comments" | "backlinks" | "files") => ({ id: kind, kind, title: "", folded: false });
+type Sections = (ReturnType<typeof list> | ReturnType<typeof plain>)[];
+/** Each tab as "main|side". */
+const tabbed = (...tabs: [string, Sections, Sections?][]) =>
+  presentationDocumentSchema.parse({
+    format: 1,
+    layouts: [{ id: "l", name: "", tabs: tabs.map(([id, main, side = []]) => ({ id, name: id, main, side })) }],
+    properties: {},
+  });
+const places = (document: PresentationDocument) => {
+  presentationDocumentSchema.parse(document);
+  return arrangedTabs(document).map(({ id, main, side }) => `${id}: ${[main, side].map((sections) => sections.map((section) => section.id).join()).join("|")}`);
+};
+
+test("a section goes into another column or tab, whatever its kind, and the others stay in theirs", () => {
+  const document = tabbed(["one", [list("a"), plain("text"), plain("links")]], ["two", [list("b")], [plain("comments")]]);
+  const placed = (id: string, tab: string, column: "main" | "side", before: string | null = null) =>
+    places(placeSection(document, id, { tab, column }, before));
+  assert.deepEqual(placed("text", "two", "main"), ["one: a,links|", "two: b,text|comments"]);
+  assert.deepEqual(placed("text", "one", "side"), ["one: a,links|text", "two: b|comments"]);
+  assert.deepEqual(placed("a", "two", "side", "comments"), ["one: text,links|", "two: b|a,comments"]);
+  assert.deepEqual(placed("links", "one", "main", "a"), ["one: links,a,text|", "two: b|comments"]);
+  // What it shall stand before is elsewhere: then last.
+  assert.deepEqual(placed("a", "two", "main", "links"), ["one: text,links|", "two: b,a|comments"]);
+  for (const same of [placeSection(document, "a", { tab: "gone", column: "main" }), placeSection(document, "gone", { tab: "one", column: "main" })])
+    assert.equal(same, document);
+  assert.deepEqual(placeOf(document, "comments"), { tab: "two", column: "side" });
+  assert.deepEqual(places(addSection(document, () => "n", "", { tab: "one", column: "side" })), ["one: a,text,links|n", "two: b|comments"]);
+  // A column takes no more than can be stored.
+  const full = tabbed(["one", Array.from({ length: 50 }, (_, at) => list(`s${at}`))], ["two", [plain("text")]]);
+  assert.equal(placeSection(full, "text", { tab: "one", column: "main" }), full);
+  assert.equal(deleteTab(full, "two"), full);
 });
 
-test("step by step a section goes through both columns, from the end of one to the start of the other", () => {
-  const way = (document: PresentationDocument, id: string, by: -1 | 1) =>
-    [1, 2, 3, 4].map(() =>
-      columnsOf((document = stepSectionInColumns(document, id, by)))
-        .map((column) => column.join())
-        .join("|"),
+test("step by step a section goes through all columns and tabs, past what the editor doesn't show", () => {
+  let document = tabbed(["one", [list("a"), plain("text")], [plain("links")]], ["two", [plain("files"), list("b")]]);
+  const way = (id: string, by: -1 | 1, times: number) => Array.from({ length: times }, () => places((document = stepInPlaces(document, id, by))).join(" "));
+  assert.deepEqual(way("text", 1, 6), [
+    "one: a|text,links two: files,b|",
+    "one: a|links,text two: files,b|",
+    "one: a|links two: files,text,b|",
+    "one: a|links two: files,b,text|",
+    "one: a|links two: files,b|text",
+    "one: a|links two: files,b|text",
+  ]);
+  assert.deepEqual(way("text", -1, 6), [
+    "one: a|links two: files,b,text|",
+    "one: a|links two: files,text,b|",
+    "one: a|links,text two: files,b|",
+    "one: a|text,links two: files,b|",
+    "one: a,text|links two: files,b|",
+    "one: text,a|links two: files,b|",
+  ]);
+  assert.equal(stepInPlaces(document, "text", -1), document);
+});
+
+test("tabs are added, named, ordered and deleted, and nothing leaves the page with one", () => {
+  let document = tabbed(["one", [list("a"), plain("text")]]);
+  assert.equal(deleteTab(document, "one"), document);
+  document = renameTab(
+    addTab(
+      addTab(document, () => "two"),
+      () => "three",
+    ),
+    "two",
+    "Work",
+  );
+  assert.deepEqual(
+    arrangedTabs(document).map(({ id, name }) => [id, name]),
+    [
+      ["one", "one"],
+      ["two", "Work"],
+      ["three", ""],
+    ],
+  );
+  const order = (from: PresentationDocument) => arrangedTabs(from).map(({ id }) => id);
+  assert.deepEqual(order(moveTab(document, "three", "one")), ["three", "one", "two"]);
+  assert.deepEqual(order(moveTab(document, "one", null)), ["two", "three", "one"]);
+  assert.deepEqual(order(stepTab(document, "one", 1)), ["two", "one", "three"]);
+  assert.deepEqual(order(stepTab(document, "three", -1)), ["one", "three", "two"]);
+  assert.equal(stepTab(document, "one", -1), document);
+  document = placeSection(document, "text", { tab: "two", column: "main" });
+  document = addSingle(document, () => "comments", "comments", { tab: "two", column: "side" });
+  assert.equal(
+    addSingle(document, () => "x", "text", { tab: "one", column: "main" }),
+    document,
+  );
+  assert.deepEqual(missingKinds(document), ["links", "backlinks"]);
+  // To the one before it; the first one's to the next.
+  assert.deepEqual(places(deleteTab(document, "two")), ["one: a,text|comments", "three: |"]);
+  assert.deepEqual(places(deleteTab(document, "one")), ["two: text,a|comments", "three: |"]);
+});
+
+test("the text can't be deleted, everything else can", () => {
+  const document = tabbed(["one", [list("a"), plain("text"), plain("links"), plain("files")]]);
+  const left = ["a", "text", "links", "files"].reduce(deleteSection, document);
+  assert.deepEqual(places(left), ["one: text,files|"]);
+});
+
+test("the editor of the whole page starts with every section of it", () => {
+  // The standard page, and one that was arranged before the other sections had a place.
+  const kinds = (document: PresentationDocument) =>
+    completeDocument(document, ids()).layouts.map(({ tabs }) =>
+      tabs.map(({ main, side }) => [main, side].map((sections) => sections.map(({ kind }) => kind).join())),
     );
-  assert.deepEqual(way(beside(["a", "b"], ["c"]), "a", 1), ["b,a|c", "b|a,c", "b|c,a", "b|c,a"]);
-  assert.deepEqual(way(beside(["a"], ["b", "c"]), "c", -1), ["a|c,b", "a,c|b", "c,a|b", "c,a|b"]);
-  const end = beside(["a"], []);
-  assert.equal(stepSectionInColumns(end, "a", -1), end);
+  const standard = [[["properties,links,text,backlinks", ""]]];
+  assert.deepEqual(kinds(startDocument(properties, ids())), standard);
+  assert.deepEqual(kinds({ format: 1, layouts: [], properties: {} }), standard);
+  assert.deepEqual(kinds(beside(["a"], ["b"])), [[["properties,links,text,backlinks", "properties"]]]);
+  // One that names the text is as somebody wanted it.
+  const own = tabbed(["one", [plain("text")]], ["two", [list("a")]]);
+  assert.deepEqual(completeDocument(own, ids()), own);
 });
 
 test("an editor that shows one list moves only what it moves: the rest stays in its column", () => {
@@ -377,18 +467,4 @@ test("properties are pinned in an order, up to a number of them, and stay in the
   // A column that gets its own place, as links have, leaves the header too.
   const pinned = pinProperty(start, properties, "steps", null, how);
   assert.deepEqual(arrangedHeader(withoutColumns(pinned, (id) => id === "steps")), arrangedHeader(start));
-});
-
-test("the links go into the side column and back to their usual place", () => {
-  const start = beside(["a"], ["b"]);
-  assert.equal(linksColumn(start), "main");
-  assert.equal(placeLinks(start, "main", ids()), start);
-  const document = placeLinks(start, "side", ids());
-  presentationDocumentSchema.parse(document);
-  assert.deepEqual(
-    document.layouts[0]!.tabs[0]!.side.map(({ kind }) => kind),
-    ["properties", "links"],
-  );
-  assert.equal(linksColumn(document), "side");
-  assert.deepEqual(placeLinks(document, "main", ids()), start);
 });

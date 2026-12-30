@@ -320,7 +320,7 @@ describe("somebody with access to single rows", () => {
           fields("top", kind.id, budget.id),
           { id: "projects", kind: "view", title: "All projects", folded: false, databaseId: projects.id, viewId: projects.views[0]!.id },
           { id: "later", kind: "later", secret } as PresentationSection,
-          { ...text(), when: on(project, secret) } as PresentationSection,
+          { id: "links", kind: "links", title: "", folded: false, when: on(project, secret) } as PresentationSection,
         ]),
       ],
       { [own.id]: on(project, secret), [budget.id]: on(kind, "idea") },

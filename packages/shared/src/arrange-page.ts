@@ -1,29 +1,59 @@
 import { conditionsOf } from "./narrow-database.js";
-import { headerOf, isPropertiesSection, layoutSections, STANDARD_HEADER, type PropertiesSection } from "./page-arrangement.js";
-import type { LayoutHeader, PresentationDocument, PresentationLayout, PresentationSection, PropertyShow, ShowWhen } from "./presentation.js";
+import {
+  completeLayout,
+  headerOf,
+  isPropertiesSection,
+  layoutSections,
+  STANDARD_HEADER,
+  STANDARD_KINDS,
+  type LayoutTab,
+  type PropertiesSection,
+} from "./page-arrangement.js";
+import {
+  PRESENTATION_MAX_SECTIONS,
+  type KnownSection,
+  type LayoutHeader,
+  type PresentationDocument,
+  type PresentationLayout,
+  type PresentationSection,
+  type PropertyShow,
+  type ShowWhen,
+} from "./presentation.js";
 import { canControl, conditionOf } from "./show-when.js";
 
 /**
  * The steps of the editor "Customise page", on the presentation document: each gives a new document and changes nothing else in it,
  * so what this editor doesn't show (other layouts, tabs, kinds of sections, columns deleted since) is saved as it was.
  *
- * It arranges one layout: the one without a condition. Its sections are those with properties, in the order of the page, over
- * all of its tabs. For the web and the iPad (C6.3). Ids of new things are the caller's to make.
+ * It arranges one layout: the one without a condition. For the web and the iPad (C6.3). Ids of new things are the caller's to make.
  *
- * The iPad's editor shows the sections as one list, without the two columns of the page. The steps it takes name no column:
- * then a section stays in the column it is in as long as its new place touches that, and all others stay where they are.
+ * The web's editor shows the tabs of the page with their two columns, and names a place in its steps (`Place`). The iPad's shows
+ * the sections with properties as one list, over all tabs and columns, and names none: then a section stays in the column it is in as
+ * long as its new place touches that, and all others stay where they are.
  */
 
 type Column = { id: string; type: string };
 /** The two columns of the page. */
 export type PageColumn = "main" | "side";
 export const PAGE_COLUMNS = ["main", "side"] as const satisfies readonly PageColumn[];
+/** A column of one of the page's tabs. */
+export type Place = { tab: string; column: PageColumn };
+
+/** The kinds of sections of which a page has one, or none, that the web's editor lists beside those with properties. One more is added here and in `LayoutSlots`. */
+export const SINGLE_KINDS = ["text", "links", "comments", "backlinks"] as const;
+export type SingleKind = (typeof SINGLE_KINDS)[number];
+export type EditedSection = PropertiesSection | (Exclude<KnownSection, { kind: "properties" | "view" | "plugin" }> & { kind: SingleKind });
+/** Whether the editor lists a section. Others stay where they are, and go along with their tab. */
+export const isEdited = (section: PresentationSection): section is EditedSection =>
+  isPropertiesSection(section) || (SINGLE_KINDS as readonly string[]).includes(section.kind);
 
 const newSection = (id: string, title = ""): PropertiesSection => ({ id, kind: "properties", title, folded: false, items: [] });
+const newSingle = (id: string, kind: SingleKind): EditedSection => ({ id, kind, title: "", folded: false });
+/** The standard page: everything on it is named, so that what is missing later was taken away. */
 const newLayout = (ids: () => string, section?: PropertiesSection): PresentationLayout => ({
   id: ids(),
   name: "",
-  tabs: [{ id: ids(), name: "", main: section ? [section] : [], side: [] }],
+  tabs: [{ id: ids(), name: "", main: [...(section ? [section] : []), ...STANDARD_KINDS.map((kind) => newSingle(ids(), kind))], side: [] }],
 });
 
 export const arrangedLayout = (document: PresentationDocument): PresentationLayout | undefined => document.layouts.find(({ when }) => !when);
@@ -31,9 +61,20 @@ export const arrangedSections = (document: PresentationDocument): PropertiesSect
   const layout = arrangedLayout(document);
   return layout ? layoutSections(layout).filter(isPropertiesSection) : [];
 };
-/** Those in one of the page's columns. */
+/** Those in one of the page's columns, over all tabs. */
 export const sectionsIn = (document: PresentationDocument, column: PageColumn): PropertiesSection[] =>
-  (arrangedLayout(document)?.tabs ?? []).flatMap((tab) => tab[column].filter(isPropertiesSection));
+  arrangedTabs(document).flatMap((tab) => tab[column].filter(isPropertiesSection));
+export const arrangedTabs = (document: PresentationDocument): LayoutTab[] => arrangedLayout(document)?.tabs ?? [];
+/** What the web's editor lists in a place. */
+export const sectionsAt = (document: PresentationDocument, { tab, column }: Place): EditedSection[] =>
+  arrangedTabs(document)
+    .find(({ id }) => id === tab)
+    ?.[column].filter(isEdited) ?? [];
+/** Where a section stands. */
+export function placeOf(document: PresentationDocument, id: string): Place | undefined {
+  for (const tab of arrangedTabs(document))
+    for (const column of PAGE_COLUMNS) if (tab[column].some((section) => section.id === id)) return { tab: tab.id, column };
+}
 export const arrangedHeader = (document: PresentationDocument): LayoutHeader => headerOf(arrangedLayout(document));
 /** Every column the layout gives a place: in a section, or under the title. */
 export const placedColumns = (document: PresentationDocument): string[] => [
@@ -46,6 +87,12 @@ export function startDocument(properties: readonly Column[], newId: () => string
   const section = newSection(newId());
   const items = properties.filter(({ type }) => type !== "title").map(({ id }) => ({ propertyId: id, show: "always" as const }));
   return { format: 1, layouts: [newLayout(newId, { ...section, items })], properties: {} };
+}
+
+/** With every section of the page in it: what an editor of the whole page starts with. */
+export function completeDocument(document: PresentationDocument, newId: () => string): PresentationDocument {
+  const from = withLayout(document, newId);
+  return { ...from, layouts: from.layouts.map((layout) => (layout.when ? layout : completeLayout(layout))) };
 }
 
 /**
@@ -102,32 +149,62 @@ const lastAt = <T>(list: readonly T[], test: (entry: T, at: number) => boolean) 
 const hasProperties = (list: readonly PresentationSection[]) => list.some(isPropertiesSection);
 /** After the last section with properties, or first where there is none. */
 const appended = (list: readonly PresentationSection[], section: PropertiesSection) => inserted(list, lastAt(list, isPropertiesSection) + 1, section);
-/** Which of the lists is meant by a column: the last of them that has a section with properties, else that of the first tab. */
-const listFor = (lists: readonly PresentationSection[][], column: PageColumn) => {
-  const side = column === "side" ? 1 : 0;
-  return Math.max(
-    lastAt(lists, (list, at) => at % 2 === side && hasProperties(list)),
-    side,
-  );
+/** Which of the lists a place is. -1: its tab is gone. */
+const listAt = (layout: PresentationLayout, { tab, column }: Place) => {
+  const at = layout.tabs.findIndex(({ id }) => id === tab);
+  return at < 0 ? -1 : at * 2 + (column === "side" ? 1 : 0);
 };
 const withLayout = (document: PresentationDocument, newId: () => string) =>
   arrangedLayout(document) ? document : { ...document, layouts: [...document.layouts, newLayout(newId)] };
 
-/** After the last one, or the last one of a column. */
-export function addSection(document: PresentationDocument, newId: () => string, title = "", column?: PageColumn): PresentationDocument {
+/** After the last one, or as the last thing of a place. */
+export function addSection(document: PresentationDocument, newId: () => string, title = "", place?: Place): PresentationDocument {
   const section = newSection(newId(), title);
+  if (place) return addAt(document, place, section);
   const from = withLayout(document, newId);
   const lists = listsOf(arrangedLayout(from)!);
-  const at = column ? listFor(lists, column) : Math.max(lastAt(lists, hasProperties), 0);
+  const at = Math.max(lastAt(lists, hasProperties), 0);
   return withLists(from, replaced(lists, at, appended(lists[at]!, section)));
 }
+function addAt(document: PresentationDocument, place: Place, section: PresentationSection): PresentationDocument {
+  const layout = arrangedLayout(document);
+  const at = layout ? listAt(layout, place) : -1;
+  if (at < 0) return document;
+  const lists = listsOf(layout!);
+  return withLists(document, replaced(lists, at, [...lists[at]!, section]));
+}
+/** A section of a kind that the page has once. Nothing is added where it is there already. */
+export function addSingle(document: PresentationDocument, newId: () => string, kind: SingleKind, place: Place): PresentationDocument {
+  const layout = arrangedLayout(document);
+  return !layout || layoutSections(layout).some((section) => section.kind === kind) ? document : addAt(document, place, newSingle(newId(), kind));
+}
+/** The kinds that aren't on the page. */
+export const missingKinds = (document: PresentationDocument): SingleKind[] => {
+  const layout = arrangedLayout(document);
+  return SINGLE_KINDS.filter((kind) => !layout || !layoutSections(layout).some((section) => section.kind === kind));
+};
 export const renameSection = (document: PresentationDocument, id: string, title: string) => change(document, id, (section) => ({ ...section, title }));
 export const foldSection = (document: PresentationDocument, id: string, folded: boolean) => change(document, id, (section) => ({ ...section, folded }));
-/** Its properties are then under "More". */
+/** Its properties are then under "More". The text always stays. */
 export const deleteSection = (document: PresentationDocument, id: string) =>
-  inLists(document, (list) => list.filter((section) => !isPropertiesSection(section) || section.id !== id));
-/** Before the section `before`, or last. `column`: in that column of the page, where it is last if `before` isn't there. */
-export function moveSection(document: PresentationDocument, id: string, before: string | null, column?: PageColumn): PresentationDocument {
+  inLists(document, (list) => list.filter((section) => !isEdited(section) || section.kind === "text" || section.id !== id));
+
+/** Any section into a place, before the section `before` or last. */
+export function placeSection(document: PresentationDocument, id: string, place: Place, before: string | null = null): PresentationDocument {
+  const layout = arrangedLayout(document);
+  const to = layout ? listAt(layout, place) : -1;
+  const lists = layout ? listsOf(layout) : [];
+  const from = lists.findIndex((list) => list.some((section) => section.id === id));
+  if (to < 0 || from < 0 || id === before) return document;
+  if (from !== to && lists[to]!.length >= PRESENTATION_MAX_SECTIONS) return document;
+  const moved = lists[from]!.find((section) => section.id === id)!;
+  const left = lists.map((list) => list.filter((section) => section !== moved));
+  const at = left[to]!.findIndex((section) => section.id === before);
+  return withLists(document, replaced(left, to, inserted(left[to]!, at < 0 ? left[to]!.length : at, moved)));
+}
+
+/** Before the section `before`, or last, in the list of all sections with properties. */
+export function moveSection(document: PresentationDocument, id: string, before: string | null): PresentationDocument {
   const layout = arrangedLayout(document);
   const lists = layout ? listsOf(layout) : [];
   const from = lists.findIndex((list) => list.some((section) => isPropertiesSection(section) && section.id === id));
@@ -138,7 +215,7 @@ export function moveSection(document: PresentationDocument, id: string, before: 
   const found = others.findIndex(({ section }) => section.id === before);
   const next = found < 0 ? others.length : found;
   const beside = [others[next], others[next - 1]].flatMap((entry) => (entry ? [entry.at] : []));
-  const to = column ? listFor(lists, column) : beside.includes(from) ? from : (beside[0] ?? from);
+  const to = beside.includes(from) ? from : (beside[0] ?? from);
 
   const order = others.flatMap(({ section, at }) => (at === to ? [section] : []));
   const place = order.findIndex((section) => section.id === before);
@@ -159,6 +236,52 @@ export function moveSection(document: PresentationDocument, id: string, before: 
   const target = at < 0 ? appended(lists[to]!, moved) : inserted(lists[to]!, at, moved);
   const source = lists[from]!.filter((section) => section !== moved);
   return withLists(document, replaced(replaced(lists, from, source), to, target));
+}
+
+const withTabs = (document: PresentationDocument, tabs: LayoutTab[]): PresentationDocument => ({
+  ...document,
+  layouts: document.layouts.map((layout) => (layout.when ? layout : { ...layout, tabs })),
+});
+/** As the last one, without a section. */
+export const addTab = (document: PresentationDocument, newId: () => string, name = "") =>
+  withTabs(document, [...arrangedTabs(document), { id: newId(), name, main: [], side: [] }]);
+export const renameTab = (document: PresentationDocument, id: string, name: string) =>
+  withTabs(
+    document,
+    arrangedTabs(document).map((tab) => (tab.id === id ? { ...tab, name } : tab)),
+  );
+/** Before the tab `before`, or last. */
+export function moveTab(document: PresentationDocument, id: string, before: string | null): PresentationDocument {
+  const tabs = arrangedTabs(document);
+  const moved = tabs.find((tab) => tab.id === id);
+  if (!moved || id === before) return document;
+  const others = tabs.filter((tab) => tab !== moved);
+  const at = others.findIndex((tab) => tab.id === before);
+  return withTabs(document, inserted(others, at < 0 ? others.length : at, moved));
+}
+export function stepTab(document: PresentationDocument, id: string, step: Step): PresentationDocument {
+  const ids = arrangedTabs(document).map((tab) => tab.id);
+  const to = ids.indexOf(id) + step;
+  if (!ids.includes(id) || to < 0 || to >= ids.length) return document;
+  return moveTab(document, id, step < 0 ? ids[to]! : (ids[to + 1] ?? null));
+}
+/** The tab that takes the sections of one that is deleted: the one before it, or that after the first. Undefined: it is the only one. */
+export function heirOf(document: PresentationDocument, id: string): LayoutTab | undefined {
+  const tabs = arrangedTabs(document);
+  const at = tabs.findIndex((tab) => tab.id === id);
+  return at < 0 ? undefined : tabs[at ? at - 1 : 1];
+}
+/** Its sections go to the end of the neighbouring one: nothing leaves the page with a tab. The last tab stays, and so does one whose sections don't fit there. */
+export function deleteTab(document: PresentationDocument, id: string): PresentationDocument {
+  const heir = heirOf(document, id);
+  if (!heir) return document;
+  const gone = arrangedTabs(document).find((tab) => tab.id === id)!;
+  const taken = { ...heir, main: [...heir.main, ...gone.main], side: [...heir.side, ...gone.side] };
+  if (PAGE_COLUMNS.some((column) => taken[column].length > PRESENTATION_MAX_SECTIONS)) return document;
+  return withTabs(
+    document,
+    arrangedTabs(document).flatMap((tab) => (tab === gone ? [] : [tab === heir ? taken : tab])),
+  );
 }
 
 const withHeader = (document: PresentationDocument, header: LayoutHeader): PresentationDocument => {
@@ -200,19 +323,6 @@ export function stepPinned(document: PresentationDocument, properties: readonly 
   return withHeader(document, { ...arrangedHeader(document), pinned: replaced(replaced(pinned, at, other), at + step, propertyId) });
 }
 
-const isLinks = ({ kind }: PresentationSection) => kind === "links";
-/** The column with the row's links. A layout that doesn't name them has them under the properties of the main one. */
-export const linksColumn = (document: PresentationDocument): PageColumn =>
-  arrangedLayout(document)?.tabs.some(({ side }) => side.some(isLinks)) ? "side" : "main";
-/** Moves the links to a column, where they stand last. In the main one they need no section of their own. */
-export function placeLinks(document: PresentationDocument, column: PageColumn, newId: () => string): PresentationDocument {
-  if (linksColumn(document) === column) return document;
-  const from = withLayout(document, newId);
-  const lists = listsOf(arrangedLayout(from)!).map((list) => list.filter((section) => !isLinks(section)));
-  if (column === "main") return withLists(from, lists);
-  return withLists(from, replaced(lists, 1, [...lists[1]!, { id: newId(), kind: "links" as const, title: "", folded: false }]));
-}
-
 /** Into a section, before the property `before` or last. `sectionId` null: under "More", in the database's order. */
 export function moveProperty(document: PresentationDocument, propertyId: string, sectionId: string | null, before: string | null = null): PresentationDocument {
   if (propertyId === before) return document;
@@ -241,16 +351,17 @@ export function stepSection(document: PresentationDocument, id: string, step: St
   return moveSection(document, id, step < 0 ? ids[to]! : (ids[to + 1] ?? null));
 }
 
-/** One place up or down where the editor shows both columns: from the end of the main one to the start of the side one, and back. */
-export function stepSectionInColumns(document: PresentationDocument, id: string, step: Step): PresentationDocument {
-  const [main, side] = PAGE_COLUMNS.map((column) => sectionsIn(document, column).map((section) => section.id)) as [string[], string[]];
-  const column = side.includes(id) ? "side" : "main";
-  const ids = column === "side" ? side : main;
+/** One place up or down where the editor shows places: from the end of the main column to the start of the side one, and on to the next tab. */
+export function stepInPlaces(document: PresentationDocument, id: string, step: Step): PresentationDocument {
+  const places = arrangedTabs(document).flatMap(({ id: tab }) => PAGE_COLUMNS.map((column): Place => ({ tab, column })));
+  const lists = places.map((place) => sectionsAt(document, place).map((section) => section.id));
+  const at = lists.findIndex((ids) => ids.includes(id));
+  if (at < 0) return document;
+  const ids = lists[at]!;
   const to = ids.indexOf(id) + step;
-  if (!ids.includes(id)) return document;
-  if (to >= 0 && to < ids.length) return moveSection(document, id, step < 0 ? ids[to]! : (ids[to + 1] ?? null), column);
-  if (step > 0) return column === "main" ? moveSection(document, id, side[0] ?? null, "side") : document;
-  return column === "side" ? moveSection(document, id, null, "main") : document;
+  if (to >= 0 && to < ids.length) return placeSection(document, id, places[at]!, step < 0 ? ids[to]! : (ids[to + 1] ?? null));
+  const next = places[at + step];
+  return next ? placeSection(document, id, next, step > 0 ? (lists[at + step]![0] ?? null) : null) : document;
 }
 
 /**
