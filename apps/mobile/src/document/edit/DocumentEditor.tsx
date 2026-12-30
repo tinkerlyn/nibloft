@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { AccessibilityInfo, Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
 import Constants from "expo-constants";
 import { copyShellText } from "../../../modules/shell";
@@ -91,7 +91,8 @@ function stateBanner(state: SessionState, head: HeadBlock | undefined, locked: b
         ? { message: "mobileDocumentEditor.goneAgain", actions: ["resend"] }
         : { message: "mobileDocumentEditor.gone", actions: [] };
     case "locked":
-      return { message: "mobileDocumentEditor.locked", actions: [] };
+      // Only the server may know of the lock (a row that the catalog doesn't list), and nobody says when it goes.
+      return { message: "mobileDocumentEditor.locked", actions: locked ? [] : ["resend"] };
     case "forbidden":
       return { message: "mobileDocumentEditor.forbidden", actions: [] };
     case "not-writable":
@@ -144,6 +145,14 @@ function noticeOf({ reason, name }: Refused): Notice | undefined {
   return key && { key, name };
 }
 
+/** For a page that shows and hides its text, as one with tabs does. The editor stays mounted meanwhile. */
+export type DocumentControl = {
+  /** Ends typing and closes what the text has open, before it is hidden. Resolves with whether it was being typed in. */
+  leave(): Promise<boolean>;
+  /** Goes on typing where it was left. */
+  comeBack(): void;
+};
+
 type Props = {
   pageId: string;
   editing: DocumentEditing;
@@ -159,6 +168,9 @@ type Props = {
   links?: LinkedPages;
   /** Where in the page to open it: shown once the document is. A page that no longer holds it opens at its top. */
   place?: Place;
+  control?: Ref<DocumentControl>;
+  /** Whether the text is being typed in. */
+  onTyping?: (typing: boolean) => void;
   style?: StyleProp<ViewStyle>;
 };
 
@@ -169,7 +181,7 @@ const PLACE_WAIT_MS = 10_000;
  * The native editor for one page in one pane. It opens the page's session while it is mounted (only while the page is
  * on screen) and closes it when it unmounts. Hardware keyboard, IME, Scribble and VoiceOver belong to the native view.
  */
-export function DocumentEditor({ pageId, editing, readView, flush, locked = false, pages, links, place, style }: Props) {
+export function DocumentEditor({ pageId, editing, readView, flush, locked = false, pages, links, place, control, onTyping, style }: Props) {
   const { t, scheme } = useAccountPresentation();
   const shell = useContext(ShellContext);
   const input = useRef<DocumentInputHandle>(null);
@@ -188,6 +200,18 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
   const scroller = useScroller();
   const mentions = useMentionList({ input, pageId, account: editing.mentions, pages });
   const [size, setSize] = useState({ width: 0, height: 0 });
+
+  useImperativeHandle(
+    control,
+    () => ({
+      async leave() {
+        setSheet(undefined);
+        return (await input.current?.leave().catch(() => false)) ?? false;
+      },
+      comeBack: () => void input.current?.comeBack().catch(() => undefined),
+    }),
+    [],
+  );
 
   // The place to show, until it is shown, the person moves on or it is not found in time.
   const wanted = useRef<{ place: Place; until?: number }>(undefined);
@@ -421,6 +445,7 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
         return;
       case "selection":
         live?.select(event.selectionIntent.selection, event.selectionIntent.focused === true);
+        onTyping?.(event.selectionIntent.focused === true);
         pane.current?.receive(event);
         return;
       default:

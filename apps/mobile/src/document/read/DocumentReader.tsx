@@ -1,9 +1,10 @@
 import { LocalDocument } from "../LocalDocument";
-import { useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { useAccountPreferences, useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { colors, hitTarget, space, typography } from "../../design/tokens";
 import { EditablePage } from "../edit/EditablePage";
+import type { DocumentControl } from "../edit/DocumentEditor";
 import { LivePeople, useLiveReader } from "../live/LivePeople";
 import { useEditorGate, type EditorGateInput } from "../edit/gate";
 import { ReaderActions, usePageReader } from "../../downloads/ReaderActions";
@@ -12,6 +13,7 @@ import { usePluginCatalog } from "../../plugins/usePluginCatalog";
 import { ShellContext } from "../../shell/context";
 import { ScrollerContext, type Scroller } from "../../tabs/scroller";
 import { useLinkedPages, useOpenLinked } from "../linkedPages";
+import { useNewestPlace } from "../passages";
 import type { Place } from "../places";
 import { PageStatus } from "../UnsentStatus";
 import { blockGap, DocumentBlock } from "./blocks";
@@ -31,11 +33,13 @@ const subscribeEmpty = () => () => {};
 
 /** The account catalog's pages: titles for the read view, and the frame fields the editor's gate reads. */
 export type CatalogPages = ReadonlyMap<string, { title: string; parentId?: string | null } & Partial<GateFrame>>;
-type GateFrame = Pick<NonNullable<EditorGateInput["page"]>, "kind" | "pageType" | "role" | "locked">;
+export type GateFrame = Pick<NonNullable<EditorGateInput["page"]>, "kind" | "pageType" | "role" | "locked">;
 
 type Props = {
   pageId: string;
   pages: CatalogPages | undefined;
+  /** A database row that the catalog may not list itself, as its database shows it (`rowFrame`). The catalog's frame wins. */
+  row?: GateFrame;
   otherwise: ReactNode;
   /**
    * The editor fills its parent (a full database row's page, under its properties) instead of the rest of the pane
@@ -46,26 +50,31 @@ type Props = {
   place?: Place;
   /** The scroll view the body is in, where the pane's own (`ScrollerContext`) is not it. */
   scroller?: Scroller;
+  /** For a page that can hide its text: only the editor has something to leave. */
+  control?: Ref<DocumentControl>;
+  /** Whether the text is being typed in. */
+  onTyping?: (typing: boolean) => void;
 };
 
 /**
  * A page's body: the native editor where the gate allows it (`edit/gate.ts`), otherwise the read view as before. A page
  * created on this iPad whose draft has not retired keeps `LocalDocument`, so one page never has two editors.
  */
-export function DocumentReader(props: Props) {
-  return useDocumentEditable(props.pageId, props.pages) ? <EditableRoute {...props} /> : <ReadPage {...props} />;
+export function DocumentReader(opened: Props) {
+  const props = { ...opened, place: useNewestPlace(opened.pageId, opened.place) };
+  return useDocumentEditable(props.pageId, props.pages, props.row) ? <EditableRoute {...props} /> : <ReadPage {...props} />;
 }
 
 /**
  * Whether the page opens in the native editor. Once it has, a change of the page's role or lock is the session's to
  * show, read-only with its banner, rather than a reason to swap the editor for the read view under the person.
  */
-export function useDocumentEditable(pageId: string, pages: CatalogPages | undefined) {
+export function useDocumentEditable(pageId: string, pages: CatalogPages | undefined, row?: GateFrame) {
   const gate = useEditorGate();
   const { account, profile } = useAccountPreferences();
   const documents = profile?.profile.descriptor.operations.documents;
   const issuer = account?.identity.issuer;
-  const frame = pages?.get(pageId);
+  const frame = pages?.get(pageId) ?? row;
   const page = frame?.kind && frame.role ? { kind: frame.kind, pageType: frame.pageType ?? null, role: frame.role, locked: frame.locked } : undefined;
   const open = gate({ documents, page, issuer });
   const key = `${issuer ?? ""} ${pageId}`;
@@ -76,6 +85,17 @@ export function useDocumentEditable(pageId: string, pages: CatalogPages | undefi
   return open || (opened === key && !!page && gate({ documents, issuer, page: { ...page, role: "editor", locked: false } }));
 }
 
+/**
+ * The gate's frame of a database row that the catalog does not list itself: the row is there through its database, and
+ * whoever may edit the database may edit the text of its rows. Somebody with another role on the row alone has a frame of
+ * the row in the catalog, which wins. The session reads the same access again from the replica (`readPageAccess`), and
+ * the server decides with each update.
+ */
+export function rowFrame(databaseId: string, pages: CatalogPages | undefined, pageType: GateFrame["pageType"]): GateFrame | undefined {
+  const database = pages?.get(databaseId);
+  return database?.kind === "database" && database.role ? { kind: "row", pageType, role: database.role } : undefined;
+}
+
 function ReadPage(props: Props) {
   return <ReadBody {...props} access={usePageReader(props.pageId)} live />;
 }
@@ -83,7 +103,7 @@ function ReadPage(props: Props) {
 function EditableRoute(props: Props) {
   const access = usePageReader(props.pageId);
   return (
-    <EditablePage pageId={props.pageId} pages={props.pages} fill={props.fill} queue={access.queue} place={props.place} read={(local, editable) => <ReadBody {...props} access={access} local={local} editable={editable} />} />
+    <EditablePage pageId={props.pageId} pages={props.pages} row={props.row} fill={props.fill} queue={access.queue} place={props.place} control={props.control} onTyping={props.onTyping} read={(local, editable) => <ReadBody {...props} access={access} local={local} editable={editable} />} />
   );
 }
 

@@ -29,6 +29,7 @@ export function LinksSection({
   inspector,
   openRow,
   send,
+  onBusy,
 }: {
   item: LinkedItem;
   editable: boolean;
@@ -37,10 +38,18 @@ export function LinksSection({
   inspector: boolean;
   openRow?: (id: string) => void;
   send: () => void;
+  /** Whether an item is being linked: the section has to stay where it is. */
+  onBusy?: (busy: boolean) => void;
 }) {
   const { t, scheme } = useAccountPresentation();
   /** "Link item", with the kind it begins with or, with null, the choice of one. */
   const [linking, setLinking] = useState<{ role: LinkRole | null }>();
+  const busy = !!linking;
+  useEffect(() => {
+    if (!busy) return;
+    onBusy?.(true);
+    return () => onBusy?.(false);
+  }, [busy, onBusy]);
   const { groups } = item;
   const shown = groups.filter(({ rows }) => rows.length);
   const total = shown.reduce((count, { rows }) => count + rows.length, 0);

@@ -8,6 +8,8 @@ export interface NativeDocumentInputHandle {
   show(refs: readonly string[]): Promise<void>;
   insertInline(id: number, inline: string): Promise<void>;
   setListOpen(open: boolean): Promise<void>;
+  leave(): Promise<boolean>;
+  comeBack(): Promise<void>;
   checkStep(json: string): Promise<string>;
 }
 

@@ -76,6 +76,10 @@ export interface DocumentInputHandle {
   setListOpen(open: boolean): Promise<void>;
   /** Scrolls to a block and colours it for a moment: the first of the refs that is on display. */
   show(refs: readonly BlockRef[]): Promise<void>;
+  /** Ends typing and closes what is open for the text, before it is hidden. Resolves with whether it was being typed in. */
+  leave(): Promise<boolean>;
+  /** Goes on typing at the selection that was left. */
+  comeBack(): Promise<void>;
   checkStep(command: object): Promise<CheckState>;
 }
 
@@ -190,6 +194,12 @@ export function DocumentInput({ ref, initial, onEvent, style, readOnly = false, 
       },
       async show(refs) {
         await view.current?.show(refs);
+      },
+      async leave() {
+        return (await view.current?.leave()) ?? false;
+      },
+      async comeBack() {
+        await view.current?.comeBack();
       },
       async checkStep(command) {
         if (!view.current) throw new Error("Document input view is not mounted");

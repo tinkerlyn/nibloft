@@ -1,6 +1,7 @@
 import { libraryLinkPhase } from "./links";
 import { backlinkExcerpt, documentLinkedIds, documentLinksTo, type PageGraph } from "../reuse/discovery";
 import type { ReadTransaction, Replica, Task } from "../storage";
+import { readPageAccess } from "../document/edit/pageAccess";
 import { catalogTitles } from "../search/indexing";
 import type { PageFrame } from "../sync/types";
 import { readReferenceDocument } from "./document";
@@ -280,8 +281,8 @@ export class DiscoveryReplica {
         const [state] = yield* tx.all<{ reset: string | null }>(scope);
         if (!state) return unavailable;
         if (state.reset !== null) return updating;
-        const [allowed] = yield* tx.all("SELECT 1 FROM sync_frames WHERE key = ?", ["page:" + target]);
-        if (!allowed) return unavailable;
+        // Also of an item that is here through its database alone.
+        if (!(yield* readPageAccess(tx, target))) return unavailable;
         const phase = remote ? yield* libraryLinkPhase(tx) : undefined;
         if (phase === "limit") return { status: "links-limit", rows: [], next: null };
         if (phase === "revalidating") return { status: "links-updating", rows: [], next: null };

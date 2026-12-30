@@ -295,7 +295,7 @@ describe("banners", () => {
       [open("too-large"), none, "mobileDocumentEditor.tooLargePage", []],
       [open("gone"), { blocked: "gone", blockedCatalog: "c" }, "mobileDocumentEditor.gone", []],
       [open("gone"), { blocked: "gone", blockedCatalog: null }, "mobileDocumentEditor.goneAgain", ["resend"]],
-      [open("locked"), { blocked: "locked", blockedCatalog: "c" }, "mobileDocumentEditor.locked", []],
+      [open("locked"), { blocked: "locked", blockedCatalog: "c" }, "mobileDocumentEditor.locked", ["resend"]],
       [open("forbidden"), { blocked: "forbidden", blockedCatalog: "c" }, "mobileDocumentEditor.forbidden", []],
       [open("not-writable"), none, "mobileDocumentEditor.notWritable", []],
       [open("incomplete"), none, "mobileDocumentEditor.incomplete", []],
@@ -306,6 +306,8 @@ describe("banners", () => {
       [{ status: "reconciling" }, none, "mobileDocumentEditor.reconciling", []],
     ];
     for (const [state, head, message, actions] of table) expect(editorBanner(state, head), JSON.stringify([state, head])).toEqual({ message, actions });
+    // Where the catalog knows of the lock, it says when it goes too: nothing to press.
+    expect(editorBanner(open("locked"), { blocked: "locked", blockedCatalog: "c" }, true)).toEqual({ message: "mobileDocumentEditor.locked", actions: [] });
     // A lock that arrives with the catalog, before any send meets the server's 423, says the page is locked.
     expect(editorBanner(open("not-writable"), none, true)).toEqual({ message: "mobileDocumentEditor.locked", actions: [] });
   });
@@ -418,7 +420,8 @@ describe("the editor", () => {
     expect(texts()).toContain("mobileDocumentEditor.locked");
     expect(recorded("text").find((node) => node.children === "mobileDocumentEditor.locked")).toBeDefined();
     expect(ui.announce).toHaveBeenCalledWith("mobileDocumentEditor.locked");
-    expect(buttons()).toEqual([]);
+    // Only the server knows of this lock, so nobody says when it goes.
+    expect(buttons().map((button) => button.accessibilityLabel)).toEqual(["mobileDiscussion.retry"]);
   });
 
   it("reads the banner to VoiceOver as one element, its message once, with the actions after it as buttons", async () => {

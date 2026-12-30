@@ -2,7 +2,7 @@ import { documentDeadlineGuard, documentEditHolds, documentEditsHeld, fenceRefus
 import * as Y from "yjs";
 import { ConnectionError } from "../../connection/errors";
 import type { EditingHold, FetchedBody } from "../../downloads/queue";
-import { DownloadFenced, readableDocument, readableRows } from "../../downloads/store";
+import { DownloadFenced, readableDocument } from "../../downloads/store";
 import { DOCUMENT_FIELD, DOCUMENT_REPAIR_ORIGIN, type DocumentEditTracking, type MoveTracker, type Written } from "../../reuse/document";
 import { searchClosedPage } from "../../search/unsent";
 import { appendDocumentUpdate, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../../storage";
@@ -17,6 +17,7 @@ import { createEditingContext, type EditingContext } from "./context";
 import { DocumentController, type ControllerOptions } from "./controller";
 import { setHeadBlock, UPDATE_LIMIT as ROW_LIMIT, type Block, type JournalAdmit, type JournalRead } from "./journal";
 import { adds, covers, dropWaiting, openTracked, readStoredRows, serverSnapshot, type StoredRow } from "./moves";
+import { readPageAccess } from "./pageAccess";
 import { emptyRecord, joinRecords, recordOf, TypedHere, type RowKind, type RowRecord } from "./record";
 import { DocumentPoller, SessionRequests, SNAPSHOT_LIMIT, VECTOR_LIMIT, type PolledPage, type RemoteSnapshot, type RemoteWire } from "./remote";
 import { RepairUnstored, type DependencyRepair, type DocumentSnapshot, type MoveRepair } from "./send";
@@ -41,7 +42,7 @@ export type ReadOnlyReason = "restored" | "failed" | "incomplete" | "too-large" 
  * - `waiting`: the body has not downloaded yet; the session holds the page's download.
  * - `reconciling`: rows of another catalog session or restore generation wait for the sender.
  * - `open`: the editing document shows; edits are refused while `readOnly` is set.
- * - `unsupported`: a database row's body, or a page that is no Document. The session never edits these.
+ * - `unsupported`: a page or row that is no Document. The session never edits these.
  * - `ended`: the account may not read the page in the catalog's session and generation, or the replica is closed.
  * - `closed`: the last pane closed.
  */
@@ -83,8 +84,6 @@ export type DocumentPane = {
   reveal(refs: readonly string[]): void;
   close(): void;
 };
-
-const documentFrame = `frame->>'kind' <> 'database' AND coalesce(frame->>'pageType', 'document') = 'document'`;
 
 /** Blocks that stand for refused rows only: with nothing left to send, a page that opens editable drops them. */
 const ROW_BLOCKS = new Set<Block>(["gone", "locked", "forbidden"]);
@@ -161,8 +160,7 @@ function holds(next: Uint8Array, previous: Uint8Array): boolean {
 function* pageOpen(tx: ReadTransaction, pageId: string): Task<boolean> {
   const catalog = yield* readCatalogState(tx);
   if (!catalog || catalog.reset || (yield* recoveryLocked(tx)) || (yield* documentEditsHeld(tx, pageId))) return false;
-  const [page] = yield* tx.all<{ document: number }>(`SELECT ${documentFrame} AS document FROM sync_frames WHERE key = 'page:' || ?`, [pageId]);
-  return !!page?.document;
+  return !!(yield* readPageAccess(tx, pageId))?.document;
 }
 
 /**
@@ -213,6 +211,7 @@ type Found =
       sequence: string;
       draft: boolean;
       writable: boolean;
+      listed: boolean;
       blocked: Block | null;
       /** The highest sequence of an acknowledged local row. */
       acknowledged: number;
@@ -236,13 +235,8 @@ function* readSession(tx: ReadTransaction, replica: Replica, pageId: string, ref
   const deadline = yield* documentDeadlineGuard(tx, replica, pageId, catalog.session, false);
   if (!deadline()) return { kind: "ended" };
   const target = { session: catalog.session, generation: catalog.watermark.incarnation };
-  const [page] = yield* tx.all<{ document: number; writable: number }>(
-    `SELECT ${documentFrame} AS document, frame->>'role' IN ('full','editor') AND coalesce(frame->>'locked', 0) = 0 AS writable
-     FROM sync_frames WHERE key = 'page:' || ?`,
-    [pageId],
-  );
-  // A database row's body: its rows have no purge or recovery yet (the README, "Not yet supported").
-  if (!page) return { kind: (yield* tx.all(`SELECT 1 ${readableRows} AND r.subject = ? LIMIT 1`, [pageId])).length ? "unsupported" : "ended" };
+  const page = yield* readPageAccess(tx, pageId);
+  if (!page) return { kind: "ended" };
   if (!page.document) return { kind: "unsupported" };
   // The server refused the page as no Document while the catalog still lists it as one: until the catalog changes,
   // the session takes no edit that the server would refuse again.
@@ -270,23 +264,21 @@ function* readSession(tx: ReadTransaction, replica: Replica, pageId: string, ref
     updates,
     sequence: laterSequence(head?.generation === target.generation ? head.sequence : "0", body?.version),
     draft: !!draft,
-    writable: !!page.writable,
+    writable: page.writable,
+    listed: page.listed,
     blocked: yield* blockOf(tx, pageId, draft),
     acknowledged: Math.max(0, ...updates.filter(({ origin, acknowledged }) => origin === "local" && acknowledged).map(({ sequence }) => sequence)),
     idle: !updates.some(({ origin, acknowledged }) => origin === "local" && !acknowledged),
   };
 }
 
-function* readAuthority(tx: ReadTransaction, pageId: string): Task<{ writable: boolean; blocked: Block | null; head: boolean } | undefined> {
-  const [page] = yield* tx.all<{ writable: number }>(
-    `SELECT frame->>'role' IN ('full','editor') AND coalesce(frame->>'locked', 0) = 0 AS writable FROM sync_frames WHERE key = 'page:' || ?`,
-    [pageId],
-  );
-  if (!page) return;
+function* readAuthority(tx: ReadTransaction, pageId: string): Task<{ writable: boolean; listed: boolean; blocked: Block | null; head: boolean } | undefined> {
+  const page = yield* readPageAccess(tx, pageId);
+  if (!page?.document) return;
   const [draft] = yield* tx.all<{ blocked: number; refusal: string | null }>("SELECT blocked, refusal FROM document_drafts WHERE page_id = ? AND retired = 0", [
     pageId,
   ]);
-  return { writable: !!page.writable, blocked: yield* blockOf(tx, pageId, draft), head: yield* headHeld(tx, pageId) };
+  return { writable: page.writable, listed: page.listed, blocked: yield* blockOf(tx, pageId, draft), head: yield* headHeld(tx, pageId) };
 }
 
 /** Advances the page's head to a snapshot the editor applied; its block stays. */
@@ -476,6 +468,8 @@ export class DocumentSession {
   private bodyVersion?: string;
   private draft = false;
   private writable = false;
+  /** The catalog lists the page itself. A row it does not list is read through its database (`readPageAccess`). */
+  private listed = true;
   private blocked: Block | null = null;
   private incomplete = false;
   /** The build opened with a document that waits for something (`pending`), so without `known`. */
@@ -543,6 +537,7 @@ export class DocumentSession {
     registry.poller.add(this.polled);
     // From now until close, the sender leaves the repair before a send to this session (`moveRepair`).
     registry.options.drafts.sender.setMoveRepair(pageId, this.repairBeforeSend, () => this.holdsRows());
+    registry.options.drafts.sender.opened(pageId);
     void this.reload();
   }
 
@@ -753,6 +748,7 @@ export class DocumentSession {
     this.edited = found.target;
     this.draft = found.draft;
     this.writable = found.writable;
+    this.listed = found.listed;
     this.blocked = found.blocked;
     this.aside = aside;
     this.unread = aside.length > 0;
@@ -963,6 +959,7 @@ export class DocumentSession {
       if (table === "download_pages") body ||= mine || key === "unavailable";
       else if (table === "document_heads" || table === "document_drafts") authority ||= mine;
       else if (table === "sync_frames" || table === "sync_catalog" || table === "sync_recovery") authority = true;
+      else if (table === "database_frames" || table === "database_selections") authority ||= !this.listed || this.value.status !== "open";
       else if (table === "document_updates" || table === "document_edits") rows ||= mine;
     }
     switch (this.value.status) {
@@ -1012,11 +1009,12 @@ export class DocumentSession {
     const pageId = this.pageId;
     const found = await this.registry.options.replica.readSnapshot((tx) => readAuthority(tx, pageId));
     if (epoch !== this.epoch) return;
-    // The catalog no longer lists the page, a database row its database's projection still shows: the reload decides.
+    // Neither the catalog nor the page's database lists it as a Document any more: the reload decides what follows.
     if (!found) return this.rebuild(epoch);
     // The rows this build stands on became recovery text or were renumbered (see `headHeld`): rebuild from the replica.
     if (!found.head && !this.registry.options.replica.restoredFromBackup) return this.rebuild(epoch);
     this.writable = found.writable;
+    this.listed = found.listed;
     this.blocked = found.blocked;
     this.publish();
   }

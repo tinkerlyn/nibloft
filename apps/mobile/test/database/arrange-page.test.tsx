@@ -66,12 +66,12 @@ vi.mock("react-native", async () => {
         {ListFooterComponent}
       </List>
     ),
-    Keyboard: { dismiss() {} },
+    Keyboard: { addListener: () => ({ remove() {} }), dismiss() {} },
     Modal: native("Modal"),
     Platform: { select: () => "Menlo" },
     Pressable: native("Pressable"),
     ScrollView: native("ScrollView"),
-    StyleSheet: { create: (rules: unknown) => rules, hairlineWidth: 0.5 },
+    StyleSheet: { create: (rules: unknown) => rules, hairlineWidth: 0.5, absoluteFill: {} },
     Switch: native("Switch"),
     Text: native("Text"),
     TextInput: native("Input"),
@@ -82,13 +82,22 @@ vi.mock("react-native", async () => {
 vi.mock("react-native-safe-area-context", async () => ({ SafeAreaView: (await import("./native-tree")).native("Safe") }));
 vi.mock("../../modules/shell", async () => {
   const { native } = await import("./native-tree");
-  return { NativeShellSymbol: () => null, NativeSheetContent: native("Sheet"), NativeSheetBar: native("Bar"), NativeTaskKeys: native("Keys") };
+  return {
+    NativeShellSymbol: () => null,
+    NativeDiscussionViewport: () => null,
+    NativeSheetContent: native("Sheet"),
+    NativeSheetBar: native("Bar"),
+    NativeTaskKeys: native("Keys"),
+  };
 });
 vi.mock("../../modules/popover", async () => ({ NativeMenuButton: (await import("./native-tree")).native("Menu") }));
 vi.mock("../../modules/controls", async () => {
   const { native } = await import("./native-tree");
   return { SegmentedControl: native("Segments"), MenuButton: native("MenuButton") };
 });
+vi.mock("../../src/discussion/DiscussionPanel", async () => ({ DiscussionPanel: (await import("./native-tree")).native("Discussion") }));
+vi.mock("../../src/database/page/BacklinksSection", async () => ({ BacklinksSection: (await import("./native-tree")).native("Backlinks") }));
+vi.mock("../../src/database/page/ItemCover", async () => ({ ItemCover: (await import("./native-tree")).native("Cover") }));
 vi.mock("../../src/account/preferences/AccountProvider", async () => {
   const { tIn } = await import("../../src/reuse/i18n");
   const presentation = { t: tIn.bind(null, "en"), locale: "en", scheme: "light", dateOrder: null };
@@ -100,9 +109,14 @@ vi.mock("../../src/downloads/ReaderActions", () => ({ usePageReader: () => undef
 vi.mock("../../src/document/read/DocumentReader", async () => ({
   DocumentReader: (await import("./native-tree")).native("Reader"),
   useDocumentEditable: () => false,
+  rowFrame: () => undefined,
 }));
 vi.mock("../../src/plugins/fallback/PluginPage", () => ({}));
-vi.mock("../../src/database/ProjectionAction", () => ({ ProjectionAction: () => null }));
+vi.mock("../../src/database/ProjectionAction", () => ({
+  ProjectionAction: () => null,
+  ProjectionStatus: () => null,
+  useProjection: () => ({ message: "common.loading" }),
+}));
 vi.mock("../../src/database/cells", async () => {
   const { native } = await import("./native-tree");
   return { Cell: native("Cell"), CellEditor: native("Editor") };
@@ -671,8 +685,8 @@ it("keeps the header and the side column of the web, whatever is changed here", 
   const start = withColumns(plan);
   const f = await mount(start);
   await f.page();
-  // Everything is on the page: the main column, the side one, then the rest. What is pinned stands where it is listed.
-  expect(f.behind()).toEqual(["# Plan", "kind", "budget", "# Bug", "steps", "done", "# Beside", "who", "tags", "# More", "state", "project"]);
+  // Everything is on the page: what is pinned under the title and where it is listed, the main column, the side one, then the rest.
+  expect(f.behind()).toEqual(["budget", "kind", "# Plan", "kind", "budget", "# Bug", "steps", "done", "# Beside", "who", "tags", "# More", "state", "project"]);
   await f.open();
   expect(f.outline()).toEqual(["# Plan", "kind", "budget", "# Bug", "steps", "done", "# Beside", "who", "tags", "state", "project"]);
   expect(f.has("Pressable", `Section, Beside, ${t("arrange.sideColumn")}`)).toBe(true);
@@ -718,9 +732,12 @@ it("keeps the tabs of the web and what stands in them, and says on which one a s
   });
   const f = await mount(start);
   await f.page();
-  expect(f.behind()).toEqual(["# Plan", "kind", "budget", "# Bug", "steps", "done", "# Beside", "who", "tags", "# More", "state", "project"]);
-  const headings = f.all().flatMap(({ kind, props, text }) => (kind === "Text" && props.accessibilityRole === "header" ? [text] : []));
-  expect(headings).toEqual(expect.arrayContaining(["Report", "Work"]));
+  expect(f.behind()).toEqual(["# Plan", "kind", "budget", "# Bug", "steps", "done"]);
+  const tabs = () => f.all().filter(({ props }) => props.accessibilityRole === "tab");
+  // Nothing on the second one can be shown here.
+  expect(tabs().map(({ text }) => text)).toEqual(["Report", "Work"]);
+  await act(async () => tabs()[1]!.props.onPress());
+  expect(f.behind()).toEqual(["# Beside", "who", "tags", "# More", "state", "project"]);
   await f.open();
   expect(f.has("Pressable", `Section, Beside, Work · ${t("arrange.sideColumn")}`)).toBe(true);
   await f.act("budget", "down");

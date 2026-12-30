@@ -3,6 +3,7 @@ import type { FilterKind, MobileDatabaseGroups, MobileDatabaseMembership, Mobile
 import type { PresentationDocument, PresentationPreview } from "../../reuse/presentation";
 import type { LinkGroup, SetStructure } from "../../reuse/links";
 import type { SectionFolds } from "../presentation/folds";
+import type { KnownTab } from "../presentation/lastTab";
 import type { ViewTarget } from "../view-config/command";
 import type { RowPosition } from "./layout";
 import type { GroupsState } from "./relatedGroups";
@@ -159,8 +160,11 @@ export type ViewInfo = {
 
 export type RowProperties = { workspaceId: string; view: PropertiesView; canChange: boolean };
 
-/** How the row's page is arranged, with changes made here, and what is folded on this iPad. `document` null: the standard page. */
-export type RowArrangement = { document: PresentationDocument | null; folds: SectionFolds };
+/**
+ * How the row's page is arranged, with changes made here, what is folded and which tab was last chosen on this iPad. `document`
+ * null: the standard page.
+ */
+export type RowArrangement = { document: PresentationDocument | null; folds: SectionFolds; lastTab?: KnownTab };
 
 export type ViewWindow = {
   /** A row page can use a narrower grant than the cached source database. */

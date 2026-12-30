@@ -98,7 +98,10 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    input.frame = bounds
+    if input.frame != bounds {
+      input.frame = bounds
+      insetKeyboard()
+    }
     if bounds.width > 0 && abs(bounds.width - lastWidth) > 0.5 {
       lastWidth = bounds.width
       restyle()
@@ -123,20 +126,50 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   /// The on-screen keyboard covers the bottom of the text view: its content is inset by the overlap, so the caret and the
   /// last lines scroll above the keyboard. A hardware keyboard's shortcut bar overlaps little or nothing.
   @objc private func keyboardWillChange(_ note: Notification) {
-    guard let window, let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-    let hiding = note.name == UIResponder.keyboardWillHideNotification
-    let frame = convert(end, from: window.screen.coordinateSpace)
-    let overlap = hiding ? 0 : max(0, min(bounds.height, bounds.maxY - frame.minY))
+    guard window != nil, let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+    keyboardFrame = note.name == UIResponder.keyboardWillHideNotification ? nil : end
+    insetKeyboard()
+  }
+  private var keyboardFrame: CGRect?
+
+  /// Again when the view moves or changes its size under an open keyboard: the page of an item scrolls to its text. Whoever
+  /// moves the page looks for something else than the cursor: the text isn't scrolled back to it then.
+  private func insetKeyboard(showingCursor: Bool = true) {
+    guard let window else { return }
+    let covered = keyboardFrame.map { bounds.maxY - convert($0, from: window.screen.coordinateSpace).minY } ?? 0
+    let overlap = max(0, min(bounds.height, covered))
     guard abs(overlap - keyboardOverlap) > 0.5 else { return }
     keyboardOverlap = overlap
     input.contentInset.bottom = overlap
     input.verticalScrollIndicatorInsets.bottom = overlap
-    if !hiding && input.isFirstResponder { input.scrollRangeToVisible(input.selectedRange) }
+    if showingCursor && keyboardFrame != nil && input.isFirstResponder { input.scrollRangeToVisible(input.selectedRange) }
     refreshMention()
+  }
+
+  /// The scroll view of the page that this view is in, if there is one.
+  private weak var page: UIScrollView?
+  private var pageOffset: NSKeyValueObservation?
+  private func followPage() {
+    page = window == nil ? nil : sequence(first: superview, next: { $0?.superview }).first { $0 is UIScrollView } as? UIScrollView
+    pageOffset = page?.observe(\.contentOffset) { [weak self] _, _ in
+      MainActor.assumeIsolated { if self?.keyboardFrame != nil { self?.insetKeyboard(showingCursor: false) } }
+    }
+  }
+
+  /// Whether a drag that starts in the text moves the page around it: down to where the whole text view is in sight, and
+  /// back up from the text's own beginning. Else the text scrolls. A page that has no more than fits never moves.
+  func leavesToPage(_ velocity: CGPoint) -> Bool {
+    guard let page, page.isScrollEnabled, abs(velocity.y) > abs(velocity.x) else { return false }
+    let top = -page.adjustedContentInset.top
+    if velocity.y > 0 { return input.contentOffset.y <= -input.adjustedContentInset.top + 1 && page.contentOffset.y > top + 1 }
+    let visible = page.bounds.maxY - page.adjustedContentInset.bottom
+    let end = page.contentSize.height + page.adjustedContentInset.bottom - page.bounds.height
+    return convert(bounds, to: page).maxY > visible + 1 && page.contentOffset.y < end - 1
   }
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    followPage()
     if window == nil {
       displayLink?.invalidate()
       displayLink = nil
@@ -192,6 +225,27 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     if value, markedOverlay != nil { finishComposition() }
     if value { endMention() }
     layoutMarkers()
+  }
+
+  /// The page is about to show another of its tabs, with this view hidden. Typing ends first, and what is open for the text
+  /// closes, so that no later key reaches a text nobody sees. Returns whether the text was being typed in.
+  func leave() -> Bool {
+    let typing = input.isFirstResponder || linkPrompt != nil || input.findInteraction?.isFindNavigatorVisible == true
+    if composing { finishComposition() }
+    endMention()
+    dismissLinkPrompt()
+    if input.findInteraction?.isFindNavigatorVisible == true { input.findInteraction?.dismissFindNavigator() }
+    input.endEditing(true)
+    return typing
+  }
+
+  /// The tab with the text is shown again: typing goes on where it was left. The selection is the text view's own.
+  func comeBack(attempts: Int = 10) {
+    guard window != nil, !readOnly, !input.isFirstResponder else { return }
+    let shown = sequence(first: self as UIView, next: { $0.superview }).allSatisfy { $0.alpha > 0 && !$0.isHidden && $0.isUserInteractionEnabled }
+    // UIKit gives the focus to nothing that is still hidden: the page shows this view with its next frame.
+    if shown && input.becomeFirstResponder() || attempts == 0 { return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in self?.comeBack(attempts: attempts - 1) }
   }
 
   func setInitialScrollOffset(_ offset: Double) {
@@ -965,6 +1019,11 @@ final class ForwardingUndoManager: UndoManager {
 final class DocumentTextView: UITextView {
   weak var owner: DocumentInputView?
   override var undoManager: UndoManager? { owner?.undoForwarder }
+
+  override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+    if recognizer === panGestureRecognizer, owner?.leavesToPage(panGestureRecognizer.velocity(in: self)) == true { return false }
+    return super.gestureRecognizerShouldBegin(recognizer)
+  }
 
   var activeMarkedRange: NSRange? {
     guard let range = markedTextRange else { return nil }

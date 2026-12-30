@@ -171,6 +171,14 @@ extension DocumentInputView: UITextPasteDelegate {
     }
   }
 
+  /// Closes an open link prompt as Cancel does.
+  func dismissLinkPrompt() {
+    guard let prompt = linkPrompt else { return }
+    linkPrompt = nil
+    Self.dismissWhenSettled(prompt)
+    cancelLinkPrompt()
+  }
+
   /// The address of the first link in a selection, as the web's link dialog shows it.
   private func firstLink(in selection: InputSelection) -> String? {
     guard let first = coordinates.index(of: selection.from.block), let last = coordinates.index(of: selection.to.block), first <= last else { return nil }

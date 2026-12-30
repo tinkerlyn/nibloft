@@ -3,6 +3,7 @@ import { purgePageDownloads, purgeReplicaDownloads } from "../../downloads/purge
 import { forgetDirectories } from "../../people/store";
 import { forgetMemberships } from "../../database/model/membershipStore";
 import { forgetFolds } from "../../database/presentation/folds";
+import { forgetLastTab } from "../../database/presentation/lastTab";
 import { documentEditsHeld } from "../../policy/document-access";
 import { storageTransaction, type Task, type WriteTransaction } from "../transaction";
 import { oweLogScrub } from "./log";
@@ -61,6 +62,7 @@ export function* purgeReplicaDerivedData(tx: WriteTransaction): Task<void> {
   const writer = storageTransaction(tx);
   yield* tx.run({ table: "database_row_properties" }, "DELETE FROM database_row_properties");
   yield* forgetFolds(tx);
+  yield* forgetLastTab(tx);
   yield* forgetMemberships(tx);
   yield* tx.run({ table: "database_selections" }, "DELETE FROM database_selections");
   yield* forgetDirectories(tx);

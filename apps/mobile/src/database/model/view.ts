@@ -1,6 +1,7 @@
 import { canConfigureViews, canProjectViewEdits, projectViews, storedViews, viewEntries, viewLocks } from "../view-config/projection";
 import { readPresentation } from "../presentation/document";
 import { readFolds, sectionFoldsTable } from "../presentation/folds";
+import { lastTabTable, readLastTab } from "../presentation/lastTab";
 import { offerPeople, readOfferRows } from "../schema/offerNames";
 import { shownSchema } from "../schema/projection";
 import { dependencyProps, filterKind, formulaCalcInput, hasConditions, holdsUp, rollupCalcInput, placeAfterStep, withRowPlaced, type GroupAxis, type OrderStep, type RowPlace } from "../../reuse/database";
@@ -276,7 +277,7 @@ export class DatabaseView {
     for (const { table, key } of changes) {
       if (
         rowPageId &&
-        (((table === "database_row_properties" || table === sectionFoldsTable) && (!key || key === this.selection.databaseId)) ||
+        (((table === "database_row_properties" || table === sectionFoldsTable || table === lastTabTable) && (!key || key === this.selection.databaseId)) ||
           (table === "sync_frames" && (!key || key === "page:" + rowPageId || key === "page:" + this.selection.databaseId)))
       ) {
         touched = true;
@@ -544,7 +545,7 @@ export class DatabaseView {
               window.rowProperties = yield* readRowProperties(tx, window.info.schema, row.id);
               // The document of this very row: somebody with a part of the database has another one for each.
               const document = (yield* readPresentation(tx, { databaseId, rowId: row.id }))?.document ?? null;
-              window.arrangement = { document, folds: document ? yield* readFolds(tx, databaseId) : {} };
+              window.arrangement = { document, folds: yield* readFolds(tx, databaseId), lastTab: yield* readLastTab(tx, databaseId) };
             }
             return result(window);
           }.bind(this),

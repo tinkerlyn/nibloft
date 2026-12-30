@@ -37,9 +37,9 @@ function counts(pattern: RegExp) {
   for (const path of sources(join(root, "src"))) {
     const file = relative(root, path);
     let source = readFileSync(path, "utf8");
-    // The inspector navigates separate panels with a scrolling tab list. A segmented
-    // control can't reveal off-screen tabs. Keep counting any other controls here.
-    if (file === "src/shell/InspectorPane.tsx") {
+    // The inspector navigates separate panels with a scrolling tab list, and the page of an item the tabs people gave
+    // it. A segmented control can't reveal off-screen tabs. Keep counting any other controls here.
+    if (file === "src/shell/InspectorPane.tsx" || file === "src/database/page/TabStrip.tsx") {
       source = source.replace(/(<ScrollView\s[^>]*?\bhorizontal\s+accessible=\{false\}\s+)accessibilityRole="tablist"/, "$1");
     }
     const count = source.match(pattern)?.length ?? 0;

@@ -416,6 +416,26 @@ tabs, and `TabChange` does what a change of tabs needs. With one tab there is no
   (`LayoutSlots.tsx`), and a line in the iPad's editor. A tab with only sections of kinds that aren't in `DRAWN` isn't
   offered. A section's part is mounted when its tab is opened: what it loads is asked for then.
 
+### An item's page on the iPad
+
+`apps/mobile/src/database/page` draws the same page from the same document, offline too. `contents.ts` holds its rules, without a
+screen: which tabs are offered, what stands on each and where. `DatabaseRowPage` brings the parts, `ItemPage` places them.
+
+- *The text shares its tab with the other sections.* The editor scrolls by itself, so it gets the height the page leaves; what the
+  layout has below the text stands above it, folded until somebody unfolds it. When that is too little (under 320 points, or 180
+  above the keyboard while somebody types), the text is as high as the page, which scrolls until there is nothing but the text,
+  and back when the typing ends. A drag scrolls the page until the text fills it, then the text. Every other tab is one long page.
+- *The text is hidden, never moved*, as on the web: one `DocumentReader` at one place of the tree, at the size it had. Before it is
+  hidden, the native editor ends the typing and closes its menus (`DocumentControl.leave`), and `comeBack` types on at the same
+  place. What it says of itself between the two is late and ignored.
+- *A place in the text*, from a link, or from a comment in the list (`document/passages.ts`), opens the text's tab first.
+- *The tab last chosen* is kept for each database on that iPad (`database_last_tab`), like the folds. Never sent.
+- *The side column* is beside the main one from 720 points on, below its sections else, folded on the tab with the text.
+- *A new arrangement* waits while a property is edited, a comment written or an item linked. Whoever types in the text goes along with
+  it to its new tab.
+- *A new kind of section* needs its name in `DrawnKind` and a part in `ItemPart` (`contents.ts`), and a case in `draw`
+  (`DatabaseRowPage.tsx`). Until then it is skipped, and a tab with nothing else isn't offered.
+
 ## Tests
 
 `apps/server/test` holds the tests (Vitest): each file starts a real app on an empty database (`helpers.ts`:

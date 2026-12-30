@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { usePageInset } from "../shell/GutterFrame";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { NativeMenuButton } from "../../modules/popover";
@@ -8,22 +8,25 @@ import type { AccountIdentity } from "../connection/types";
 import { InspectorHeader, InspectorMessage } from "../design/InspectorSection";
 import { PageAction } from "../design/PageAction";
 import { colors, hitTarget, layout, space, typeScale, typography } from "../design/tokens";
+import { DiscussionPanel } from "../discussion/DiscussionPanel";
 import { AdvancedCellContext } from "./cells/advanced/context";
 import { scopedCellReason } from "./cells/advanced/registry";
 import { Cell, CellEditor, type CellEditorHandle } from "./cells";
 import { cellFormat, cellKey, cellValue, cellWriteReason, rowKey, writeReason } from "./cells/core/value";
 import { usePageReader } from "../downloads/ReaderActions";
-import { DocumentReader, useDocumentEditable, type CatalogPages } from "../document/read/DocumentReader";
+import { DocumentReader, rowFrame, useDocumentEditable, type CatalogPages } from "../document/read/DocumentReader";
 import { PluginPage } from "../plugins/fallback/PluginPage";
 import { fallbackPageType } from "../plugins/fallback/page";
 import { hasDocumentBody } from "../reuse/sidebar";
 import { commitDatabaseCell, optionCreator } from "./writes";
 import type { Place } from "../document/places";
-import { useScroller } from "../tabs/scroller";
+import type { DiscoveryReplica } from "../library/replica";
+import { headerOf, isPropertiesSection, layoutSections, resolveLayout, sectionApplies, type PresentationDocument, type PresentationLayout } from "../reuse/presentation";
+import { GutterBleed } from "../shell/GutterFrame";
 import type { NotSent } from "../sync";
 import { nativePageId } from "../sync/native";
 import type { DatabaseSelection, RelatedRowDraft } from "./model";
-import { ProjectionAction } from "./ProjectionAction";
+import { ProjectionAction, ProjectionStatus, useProjection } from "./ProjectionAction";
 import { CopyNotice } from "./CopyNotice";
 import { offerMark, offersIn } from "./offers";
 import { useDatabase, useDatabaseRow } from "./useDatabase";
@@ -31,7 +34,12 @@ import { canConfigureProperties } from "./schema/choices";
 import { HiddenPropertiesLine, SectionHeading } from "./PropertySections";
 import { LinksSection } from "./links/LinksSection";
 import { isLinkColumn } from "../reuse/links";
-import { rowSections, type EditedProperty } from "./rowSections";
+import { rowSections, type EditedProperty, type RowSection } from "./rowSections";
+import { GalleryIcon } from "./gallery/GalleryPreview";
+import { BacklinksSection } from "./page/BacklinksSection";
+import { itemContents, itemLayout, type ItemPart } from "./page/contents";
+import { ItemCover } from "./page/ItemCover";
+import { ItemPage, itemPageTop, type ItemText, type PartPlace } from "./page/ItemPage";
 
 const ArrangeSheet = lazy(async () => ({ default: (await import("./presentation/ArrangeSheet")).ArrangeSheet }));
 
@@ -58,7 +66,13 @@ type Props = {
       offline: boolean;
       /** Where in the row's page to open it. */
       place?: Place;
-      renderSurface: (pageId: string, type: "file" | "notebook" | "whiteboard") => ReactNode;
+      /** `visible`: it is on the open tab. */
+      renderSurface: (pageId: string, type: "file" | "notebook" | "whiteboard", visible: boolean) => ReactNode;
+      /** The server has comments on pages. Without, a section with them isn't offered. */
+      comments?: boolean;
+      /** What links here, from this iPad's copy. */
+      discovery?: DiscoveryReplica;
+      openPage?: (id: string, databaseId?: string) => void;
     }
 );
 
@@ -73,16 +87,21 @@ export function DatabaseRowPage(props: Props) {
   const single = useMemo(() => ({ databaseId, rowId }), [databaseId, rowId]);
   const parent = useMemo(() => ({ databaseId }), [databaseId]);
   const { model, failed } = useDatabase(identity, single);
-  // A full row whose body opens in the native editor: its title and properties stay above the editor.
-  const editable = useDocumentEditable(rowId, props.openFull ? undefined : props.pages);
   const state = useDatabaseRow(model, scoped ? single : parent, rowId, weekStartsOn);
   const origin = state?.window?.rowOrigin;
+  const pages = props.openFull ? undefined : props.pages;
+  // Most rows are not in the catalog: they are there through their database, whose copy on this device lists them.
+  const listed = !!origin?.databaseHasRow && state?.window?.rows[0]?.row;
+  const throughDatabase = useMemo(() => (listed ? rowFrame(databaseId, pages, listed.pageType) : undefined), [listed, databaseId, pages]);
+  // A full row whose body opens in the native editor: its title and properties stay above the editor.
+  const editable = useDocumentEditable(rowId, pages, throughDatabase);
   const fromSource = !!origin && !origin.individual;
+  // Asked for once, whatever the page draws meanwhile.
+  const narrow = useProjection({ model, selection: single, online, follow: !fromSource });
   const selection: DatabaseSelection = fromSource ? parent : single;
   const [editing, setEditing] = useState<EditedProperty>();
   const retainDraft = useCallback(() => model?.protectViewing(selection) ?? (() => undefined), [model, selection]);
   const editor = useRef<CellEditorHandle>(null);
-  const scroller = useScroller();
   const window = state?.window;
   const latestInfo = useRef(window?.info);
   latestInfo.current = window?.info;
@@ -99,11 +118,14 @@ export function DatabaseRowPage(props: Props) {
   // A field that writes with a tap has no editor: it stays where it is until something else is touched.
   const [tapped, setTapped] = useState<EditedProperty>();
   const touched = useRef<string>(undefined);
-  const arrangement = useRef(window?.arrangement);
+  /** How the page is arranged, which waits while somebody is at a field, writes a comment or links an item. */
+  const held = useRef<{ document: PresentationDocument | null; layout: PresentationLayout | null; absent: readonly string[] }>(undefined);
+  const rest = useRef<string>(undefined);
+  const [commenting, setCommenting] = useState(false);
+  const [linking, setLinking] = useState(false);
   const foreground = { color: colors.labelPrimary[scheme] };
   const secondary = { color: colors.labelSecondary[scheme] };
   const bodyGranted = origin?.databaseHasRow || (!props.openFull && props.pages?.has(rowId));
-  const narrow = <ProjectionAction key="narrow" model={model} selection={single} online={online} silent={!!window} follow={!fromSource} />;
   const needSourceBody = row && !openFull && !bodyGranted && hasDocumentBody({ kind: "row", pageType: row.row.pageType });
   const source = row && !scoped && (
     <ProjectionAction model={model} selection={parent} online={online} silent={!needSourceBody || (online && origin?.databaseCached)} />
@@ -114,9 +136,8 @@ export function DatabaseRowPage(props: Props) {
         <View style={[styles.inset, framed]}>
           <Text accessibilityRole="header" style={[styles.pageTitle, foreground]}>{props.pendingFileTitle}</Text>
           <Text style={secondary}>{t("mobileDatabase.pendingFileProperties")}</Text>
-          <ProjectionAction model={model} selection={single} online={online} silent />
         </View>
-        {props.renderSurface(rowId, "file")}
+        {props.renderSurface(rowId, "file", true)}
       </View>
     );
   }
@@ -137,7 +158,7 @@ export function DatabaseRowPage(props: Props) {
     return (
       <ScrollView style={styles.flex} contentContainerStyle={openFull ? styles.preview : { ...styles.inset, ...framed }}>
         {message && (openFull ? <InspectorMessage message={message} /> : <Text style={secondary}>{message}</Text>)}
-        {!refused && narrow}
+        {!refused && !window && <ProjectionStatus {...narrow} />}
       </ScrollView>
     );
   }
@@ -147,24 +168,29 @@ export function DatabaseRowPage(props: Props) {
   const pluginType = fallbackPageType(typedRow);
   const format = cellFormat(locale, dateOrder, { people: window.people, related: window.related, rollupTargets });
   const createOption = optionCreator(model, selection, window.info, () => latestInfo.current, nativePageId, send);
-  // The inspector keeps its compact properties preview. On a full page, let the
-  // native canvas own its gestures and scroll only the properties above it.
-  const surface =
-    !props.openFull && (pageType === "file" || pageType === "notebook" || pageType === "whiteboard") ? props.renderSurface(rowId, pageType) : null;
+  // The inspector keeps its compact properties preview. On a full page a native canvas owns its gestures.
+  const canvas = !props.openFull && (pageType === "file" || pageType === "notebook" || pageType === "whiteboard") && pageType;
   const propertyInset = !openFull && !framed && styles.propertyInset;
-  const reader =
-    !props.openFull && !pluginType && hasDocumentBody(typedRow) && bodyGranted ? (
-      <DocumentReader
-        pageId={rowId}
-        pages={props.pages}
-        otherwise={<Text style={secondary}>{t(props.offline ? "mobileDownloads.unavailableOffline" : "mobileSidebar.notAvailable")}</Text>}
-        fill={editable}
-        place={props.place}
-        scroller={scroller}
-      />
-    ) : null;
-  // The editor is the page's one scroller of its text, so the properties scroll on their own above it, as above a canvas.
-  const bodyEditor = !surface && editable && reader;
+  let text: ItemText | undefined;
+  if (canvas) text = { kind: "canvas", draw: ({ visible }) => props.renderSurface(rowId, canvas, visible) };
+  else if (!props.openFull && pluginType) text = { kind: "reader", draw: () => <PluginPage type={pluginType} pageId={rowId} /> };
+  else if (!props.openFull && hasDocumentBody(typedRow) && bodyGranted)
+    text = {
+      kind: editable ? "editor" : "reader",
+      draw: ({ scroller, control, onTyping }) => (
+        <DocumentReader
+          pageId={rowId}
+          pages={props.pages}
+          row={throughDatabase}
+          otherwise={<Text style={secondary}>{t(props.offline ? "mobileDownloads.unavailableOffline" : "mobileSidebar.notAvailable")}</Text>}
+          fill={editable}
+          place={props.place}
+          scroller={editable ? undefined : scroller}
+          control={control}
+          onTyping={onTyping}
+        />
+      ),
+    };
   const title = schema.properties.find((prop) => prop.type === "title");
   // The links to other items have a section of their own.
   const { links } = window;
@@ -178,20 +204,28 @@ export function DatabaseRowPage(props: Props) {
   };
   const editedProperty = editing && schema.properties.find(({ id }) => id === editing.propertyId);
   const busy = !!editedProperty && !reasonOf(editedProperty);
+  const values = Object.fromEntries(properties.map((prop) => [prop.id, cellValue(row, prop)]));
   // Sections that change places while somebody edits would take the field away: a new arrangement waits for the end of it.
-  if (!busy || !arrangement.current) arrangement.current = window.arrangement;
-  const { document = null, folds = {} } = arrangement.current ?? {};
+  if (!(busy || commenting || linking) || !held.current) {
+    const document = window.arrangement?.document ?? null;
+    const layout = resolveLayout(document, properties, values);
+    const absent = layout ? layoutSections(layout).filter((section) => !isPropertiesSection(section) && !sectionApplies(section, properties, values)) : [];
+    held.current = { document, layout, absent: absent.map(({ id }) => id) };
+  }
+  const { document, layout: stored, absent } = held.current;
+  const folds = window.arrangement?.folds ?? {};
   // Keep the editor mounted while its value clears, a condition stops to hold or a different pane changes the default.
-  const { sections, hidden, leftOut } = rowSections({
+  const { sections, hidden, leftOut, pinned } = rowSections({
     document,
+    layout: stored,
     folds,
     properties,
-    values: Object.fromEntries(properties.map((prop) => [prop.id, cellValue(row, prop)])),
+    values,
     view: reveal ? "all" : view,
     edited: busy ? editing : tapped,
     elsewhere,
   });
-  const sectionName = ({ key, title }: (typeof sections)[number]) => title || t(key === "more" ? "arrange.more" : "row.properties");
+  const sectionName = ({ key, title }: RowSection) => title || t(key === "more" ? "arrange.more" : "row.properties");
   // Not twice, one below the other.
   const repeated = sections[0]?.headed && sectionName(sections[0]) === t("row.properties");
   const showing = opened === rowId;
@@ -212,7 +246,9 @@ export function DatabaseRowPage(props: Props) {
     ...(preference?.canChange ? modes.map((mode) => ({ ...mode, group: "view" })) : []),
     ...(canArrange ? [{ id: "arrange", title: t("arrange.title"), symbol: "slider.horizontal.below.rectangle", group: "arrange" }] : []),
   ];
-  const renderField = (prop: DatabaseProperty, isHidden = false) => {
+  /** `under`: "hidden", among the hidden ones; "title", where it is pinned, though it stands in its section too. */
+  const renderField = (prop: DatabaseProperty, under?: "hidden" | "title") => {
+    const at: EditedProperty = { propertyId: prop.id, hidden: under === "hidden", pinned: under === "title" };
     const value = cellValue(row, prop);
     const mark = row.marks[prop.id];
     const reason = reasonOf(prop);
@@ -221,7 +257,7 @@ export function DatabaseRowPage(props: Props) {
       send();
     };
     const tap = (value: CellValue) => {
-      if (document) setTapped({ propertyId: prop.id, hidden: isHidden });
+      if (document) setTapped(at);
       return commit(value);
     };
     const cell = (
@@ -243,13 +279,13 @@ export function DatabaseRowPage(props: Props) {
                 if (prop.type === "checkbox") void tap(value !== true).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
                 else {
                   setTapped(undefined);
-                  setEditing({ propertyId: prop.id, hidden: isHidden });
+                  setEditing(at);
                 }
               }
         }
       />
     );
-    return editing?.propertyId === prop.id && !reason ? (
+    return editing?.propertyId === prop.id && !!editing.pinned === at.pinned && !reason ? (
       <AdvancedCellContext.Provider value={{ model, selection, weekStartsOn, online }}>
         <CellEditor
           prop={prop}
@@ -280,7 +316,7 @@ export function DatabaseRowPage(props: Props) {
   // The key goes before the title, on its line, as in every other place that names a row.
   const key = rowKey(row.row, schema.properties);
   const spokenTitle = [key && spokenKey(key), rowTitle].filter(Boolean).join(", ");
-  const line = (prop: DatabaseProperty, isHidden = false) => {
+  const line = (prop: DatabaseProperty, under?: "hidden") => {
     const mark = offerMark(prop, offersIn(prop, schema.properties, row.row.values, window), t);
     return (
       <View
@@ -298,181 +334,265 @@ export function DatabaseRowPage(props: Props) {
           {prop.name}
         </Text>
         <View style={stackFields ? { minHeight: Math.max(hitTarget.min, typography.propertyValue.lineHeight * fontScale + space[2]) } : styles.field}>
-          {renderField(prop, isHidden)}
+          {renderField(prop, under)}
           {mark && <Text style={[styles.offerMark, secondary]}>{mark}</Text>}
         </View>
       </View>
     );
   };
+  const editFailed = () => Alert.alert(t("mobileSidebar.editFailed"));
+  const fold = (key: string, folded: boolean) => {
+    leave();
+    void model.foldSection(selection, key, folded).catch(editFailed);
+  };
+  const sectionLines = (section: RowSection) => [
+    section.headed && (
+      <View key={"section:" + section.key} style={propertyInset}>
+        <SectionHeading title={sectionName(section)} folded={section.folded} inspector={!!openFull} onPress={() => fold(section.key, !section.folded)} />
+      </View>
+    ),
+    ...(section.folded ? [] : section.properties.map((prop) => line(prop))),
+  ];
+  const hiddenLines = hidden.length > 0 && (
+    <Fragment key="hidden">
+      <View style={propertyInset}>
+        <HiddenPropertiesLine
+          count={hidden.length}
+          open={showing}
+          inspector={!!openFull}
+          onPress={() => {
+            leave();
+            setOpened(showing ? undefined : rowId);
+          }}
+        />
+      </View>
+      {showing && hidden.map((prop) => line(prop, "hidden"))}
+    </Fragment>
+  );
+  const linksSection = links && (
+    <View key="links" style={propertyInset}>
+      <LinksSection
+        item={{ model, selection, properties: schema.properties, row: row.row, groups: links }}
+        editable={fromSource && !scoped && !writeReason(window.info, canEdit)}
+        online={online}
+        inspector={!!openFull}
+        openRow={openRow}
+        send={send}
+        onBusy={setLinking}
+      />
+    </View>
+  );
+  const revealButton = (leftOut > 0 || reveal) && (
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded: reveal }} style={styles.openButton} onPress={() => setReveal(!reveal)}>
+      <Text style={{ color: colors.tint[scheme] }}>{t(reveal ? "toggle.collapse" : "mobileDatabase.showAllHere")}</Text>
+    </Pressable>
+  );
+  const menuButton = menu.length > 0 && (
+    <NativeMenuButton
+      label={(preference?.canChange
+        ? [t("page.propertiesView"), modes.find((mode) => mode.id === view)?.title, t("mobileDatabase.rowPropertiesScope")]
+        : [t("arrange.title")]
+      ).join(", ")}
+      symbol="slider.horizontal.3"
+      color={colors.labelSecondary[scheme]}
+      style={styles.menu}
+      menu={JSON.stringify(menu)}
+      onMenuAction={({ nativeEvent }) => {
+        if (nativeEvent.id === "arrange") setArranging(canArrange);
+        const mode = modes.find(({ id }) => id === nativeEvent.id);
+        if (!mode || !preference) return;
+        setReveal(false);
+        void model.setRowPropertiesView(selection, rowId, preference.workspaceId, mode.id).catch(editFailed);
+      }}
+    />
+  );
   const heading = openFull ? (
     <InspectorHeader title={[key, rowTitle].filter(Boolean).join(" ")} label={spokenTitle} symbol="rectangle.split.3x1" />
   ) : (
     <Text
       accessibilityRole="header"
       accessibilityLabel={spokenTitle}
-      dynamicTypeRamp={typography.stateTitle.textStyle}
+      dynamicTypeRamp={typography.pageTitle.textStyle}
       style={[styles.pageTitle, propertyInset, foreground]}
     >
       {!!key && <Text style={[styles.key, secondary]}>{key + "  "}</Text>}
       {rowTitle}
     </Text>
   );
-  const content = (
-    <ScrollView
-      ref={scroller.view}
-      onLayout={({ nativeEvent }) => {
-        scroller.height = nativeEvent.layout.height;
-      }}
-      onScrollBeginDrag={scroller.dragged}
-      onTouchEnd={
-        document
-          ? () => {
-              const at = touched.current;
-              touched.current = undefined;
-              setTapped((now) => (now?.propertyId === at ? now : undefined));
-            }
-          : undefined
-      }
-      style={surface || bodyEditor ? styles.surfaceProperties : styles.flex}
-      contentContainerStyle={openFull ? styles.preview : { ...styles.content, ...framed }}
-      keyboardShouldPersistTaps="handled"
-    >
-      {title && !cellWriteReason(window.info, canEdit, title, row.row.title, row.marks[title.id]) ? (
-        editing?.propertyId === title.id ? (
-          <View style={propertyInset}>{renderField(title)}</View>
-        ) : (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityHint={t("mobileDatabase.editing", { property: title.name })}
-            style={styles.openButton}
-            onPress={() => setEditing({ propertyId: title.id, hidden: false })}
-          >
-            {heading}
-          </Pressable>
-        )
+  const titleLine =
+    title && !cellWriteReason(window.info, canEdit, title, row.row.title, row.marks[title.id]) ? (
+      editing?.propertyId === title.id ? (
+        <View style={propertyInset}>{renderField(title)}</View>
       ) : (
-        heading
-      )}
-      {openFull && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityHint={t("mobileDatabase.editing", { property: title.name })}
+          style={styles.openButton}
+          onPress={() => setEditing({ propertyId: title.id, hidden: false })}
+        >
+          {heading}
+        </Pressable>
+      )
+    ) : (
+      heading
+    );
+  const notices = (
+    <>
+      {source}
+      <CopyNotice {...{ model, online, outdated }} shown={selection} database={scoped ? undefined : parent} style={propertyInset} />
+      {openFull && <ViewedRow pageId={rowId} />}
+      {needSourceBody && online && (scoped || origin?.databaseCached) && <Text style={secondary}>{t("mobileSidebar.notAvailable")}</Text>}
+    </>
+  );
+  const arrangeSheet = arranging && (
+    <Suspense fallback={null}>
+      <ArrangeSheet model={model} databaseId={databaseId} online={online} send={send} close={closeArranging} />
+    </Suspense>
+  );
+  const onTouchEnd = document
+    ? () => {
+        const at = touched.current;
+        touched.current = undefined;
+        setTapped((now) => (now?.propertyId === at ? now : undefined));
+      }
+    : undefined;
+
+  if (props.openFull) {
+    return (
+      <ScrollView style={styles.flex} onTouchEnd={onTouchEnd} contentContainerStyle={styles.preview} keyboardShouldPersistTaps="handled">
+        {titleLine}
         <PageAction
           scheme={scheme}
           label={t("database.openFull")}
           title={t("database.openFull")}
           symbol="arrow.up.left.and.arrow.down.right"
-          onPress={openFull}
+          onPress={props.openFull}
         />
-      )}
-      {narrow}
-      {source}
-      <CopyNotice {...{ model, online, outdated }} shown={selection} database={scoped ? undefined : parent} style={propertyInset} />
-      {openFull && <ViewedRow pageId={rowId} />}
-      {needSourceBody && online && (scoped || origin?.databaseCached) && <Text style={secondary}>{t("mobileSidebar.notAvailable")}</Text>}
-      {properties.some(({ id }) => !elsewhere(id)) && (
-        <View style={[styles.section, propertyInset]}>
-          {repeated ? (
-            <View style={styles.sectionTitle} />
-          ) : openFull ? (
-            <InspectorHeader title={t("row.properties")} symbol="list.bullet.rectangle" />
-          ) : (
-            <Text accessibilityRole="header" dynamicTypeRamp={typography.inspectorSection.textStyle} style={[styles.sectionTitle, secondary]}>
-              {t("row.properties")}
-            </Text>
-          )}
-          {(leftOut > 0 || reveal) && (
-            <Pressable accessibilityRole="button" accessibilityState={{ expanded: reveal }} style={styles.openButton} onPress={() => setReveal(!reveal)}>
-              <Text style={{ color: colors.tint[scheme] }}>{t(reveal ? "toggle.collapse" : "mobileDatabase.showAllHere")}</Text>
-            </Pressable>
-          )}
-          {menu.length > 0 && (
-            <NativeMenuButton
-              label={(preference?.canChange
-                ? [t("page.propertiesView"), modes.find((mode) => mode.id === view)?.title, t("mobileDatabase.rowPropertiesScope")]
-                : [t("arrange.title")]
-              ).join(", ")}
-              symbol="slider.horizontal.3"
-              color={colors.labelSecondary[scheme]}
-              style={styles.menu}
-              menu={JSON.stringify(menu)}
-              onMenuAction={({ nativeEvent }) => {
-                if (nativeEvent.id === "arrange") setArranging(canArrange);
-                const mode = modes.find(({ id }) => id === nativeEvent.id);
-                if (!mode || !preference) return;
-                setReveal(false);
-                void model.setRowPropertiesView(selection, rowId, preference.workspaceId, mode.id).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
-              }}
-            />
-          )}
-        </View>
-      )}
-      {sections.flatMap((section) => [
-        section.tab && (
-          <View key={"tab:" + section.key} style={propertyInset}>
-            <Text accessibilityRole="header" style={[styles.tab, { color: colors.labelPrimary[scheme] }]}>
+        {notices}
+        {properties.some(({ id }) => !elsewhere(id)) && (
+          <View style={styles.section}>
+            {repeated ? <View style={styles.sectionTitle} /> : <InspectorHeader title={t("row.properties")} symbol="list.bullet.rectangle" />}
+            {revealButton}
+            {menuButton}
+          </View>
+        )}
+        {sections.flatMap((section) => [
+          section.tab && (
+            <Text key={"tab:" + section.key} accessibilityRole="header" style={[styles.tab, foreground]}>
               {section.tab.name || t("page.tabNumber", { number: section.tab.number })}
             </Text>
-          </View>
-        ),
-        section.headed && (
-          <View key={"section:" + section.key} style={propertyInset}>
-            <SectionHeading
-              title={sectionName(section)}
-              folded={section.folded}
-              inspector={!!openFull}
-              onPress={() => {
-                leave();
-                void model.foldSection(selection, section.key, !section.folded).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
-              }}
-            />
-          </View>
-        ),
-        ...(section.folded ? [] : section.properties.map((prop) => line(prop))),
-      ])}
-      {hidden.length > 0 && (
-        <View style={propertyInset}>
-          <HiddenPropertiesLine
-            count={hidden.length}
-            open={showing}
-            inspector={!!openFull}
-            onPress={() => {
-              leave();
-              setOpened(showing ? undefined : rowId);
-            }}
-          />
+          ),
+          ...sectionLines(section),
+        ])}
+        {hiddenLines}
+        {linksSection}
+        {arrangeSheet}
+      </ScrollView>
+    );
+  }
+
+  const { comments, discovery, openPage } = props;
+  const pageLayout = itemLayout(stored, absent);
+  // What fills the window has its title alone, as on the web.
+  const look = canvas ? { icon: "none", cover: false } : headerOf(stored);
+  const off = view === "hidden" && !reveal;
+  const contents = itemContents({
+    layout: pageLayout,
+    sections,
+    hidden: hidden.length,
+    // Whoever puts the properties away puts the links away with them.
+    links: !off && !!links && (links.some(({ rows }) => rows.length > 0) || (fromSource && !scoped && !writeReason(window.info, canEdit))),
+    draws: (kind) => (kind === "text" ? !!text : kind === "comments" ? !!comments : !!discovery),
+    folds,
+    kept: busy || linking ? rest.current : undefined,
+    edited: editing?.propertyId ?? tapped?.propertyId,
+  });
+  rest.current = contents.rest;
+  const draw = (part: ItemPart, place: PartPlace) => {
+    if (part.kind === "properties") return <>{part.sections.flatMap(sectionLines)}{part.rest && hiddenLines}</>;
+    if (part.kind === "links") return linksSection;
+    const onFold = () => fold(part.key, !part.folded);
+    if (part.kind === "backlinks")
+      return (
+        <BacklinksSection
+          pageId={rowId}
+          source={discovery}
+          title={part.title}
+          folded={part.folded}
+          onFold={onFold}
+          quiet={place.text && !place.side}
+          open={(id, databaseId) => openPage?.(id, databaseId)}
+        />
+      );
+    return (
+      <View style={styles.comments}>
+        <SectionHeading title={part.title || t("comments.title")} folded={part.folded} inspector={false} onPress={onFold} />
+        {!part.folded && <DiscussionPanel account={identity} pageId={rowId} inline onWriting={setCommenting} />}
+      </View>
+    );
+  };
+  const icon = look.icon !== "none" && row.row.icon ? { ...row.row, pageType: "document" } : undefined;
+  const header = (
+    <>
+      {look.cover && !!row.row.cover && (
+        <View style={styles.cover}>
+          <GutterBleed>
+            <ItemCover row={row.row} />
+          </GutterBleed>
         </View>
       )}
-      {showing && hidden.map((prop) => line(prop, true))}
-      {links && (
-        <View style={propertyInset}>
-          <LinksSection
-            item={{ model, selection, properties: schema.properties, row: row.row, groups: links }}
-            editable={fromSource && !scoped && !writeReason(window.info, canEdit)}
-            online={online}
-            inspector={!!openFull}
-            openRow={openRow}
-            send={send}
-          />
+      {icon && look.icon === "above" && (
+        <View style={[styles.iconAbove, propertyInset]}>
+          <GalleryIcon row={icon} size={typography.pageIcon.size} />
         </View>
       )}
-      {!props.openFull && (pluginType ? <PluginPage type={pluginType} pageId={rowId} /> : bodyEditor ? null : reader)}
-      {arranging && (
-        <Suspense fallback={null}>
-          <ArrangeSheet model={model} databaseId={databaseId} online={online} send={send} close={closeArranging} />
-        </Suspense>
+      <View style={[styles.titleLine, look.cover && !!row.row.cover && !(icon && look.icon === "above") && styles.underCover]}>
+        {icon && look.icon === "beside" && (
+          <View style={styles.iconBeside}>
+            <GalleryIcon row={icon} size={typography.pageTitle.size} />
+          </View>
+        )}
+        <View style={styles.title}>{titleLine}</View>
+        {menuButton}
+      </View>
+      {pinned.length > 0 && (
+        <View accessibilityLabel={t("arrange.pinned")} style={[styles.pinned, propertyInset]}>
+          {pinned.map((prop) => (
+            <View key={prop.id} style={styles.pin}>
+              {/* A button has its name on it. */}
+              {prop.type !== "button" && (
+                <Text numberOfLines={1} dynamicTypeRamp={typography.propertyName.textStyle} style={[styles.pinName, secondary]}>
+                  {prop.name}
+                </Text>
+              )}
+              <View style={[styles.pinValue, editing?.pinned && editing.propertyId === prop.id && styles.pinEdited]}>{renderField(prop, "title")}</View>
+            </View>
+          ))}
+        </View>
       )}
-    </ScrollView>
+      {revealButton}
+      {notices}
+    </>
   );
-  return surface ? (
-    <View style={styles.flex}>
-      {content}
-      {surface}
-    </View>
-  ) : bodyEditor ? (
-    <View style={styles.flex}>
-      {content}
-      <View style={[styles.editor, framed]}>{bodyEditor}</View>
-    </View>
-  ) : (
-    content
+  return (
+    <ItemPage
+      pageId={rowId}
+      layout={pageLayout}
+      contents={contents}
+      lastTab={window.arrangement?.lastTab}
+      place={props.place}
+      header={header}
+      draw={draw}
+      text={text}
+      busy={!!editing || commenting}
+      onChoose={(tab) => {
+        leave();
+        void model.rememberTab(selection, { id: tab.id, name: tab.name }).catch(() => undefined);
+      }}
+      onTouchEnd={onTouchEnd}
+    >
+      {arrangeSheet}
+    </ItemPage>
   );
 }
 
@@ -483,13 +603,22 @@ function ViewedRow({ pageId }: { pageId: string }) {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  surfaceProperties: { flexGrow: 0, maxHeight: "40%" },
-  editor: { flex: 1, minHeight: 0, paddingTop: space[2] },
   preview: { paddingBottom: space[3], gap: space[1] },
-  content: { ...layout.page, paddingVertical: space[3], gap: space[1] },
   inset: { paddingVertical: space[3], paddingHorizontal: space[3], gap: space[1] },
-  pageTitle: { fontSize: typography.stateTitle.size, fontWeight: "600" },
+  pageTitle: { fontSize: typography.pageTitle.size, fontWeight: typography.pageTitle.weight, letterSpacing: typography.pageTitle.tracking },
   key: { fontWeight: "400", fontVariant: ["tabular-nums"] },
+  cover: { marginTop: -itemPageTop },
+  iconAbove: { paddingTop: space[2] },
+  titleLine: { flexDirection: "row", alignItems: "flex-start", gap: space[2] },
+  underCover: { paddingTop: space[4] },
+  iconBeside: { minHeight: hitTarget.min, justifyContent: "center" },
+  title: { flex: 1, minWidth: 0 },
+  pinned: { flexDirection: "row", flexWrap: "wrap", columnGap: space[5], rowGap: space[1] },
+  pin: { flexDirection: "row", alignItems: "center", maxWidth: "100%", minHeight: hitTarget.min, gap: space[1] },
+  pinName: { fontSize: typography.propertyName.size, maxWidth: 160, flexShrink: 0 },
+  pinValue: { flexShrink: 1, minWidth: hitTarget.min, maxWidth: 288 },
+  pinEdited: { width: 240 },
+  comments: { gap: space[2] },
   openButton: { minHeight: hitTarget.min, justifyContent: "center" },
   propertyInset: { paddingHorizontal: space[3] },
   tab: { fontSize: typography.inspectorSection.size, fontWeight: "700", paddingTop: space[3] },

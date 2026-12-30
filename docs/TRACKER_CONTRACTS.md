@@ -549,14 +549,14 @@ by `arrangePage` and the document of that row's copy, with the changes made ther
 offline. The hidden columns of views are the server's: they follow when the new arrangement has been sent. Copies of a
 whole database also carry the names of the rows and people that conditions name. The editor
 (`apps/mobile/src/database/presentation`) takes the same steps as the web's, `arrange-page.ts` in the shared package, and
-asks the preview route while there is a connection. It shows neither header nor columns: the sections of the side column follow
-those of the main one, on the page and in the editor, which names them as such; pinned properties stand in their sections. What
-the web set in the header and the side column goes back unchanged with whatever is changed on the iPad. The same holds for tabs:
-the page shows the sections of all tabs one after the other, each tab's name above its first one, and the editor says at each
-section on which tab it stands. A section moved there takes the tab and column of the place it is moved to. A page there has the layout of its type too (`resolveLayout`), and
-follows when that changes. The editor there arranges the layout without a condition and keeps all others with their rules, until C6.2.
+asks the preview route while there is a connection. The page of a row has the header, the tabs and the side column of the web
+([ARCHITECTURE.md](ARCHITECTURE.md#an-items-page-on-the-ipad)), and the layout of its type (`resolveLayout`), which it follows when
+that changes. The editor arranges the layout without a condition and keeps all others with their rules. It knows neither header nor
+columns nor tabs yet (C6.4): it lists the sections of the side column after those of the main one, tab by tab, and says at each
+section where it stands. What the web set there goes back unchanged with whatever is changed on the iPad. A section moved there takes
+the tab and column of the place it is moved to.
 
-**Filled in by** C3.1 (table, route, frame, command), C3.2 (`properties`, conditions), C6.1 (the page on the iPad), C6.3 (the editor there), C4.2 (header, side column), C4.3 (tabs,
+**Filled in by** C3.1 (table, route, frame, command), C3.2 (`properties`, conditions), C6.1 (the page on the iPad), C6.2 (header, tabs, columns and comments there), C6.3 (the editor there), C4.2 (header, side column), C4.3 (tabs,
 sections), C5 (several layouts, `view`), C7 (pages outside databases: a space as a second kind of owner).
 
 ## Row keys

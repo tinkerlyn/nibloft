@@ -2,6 +2,9 @@
 import { expect, it } from "vitest";
 import { inviteUser, usePartialDatabases } from "../../../server/test/helpers.ts";
 import { needsRepair, onTopOf } from "../../src/database/presentation/editor";
+import { itemContents, itemLayout, openTab } from "../../src/database/page/contents";
+import { rowSections } from "../../src/database/rowSections";
+import { queueDiscussion } from "../../src/discussion/model";
 import {
   addSection,
   addSingle,
@@ -9,6 +12,7 @@ import {
   arrangedSections,
   arrangedTabs,
   deleteSection,
+  headerOf,
   limitProperty,
   limitSection,
   moveProperty,
@@ -17,6 +21,7 @@ import {
   placeSection,
   renameSection,
   renameTab,
+  resolveLayout,
   setHeader,
   startDocument,
   stepProperty,
@@ -360,4 +365,98 @@ it.each([false, true])("saves what somebody can't see as it was, as the browser 
   const again = renameSection(changed, first.id, "Again");
   ok(await f.guest.put(`/api/databases/${databaseId}/presentation`, { baseVersion: 2, document: again }));
   expect(await f.server()).toEqual({ version: 3, document: again });
+});
+
+it("puts an item's page together as the web arranged it, also without a connection, and for a guest from their part alone", async () => {
+  const f = await setup();
+  const { device, databaseId, item, note, project, secret, browser, instance, local } = f;
+  const extra = ok(await browser.post(`/api/databases/${databaseId}/properties`, { name: "Extra", type: "text", config: {} })).property.id;
+  const plain = (kind) => ({ id: kind, kind, title: "", folded: false });
+  const fields = (id, ids, extra = {}) => ({ ...plain("properties"), id, title: id, items: ids.map((propertyId) => ({ propertyId, show: "always" })), ...extra });
+  const document = (name) => ({
+    format: 1,
+    layouts: [
+      {
+        id: "l",
+        name: "",
+        header: { icon: "beside", cover: false, pinned: [project, note] },
+        tabs: [
+          { id: "a", name, main: [fields("Plan", [note]), plain("text")], side: [fields("Of the secret", [extra], { when: { propertyId: project, isAnyOf: [secret] } })] },
+          { id: "b", name: "Talk", main: [plain("comments"), plain("backlinks")], side: [] },
+        ],
+      },
+    ],
+    properties: {},
+  });
+  /** The page as `DatabaseRowPage` reads it: its header, and the tabs with their sections. */
+  const drawn = async (one, selection) => {
+    const view = one.model.openView(selection, { rowPageId: item });
+    try {
+      const { info, rows, arrangement } = await view.readRowWindow(item);
+      const properties = info.schema.properties.filter(({ type }) => type !== "title");
+      const { values } = rows[0].row;
+      const stored = resolveLayout(arrangement.document, properties, values);
+      const layout = itemLayout(stored);
+      const { sections, hidden, pinned } = rowSections({ document: arrangement.document, layout: stored, folds: {}, properties, values, view: "all" });
+      const contents = itemContents({ layout, sections, hidden: hidden.length, links: false, draws: () => true, folds: {} });
+      const { tabs } = openTab({ layout, contents, writing: false });
+      return { icon: headerOf(stored).icon, pinned: pinned.map(({ name }) => name), tabs: tabs.map(({ name }) => name), sections: sections.map(({ title }) => title) };
+    } finally {
+      view.close();
+    }
+  };
+  await f.save(0, document("Work"));
+  await f.refresh();
+  const whole = { icon: "beside", pinned: ["Project", "Note"], tabs: ["Work", "Talk"] };
+  expect(await drawn(device, { databaseId })).toMatchObject(whole);
+
+  // Renamed on the web while the iPad has no connection: it goes on with what it has, and has the new one after.
+  device.setOffline(true);
+  await f.save(1, document("Renamed"));
+  expect(await drawn(device, { databaseId })).toMatchObject(whole);
+  device.setOffline(false);
+  await f.refresh();
+  expect(await drawn(device, { databaseId })).toMatchObject({ ...whole, tabs: ["Renamed", "Talk"] });
+
+  const guest = await inviteUser(instance.app, browser, { name: "Guest", email: "one@example.test", password: "guest-password", locale: "en" });
+  ok(await browser.put(`/api/pages/${item}/shares`, { userId: await guest.id(), role: "editor" }));
+  const theirs = await ipad(local, instance, guest);
+  await theirs.open({ databaseId, rowId: item });
+  const part = await drawn(theirs, { databaseId, rowId: item });
+  expect(part).toMatchObject({ icon: "beside", tabs: ["Renamed", "Talk"] });
+  // The section that names the project they can't read isn't on their iPad, by its title neither.
+  expect(part.sections).not.toContain("Of the secret");
+  expect(JSON.stringify(await theirs.replica.read("SELECT body FROM database_frames"))).not.toContain("Of the secret");
+});
+
+it("lets the first comment on an item be written by whoever may comment in its database, also without a connection", async () => {
+  const f = await setup();
+  const { device, databaseId, item, browser, instance, local } = f;
+  // The item isn't in the list of pages: what they may do there is what they may do in the database.
+  expect(await device.replica.read("SELECT 1 FROM sync_frames WHERE key = ?", ["page:" + item])).toEqual([]);
+  const comments = async () => ok(await browser.get(`/api/pages/${item}/comments`)).threads.flatMap((thread) => thread.comments.map(({ body }) => body));
+  await device.engine.refreshDiscussion(item);
+  expect(await device.engine.readDiscussion(item, true)).toMatchObject({ status: "ready", threads: [], canComment: true });
+  device.setOffline(true);
+  await queueDiscussion(device.engine, item, "", "Owner", { type: "comment.create", body: "The first one" }, "owner");
+  expect(await comments()).toEqual([]);
+  await f.send();
+  await device.engine.sync();
+  expect(await comments()).toEqual(["The first one"]);
+  expect(await device.engine.readNotSent()).toEqual([]);
+
+  for (const [role, canComment] of [
+    ["commenter", true],
+    ["viewer", false],
+  ]) {
+    const person = await inviteUser(instance.app, browser, { name: role, email: `${role}@example.test`, password: "guest-password", locale: "en" });
+    ok(await browser.put(`/api/pages/${databaseId}/shares`, { userId: await person.id(), role }));
+    const theirs = await ipad(local, instance, person);
+    await theirs.open({ databaseId });
+    await theirs.engine.refreshDiscussion(item);
+    expect(await theirs.engine.readDiscussion(item, true)).toMatchObject({ status: "ready", canComment });
+    const written = queueDiscussion(theirs.engine, item, "", role, { type: "comment.create", body: role }, await person.id());
+    if (canComment) await written;
+    else await expect(written).rejects.toThrow();
+  }
 });
