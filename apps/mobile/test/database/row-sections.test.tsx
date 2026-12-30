@@ -26,7 +26,8 @@ vi.mock("react-native", async () => {
     ActivityIndicator: native("ActivityIndicator"),
     Pressable: native("Pressable"),
     ScrollView: native("ScrollView"),
-    StyleSheet: { create: (rules: unknown) => rules, hairlineWidth: 0.5 },
+    Keyboard: { addListener: () => ({ remove() {} }), dismiss() {} },
+    StyleSheet: { create: (rules: unknown) => rules, hairlineWidth: 0.5, absoluteFill: {} },
     Text: native("Text"),
     useWindowDimensions: () => ({ width: 1194, fontScale: 1 }),
     View: native("View"),
@@ -34,8 +35,14 @@ vi.mock("react-native", async () => {
     Platform: { select: () => "Menlo" },
   };
 });
-vi.mock("../../modules/shell", async () => ({ NativeShellSymbol: (await import("./native-tree")).native("Symbol") }));
+vi.mock("../../modules/shell", async () => {
+  const { native } = await import("./native-tree");
+  return { NativeShellSymbol: native("Symbol"), NativeDiscussionViewport: native("Viewport") };
+});
 vi.mock("../../modules/popover", async () => ({ NativeMenuButton: (await import("./native-tree")).native("Menu") }));
+vi.mock("../../src/discussion/DiscussionPanel", async () => ({ DiscussionPanel: (await import("./native-tree")).native("Discussion") }));
+vi.mock("../../src/database/page/BacklinksSection", async () => ({ BacklinksSection: (await import("./native-tree")).native("Backlinks") }));
+vi.mock("../../src/database/page/ItemCover", async () => ({ ItemCover: (await import("./native-tree")).native("Cover") }));
 vi.mock("../../src/account/preferences/AccountProvider", async () => {
   const { tIn } = await import("../../src/reuse/i18n");
   const presentation = { t: tIn.bind(null, "en"), locale: "en", scheme: "light", dateOrder: null };
@@ -46,10 +53,14 @@ vi.mock("../../src/connection/runtime", () => ({ connection: {} }));
 vi.mock("../../src/downloads/ReaderActions", () => ({ usePageReader: () => undefined }));
 vi.mock("../../src/document/read/DocumentReader", async () => ({
   DocumentReader: (await import("./native-tree")).native("Reader"),
-  useDocumentEditable: () => false,
+  useDocumentEditable: () => false, rowFrame: () => undefined,
 }));
 vi.mock("../../src/plugins/fallback/PluginPage", () => ({}));
-vi.mock("../../src/database/ProjectionAction", () => ({ ProjectionAction: () => null }));
+vi.mock("../../src/database/ProjectionAction", () => ({
+  ProjectionAction: () => null,
+  ProjectionStatus: () => null,
+  useProjection: () => ({ message: "common.loading" }),
+}));
 // A cell is its column and value here: what is tested is which stand where.
 vi.mock("../../src/database/cells", async () => {
   const { native } = await import("./native-tree");

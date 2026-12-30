@@ -2,6 +2,7 @@ import { Children, isValidElement, type ReactNode } from "react";
 import { expect, it, vi } from "vitest";
 import { DatabasePage } from "../src/database/DatabasePage";
 import { DatabaseRowPage } from "../src/database/DatabaseRowPage";
+import { ItemPage } from "../src/database/page/ItemPage";
 import { tableColumns } from "../src/database/table/columns";
 import { layout, paneArrangement } from "../src/design/tokens";
 import { DocumentInputPrototypeScreen } from "../src/document/input/DocumentInputPrototypeScreen";
@@ -11,6 +12,7 @@ import { PaneScroll } from "../src/tabs/PaneScroll";
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
   useCallback: (callback: unknown) => callback,
+  useSyncExternalStore: (_subscribe: unknown, get: () => unknown) => get(),
   useEffect: () => {},
   useLayoutEffect: () => {},
   useMemo: (get: () => unknown) => get(),
@@ -22,7 +24,8 @@ vi.mock("react-native", () => ({
   ScrollView: "ScrollView",
   Text: "Text",
   Pressable: "Pressable",
-  StyleSheet: { create: (rules: object) => rules, hairlineWidth: 0.5 },
+  Keyboard: { addListener: () => ({ remove() {} }), dismiss() {} },
+  StyleSheet: { create: (rules: object) => rules, hairlineWidth: 0.5, absoluteFill: {} },
   useColorScheme: () => "light",
   useWindowDimensions: () => ({ width: 1366, fontScale: 1 }),
 }));
@@ -31,17 +34,26 @@ vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({}) }));
 const frame = vi.hoisted(() => ({ inset: 0 }));
 vi.mock("../src/shell/GutterFrame", () => ({
   usePageInset: () => frame.inset,
+  GutterBleed: "Bleed",
   usePageInsetStyle: () => (frame.inset ? { paddingHorizontal: frame.inset } : undefined),
 }));
 vi.mock("../modules/document-input", () => ({}));
 vi.mock("expo-constants", () => ({ default: { expoConfig: {} } }));
-vi.mock("../modules/shell", () => ({ NativeShellSymbol: "Symbol" }));
+vi.mock("../modules/shell", () => ({ NativeShellSymbol: "Symbol", NativeDiscussionViewport: "Viewport" }));
 vi.mock("../modules/popover", () => ({ NativeSegmented: "Segmented", NativeMenuButton: "Menu" }));
+vi.mock("../src/discussion/DiscussionPanel", () => ({ DiscussionPanel: "Discussion" }));
+vi.mock("../src/database/ProjectionAction", () => ({
+  ProjectionAction: "ProjectionAction",
+  ProjectionStatus: "ProjectionStatus",
+  useProjection: () => ({ message: "common.loading" }),
+}));
+vi.mock("../src/database/page/BacklinksSection", () => ({ BacklinksSection: "Backlinks" }));
+vi.mock("../src/database/page/ItemCover", () => ({ ItemCover: "Cover" }));
 vi.mock("../src/account/preferences/AccountProvider", () => ({ useAccountPresentation: () => ({ t: (key: string) => key, scheme: "light", locale: "en" }) }));
 vi.mock("../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: () => undefined }));
 vi.mock("../src/plugins/fallback/PluginPage", () => ({}));
 vi.mock("../src/sync/native", () => ({ nativePageId: vi.fn() }));
-vi.mock("../src/document/read/DocumentReader", () => ({ DocumentReader: "Reader", useDocumentEditable: () => false }));
+vi.mock("../src/document/read/DocumentReader", () => ({ DocumentReader: "Reader", useDocumentEditable: () => false, rowFrame: () => undefined }));
 vi.mock("../src/database/cells", () => ({}));
 vi.mock("../src/database/schema/PropertySettings", () => ({ canEditProperties: () => false, PropertySettings: "PropertySettings" }));
 vi.mock("../src/database/view-config/ViewControls", () => ({}));
@@ -72,6 +84,15 @@ const common = {
 } as const;
 const row = { ...common, rowId: "row", canEdit: true, held: [] };
 
+/** The full page of a row, drawn: what scrolls, and what follows it. */
+function itemPage(renderSurface = vi.fn()) {
+  const { type, props } = DatabaseRowPage({ ...row, pages: new Map(), offline: true, renderSurface });
+  expect(type).toBe(ItemPage);
+  const drawn = Children.toArray(ItemPage(props).props.children) as { type: unknown; props: { contentContainerStyle: object; children: ReactNode } }[];
+  // It only measures the keyboard.
+  return drawn.filter((child) => child.type !== "Viewport");
+}
+
 // The parent is the safe-area slot, which can be much narrower than useWindowDimensions().
 function expectPaneWidth(style: object) {
   expect(style).toMatchObject({ width: "100%", minWidth: 0 });
@@ -91,10 +112,11 @@ it("fills the page with the database and row reader, keeping the properties insp
   const database = DatabasePage({ ...common, title: "Database", openRow: vi.fn(), inspectRow: vi.fn(), selectView: vi.fn(), canEditRow: () => true });
   const page = database.type(database.props);
   expectPaneWidth(Object.assign({}, ...page.props.style));
-  const full = DatabaseRowPage({ ...row, pages: new Map(), offline: true, renderSurface: vi.fn() });
-  expectPaneWidth(full.props.contentContainerStyle);
-  const hasReader = (node: ReactNode) => Children.toArray(node).some((child) => isValidElement(child) && child.type === "Reader");
-  expect(hasReader(full.props.children)).toBe(true);
+  const [full] = itemPage();
+  expectPaneWidth(full!.props.contentContainerStyle);
+  const hasReader = (node: ReactNode): boolean =>
+    Children.toArray(node).some((child) => isValidElement<{ children?: ReactNode }>(child) && (child.type === "Reader" || hasReader(child.props.children)));
+  expect(hasReader(full!.props.children)).toBe(true);
   const preview = DatabaseRowPage({ ...row, openFull: vi.fn() });
   const pane = InspectorPane({ width: 320, height: 600, onSelect: vi.fn(), children: preview });
   expect(Object.assign({}, ...pane.props.style)).toMatchObject({ paddingHorizontal: layout.sidebarRow.horizontalInset });
@@ -109,11 +131,10 @@ it.each(["file", "notebook", "whiteboard"])("keeps a %s row canvas outside the p
   rowData.pageType = pageType;
   try {
     const renderSurface = vi.fn(() => "Canvas");
-    const full = DatabaseRowPage({ ...row, pages: new Map(), offline: true, renderSurface });
-    expect(renderSurface).toHaveBeenCalledWith("row", pageType);
-    const [properties, canvas] = full.props.children;
-    expectPaneWidth(properties.props.contentContainerStyle);
-    expect(canvas).toBe("Canvas");
+    const [properties, canvas] = itemPage(renderSurface);
+    expect(renderSurface).toHaveBeenCalledWith("row", pageType, true);
+    expectPaneWidth(properties!.props.contentContainerStyle);
+    expect(canvas!.props.children).toBe("Canvas");
   } finally {
     rowData.pageType = "document";
   }
@@ -144,8 +165,8 @@ it("applies the page frame's gutter once, to the content of every page, and not 
     expect(Object.assign({}, ...page.props.style)).not.toHaveProperty("paddingHorizontal");
     const [title] = Children.toArray(page.props.children) as { props: { style: object[] } }[];
     expect(Object.assign({}, ...title.props.style)).toMatchObject({ paddingHorizontal: frame.inset });
-    const full = DatabaseRowPage({ ...row, pages: new Map(), offline: true, renderSurface: vi.fn() });
-    expect(full.props.contentContainerStyle).toMatchObject({ width: "100%", paddingHorizontal: frame.inset });
+    const [full] = itemPage();
+    expect(full!.props.contentContainerStyle).toMatchObject({ width: "100%", paddingHorizontal: frame.inset });
     // The inspector's preview ignores the frame: its pane supplies the inset.
     const preview = DatabaseRowPage({ ...row, openFull: vi.fn() });
     expect(preview.props.contentContainerStyle).not.toHaveProperty("paddingHorizontal");

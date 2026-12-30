@@ -67,13 +67,17 @@ vi.mock("react-native", () => ({
   Text: record,
   View: container,
   ScrollView: scroller,
-  StyleSheet: { create: (rules: unknown) => rules, hairlineWidth: 0.5 },
+  Keyboard: { addListener: () => ({ remove() {} }), dismiss() {} },
+  StyleSheet: { create: (rules: unknown) => rules, hairlineWidth: 0.5, absoluteFill: {} },
   AppState: { addEventListener: () => ({ remove() {} }) },
   Platform: { select: () => "Menlo" },
   useWindowDimensions: () => ({ fontScale: 1 }),
 }));
-vi.mock("../../modules/shell", () => ({ NativeShellSymbol: () => null }));
+vi.mock("../../modules/shell", () => ({ NativeShellSymbol: () => null, NativeDiscussionViewport: () => null }));
 vi.mock("../../modules/popover", () => ({ NativeMenuButton: () => null, NativeSegmented: () => null }));
+vi.mock("../../src/discussion/DiscussionPanel", () => ({ DiscussionPanel: () => null }));
+vi.mock("../../src/database/page/BacklinksSection", () => ({ BacklinksSection: () => null }));
+vi.mock("../../src/database/page/ItemCover", () => ({ ItemCover: () => null }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({
   useAccountPreferences: () => ({}),
   useAccountPresentation: () => ({
@@ -100,6 +104,7 @@ vi.mock("../../src/document/read/Prose", async () => ({ ReaderContext: (await im
 vi.mock("../../src/document/read/DocumentReader", () => ({
   DocumentReader: ({ fill }: { fill?: boolean }) => record({ children: "reader", fill }),
   useDocumentEditable: ui.editable,
+  rowFrame: () => undefined,
 }));
 vi.mock("../../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: () => undefined }));
 vi.mock("../../src/plugins/fallback/PluginPage", () => ({}));
@@ -564,15 +569,15 @@ it("opens a full row's body in the editor below its properties, and never in the
   onTestFinished(() => void ui.editable.mockImplementation(() => false));
   await f.render(<DatabaseRowPage {...f.full} online offline={false} />);
   await show(() => cell("date")?.onEdit);
-  expect(ui.editable).toHaveBeenLastCalledWith("one", f.full.pages);
-  // The editor fills the rest of the pane; the properties scroll on their own above it, at most 40 % of it.
+  expect(ui.editable).toHaveBeenLastCalledWith("one", f.full.pages, undefined);
+  // The editor fills what the page leaves, and the properties don't scroll in a box of their own above it.
   expect(nodes().filter((node) => node.children === "reader")).toEqual([expect.objectContaining({ fill: true })]);
-  expect(nodes().some((node) => (node.scroll as { maxHeight?: string } | undefined)?.maxHeight === "40%")).toBe(true);
+  expect(nodes().some((node) => (node.scroll as { maxHeight?: string } | undefined)?.maxHeight)).toBe(false);
   // The inspector's preview reads the body as before: the gate is never asked with the catalog there.
   await f.render(<DatabaseRowPage {...f.full} online openFull={vi.fn()} />);
   await show(() => cell("date")?.onEdit);
-  expect(ui.editable).toHaveBeenLastCalledWith("one", undefined);
-  expect(nodes().some((node) => (node.scroll as { maxHeight?: string } | undefined)?.maxHeight === "40%")).toBe(false);
+  expect(ui.editable).toHaveBeenLastCalledWith("one", undefined, undefined);
+  expect(has("reader")).toBe(false);
 });
 
 // The day of `at`, the clock of these replicas, in the device's time zone.

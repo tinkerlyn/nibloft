@@ -93,7 +93,11 @@ vi.mock("../../src/database/table/DatabaseKeys", async () => {
 });
 vi.mock("../../src/database/CopyNotice", () => ({ CopyNotice: () => null }));
 vi.mock("../../src/database/DatabaseToolbar", () => ({ DatabaseToolbar: () => null }));
-vi.mock("../../src/database/ProjectionAction", () => ({ ProjectionAction: () => null }));
+vi.mock("../../src/database/ProjectionAction", () => ({
+  ProjectionAction: () => null,
+  ProjectionStatus: () => null,
+  useProjection: () => ({ message: "common.loading" }),
+}));
 vi.mock("../../src/database/schema/PropertySettings", () => ({ canEditProperties: () => false, PropertySettings: () => null }));
 vi.mock("../../src/database/view-config/ViewControls", () => ({ ViewControls: () => null }));
 vi.mock("../../src/forms/admin/FormControls", () => ({ FormControls: () => null }));

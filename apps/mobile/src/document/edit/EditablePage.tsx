@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState, type ReactNode } from "react";
+import { useContext, useEffect, useState, type ReactNode, type Ref } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { copyShellText } from "../../../modules/shell";
 import { useAccountPreferences, useAccountPresentation } from "../../account/preferences/AccountProvider";
@@ -10,21 +10,26 @@ import type { PageRole } from "../../reuse/sharing";
 import type { PageKind } from "../../reuse/sidebar";
 import { flushDocumentDrafts, openDocumentDrafts, openDocumentEditing } from "../../sync/native";
 import { PaneHeightContext } from "../../tabs/PaneScroll";
+import { ScrollerContext, useScroller } from "../../tabs/scroller";
 import type { DocumentDrafts } from "../drafts";
 import { useLinkedPages } from "../linkedPages";
 import type { Place } from "../places";
 import { typeStyle } from "../read/Prose";
-import { DocumentEditor } from "./DocumentEditor";
+import { DocumentEditor, type DocumentControl } from "./DocumentEditor";
 import type { DocumentEditing } from "./editing";
 
 type Props = {
   pageId: string;
   pages: ReadonlyMap<string, { title: string; kind?: PageKind; parentId?: string | null; pageType?: string | null; role?: PageRole; locked?: boolean }> | undefined;
+  /** The page as its database shows it, where the catalog does not list it (`rowFrame`). */
+  row?: { role: PageRole; locked?: boolean };
   /** The editor fills its parent instead of the rest of the pane below the page's cover and title. */
   fill?: boolean;
   queue: DownloadQueue | undefined;
   /** Where in the page to open it. */
   place?: Place;
+  control?: Ref<DocumentControl>;
+  onTyping?: (typing: boolean) => void;
   /**
    * The read view: with `LocalDocument` as before (`true`), or alone, under the editor. `editable`: this page shows the
    * editor once a draft in `LocalDocument` retires, so the draft may do that while it is open (`DocumentDrafts.retain`).
@@ -46,7 +51,7 @@ function sameChoice(a: Choice | undefined, b: Choice) {
  * The editable page: the native editor, or `LocalDocument` as before for a page created on this iPad whose draft has
  * not retired. Text typing could not keep (recovery text) is offered above the editor.
  */
-export function EditablePage({ pageId, pages, fill, queue, place, read }: Props) {
+export function EditablePage({ pageId, pages, row, fill, queue, place, control, onTyping, read }: Props) {
   const { account } = useAccountPreferences();
   const identity = account?.identity;
   const presentation = useAccountPresentation();
@@ -140,17 +145,39 @@ export function EditablePage({ pageId, pages, fill, queue, place, read }: Props)
       {child}
     </View>
   );
-  if (failed || !identity || !queue) return read(true);
+  // What stands here instead of the editor has no scroll view of its own.
+  const instead = (child: ReactNode) => (fill ? <Scrolled>{child}</Scrolled> : child);
+  if (failed || !identity || !queue) return instead(read(true));
   if (choice?.pageId !== pageId) return frame(<Pending />);
-  if (choice.kind === "draft") return read(true, true);
+  if (choice.kind === "draft") return instead(read(true, true));
   const flush = () => void flushDocumentDrafts(identity)?.catch(() => undefined);
-  const catalog = pages?.get(pageId);
+  const catalog = pages?.get(pageId) ?? row;
   const locked = catalog?.locked === true && (catalog.role === "full" || catalog.role === "editor");
   return frame(
     <>
       {choice.recovered && <RecoveredText pageId={pageId} drafts={choice.drafts} recovered={choice.recovered} />}
-      <DocumentEditor pageId={pageId} editing={choice.editing} pages={pages} links={links} flush={flush} locked={locked} place={place} readView={read(false)} />
+      <DocumentEditor pageId={pageId} editing={choice.editing} pages={pages} links={links} flush={flush} locked={locked} place={place} control={control} onTyping={onTyping} readView={read(false)} />
     </>,
+  );
+}
+
+function Scrolled({ children }: { children: ReactNode }) {
+  const scroller = useScroller();
+  return (
+    <ScrollerContext.Provider value={scroller}>
+      <ScrollView
+        ref={scroller.view}
+        style={styles.fill}
+        automaticallyAdjustKeyboardInsets
+        keyboardShouldPersistTaps="handled"
+        onLayout={({ nativeEvent }) => {
+          scroller.height = nativeEvent.layout.height;
+        }}
+        onScrollBeginDrag={scroller.dragged}
+      >
+        {children}
+      </ScrollView>
+    </ScrollerContext.Provider>
   );
 }
 

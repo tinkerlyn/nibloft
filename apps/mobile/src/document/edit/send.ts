@@ -3,7 +3,7 @@ import { applyUpdate, createID, decodeUpdate, diffUpdate, Doc, encodeStateVector
 import { mobileApiPrefix, type ConnectionClient, type RequestOptions } from "../../connection/client";
 import { ConnectionError, isTerminal } from "../../connection/errors";
 import type { AccountIdentity } from "../../connection/types";
-import { readableDocument, readableRows } from "../../downloads/store";
+import { readableDocument } from "../../downloads/store";
 import { MOBILE_DOCUMENT_VECTOR_LIMIT as VECTOR_LIMIT, mobileDocumentSnapshotSchema, mobileDocumentUpdatesResultSchema } from "../../reuse/contracts";
 import { DOCUMENT_FIELD, DOCUMENT_REPAIR_ORIGIN, writtenBy, type Written } from "../../reuse/document";
 import { appendDocumentUpdate, renumberLocalDocumentUpdate, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../../storage";
@@ -41,6 +41,7 @@ import {
 } from "./journal";
 import { recoverPlaceless, storedServerState } from "./bodies";
 import { adds, covers, mayMove, openInOrder, openTracked, pending, readStoredRows, serverSnapshot } from "./moves";
+import { readPageAccess } from "./pageAccess";
 import { emptyRecord, recordOf, recordsAfterNaming } from "./record";
 import { namingGuard, planNames, type BatchRow, type NamingPlan } from "./strict";
 
@@ -240,6 +241,8 @@ type Plan = {
   writable: boolean;
   blocked: Block | null;
   blockedCatalog: string | null;
+  /** A row that is read through its database alone, which doesn't say whether it is locked (`PageAccess.listed`). */
+  unlisted: boolean;
   /** The page's unacknowledged local rows from the head, while their session and generation match the catalog. */
   sendable: PendingRow[];
   size: number;
@@ -276,6 +279,8 @@ type PageState = {
   replans: number;
   /** The head row whose `gone` block a newer catalog cleared. A second `404` for it keeps the block until Retry. */
   goneRetried?: string;
+  /** `423 locked` for a row whose lock the iPad isn't told of: its rows go again from then on, or when it is opened. */
+  lockedUntil?: number;
   /** Strict requests refused for hidden content in a row, and the write units they took. */
   hidden: number;
   hiddenUnits: number;
@@ -326,7 +331,8 @@ const authority = new Set([
  * What the sender does with each refusal of the update route.
  *
  * - `stop`: the pass ends and the rows stay; the account flow handles the session.
- * - `gone`, `locked`, `forbidden`: block until a newer catalog grants edit rights again (see `clears`).
+ * - `gone`, `locked`, `forbidden`: block until a newer catalog grants edit rights again (see `clears`). A `locked` row
+ *   that the catalog doesn't list is tried again after `LOCK_RETRY`, and when it is opened (`opened`).
  * - `rejected`, `too-large`: the content is refused; block until Retry or Discard.
  * - `unsupported`: the page is no longer a Document. Access ends for editor rows; a draft blocks as `rejected`.
  * - `generation`: wait 5 seconds, doubling, and refresh the catalog; the rows wait for the restore step.
@@ -443,33 +449,18 @@ function decode(value: string) {
   return Uint8Array.from(text, (char) => char.charCodeAt(0));
 }
 
+/** A row that its catalog doesn't list: nobody tells the iPad when its lock goes, so the sender tries after this long. */
+const LOCK_RETRY = 10 * MINUTE;
+
 /** Edit rights without a lock on an ordinary Document page or row body. */
 function* writableDocument(tx: ReadTransaction, pageId: string): Task<boolean> {
-  const [page] = yield* tx.all<{ writable: number }>(
-    `SELECT frame->>'role' IN ('full','editor') AND coalesce(frame->>'locked',0) = 0 AND frame->>'kind' <> 'database'
-       AND coalesce(frame->>'pageType','document') = 'document' AS writable
-     FROM sync_frames WHERE key = 'page:' || ?`,
-    [pageId],
-  );
-  if (page) return !!page.writable;
-  const [row] = yield* tx.all<{ writable: number }>(
-    `SELECT db.frame->>'role' IN ('full','editor') AND coalesce(r.body->>'$.row.locked',0) = 0
-       AND coalesce(r.body->>'$.row.pageType','document') = 'document' AS writable
-     ${readableRows} AND r.subject = ? LIMIT 1`,
-    [pageId],
-  );
-  return !!row?.writable;
+  const access = yield* readPageAccess(tx, pageId);
+  return !!access?.document && access.writable;
 }
 
 /** An ordinary Document page or row body the catalog lets this account read. */
 function* readableDocumentPage(tx: ReadTransaction, pageId: string): Task<boolean> {
-  const [page] = yield* tx.all<{ document: number }>(
-    `SELECT frame->>'kind' <> 'database' AND coalesce(frame->>'pageType','document') = 'document' AS document FROM sync_frames WHERE key = 'page:' || ?`,
-    [pageId],
-  );
-  if (page) return !!page.document;
-  const [row] = yield* tx.all(`SELECT 1 ${readableRows} AND r.subject = ? AND coalesce(r.body->>'$.row.pageType','document') = 'document' LIMIT 1`, [pageId]);
-  return !!row;
+  return !!(yield* readPageAccess(tx, pageId))?.document;
 }
 
 function* readPlan(tx: ReadTransaction, pageId: string, policy: DraftPolicy): Task<Plan | undefined> {
@@ -479,7 +470,8 @@ function* readPlan(tx: ReadTransaction, pageId: string, policy: DraftPolicy): Ta
   const generation = catalog.watermark.incarnation;
   const draft = yield* policy.read(tx, pageId);
   const head = draft ? draft : yield* readHeadBlock(tx, pageId);
-  const writable = draft ? draft.writable : yield* writableDocument(tx, pageId);
+  const access = draft ? undefined : yield* readPageAccess(tx, pageId);
+  const writable = draft ? draft.writable : !!access?.document && access.writable;
   const sendable: PendingRow[] = [];
   for (const row of yield* readPendingRows(tx, pageId)) {
     // Draft rows have no journal row and use the draft's context. Rows of another session or generation wait for
@@ -501,6 +493,7 @@ function* readPlan(tx: ReadTransaction, pageId: string, policy: DraftPolicy): Ta
     writable,
     blocked: head.blocked,
     blockedCatalog: head.blockedCatalog,
+    unlisted: access?.listed === false,
     sendable,
     size: measured?.size ?? 0,
   };
@@ -695,6 +688,15 @@ export class DocumentSender {
     if (!state || state.softUntil <= now) return;
     state.softUntil = 0;
     state.due = Math.min(state.due, now);
+    this.arm();
+  }
+
+  /** Somebody opened the page: what was refused because it was locked is tried again now, if only the server knows of the lock. */
+  opened(id: string) {
+    const state = this.pages.get(id);
+    if (state?.lockedUntil === undefined) return;
+    state.lockedUntil = undefined;
+    state.due = state.budgetUntil = this.mono();
     this.arm();
   }
 
@@ -1292,7 +1294,10 @@ export class DocumentSender {
     const read = await this.replica.readSnapshot(function* (tx): Task<Prepared | "write" | undefined> {
       const plan = yield* readPlan(tx, id, policy);
       if (!plan?.sendable.length) return;
-      if (isBlocked(plan)) return clears(plan) ? "write" : undefined;
+      if (isBlocked(plan)) {
+        if (clears(plan, state.lockedUntil, now)) return "write";
+        return plan.blocked === "locked" && plan.unlisted && plan.writable && state.lockedUntil ? { wait: state.lockedUntil } : undefined;
+      }
       if (!plan.writable) return;
       // The block ended and the session has not made its repair again yet (`repairBeforeSend`).
       if (unstored()) throw new RepairUnstored();
@@ -1307,9 +1312,10 @@ export class DocumentSender {
       const deadline = yield* documentDeadlineGuard(tx, replica, id, plan.session);
       if (!deadline()) return;
       if (isBlocked(plan)) {
-        if (!clears(plan)) return;
+        if (!clears(plan, state.lockedUntil, now)) return;
         guardCommit(tx, () => { if (!available() || !deadline()) throw new ContextChanged(); });
         if (plan.blocked === "gone") state.goneRetried = plan.sendable[0]!.operationId;
+        state.lockedUntil = undefined;
         yield* setBlock(tx, id, plan, null, null, policy);
         plan = yield* readPlan(tx, id, policy);
         if (!plan?.sendable.length || isBlocked(plan)) return;
@@ -1584,7 +1590,10 @@ export class DocumentSender {
         // The catalog refreshes; if the page stays writable, an editor page sends again once (see `clears`).
         return this.block(id, state, plan, "gone", context, { refresh: true, untilRetry: !!head && state.goneRetried === head.operationId });
       case "locked":
-        return this.block(id, state, plan, "locked", context);
+        return this.block(id, state, plan, "locked", context).then((outcome) => {
+          if (plan.unlisted) state.due = state.budgetUntil = state.lockedUntil = this.mono() + LOCK_RETRY;
+          return outcome;
+        });
       case "forbidden":
         return this.block(id, state, plan, "forbidden", context);
       case "rejected":
@@ -1962,9 +1971,12 @@ function* setBlock(tx: WriteTransaction, pageId: string, plan: Plan, block: Bloc
 }
 
 /** Whether a block's condition has passed. Other blocks last until Retry or Discard. */
-function clears(plan: Plan): boolean {
+function clears(plan: Plan, lockedUntil: number | undefined, now: number): boolean {
   switch (plan.blocked) {
     case "locked":
+      // A newer catalog says nothing about the lock of a row it doesn't list.
+      if (plan.unlisted) return plan.writable && now >= (lockedUntil ?? 0);
+    // falls through
     case "forbidden":
       // Send the same IDs once a newer catalog grants edit rights again.
       return plan.writable && plan.stamp !== plan.blockedCatalog;

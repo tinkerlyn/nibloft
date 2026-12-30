@@ -12,7 +12,9 @@ import { indexableDocument } from "../../src/search/document";
 import { indexDocumentEntries, resumeSearchIndex } from "../../src/search/indexing";
 import { ReplicaManager } from "../../src/storage/manager";
 import { replicaMigrations } from "../../src/storage/migrations";
+import { DatabaseReplica } from "../../src/database/model/replica";
 import { markReset, replaceCatalog } from "../../src/sync/catalog";
+import { fakeProjection, row as databaseRow, selection } from "../database/fixture";
 import { catalog, fixture, generation, identity, now, page, space } from "../downloads/fixtures";
 import { seedHistoricalCatalog } from "../storage/historical-catalog";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
@@ -290,6 +292,50 @@ it("excludes Home, rows and other non-Library graph endpoints, and refuses an un
     expect((await discovery.backlinks(target.id, 0)).status).toBe("updating");
     await replaceCatalog(f.replica, "session", { incarnation: newGeneration, seq: "1", frameCount: frames.length, proof: "y".repeat(43) }, frames, Date.now());
     expect(await f.replica.read("SELECT * FROM discovery_links")).toEqual([]);
+  } finally {
+    await f.close();
+    await removeTestTempDir(tmp);
+  }
+});
+
+it("finds what links to an item that is here through its database alone, and nothing about one that isn't", async () => {
+  const tmp = makeTestTempDir("nibloft-discovery-item-");
+  const f = await fixture(tmp);
+  f.queue.stop();
+  try {
+    const source = treePage("notes");
+    const pages = [space(), source, { ...treePage(selection.databaseId), kind: "database" as const }];
+    const frames = [{ type: "sidebar" as const, homePageId: null, hidden: [], inboxPageId: null, captureTargetPageId: null }, ...pages];
+    await replaceCatalog(f.replica, "session", { incarnation: generation, seq: "1", frameCount: frames.length, proof: "x".repeat(43) }, frames, Date.now());
+    const body = bytes({
+      type: "doc",
+      content: [{ type: "paragraph", content: ["item", "elsewhere"].map((pageId) => ({ type: "pageMention", attrs: { pageId } })) }],
+    });
+    await f.replica.write(function* (tx) {
+      yield* tx.run({ table: "download_pages" }, "INSERT INTO download_pages(page_id, kind, generation, version, body) VALUES (?, 'document', ?, '1', ?)", [
+        source.id,
+        generation,
+        body,
+      ]);
+      yield* indexDocumentEntries(tx, source.id, indexableDocument(body));
+    });
+    const discovery = new DiscoveryReplica(
+      f.replica,
+      () => true,
+      () => () => {},
+      () => true,
+    );
+    // The links the server lists, which name rows too: this iPad's own index knows pages alone.
+    await f.replica.write((tx) => tx.run({ table: "library_links" }, "INSERT INTO library_links VALUES ('l1', ?, 'item', 'link', 1), ('l2', ?, 'elsewhere', 'link', 1)", [source.id, source.id]));
+    expect((await discovery.backlinks("item", 0)).status).toBe("unavailable");
+    const projection = fakeProjection([{ type: "schema", ...selection, properties: [], role: "viewer" }, databaseRow("item", null, {})]);
+    projection.generation(generation);
+    await f.replica.write((tx) => tx.run({ table: "library_link_sync" }, "INSERT INTO library_link_sync VALUES (1, 'session', ?, NULL, 'ready', 0, 0, 0, 0)", [generation]));
+    const model = new DatabaseReplica(f.replica, { ...projection.transport, session: async () => "session" });
+    await model.follow(selection);
+    expect(await model.refresh(selection)).toBe("current");
+    expect((await discovery.backlinks("item", 0)).rows.map(({ page }) => page.id)).toEqual([source.id]);
+    expect(await discovery.backlinks("elsewhere", 0)).toEqual({ status: "unavailable", rows: [], next: null });
   } finally {
     await f.close();
     await removeTestTempDir(tmp);

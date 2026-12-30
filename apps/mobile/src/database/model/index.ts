@@ -6,6 +6,7 @@ import { canConfigureForms } from "../../forms/admin/projection";
 import { readArrangement } from "../presentation/arrangement";
 import { readPresentation, writePresentation } from "../presentation/document";
 import { writeFold } from "../presentation/folds";
+import { writeLastTab, type KnownTab } from "../presentation/lastTab";
 import { ArrangementPreview } from "../presentation/preview";
 import { isViewCommand, viewField, viewIntent, type ViewCommand } from "../view-config/command";
 import { writeView, type ViewAction } from "../view-config/writes";
@@ -267,6 +268,15 @@ export class DatabaseModel {
     return replica.write(function* (tx) {
       if (!canRead() || !(yield* readableProjection(tx, selectionKey(selection)))) throw new Error("The database is unavailable.");
       yield* writeFold(tx, selection.databaseId, section, folded);
+    });
+  }
+
+  /** The tab chosen on the page of a row: on this iPad, for the pages of all rows of the database. */
+  rememberTab(selection: DatabaseSelection, tab: KnownTab) {
+    const { replica, canRead } = this;
+    return replica.write(function* (tx) {
+      if (!canRead() || !(yield* readableProjection(tx, selectionKey(selection)))) throw new Error("The database is unavailable.");
+      yield* writeLastTab(tx, selection.databaseId, tab);
     });
   }
 

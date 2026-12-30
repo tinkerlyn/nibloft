@@ -11,6 +11,8 @@ import type { PageTitles } from "./read/model";
  * its element (`src/search/document.ts`), a word to look for in it, or the rank of a to-do that has no ID of its own.
  */
 export type Place = Pick<SearchLocator, "block" | "find" | "task"> & {
+  /** The passage a comment is about, by the start of its anchor: a Yjs relative position, which follows the text. */
+  passage?: string;
   /** Which opening of the page asked for it: the same place asked for again is shown again. */
   visit?: number;
 };
@@ -113,8 +115,12 @@ function inPage(element: Y.XmlElement, root: Y.XmlFragment): boolean {
  * (search reads one with everything in it that has no ID): the block of text in it that holds the found word is the
  * place then, with the pages it links to under the titles of `pageTitle`, as on the web (`findText`, `findBlockById` and `findTaskByRank` in apps/web/src/editor/blockAttrs.ts).
  */
-export function locate(doc: Y.Doc, { block, find, task }: Place, pageTitle?: PageTitles): Y.XmlElement | undefined {
+export function locate(doc: Y.Doc, { block, find, task, passage }: Place, pageTitle?: PageTitles): Y.XmlElement | undefined {
   const root = doc.getXmlFragment(DOCUMENT_FIELD);
+  if (passage) {
+    const element = passageElement(doc, passage);
+    if (element && inPage(element, root)) return element;
+  }
   const words = fold(find?.trim() ?? "");
   const holds = (element: Y.XmlElement) => fold(ownText(element, pageTitle)).includes(words);
   if (block) {
@@ -146,6 +152,19 @@ export function displayRefs(element: Y.XmlElement): string[] {
     if (inside) refs.push(elementRef(inside));
   }
   return refs;
+}
+
+/** The block of text that a comment's anchor starts in. */
+function passageElement(doc: Y.Doc, passage: string): Y.XmlElement | undefined {
+  const bytes = base64ToBytes(passage);
+  if (!bytes) return;
+  try {
+    let node: unknown = Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(bytes), doc)?.type;
+    while (node instanceof Y.XmlText || (node instanceof Y.XmlElement && !textBlocks.has(node.nodeName) && node.parent instanceof Y.XmlElement)) node = node.parent;
+    return node instanceof Y.XmlElement ? node : undefined;
+  } catch {
+    return;
+  }
 }
 
 /** How many nodes an element's child is in the read view's JSON: every run of a text's marks is one. */

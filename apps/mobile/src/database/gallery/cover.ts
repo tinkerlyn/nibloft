@@ -43,9 +43,8 @@ export function galleryIcon({ icon, pageType }: Pick<DatabaseRow, "icon" | "page
   return { symbol: glyph.sfSymbol };
 }
 
-// CSS object-fit: cover with horizontal centering and the row's vertical focal point.
-export function coverFrame(width: number, image: { width: number; height: number }, position: number) {
-  const height = (width * 9) / 16;
+// CSS object-fit: cover with horizontal centering and the row's vertical focal point. A card's picture is 16:9.
+export function coverFrame(width: number, image: { width: number; height: number }, position: number, height = (width * 9) / 16) {
   const ratio = Math.max(width / image.width, height / image.height);
   const x = width - image.width * ratio;
   const y = height - image.height * ratio;

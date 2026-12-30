@@ -1,8 +1,9 @@
 import { commentMentions } from "../../reuse/personal";
+import { readPageAccess } from "../../document/edit/pageAccess";
 import type { ReadTransaction, Replica, Task } from "../../storage";
 import { readCatalogState } from "../catalog";
 import { readOutbox, recoveryLocked, type Entry } from "../outbox";
-import type { CommandContext, PageFrame } from "../types";
+import type { CommandContext } from "../types";
 import { discussionAccess, type DiscussionAccess } from "./foreground";
 import { hasCommentHead, readCommentHead, readCommentThreads } from "./store";
 import type { PersonalThread } from "./wire";
@@ -50,8 +51,8 @@ export function* readDiscussionSnapshot(tx: ReadTransaction, id: string): Task<D
         [JSON.stringify([...mentioned])],
       )
     : [];
-  const [frame] = yield* tx.all<{ frame: string }>("SELECT frame FROM sync_frames WHERE key = ?", ["page:" + id]);
-  const role = frame && (JSON.parse(frame.frame) as PageFrame).role;
+  // An item that the catalog doesn't list has the role of its database.
+  const role = (yield* readPageAccess(tx, id))?.role;
   return {
     status: "ready",
     threads,

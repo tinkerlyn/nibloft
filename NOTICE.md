@@ -244,3 +244,5 @@ Newest last. Keep this list up to date with each significant change.
   chosen in "Customise page" on the web. Changing the value changes the page at once; the iPad app shows the matching layout.
 - 2026-12-30: the page of a database's row can show a view of another database, such as the items of a project, chosen in "Customise
   page" on the web. Whoever can't open that database sees nothing of it. The iPad app leaves such a section out and keeps it.
+- 2026-12-30: in the iPad app, the page of a database's row has the header, pinned properties, tabs and side column it was given on
+  the web, with comments and backlinks in the page. Its text, and a first comment, can be written by whoever may, also offline.

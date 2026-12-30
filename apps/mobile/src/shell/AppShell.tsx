@@ -394,30 +394,23 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const sharedHome = guest && !readable.home;
   const allowDiscovery = !sidebarGuest;
   const canShowBacklinks = (frame: PageFrame) => frame.id !== replica.tree.sidebar?.homePageId;
-  const inspectorType = page ? (page.kind === "database" ? "database" : (page.pageType ?? "document")) : "destination";
+  // An item that the catalog doesn't list, but its database: it has comments and backlinks as any page.
+  const item = selected.type === "page" && !page ? databaseRowParent(selected, undefined) && selected.id : undefined;
+  const inspectedPage = page ? (canShowBacklinks(page) ? page.id : undefined) : item;
+  const inspectorType = page ? (page.kind === "database" ? "database" : (page.pageType ?? "document")) : item ? "document" : "destination";
   const registeredTabs = registeredInspectors.get(inspectorType);
   const discussionTab = useDiscussionInspector(
     account.identity,
-    !!page && server?.descriptor.operations.personal?.commentPages === true,
+    (!!page || !!item) && server?.descriptor.operations.personal?.commentPages === true,
     page?.kind === "database",
   );
   const tabs = useMemo(() => {
     if (!discussionTab) return registeredTabs;
     const expanded = new Map(registeredTabs?.map((tab) => [tab.id, tab]));
     if (!expanded.has("comments")) expanded.set("comments", discussionTab);
-    if (inspectorType !== "document") return [...expanded.values()];
-    const placeholder = (id: string, title: string, symbol: string): InspectorTab => ({
-      id,
-      title,
-      Content() {
-        return <UnavailableInspector title={title} symbol={symbol} />;
-      },
-    });
-    const details = expanded.get("details") ?? placeholder("details", t("mobileDiscussion.details"), "info.circle");
-    const outline = expanded.get("outline") ?? placeholder("outline", t("reader.outline"), "list.bullet.indent");
-    return [details, expanded.get("comments")!, outline, ...[...expanded.values()].filter(({ id }) => !["details", "comments", "outline"].includes(id))];
-  }, [registeredTabs, discussionTab, inspectorType, t]);
-  const inspectorTabItems = page && canShowBacklinks(page) ? [...(tabs ?? []), { id: "backlinks", title: t("mobileDiscovery.backlinks") }] : tabs;
+    return [...expanded.values()];
+  }, [registeredTabs, discussionTab]);
+  const inspectorTabItems = inspectedPage ? [...(tabs ?? []), { id: "backlinks", title: t("mobileDiscovery.backlinks") }] : tabs;
   const activeTab = inspectorTabItems?.find(({ id }) => id === inspectorTabs[inspectorType]) ?? inspectorTabItems?.[0];
   const tab = activeTab?.id ?? inspectorTabs[inspectorType];
   const InspectorContent = tabs?.find(({ id }) => id === tab)?.Content;
@@ -2121,16 +2114,19 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           offline={replica.offline}
           place={placeOf(target.locator, scrollVersion[paneId])}
           openRow={(rowId) => openDatabaseRow(databaseId, rowId)}
-          renderSurface={(pageId, type) => renderSurface(pageId, type, paneId)}
+          renderSurface={(pageId, type, visible) => renderSurface(pageId, type, paneId, visible)}
+          comments={server?.descriptor.operations.personal?.commentPages === true}
+          discovery={replica.engine?.discovery}
+          openPage={(id, databaseId) => go({ type: "page", id, databaseId })}
           send={replica.send}
         />
       );
     }
   }
 
-  function renderSurface(pageId: string, type: "file" | "notebook" | "whiteboard", paneId: PaneId) {
-    // Only the focused pane's ink view takes Apple's tool picker and the undo target.
-    const props = { identity: account.identity, pageId, scheme, t, focused: !showingBoth || focusedPane === paneId };
+  function renderSurface(pageId: string, type: "file" | "notebook" | "whiteboard", paneId: PaneId, visible = true) {
+    // Only the focused pane's ink view takes Apple's tool picker and the undo target, and not while another tab of its page is open.
+    const props = { identity: account.identity, pageId, scheme, t, focused: visible && (!showingBoth || focusedPane === paneId) };
     if (type === "file") return <FileInkPage {...props} />;
     if (type === "notebook" && !operations?.commands?.offlineNotebook &&
       replica.pending.some(({ target, type }) => target === pageId && (type === "page.create" || type === "row.create"))) {
@@ -2319,10 +2315,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
               openRow={(rowId) => openDatabaseRow(inspectedRow.databaseId, rowId)}
               openFull={() => openDatabaseRow(inspectedRow.databaseId, inspectedRow.rowId)}
             />
-          ) : page && canShowBacklinks(page) && tab === "backlinks" ? (
+          ) : inspectedPage && tab === "backlinks" ? (
             <BacklinksPanel
-              key={page.id}
-              pageId={page.id}
+              key={inspectedPage}
+              pageId={inspectedPage}
               source={replica.engine?.discovery}
               open={(id, databaseId) => go({ type: "page", id, databaseId })}
               inspector

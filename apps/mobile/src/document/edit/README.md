@@ -840,7 +840,7 @@ dispatch.
 | Network error, timeout or 5xx | The reply may be lost. Retry the same IDs and bytes with backoff. |
 | `401 session_revoked` | Stop. The account flow ends the session; [access ends](#access-ends) applies to the rows. |
 | `404 not_found` | Block as `gone`, make the editor read-only and refresh the catalog. If the page stays, retry the same IDs after the catalog changes; if it is removed, [access ends](#access-ends). |
-| `423 locked` | Block as `locked`, make the editor read-only, retry the same IDs once the catalog shows the page unlocked. |
+| `423 locked` | Block as `locked`, make the editor read-only, retry the same IDs once the catalog shows the page unlocked. A row the catalog does not list: after 10 minutes, when it is opened, or on Retry ([As built](#as-built), Blocks). |
 | `409 unsupported_page_type` | The body is no longer a Document: access ends for the editor, and the page stays read-only until the catalog changes. |
 | `409 mobile_generation_changed` | Stop and follow [restore generation](#restore-generation). |
 | `400 invalid_input` | Block as `rejected`. Offer Copy and Discard. To a strict request, see [Strict updates](#strict-updates) instead. |
@@ -1222,7 +1222,10 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
 - **Blocks.** A page created on the iPad keeps its block in `document_drafts`, where the reader, Retry and the
   sidebar's recovery list read it. Other pages use `document_heads`; a head written only for a block has sequence `0`
   and an empty revision. `locked` and `forbidden` clear once the catalog watermark has changed since the refusal and
-  grants edit rights again. `gone` clears that way once for an editor page, because a newer catalog that lists the
+  grants edit rights again. For `locked` that holds only for a page the catalog lists. A database row it does not list
+  comes without its lock, so a newer catalog says nothing about it: its rows go again 10 minutes after the refusal
+  (`LOCK_RETRY`, kept in memory, so also once after a relaunch), whenever the row is opened (`opened`), or on Retry,
+  which the banner offers then. `gone` clears that way once for an editor page, because a newer catalog that lists the
   page as writable contradicts the refusal and an access refusal changes nothing on the server; a second `404` for
   the same head row lasts until Retry. A page created on the iPad keeps `gone` until Retry, as before.
   A draft refused with `unsupported_page_type` blocks as `rejected` until Retry or Discard. A refusal blocks only while
@@ -1559,8 +1562,8 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   replica only recorded for it may be stale (the row moved), so deleting that one ends nothing, and the catalog's next
   write decides, as on `main`. A row page without unsent work, and a page that is no row or no Document (an ink row
   keeps `suspendRowInk`), keep the catalog-page rule (`purgePage`). An editing session open on such a row reloads when
-  the catalog drops it (`refreshAuthority`): `unsupported` while its database's projection lists it, as any row reached
-  only through its database, its rows kept and sent; `ended` once it is held (`row-session.test.ts`).
+  the catalog drops it (`refreshAuthority`): it stays open while its database's projection lists it, as any row reached
+  only through its database, its rows kept and sent; it is `ended` once it is held (`row-session.test.ts`).
 
   Builds before this one gave such a row, when the trash showed it, a catalog page's hold that records no database
   (`database_id` NULL), and ended its access once the trash no longer showed it. `settleTrash` turns such a hold into a
@@ -2020,8 +2023,8 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
   and one controller per pane. The last pane closing ends the session: it releases the download hold, stops watching
   access, and flushes the sender once the journal has settled. `resume()` probes at once (connection or foreground
   returned); `destroy()` closes every session. A session's `state` is `loading`, `waiting` (no body yet),
-  `reconciling` (rows of another catalog session or generation wait for the sender), `unsupported` (the body of a
-  row the catalog does not list as a page, or a page the server refused as no Document in the catalog the iPad still
+  `reconciling` (rows of another catalog session or generation wait for the sender), `unsupported` (a page
+  or row that is no Document, or one the server refused as no Document in the catalog the iPad still
   holds), `ended`, `closed` or `open` with a `readOnly` reason, the first of `restored`, `failed`, a sender block other
   than the clock wait, `incomplete`, `too-large` and `not-writable` that holds. A block shows before `incomplete`:
   rows the server refused can be what leaves the document incomplete, and only the block's Retry or Discard ends it.
@@ -2319,9 +2322,13 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
   or a newer catalog the page can take edits once more until the server refuses them again, and those become recovery
   text in the same way. That costs one refused request each time, never a loop, because each refusal records the
   watermark again.
-- **Not covered.** The Document body of a row the catalog does not list as a page is refused (`unsupported`; see
-  [Not yet supported](#not-yet-supported)).
-  A draft the catalog does not list yet ends at once, because `watchAccess` ends an unlisted page; editing a new
+- **A row the catalog does not list itself.** Most rows are on the iPad through their database alone. Their body opens
+  and is sent like any page's: `readPageAccess` (`pageAccess.ts`) reads what the account may do with it from the
+  catalog's frame of the page and, where there is none, from the database's: its role there, and the row's type in the
+  source projection. The session, the sender and every save ask it in their own transaction, so a row its projection
+  drops takes no more rows, and what was unsent is held (`rows.ts`). Whoever may not edit the database keeps the read
+  view.
+- **Not covered.** A draft the catalog does not list yet ends at once, because `watchAccess` ends an unlisted page; editing a new
   draft before the catalog lists it needs `watchAccess` to accept a draft of the current catalog session and
   generation.
 - **Limits of the model, not the session.** Two of the model's edits replace text instead of adding to it, and Yjs
@@ -2965,8 +2972,10 @@ Unit tests of the reader's choice use the app's gate or inject one. The Node har
 over a real session. `DocumentReader` makes the choice, so the shell mounts it unchanged. Full rows pass their properties as the editor's header; the row
 inspector's preview keeps the read view.
 
-The gate needs the page's catalog frame (role and lock), so a row the catalog does not list (one reached only through
-its database) keeps the read view, as the session would call it `unsupported`. Once a pane has opened the editor, it
+The gate needs a frame with the page's role: the catalog's own, or for a row the catalog does not list (one reached
+only through its database) the one `rowFrame` makes from its database's, which the row's screen passes as `row`. Without
+either the read view stays. The server sends no lock for such a row: a locked one opens, the server refuses the first
+row with `423 locked`, and the editor says so and keeps what was typed. Once a pane has opened the editor, it
 keeps it while discovery advertises the routes and the gate's switch holds: a role or lock that changes afterwards is
 the session's to show (`not-writable`, `locked`, `forbidden`), so the same text is never drawn twice in one pane.
 
@@ -5490,12 +5499,10 @@ edit of the same lines. These a person can meet in ordinary use:
 
   Pinned in `together.comments.mixed.mjs`, "FAULT: a comment keeps its passage when its line is ...": on the iPad alone, in
   the browser alone, and on either side while the other types in the passage, in both orders.
-- Editing the Document body of a database row the catalog does not list as a page (one reached only through its
-  database): the gate keeps it in the read view, and a session opened on it stays `unsupported` ("This page can’t be
-  edited on iPad yet."). A row the catalog lists opens in the editor like any Document (The screen, above).
-- The bodies of rows reached only through their database are not editable on the iPad yet, but a row created on this
-  iPad has a draft, and a draft's row leaving its database is held today (the state table in [As built](#as-built)).
-  What a person with such a draft meets now:
+- The lock of a row the catalog does not list as a page: its projection carries none, so the editor opens and learns of
+  it from the server's first refusal.
+- A row with a draft or unsent editor rows that leaves its database is held (the state table in [As built](#as-built)).
+  What a person with such a row meets now:
   - the row is unreadable and its draft unsent from the write that holds it until a fact ends the hold: the row listed
     again, another page type, Discard, signing out, or this iPad deleting the row or its database, or a page above it
     or its space while the catalog lists the database there;
@@ -5606,16 +5613,12 @@ edit of the same lines. These a person can meet in ordinary use:
   - when a database's projection is dropped on its own (the database is no longer followed, or its rows are evicted) and
     no catalog changes, a row of it with unsent editor rows is listed from the sidebar's next refresh. The reader offers
     its typing at once.
-- Before a database row's body becomes editable on the iPad:
-  - rows written in a race after their frame was deleted (an editor row saved as the batch that drops the row
-    commits) are not recorded in `document_row_sources`, so no later write ends their access;
+- Of the holds of database rows:
   - no test pins down which catalog's watermark a hold records. A catalog write that holds a row passes its own
     (`endRowBodies` in `replaceCatalog` and `applyChanges`); two mutants that leave it out, so that the hold takes the
     stored catalog's, the one before it, pass every test. With that, an editor row's `gone` block could lift one
-    catalog early on a readable row, and a second `404` would block it again until Retry. Harmless for a row reached
-    only through its database, whose body has no editor rows. A row the catalog
-    listed itself, open in the editor, can have them once it is held: the hold `endUnlistedRowBodies` gives it when the
-    catalog that drops it does not list its database takes the stored catalog's watermark (`settleDroppedRows` passes
+    catalog early on a readable row, and a second `404` would block it again until Retry. Retry sends it. The
+    hold `endUnlistedRowBodies` gives a row the catalog listed itself, open in the editor, when the catalog that drops it does not list its database takes the stored catalog's watermark (`settleDroppedRows` passes
     the write's own);
   - a row created on this iPad (its draft records its database), moved out of the database on the web while its draft
     lasts, then trashed as a page with unsent work, is taken for a row by `settleTrash` (`knownRowDatabase` reads the

@@ -5,6 +5,7 @@ import { HoldLive } from "../../src/database/HoldLive";
 import { TableView } from "../../src/database/table/TableView";
 import { ListView } from "../../src/database/list/ListView";
 import { DatabaseRowPage } from "../../src/database/DatabaseRowPage";
+import { ItemPage } from "../../src/database/page/ItemPage";
 import type { GridKey } from "../../src/database/table/keyboard";
 import { databaseRowParent } from "../../src/shell/state";
 import { tIn } from "../../src/reuse/i18n";
@@ -26,6 +27,7 @@ vi.mock("react", async (original) => ({
   },
   useMemo: (get: () => unknown) => get(),
   useCallback: (callback: unknown) => callback,
+  useSyncExternalStore: (_subscribe: unknown, get: () => unknown) => get(),
   useLayoutEffect: () => undefined,
   useEffect: () => undefined,
 }));
@@ -37,15 +39,24 @@ vi.mock("react-native", () => ({
   ScrollView: "ScrollView",
   Text: "Text",
   View: "View",
-  StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
+  Keyboard: { addListener: () => ({ remove() {} }), dismiss() {} },
+  StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1, absoluteFill: {} },
 }));
+vi.mock("../../src/discussion/DiscussionPanel", () => ({ DiscussionPanel: "Discussion" }));
+vi.mock("../../src/database/ProjectionAction", () => ({
+  ProjectionAction: "ProjectionAction",
+  ProjectionStatus: "ProjectionStatus",
+  useProjection: () => ({ message: "common.loading" }),
+}));
+vi.mock("../../src/database/page/BacklinksSection", () => ({ BacklinksSection: "Backlinks" }));
+vi.mock("../../src/database/page/ItemCover", () => ({ ItemCover: "Cover" }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({
   useAccountPresentation: () => ({ scheme: "light", locale: "en", t: (key: Parameters<typeof tIn>[1]) => tIn("en", key) }),
 }));
 vi.mock("../../src/database/table/DatabaseKeys", () => ({ DatabaseKeys: "DatabaseKeys" }));
 vi.mock("../../modules/popover", () => ({ NativeCheckbox: "Checkbox", NativePopoverAnchor: "PopoverAnchor", NativeMenuButton: "MenuButton" }));
-vi.mock("../../modules/shell", () => ({ NativeShellSymbol: "Symbol" }));
-vi.mock("../../src/shell/GutterFrame", () => ({ usePageInset: () => 0, usePageInsetStyle: () => undefined }));
+vi.mock("../../modules/shell", () => ({ NativeShellSymbol: "Symbol", NativeDiscussionViewport: "Viewport" }));
+vi.mock("../../src/shell/GutterFrame", () => ({ usePageInset: () => 0, usePageInsetStyle: () => undefined, GutterBleed: "Bleed" }));
 vi.mock("../../src/sync/native", () => ({ nativePageId: () => "page-id" }));
 vi.mock("../../src/database/table/RecyclingRows", () => ({ RecyclingRows: "RecyclingRows" }));
 // Dragging rows has its own tests: test/database/order-by-hand.test.ts.
@@ -56,7 +67,7 @@ vi.mock("../../src/database/useDatabase", () => ({
   useDatabase: () => ({ model: { setRowPropertiesView, supportsPropertyCommands: () => false, cellDraft: () => undefined } }),
   useDatabaseRow,
 }));
-vi.mock("../../src/document/read/DocumentReader", () => ({ DocumentReader: "DocumentReader", useDocumentEditable: () => false }));
+vi.mock("../../src/document/read/DocumentReader", () => ({ DocumentReader: "DocumentReader", useDocumentEditable: () => false, rowFrame: () => undefined }));
 vi.mock("../../src/plugins/fallback/PluginPage", () => ({ PluginPage: "PluginPage" }));
 
 const title = property("title", "title", "Name");
@@ -276,13 +287,24 @@ it("routes a plugin-type row to its database and renders editable properties bef
       people: {},
     },
   });
-  const full = DatabaseRowPage({ databaseId: "database", rowId: "b", canEdit: true } as never).props;
-  const children = Children.toArray(full.children);
-  const ratingIndex = children.findIndex((child) => find(child, "Cell")?.prop === rating);
-  expect(ratingIndex).toBeGreaterThan(-1);
-  expect(find(children[ratingIndex], "Cell")).toMatchObject({ value: "5", writeReason: undefined, commit: expect.any(Function) });
-  expect(find(children.at(-1), "PluginPage")).toMatchObject({ type: "partner_calendar", pageId: "b" });
+  const drawn = parts(itemPage({ databaseId: "database", rowId: "b", canEdit: true }));
+  expect(drawn.map(({ kind }) => kind)).toEqual(["Cell", "PluginPage"]);
+  expect(drawn[0]).toMatchObject({ prop: rating, value: "5", writeReason: undefined, commit: expect.any(Function) });
+  expect(drawn[1]).toMatchObject({ type: "partner_calendar", pageId: "b" });
 });
+
+/** The full page of a row, with the page around its sections drawn too: `ItemPage` is a component of its own. */
+function itemPage(props: object) {
+  hooks.next = hooks.nextRef = 0;
+  const page = DatabaseRowPage(props as never);
+  return page.type === ItemPage ? ItemPage(page.props) : page;
+}
+/** What it shows of the row, in its order. */
+function parts(node: ReactNode): (Record<string, any> & { kind: string })[] {
+  if (!isValidElement<{ children?: ReactNode }>(node)) return [];
+  if (["Cell", "PluginPage", "DocumentReader"].includes(node.type as string)) return [{ ...node.props, kind: node.type as string }];
+  return Children.toArray(node.props.children).flatMap(parts);
+}
 
 function renderRow(pageType?: string) {
   const record = records[1]!;
@@ -297,14 +319,14 @@ function renderRow(pageType?: string) {
   });
   const pages = new Map([["child", { title: "Document hub" }]]);
   const renderSurface = vi.fn(() => pageType);
-  const view = DatabaseRowPage({ databaseId: "database", rowId: "b", canEdit: true, pages, offline: true, renderSurface } as never);
-  return { children: Children.toArray(view.props.children), pages, renderSurface };
+  const view = itemPage({ databaseId: "database", rowId: "b", canEdit: true, pages, offline: true, renderSurface });
+  return { view, children: Children.toArray(view.props.children).filter((child) => !find(child, "Viewport")), pages, renderSurface };
 }
 
 it.each(["document", undefined])("shows the shared reader after the properties of a %s row", (type) => {
-  const { children, pages, renderSurface } = renderRow(type);
-  expect(find(children.at(-2), "Cell")?.prop).toBe(rating);
-  const reader = find(children.at(-1), "DocumentReader");
+  const { view, pages, renderSurface } = renderRow(type);
+  const [cell, reader] = parts(view);
+  expect(cell?.prop).toBe(rating);
   expect(reader?.pageId).toBe("b");
   expect(reader?.pages).toBe(pages);
   expect(reader?.otherwise).toBeTruthy();
@@ -317,8 +339,8 @@ it.each(["notebook", "whiteboard", "file"])("keeps the %s body below the indepen
   expect(find(children[0], "ScrollView")).toBeDefined();
   expect(find(children[0], "Cell")).toBeDefined();
   expect(find(children[0], "DocumentReader")).toBeUndefined();
-  expect(renderSurface).toHaveBeenCalledExactlyOnceWith("b", type);
-  expect(children[1]).toBe(type);
+  expect(renderSurface).toHaveBeenCalledExactlyOnceWith("b", type, true);
+  expect((children[1] as { props: { children: unknown } }).props.children).toBe(type);
 });
 
 it("distinguishes a refused row creation from a missing row or a failure on another row", () => {
@@ -332,7 +354,6 @@ it("distinguishes a refused row creation from a missing row or a failure on anot
 });
 
 function propertiesPage(view: "all" | "filled" | "hidden", canChange = true, canEdit = true, openFull?: () => void) {
-  hooks.next = hooks.nextRef = 0;
   const properties = [
     title,
     property("note", "text"),
@@ -367,11 +388,8 @@ function propertiesPage(view: "all" | "filled" | "hidden", canChange = true, can
       rowProperties: { view, canChange, workspaceId: "space" },
     },
   });
-  const page = DatabaseRowPage({ databaseId: "db", rowId: "b", canEdit, offline: true, openFull } as never);
-  const fields = Children.toArray(page.props.children).flatMap((element) => {
-    const cell = find(element, "Cell");
-    return cell ? [(cell.prop as { id: string }).id] : [];
-  });
+  const page = itemPage({ databaseId: "db", rowId: "b", canEdit, offline: true, openFull });
+  const fields = parts(page).flatMap(({ kind, prop }) => (kind === "Cell" ? [prop.id as string] : []));
   return { page, fields };
 }
 
@@ -380,20 +398,26 @@ it("filters the opened row's values like web, keeps zeroes, errors and actions, 
   expect(propertiesPage("all").fields).toEqual(["note", "checked", "links", "amount", "empty", "failed", "list", "count", "run", "stars"]);
   const hidden = propertiesPage("hidden");
   expect(hidden.fields).toEqual([]);
-  expect(hidden.page.props.contentContainerStyle).toMatchObject({ width: "100%", minWidth: 0 });
+  expect(find(hidden.page, "ScrollView")!.contentContainerStyle).toMatchObject({ width: "100%", minWidth: 0 });
   expect(find(hidden.page, "DocumentReader")?.pageId).toBe("b");
 });
 
 it("reveals hidden fields for editing without changing the saved mode, and preserves a live editor when hiding", () => {
-  const hidden = propertiesPage("hidden");
-  const section = Children.toArray(hidden.page.props.children).find((child) => find(child, "MenuButton"));
-  (find(section, "Pressable")!.onPress as () => void)();
+  // The button that opens them, and not the title.
+  const reveal = (node: ReactNode): (() => void) | undefined => {
+    if (!isValidElement<{ children?: ReactNode; accessibilityState?: object; onPress?: () => void }>(node)) return;
+    if (node.props.accessibilityState && node.props.onPress) return node.props.onPress;
+    for (const child of Children.toArray(node.props.children)) {
+      const press = reveal(child);
+      if (press) return press;
+    }
+  };
+  reveal(propertiesPage("hidden").page)!();
   const expanded = propertiesPage("hidden");
   expect(expanded.fields).toContain("note");
   (find(expanded.page, "Cell")!.onEdit as () => void)();
   expect(setRowPropertiesView).not.toHaveBeenCalled();
-  const controls = Children.toArray(expanded.page.props.children).find((child) => find(child, "MenuButton"));
-  (find(controls, "Pressable")!.onPress as () => void)();
+  reveal(expanded.page)!();
   const collapsed = propertiesPage("hidden");
   expect(collapsed.fields).toEqual([]);
   expect(find(collapsed.page, "CellEditor")?.prop).toMatchObject({ id: "note" });

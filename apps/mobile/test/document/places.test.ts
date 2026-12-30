@@ -81,6 +81,24 @@ describe("the element at a place", () => {
     expect(found({ block })).toEqual(expected);
   });
 
+  it("finds the block of text that a comment's passage starts in, wherever that is by now, and none once it is gone", () => {
+    const own = loadDocument(bytes(web.update), 9);
+    const root = own.getXmlFragment(DOCUMENT_FIELD);
+    const nested = locate(own, { find: "dogwood" })!;
+    const text = nested.toArray().find((child) => child instanceof Y.XmlText)!;
+    const passage = btoa(String.fromCharCode(...Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 3))));
+    expect(locate(own, { passage })).toBe(nested);
+    const first = new Y.XmlElement("paragraph");
+    root.insert(0, [first]);
+    text.insert(0, "before ");
+    expect(locate(own, { passage, visit: -1 })).toBe(nested);
+    expect(displayRefs(nested)[0]).toBe(elementRef(nested));
+    root.delete(0, root.length);
+    expect(locate(own, { passage })).toBeUndefined();
+    expect(locate(own, { passage: "not base64!" })).toBeUndefined();
+    own.destroy();
+  });
+
   it("counts to-dos as the web does", () => {
     expect(web.tasks.map((_, task) => found({ task }))).toEqual(web.tasks);
   });
