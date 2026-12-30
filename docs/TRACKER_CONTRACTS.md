@@ -333,7 +333,20 @@ section  { id, kind, title, folded, when?, … }
 - *The layout of a row* is the first one whose condition holds, else the one without a condition, else the standard
   page. A document may have one layout without a condition at most.
 - In a layout, a property stands in one section at most, and the text in one. Properties in no section appear in the
-  last section, "More". A layout without a `text` section shows the text at its usual place.
+  last section, "More".
+- *Tabs and sections* (C4.3). A layout has 1 to 20 tabs. With one, the page has no row of tabs. The kinds are `properties`, `text`,
+  `links`, `comments` and `backlinks`, each of the last four at most once in a layout, and `view` and `plugin`, which nothing shows yet.
+  - **A layout that names the `text` says everything that is on the page.** What it leaves out isn't shown, except that a
+    layout always has one section of properties: without one, "More" stands at the top of the text's tab.
+  - **A layout that doesn't name it** is one for properties alone, as version 0.5.0 stored them: links (if no section has them), text and
+    backlinks follow in the main column of its first tab. `completeLayout` is this rule, and the only place that has it; migration
+    0102 took other sections out of such layouts as the API had accepted and nothing had shown.
+  - The text takes no `when`: a page is never without it. The editors put it in main columns only.
+  - No `comments` section takes comments from nobody: a document has them in the panel beside it either way, and a page that
+    fills the window shows them in the details of the text's tab.
+  - A section or tab with nothing to show for a row isn't drawn; `shownTabs` says which tabs are offered. Whether something is
+    hidden doesn't count as something to show.
+  - A tab without a name is called "Tab 2", by its place in the document. The ids of tabs are in addresses (`?tab=`): keep them.
 - *The header* (C4.2). `icon` says where the page's icon stands, `cover: false` leaves the cover away, and `pinned` lists the
   properties under the title, in that order. A pinned property keeps its place in a section too, and what hides it there (a
   condition, that of its section, "never", empty and "when filled") hides it in the header: it counts as hidden once. The
@@ -403,8 +416,10 @@ columns hidden.
 - *Left open:* who owns the view that a `view` section shows. Somebody with a part of the database gets no views of
   the database itself, so C5 decides whether it is stored with the project's page.
 - *Pages whose body fills the window* (files, notebooks, whiteboards) have a bar with icon and title instead of a header: pinned
-  properties and the side column stand in their details, one below the other, and `icon` and `cover` say nothing there.
-- *Public pages* have neither header nor side column: the sections come one after the other, the main column first.
+  properties and the side column stand in their details, one below the other, and `icon` and `cover` say nothing there. With tabs,
+  the body fills the text's tab, and that tab's other sections are the details.
+- *Public pages* have no header, side column or tabs: the sections with properties come one after the other, tab by tab, the main
+  column first. They are sent no names of tabs, and nothing of the other kinds of sections.
 
 **Version.** A whole number per database that goes up by one with each save, 0 before the first. `format` changes only
 with a migration that rewrites all documents. New optional fields and kinds don't change it.
@@ -448,7 +463,9 @@ whole database also carry the names of the rows and people that conditions name.
 (`apps/mobile/src/database/presentation`) takes the same steps as the web's, `arrange-page.ts` in the shared package, and
 asks the preview route while there is a connection. It shows neither header nor columns: the sections of the side column follow
 those of the main one, on the page and in the editor, which names them as such; pinned properties stand in their sections. What
-the web set in the header and the side column goes back unchanged with whatever is changed on the iPad.
+the web set in the header and the side column goes back unchanged with whatever is changed on the iPad. The same holds for tabs:
+the page shows the sections of all tabs one after the other, each tab's name above its first one, and the editor says at each
+section on which tab it stands. A section moved there takes the tab and column of the place it is moved to.
 
 **Filled in by** C3.1 (table, route, frame, command), C3.2 (`properties`, conditions), C6.1 (the page on the iPad), C6.3 (the editor there), C4.2 (header, side column), C4.3 (tabs,
 sections), C5 (several layouts, `view`), C7 (pages outside databases: a space as a second kind of owner).

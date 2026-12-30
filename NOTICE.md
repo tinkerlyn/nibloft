@@ -227,3 +227,6 @@ Newest last. Keep this list up to date with each significant change.
 - 2026-12-30: the record of changes to rows also has imports, copies, templates, the trash, restored versions and changed
   columns, with who or what did it. A CSV import that fills a two-way relation, and changing or deleting a column
   of a large database, take a fraction of the time.
+- 2026-12-30: the page of a database's row can have several tabs, each with a main and a side column that hold properties, links, the
+  text, comments and backlinks, chosen in "Customise page" on the web; the iPad app shows the tabs one after the other and keeps
+  them.

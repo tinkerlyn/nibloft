@@ -355,14 +355,14 @@ the same list, naming the routes and places that go away when an administrator s
   comments, navigation and actions. File and Notebook bodies are registered here.
 - `components/LayoutSlots.tsx` places the parts of a page (a row's properties and links, backlinks, comments) around its
   text, from a layout in the format of the presentation document. `PagePage.tsx` and `SurfaceFrame.tsx` each stay the
-  host of their page: they bring the parts and keep the title, bar and menus. A document gets
-  the sections and the side column that its database stores (`documentLayout`), a page that fills the window the standard
-  layout. `useRowPage` (`database/rowPage.tsx`) is the one state of an open row for its header and both columns: its cells,
+  host of their page: they bring the parts and keep the title, bar, tabs and menus. A document is arranged by
+  `documentLayout`, a page that fills the window by `surfaceLayout`; without a stored layout both are the standard page. See
+  [The page of an item](#the-page-of-an-item). `useRowPage` (`database/rowPage.tsx`) is the one state of an open row for its header and both columns: its cells,
   the layout in use and what somebody is editing, so that a new arrangement waits everywhere until an edit is done.
   `PinnedProperties.tsx` and `RowPropertyList` (`RowProperties.tsx`) draw from it; what no section lists stands with the
   layout's last section of properties. The columns are CSS alone (`nt-columns` in `index.css`). The text has one place that React never gives another parent nor moves, or the editor would connect again
   and lose the cursor and what can be undone; a tab without the text hides that place with CSS. Public pages don't use
-  it yet.
+  it: they show all sections one after the other.
 - `surface/ink/` handles pointer input, sample capture, outlines, rendering and erasing. `surface/notebook/` contains
   sheet layout, controls, thumbnails and print. In `surface/sync/`, `engine.ts` coordinates pulls and writes over
   `transport.ts`, `model.ts` projects the gesture journal over committed reads, `storage.ts` persists them in IndexedDB
@@ -375,6 +375,34 @@ the same list, naming the routes and places that go away when an administrator s
   in the side pane they read and move it. Its place is kept with the tabs (`lib/tabs.ts`); `useSidePane()` tells a
   component which pane it is in and what the other one shows.
 - Every text shown is a key of `packages/shared/src/i18n/en.ts`, translated in `fr.ts`.
+
+### The page of an item
+
+An item's page can have tabs (`components/PageTabs.tsx`). `usePageTabs` says which one is open, `PageTabBar` is the row of
+tabs, and `TabChange` does what a change of tabs needs. With one tab there is no row.
+
+- *Which tab is open.* The address says it (`?tab=<id>`), written with `replace`: "back" leaves the page, not the tab. Without
+  it, it is the tab last chosen in this browser for that database, else the first with something to show. An address that
+  names a place in the text (`#block-…`, `#task-…`, `#find=…`) or a comment (`?comment=`) opens the tab with the text in the
+  same render, before the editor scrolls. The place leaves the address with the text's tab. A tab with nothing to show for a
+  row isn't offered; the open one stays until it is left.
+- *The text is hidden, never moved.* It has the attribute `hidden` on its one place. Before that, in one place for every
+  way to leave it (`TabChange.getSnapshotBeforeUpdate`), its menus are closed (`closeSuggestions`), it loses the focus, **and the
+  selection is taken out of it**: Safari goes on typing at the selection wherever the focus is. The editor has its own copy of
+  the selection, so the cursor is there again afterwards. Whatever new thing a text opens over the page has to be drawn inside
+  it, or closed there too.
+- *What measures itself has to cope with no size.* A part of a hidden text has a width of 0. Leave sizes to CSS (the image
+  caption does), or wait for the first width with a `ResizeObserver` (the timeline does).
+- *Scrolling.* Each tab is scrolled back to where it was left, at once. What the address asks for wins.
+- *On paper* all tabs follow each other, each under its name, with the text once in its place. `usePrinting` draws the
+  sections of the other tabs for that time; index.css shows the text.
+- *A comment being written* is kept in `CommentDraftsContext`, outside the sections, so it is there after another tab, another
+  arrangement and printing.
+- *A new arrangement* waits while something is edited in a property or a comment (`useEditedProperty`), and until the click is
+  done that leaves it: a page that moves between press and release loses the click. Text and title don't wait, since they never move.
+- *A new kind of section* needs its kind in `presentation.ts`, a name and help text for the editor (`SINGLE_KINDS` in
+  `arrange-page.ts`, `ArrangePage.tsx`), a part in `PagePage.tsx` and `SurfaceFrame.tsx`, and a line in the iPad's editor. A
+  section's part is mounted when its tab is opened: what it loads is asked for then.
 
 ## Tests
 
