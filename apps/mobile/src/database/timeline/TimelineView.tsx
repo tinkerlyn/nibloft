@@ -32,6 +32,7 @@ import { fullDay, mediumDay } from "../calendar/format";
 import { CellEditor, type CellEditorHandle } from "../cells";
 import { cellFormat, cellValue, cellWriteReason } from "../cells/core/value";
 import { Lifted, useDrag } from "../drag/useDrag";
+import { GroupLabel } from "../GroupLabel";
 import { HoldLive } from "../HoldLive";
 import { GalleryIcon } from "../gallery/GalleryPreview";
 import { calendarProperty } from "../model/calendar";
@@ -90,6 +91,7 @@ function Timeline({
   const config = info.view?.config ?? {};
   const properties = info.schema.properties;
   const prop = calendarProperty(properties, config);
+  const groupBy = properties.find(({ id }) => id === config.groupBy);
   const deps = dependencyProps(properties);
   const sub = subItemProps(properties);
   // The scale is saved in the view when its settings can be changed, else it only lasts on this screen.
@@ -322,9 +324,9 @@ function Timeline({
         onPress={() => groupFold(slot.group.key, !slot.folded)}
         style={styles.groupButton}
       >
-        <Text numberOfLines={1} style={[styles.groupText, { color: colors.labelPrimary[scheme] }]}>
-          {slot.folded ? "▸" : "▾"} {slot.group.label} · {slot.group.count}
-        </Text>
+        <Text style={[styles.groupText, { color: colors.labelPrimary[scheme] }]}>{slot.folded ? "▸" : "▾"}</Text>
+        <GroupLabel prop={groupBy} group={slot.group} style={styles.groupText} />
+        <Text style={[styles.groupText, { color: colors.labelPrimary[scheme] }]}>· {slot.group.count}</Text>
       </Pressable>
     </Animated.View>
   );
@@ -706,7 +708,7 @@ const styles = StyleSheet.create({
     borderBottomColor: "transparent",
   },
   groupLine: { flexDirection: "row", alignItems: "center", borderBottomWidth: StyleSheet.hairlineWidth },
-  groupButton: { flex: 1, justifyContent: "center", minHeight: hitTarget.min, paddingHorizontal: space[3] },
+  groupButton: { flex: 1, flexDirection: "row", alignItems: "center", gap: space[1], minHeight: hitTarget.min, paddingHorizontal: space[3] },
   groupText: { fontSize: typography.cardBody.size, fontWeight: "500" },
   agendaRow: { flex: 1, flexDirection: "row", alignItems: "center", borderBottomWidth: StyleSheet.hairlineWidth },
   agendaFace: { flex: 1, justifyContent: "center", paddingHorizontal: space[3], paddingVertical: space[2] },

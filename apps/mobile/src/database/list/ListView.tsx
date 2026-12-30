@@ -8,6 +8,7 @@ import { colors, hitTarget, space, typography } from "../../design/tokens";
 import { Cell, CellEditor, type CellEditorHandle } from "../cells";
 import { cellFormat, cellKey, cellValue, cellWriteReason, writeReason } from "../cells/core/value";
 import { useRowDrag } from "../drag/useRowDrag";
+import { GroupLabel } from "../GroupLabel";
 import { groupMenu } from "../groupMenu";
 import { HoldLive } from "../HoldLive";
 import { sortedBy } from "../ordering";
@@ -68,9 +69,9 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
                 onPress={() => groupFold(slot.group.key, !slot.folded)}
                 style={[styles.row, styles.group, { borderColor, backgroundColor: colors.fillSecondary[scheme] }]}
               >
-                <Text numberOfLines={1} style={[styles.caption, ink]}>
-                  {slot.folded ? "▸" : "▾"} {slot.group.label} · {slot.group.count}
-                </Text>
+                <Text style={[styles.caption, ink]}>{slot.folded ? "▸" : "▾"}</Text>
+                <GroupLabel prop={groupBy || undefined} group={slot.group} style={styles.caption} />
+                <Text style={[styles.caption, ink]}>· {slot.group.count}</Text>
               </Pressable>
             );
           if (slot.kind === "summary") {
@@ -263,7 +264,7 @@ function ListEditor({ done, ...props }: Omit<ComponentProps<typeof CellEditor>, 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   row: { flex: 1, flexDirection: "row", alignItems: "stretch", borderBottomWidth: StyleSheet.hairlineWidth },
-  group: { alignItems: "center", paddingHorizontal: space[3] },
+  group: { alignItems: "center", gap: space[1], paddingHorizontal: space[3] },
   title: { flex: 1, minWidth: 80 },
   titleButton: { flex: 1, flexDirection: "row", alignItems: "center", gap: space[1] },
   name: { flexShrink: 1 },

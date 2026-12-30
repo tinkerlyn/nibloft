@@ -249,3 +249,5 @@ Newest last. Keep this list up to date with each significant change.
 - 2026-12-30: people are told when an item of a task list is assigned to them, and can watch pages and items: comments and
   changes of status, assignee and due date are told, several quick ones together. The web's notifications are an inbox by item,
   with "Done" and "Remind me later".
+- 2026-12-30: on the iPad, a view can be grouped by the categories of a status and filtered on them, such as "not closed", also offline.
+  A status shows the sign of its category before its name, and the groups of lists and timelines have the colours of the web.

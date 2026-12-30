@@ -611,17 +611,18 @@ describe("the steps of the menu and of VoiceOver", () => {
 describe("settings of a view", () => {
   it("tells a condition of a kind this app doesn't have from a wrong one", () => {
     const known = { propertyId: "team", operator: "is", value: "red" };
-    expect([known, { ...known, value: undefined }, { ...known, value: "x".repeat(501) }, { ...known, rowIds: [] }].map(foreignFilter)).toEqual([
+    expect([known, { ...known, value: undefined }, { ...known, value: "x".repeat(501) }, { ...known, rowIds: [] }, { ...known, categories: ["done"] }].map(foreignFilter)).toEqual([
+      false,
       false,
       false,
       false,
       false,
     ]);
     expect(
-      [{ ...known, operator: "near" }, { ...known, through: "parent" }, { ...known, value: { all: [] } }, { ...known, rowIds: "all" }, "team", null].map(
+      [{ ...known, operator: "near" }, { ...known, through: "parent" }, { ...known, value: { all: [] } }, { ...known, rowIds: "all" }, { ...known, categories: ["done", "paused"] }, "team", null].map(
         foreignFilter,
       ),
-    ).toEqual(Array.from({ length: 6 }, () => true));
+    ).toEqual(Array.from({ length: 7 }, () => true));
   });
 
   it("refuses a wrong condition, and keeps one of a newer server, also among those that pick the columns", async () => {

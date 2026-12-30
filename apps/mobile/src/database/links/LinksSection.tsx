@@ -7,6 +7,7 @@ import { colors, hitTarget, optionChip, radius, space, typeScale, typography, wa
 import type { DatabaseRow } from "../../reuse/database";
 import { linkProgress, type LinkedRow, type LinkGroup, type LinkRole } from "../../reuse/links";
 import { GalleryIcon } from "../gallery/GalleryPreview";
+import { statusMark } from "../statusMark";
 import { unlinkItem, type LinkedItem } from "./actions";
 import { groupName, itemName, refusalText } from "./kinds";
 
@@ -208,7 +209,7 @@ const LinkedEntry = memo(
           <Text style={[own.name, { color: closed ? colors.labelSecondary[scheme] : colors.labelPrimary[scheme] }, closed && own.done]}>
             {row.title.trim() || t("common.untitled")}
           </Text>
-          {chip && <Text numberOfLines={1} style={[own.chip, { color: chip.label[scheme], backgroundColor: chip.fill[scheme] }]}>{row.status!.name}</Text>}
+          {chip && <Text numberOfLines={1} style={[own.chip, { color: chip.label[scheme], backgroundColor: chip.fill[scheme] }]}>{statusMark(row.status!) + row.status!.name}</Text>}
         </Pressable>
         {remove && (
           <Pressable

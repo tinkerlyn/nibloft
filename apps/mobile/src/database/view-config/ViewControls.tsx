@@ -12,6 +12,7 @@ import {
   firstOperator,
   GROUP_SETTINGS,
   groupedBy,
+  groupsByCategory,
   relatedGroupsOf,
   relatedGroupsOnGrouping,
   FILTER_MAX_ROWS,
@@ -22,6 +23,7 @@ import {
   VIEW_FILTER_MAX_ROWS,
   withRowToggled,
   type CalcFunction,
+  type DatabaseProperty,
   type DatabaseViewInfo,
   type FoundRow,
   type GroupAxis,
@@ -31,7 +33,7 @@ import {
   type ViewSort,
 } from "../../reuse/database";
 import { equalValue, type FieldValues } from "../../sync/editValues";
-import { boardGroupProperty, boardSubGroupProperty } from "../model/board";
+import { boardGroupProperty, boardSubGroupProperty, viewGroupProperty } from "../model/board";
 import { calendarProperty, calendarPropertyTypes } from "../model/calendar";
 import { boardRelation } from "../model/relatedGroups";
 import type { RelatedColumns, ViewEditorOptions, ViewInfo } from "../model/types";
@@ -286,8 +288,35 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
   const picking = !!picker || !!relatedId || !!filteredBy;
   const separator = { borderColor: colors.separator[scheme] };
   const propertyName = (id: string | null | undefined) => props.find((prop) => prop.id === id)?.name;
-  const regroup = (axis: GroupAxis, id: string | null) =>
-    groupedBy(axis, props.find((prop) => prop.id === id) ?? null, { type: base?.type ?? "table", databaseId: info.schema.databaseId });
+  const regroup = (axis: GroupAxis, prop: DatabaseProperty | null, byCategory = false) =>
+    groupedBy(axis, prop, { type: base?.type ?? "table", databaseId: info.schema.databaseId }, byCategory);
+  /** A status column can also be grouped by the categories of its options. */
+  const groupName = ({ name }: DatabaseProperty, byCategory: boolean) => (byCategory ? t("view.groupByCategory", { name }) : name);
+
+  /** What the rows can be grouped by. `without`: the column that is taken already; `more`: what else the choice changes. */
+  function groupChoice(
+    axis: GroupAxis,
+    current: DatabaseProperty | undefined,
+    { label = "view.groupBy", optional = true, without, more }: { label?: MessageKey; optional?: boolean; without?: string; more?: (id: string) => ViewConfig } = {},
+  ) {
+    const choices = props
+      .filter(({ id, type }) => canGroupBy(type) && id !== without)
+      .flatMap((prop) => (prop.type === "status" ? [false, true] : [false]).map((byCategory) => ({ id: (byCategory ? "$" : "") + prop.id, prop, byCategory })));
+    const value = current ? (groupsByCategory(current, config, axis) ? "$" : "") + current.id : "";
+    return (
+      <ChoiceField
+        label={t(label)}
+        value={value}
+        open={openPicker}
+        options={[...(optional ? [none] : []), ...choices.map(({ id, prop, byCategory }) => ({ id, label: groupName(prop, byCategory) }))]}
+        change={(id) => {
+          if (id === value) return;
+          const choice = choices.find((entry) => entry.id === id);
+          update({ ...regroup(axis, choice?.prop ?? null, choice?.byCategory), ...(choice && more?.(choice.prop.id)) });
+        }}
+      />
+    );
+  }
 
   /** Which rows of the related database are columns, or groups of cards: all of them, those with cards, or those a filter keeps. */
   function groupsShown(axis: GroupAxis) {
@@ -361,12 +390,11 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
             .filter(Boolean)
             .join(", ") || none
         );
-      case "group":
-        if (type === "board") {
-          const sub = boardSubGroupProperty(props, config)?.name;
-          return [boardGroupProperty(props, config)?.name ?? none, sub].filter(Boolean).join(", ");
-        }
-        return propertyName(config.groupBy) ?? none;
+      case "group": {
+        const group = viewGroupProperty(type, props, config);
+        const sub = type === "board" ? boardSubGroupProperty(props, config) : undefined;
+        return [group ? groupName(group, groupsByCategory(group, config)) : none, ...(sub ? [groupName(sub, groupsByCategory(sub, config, "subGroupBy"))] : [])].join(", ");
+      }
       case "date":
         return calendarProperty(props, config)?.name ?? none;
       case "columns": {
@@ -665,33 +693,14 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
               )}
               {mode === "group" && base?.type === "board" && (
                 <>
-                  <ChoiceField
-                    label={t("view.columnPerValue")}
-                    value={boardGroupProperty(props, config)?.id ?? ""}
-                    open={openPicker}
-                    options={props.filter(({ type }) => canGroupBy(type)).map(({ id, name }) => ({ id, label: name }))}
-                    change={(id) =>
-                      id !== boardGroupProperty(props, config)?.id &&
-                      update({
-                        ...regroup("groupBy", id),
-                        // The cards can't be grouped by their columns' property.
-                        ...(config.subGroupBy === id ? regroup("subGroupBy", null) : {}),
-                      })
-                    }
-                  />
+                  {groupChoice("groupBy", boardGroupProperty(props, config), {
+                    label: "view.columnPerValue",
+                    optional: false,
+                    // The cards can't be grouped by their columns' property.
+                    more: (id) => (config.subGroupBy === id ? regroup("subGroupBy", null) : {}),
+                  })}
                   {groupsShown("groupBy")}
-                  <ChoiceField
-                    label={t("view.groupBy")}
-                    value={boardSubGroupProperty(props, config)?.id ?? ""}
-                    open={openPicker}
-                    options={[
-                      none,
-                      ...props
-                        .filter(({ id, type }) => canGroupBy(type) && id !== boardGroupProperty(props, config)?.id)
-                        .map(({ id, name }) => ({ id, label: name })),
-                    ]}
-                    change={(id) => id !== (boardSubGroupProperty(props, config)?.id ?? "") && update(regroup("subGroupBy", id || null))}
-                  />
+                  {groupChoice("subGroupBy", boardSubGroupProperty(props, config), { without: boardGroupProperty(props, config)?.id })}
                   {groupsShown("subGroupBy")}
                   {!!(config.groupOrder?.length || config.subGroupOrder?.length) && (
                     <Action label={t("view.resetGroupOrder")} press={() => update({ groupOrder: [], subGroupOrder: [] })} />
@@ -709,13 +718,7 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
               )}
               {mode === "group" && base?.type !== "board" && (
                 <>
-                  <ChoiceField
-                    label={t("view.groupBy")}
-                    value={config.groupBy ?? ""}
-                    open={openPicker}
-                    options={[none, ...props.filter(({ type }) => canGroupBy(type)).map(({ id, name }) => ({ id, label: name }))]}
-                    change={(id) => id !== (config.groupBy ?? "") && update(regroup("groupBy", id || null))}
-                  />
+                  {groupChoice("groupBy", props.find(({ id }) => id === config.groupBy))}
                   {!!config.groupOrder?.length && <Action label={t("view.resetGroupOrder")} press={() => update({ groupOrder: [] })} />}
                 </>
               )}

@@ -5,13 +5,14 @@ import { useAccountPresentation } from "../../account/preferences/AccountProvide
 import { PageMenu } from "../../design/PageAction";
 import { NativePopoverAnchor } from "../../../modules/popover";
 import { NativeShellSymbol } from "../../../modules/shell";
-import { colors, hitTarget, optionChip, radius, space, typography, withAlpha } from "../../design/tokens";
+import { colors, hitTarget, space, typography, withAlpha } from "../../design/tokens";
 import { Cell, CellEditor, type CellEditorHandle } from "../cells";
 import { cellFormat, cellKey, cellValue, cellWriteReason, writeReason, type CellFormat } from "../cells/core/value";
 import { propertyPlugin } from "../../plugins/registry";
 import { ratingGridAction } from "../../plugins/rating/keyboard";
 import { ratingEdits } from "../../plugins/rating/save";
 import { usePluginCatalog } from "../../plugins/usePluginCatalog";
+import { GroupLabel } from "../GroupLabel";
 import { HoldLive } from "../HoldLive";
 import type { ViewInfo } from "../model";
 import { useRowDrag } from "../drag/useRowDrag";
@@ -462,8 +463,6 @@ export function TableView({
                   if (slot.kind === "group") {
                     // The header must have its own height. As a flex: 1 child of this auto-height row it measured 0 pt,
                     // which left a blank row with no accessibility element.
-                    const option = groupBy?.config.options?.find(({ id }) => id === slot.group.key);
-                    const chip = option && optionChip[option.color ?? "gray"];
                     return (
                       <Animated.View
                         style={[
@@ -483,16 +482,7 @@ export function TableView({
                             color={colors.labelSecondary[scheme]}
                             style={styles.chevron}
                           />
-                          <Text
-                            numberOfLines={1}
-                            style={[
-                              styles.groupLabel,
-                              { color: colors.labelPrimary[scheme] },
-                              chip && { color: chip.label[scheme], backgroundColor: chip.fill[scheme], paddingHorizontal: space[1], borderRadius: radius.chip },
-                            ]}
-                          >
-                            {slot.group.label}
-                          </Text>
+                          <GroupLabel prop={groupBy} group={slot.group} style={styles.groupLabel} />
                           <Text style={[styles.groupCount, { color: colors.labelSecondary[scheme] }]}>{slot.group.count}</Text>
                         </Pressable>
                       </Animated.View>

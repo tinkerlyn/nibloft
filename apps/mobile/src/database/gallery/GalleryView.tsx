@@ -3,10 +3,11 @@ import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import { NativeMenuButton, NativePopoverAnchor } from "../../../modules/popover";
 import { NativeShellSymbol } from "../../../modules/shell";
 import { useAccountPreferences, useAccountPresentation } from "../../account/preferences/AccountProvider";
-import { colors, hitTarget, optionChip, radius, space, typography } from "../../design/tokens";
+import { colors, hitTarget, radius, space, typography } from "../../design/tokens";
 import { canMoveBetweenGroups, formatCalc, type DatabaseProperty } from "../../reuse/database";
 import { cardLabel, cardValues } from "../cards/values";
 import { cellFormat } from "../cells/core/value";
+import { GroupLabel } from "../GroupLabel";
 import { BlockedMark } from "../links/BlockedMark";
 import { blockedNote } from "../links/kinds";
 import { rowMenu } from "../rowActions";
@@ -73,7 +74,6 @@ function GalleryList({ width, info, source, rows, onRange, anchor, rowActions, g
     requestRows();
   }, [lines, grid.columns, anchor, onRange, info.count]);
 
-  const ink = { color: colors.labelPrimary[scheme] };
   const secondary = { color: colors.labelSecondary[scheme] };
   const frame = { width: grid.cardWidth, minHeight: grid.previewHeight + 56, borderColor: colors.separator[scheme] };
   return (
@@ -126,8 +126,6 @@ function GalleryList({ width, info, source, rows, onRange, anchor, rowActions, g
         const { header, start, end } = line;
         if (header?.kind === "group") {
           const { folded, group: section } = header;
-          const option = group?.config.options?.find(({ id }) => id === section.key);
-          const chip = option && optionChip[option.color ?? "gray"];
           return (
             <Pressable
               accessibilityRole="button"
@@ -137,12 +135,7 @@ function GalleryList({ width, info, source, rows, onRange, anchor, rowActions, g
               style={styles.group}
             >
               <NativeShellSymbol name={folded ? "chevron.right" : "chevron.down"} color={secondary.color} style={styles.chevron} />
-              <Text
-                numberOfLines={1}
-                style={[styles.title, ink, chip && { color: chip.label[scheme], backgroundColor: chip.fill[scheme] }, chip && styles.chip]}
-              >
-                {section.label}
-              </Text>
+              <GroupLabel prop={group} group={section} style={styles.title} />
               <Text style={secondary}>{section.count}</Text>
             </Pressable>
           );
@@ -249,7 +242,7 @@ function GalleryCard({
               {title}
             </Text>
           </View>
-          {values.map(({ prop, text, chip, mark }) => (
+          {values.map(({ prop, text, chip, sign, mark }) => (
             <Text
               key={prop.id}
               numberOfLines={1}
@@ -261,6 +254,7 @@ function GalleryCard({
               ]}
             >
               {mark && "≈ "}
+              {sign}
               {text || mark || prop.name}
             </Text>
           ))}

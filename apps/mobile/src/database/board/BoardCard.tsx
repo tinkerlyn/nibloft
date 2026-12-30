@@ -41,7 +41,7 @@ export function CardFace({ title, item, values, scale }: { title: string; item: 
           {title}
         </Text>
       </View>
-      {values.map(({ prop, text, chip, mark }) => (
+      {values.map(({ prop, text, chip, sign, mark }) => (
         <Text
           key={prop.id}
           numberOfLines={lines}
@@ -53,6 +53,7 @@ export function CardFace({ title, item, values, scale }: { title: string; item: 
           ]}
         >
           {mark && "≈ "}
+          {sign}
           {text || mark || prop.name}
         </Text>
       ))}

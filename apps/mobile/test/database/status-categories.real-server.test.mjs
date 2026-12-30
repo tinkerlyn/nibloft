@@ -5,7 +5,7 @@ import { optionContent } from "../../src/database/cells/popover/content";
 import { cardMoveWrites } from "../../src/database/model/board";
 import { movedOption, newOption, optionGroups } from "../../src/database/schema/options";
 import { commitRowMove } from "../../src/database/writes";
-import { applyView, groupRows } from "../../src/reuse/database";
+import { applyView, groupedBy, groupRows } from "../../src/reuse/database";
 import { tIn } from "../../src/reuse/i18n";
 import { closingOptions, linkProgress } from "../../src/reuse/links";
 import { fixture, follow, ok } from "../sync/cell-edit-fixture.mjs";
@@ -248,4 +248,58 @@ it("a view by category that is filtered on “not closed” shows what the brows
     await w.online();
     expect(await keys()).toEqual([...ids(OPTIONS), ""]);
   });
+}, 60_000);
+
+it("a view set to categories on the iPad, also offline, is stored as the browser stores it and shows the same there", async () => {
+  const w = await setup();
+  for (const { id } of OPTIONS) await w.add(id, { [w.status]: id });
+  await w.setView({ type: "board", config: { groupBy: w.status, groupOrder: ["open"], collapsedGroups: ["open"] } });
+  await w.start();
+  const filters = [{ propertyId: w.status, operator: "is_not", categories: ["done", "cancelled"] }];
+  const { config: before } = (await w.web()).views[0];
+  // As the settings of the view send it: what `groupedBy` leaves undefined is no part of the edit.
+  const wanted = { ...before, ...groupedBy("groupBy", await w.column(), { type: "board", databaseId: w.selection.databaseId }, true), filters };
+  const patch = Object.fromEntries(Object.entries(wanted).filter(([key, value]) => value !== undefined && value !== before[key]));
+  const shown = () =>
+    w.using(async (view) => {
+      const { groups } = (await view.read(0, 0)).info;
+      const list = [];
+      for (const { key } of groups) list.push([key, (await view.read(0, 100, key)).rows.map(({ row }) => row.title)]);
+      return list;
+    });
+  w.instance.setOffline(true);
+  await w.model.changeView(w.selection, { kind: "update", id: w.viewId, patch: { config: patch } });
+  const expected = [["$backlog", ["someday"]], ["$todo", ["open", "next"]], ["$in_progress", ["doing"]], ["$done", []], ["$cancelled", []], ["", []]];
+  expect(await shown()).toEqual(expected);
+  await w.online();
+  expect(await shown()).toEqual(expected);
+  const data = await w.web();
+  const { config } = data.views[0];
+  expect(config).toEqual(JSON.parse(JSON.stringify(wanted)));
+  const prop = data.properties.find(({ id }) => id === w.status);
+  expect(groupRows(prop, applyView(data, config), data, config.groupOrder, undefined, undefined, true).map(({ key, rows }) => [key, rows.map(({ title }) => title)])).toEqual(expected);
+
+  // Back to the options: nothing of the categories stays behind.
+  await w.model.changeView(w.selection, { kind: "update", id: w.viewId, patch: { unsetConfig: ["groupCategories"] } });
+  await w.online();
+  expect((await w.web()).views[0].config).not.toHaveProperty("groupCategories");
+}, 60_000);
+
+it("an option moved to “Cancelled” on the iPad releases what waited for it and leaves the progress at once, also offline", async () => {
+  const w = await setup();
+  const top = await w.add("Top");
+  for (const id of ["shipped", "open", "next"]) await w.add(id, { [w.parent]: [top], [w.status]: id });
+  const blocker = await w.add("Blocker", { [w.status]: "open" });
+  const waiting = await w.add("Waiting", { [w.blockedBy]: [blocker] });
+  await w.start();
+  const blocked = () => w.using(async (view) => (await view.read(0, 100)).rows.filter(({ blockers }) => blockers).map(({ row }) => row.id));
+  const progress = () =>
+    w.using(async (view) => linkProgress((await view.readRowWindow(top)).links.find(({ role }) => role === "children").rows), { rowPageId: top });
+  expect([await blocked(), await progress()]).toEqual([[waiting], { done: 1, total: 3 }]);
+  w.instance.setOffline(true);
+  await w.edit((list) => list.map((one) => (one.id === "open" ? { ...one, group: "cancelled" } : one)));
+  expect([await blocked(), await progress()]).toEqual([[], { done: 1, total: 2 }]);
+  await w.online();
+  expect([await blocked(), await progress()]).toEqual([[], { done: 1, total: 2 }]);
+  expect((await w.stored()).find(({ id }) => id === "open").group).toBe("cancelled");
 }, 60_000);
