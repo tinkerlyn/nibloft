@@ -263,3 +263,5 @@ Newest last. Keep this list up to date with each significant change.
   rows can be opened, changed, moved and added there, also offline once the database is on the iPad.
 - 2026-12-30: a saved view can be watched: whoever does is told when an item comes into it, judged with their own rights. Whoever
   may comment on a page or item can add others to those who watch it.
+- 2026-12-30: comments on the web can have formatting (bold, italic, lists, quotes, links, code) and link to pages and items, whose
+  backlinks list them. It is stored as a small part of Markdown; comments from before stay plain text.

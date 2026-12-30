@@ -1,6 +1,4 @@
 import {
-  commentMentions,
-  commentPlainText,
   NOTICE_COUNT_MAX,
   NOTICES_READ,
   type DatabaseProperty,
@@ -13,6 +11,7 @@ import {
 } from "@nibloft/shared";
 import { and, eq, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import { withoutTokenScope } from "./api-tokens.js";
+import { commentNames, commentTexts } from "./comments.js";
 import { canReadAs, listProperties, readableColumns } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { commentNotifications, notifications, pageMentions, pages, reminders } from "./db/schema.js";
@@ -23,7 +22,7 @@ import { mayKnow, strongest, untoldComments, type NoticeContent } from "./notice
 import { pageReader, pageRolesForReaders } from "./permissions.js";
 import { listReminders } from "./reminders.js";
 import { viewFor } from "./view-watching.js";
-import { commentNames, listNotifications } from "./routes/comments.js";
+import { listNotifications } from "./routes/comments.js";
 
 /**
  * The inbox: every notice of a person in one list, by page. Four tables hold them. The notices of watching are in
@@ -152,9 +151,9 @@ function watchNotices(db: DbLike, userId: string) {
       const last = comments.at(-1);
       if (!last) return null;
       // Whoever can read the page sees in the comment who wrote it and whom it names.
-      const people = commentNames(db, [last.authorId, ...commentMentions(last.body)]);
-      const excerpt = commentPlainText(last.body, (id) => people.get(id)?.name).slice(0, EXCERPT);
-      return { kind: "comment", actorName: people.get(last.authorId)?.name ?? null, comment: { threadId: last.threadId, excerpt, count: comments.length } };
+      const author = commentNames(db, [last.authorId]).get(last.authorId);
+      const excerpt = commentTexts(db, userId, [last])[0]!.slice(0, EXCERPT);
+      return { kind: "comment", actorName: author?.name ?? null, comment: { threadId: last.threadId, excerpt, count: comments.length } };
     }
     const by = actorId ? (names([actorId])[0] ?? null) : null;
     const automatic = !!content.automatic;

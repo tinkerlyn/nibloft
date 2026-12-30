@@ -165,7 +165,7 @@ describe("browser offline authorization", () => {
     await expect(api("/pages/page")).rejects.toMatchObject({ code: "offline_access_locked" });
   });
 
-  it("keeps no title of a page lost since in the saved answer for a page's links", async () => {
+  it.each(["/pages/page/links", "/pages/page/comments/links"])("keeps no title of a page lost since in the saved answer for %s", async (path) => {
     await signIn();
     await api("/pages/page");
     const links = {
@@ -176,16 +176,16 @@ describe("browser offline authorization", () => {
       unavailable: ["gone"],
       items: { kept: { key: "WEB-1" }, lost: { key: "ACME-1" } },
     };
-    expect(offlineResponse("/pages/page/links", links)).toEqual({ data: links });
+    expect(offlineResponse(path, links)).toEqual({ data: links });
     invalidatePageAuthorization("lost");
-    expect(offlineResponse("/pages/page/links", links)).toEqual({
+    expect(offlineResponse(path, links)).toEqual({
       data: { pages: [links.pages[0]], unavailable: ["gone", "lost"], items: { kept: { key: "WEB-1" } } },
     });
     // A copy from before items came with it.
     const { items: _, ...older } = links;
-    expect(offlineResponse("/pages/page/links", older)).toEqual({ data: { pages: [links.pages[0]], unavailable: ["gone", "lost"], items: {} } });
+    expect(offlineResponse(path, older)).toEqual({ data: { pages: [links.pages[0]], unavailable: ["gone", "lost"], items: {} } });
     invalidatePageAuthorization("page");
-    expect(offlineResponse("/pages/page/links", links)).toBeUndefined();
+    expect(offlineResponse(path, links)).toBeUndefined();
   });
 
   it("requires a fresh read on offline startup for an instance with policy", async () => {

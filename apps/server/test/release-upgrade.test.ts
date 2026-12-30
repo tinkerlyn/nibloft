@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { MOBILE_CLIENT_ID, type DatabaseProperty, type MobileDatabaseCursor, type MobileDatabaseFrame } from "@nibloft/shared";
+import { MOBILE_CLIENT_ID, type CommentThread, type DatabaseProperty, type MobileDatabaseCursor, type MobileDatabaseFrame } from "@nibloft/shared";
 import { completeLayout, resolveLayout } from "@nibloft/shared/page-arrangement";
 import { presentationDocumentSchema, type PresentationDocument } from "@nibloft/shared/presentation";
 import Database from "better-sqlite3";
@@ -401,7 +401,11 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
     const old = await Promise.all(versions.map(async ({ id }) => (await admin.get(`/api/pages/${pages.plan}/history/${id}`)).body));
     expect(old.some((version) => version.includes("First draft"))).toBe(true);
     expect(JSON.stringify(ok(await admin.get(`/api/synced-blocks/${pages.synced}`)).block)).toContain("Shared by two pages");
-    expect((await admin.get(`/api/pages/${pages.plan}/comments`)).body).toContain("looks good");
+    const { threads } = ok(await admin.get(`/api/pages/${pages.plan}/comments`)) as { threads: CommentThread[] };
+    const said = threads.flatMap(({ comments }) => comments);
+    expect(said.map(({ body }) => body).join()).toContain("looks good");
+    // What was written before comments had formatting is text as it stands.
+    expect(new Set(said.map(({ format }) => format))).toEqual(new Set(["plain"]));
     const { row } = ok(await admin.get(`/api/databases/${pages.invoices}/rows/${pages.invoice}`));
     const { amount, files, relation } = facts.columns;
     expect(row.values).toMatchObject({ [amount]: 42.5, [relation]: [pages.supplier], [files]: [{ id: facts.attachments.receipt, name: "receipt.txt" }] });

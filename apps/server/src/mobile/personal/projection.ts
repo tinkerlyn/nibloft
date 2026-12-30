@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import {
   atLeast,
+  deviceComment,
   hasDocumentBody,
   MOBILE_PERSONAL_CATEGORIES,
   TASKS_DONE_DAYS,
@@ -12,12 +13,13 @@ import {
   type MobilePersonalItem,
 } from "@nibloft/shared";
 import type { Db } from "../../db/index.js";
-import { comments, commentThreads } from "../../db/schema.js";
+import { commentNames, listComments } from "../../comments.js";
+import { commentThreads } from "../../db/schema.js";
 import { getPageMeta } from "../../pages.js";
 import { getPageRole } from "../../permissions.js";
 import type { MobileTimerHandlers } from "../../plugins.js";
 import { listReminders, ReminderProjectionLimit } from "../../reminders.js";
-import { commentNames, listPersonalNotifications, projectCommentThread } from "../../routes/comments.js";
+import { listPersonalNotifications, projectCommentThread } from "../../routes/comments.js";
 import { listOrderedTasks, TaskProjectionLimit } from "../../tasks.js";
 import { createRevisions } from "../commands/revisions.js";
 import type { MobilePrincipal } from "../sessions/store.js";
@@ -71,7 +73,7 @@ function threadFrames(db: Db, userId: string, row: typeof commentThreads.$inferS
   `);
   if (events.length === eventLimit) return;
 
-  const list = db.select().from(comments).where(eq(comments.threadId, threadId)).orderBy(comments.createdAt).all();
+  const list = listComments(db, { userId, threads: [threadId] }).map(({ row }) => row);
   const names = commentNames(db, [...list.map(({ authorId }) => authorId), ...(row.resolvedBy ? [row.resolvedBy] : [])]);
   const { comments: projected, ...thread } = projectCommentThread(row, list, names);
   const target = editable ? threadState(db, revisions, row).snapshot() : null;
@@ -80,7 +82,7 @@ function threadFrames(db: Db, userId: string, row: typeof commentThreads.$inferS
   if (total > PERSONAL_PAGE_BYTES) return;
   for (const [i, comment] of projected.entries()) {
     const target = editable && comment.authorId === userId ? commentState(db, revisions, list[i]!).snapshot() : null;
-    const item = frame({ kind: "comment", id: comment.id, pageId, value: { ...comment, threadId }, target });
+    const item = frame({ kind: "comment", id: comment.id, pageId, value: { ...deviceComment(comment), threadId }, target });
     total += item.size;
     if (item.size > PERSONAL_PAGE_BYTES || total > MAX_BYTES) return;
     items.push(item);

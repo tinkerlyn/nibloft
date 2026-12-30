@@ -122,7 +122,10 @@ vi.mock("../../src/connection", () => {
   const snapshot = () => ({ accounts: [{ identity: { ...account, userId: ui.userId }, state: ui.state }] });
   return { useConnectionSnapshot: snapshot, connection: { getSnapshot: snapshot, subscribe: () => () => {} } };
 });
-vi.mock("../../src/account/preferences/AccountProvider", () => ({ useAccountPresentation: () => ({ scheme: ui.scheme, locale: ui.locale, t }) }));
+vi.mock("../../src/account/preferences/AccountProvider", () => ({
+  useAccountPresentation: () => ({ scheme: ui.scheme, locale: ui.locale, t }),
+  useAccountPreferences: () => ({}),
+}));
 const t = (key: MessageKey, params?: Record<string, string | number>) => tIn(ui.locale, key, params);
 const account = { issuer: "https://example.test", instanceId: "a".repeat(32), userId: "ada" };
 const requireWeb = createRequire(new URL("../../../web/package.json", import.meta.url));

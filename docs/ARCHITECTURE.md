@@ -137,6 +137,10 @@ A link to an item with a key shows its key and its status too. They are looked u
 [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md#row-keys), "Keys in texts". In the editor, `keyLinks.ts` turns a key that
 somebody typed or pasted into such a link, as a step of its own in the undo history.
 
+The text of a comment is a small part of Markdown (or plain text) that `packages/shared/src/comment-format.ts` reads and
+writes; every list of comments comes from `comments.ts` on the server, and the web draws them with `comments/FormattedComment.tsx`,
+without the editor. See [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md), "Keys in texts".
+
 Server-side writes to an existing Document (including the API's Markdown and MCP content tools) use
 `writeContent` or `appendContent` in `collab.ts`, so that people with the page open see the change arrive like anyone
 else's. `markdown.ts` and `markdown-in.ts` turn content into Markdown and back; `history.ts` keeps versions.

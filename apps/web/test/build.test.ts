@@ -124,6 +124,14 @@ describe("the built app", () => {
     expect(has(start, /\/shared\/src\/(drawing|palette|annotations|video|backups|mail)\.ts$/)).toBe(false);
   });
 
+  it("shows comments without the editor for them, and shows formatting only when a comment has some", () => {
+    const parts = [/\/comments\/CommentEditor\.tsx$/, /\/comments\/FormattedComment\.tsx$/, /\/shared\/src\/comment-format\.ts$/];
+    const app = chunks.find(({ moduleIds }) => moduleIds.some((id) => id.endsWith("/apps/web/src/places.ts")))!;
+    for (const part of parts) expect(has(withImports(app), part), String(part)).toBe(false);
+    const shown = withImports(chunks.find((chunk) => has([chunk], parts[1]!))!);
+    expect(has(shown, parts[0]!)).toBe(false);
+  });
+
   it("starts without the editor, and gets it and the signed-in app in a few files", () => {
     const editor = /prosemirror|@tiptap/;
     expect(has(start, editor)).toBe(false);

@@ -7,6 +7,7 @@ import { afterEach, expect, it } from "vitest";
 import { Client, inviteUser } from "../../../server/test/helpers.ts";
 import { ConnectionClient } from "../../src/connection/client";
 import { commentParts, projectDiscussion, queueDiscussion } from "../../src/discussion/model";
+import { deviceComment } from "../../src/reuse/personal";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine } from "../../src/sync";
 import { connectionTransport } from "../../src/sync/wire";
@@ -125,7 +126,7 @@ it("converges when two devices and the browser reply and the devices both resolv
   for (const d of [a, b]) {
     const [thread] = (await d.view(s.page)).threads;
     const { target: _target, comments, ...value } = thread;
-    expect({ ...value, comments: comments.map(({ target: _revision, ...comment }) => comment) }).toEqual(web);
+    expect({ ...value, comments: comments.map(({ target: _revision, ...comment }) => comment) }).toEqual({ ...web, comments: web.comments.map(deviceComment) });
     expect(await d.engine.readNotSent()).toEqual([]);
   }
 }, 120_000);
@@ -162,7 +163,7 @@ it("does not resolve an inaccessible mention using invented directory data", asy
   expect(await d.engine.sync()).toEqual({ phase: "idle" });
   const [web] = json(await s.member.get("/api/pages/" + s.page + "/comments")).threads;
   const [view] = (await d.view(s.page)).threads;
-  expect(view.comments.map(({ target: _revision, ...comment }) => comment)).toEqual(web.comments);
+  expect(view.comments.map(({ target: _revision, ...comment }) => comment)).toEqual(web.comments.map(deviceComment));
   const names = new Map(view.comments.map(({ authorId, authorName }) => [authorId, authorName]));
   expect(commentParts(view.comments[1].body, names)).toContainEqual({ text: "@?", mention: true });
   expect(await d.engine.personal.readFrames("notification")).toEqual(expect.not.arrayContaining([expect.objectContaining({ id: outsiderId })]));

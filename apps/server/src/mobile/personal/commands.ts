@@ -37,7 +37,7 @@ export function personalHandlers(app: FastifyInstance, liveUpdates: LiveTaskUpda
       case "comment.create":
       case "comment.edit":
       case "comment.delete":
-        return { target: applyCommentWrite(ctx, command) };
+        return { target: applyCommentWrite(ctx, command, app.config.appUrl) };
       case "comment.reply": {
         if (Object.keys(command.base).length) throw invalidCommand();
         const thread = threadAccess(tx, userId, id, true);
@@ -51,7 +51,7 @@ export function personalHandlers(app: FastifyInstance, liveUpdates: LiveTaskUpda
           if (!tx.get(sql`SELECT 1 FROM comments WHERE id = ${previous.commentId} AND thread_id = ${id}`)) throw deletedPersonalTarget();
           return { target: threadState(tx, revisions, thread, previous.commentId).snapshot() };
         }
-        const { id: commentId, notifications } = replyToThread(tx, thread, userId, command.payload.body);
+        const { id: commentId, notifications } = replyToThread(tx, thread, userId, { body: command.payload.body, format: "plain" });
         tx.run(sql`
           INSERT INTO mobile_personal_replies (user_id, command_id, thread_id, comment_id, input_hash, issued_at)
           VALUES (${userId}, ${command.id}, ${id}, ${commentId}, ${hash}, ${commandTime(command.id)})

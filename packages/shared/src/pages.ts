@@ -390,6 +390,8 @@ export interface PageVersion {
 export interface Backlink extends PageSummary {
   /** Text around the link, to see what it says. */
   excerpt: string;
+  /** The link is in a comment on the page, and not in its text. */
+  comment?: { threadId: string };
 }
 
 /** The pages a page's text links to, as its reader may see them: the text itself holds their ids only. */

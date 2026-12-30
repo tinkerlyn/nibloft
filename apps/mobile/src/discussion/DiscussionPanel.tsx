@@ -28,7 +28,7 @@ import type { DiscussionAction } from "../sync/personal/journal";
 import { isCommentWrite } from "../sync/personal/commands";
 import {
   canChangeComment,
-  commentParts,
+  shownParts,
   commentTime,
   editDraftBody,
   projectDiscussion,
@@ -39,6 +39,7 @@ import {
   type HeldComment,
   type Reply,
 } from "./model";
+import { useLinkLabels } from "../document/linkedPages";
 import { showPassage } from "../document/passages";
 import { threadShown, useAskedThread, type AskedThread } from "./asked";
 import { useDiscussionRefresh } from "./useDiscussionRefresh";
@@ -78,6 +79,7 @@ function ConnectedDiscussion({ account, pageId, inline = false, onWriting }: Dis
   const identity = useRef(account);
 
   const asked = useAskedThread(pageId);
+  const linkLabel = useLinkLabels(pageId);
   const [openAttempt, retryOpen] = useState(0);
   useLayoutEffect(() => {
     if (unavailable) {
@@ -156,6 +158,7 @@ function ConnectedDiscussion({ account, pageId, inline = false, onWriting }: Dis
       // The list on the page itself leaves it to the one beside the page, which is opened for it.
       asked={inline ? undefined : asked}
       onAsked={(thread) => threadShown(pageId, thread)}
+      linkLabel={linkLabel}
       cache={unavailable ? undefined : cache}
       authorId={account.userId}
       authorName={person?.displayName}
@@ -257,7 +260,9 @@ function Skeleton({ label }: { label: string }) {
   );
 }
 
-type Parts = ReturnType<typeof commentParts>;
+type Parts = ReturnType<typeof shownParts>;
+type Names = ReadonlyMap<string, string>;
+type LinkLabel = (pageId: string) => string;
 function Body({ parts }: { parts: Parts }) {
   const { scheme } = useAccountPresentation();
   const style = useDiscussionType(typography.cardBody);
@@ -276,7 +281,7 @@ function Body({ parts }: { parts: Parts }) {
   );
 }
 
-function Comment({ comment, names, reply, onOptions }: { comment: Reply; names: ReadonlyMap<string, string>; reply: boolean; onOptions?: () => void }) {
+function Comment({ comment, names, linkLabel, reply, onOptions }: { comment: Reply; names: Names; linkLabel: LinkLabel; reply: boolean; onOptions?: () => void }) {
   const { scheme, locale, t } = useAccountPresentation();
   const { fontScale } = useWindowDimensions();
   const author = comment.authorName || t("mobileDiscussion.someone");
@@ -287,7 +292,8 @@ function Comment({ comment, names, reply, onOptions }: { comment: Reply; names: 
     .map((part) => Array.from(part)[0])
     .join("")
     .toUpperCase();
-  const parts = commentParts(comment.body, names);
+  const { body, format } = comment;
+  const parts = useMemo(() => shownParts({ body, format }, names, linkLabel), [body, format, names, linkLabel]);
   const time = commentTime(comment.createdAt, locale);
   const queued = comment.pending && t("mobileDiscussion.queued");
   const edited = comment.editedAt && t("comments.edited");
@@ -326,6 +332,7 @@ function Comment({ comment, names, reply, onOptions }: { comment: Reply; names: 
 function Thread({
   thread,
   names,
+  linkLabel,
   selected,
   canComment,
   onReply,
@@ -335,7 +342,8 @@ function Thread({
   onPassage,
 }: {
   thread: DiscussionThread;
-  names: ReadonlyMap<string, string>;
+  names: Names;
+  linkLabel: LinkLabel;
   selected: boolean;
   canComment: boolean;
   onReply: () => void;
@@ -383,6 +391,7 @@ function Thread({
           key={comment.id}
           comment={comment}
           names={names}
+          linkLabel={linkLabel}
           reply={index > 0}
           onOptions={onOptions && canChangeComment(comment, authorId) ? () => onOptions(comment) : undefined}
         />
@@ -417,6 +426,7 @@ type ContentProps = Pick<DiscussionPanelProps, "inline" | "onWriting"> & {
   /** A thread to go to once it is there. */
   asked?: AskedThread;
   onAsked: (thread: AskedThread) => void;
+  linkLabel: LinkLabel;
   cache?: DiscussionCache;
   authorId: string;
   authorName?: string;
@@ -437,6 +447,7 @@ function DiscussionContent({
   onPassage,
   asked,
   onAsked,
+  linkLabel,
   cache,
   authorId,
   authorName,
@@ -683,6 +694,7 @@ function DiscussionContent({
         <Thread
           thread={thread}
           names={names}
+          linkLabel={linkLabel}
           selected={!!cache?.canComment && !compose && selected?.id === thread.id}
           canComment={!!cache?.canComment}
           authorId={authorId}
@@ -710,6 +722,7 @@ function DiscussionContent({
     const current = cache?.threads.find(({ id }) => id === item.threadId);
     const own = current?.comments.find((comment) => comment.id === command.payload.id && canChangeComment(comment, authorId));
     const currentBody = item.currentBody ?? own?.body;
+    const shown = (body: string) => shownParts({ body, format: own?.format }, names, linkLabel);
     const canRetry =
       cache?.canComment && commentCanRetry(reason, command.type) && (write ? commentWrites && (command.type === "comment.create" || !!own) : !!current);
     const unconfirmed = reason === "delivery_unconfirmed_after_reset" || reason === "delivery_unconfirmed_after_expiry";
@@ -718,11 +731,11 @@ function DiscussionContent({
         <Caption>{t(command.type === "comment.reply" ? "mobileDiscussion.replyHeld" : "mobileDiscussion.held")}</Caption>
         {write && <Caption>{t(commentLabel(command))}</Caption>}
         {reason && <Caption>{t(commentRefusal(reason, command.type))}</Caption>}
-        {body && <Body parts={commentParts(body, names)} />}
+        {body && <Body parts={shown(body)} />}
         {command.type === "comment.edit" && currentBody !== undefined && currentBody !== body && (
           <View style={{ gap: space[1] }}>
             <Caption>{t("mobileDiscussion.serverText")}</Caption>
-            <Body parts={commentParts(currentBody, names)} />
+            <Body parts={shown(currentBody)} />
           </View>
         )}
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space[1] }}>
@@ -733,7 +746,7 @@ function DiscussionContent({
               onPress={() => {
                 if (write) {
                   if (command.type === "comment.edit" && currentBody !== undefined) {
-                    Alert.alert(t("mobileDiscussion.sendMyEdit"), currentBody, [
+                    Alert.alert(t("mobileDiscussion.sendMyEdit"), shown(currentBody).map(({ text }) => text).join(""), [
                       { text: t("common.cancel"), style: "cancel" },
                       { text: t("mobileDiscussion.sendMyEdit"), onPress: () => void act(() => onRetry(item, { expectedBody: currentBody })) },
                     ]);

@@ -213,7 +213,7 @@ Comment activity checks live page access before applying the 2,400-thread projec
 
 ## Recipient seam
 
-Import `personalEventRecipients(db, event)` from this area. For reminders, pass `{ kind: "reminder", pageId, userId }`. For comments, pass `{ kind: "comment", pageId, threadId, authorId, body, reply, skip }`. It returns an account-to-reason map using live page access. Mentions take precedence over thread participation, and the author is excluded. The browser's notification writer and reminder sender already use this function. Thread resolution updates the replica and has no notification fanout. Delivery and client registration stay with the push area.
+Import `personalEventRecipients(db, event)` from this area. For reminders, pass `{ kind: "reminder", pageId, userId }`. For comments, pass `{ kind: "comment", pageId, threadId, authorId, mentioned, reply, skip }`, with the ids of the people the comment mentions. It returns an account-to-reason map using live page access. Mentions take precedence over thread participation, and the author is excluded. The browser's notification writer and reminder sender already use this function. Thread resolution updates the replica and has no notification fanout. Delivery and client registration stay with the push area.
 
 ## Sidebar reminder badge
 

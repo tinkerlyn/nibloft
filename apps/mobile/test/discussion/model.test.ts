@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { commentParts, commentTime, editDraftBody, projectDiscussion, seedEditDraft } from "../../src/discussion/model";
+import { commentParts, commentTime, editDraftBody, projectDiscussion, seedEditDraft, shownParts } from "../../src/discussion/model";
 import type { DiscussionCache } from "../../src/sync/personal/discussion";
 
 it("uses the time for today and the short date for previous days", () => {
@@ -18,6 +18,16 @@ it("renders known and unknown structured mentions and preserves a typed name", (
     { text: "@?", mention: true },
     { text: ". @Luca", mention: false },
   ]);
+});
+
+it("shows a comment with formatting as its text, with the pages it links to by name, and one without as it was written", () => {
+  const body = "**See** [@](/page/0b4f1c1e-0000-4000-8000-000000000001) and [the log](https://example.com), <@ada> \\*";
+  const shown = (format?: "markdown") =>
+    shownParts({ body, format }, new Map([["ada", "Ada"]]), () => "WEB-12 Fix login")
+      .map(({ text }) => text)
+      .join("");
+  expect(shown("markdown")).toBe("See WEB-12 Fix login and the log, @Ada *");
+  expect(shown()).toBe(body.replace("<@ada>", "@Ada"));
 });
 
 it("edits displayed mention names and round-trips the original structured mentions", () => {

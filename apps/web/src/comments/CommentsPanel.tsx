@@ -1,16 +1,33 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject } from "react";
 import { Check, MessageSquare, MoreHorizontal, RotateCcw, TextQuote, X } from "lucide-react";
-import { intlLocale, t, type CommentInfo, type CommentThread, type UserDirectoryEntry } from "@nibloft/shared";
+import type { JSONContent } from "@tiptap/core";
+import { intlLocale, t, type CommentFormat, type CommentInfo, type CommentThread, type UserDirectoryEntry } from "@nibloft/shared";
+import type { CommentText } from "@nibloft/shared/comment-format";
 import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
 import { useSession } from "../lib/session";
 import { Avatar } from "../components/Avatar";
+import { usePart } from "../components/LazyPart";
 import { Popover } from "../database/Popover";
 import { Button, useClosing } from "../components/ui";
 import { useComments, useThreadUpdate } from "./queries";
 import { createPortal } from "react-dom";
 import { usePaneOverlay } from "../lib/panes";
 import { toastError } from "../components/Toasts";
+import { code } from "../lib/screens";
+import type { CommentStart } from "./CommentEditor";
+import { MentionedPerson } from "./MentionedPerson";
+
+/** With the first comment that has formatting. */
+const formatted = code(() => import("./FormattedComment"));
+/** Once somebody writes: comments are read without the editor. */
+const commentEditor = code(() => import("./CommentEditor"));
+
+/** What is sent. Without a format, a comment keeps the one it has, and a new one is plain text. */
+interface Written {
+  body: string;
+  format?: CommentFormat;
+}
 
 /** A passage picked in the page, waiting for its first comment. */
 export interface DraftAnchor {
@@ -19,7 +36,7 @@ export interface DraftAnchor {
 }
 
 /** What is being written in the comments of a page, by where: it is there again after another tab, or another arrangement of the page. */
-export type CommentDrafts = Map<string, { text: string; mentioned: Map<string, string> }>;
+export type CommentDrafts = Map<string, { text: string; mentioned: Map<string, string>; doc?: JSONContent }>;
 export const CommentDraftsContext = createContext<CommentDrafts | null>(null);
 
 /**
@@ -117,11 +134,12 @@ export function CommentsPanel({
           <div className="nt-pop rounded-lg border border-blue-300 p-3 dark:border-blue-800" data-comment-draft>
             <Quote text={draft.quote} />
             <Composer
+              pageId={pageId}
               autoFocus
               placeholder={t("comments.addPlaceholder")}
               onCancel={onDraftDone}
-              onSubmit={async (body) => {
-                const thread = await update(() => api<{ thread: CommentThread }>(`/pages/${pageId}/comments`, { method: "POST", body: { body, ...draft } }));
+              onSubmit={async (written) => {
+                const thread = await update(() => api<{ thread: CommentThread }>(`/pages/${pageId}/comments`, { method: "POST", body: { ...written, ...draft } }));
                 onDraftDone();
                 if (thread) onActive(thread.id);
               }}
@@ -138,10 +156,11 @@ export function CommentsPanel({
       {canComment && (
         <div className={section ? "pt-3" : "border-t border-neutral-200 p-3 dark:border-neutral-800"} data-print-hide>
           <Composer
+            pageId={pageId}
             draft="page"
             placeholder={t("comments.pagePlaceholder")}
-            onSubmit={async (body) => {
-              const thread = await update(() => api<{ thread: CommentThread }>(`/pages/${pageId}/comments`, { method: "POST", body: { body } }));
+            onSubmit={async (written) => {
+              const thread = await update(() => api<{ thread: CommentThread }>(`/pages/${pageId}/comments`, { method: "POST", body: written }));
               if (thread) onActive(thread.id);
             }}
           />
@@ -226,10 +245,11 @@ function Thread({
       {canComment && active && (
         <div className="mt-3" data-print-hide>
           <Composer
+            pageId={pageId}
             draft={`reply ${thread.id}`}
             autoFocus={false}
             placeholder={t("comments.replyPlaceholder")}
-            onSubmit={(body) => update(() => api<{ thread: CommentThread }>(`/comments/threads/${thread.id}/replies`, { method: "POST", body: { body } }))}
+            onSubmit={(written) => update(() => api<{ thread: CommentThread }>(`/comments/threads/${thread.id}/replies`, { method: "POST", body: written }))}
           />
         </div>
       )}
@@ -248,7 +268,6 @@ const when = (iso: string) => {
 function Comment({ comment, pageId, threadId, canComment }: { comment: CommentInfo; pageId: string; threadId: string; canComment: boolean }) {
   const { user } = useSession();
   const update = useThreadUpdate(pageId);
-  const users = useUserDirectory();
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   const draft = `edit ${comment.id}`;
   const begun = useContext(CommentDraftsContext)?.has(draft) ?? false;
@@ -278,20 +297,23 @@ function Comment({ comment, pageId, threadId, canComment }: { comment: CommentIn
       </div>
       {editing ? (
         <Composer
+          pageId={pageId}
           autoFocus={!begun}
           draft={draft}
-          initial={comment.body}
+          initial={comment}
           submitLabel={t("common.save")}
           onCancel={() => setEditing(false)}
-          onSubmit={async (body) => {
-            await update(() => api<{ thread: CommentThread }>(`/comments/${comment.id}`, { method: "PATCH", body: { body } }));
+          onSubmit={async (written) => {
+            await update(() => api<{ thread: CommentThread }>(`/comments/${comment.id}`, { method: "PATCH", body: written }));
             setEditing(false);
           }}
         />
+      ) : comment.format === "markdown" ? (
+        <div className="pl-7 text-neutral-800 dark:text-neutral-200">
+          <Formatted body={comment.body} pageId={pageId} />
+        </div>
       ) : (
-        <p className="whitespace-pre-wrap break-words pl-7 text-neutral-800 dark:text-neutral-200">
-          <CommentText body={comment.body} users={users.data ?? []} />
-        </p>
+        <PlainText body={comment.body} className="pl-7 text-neutral-800 dark:text-neutral-200" />
       )}
       {menu && (
         <Popover anchor={menu} onClose={() => setMenu(null)} width={180}>
@@ -320,45 +342,57 @@ function Comment({ comment, pageId, threadId, canComment }: { comment: CommentIn
   );
 }
 
-/** A comment's text, with mentions shown as names. */
-function CommentText({ body, users }: { body: string; users: UserDirectoryEntry[] }) {
+/** A comment without formatting: its text as it was written, with mentions shown as names. */
+function PlainText({ body, className = "" }: { body: string; className?: string }) {
   return (
-    <>
+    <p className={`whitespace-pre-wrap break-words ${className}`}>
       {body.split(/(<@[A-Za-z0-9-]+>)/).map((part, i) => {
         const id = /^<@([A-Za-z0-9-]+)>$/.exec(part)?.[1];
-        if (!id) return part;
-        return (
-          <span key={i} className="rounded bg-blue-50 px-0.5 font-medium text-blue-700 dark:bg-blue-950 dark:text-blue-300">
-            @{users.find((u) => u.id === id)?.name ?? "?"}
-          </span>
-        );
+        return id ? <MentionedPerson key={i} id={id} /> : part;
       })}
-    </>
+    </p>
+  );
+}
+
+/** One with formatting. Until the code for it is there, and if it can't be loaded, the text with its signs can be read. */
+function Formatted({ body, pageId }: { body: string; pageId: string }) {
+  const { module } = usePart(formatted);
+  if (!module) return <PlainText body={body} />;
+  return (
+    <div className="nt-comment" data-comment-formatted>
+      <module.FormattedComment body={body} pageId={pageId} />
+    </div>
   );
 }
 
 /**
- * Where a comment is written. Typing "@" offers the people of the instance; a picked person is written "@Name" and
- * sent as a mention.
+ * Where a comment is written. A plain field stands there until somebody writes in it: then the editor for comments is
+ * loaded and takes its place, with what was typed meanwhile. Without it (offline, or a file that can't be loaded) a
+ * comment is written in the field, as text: "@" offers the people of the instance, and a picked one is written "@Name"
+ * and sent as a mention.
  */
 function Composer({
+  pageId,
   onSubmit,
   onCancel,
   placeholder,
-  initial = "",
+  initial: edited,
   submitLabel = t("comments.send"),
   autoFocus,
   draft = "",
 }: {
-  onSubmit: (body: string) => Promise<unknown>;
+  pageId: string;
+  onSubmit: (written: Written) => Promise<unknown>;
   onCancel?: () => void;
   placeholder?: string;
-  initial?: string;
+  /** The comment that is edited. */
+  initial?: CommentText;
   submitLabel?: string;
   autoFocus?: boolean;
   /** What its text is kept under, while the page keeps drafts. */
   draft?: string;
 }) {
+  const initial = edited?.body ?? "";
   const users = useUserDirectory();
   const { user } = useSession();
   const people = useMemo(() => users.data ?? [], [users.data]);
@@ -369,11 +403,17 @@ function Composer({
     () => kept?.text ?? initial.replace(/<@([A-Za-z0-9-]+)>/g, (_, id: string) => `@${people.find((u) => u.id === id)?.name ?? "?"}`),
   );
   const written = useRef(!!kept);
+  const [editor, setEditor] = useState<CommentStart | null>(() => {
+    if (!commentEditor.loaded()) return null;
+    if (kept?.doc) return { comment: { body: "", format: "plain" }, doc: kept.doc, focus: !!autoFocus };
+    return autoFocus && !kept ? { comment: { body: initial, format: edited?.format ?? "plain" }, focus: true } : null;
+  });
   useEffect(() => {
-    if (!draft || !drafts) return;
+    // The editor keeps its own (`onChange`).
+    if (!draft || !drafts || editor) return;
     if (written.current && (text || initial)) drafts.set(draft, { text, mentioned });
     else drafts.delete(draft);
-  }, [draft, drafts, initial, text, mentioned]);
+  }, [draft, drafts, initial, text, mentioned, editor]);
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState<{ at: number; text: string } | null>(null);
   const [selected, setSelected] = useState(0);
@@ -422,6 +462,33 @@ function Composer({
     pendingCaret.current = query.at + person.name.length + 2;
   }
 
+  /** The text with people by their ids. Longest names first, so "@Ada Lovelace" wins over "@Ada". */
+  const withIds = (text: string) =>
+    [...mentioned].sort((a, b) => b[0].length - a[0].length).reduce((body, [name, id]) => body.split(`@${name}`).join(`<@${id}>`), text);
+
+  // The editor takes over as soon as it is there, but never in the middle of a word that is being composed.
+  const [wanted, setWanted] = useState(0);
+  const composing = useRef(false);
+  const takeOver = useRef(() => {});
+  takeOver.current = () => {
+    const field = ref.current;
+    if (!field || composing.current || busy || editor || !commentEditor.loaded()) return;
+    const caret = withIds(text.slice(0, field.selectionStart)).length;
+    setQuery(null);
+    // What is only opened to be edited is taken as it is stored, whoever is named in it.
+    setEditor({
+      comment: { body: written.current ? withIds(text) : initial, format: edited?.format ?? "plain" },
+      caret: written.current ? caret : undefined,
+      focus: document.activeElement === field,
+    });
+  };
+  useEffect(() => {
+    if (!wanted) return;
+    let open = true;
+    void commentEditor.preload().then(() => open && takeOver.current());
+    return () => void (open = false);
+  }, [wanted]);
+
   /** Sent, or put aside: nothing is left to keep. */
   function forget() {
     written.current = false;
@@ -429,20 +496,24 @@ function Composer({
   }
 
   async function submit() {
-    let body = text.trim();
+    const body = withIds(text.trim());
     if (!body || busy) return;
-    // Longest names first, so "@Ada Lovelace" wins over "@Ada".
-    for (const [name, id] of [...mentioned].sort((a, b) => b[0].length - a[0].length)) body = body.split(`@${name}`).join(`<@${id}>`);
     setBusy(true);
-    try {
-      await onSubmit(body);
-      forget();
+    if (await send({ body })) {
       setText("");
       setMentioned(new Map());
+    }
+    setBusy(false);
+  }
+
+  async function send(written: Written): Promise<boolean> {
+    try {
+      await onSubmit(written);
+      forget();
+      return true;
     } catch (e) {
       toastError(e);
-    } finally {
-      setBusy(false);
+      return false;
     }
   }
 
@@ -476,6 +547,27 @@ function Composer({
     }
   }
 
+  const module = commentEditor.loaded();
+  if (editor && module)
+    return (
+      <div onClick={(e) => e.stopPropagation()}>
+        <module.CommentEditor
+          pageId={pageId}
+          start={editor}
+          before={initial}
+          placeholder={placeholder}
+          submitLabel={submitLabel}
+          onChange={(doc) => {
+            if (!draft || !drafts) return;
+            if (doc || initial) drafts.set(draft, { text: "", mentioned: new Map(), doc: doc ?? undefined });
+            else drafts.delete(draft);
+          }}
+          onSubmit={send}
+          onCancel={onCancel && cancel}
+        />
+      </div>
+    );
+
   return (
     <div className="relative" onClick={(e) => e.stopPropagation()}>
       <textarea
@@ -485,6 +577,12 @@ function Composer({
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value, e.target.selectionStart)}
         onKeyDown={onKeyDown}
+        onFocus={() => setWanted((n) => n + 1)}
+        onCompositionStart={() => (composing.current = true)}
+        onCompositionEnd={() => {
+          composing.current = false;
+          setTimeout(() => takeOver.current());
+        }}
         aria-label={placeholder}
         className="w-full resize-none rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-sm outline-none transition-colors focus:border-neutral-500 dark:border-neutral-700 dark:bg-neutral-800"
         data-comment-input

@@ -10,6 +10,8 @@ A new thread uses device-chosen thread and first-comment IDs. The journal stores
 
 Existing mentions use the shared comment token format, names from cached comments and the signed-in account name. Unknown names render in the thread as `@?`, spoken as “someone”. The edit composer uses display names for unambiguous mentions and keeps raw tokens for unknown or ambiguous names. An untouched draft picks up the latest comment text when reopened. Typed `@names` stay as text in new threads and replies.
 
+A comment with formatting comes from the web (`format: "markdown"`). It is shown as its text without the signs of bold, italic, code and links, and a link to a page as its key and title (`useLinkLabels`): from this iPad's copy, else from the server. Its edit field has the stored text, signs and page ids included, so that an edit keeps the formatting and the links.
+
 The native view follows the behavior in `apps/web/src/comments/CommentsPanel.tsx` with React Native controls. It imports the shared comment schemas and helpers through `src/reuse/personal.ts`.
 
 For simulator checks, run `pnpm --filter @nibloft/mobile ios:discussion-fixture` and use the shared `test/sync/ios-entry.tsx` shell fixture with the printed issuer. The fixture accepts `offline`, `online`, `revoke`, `state` and `quit` on standard input. Use `edit <comment-id> <body>` to create a browser-side edit under the fixture account while the iPad is offline.

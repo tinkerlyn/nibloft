@@ -1,5 +1,5 @@
 import { intlLocale, type Locale } from "../reuse/i18n";
-import { commentMentions, commentPlainText } from "../reuse/personal";
+import { commentMentions, commentPlainText, commentTextParts, type CommentInfo } from "../reuse/personal";
 import type { SyncEngine } from "../sync/engine";
 import type { DiscussionAction } from "../sync/personal/journal";
 
@@ -15,6 +15,14 @@ export function queueDiscussion(
   authorAvatarUrl?: string | null,
 ) {
   return engine.queueDiscussion(pageId, threadId, { id: authorId, name: authorName, avatarUrl: authorAvatarUrl }, action);
+}
+
+/**
+ * A comment as it is shown. One with formatting, which comes from the web, is its text without the signs, as in notices, and
+ * `page` says what a page it links to is called. What is edited and sent stays the text as it is stored.
+ */
+export function shownParts({ body, format }: Pick<CommentInfo, "body"> & Partial<CommentInfo>, names: ReadonlyMap<string, string>, page: (id: string) => string) {
+  return format === "markdown" ? commentTextParts(body, { person: (id) => names.get(id), page }) : commentParts(body, names);
 }
 
 export function commentParts(body: string, names: ReadonlyMap<string, string>) {

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { CommentInfo, CommentNotification, CommentThread } from "./comments.js";
+import { COMMENT_FORMATS, type CommentFormat, type CommentInfo, type CommentNotification, type CommentThread } from "./comments.js";
 import { mobileCommandFieldRevisionSchema } from "./mobile-catalog.js";
 import { savedSearchInput, type SavedSearch } from "./pages.js";
 import type { Reminder } from "./dates.js";
@@ -66,7 +66,10 @@ export type MobilePersonalCategory = (typeof MOBILE_PERSONAL_CATEGORIES)[number]
 export type MobilePersonalLimit = { category: MobilePersonalCategory; reason: "projection_limit" };
 
 type Editable = { target: MobileCommandTarget | null };
-export type MobilePersonalComment = CommentInfo & Editable;
+/** `format` comes only with a comment that isn't plain. An app that doesn't know it shows the text with its marks. */
+type DeviceComment = Omit<CommentInfo, "format"> & { format?: CommentFormat };
+export const deviceComment = ({ format, ...comment }: CommentInfo): DeviceComment => (format === "plain" ? comment : { ...comment, format });
+export type MobilePersonalComment = DeviceComment & Editable;
 export type MobilePersonalCommentThread = Omit<CommentThread, "comments"> & Editable & { comments: MobilePersonalComment[] };
 type Thread = Omit<CommentThread, "comments">;
 type Event = {
@@ -92,7 +95,7 @@ export type MobilePersonalItem =
   | (Item<"task", TaskEntry> & Editable & { assignees?: MobileTaskAssignees; order?: { updatedAt: number; position: number } })
   | (Item<"reminder", Reminder> & Editable & { tieOrder?: number })
   | (Item<"thread", Thread> & Editable)
-  | (Item<"comment", CommentInfo & { threadId: string }> & Editable)
+  | (Item<"comment", DeviceComment & { threadId: string }> & Editable)
   | Item<"event", Event>
   | (Item<"notification", CommentNotification> & Editable)
   | MobilePersonalTimer;
@@ -114,6 +117,7 @@ const comment = z.object({
   authorName: z.string(),
   authorAvatarUrl: z.string().nullable(),
   body: z.string(),
+  format: z.enum(COMMENT_FORMATS).optional(),
   createdAt: z.string(),
   editedAt: z.string().nullable(),
 });

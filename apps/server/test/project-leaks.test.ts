@@ -739,6 +739,28 @@ describe.each([
     });
   });
 
+  it("tells who has one project nothing of a comment on an item from before it came to them, through the backlinks of another", async () => {
+    const { page, client } = tracker;
+    const say = async (text: string) =>
+      ok(await client.O.post(`/api/pages/${page.moved}/comments`, { body: `${text} [@](/page/${page.inA})`, format: "markdown" })).thread.id as string;
+    const listed = async (account: Account) => (await client[account].get(`/api/pages/${page.inA}/backlinks`)).body;
+    const old = await say(`${SECRET} before`);
+    let now: string | undefined;
+    app.db.$client.prepare("UPDATE comments SET created_at = 1000 WHERE thread_id = ?").run(old);
+    try {
+      expect(await listed("O")).toContain(old);
+      for (const account of ["G", "E", "V", "H"] as const) {
+        expect(await listed(account), account).not.toContain(old);
+        expect(await listed(account), account).not.toContain(SECRET);
+      }
+      now = await say("after");
+      for (const account of ["G", "E", "V", "H"] as const) expect(await listed(account), account).toContain(now);
+    } finally {
+      const { threads } = ok(await client.O.get(`/api/pages/${page.moved}/comments`));
+      for (const { id, comments } of threads) if (id === old || id === now) ok(await client.O.delete(`/api/comments/${comments[0].id}`));
+    }
+  });
+
   describe(line("Rows to choose from for a filter"), () => {
     it("are the readable ones, and the database is unknown without any", async () => {
       const { page } = tracker;
@@ -1316,6 +1338,8 @@ describe.each([
       const targets = ["inA", "alone", "plain", "moved", "inB", "none", "two"] as const;
       const content = { type: "doc", content: [{ type: "paragraph", content: targets.map((name) => ({ type: "pageLink", attrs: { pageId: page[name] } })) }] };
       ok(await client.O.put(`/api/pages/${text}/content`, { content }));
+      const comment = targets.map((name) => `[@](/page/${page[name]})`).join(" ");
+      ok(await client.O.post(`/api/pages/${text}/comments`, { body: comment, format: "markdown" }));
       const keys = Object.fromEntries(
         targets.map((name) => [
           name,
@@ -1335,6 +1359,10 @@ describe.each([
             .sort(),
         );
         expect(links.unavailable.length, account).toBe(targets.length - theirs.length);
+        // Those of its comments are the same.
+        const inComments = ok(await client[account].get(`/api/pages/${text}/comments/links`));
+        expect(inComments, account).toEqual({ ...links, pages: expect.arrayContaining(links.pages), unavailable: expect.arrayContaining(links.unavailable) });
+        expect(inComments.pages.length, account).toBe(links.pages.length);
         const { markdown, items } = ok(await client[account].get(`/api/pages/${text}/content`));
         expect(items, account).toEqual(links.items);
         for (const name of targets) {
@@ -1350,7 +1378,7 @@ describe.each([
           ).toEqual(theirs.includes(name) ? [page[name]] : []);
         }
         // The ids are the text's own.
-        for (const answer of [markdown, JSON.stringify(links), JSON.stringify(items)]) expect(answer, account).not.toContain(SECRET);
+        for (const answer of [markdown, JSON.stringify(links), JSON.stringify(items), JSON.stringify(inComments)]) expect(answer, account).not.toContain(SECRET);
       }
       ok(await client.O.delete(`/api/pages/${text}`));
     });

@@ -1191,35 +1191,84 @@ body.nt-resizing-columns * {
 .nibloft-content .file-quote .file-quote-page {
   @apply mt-1 inline-flex items-center gap-1 rounded px-1 text-xs text-neutral-500 no-underline hover:bg-neutral-900/5 hover:text-neutral-800 dark:hover:bg-white/10 dark:hover:text-neutral-200;
 }
-.nibloft-content .page-link {
+:is(.nibloft-content, .nt-comment) .page-link {
   @apply rounded px-0.5 font-medium underline decoration-neutral-300 underline-offset-2 hover:bg-neutral-100 dark:decoration-neutral-600 dark:hover:bg-neutral-800;
 }
 /* An item: its key stays in one piece, its title wraps like the text around it. */
-.nibloft-content .page-link-key {
+:is(.nibloft-content, .nt-comment) .page-link-key {
   @apply whitespace-nowrap text-neutral-500 dark:text-neutral-400;
 }
-.nibloft-content .page-link-status {
+:is(.nibloft-content, .nt-comment) .page-link-status {
   @apply inline-flex max-w-40 items-center gap-1 rounded-full px-1.5 align-[0.1em] text-[0.75em] leading-normal font-normal;
 }
-.nibloft-content .page-link-status::before {
+:is(.nibloft-content, .nt-comment) .page-link-status::before {
   @apply size-[0.6em] shrink-0 rounded-full border border-current opacity-70;
   content: "";
 }
-.nibloft-content .page-link-in_progress::before {
+:is(.nibloft-content, .nt-comment) .page-link-in_progress::before {
   @apply bg-current opacity-60;
 }
-.nibloft-content .page-link-done::before {
+:is(.nibloft-content, .nt-comment) .page-link-done::before {
   @apply bg-current opacity-100;
 }
-.nibloft-content .page-link-backlog::before {
+:is(.nibloft-content, .nt-comment) .page-link-backlog::before {
   @apply border-dashed;
 }
-.nibloft-content .page-link-cancelled::before {
+:is(.nibloft-content, .nt-comment) .page-link-cancelled::before {
   @apply rounded-none border-0 bg-current opacity-100;
   clip-path: polygon(20% 0, 50% 30%, 80% 0, 100% 20%, 70% 50%, 100% 80%, 80% 100%, 50% 70%, 20% 100%, 0 80%, 30% 50%, 0 20%);
 }
-.nibloft-content .page-link-private {
+:is(.nibloft-content, .nt-comment) .page-link-private {
   @apply cursor-default text-neutral-400 no-underline;
+}
+/*
+ * A comment with formatting, and the field where one is written. What is in it stays in its box: a direction it turns to,
+ * a word without an end, letters piled up on one another.
+ */
+.nt-comment {
+  @apply break-words whitespace-pre-wrap;
+  unicode-bidi: isolate;
+  contain: paint;
+}
+.nt-comment > :first-child {
+  @apply mt-0;
+}
+.nt-comment :is(ul, ol, blockquote, pre) {
+  @apply my-1.5;
+}
+.nt-comment p {
+  min-height: 1lh;
+}
+div.nt-comment:not([contenteditable]) p + p {
+  @apply mt-2;
+}
+.nt-comment ul {
+  @apply list-disc pl-5;
+}
+.nt-comment ol {
+  @apply list-decimal pl-6;
+}
+.nt-comment blockquote {
+  @apply border-l-2 border-neutral-300 pl-2.5 text-neutral-600 dark:border-neutral-600 dark:text-neutral-300;
+}
+.nt-comment code {
+  @apply rounded bg-neutral-100 px-1 py-0.5 font-mono text-[0.9em] dark:bg-neutral-800;
+}
+.nt-comment pre {
+  @apply max-h-96 overflow-auto rounded-md bg-neutral-100 px-2.5 py-2 text-xs dark:bg-neutral-800;
+}
+.nt-comment pre code {
+  @apply bg-transparent p-0 text-[1em];
+}
+.nt-comment a:not(.page-link) {
+  @apply cursor-pointer text-blue-600 underline decoration-blue-300 underline-offset-2 dark:text-blue-400;
+}
+.nt-comment[contenteditable] :is(pre, code) {
+  @apply dark:bg-neutral-900;
+}
+.nt-comment p.is-editor-empty::before {
+  content: attr(data-placeholder);
+  @apply pointer-events-none float-left h-0 text-neutral-400;
 }
 /* A link's icon, before its text: an emoji, an uploaded icon or the site's. */
 .nibloft-content .link-icon {
@@ -1293,10 +1342,10 @@ body.nt-resizing-columns * {
   @apply cursor-pointer whitespace-nowrap rounded px-0.5 text-neutral-500 before:content-['@'] hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800;
 }
 /* Someone mentioned: "@Alice". */
-.nibloft-content .user-mention {
+:is(.nibloft-content, .nt-comment) .user-mention {
   @apply whitespace-nowrap rounded px-0.5 font-medium text-blue-700 dark:text-blue-300;
 }
-.nibloft-content .user-mention.ProseMirror-selectednode {
+:is(.nibloft-content, .nt-comment) .user-mention.ProseMirror-selectednode {
   @apply bg-blue-100 dark:bg-blue-900/40;
 }
 .nibloft-content .date-mention-remind {

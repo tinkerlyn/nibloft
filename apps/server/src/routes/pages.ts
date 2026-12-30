@@ -33,7 +33,7 @@ import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { getChain, getPageRole, grantedPageWorkspaceReader, isTrashed, memberWorkspaceIds, pageGrantsOf, pageReader, requirePageRole } from "../permissions.js";
 import { listViews } from "../databases.js";
 import { getPageMeta, pageMeta, listDescendants, treePages, nextPosition, sortPages, toSummary } from "../pages.js";
-import { documentPageReferenceIds, LINK_LOOKUP_MAX, t, withPageTitles, type LinkedPages } from "@nibloft/shared";
+import { documentPageReferenceIds, t, withPageTitles, type LinkedPages } from "@nibloft/shared";
 import type { DbLike } from "../db/index.js";
 import { assertDocumentBody, assertPageTypeUnspecified } from "../page-types.js";
 import { readablePageDetail } from "../page-detail.js";
@@ -58,7 +58,7 @@ import { appendContent, hasLinkLine, linkChildPage, unlinkChildPage, readContent
 import { toMarkdown } from "../markdown.js";
 import { fromAutomation, rowSnapshot } from "../automations.js";
 import { checkContent, markdownBody, parseMarkdown } from "../markdown-in.js";
-import { documentLinks, itemMarks, withPageLinks } from "../item-links.js";
+import { documentLinks, linkedPages, linksQuery, withPageLinks } from "../item-links.js";
 import { assertUnlocked, lockedError } from "../locks.js";
 import { releaseCoverFile } from "../covers.js";
 import { canReadSynced, inlineSyncedBlocks } from "../synced-blocks.js";
@@ -99,13 +99,6 @@ import { activeTeamRole, grantRestrictedTeam, groupScopeForWorkspace, requireTea
 import { copying, requestChange } from "../change-context.js";
 import { recordChanges } from "../row-changes.js";
 
-const linksQuery = z.object({
-  ids: z
-    .string()
-    .transform((ids) => [...new Set(ids.split(",").filter(Boolean))])
-    .pipe(z.array(z.string().max(64)).max(LINK_LOOKUP_MAX))
-    .optional(),
-});
 const contentBody = markdownBody.extend({ content: z.unknown().optional() }).passthrough();
 
 /** A page, as the activity log names it. */
@@ -279,22 +272,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     assertDocumentBody(page);
     const { ids: named } = parseBody(linksQuery, req.query);
     const ids = named ?? [...documentPageReferenceIds(readContent(app.collab, db, page.id))];
-    const canRead = pageReader(db, user.id, ids);
-    const readable = JSON.stringify(ids.filter(canRead));
-    const linked = db
-      .select(pageMeta)
-      .from(pages)
-      .where(sql`${pages.id} IN (SELECT value FROM json_each(${readable}))`)
-      .all();
-    return {
-      pages: linked.map(toSummary),
-      unavailable: ids.filter((id) => !canRead(id)),
-      items: itemMarks(
-        db,
-        user.id,
-        linked.map(({ id }) => id),
-      ),
-    };
+    return linkedPages(db, user.id, ids);
   });
 
   // --- History ---

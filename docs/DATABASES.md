@@ -258,7 +258,7 @@ item's key, title and status. So do the keys in a text you paste. Undo, or Backs
 back as plain text, and it stays that way. You can also find the item with "@", by its key or its title.
 
 The link follows the item: a new title, another status or the key it gets in another project show at once. The item lists
-the page under its backlinks. Someone who can't read the item sees that there is a link, but not its key, title or status.
+the page under its backlinks. Keys work the same way in comments. Someone who can't read the item sees that there is a link, but not its key, title or status.
 A key of no item you can read stays plain text, and so do keys in small letters and keys in code. The iPad app
 shows such a link with the item's title.
 
