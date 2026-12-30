@@ -43,6 +43,7 @@ import { OpenPageContext, useOpenResource } from "../lib/open-resource";
 import { offlineAccessMessage } from "../lib/offline-access-message";
 import { blockContentAction, captureContentAccess, contentLinkEvents } from "../lib/content-access";
 import { useWorkspacePolicy } from "../lib/client-policy";
+import { usePrintKey } from "../lib/print";
 import { usePageGallery } from "../lib/gallery";
 import { canUseOfflineOwner, keepPageEdit, parkPageEdit, sendOrQueue } from "../lib/offline";
 import { sessionStamp } from "../lib/session-change";
@@ -328,6 +329,7 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
     page: root,
   });
   const panel = usePanelId();
+  usePrintKey(canReleaseContent);
   // What the sheets have of the other tabs, before they are made.
   const allTabs = printing && !tabs.single;
   useEffect(() => {
@@ -473,8 +475,10 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
               }}
               placeholder={page.template ? t("template.untitled") : t("common.untitled")}
               aria-label={t("page.titleLabel")}
-              className={`w-full resize-none overflow-hidden bg-transparent outline-none ${pageTitleClass(narrow)} placeholder:text-neutral-300 dark:placeholder:text-neutral-600`}
+              className={`w-full resize-none overflow-hidden bg-transparent outline-none print:hidden ${pageTitleClass(narrow)} placeholder:text-neutral-300 dark:placeholder:text-neutral-600`}
             />
+            {/* The field is as high as the title needs on the screen, where its lines are longer. */}
+            <h1 className={`hidden min-w-0 whitespace-pre-wrap wrap-anywhere print:block ${pageTitleClass(narrow)}`}>{pageTitle(title)}</h1>
           </div>
         )}
         {page.kind === "database" && <DatabaseIntro page={page} canEdit={canEdit} onSave={(description) => save({ description })} />}
@@ -488,6 +492,7 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
           panel={panel}
           keepSide={!tabs.single && (row.waits ? hasSideColumn(layout) : tabs.tabs.some(({ side }) => side.some(contents.shows)))}
           onLeaveText={closeSuggestions}
+          prints={(section) => (section.kind === "comments" ? openThreads > 0 : contents.prints(section))}
           className={row.waits ? "nt-waits" : undefined}
           parts={{
             properties,

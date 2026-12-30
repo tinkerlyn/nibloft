@@ -1,4 +1,5 @@
 // What is being written in the comments of a page, when the place they stand in goes and comes back: another tab, or another arrangement.
+// And which of them go on paper.
 import type { CommentThread } from "@nibloft/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
@@ -21,7 +22,8 @@ const thread = {
   resolvedAt: null,
   comments: [{ id: "c", authorId: "me", authorName: "Me", body: "First", createdAt: "2026-12-30T10:00:00Z" }],
 } as unknown as CommentThread;
-vi.mock("../src/comments/queries", () => ({ useComments: () => ({ data: [thread], isSuccess: true }), useThreadUpdate: () => sent }));
+const listed = vi.hoisted(() => ({ threads: [] as object[] }));
+vi.mock("../src/comments/queries", () => ({ useComments: () => ({ data: listed.threads, isSuccess: true }), useThreadUpdate: () => sent }));
 vi.mock("../src/lib/session", async (original) => ({ ...(await original<object>()), useSession: () => ({ user: { id: "me" } }) }));
 vi.mock("../src/lib/queries", async (original) => ({ ...(await original<object>()), useUserDirectory: () => ({ data: [] }) }));
 vi.mock("../src/lib/branding", () => ({}));
@@ -31,6 +33,7 @@ let shown: TinyNode;
 let drafts: CommentDrafts;
 beforeEach(() => {
   drafts = new Map();
+  listed.threads = [thread];
   shown = document.createElement("div") as unknown as TinyNode;
   root = createRoot(shown as unknown as Element);
 });
@@ -64,4 +67,23 @@ it("keeps a reply and a comment that aren't sent, each in its field, and forgets
   await draw(false);
   await draw(true);
   expect(values()).toEqual(["", "Half a comment"]);
+});
+
+it("keeps resolved comments off the paper, also while they are shown", async () => {
+  const resolved = { ...thread, id: "r", resolvedAt: "2026-12-30T11:00:00Z" };
+  const offPaper = (attribute: string) => shown.having(attribute).map(({ attributes }) => attributes["class"]!.split(" ").includes("print:hidden"));
+  // "t" is the thread that is picked, which shows it although it is resolved.
+  listed.threads = [thread, { ...resolved, id: "other" }];
+  await draw(true);
+  expect([offPaper("data-comments-section"), offPaper("data-thread")]).toEqual([[false], [false]]);
+  listed.threads = [
+    { ...thread, id: "open" },
+    { ...resolved, id: "t" },
+  ];
+  await draw(true);
+  expect([offPaper("data-comments-section"), offPaper("data-thread")]).toEqual([[false], [false, true]]);
+  // Nothing but resolved ones: not the heading either.
+  listed.threads = [{ ...resolved, id: "t" }];
+  await draw(true);
+  expect([offPaper("data-comments-section"), offPaper("data-thread")]).toEqual([[true], [true]]);
 });

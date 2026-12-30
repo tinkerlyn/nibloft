@@ -509,8 +509,16 @@ columns hidden.
 - *Pages whose body fills the window* (files, notebooks, whiteboards) have a bar with icon and title instead of a header: pinned
   properties and the side column stand in their details, one below the other, and `icon` and `cover` say nothing there. With tabs,
   the body fills the text's tab, and that tab's other sections are the details.
-- *Public pages* have no header, side column or tabs: the sections with properties come one after the other, tab by tab, the main
-  column first. They are sent no names of tabs, and nothing of the other kinds of sections.
+- *Public pages* (C4.4) are sent no document. The server picks the layout of the row and sends what is left of it for visitors
+  (`PublicLayout`, built by `publicPresentation` in `apps/server/src/public-presentation.ts` and nowhere else): where the icon stands,
+  the pinned properties, and tabs with columns that hold the text and the sections with properties. Sections of every other kind
+  are left out without a trace, also for a kind that comes later, until it is added there on purpose. A tab with nothing left
+  isn't there, a tab alone has no name, and a side column with nothing beside it is the main one. No ids of layouts or tabs, no
+  conditions and no other layouts are sent. The layout only orders and leaves away: which properties visitors get at all is up to
+  the published views (`publicationOf`). The columns that link rows (`isLinkColumn`) belong to the links section, which isn't
+  public. A property that isn't shown on the page isn't named in the answer either.
+- *On paper* (C4.4) all tabs follow each other, each under its name where there is more than one, the side column after the main one, with
+  folded sections open. Never activity and files, nor resolved comments, nor a tab with nothing else.
 
 **Version.** A whole number per database that goes up by one with each save, 0 before the first. `format` changes only
 with a migration that rewrites all documents. New optional fields and kinds don't change it.

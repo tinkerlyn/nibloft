@@ -167,7 +167,16 @@ export const hasSplitRoom = () => room;
 export const getSidePath = () => sideOf(getTabs());
 /** The pane being worked in: the one last clicked or typed in. */
 export const getFocusedPane = (): PaneId => (room && getSidePath() ? focused : "main");
-export const getFocusedPanePath = () => (getFocusedPane() === "side" ? getSidePath() : mainPath);
+const pathOf = (pane: PaneId) => (pane === "side" ? getSidePath() : mainPath);
+export const getFocusedPanePath = () => pathOf(getFocusedPane());
+
+/** Whether the pane being worked in now still shows the same place, whatever its tab or the place in its text. */
+export function watchPlace() {
+  const pane = getFocusedPane();
+  const place = () => pathnameOf(pathOf(pane) ?? "");
+  const before = place();
+  return () => place() === before;
+}
 
 export function setFocusedPane(pane: PaneId) {
   if (pane === focused) return;

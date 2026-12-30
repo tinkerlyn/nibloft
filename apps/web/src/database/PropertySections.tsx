@@ -2,6 +2,7 @@ import { useId, useState, type ReactNode } from "react";
 import { ChevronRight, EyeOff } from "lucide-react";
 import { t } from "@nibloft/shared";
 import type { ArrangedSection } from "@nibloft/shared/page-arrangement";
+import { usePrinting } from "../lib/print";
 
 const FOLD_KEY = "nibloft-sections-";
 
@@ -43,9 +44,11 @@ export function PropertySections({
 }) {
   const [folds, fold] = useFoldedSections(databaseId);
   const base = useId();
+  // Paper can't be unfolded.
+  const printing = usePrinting();
   return sections.map((section) => {
     const key = section.id ?? "more";
-    const folded = section.headed && (folds[key] ?? section.folded);
+    const folded = !printing && section.headed && (folds[key] ?? section.folded);
     const body = `${base}-${key}`;
     return (
       // The same elements with a heading or without: a section that comes or goes must not take another one's focus.
@@ -59,7 +62,11 @@ export function PropertySections({
               onClick={() => fold(key, !folded)}
               className="-ml-1 flex max-w-full items-center gap-1 rounded px-1 py-1 text-left text-xs font-medium text-neutral-500 hover:bg-neutral-100 hover:text-neutral-800 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
             >
-              <ChevronRight size={14} aria-hidden className={`shrink-0 transition-transform motion-reduce:transition-none ${folded ? "" : "rotate-90"}`} />
+              <ChevronRight
+                size={14}
+                aria-hidden
+                className={`shrink-0 transition-transform motion-reduce:transition-none print:hidden ${folded ? "" : "rotate-90"}`}
+              />
               <span className="truncate">{sectionName(section)}</span>
             </button>
           </h2>
@@ -80,6 +87,7 @@ export function HiddenProperties({ count, open, onToggle, children }: { count: n
     <div data-hidden-properties data-print-hide={!open || undefined}>
       <button
         type="button"
+        data-print-hide
         aria-expanded={open}
         aria-controls={body}
         onClick={onToggle}

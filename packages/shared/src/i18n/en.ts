@@ -2910,7 +2910,10 @@ export const en = {
   "print.button": "Print",
   "print.help":
     "The page is printed without the sidebar or buttons, with its toggles open and every row of its databases. To get a PDF, choose “Save as PDF” as the printer.",
+  "print.incomplete":
+    "Part of the page couldn't be loaded in time and is missing on paper. Print it again to get that part too.",
   "print.linkUrls": "Write the address of links",
+  "print.preparing": "Preparing the page for printing…",
   "print.title": "Print or save as PDF",
   "property.confirmDelete": "Delete the column “{name}” and all its values?",
   "property.confirmType": "Change “{name}” to {type}? Existing values will be converted when possible.",

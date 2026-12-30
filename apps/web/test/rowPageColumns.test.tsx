@@ -565,6 +565,22 @@ describe("with tabs", () => {
     expect([names(), under(), text!.moves]).toEqual([["Work", "Report", "*Discussion"], ["comments", "backlinks"], 1]);
   });
 
+  it("prints a tab with the comments alone only when one of them is open", async () => {
+    Object.assign(document.documentElement, { dataset: {}, classList: { contains: () => false, remove() {}, add() {} } });
+    const sheets = async (...threads: object[]) => {
+      client.setQueryData(["comments", "p"], threads);
+      await start("/page/p?tab=r", tabbed(work, report, tab("d", "Discussion", [plain("comments")])));
+      await act(async () => void (await drawn()));
+      await act(async () => void window.dispatchEvent(new Event("beforeprint")));
+      const printed = shown.having("data-print-tab").map(({ textContent }) => textContent);
+      await act(async () => void window.dispatchEvent(new Event("afterprint")));
+      return printed;
+    };
+    const resolved = { id: "r", resolvedAt: "2026-12-30T11:00:00Z", comments: [] };
+    expect(await sheets(resolved)).toEqual(["Work", "Report"]);
+    expect(await sheets(resolved, { ...resolved, id: "o", resolvedAt: null })).toEqual(["Work", "Report", "Discussion"]);
+  });
+
   it("shows nothing before the cells where they decide which tabs there are, and the tab asked for with them", async () => {
     const some = tabbed(report, tab("w", "Work", [{ ...list("Plan", "state"), items: [{ propertyId: "state", show: "filled" }] }]));
     await visit("/page/p?tab=w");
@@ -572,5 +588,16 @@ describe("with tabs", () => {
     expect(seen()).toEqual([]);
     await answer("/databases/db/rows/p", cells({ state: "open" }));
     expect([names(), under(), address.path]).toEqual([["Report", "*Work"], ["main state", "main due"], "?tab=w"]);
+  });
+
+  it("opens the tab asked for where the cells decide which layout the page has", async () => {
+    const kind = { id: "kind", name: "kind", type: "select", config: {}, position: 9 } as DatabaseProperty;
+    const [{ tabs }] = tabbed(report, work).layouts as [PresentationLayout];
+    const rest = tabbed(talk).layouts[0]!;
+    const layouts = [{ id: "bugs", name: "", when: { propertyId: "kind", isAnyOf: ["bug"] }, tabs }, rest] as PresentationLayout[];
+    await visit("/page/p?tab=w");
+    await answer("/pages/p", { page: detail, presentation: { version: 9, document: { format: 1, layouts, properties: {} } } });
+    await answer("/databases/db/rows/p", { ...cells({ kind: "bug" }), properties: [...properties, kind] });
+    expect([names(), address.path]).toEqual([["Report", "*Work"], "?tab=w"]);
   });
 });

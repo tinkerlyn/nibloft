@@ -309,12 +309,17 @@ locked.
   condition can still ask about them.
 - Files, notebooks and whiteboards have no header like this: there the properties under the title and the side column stand in
   the page details. With tabs, their content fills the tab with the text, and the other sections of that tab are in the details.
-  Public pages show the sections of all tabs one after the other, without the names of the tabs.
 - The button says how many items a change is for. **Back to standard** removes the arrangement and keeps all values.
 
 The address of a page says which tab is open, so a link you copy opens it. Otherwise the page opens on the tab you last chose
 in that database, in this browser. A link to a comment, a to-do or a place in the text opens the tab with the text. Printing puts
-all tabs on paper, one after the other, without the activity and the list of files.
+all tabs on paper, one after the other, each under its name, with every property that is shown, also in folded sections. Comments that are
+open are printed where the layout has them; resolved comments, the activity and the list of files are not.
+
+**Under a public link** the page of an item looks as its layout says, with the header, the tabs and the side column, as far as it is public:
+visitors see the text and the properties that the published views show. They never see comments, activity, files, links to other items,
+backlinks or views of other databases, and nothing tells them that there are any. A tab with nothing for them isn't offered. Files,
+notebooks and whiteboards show their sections one after the other above their content.
 
 **Templates and layouts.** A template fills a new row in, and its type decides how the page looks: a row made from the template "Bug"
 has the page of bugs because the template sets the type to Bug. Change the type and the page follows at once, for everybody who

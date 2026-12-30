@@ -84,13 +84,14 @@ export function useRowPage(databaseId: string | null, rowId: string, { locked = 
           .map(({ id }) => id)
           .join("\n")
       : "";
-  const [held, setHeld] = useState<{ document: PresentationDocument | null | undefined; layout: PresentationLayout | null; absent: string }>({
-    document,
-    layout,
-    absent,
-  });
-  if ((held.document !== document || held.layout !== layout || held.absent !== absent) && !(busy && held.document !== undefined))
-    setHeld({ document, layout, absent });
+  const now: { document: PresentationDocument | null | undefined; layout: PresentationLayout | null; absent: string } = { document, layout, absent };
+  const [last, setHeld] = useState(now);
+  let held = last;
+  if ((held.document !== document || held.layout !== layout || held.absent !== absent) && !(busy && held.document !== undefined)) {
+    // In this very render too: the page would take the tab its address asks for as one of the layout before, and not find it.
+    held = now;
+    setHeld(now);
+  }
   // For this visit of the page: another row starts without the hidden ones.
   const [opened, setOpened] = useState<string | null>(null);
 

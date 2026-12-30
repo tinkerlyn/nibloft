@@ -1,6 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { orderedColumns, THIS_PAGE, type DatabaseData, type DatabaseProperty, type ViewColumn, type ViewConfig, type ViewFilter } from "@nibloft/shared";
-import type { ArrangedSection } from "@nibloft/shared/page-arrangement";
+import {
+  orderedColumns,
+  THIS_PAGE,
+  type DatabaseData,
+  type DatabaseProperty,
+  type PublicLayout,
+  type ViewColumn,
+  type ViewConfig,
+  type ViewFilter,
+} from "@nibloft/shared";
 import type { PresentationDocument, PresentationSection, PropertyShow, ShowWhen } from "@nibloft/shared/presentation";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
@@ -475,14 +483,14 @@ describe("a public page", () => {
     const rest = [...it.db.properties.slice(1), it.project, it.kind].map(({ id }) => id);
     for (const token of [await publish(it.db.id), await publish(it.db.id, { wholeDatabases: true })]) {
       const page = async (id: string) => ok(await visitor().get(`/api/public/${token}/pages/${id}`)).page;
-      const outline = (sections: ArrangedSection[]) => sections.map(({ title, propertyIds }) => [title, ...propertyIds]);
+      const outline = ({ tabs }: PublicLayout) => tabs[0]!.main.flatMap((one) => (one.kind === "text" ? [] : [[one.title, ...one.propertyIds]]));
       const [ofBug, ofIdea] = [await page(bug), await page(idea)];
-      expect(outline(ofBug.row.sections)).toEqual([
+      expect(outline(ofBug.layout)).toEqual([
         ["For bugs", steps.id],
         ["General", it.notes.id, it.browser.id],
         ["", ...rest],
       ]);
-      expect(outline(ofIdea.row.sections)).toEqual([
+      expect(outline(ofIdea.layout)).toEqual([
         ["General", it.notes.id],
         ["", ...rest],
       ]);
@@ -497,57 +505,6 @@ describe("a public page", () => {
       expect(table.properties.map(({ name }) => name)).not.toContain("Internal");
       expect(JSON.stringify(table)).not.toMatch(/value-internal|Internal layout|Internal tab|For bugs|"auto"/);
     }
-  });
-
-  it("shows what it always did where the layout has a header and a side column, and tells nothing of either", async () => {
-    const it = await tracker();
-    const link = await addProp(it.db.id, "Spec", "url");
-    const values = { [it.browser.id]: "value-browser", [it.notes.id]: "value-notes", [link.id]: "https://example.com/spec" };
-    const [bug, idea] = [await addRow(it.db, "Bug", { ...values, [it.kind.id]: "bug" }), await addRow(it.db, "Idea", { ...values, [it.kind.id]: "idea" })];
-    const lists = [section("Main", [[it.notes]]), section("Beside", [[it.browser], [link, "never"]])];
-    const conditions = { [it.browser.id]: on(it.kind, "bug") };
-    const token = await publish(it.db.id);
-    const pages = async () => {
-      const all = await Promise.all([bug, idea].map(async (id) => ok(await visitor().get(`/api/public/${token}/pages/${id}`)).page));
-      // The addresses of files and the like are made anew; nothing here has any.
-      return all.map((page) => JSON.stringify(page));
-    };
-    await save(it.db.id, doc(conditions, ...lists));
-    const before = await pages();
-    const plain = doc(conditions, ...lists);
-    await save(it.db.id, {
-      ...plain,
-      layouts: [
-        {
-          ...plain.layouts[0]!,
-          header: { icon: "none", cover: false, pinned: [it.browser.id, link.id, it.notes.id] },
-          tabs: [{ id: "t", name: "Internal tab", main: [lists[0]!], side: [lists[1]!, { id: "links", kind: "links", title: "", folded: false }] }],
-        },
-      ],
-    });
-    const after = await pages();
-    expect(after).toEqual(before);
-    // With tabs, everything of all of them is on one page, in their order. Neither their names nor what they hold besides is told.
-    const single = (kind: "text" | "comments" | "backlinks") => ({ id: kind, kind, title: `Internal ${kind}`, folded: false });
-    await save(it.db.id, {
-      ...plain,
-      layouts: [
-        {
-          ...plain.layouts[0]!,
-          tabs: [
-            { id: "t1", name: "Internal first", main: [single("comments"), lists[0]!], side: [] },
-            { id: "t2", name: "Internal second", main: [single("text")], side: [lists[1]!] },
-            { id: "t3", name: "Internal third", main: [single("backlinks"), section("Internal section", [], on(it.kind, "bug"))], side: [] },
-          ],
-        },
-      ],
-    });
-    const tabbed = await pages();
-    expect(tabbed).toEqual(before);
-    expect(tabbed.join()).not.toMatch(/Internal|"t[123]"|tabs|layout/);
-    expect(after[0]).toContain("value-browser");
-    for (const hidden of ["value-browser", it.browser.id, "example.com/spec", link.id, "Beside"]) expect(after[1], hidden).not.toContain(hidden);
-    expect(after.join()).not.toMatch(/example\.com\/spec|pinned/);
   });
 
   it("sends a property whose condition holds under a link to views, though their tables hide the column", async () => {
@@ -693,10 +650,10 @@ describe("a public page", () => {
     const it = await tracker();
     const item = await addRow(it.db, "Item", { [it.project.id]: [it.web] });
     await save(it.db.id, doc({ [it.browser.id]: on(it.project, it.web) }, section("s", [[it.project, "filled"], [it.browser]])));
-    const { row } = ok(await visitor().get(`/api/public/${await publish(item)}/pages/${item}`)).page;
+    const { page } = ok(await visitor().get(`/api/public/${await publish(item)}/pages/${item}`));
     // The condition holds, and nothing says by which project.
-    expect(row.sections[0].propertyIds).toEqual([it.browser.id]);
-    expect(JSON.stringify(row)).not.toContain(it.web);
+    expect(page.layout.tabs[0].main[0].propertyIds).toEqual([it.browser.id]);
+    expect(JSON.stringify(page)).not.toContain(it.web);
   });
 });
 

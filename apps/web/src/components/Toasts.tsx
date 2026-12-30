@@ -12,6 +12,8 @@ export interface ToastInput {
   tone?: "info" | "error";
   /** A link of the app shown after the text ("Open"). */
   link?: { label: string; to: string; onClick?: (e: React.MouseEvent) => void };
+  /** Stays until `dismissToast`, for something that is going on. */
+  lasts?: boolean;
 }
 interface Toast extends ToastInput {
   id: number;
@@ -55,11 +57,12 @@ export function Toasts() {
 
 function ToastItem({ item }: { item: Toast }) {
   useEffect(() => {
+    if (item.lasts) return;
     // A long text stays longer.
     const time = Math.max(item.tone === "error" ? 7000 : 4500, item.text.length * 70);
     const timer = window.setTimeout(() => dismissToast(item.id), time);
     return () => window.clearTimeout(timer);
-  }, [item.id, item.tone, item.text]);
+  }, [item.id, item.tone, item.text, item.lasts]);
   return (
     <div
       className={`nt-pop-up pointer-events-auto flex max-w-md items-center gap-3 rounded-lg border px-3 py-2 text-sm shadow-lg ${

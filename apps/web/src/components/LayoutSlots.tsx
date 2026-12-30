@@ -46,6 +46,9 @@ const DRAWN: ReadonlySet<string> = new Set(["text", "comments", "files", "backli
  */
 export const isDrawn = ({ kind }: PresentationSection) => DRAWN.has(kind);
 
+/** On the screen only. */
+const NEVER_PRINTED: ReadonlySet<string> = new Set(["activity", "files"] satisfies KnownSection["kind"][]);
+
 const isText = ({ kind }: PresentationSection) => kind === "text";
 const onTab = ({ main, side }: LayoutTab) => [...main, ...side];
 /** Without the sections whose ids are given: those that aren't for this row. */
@@ -117,7 +120,9 @@ function column(sections: readonly PresentationSection[], parts: LayoutParts, pl
  * would lose the cursor and what can be undone if React gave it another parent, or moved it in this one. So the sections
  * are grouped around it, and a tab without the text hides it. New arrangements must keep to that.
  *
- * On paper all tabs follow each other, each under its name. The text, hidden on another tab, is shown there by index.css.
+ * On paper all tabs with something to print follow each other, each under its name. The text, hidden on another tab, is shown there by
+ * index.css. The other tabs are drawn when printing starts, opened before or not: what they must load for it is marked with
+ * `data-print-wait`, for `printPage` (lib/print.ts) to wait.
  *
  * The side column is made with CSS alone (`nt-columns` in index.css), beside the main one where the pane is wide enough. In the
  * document it comes last, so that it stands below the main column in a narrow pane and on paper.
@@ -134,6 +139,7 @@ export function LayoutSlots({
   frame,
   className,
   onLeaveText,
+  prints = () => true,
 }: {
   layout: PresentationLayout;
   /** The id of the tab shown; the first one if there is none. */
@@ -151,6 +157,8 @@ export function LayoutSlots({
   frame?: (sections: ReactNode, isHome: boolean) => ReactNode;
   className?: string;
   onLeaveText?: (place: HTMLElement) => void;
+  /** Whether a section has something for the paper. Activity and files never do. */
+  prints?: (section: PresentationSection) => boolean;
 }) {
   const root = useRef<HTMLDivElement>(null);
   // Safari's own undo changes the text wherever the focus is, by key, menu or shake. While the text is hidden nobody would see it.
@@ -165,6 +173,7 @@ export function LayoutSlots({
   const home = textTab(layout);
   const tabbed = tabs.length > 1;
   const paper = usePrinting() && tabbed && !frame;
+  const sheets = paper ? tabs.filter((one) => one === home || onTab(one).some((section) => !NEVER_PRINTED.has(section.kind) && prints(section))) : [];
   const chosen = layout.tabs.find(({ id }) => id === open) ?? layout.tabs[0]!;
   const tab = paper ? home : chosen;
   const inMain = tab.main.findIndex(isText);
@@ -177,16 +186,14 @@ export function LayoutSlots({
   const sideAbove = column(tab.side.slice(0, sideEnd), parts, side!);
 
   const heading = (one: LayoutTab) => (
-    <h2 className="mt-8 border-b border-neutral-300 pb-1 text-lg font-semibold" data-print-tab>
+    <h2 className="mt-8 border-b border-neutral-300 pb-1 break-after-avoid text-lg font-semibold" data-print-tab>
       {tabName(layout, one)}
     </h2>
   );
-  const at = tabs.indexOf(home);
+  const at = sheets.indexOf(home);
   const printed = (some: readonly LayoutTab[]) =>
-    paper &&
     some.map((one) => (
-      // Nothing of a tab with the activity or the files alone is printed, nor its name.
-      <section key={one.id} className="not-has-[>[data-layout-column]>:not([data-activity],[data-files])]:hidden">
+      <section key={one.id}>
         {heading(one)}
         {column(one.main, parts, { column: "main", text: false })}
         {column(one.side, parts, { column: "side", text: false })}
@@ -201,8 +208,8 @@ export function LayoutSlots({
       className={[className, ...(columns || [])].filter(Boolean).join(" ") || undefined}
       data-layout={layout.id}
     >
-      {printed(tabs.slice(0, at))}
-      {paper && heading(home)}
+      {printed(sheets.slice(0, Math.max(at, 0)))}
+      {sheets.length > 1 && heading(home)}
       {frame
         ? frame(
             <>
@@ -218,7 +225,7 @@ export function LayoutSlots({
       </div>
       {column(tab.main.slice(mainEnd), parts, main!)}
       {column(tab.side.slice(sideEnd), parts, side!)}
-      {printed(tabs.slice(at + 1))}
+      {printed(sheets.slice(at + 1))}
       <TabChange root={root} layout={layout.id} tab={chosen.id} text={chosen === home} onLeaveText={onLeaveText} />
     </div>
   );

@@ -91,6 +91,17 @@ body {
   }
 }
 
+/* The page of an item under a public link: nobody can open a cell there to read the rest of its value. What follows the text
+   comes right after it: there is nothing to type below it. */
+.nt-public-item [data-section] .truncate {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.nt-public-item .nibloft-content {
+  min-height: 0;
+}
+
 .nt-page-tabs {
   scrollbar-width: none;
 }
@@ -1612,6 +1623,31 @@ div.nt-comment:not([contenteditable]) p + p {
     max-width: none !important;
     padding: 0 !important;
   }
+  [data-pane-scroller] > div > [data-cover] + div.mx-auto {
+    padding-top: 1.25rem !important;
+  }
+  /* The properties of an item, pinned or in their sections, with the whole of each name and value. A table in a view of the
+     page keeps its columns. */
+  :is([data-pinned-properties], [data-section], [data-links], [data-backlinks]) :is(.truncate, [class*="line-clamp-"]) {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    -webkit-line-clamp: none;
+  }
+  [data-pinned] > * {
+    max-width: none !important;
+  }
+  /* Room to type in, on the screen. */
+  .nibloft-content {
+    min-height: 0;
+  }
+  /* Code in a comment scrolls on the screen. */
+  .nt-comment pre {
+    max-height: none;
+    overflow: visible;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
 
   /* Toggles: their arrow pointing down (opened in the base layer below). */
   .nibloft-content [data-type="details"] > button::before {
@@ -1648,7 +1684,9 @@ div.nt-comment:not([contenteditable]) p + p {
   .nibloft-content tr,
   [role="row"],
   [role="listitem"],
-  [data-card] {
+  [data-card],
+  [data-comment],
+  [data-pinned] {
     break-inside: avoid;
   }
   .nibloft-content h1,

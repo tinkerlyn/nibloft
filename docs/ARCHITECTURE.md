@@ -369,8 +369,8 @@ the same list, naming the routes and places that go away when an administrator s
   the layout in use and what somebody is editing, so that a new arrangement waits everywhere until an edit is done.
   `PinnedProperties.tsx` and `RowPropertyList` (`RowProperties.tsx`) draw from it; what no section lists stands with the
   layout's last section of properties. The columns are CSS alone (`nt-columns` in `index.css`). The text has one place that React never gives another parent nor moves, or the editor would connect again
-  and lose the cursor and what can be undone; a tab without the text hides that place with CSS. Public pages don't use
-  it: they show all sections one after the other.
+  and lose the cursor and what can be undone; a tab without the text hides that place with CSS. The page of a row under
+  a public link (`PublicItem.tsx`) uses it too, for what the server says stands there (`public-presentation.ts`); it decides nothing itself.
 - `surface/ink/` handles pointer input, sample capture, outlines, rendering and erasing. `surface/notebook/` contains
   sheet layout, controls, thumbnails and print. In `surface/sync/`, `engine.ts` coordinates pulls and writes over
   `transport.ts`, `model.ts` projects the gesture journal over committed reads, `storage.ts` persists them in IndexedDB
@@ -404,7 +404,11 @@ tabs, and `TabChange` does what a change of tabs needs. With one tab there is no
   caption does), or wait for the first width with a `ResizeObserver` (the timeline does).
 - *Scrolling.* Each tab is scrolled back to where it was left, at once. What the address asks for wins.
 - *On paper* all tabs follow each other, each under its name, with the text once in its place. `usePrinting` draws the
-  sections of the other tabs for that time; index.css shows the text.
+  sections of the other tabs for that time; index.css shows the text and lets long values wrap. A tab with nothing for the paper is
+  left out (`prints`). What a tab that was never opened has to load first is marked with `data-print-wait`: `printPage` waits for
+  it, up to 10 seconds, from the page's menu and with Ctrl+P (`usePrintKey`). It says so on the screen, says afterwards when
+  something is missing, and prints nothing when the page is left meanwhile. The print command in the browser's own menu can't
+  wait, so such a view may be missing there.
 - *A comment being written* is kept in `CommentDraftsContext`, outside the sections, so it is there after another tab, another
   arrangement and printing.
 - *A new arrangement* waits while something is edited in a property or a comment (`useEditedProperty`), and until the click is
