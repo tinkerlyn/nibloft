@@ -1,11 +1,18 @@
 import { Extension, type Editor, type Range } from "@tiptap/core";
 import { ReactRenderer } from "@tiptap/react";
-import Suggestion, { type SuggestionOptions } from "@tiptap/suggestion";
+import Suggestion, { exitSuggestion, type SuggestionOptions } from "@tiptap/suggestion";
 import { PluginKey } from "@tiptap/pm/state";
 import { SuggestionMenu, type MenuItem, type SuggestionMenuHandle } from "./SuggestionMenu";
 
 type ItemsFn = (args: { query: string }) => MenuItem[];
 type MoreItems = (args: { query: string; signal: AbortSignal }) => Promise<MenuItem[]>;
+
+/** The open menus, and how to close each. They are drawn on the page's body, so that they don't go with a text that is hidden. */
+const openMenus = new Map<Editor, () => void>();
+/** Closes the "/" and "@" menus of the texts in an element, as Escape does. */
+export function closeSuggestions(place: Node) {
+  for (const [editor, close] of [...openMenus]) if (!editor.isDestroyed && place.contains(editor.view.dom)) close();
+}
 
 /** Builds an extension that opens a SuggestionMenu after typing `char`. */
 export function createSuggestionExtension(
@@ -19,9 +26,10 @@ export function createSuggestionExtension(
   return Extension.create({
     name,
     addProseMirrorPlugins() {
+      const pluginKey = new PluginKey(name);
       const options: Omit<SuggestionOptions<MenuItem>, "editor"> = {
         char,
-        pluginKey: new PluginKey(name),
+        pluginKey,
         allowSpaces: true,
         startOfLine: false,
         // Tiptap aborts and discards stale searches on every edit, dismissal or unmount.
@@ -58,6 +66,7 @@ export function createSuggestionExtension(
             }));
           return {
             onStart: (props) => {
+              openMenus.set(props.editor, () => exitSuggestion(props.editor.view, pluginKey));
               popup = document.createElement("div");
               popup.style.position = "fixed";
               popup.style.zIndex = "60";
@@ -82,7 +91,8 @@ export function createSuggestionExtension(
               }
               return renderer?.ref?.onKeyDown(props.event) ?? false;
             },
-            onExit: () => {
+            onExit: (props) => {
+              openMenus.delete(props.editor);
               stop?.();
               stop = undefined;
               renderer?.destroy();

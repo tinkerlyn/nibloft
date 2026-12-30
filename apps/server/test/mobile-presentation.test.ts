@@ -285,6 +285,11 @@ it("refuses what the browser's route refuses", async () => {
   const malformed = { ...update(null, signed), payload: { databaseId: made.db, document: { ...named("x"), extra: 1 } } };
   expect((await anon.post(PATH, { incarnation, commands: [{ ...update(null, signed), base: {} }] }, headers)).statusCode).not.toBe(500);
   expect(await saved()).toEqual({ version: 0, document: null });
+  // A section of properties without a list of them.
+  const bare = { id: "bare", kind: "properties", title: "", folded: false };
+  const listless = { format: 1, properties: {}, layouts: [{ id: "l", name: "", tabs: [{ id: "t", name: "", main: [bare], side: [] }] }] };
+  const without = { ...update(null, signed), payload: { databaseId: made.db, document: listless } };
+  expect(await send([without])).toMatchObject([{ outcome: "refused", reason: "validation" }]);
   // It is refused alone: what a device sends along with it is saved.
   expect(await send([malformed, update(named("x"), signed)])).toMatchObject([{ outcome: "refused", reason: "validation" }, { outcome: "applied" }]);
 

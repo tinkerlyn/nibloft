@@ -393,3 +393,39 @@ it("says beside a value that the row's project doesn't offer it, at once when th
   await f.until(() => expect(marks().map(({ text }) => text)).toEqual(["not offered for idea"]));
   expect(f.line("stage")!.props.value).toBe("fix");
 });
+
+it("shows the sections of all tabs one after the other, each tab under its name", () => {
+  const columns = ["one", "two", "three", "four"].map((id) => property(id, "text"));
+  const plain = (id: string, kind = id) => ({ id, kind, title: "", folded: false });
+  const document = presentationDocumentSchema.parse({
+    format: 1,
+    layouts: [
+      {
+        id: "l",
+        name: "",
+        tabs: [
+          { id: "a", name: "Report", main: [section("Steps", ["one"]), plain("text")], side: [] },
+          { id: "b", name: "Discussion", main: [plain("comments")], side: [] },
+          { id: "c", name: "", main: [section("Plan", ["two"])], side: [section("When", ["three"])] },
+        ],
+      },
+    ],
+    properties: {},
+  });
+  const shown = (from: PresentationDocument) =>
+    rowSections({ document: from, folds: {}, properties: columns, values: {}, view: "all" }).sections.map(({ title, tab, properties }) => [
+      tab ? tab.name || tab.number : null,
+      title,
+      properties.map(({ id }) => id).join(),
+    ]);
+  // Nothing is said of a tab without properties: this page has its comments and links elsewhere.
+  expect(shown(document)).toEqual([
+    ["Report", "Steps", "one"],
+    [3, "Plan", "two"],
+    [null, "When", "three"],
+    [null, "", "four"],
+  ]);
+  const [first, , last] = document.layouts[0]!.tabs;
+  const one = { ...document, layouts: [{ ...document.layouts[0]!, tabs: [{ ...first!, main: [...first!.main, ...last!.main] }] }] };
+  expect(shown(one).map(([tab]) => tab)).toEqual([null, null, null]);
+});

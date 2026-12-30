@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PROPERTY_TYPES, type PropertyType } from "../src/databases.js";
-import { arrangePage, headerOf, resolveLayout, type ArrangeInput } from "../src/page-arrangement.js";
+import { arrangePage, completeLayout, headerOf, resolveLayout, sectionApplies, shownTabs, textTab, type ArrangeInput } from "../src/page-arrangement.js";
 import { presentationDocumentSchema, type PresentationDocument, type PresentationSection, type PropertyShow, type ShowWhen } from "../src/presentation.js";
 import golden from "./fixtures/page-arrangement.json" with { type: "json" };
 
@@ -241,4 +241,49 @@ test("each layout has its own header, and a page can keep the layout it has", ()
   const kept = arrangePage({ document, layout: bug, properties, values: { kind: "idea" } });
   assert.deepEqual([kept.pinned, kept.sections[0]!.id], [["steps"], "b"]);
   assert.equal(arrangePage({ document, layout: null, properties, values: { kind: "bug" } }).sections[0]!.id, null);
+});
+
+test("a layout made for the properties alone has the other sections at their usual place", () => {
+  const plain = (kind: "text" | "links" | "comments" | "backlinks", id: string = kind) => ({ id, kind, title: "", folded: false });
+  const kinds = (from: PresentationDocument["layouts"][number]) => {
+    const complete = completeLayout(from);
+    // It could be stored as it is, and nothing is added a second time.
+    doc([complete]);
+    assert.equal(completeLayout(complete), complete);
+    return complete.tabs.map(({ main, side }) =>
+      [main, side].map((sections) => sections.map(({ kind, id }) => (kind === "properties" ? id : `(${kind})`)).join()),
+    );
+  };
+  const first = [section("a", ["kind"]), section("b", [])];
+  assert.deepEqual(kinds(layout("l", first)), [["a,b,(links),(text),(backlinks)", ""]]);
+  assert.deepEqual(kinds(layout("l", first, undefined, [plain("links")])), [["a,b,(text),(backlinks)", "(links)"]]);
+  assert.deepEqual(kinds(layout("l", [])), [["properties,(links),(text),(backlinks)", ""]]);
+  // An id that is taken gives way.
+  assert.deepEqual(kinds(layout("l", [section("text", [])])), [["text,(links),(text),(backlinks)", ""]]);
+  // One that names the text says what is on the page. Only what no section lists still needs a place: with the text.
+  assert.deepEqual(kinds(layout("l", [section("a", []), plain("text")])), [["a,(text)", ""]]);
+  const tabs = [
+    { id: "one", name: "", main: [plain("comments")], side: [] },
+    { id: "two", name: "", main: [plain("links"), plain("text")], side: [] },
+  ];
+  assert.deepEqual(kinds({ id: "l", name: "", tabs }), [
+    ["(comments)", ""],
+    ["properties,(links),(text)", ""],
+  ]);
+  assert.equal(textTab(completeLayout({ id: "l", name: "", tabs })).id, "two");
+});
+
+test("tabs with nothing to show for a row are not offered, but for the open one and that with the text", () => {
+  const tab = (id: string, ...main: PresentationSection[]) => ({ id, name: id, main, side: [] });
+  const web = section("web", ["steps"], { when: on("kind", "web") });
+  const text = { id: "text", kind: "text" as const, title: "", folded: false };
+  const own = { id: "l", name: "", tabs: [tab("a", web), tab("b", text), tab("c")] };
+  const ids = (values: Record<string, unknown>, keep?: string) =>
+    shownTabs(own, (each) => each.kind !== "text" && sectionApplies(each, properties, values), keep).map(({ id }) => id);
+  assert.deepEqual(ids({ kind: "web" }), ["a", "b"]);
+  assert.deepEqual(ids({ kind: "app" }), ["b"]);
+  assert.deepEqual(ids({}, "a"), ["a", "b"]);
+  // The condition's column is gone, or somebody gave the text one.
+  assert.equal(sectionApplies(web, [], {}), true);
+  assert.equal(sectionApplies({ ...text, when: on("kind", "web") } as PresentationSection, properties, {}), true);
 });

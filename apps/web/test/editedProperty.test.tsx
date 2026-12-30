@@ -87,6 +87,8 @@ it("leaves it with a press elsewhere, and goes to the property pressed next", ()
   press("due", () => (page.menu = true));
   // Another menu of the page opens: it isn't the property's.
   event("pointerdown");
+  expect(hook.edited).toBeNull();
+  event("pointerup");
   expect(at()).toEqual([null, false]);
 });
 
@@ -103,4 +105,20 @@ it("follows the focus while somebody types, and doesn't wait for a press that op
   expect(at()).toEqual([null, false]);
   press("done");
   expect(at()).toEqual([null, false]);
+});
+
+it("stays busy from the press that leaves a field until its click is done", () => {
+  const field = element(true);
+  page.activeElement = field;
+  hook.watch("title", false).onFocus({ target: field } as never);
+  redraw();
+  expect(hook.busy).toBe(true);
+  event("pointerdown", undefined, () => {
+    page.activeElement = null;
+  });
+  // The field has lost the focus, and a page rearranged now would take away what is being pressed.
+  expect(hook.edited).toBeNull();
+  expect(hook.busy).toBe(true);
+  event("pointerup");
+  expect(hook.busy).toBe(false);
 });

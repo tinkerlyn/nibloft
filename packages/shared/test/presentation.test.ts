@@ -83,6 +83,8 @@ test("a section of an unknown kind is kept whole; a known kind has to be right",
   assert.deepEqual(section, later);
   assert(!isKnownSection(section));
   assert(!accepts(withSections({ id: "s", kind: "view", anything: 1 })));
+  // Refused, not an error in the checks of the whole document that come after.
+  assert(!accepts(withSections({ id: "s", kind: "properties", title: "", folded: false })));
   assert(!accepts(withSections({ kind: "chart" })));
 });
 
@@ -106,6 +108,9 @@ test("ids are unique where they are looked up", () => {
 
 test("the text and each property have one place in a layout", () => {
   assert(!accepts(withSections(plain("a", "text"), plain("b", "text"))));
+  // It is never missing.
+  assert(!accepts(withSections(plain("a", "text", { when }))));
+  assert(accepts(withSections(plain("a", "links", { when }))));
   assert(accepts(withSections(plain("a", "files"), plain("b", "files"))));
   assert(!accepts(withSections(properties("a", "p"), properties("b", "p"))));
   assert(!accepts(withSections(properties("a", "p", "p"))));
@@ -116,7 +121,7 @@ test("a property with a condition controls nothing", () => {
   assert(!accepts({ ...full, properties: { severity: when, note: chained } }));
   assert(!accepts({ ...full, properties: { severity: chained } }));
   assert(!accepts({ ...withLayouts(layout("l", { when: chained })), properties: { severity: when } }));
-  assert(!accepts({ ...withSections(plain("s", "text", { when: chained })), properties: { severity: when } }));
+  assert(!accepts({ ...withSections(plain("s", "links", { when: chained })), properties: { severity: when } }));
 });
 
 test("the limits hold", () => {

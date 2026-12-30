@@ -405,6 +405,13 @@ export function DatabaseRowPage(props: Props) {
         </View>
       )}
       {sections.flatMap((section) => [
+        section.tab && (
+          <View key={"tab:" + section.key} style={propertyInset}>
+            <Text accessibilityRole="header" style={[styles.tab, { color: colors.labelPrimary[scheme] }]}>
+              {section.tab.name || t("page.tabNumber", { number: section.tab.number })}
+            </Text>
+          </View>
+        ),
         section.headed && (
           <View key={"section:" + section.key} style={propertyInset}>
             <SectionHeading
@@ -485,6 +492,7 @@ const styles = StyleSheet.create({
   key: { fontWeight: "400", fontVariant: ["tabular-nums"] },
   openButton: { minHeight: hitTarget.min, justifyContent: "center" },
   propertyInset: { paddingHorizontal: space[3] },
+  tab: { fontSize: typography.inspectorSection.size, fontWeight: "700", paddingTop: space[3] },
   section: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space[2] },
   sectionTitle: { flexGrow: 1, fontSize: typography.inspectorSection.size, fontWeight: typography.inspectorSection.weight },
   menu: { width: hitTarget.min, height: hitTarget.min },

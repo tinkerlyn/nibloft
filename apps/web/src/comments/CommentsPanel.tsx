@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject } from "react";
-import { Check, MessageSquare, MoreHorizontal, RotateCcw, X } from "lucide-react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject } from "react";
+import { Check, MessageSquare, MoreHorizontal, RotateCcw, TextQuote, X } from "lucide-react";
 import { intlLocale, t, type CommentInfo, type CommentThread, type UserDirectoryEntry } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
@@ -18,9 +18,14 @@ export interface DraftAnchor {
   quote: string;
 }
 
+/** What is being written in the comments of a page, by where: it is there again after another tab, or another arrangement of the page. */
+export type CommentDrafts = Map<string, { text: string; mentioned: Map<string, string> }>;
+export const CommentDraftsContext = createContext<CommentDrafts | null>(null);
+
 /**
  * The page's discussions, in a panel beside the page: the open threads (and the resolved ones on demand), a new
- * comment on the whole page, and the draft of a comment on the passage just picked.
+ * comment on the whole page, and the draft of a comment on the passage just picked. Or in the page itself (`inline`): in the
+ * details of one that fills the window, or as one of its sections, as long as it gets (`onPassage`).
  */
 export function CommentsPanel({
   pageId,
@@ -32,6 +37,7 @@ export function CommentsPanel({
   onClose,
   closeRef,
   inline = false,
+  onPassage,
 }: {
   pageId: string;
   canComment: boolean;
@@ -39,13 +45,16 @@ export function CommentsPanel({
   onActive: (threadId: string | null) => void;
   draft: DraftAnchor | null;
   onDraftDone: () => void;
-  onClose: () => void;
+  onClose?: () => void;
   /** Filled with the animated close, to close from outside (the page's comments button). */
   closeRef?: MutableRefObject<(() => void) | null>;
   inline?: boolean;
+  /** For a section of the page: shows the passage of a thread, which may be on another tab. */
+  onPassage?: (threadId: string) => void;
 }) {
+  const section = !!onPassage;
   // It slides in from the right, and back out before it goes.
-  const { closing, close } = useClosing(onClose, 200);
+  const { closing, close } = useClosing(onClose ?? (() => {}), 200);
   useEffect(() => {
     if (!closeRef) return;
     closeRef.current = close;
@@ -60,9 +69,13 @@ export function CommentsPanel({
   const resolvedCount = (threads.data ?? []).filter((th) => th.resolvedAt).length;
 
   const panel = useRef<HTMLElement>(null);
+  // In a section the whole page would scroll: only to a thread picked while it is open.
+  const seen = useRef(section ? active : null);
   useEffect(() => {
+    if (section && seen.current === active) return;
+    if (threads.data) seen.current = active;
     if (active) panel.current?.querySelector(`[data-thread="${active}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [active, threads.data]);
+  }, [active, threads.data, section]);
   // With two panes, it covers the right of its own pane rather than of the window.
   const overlay = usePaneOverlay();
 
@@ -72,30 +85,34 @@ export function CommentsPanel({
       aria-label={t("comments.title")}
       className={
         inline
-          ? "flex max-h-80 min-h-0 flex-col"
+          ? section
+            ? "mt-4"
+            : "flex max-h-80 min-h-0 flex-col"
           : `nt-panel-right inset-y-0 right-0 z-40 flex w-full flex-col border-l border-neutral-200 bg-white shadow-xl dark:border-neutral-800 dark:bg-neutral-900 ${overlay ? "absolute max-w-96" : "fixed sm:w-96"}`
       }
       data-closing={closing || undefined}
-      data-comments-panel
+      {...{ [section ? "data-comments-section" : "data-comments-panel"]: true }}
     >
-      <header className="flex items-center gap-2 border-b border-neutral-200 px-4 py-2.5 dark:border-neutral-800">
+      <header className={`flex items-center gap-2 ${section ? "pb-1 text-sm" : "border-b border-neutral-200 px-4 py-2.5 dark:border-neutral-800"}`}>
         <MessageSquare size={16} className="text-neutral-500" />
         <h2 className="flex-1 font-semibold">{t("comments.title")}</h2>
         {resolvedCount > 0 && (
-          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-neutral-500">
+          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-neutral-500" data-print-hide>
             <input type="checkbox" className="h-3.5 w-3.5 accent-blue-600" checked={showResolved} onChange={(e) => setShowResolved(e.target.checked)} />
             {t("comments.showResolved", { count: resolvedCount })}
           </label>
         )}
-        <button
-          onClick={inline ? onClose : close}
-          className="rounded p-1 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-          aria-label={t("common.close")}
-        >
-          <X size={16} />
-        </button>
+        {!section && (
+          <button
+            onClick={inline ? onClose : close}
+            className="rounded p-1 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+            aria-label={t("common.close")}
+          >
+            <X size={16} />
+          </button>
+        )}
       </header>
-      <div className="nt-smooth-scroll min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+      <div className={section ? "space-y-3 pt-1" : "nt-smooth-scroll min-h-0 flex-1 space-y-3 overflow-y-auto p-3"}>
         {draft && canComment && (
           <div className="nt-pop rounded-lg border border-blue-300 p-3 dark:border-blue-800" data-comment-draft>
             <Quote text={draft.quote} />
@@ -112,13 +129,16 @@ export function CommentsPanel({
           </div>
         )}
         {list.map((th) => (
-          <Thread key={th.id} thread={th} pageId={pageId} canComment={canComment} active={th.id === active} onActive={onActive} />
+          <Thread key={th.id} thread={th} pageId={pageId} canComment={canComment} active={th.id === active} onActive={onActive} onPassage={onPassage} />
         ))}
-        {threads.isSuccess && !list.length && !draft && <p className="px-1 py-6 text-center text-sm text-neutral-500">{t("comments.empty")}</p>}
+        {threads.isSuccess && !list.length && !draft && (
+          <p className={section ? "text-sm text-neutral-500" : "px-1 py-6 text-center text-sm text-neutral-500"}>{t("comments.empty")}</p>
+        )}
       </div>
       {canComment && (
-        <div className="border-t border-neutral-200 p-3 dark:border-neutral-800">
+        <div className={section ? "pt-3" : "border-t border-neutral-200 p-3 dark:border-neutral-800"} data-print-hide>
           <Composer
+            draft="page"
             placeholder={t("comments.pagePlaceholder")}
             onSubmit={async (body) => {
               const thread = await update(() => api<{ thread: CommentThread }>(`/pages/${pageId}/comments`, { method: "POST", body: { body } }));
@@ -143,12 +163,14 @@ function Thread({
   canComment,
   active,
   onActive,
+  onPassage,
 }: {
   thread: CommentThread;
   pageId: string;
   canComment: boolean;
   active: boolean;
   onActive: (id: string | null) => void;
+  onPassage?: (id: string) => void;
 }) {
   const update = useThreadUpdate(pageId);
   const resolved = !!thread.resolvedAt;
@@ -166,8 +188,23 @@ function Thread({
         <div className="min-w-0 flex-1">
           {thread.anchor ? <Quote text={thread.quote} /> : <p className="mb-2 text-xs text-neutral-400">{t("comments.onPage")}</p>}
         </div>
+        {onPassage && thread.anchor && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onPassage(thread.id);
+            }}
+            className="rounded p-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+            title={t("comments.showPassage")}
+            aria-label={t("comments.showPassage")}
+            data-print-hide
+          >
+            <TextQuote size={14} />
+          </button>
+        )}
         {canComment && (
           <button
+            data-print-hide
             onClick={(e) => {
               e.stopPropagation();
               void resolve(!resolved);
@@ -187,8 +224,9 @@ function Thread({
       </div>
       {resolved && <p className="mt-2 text-xs text-neutral-500">{t("comments.resolvedBy", { name: thread.resolvedByName ?? "?" })}</p>}
       {canComment && active && (
-        <div className="mt-3">
+        <div className="mt-3" data-print-hide>
           <Composer
+            draft={`reply ${thread.id}`}
             autoFocus={false}
             placeholder={t("comments.replyPlaceholder")}
             onSubmit={(body) => update(() => api<{ thread: CommentThread }>(`/comments/threads/${thread.id}/replies`, { method: "POST", body: { body } }))}
@@ -212,7 +250,9 @@ function Comment({ comment, pageId, threadId, canComment }: { comment: CommentIn
   const update = useThreadUpdate(pageId);
   const users = useUserDirectory();
   const [menu, setMenu] = useState<HTMLElement | null>(null);
-  const [editing, setEditing] = useState(false);
+  const draft = `edit ${comment.id}`;
+  const begun = useContext(CommentDraftsContext)?.has(draft) ?? false;
+  const [editing, setEditing] = useState(begun);
   const mine = canComment && comment.authorId === user?.id;
   return (
     <div className="group text-sm" data-comment={comment.id}>
@@ -238,7 +278,8 @@ function Comment({ comment, pageId, threadId, canComment }: { comment: CommentIn
       </div>
       {editing ? (
         <Composer
-          autoFocus
+          autoFocus={!begun}
+          draft={draft}
           initial={comment.body}
           submitLabel={t("common.save")}
           onCancel={() => setEditing(false)}
@@ -307,6 +348,7 @@ function Composer({
   initial = "",
   submitLabel = t("comments.send"),
   autoFocus,
+  draft = "",
 }: {
   onSubmit: (body: string) => Promise<unknown>;
   onCancel?: () => void;
@@ -314,12 +356,24 @@ function Composer({
   initial?: string;
   submitLabel?: string;
   autoFocus?: boolean;
+  /** What its text is kept under, while the page keeps drafts. */
+  draft?: string;
 }) {
   const users = useUserDirectory();
   const { user } = useSession();
   const people = useMemo(() => users.data ?? [], [users.data]);
-  const [mentioned, setMentioned] = useState<Map<string, string>>(() => new Map());
-  const [text, setText] = useState(() => initial.replace(/<@([A-Za-z0-9-]+)>/g, (_, id: string) => `@${people.find((u) => u.id === id)?.name ?? "?"}`));
+  const drafts = useContext(CommentDraftsContext);
+  const kept = draft ? drafts?.get(draft) : undefined;
+  const [mentioned, setMentioned] = useState<Map<string, string>>(() => kept?.mentioned ?? new Map());
+  const [text, setText] = useState(
+    () => kept?.text ?? initial.replace(/<@([A-Za-z0-9-]+)>/g, (_, id: string) => `@${people.find((u) => u.id === id)?.name ?? "?"}`),
+  );
+  const written = useRef(!!kept);
+  useEffect(() => {
+    if (!draft || !drafts) return;
+    if (written.current && (text || initial)) drafts.set(draft, { text, mentioned });
+    else drafts.delete(draft);
+  }, [draft, drafts, initial, text, mentioned]);
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState<{ at: number; text: string } | null>(null);
   const [selected, setSelected] = useState(0);
@@ -334,7 +388,7 @@ function Composer({
 
   // People mentioned in a comment being edited stay mentions.
   useEffect(() => {
-    if (!initial) return;
+    if (!initial || written.current) return;
     const ids = [...initial.matchAll(/<@([A-Za-z0-9-]+)>/g)].map((m) => m[1]!);
     setMentioned(new Map(people.filter((u) => ids.includes(u.id)).map((u) => [u.name, u.id])));
   }, [initial, people]);
@@ -350,6 +404,7 @@ function Composer({
   }, [query, people, user?.id]);
 
   function onChange(value: string, caret: number) {
+    written.current = true;
     setText(value);
     const before = value.slice(0, caret);
     const m = /(^|\s)@([^\s@]{0,30})$/.exec(before);
@@ -367,6 +422,12 @@ function Composer({
     pendingCaret.current = query.at + person.name.length + 2;
   }
 
+  /** Sent, or put aside: nothing is left to keep. */
+  function forget() {
+    written.current = false;
+    if (draft) drafts?.delete(draft);
+  }
+
   async function submit() {
     let body = text.trim();
     if (!body || busy) return;
@@ -375,6 +436,7 @@ function Composer({
     setBusy(true);
     try {
       await onSubmit(body);
+      forget();
       setText("");
       setMentioned(new Map());
     } catch (e) {
@@ -382,6 +444,11 @@ function Composer({
     } finally {
       setBusy(false);
     }
+  }
+
+  function cancel() {
+    forget();
+    onCancel?.();
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
@@ -399,7 +466,7 @@ function Composer({
     }
     if (e.key === "Escape") {
       if (query) setQuery(null);
-      else onCancel?.();
+      else if (onCancel) cancel();
       e.stopPropagation();
       return;
     }
@@ -447,7 +514,7 @@ function Composer({
       {(text.trim() || onCancel) && (
         <div className="mt-1.5 flex justify-end gap-1.5">
           {onCancel && (
-            <Button variant="ghost" className="px-2 py-1 text-xs" onClick={onCancel}>
+            <Button variant="ghost" className="px-2 py-1 text-xs" onClick={cancel}>
               {t("common.cancel")}
             </Button>
           )}

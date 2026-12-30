@@ -97,6 +97,7 @@ export function PageEditor({
   canEdit,
   onEmpty,
   comments,
+  settled = true,
 }: {
   page: PageDetail;
   /** When the page was asked for (`performance.now()`): the lines that stood for it until now go on as they were. */
@@ -104,6 +105,8 @@ export function PageEditor({
   canEdit: boolean;
   onEmpty?: (empty: boolean, blank: boolean) => void;
   comments?: EditorComments;
+  /** Whether what stands above the text is there: a place that the address asks for is scrolled to once it is, or it would be pushed away. */
+  settled?: boolean;
 }) {
   const [collab, setCollab] = useState<(PooledDocument & { connection: CollabWatch; since: number }) | null>(null);
   const plugins = usePlugins();
@@ -142,6 +145,7 @@ export function PageEditor({
       canEdit={editing}
       onEmpty={onEmpty}
       comments={comments}
+      settled={settled}
       doc={collab.doc}
       provider={collab.provider}
       local={local}
@@ -157,6 +161,7 @@ function CollabEditor({
   canEdit,
   onEmpty,
   comments,
+  settled,
   doc,
   provider,
   local,
@@ -168,6 +173,7 @@ function CollabEditor({
   canEdit: boolean;
   onEmpty?: (empty: boolean, blank: boolean) => void;
   comments?: EditorComments;
+  settled: boolean;
   doc: Y.Doc;
   provider: HocuspocusProvider;
   local: IndexeddbPersistence | null;
@@ -343,7 +349,7 @@ function CollabEditor({
   const threadsLoaded = !!threads;
   const again = comments?.again ?? 0;
   useEffect(() => {
-    if (!active || !editor || !synced) return;
+    if (!active || !editor || !synced || !settled) return;
     // In this editor: the same page may be open in both panes of the split view.
     const el = editor.view.dom.querySelector<HTMLElement>(`[data-comment-thread="${active}"]`);
     const thread = commentsRef.current?.threads.find((th) => th.id === active);
@@ -351,7 +357,7 @@ function CollabEditor({
     if (pos === null && el && editor.view.dom.contains(el)) pos = editor.view.posAtDOM(el, 0);
     if (pos !== null) revealPosition(editor.view, pos);
     el?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [active, again, editor, synced, threadsLoaded]);
+  }, [active, again, editor, synced, settled, threadsLoaded]);
 
   // A link to a block ("#block-…", or "#task-3" for the fourth to-do, from "Tasks"), or to words of the page ("#find=…",
   // from a search): the page scrolls to it once the server's copy is in, and shows it for a moment.
@@ -360,14 +366,14 @@ function CollabEditor({
     const id = /^#block-([\w-]+)$/.exec(hash)?.[1];
     const task = /^#task-(\d+)$/.exec(hash)?.[1];
     const words = /^#find=(.+)$/.exec(hash)?.[1];
-    if (!editor || !synced || (!id && task === undefined && !words)) return;
+    if (!editor || !synced || !settled || (!id && task === undefined && !words)) return;
     const pos = id
       ? findBlockById(editor.state.doc, id)
       : words
         ? findText(editor.state.doc, safeDecode(words))
         : findTaskByRank(editor.state.doc, Number(task));
     if (pos !== null) return flashBlock(editor, pos);
-  }, [editor, synced, hash]);
+  }, [editor, synced, settled, hash]);
 
   useEffect(() => {
     if (!editor || !onEmpty) return;

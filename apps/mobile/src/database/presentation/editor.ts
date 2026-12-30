@@ -2,16 +2,18 @@ import type { DatabaseProperty, RelatedRow } from "../../reuse/database";
 import {
   arrangedHeader,
   arrangedSections,
+  arrangedTabs,
   canControl,
   conditionsOf,
   isLinkColumn,
-  linksColumn,
   moveProperty,
   moveSection,
   pinnedColumns,
   placedColumns,
+  placeOf,
   PRESENTATION_MAX_BYTES,
-  sectionsIn,
+  sectionsAt,
+  SINGLE_KINDS,
   startDocument,
   unplaced,
   withoutColumns,
@@ -111,27 +113,43 @@ export const dropped = (document: PresentationDocument, moved: Moved, { section,
 
 export const sectionTitle = (section: PropertiesSection | null, t: Translate) => (section ? section.title || t("row.properties") : t("arrange.more"));
 
-/** What is said of a section: its condition, how it starts, and that the web has it in the side column. This list has no columns. */
+/** "Tab 2" without a name, by its place. */
+const tabTitle = (document: PresentationDocument, id: string, t: Translate) => {
+  const tabs = arrangedTabs(document);
+  const at = tabs.findIndex((tab) => tab.id === id);
+  return tabs[at]!.name || t("page.tabNumber", { number: at + 1 });
+};
+/** Where the web has a section, if that isn't the main column of a page with one tab: this list has neither. */
+const placeDetails = (document: PresentationDocument, id: string, t: Translate): string[] => {
+  const { tab, column } = placeOf(document, id)!;
+  return [...(arrangedTabs(document).length > 1 ? [tabTitle(document, tab, t)] : []), ...(column === "side" ? [t("arrange.sideColumn")] : [])];
+};
+
+/** What is said of a section: its condition, how it starts, and where the web has it. */
 export const sectionDetails = (document: PresentationDocument, section: PropertiesSection, names: Names, t: Translate): string =>
-  [
-    conditionText(section.when, names, t),
-    section.folded && t("arrange.startsFolded"),
-    sectionsIn(document, "side").some(({ id }) => id === section.id) && t("arrange.sideColumn"),
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  [conditionText(section.when, names, t), section.folded && t("arrange.startsFolded"), ...placeDetails(document, section.id, t)].filter(Boolean).join(" · ");
 
 const ICONS = { above: "arrange.iconAbove", beside: "arrange.iconBeside", none: "arrange.iconNone" } as const;
-/** What differs from the standard page in the header and the place of the links, which only the web can change: a line for each. */
+const KINDS = { text: "arrange.text", links: "links.title", comments: "comments.title", backlinks: "arrange.backlinks" } as const;
+/** What differs from the standard page in the header, the tabs and the place of what isn't properties, which only the web can change: a line for each. */
 export function headerLines(document: PresentationDocument, properties: readonly Column[], t: Translate): string[] {
   const { icon, cover } = arrangedHeader(document);
   const pinned = pinnedColumns(document, properties).map((id) => properties.find((property) => property.id === id)!.name || t("common.untitled"));
   const line = (name: string, value: string) => name + ": " + value;
+  const tabs = arrangedTabs(document);
+  const singles = tabs
+    .flatMap(({ id: tab }) => [...sectionsAt(document, { tab, column: "main" }), ...sectionsAt(document, { tab, column: "side" })])
+    .flatMap(({ id, kind }) => (kind === "properties" ? [] : [{ id, kind }]))
+    .sort((a, b) => SINGLE_KINDS.indexOf(a.kind) - SINGLE_KINDS.indexOf(b.kind));
   return [
     ...(icon === "above" ? [] : [line(t("arrange.icon"), t(ICONS[icon]))]),
     ...(cover ? [] : [line(t("arrange.cover"), t("arrange.never"))]),
     ...(pinned.length ? [line(t("arrange.pinned"), pinned.join(", "))] : []),
-    ...(linksColumn(document) === "side" ? [line(t("links.title"), t("arrange.sideColumn"))] : []),
+    ...(tabs.length > 1 ? [line(t("page.tabs"), tabs.map(({ id }) => tabTitle(document, id, t)).join(", "))] : []),
+    ...singles.flatMap(({ id, kind }) => {
+      const place = placeDetails(document, id, t);
+      return place.length ? [line(t(KINDS[kind]), place.join(" · "))] : [];
+    }),
   ];
 }
 

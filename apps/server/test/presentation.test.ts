@@ -205,6 +205,17 @@ describe("the presentation document of a database", () => {
     expect(ok(await put(boris, db.id, 0, later)).document).toEqual(later);
   });
 
+  it("refuses a section without what its kind needs, by the route and the preview", async () => {
+    const { db, kind } = await items();
+    const { items: _items, ...bare } = fields("bare", kind.id) as Extract<PresentationSection, { kind: "properties" }>;
+    for (const section of [bare, { ...bare, items: null }, { ...bare, items: [null] }, { id: "v", kind: "view", title: "", folded: false }]) {
+      const document = doc([layout("l", [section as PresentationSection])]);
+      expect((await put(boris, db.id, 0, document)).statusCode, JSON.stringify(section)).toBe(400);
+      expect((await boris.post(`${url(db.id)}/preview`, { document })).statusCode).toBe(400);
+    }
+    expect(await read(boris, db.id)).toEqual({ version: 0, document: null });
+  });
+
   it("refuses columns, options, rows, people and views that aren't there or can't be read, in the same words", async () => {
     const { db, kind, budget, project, projects, open, secret } = await items();
     const other = await createDb("Other");
@@ -320,7 +331,7 @@ describe("somebody with access to single rows", () => {
           fields("top", kind.id, budget.id),
           { id: "projects", kind: "view", title: "All projects", folded: false, databaseId: projects.id, viewId: projects.views[0]!.id },
           { id: "later", kind: "later", secret } as PresentationSection,
-          { ...text(), when: on(project, secret) } as PresentationSection,
+          { id: "links", kind: "links", title: "", folded: false, when: on(project, secret) } as PresentationSection,
         ]),
       ],
       { [own.id]: on(project, secret), [budget.id]: on(kind, "idea") },
@@ -406,6 +417,23 @@ describe("somebody with access to single rows", () => {
       { id: "l", name: "", header: { ...header, pinned: [budget.id, kind.id] }, tabs: [{ id: "t", name: "", main: [], side: [] }] },
     ]);
     expect(JSON.stringify(left)).not.toContain(secret);
+  });
+
+  it("gets the tabs with something for them, and no name of the others", async () => {
+    const { db, row, kind, budget, project, own, open, secret } = await arranged();
+    const single = (kind: "text" | "comments" | "links"): PresentationSection => ({ id: kind, kind, title: "", folded: false });
+    const work = { id: "work", name: "Work", main: [fields("work", kind.id), { ...single("links"), when: on(project, open) } as PresentationSection], side: [fields("cost", budget.id)] };
+    const talk = { id: "talk", name: "Talk", main: [single("comments"), single("text")], side: [] };
+    const hush = { id: "hush", name: "Hush project", main: [{ ...fields("hush", own.id), when: on(project, secret) } as PresentationSection], side: [] };
+    const arrange = (...tabs: (typeof work)[]) => doc([{ id: "l", name: "", tabs }], { [own.id]: on(project, secret) });
+    ok(await put(boris, db.id, 1, arrange(work, hush, talk)));
+    const told = await read(eve, db.id, row);
+    expect(told).toEqual({ version: null, document: { ...arrange(work, talk), properties: {} } });
+    // The page of the row brings the same: nothing else has to be asked for.
+    expect(ok(await eve.get(`/api/pages/${row}`)).presentation).toEqual(told);
+    await share(row, eve, "viewer");
+    expect(await read(eve, db.id, row)).toEqual(told);
+    expect((await put(eve, db.id, 2, null)).statusCode).toBe(404);
   });
 
   it("gets no ids of people they don't know", async () => {

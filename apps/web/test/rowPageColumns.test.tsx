@@ -5,11 +5,13 @@ import type { LayoutHeader, PresentationDocument, PresentationLayout } from "@ni
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { rowKey, type RowData } from "../src/database/hooks";
 import { keepPresentation } from "../src/database/presentation";
+import { closeSuggestions } from "../src/editor/suggestion";
 import { keys } from "../src/lib/queries";
+import { SurfaceFrame } from "../src/page-types/SurfaceFrame";
 import { PagePage } from "../src/pages/PagePage";
 import type { TinyNode } from "./tinyDom";
 
@@ -54,7 +56,11 @@ vi.mock("../src/lib/prefetch", () => ({}));
 // A cell is a field with the name of its column.
 vi.mock("../src/database/Cell", () => ({ Cell: ({ prop }: { prop: DatabaseProperty }) => <i data-cell={prop.id} />, ReadOnlyCell: () => null }));
 vi.mock("../src/components/Backlinks", () => ({ Backlinks: () => <i data-part="backlinks" /> }));
-vi.mock("../src/comments/CommentsPanel", () => ({ CommentsPanel: () => null }));
+vi.mock("../src/comments/CommentsPanel", async () => ({
+  CommentDraftsContext: (await import("react")).createContext(null),
+  CommentsPanel: ({ inline }: { inline?: boolean }) => (inline ? <i data-part="comments" /> : null),
+}));
+vi.mock("../src/editor/suggestion", async (original) => ({ ...(await original<object>()), closeSuggestions: vi.fn() }));
 vi.mock("../src/components/PageFrame", async (original) => ({ ...(await original<object>()), PageTrail: () => null }));
 vi.mock("../src/components/IconPicker", () => ({ IconPicker: ({ beside }: { beside?: boolean }) => <i data-part={beside ? "icon beside" : "icon"} /> }));
 vi.mock("../src/components/PageCover", () => ({ PageCover: () => <i data-part="cover" />, AddCoverButton: () => <i data-part="add cover" /> }));
@@ -130,11 +136,19 @@ async function open(arranged: PresentationDocument | null, more: Partial<PageDet
   await save(arranged);
   await visit();
 }
-const visit = () =>
+/** Where the page is, and how to go elsewhere. */
+let address: { path: string; go: ReturnType<typeof useNavigate> };
+const Address = () => {
+  const { search, hash } = useLocation();
+  address = { path: search + hash, go: useNavigate() };
+  return null;
+};
+const visit = (path = "/page/p") =>
   act(async () =>
     root.render(
       <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={["/page/p"]}>
+        <MemoryRouter key={path} initialEntries={[path]}>
+          <Address />
           <Routes>
             <Route path="/page/:id" element={<PagePage />} />
           </Routes>
@@ -312,5 +326,235 @@ describe("opened by its address, with nothing known", () => {
       await drawn();
     });
     expect(seen()).toEqual(["cover", "icon beside", "TITLE", "TEXT", "backlinks"]);
+  });
+});
+
+describe("with tabs", () => {
+  const plain = (kind: string, more: object = {}) => ({ id: kind, kind, title: "", folded: false, ...more });
+  const tab = (id: string, name: string, main: object[], side: object[] = []) => ({ id, name, main, side });
+  const tabbed = (...tabs: object[]) => ({ format: 1, layouts: [{ id: "l", name: "", tabs }], properties: {} }) as unknown as PresentationDocument;
+  const report = tab("r", "Report", [list("Steps", "notes"), plain("text")]);
+  const work = tab("w", "Work", [list("Plan", "state")], [list("When", "due")]);
+  const talk = tab("d", "Discussion", [plain("comments"), plain("backlinks")]);
+  const bar = () => shown.having("role").filter(({ attributes }) => attributes.role === "tab");
+  const names = () => bar().map((button) => `${button.attributes["aria-selected"] === "true" ? "*" : ""}${button.textContent}`);
+  const propsOf = (node: TinyNode) => (node as unknown as Record<string, any>)[Object.keys(node).find((key) => key.startsWith("__reactProps$"))!];
+  const press = (name: string) => act(async () => propsOf(bar().find((button) => button.textContent === name)!).onClick());
+  const hidden = () => "hidden" in shown.having("data-text-place")[0]!.attributes;
+  /** What stands under the tabs. */
+  const under = () =>
+    order()
+      .slice(order().indexOf("TITLE") + 1)
+      .flatMap((part) => (part === "TEXT" && hidden() ? [] : [part]));
+  let stored: Record<string, string>;
+  const start = async (path: string, arranged: PresentationDocument, values = {}) => {
+    client.setQueryData(keys.page("p"), detail);
+    client.setQueryData(rowKey("p"), cells(values));
+    await save(arranged);
+    await visit(path);
+  };
+  beforeEach(() => {
+    stored = {};
+    vi.stubGlobal("localStorage", { getItem: (key: string) => stored[key] ?? null, setItem: (key: string, value: string) => void (stored[key] = value) });
+  });
+
+  it("shows the open one, keeps it in the address and for the next row, and leaves the text where it is", async () => {
+    await start("/page/p", tabbed(work, report, talk));
+    expect([names(), under(), address.path]).toEqual([["*Work", "Report", "Discussion"], ["main state", "side due"], "?tab=w"]);
+    const [title, text] = lasting();
+    await press("Report");
+    expect([names(), under(), address.path]).toEqual([["Work", "*Report", "Discussion"], ["main notes", "TEXT"], "?tab=r"]);
+    await press("Discussion");
+    expect([under(), address.path]).toEqual([["comments", "backlinks"], "?tab=d"]);
+    expect([lasting(), text!.moves, pool]).toEqual([[title, text], 1, { opened: 1, closed: 0 }]);
+    // The next row starts there, one of another layout too, by the name of the tab.
+    await visit("/page/p?again");
+    expect(names()).toEqual(["Work", "Report", "*Discussion"]);
+    await save(tabbed(work, report, { ...talk, id: "other" }));
+    await visit("/page/p?more");
+    expect(names()).toEqual(["Work", "Report", "*Discussion"]);
+    await visit("/page/p?tab=w");
+    expect(names()).toEqual(["*Work", "Report", "Discussion"]);
+    // One that isn't there: as without it.
+    await visit("/page/p?tab=gone");
+    expect([names(), address.path]).toEqual([["Work", "Report", "*Discussion"], "?tab=other"]);
+  });
+
+  it.each(["#block-a1", "#task-3", "#find=word", "?comment=t1"])("opens the tab with the text for a link into it: %s", async (link) => {
+    await start(`/page/p${link}`, tabbed(work, report));
+    expect([names(), under()]).toEqual([
+      ["Work", "*Report"],
+      ["main notes", "TEXT"],
+    ]);
+    expect(address.path).toBe(link.startsWith("#") ? `?tab=r${link}` : "?tab=r");
+    // From the page itself, twice: the place in the address goes with the text.
+    for (const _ of [1, 2]) {
+      await press("Work");
+      expect([under(), address.path]).toEqual([["main state", "side due"], "?tab=w"]);
+      await act(async () => address.go(`/page/p${link}`));
+      expect(under()).toEqual(["main notes", "TEXT"]);
+    }
+  });
+
+  it("has no tabs with one, and offers none that has nothing for the row", async () => {
+    await start("/page/p", tabbed(tab("one", "Alone", [list("Steps", "notes"), plain("text")])));
+    expect([bar(), under(), address.path]).toEqual([[], ["main notes", "main state", "main due", "TEXT"], ""]);
+    // Its only section is for other rows. What it lists is hidden, and counted on a tab that has something else.
+    const kind = { id: "kind", name: "kind", type: "select", config: {}, position: 9 } as DatabaseProperty;
+    const row = (value: string) =>
+      act(async () => (client.setQueryData(rowKey("p"), { ...cells({ kind: value }), properties: [...properties, kind] }), drawn()));
+    const bugs = tab("b", "Bug", [{ ...list("Bug", "due"), when: { propertyId: "kind", isAnyOf: ["bug"] } }]);
+    await row("task");
+    await save(tabbed(report, tab("w", "Work", [list("Plan", "state", "kind")]), bugs));
+    expect(names()).toEqual(["*Report", "Work"]);
+    const count = () => shown.having("data-hidden-properties").length;
+    expect(count()).toBe(0);
+    await press("Work");
+    expect(count()).toBe(1);
+    await row("bug");
+    expect([names(), count()]).toEqual([["Report", "*Work", "Bug"], 0]);
+    // The open one stays until it is left, also when nothing is left on it.
+    await press("Bug");
+    await row("task");
+    expect(names()).toEqual(["Report", "Work", "*Bug"]);
+    await press("Work");
+    expect(names()).toEqual(["Report", "*Work"]);
+  });
+
+  it("leaves people on their tab when somebody rearranges the page, and takes them to the text's if it is gone", async () => {
+    await start("/page/p?tab=w", tabbed(report, work, talk));
+    await save(tabbed(talk, { ...work, name: "Work now" }, report));
+    expect(names()).toEqual(["Discussion", "*Work now", "Report"]);
+    await save(tabbed(talk, report));
+    expect([names(), address.path]).toEqual([["Discussion", "*Report"], "?tab=r"]);
+    // Who is writing in the text goes along with it, to whichever tab.
+    const [, text] = lasting();
+    const moved = tabbed(tab("d", "Discussion", [plain("comments"), plain("text")]), tab("r", "Report", [list("Steps", "notes")]));
+    await save(moved);
+    expect(names()).toEqual(["Discussion", "*Report"]);
+    await save(tabbed(talk, report));
+    page.activeElement = text;
+    await save(structuredClone(moved));
+    expect(names()).toEqual(["*Discussion", "Report"]);
+    expect([pool, text!.moves]).toEqual([{ opened: 1, closed: 0 }, 1]);
+  });
+
+  it.each([
+    ["on the body of the page", (body: TinyNode) => body],
+    ["in a note over it", () => Object.assign(document.createElement("textarea"), { attributes: { "data-reader-floating": "" } })],
+  ])("takes who is writing %s that fills the window along to its new tab, and leaves the others where they are", async (_, focused) => {
+    const [facts, body] = [tab("f", "Facts", [list("Steps", "notes")]), tab("b", "Body", [list("Plan", "state"), plain("text")])];
+    const swapped = tabbed({ ...facts, main: [...facts.main, plain("text")] }, { ...body, main: [list("Plan", "state")] });
+    client.setQueryData(rowKey("p"), cells());
+    await save(tabbed(facts, body));
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={["/page/p?tab=b"]}>
+            <SurfaceFrame page={{ ...detail, pageType: "whiteboard" }}>board</SurfaceFrame>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      ),
+    );
+    expect(names()).toEqual(["Facts", "*Body"]);
+    await save(swapped);
+    expect([names(), hidden()]).toEqual([["Facts", "*Body"], true]);
+    await save(tabbed(facts, body));
+    page.activeElement = focused(shown.having("data-text-place")[0]!);
+    await save(structuredClone(swapped));
+    expect([names(), hidden()]).toEqual([["*Facts", "Body"], false]);
+  });
+
+  describe("when the text is left", () => {
+    /** Presses another tab with the focus and the selection in the text or, `outside`, in the title. */
+    const leave = async (outside = false) => {
+      await start("/page/p?tab=r", tabbed(work, report));
+      const [title, text] = lasting();
+      const at = outside ? title! : text!;
+      const field = Object.assign(at, { blur: vi.fn(() => void (page.activeElement = null)) });
+      const selection = { anchorNode: at, removeAllRanges: vi.fn() };
+      page.activeElement = field;
+      vi.stubGlobal("getSelection", () => selection);
+      vi.mocked(closeSuggestions).mockClear();
+      await press("Work");
+      expect(hidden()).toBe(true);
+      return { text, field, selection };
+    };
+    afterEach(() => vi.stubGlobal("getSelection", () => null));
+
+    it("takes the focus out of it", async () => {
+      expect((await leave()).field.blur).toHaveBeenCalledTimes(1);
+      expect((await leave(true)).field.blur).not.toHaveBeenCalled();
+    });
+
+    it("takes the selection out of it, where Safari would go on typing", async () => {
+      expect((await leave()).selection.removeAllRanges).toHaveBeenCalledTimes(1);
+      expect((await leave(true)).selection.removeAllRanges).not.toHaveBeenCalled();
+    });
+
+    it("closes its menus", async () => {
+      const { text } = await leave();
+      expect(vi.mocked(closeSuggestions).mock.calls).toEqual([[text]]);
+    });
+
+    it("refuses the browser's own undo and redo in it until it is shown again", async () => {
+      const listen = vi.spyOn(Object.getPrototypeOf(shown), "addEventListener" as never) as ReturnType<typeof vi.fn>;
+      const { text } = await leave();
+      const at = listen.mock.calls.findIndex(([type]) => type === "beforeinput");
+      expect((listen.mock.contexts[at] as TinyNode).contains(text)).toBe(true);
+      const refused = (inputType: string, target = text) => {
+        const event = { inputType, target, preventDefault: vi.fn() };
+        listen.mock.calls[at]![1](event);
+        return event.preventDefault.mock.calls.length > 0;
+      };
+      expect([refused("historyUndo"), refused("historyRedo"), refused("insertText")]).toEqual([true, true, false]);
+      // A field on the open tab has its own.
+      expect(refused("historyUndo", cellAt("main", "state"))).toBe(false);
+      await press("Report");
+      expect(refused("historyUndo")).toBe(false);
+      listen.mockRestore();
+    });
+  });
+
+  it.each(["files", "activity", "view", "plugin", "of a newer version"])("offers no tab that has only sections nothing draws: %s", async (kind) => {
+    const more = { databaseId: "db", viewId: "v", pluginId: "jira", name: "x", fallback: "" };
+    const unseen = tab("x", "Unseen", [plain(kind, more)]);
+    await start("/page/p", tabbed(report, unseen, work));
+    expect(names()).toEqual(["*Report", "Work"]);
+    // Asked for by its address too; it is stored all the same, and offered once it has something else.
+    await visit("/page/p?tab=x");
+    expect(names()).toEqual(["*Report", "Work"]);
+    await save(tabbed(report, { ...unseen, side: [plain("backlinks")] }, work));
+    expect(names()).toEqual(["*Report", "Unseen", "Work"]);
+    // Properties that no section lists don't go to it either, where it has an empty list of them.
+    const kindOf = { id: "kind", name: "kind", type: "select", config: {}, position: 9 } as DatabaseProperty;
+    client.setQueryData(rowKey("p"), { ...cells({ kind: "task" }), properties: [...properties, kindOf] });
+    const never = { ...list("Never", "due"), when: { propertyId: "kind", isAnyOf: ["bug"] } };
+    await save(tabbed(report, tab("w", "Work", [list("Plan", "state", "kind")]), { ...unseen, main: [never, plain(kind, more)] }));
+    expect(names()).toEqual(["*Report", "Work"]);
+    await press("Work");
+    expect(shown.having("data-hidden-properties").length).toBe(1);
+  });
+
+  it("puts every tab on paper, one after the other under its name, and the text once", async () => {
+    await start("/page/p?tab=d", tabbed(work, report, talk));
+    const [, text] = lasting();
+    Object.assign(document.documentElement, { dataset: {}, classList: { contains: () => false, remove() {}, add() {} } });
+    await act(async () => void window.dispatchEvent(new Event("beforeprint")));
+    const sheets = shown.all().flatMap((node) => ("data-print-tab" in node.attributes ? [node.textContent] : []));
+    expect(sheets).toEqual(["Work", "Report", "Discussion"]);
+    expect(order().slice(3)).toEqual(["main state", "side due", "main notes", "TEXT", "comments", "backlinks"]);
+    expect([lasting()[1], text!.moves]).toEqual([text, 1]);
+    await act(async () => void window.dispatchEvent(new Event("afterprint")));
+    expect([names(), under(), text!.moves]).toEqual([["Work", "Report", "*Discussion"], ["comments", "backlinks"], 1]);
+  });
+
+  it("shows nothing before the cells where they decide which tabs there are, and the tab asked for with them", async () => {
+    const some = tabbed(report, tab("w", "Work", [{ ...list("Plan", "state"), items: [{ propertyId: "state", show: "filled" }] }]));
+    await visit("/page/p?tab=w");
+    await answer("/pages/p", { page: detail, presentation: { version: 9, document: some } });
+    expect(seen()).toEqual([]);
+    await answer("/databases/db/rows/p", cells({ state: "open" }));
+    expect([names(), under(), address.path]).toEqual([["Report", "*Work"], ["main state", "main due"], "?tab=w"]);
   });
 });

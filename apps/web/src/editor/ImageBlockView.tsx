@@ -1,13 +1,4 @@
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-  type KeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
-  type ReactNode,
-} from "react";
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import {
   AlignCenter,
@@ -90,14 +81,6 @@ export function ImageBlockView({ node, editor, updateAttributes, deleteNode, get
     setFocusCaption(false);
     captionRef.current?.focus();
   }, [focusCaption]);
-
-  // The caption's box grows with its text.
-  useLayoutEffect(() => {
-    const el = captionRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight}px`;
-  }, [caption, liveWidth, width]);
 
   const shownWidth = liveWidth ?? width;
   const active = selected || !!menu || liveWidth !== null || activeThread;
@@ -294,27 +277,29 @@ export function ImageBlockView({ node, editor, updateAttributes, deleteNode, get
 
         {caption !== null &&
           (editable ? (
-            <textarea
-              ref={captionRef}
-              data-image-ui=""
-              className="image-caption"
-              rows={1}
-              value={caption}
-              placeholder={t("image.captionPlaceholder")}
-              aria-label={t("image.caption")}
-              onChange={(e) => updateAttributes({ caption: e.target.value.replace(/\n/g, " ") })}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === "Escape") {
-                  e.preventDefault();
-                  e.currentTarget.blur();
-                  editor.commands.focus();
-                } else if (e.key === "Backspace" && !caption) {
-                  e.preventDefault();
-                  updateAttributes({ caption: null });
-                  editor.commands.focus();
-                }
-              }}
-            />
+            <div className="image-caption-box" data-text={caption}>
+              <textarea
+                ref={captionRef}
+                data-image-ui=""
+                className="image-caption"
+                rows={1}
+                value={caption}
+                placeholder={t("image.captionPlaceholder")}
+                aria-label={t("image.caption")}
+                onChange={(e) => updateAttributes({ caption: e.target.value.replace(/\n/g, " ") })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === "Escape") {
+                    e.preventDefault();
+                    e.currentTarget.blur();
+                    editor.commands.focus();
+                  } else if (e.key === "Backspace" && !caption) {
+                    e.preventDefault();
+                    updateAttributes({ caption: null });
+                    editor.commands.focus();
+                  }
+                }}
+              />
+            </div>
           ) : caption.trim() ? (
             <figcaption className="image-caption">{caption}</figcaption>
           ) : null)}

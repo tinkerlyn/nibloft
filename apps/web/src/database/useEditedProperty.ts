@@ -24,27 +24,34 @@ const menuOpen = () => !!document.querySelector(".nt-pop, .nt-plugin-dialog:not(
  * somebody else would hide it: an edit is finished first. `busy`: an edit is under way, and the page isn't rearranged meanwhile.
  *
  * It is the property that has the focus, or one pressed or opened with a key whose menu is still open: Safari gives a button no
- * focus, and doesn't report that of a date field. What happens inside a menu of a cell counts, though it is drawn elsewhere:
+ * focus, and doesn't report that of a date field. Leaving with a press goes on being busy until its click is done: a page that
+ * is rearranged in between would take away what was pressed. What happens inside a menu of a cell counts, though it is drawn elsewhere:
  * React's events follow the components.
  */
 export function useEditedProperty() {
   const [focus, setFocus] = useState<Focus | null>(null);
   const [used, setUsed] = useState<Used | null>(null);
+  const [leaving, setLeaving] = useState(false);
   const inside = useRef<Event | null>(null);
   // What has the focus can be taken off the page without an event, as a menu that closes.
   const check = useEffectEvent((event: Event) => {
     setFocus((now) => (now && active(now) ? now : null));
     const left = event.type === "pointerdown" && event !== inside.current;
+    if (event.type === "pointerup" || event.type === "pointercancel") setLeaving(false);
     setUsed((now) => (!now || left ? null : event.type === "pointerdown" ? now : menuOpen() ? { ...now, pressed: false } : null));
   });
-  const watched = !!(focus || used);
+  const press = useEffectEvent(() => busy && setLeaving(true));
+  const watched = !!(focus || used) || leaving;
   useEffect(() => {
     if (!watched) return;
     // Once the event has done its work: opened a menu, closed it, or moved the focus.
     const later = (event: Event) => void setTimeout(check, 0, event);
     const events = ["focusout", "keyup", "pointerdown", "pointerup", "pointercancel", "click"] as const;
     for (const type of events) document.addEventListener(type, later, true);
+    const pressed = () => void press();
+    document.addEventListener("pointerdown", pressed, true);
     return () => {
+      document.removeEventListener("pointerdown", pressed, true);
       for (const type of events) document.removeEventListener(type, later, true);
     };
   }, [watched]);
@@ -52,9 +59,10 @@ export function useEditedProperty() {
   const focused = focus && active(focus) ? focus : null;
   const held = used && (used.pressed || menuOpen()) ? used : null;
   const edited: Place | null = held ?? focused;
+  const busy = !!held || leaving || (!!focused && isEditor(focused.element));
   return {
     edited,
-    busy: !!held || (!!focused && isEditor(focused.element)),
+    busy,
     /** For the element around a property. */
     watch: (propertyId: string, hidden: boolean) => {
       const touch = (event: SyntheticEvent) => {

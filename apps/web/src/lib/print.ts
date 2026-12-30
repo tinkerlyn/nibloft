@@ -95,6 +95,9 @@ if (typeof window !== "undefined") {
   window.addEventListener("beforeprint", () => {
     flushSync(checkAuthorization);
     if (!printing) applyOptions(readPrintOptions());
+    // What is being typed in a property is saved first: the sections of another tab are drawn anew for the paper.
+    const active = document.activeElement as HTMLElement | null;
+    if (active?.closest("[data-layout-column]")) active.blur();
     setPrinting(true);
   });
   window.addEventListener("afterprint", () => setPrinting(false));

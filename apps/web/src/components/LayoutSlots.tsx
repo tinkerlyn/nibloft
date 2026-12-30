@@ -1,9 +1,16 @@
-import { Fragment, type ReactNode } from "react";
-import { isPropertiesSection } from "@nibloft/shared/page-arrangement";
+import { Fragment, useEffect, useRef, type ReactNode } from "react";
+import { completeLayout, isPropertiesSection, layoutSections, textTab, type LayoutTab } from "@nibloft/shared/page-arrangement";
 import type { KnownSection, PresentationLayout, PresentationSection } from "@nibloft/shared/presentation";
+import { usePrinting } from "../lib/print";
+import { TabChange, tabName } from "./PageTabs";
 
+/** Where a section stands. `text`: on the tab with the text, where what is empty needn't say so. */
+export interface PartPlace {
+  column: "main" | "side";
+  text: boolean;
+}
 /** Draws a section. A row's properties and its links come together where they are neighbours: they are one block. */
-export type LayoutPart = (sections: readonly KnownSection[]) => ReactNode;
+export type LayoutPart = (sections: readonly KnownSection[], place: PartPlace) => ReactNode;
 /** What a page can show, by the kind of section. The text isn't among them: it has a place of its own. */
 export type LayoutParts = Partial<Record<Exclude<KnownSection["kind"], "text">, LayoutPart>>;
 
@@ -13,14 +20,16 @@ export type LayoutParts = Partial<Record<Exclude<KnownSection["kind"], "text">, 
  */
 export const ALL_PROPERTIES: KnownSection = { id: "properties", kind: "properties", title: "", folded: false, items: [] };
 
-const standard = (...kinds: Exclude<KnownSection["kind"], "properties" | "view" | "plugin">[]): PresentationLayout => ({
+type SingleKind = Exclude<KnownSection["kind"], "properties" | "view" | "plugin">;
+const single = (kind: SingleKind): KnownSection => ({ id: kind, kind, title: "", folded: false });
+const standard = (...kinds: SingleKind[]): PresentationLayout => ({
   id: "standard",
   name: "",
   tabs: [
     {
       id: "standard",
       name: "",
-      main: [ALL_PROPERTIES, ...kinds.map((kind) => ({ id: kind, kind, title: "", folded: false }))],
+      main: [ALL_PROPERTIES, ...kinds.map(single)],
       side: [],
     },
   ],
@@ -30,27 +39,41 @@ export const STANDARD_DOCUMENT = standard("links", "text", "backlinks");
 /** The same for a page whose body fills the window. It has no panel. */
 export const STANDARD_SURFACE = standard("links", "backlinks", "comments", "text");
 
+const DRAWN: ReadonlySet<string> = new Set(["text", "comments", "backlinks"] satisfies SingleKind[]);
 /**
- * How the page of a row is arranged that is a document, from the layout its database stores (null: none). A stored layout names
- * its sections with properties, and the links if they stand in the side column: everything else has its standard place. Without a
- * side column that is the standard page, where RowProperties finds the sections by itself.
+ * Whether the pages draw a section, one that isn't of the row's columns (properties, links). A tab with nothing but others isn't
+ * offered. Who gives the pages a part for one more kind (`LayoutParts`) adds it here.
  */
-export function documentLayout(stored: PresentationLayout | null): PresentationLayout {
-  const inColumn = (name: "main" | "side") =>
-    (stored?.tabs ?? []).flatMap((tab) => tab[name].filter((section): section is KnownSection => isPropertiesSection(section) || section.kind === "links"));
-  const side = inColumn("side");
-  if (!side.length) return STANDARD_DOCUMENT;
-  const [, ...others] = STANDARD_DOCUMENT.tabs[0]!.main;
-  const properties = inColumn("main").filter(isPropertiesSection);
-  // "More" needs a section to stand with.
-  const main = properties.length || side.some(isPropertiesSection) ? properties : [ALL_PROPERTIES];
-  const linked = side.some(({ kind }) => kind === "links");
-  return { id: stored!.id, name: "", tabs: [{ id: "one", name: "", main: [...main, ...others.filter(({ kind }) => kind !== "links" || !linked)], side }] };
+export const isDrawn = ({ kind }: PresentationSection) => DRAWN.has(kind);
+
+const isText = ({ kind }: PresentationSection) => kind === "text";
+const onTab = ({ main, side }: LayoutTab) => [...main, ...side];
+/** Without the sections whose ids are given: those that aren't for this row. */
+const without = (layout: PresentationLayout, absent: readonly string[]): PresentationLayout => {
+  const rest = (sections: PresentationSection[]) => sections.filter(({ id }) => !absent.includes(id));
+  return absent.length ? { ...layout, tabs: layout.tabs.map((tab) => ({ ...tab, main: rest(tab.main), side: rest(tab.side) })) } : layout;
+};
+
+/** How the page of a row is arranged that is a document, from the layout its database stores (null: none). */
+export const documentLayout = (stored: PresentationLayout | null, absent: readonly string[] = []): PresentationLayout =>
+  stored ? without(completeLayout(stored), absent) : STANDARD_DOCUMENT;
+
+/**
+ * The same for a page whose body fills the window. Its text's tab has the other sections in the details above the body: in one
+ * column, those with properties first. The comments are there too, where the layout names none: there is no panel for them.
+ */
+export function surfaceLayout(stored: PresentationLayout | null, absent: readonly string[] = []): PresentationLayout {
+  if (!stored) return STANDARD_SURFACE;
+  const layout = completeLayout(stored);
+  const home = textTab(layout);
+  const sections = onTab(home);
+  const comments = layoutSections(layout).some(({ kind }) => kind === "comments") ? [] : [single("comments")];
+  const main = [...sections.filter(isPropertiesSection), ...sections.filter((section) => !isPropertiesSection(section) && !isText(section)), ...comments];
+  const tabs = layout.tabs.map((tab) => (tab === home ? { ...tab, main: [...main, ...sections.filter(isText)], side: [] } : tab));
+  return without({ ...layout, tabs }, absent);
 }
 /** Whether something of the page stands beside the main column, where there is room. */
 export const hasSideColumn = (layout: PresentationLayout) => layout.tabs.some(({ side }) => side.length > 0);
-
-const isText = ({ kind }: PresentationSection) => kind === "text";
 
 /** What a section stays the same by when the page gets another layout: what is open in it, or being typed, stays. Not its id: each layout has its own. */
 const sameAs = (section: KnownSection) =>
@@ -63,7 +86,7 @@ const sameAs = (section: KnownSection) =>
         : section.kind;
 
 /** The sections of a column. Without a part for its kind, a section is skipped. */
-function column(sections: readonly PresentationSection[], parts: LayoutParts, name: "main" | "side") {
+function column(sections: readonly PresentationSection[], parts: LayoutParts, place: PartPlace) {
   const runs: { part: LayoutPart; same: string; sections: KnownSection[] }[] = [];
   for (const each of sections) {
     // Its own entries only: the kind may be one that this version doesn't know, with any name.
@@ -78,9 +101,9 @@ function column(sections: readonly PresentationSection[], parts: LayoutParts, na
   if (!runs.length) return null;
   const seen: Record<string, number> = {};
   return (
-    <div data-layout-column={name}>
+    <div data-layout-column={place.column}>
       {runs.map(({ part, same, sections }) => (
-        <Fragment key={`${same} ${(seen[same] = (seen[same] ?? 0) + 1)}`}>{part(sections)}</Fragment>
+        <Fragment key={`${same} ${(seen[same] = (seen[same] ?? 0) + 1)}`}>{part(sections, place)}</Fragment>
       ))}
     </div>
   );
@@ -88,11 +111,13 @@ function column(sections: readonly PresentationSection[], parts: LayoutParts, na
 
 /**
  * The parts of a page where its layout has them. Each kind of page (pages/PagePage.tsx, page-types/SurfaceFrame.tsx) stays
- * its own host: it brings the parts and the text, and keeps its title, bar and menus.
+ * its own host: it brings the parts and the text, and keeps its title, bar, tabs and menus.
  *
- * The text has one place, always the third child here, whatever the layout: an editor connects when it is mounted and
+ * The text has one place, always the same child here, whatever the layout: an editor connects when it is mounted and
  * would lose the cursor and what can be undone if React gave it another parent, or moved it in this one. So the sections
  * are grouped around it, and a tab without the text hides it. New arrangements must keep to that.
+ *
+ * On paper all tabs follow each other, each under its name. The text, hidden on another tab, is shown there by index.css.
  *
  * The side column is made with CSS alone (`nt-columns` in index.css), beside the main one where the pane is wide enough. In the
  * document it comes last, so that it stands below the main column in a narrow pane and on paper.
@@ -100,48 +125,100 @@ function column(sections: readonly PresentationSection[], parts: LayoutParts, na
 export function LayoutSlots({
   layout,
   tab: open,
+  tabs = layout.tabs,
+  panel,
+  keepSide = false,
   parts,
   text,
   textClass,
   frame,
   className,
+  onLeaveText,
 }: {
   layout: PresentationLayout;
   /** The id of the tab shown; the first one if there is none. */
   tab?: string;
+  /** Those with something to show. */
+  tabs?: readonly LayoutTab[];
+  /** The id of this element, for the row of tabs above it. */
+  panel?: string;
+  /** Another tab has a side column: the main one keeps the width it has beside it, and the title above stays where it is. */
+  keepSide?: boolean;
   parts: LayoutParts;
   text: ReactNode;
   textClass?: string;
-  /** For a text that fills the window: all other sections go in here, above it. */
-  frame?: (sections: ReactNode) => ReactNode;
+  /** For a text that fills the window: all other sections go in here, above it. `isHome`: whether the text is on this tab. */
+  frame?: (sections: ReactNode, isHome: boolean) => ReactNode;
   className?: string;
+  onLeaveText?: (place: HTMLElement) => void;
 }) {
-  const tab = layout.tabs.find(({ id }) => id === open) ?? layout.tabs[0]!;
-  // A layout that doesn't say where the text goes has it at the end of its first tab: it is never missing.
-  const home = layout.tabs.find(({ main, side }) => [...main, ...side].some(isText)) ?? layout.tabs[0]!;
+  const root = useRef<HTMLDivElement>(null);
+  // Safari's own undo changes the text wherever the focus is, by key, menu or shake. While the text is hidden nobody would see it.
+  useEffect(() => {
+    const page = root.current!;
+    const refuse = (event: InputEvent) => {
+      if (event.inputType.startsWith("history") && (event.target as Element).closest("[data-text-place][hidden]")) event.preventDefault();
+    };
+    page.addEventListener("beforeinput", refuse, true);
+    return () => page.removeEventListener("beforeinput", refuse, true);
+  }, []);
+  const home = textTab(layout);
+  const tabbed = tabs.length > 1;
+  const paper = usePrinting() && tabbed && !frame;
+  const chosen = layout.tabs.find(({ id }) => id === open) ?? layout.tabs[0]!;
+  const tab = paper ? home : chosen;
   const inMain = tab.main.findIndex(isText);
   const inSide = tab.side.findIndex(isText);
   // Up to the text, then what follows it. The side column comes after the main one, as on a phone.
   const mainEnd = frame || inMain < 0 ? tab.main.length : inMain;
   const sideEnd = frame ? tab.side.length : Math.max(inSide, 0);
-  const mainAbove = column(tab.main.slice(0, mainEnd), parts, "main");
-  const sideAbove = column(tab.side.slice(0, sideEnd), parts, "side");
+  const [main, side] = (["main", "side"] as const).map((column): PartPlace => ({ column, text: tab === home }));
+  const mainAbove = column(tab.main.slice(0, mainEnd), parts, main!);
+  const sideAbove = column(tab.side.slice(0, sideEnd), parts, side!);
+
+  const heading = (one: LayoutTab) => (
+    <h2 className="mt-8 border-b border-neutral-300 pb-1 text-lg font-semibold" data-print-tab>
+      {tabName(layout, one)}
+    </h2>
+  );
+  const at = tabs.indexOf(home);
+  const printed = (some: readonly LayoutTab[]) =>
+    paper &&
+    some.map((one) => (
+      <section key={one.id}>
+        {heading(one)}
+        {column(one.main, parts, { column: "main", text: false })}
+        {column(one.side, parts, { column: "side", text: false })}
+      </section>
+    ));
+  const columns = !frame && !paper && [(tab.side.length || keepSide) && "nt-columns", keepSide && "nt-columns-kept"];
   return (
-    <div className={[className, !frame && tab.side.length && "nt-columns"].filter(Boolean).join(" ") || undefined} data-layout={layout.id}>
+    <div
+      ref={root}
+      id={panel}
+      {...(tabbed && panel ? { role: "tabpanel", "aria-labelledby": `${panel}-${chosen.id}` } : {})}
+      className={[className, ...(columns || [])].filter(Boolean).join(" ") || undefined}
+      data-layout={layout.id}
+    >
+      {printed(tabs.slice(0, at))}
+      {paper && heading(home)}
       {frame
         ? frame(
             <>
               {mainAbove}
               {sideAbove}
             </>,
+            tab === home,
           )
         : mainAbove}
       {!frame && sideAbove}
-      <div className={textClass} hidden={tab !== home} data-text-place>
+      <div className={textClass} hidden={chosen !== home} data-text-place>
         {text}
       </div>
-      {column(tab.main.slice(mainEnd), parts, "main")}
-      {column(tab.side.slice(sideEnd), parts, "side")}
+      {column(tab.main.slice(mainEnd), parts, main!)}
+      {column(tab.side.slice(sideEnd), parts, side!)}
+      {printed(tabs.slice(at + 1))}
+      <TabChange root={root} layout={layout.id} tab={chosen.id} text={chosen === home} onLeaveText={onLeaveText} />
     </div>
   );
 }

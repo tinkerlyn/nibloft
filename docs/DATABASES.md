@@ -212,6 +212,12 @@ locked.
 - **Header.** The icon stands above the title, beside it or not at all, and the cover can be left away. Up to 15 properties
   can stand **under the title**, in the order you choose, with their values to change right there. They stay in their
   section too, and are hidden in both places when a condition isn't met, or when they are empty and shown "when filled".
+- **Tabs.** *Add tab* splits the page into several, for instance "Report", "Work" and "Discussion". Each has a name, a main
+  column and a side column. Drag a tab by its handle or use the arrows to order them; when you delete one, its sections go to the
+  tab next to it. With one tab the page has no row of tabs. A tab that has nothing to show for a row isn't offered there.
+- **What stands on the page.** Besides sections with properties: the links between rows, the text of the page, its comments and the
+  pages that link to it. Choose the tab and the column of each, or take it off the page. The text always stays: it can go to
+  another tab, and has no condition. The comments are in the panel beside the page in any case.
 - **Side column.** Sections, and the links between rows, can stand beside the text: drag a section there or choose the
   column in its settings. In a narrow window and on a phone the side column comes below the main one, and in print after it.
 - **Order and sections.** Drag a property by its handle, or focus the handle and press the arrow keys; on a phone, tap
@@ -223,11 +229,16 @@ locked.
   has no condition itself. If something differs from project to project, give the property the condition. If it differs
   by type, put the properties into a section and give the section the condition.
 - **"More"** is the last section. It holds every property in no section, and new columns.
-- **Links** between rows aren't in the list: they have a section of their own, under the properties or in the side column. A
+- **Links** between rows aren't among the properties: they have a section of their own, on any tab and in either column. A
   condition can still ask about them.
 - Files, notebooks and whiteboards have no header like this: there the properties under the title and the side column stand in
-  the page details. Public pages show the sections one after the other.
+  the page details. With tabs, their content fills the tab with the text, and the other sections of that tab are in the details.
+  Public pages show the sections of all tabs one after the other, without the names of the tabs.
 - The button says how many items a change is for. **Back to standard** removes the arrangement and keeps all values.
+
+The address of a page says which tab is open, so a link you copy opens it. Otherwise the page opens on the tab you last chose
+in that database, in this browser. A link to a comment, a to-do or a place in the text opens the tab with the text. Printing puts
+all tabs on paper, one after the other.
 
 On the page, a line such as "2 hidden properties · show" opens what is hidden, for this visit. When the value that
 decides changes, the page follows at once, also when somebody else changes it. A field that you are editing stays until
@@ -248,8 +259,8 @@ The iPad app shows the pages the same way, also without a connection. There a fo
 all rows of the database, as it does in a browser. **Customise page** is in the menu beside *Properties* there. Touch and
 hold a handle to drag, or tap it to choose the section; with VoiceOver, use the actions *Move up*, *Move down* and *Move
 to…*; with a keyboard, open a property or section and press the arrow keys. Links to other rows aren't in the list there
-either, and stand under "More" on the iPad's page. The iPad shows everything in one column, the sections of the side column
-last. Its *Customise page* keeps the header and the side column as they were set in a browser; it doesn't change them, except that
+either, and stand under "More" on the iPad's page. The iPad shows everything in one column: tab after tab, each under its name,
+the sections of the side column last. Its *Customise page* keeps the header, the tabs and the side column as they were set in a browser; it doesn't change them, except that
 a section moved between those of the main column stands there from then on, and that *Back to standard* removes them.
 
 A change made without a connection shows at once on that iPad, and is sent later. Tables hide the columns with new

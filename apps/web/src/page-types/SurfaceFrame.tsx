@@ -1,7 +1,7 @@
 import { usePageInference } from "../text-inference/usePageInference";
 import { useArrangePage } from "../database/ArrangeItem";
 import { surfacePalette } from "@nibloft/shared";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -23,12 +23,13 @@ import {
   Trash2,
 } from "lucide-react";
 import { atLeast, canEditPageTitle, t, type PageDetail } from "@nibloft/shared";
-import { CommentsPanel } from "../comments/CommentsPanel";
+import { CommentDraftsContext, CommentsPanel, type CommentDrafts } from "../comments/CommentsPanel";
 import { useComments } from "../comments/queries";
 import { Backlinks } from "../components/Backlinks";
 import { FavoriteButton } from "../components/FavoriteButton";
 import { IconPicker } from "../components/IconPicker";
-import { LayoutSlots, STANDARD_SURFACE, type LayoutPart } from "../components/LayoutSlots";
+import { LayoutSlots, surfaceLayout, type LayoutPart } from "../components/LayoutSlots";
+import { PageTabBar, usePageTabs, usePanelId } from "../components/PageTabs";
 import { MoveDialog, PageMenuItem } from "../components/PageMenu";
 import { ShareDialog } from "../components/LateDialogs";
 import { MenuButton } from "../components/SidebarLayout";
@@ -36,7 +37,10 @@ import { SyncStatus } from "../components/SyncStatus";
 import { Button, ErrorText } from "../components/ui";
 import { dbKey } from "../database/hooks";
 import { Popover } from "../database/Popover";
-import { RowProperties } from "../database/RowProperties";
+import { PinnedProperties } from "../database/PinnedProperties";
+import { usePresentation } from "../database/presentation";
+import { useRowPage } from "../database/rowPage";
+import { RowPropertyList, useRowContents } from "../database/RowProperties";
 import { api } from "../lib/api";
 import { useRegisterActions } from "../lib/actions";
 import { useCapabilities } from "../lib/capabilities";
@@ -109,7 +113,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   const [expanded, setExpanded] = useState(defaultExpanded || !!commentTarget);
   const [activeThread, setActiveThread] = useState(commentTarget);
   const detailsId = useId();
-  const [focus, setFocus] = useState(() => pane === "main" && !commentTarget && rememberFocus(page.id));
+  const [wantsFocus, setFocus] = useState(() => pane === "main" && !commentTarget && rememberFocus(page.id));
   const titleInput = useRef<HTMLInputElement>(null);
   const focusButton = useRef<HTMLButtonElement>(null);
   const focusMoved = useRef(false);
@@ -132,6 +136,32 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   const openThreads = (threads.data ?? []).filter((th) => !th.resolvedAt).length;
   const typeLabel = pageTypeLabel(page.pageType);
 
+  // The row is read for the details, and before they are opened only where the database gives its pages tabs.
+  const databaseId = page.kind === "row" ? page.parentId : null;
+  const arrangement = usePresentation(databaseId, page.id);
+  const tabbed = !!arrangement?.layouts.some((layout) => layout.tabs.length > 1);
+  const row = useRowPage(expanded || tabbed ? databaseId : null, page.id, { locked: page.locked, view: page.propertiesView });
+  const layout = useMemo(() => surfaceLayout(row.layout, row.absent.split("\n")), [row.layout, row.absent]);
+  const contents = useRowContents(row, layout, page.locked);
+  const commentsTab = layout.tabs.find(({ main, side }) => [...main, ...side].some(({ kind }) => kind === "comments"));
+  const ready = !databaseId || (arrangement !== undefined && (!tabbed || (row.known && !row.waits)));
+  const frame = useRef<HTMLDivElement>(null);
+  const tabs = usePageTabs({ layout, shows: contents.shows, ready, databaseId, page: frame, commentsTab });
+  const panel = usePanelId();
+  const drafts = useRef<CommentDrafts>(null);
+  drafts.current ??= new Map();
+  /** Whether the body is on the open tab. The other tabs are pages to scroll, without its tools and its focus mode. */
+  const bodyOpen = tabs.tab === tabs.home;
+  const focus = wantsFocus && bodyOpen;
+  const veiled = tabbed && row.waits ? "nt-waits" : "";
+  const commentsOpen = tabs.tab === commentsTab && (expanded || !bodyOpen);
+  const toggleComments = () => {
+    if (commentsTab && tabs.tab !== commentsTab) {
+      tabs.open(commentsTab);
+      setExpanded(true);
+    } else if (bodyOpen) setExpanded(!expanded);
+  };
+
   useEffect(() => {
     if (defaultExpanded) setExpanded(true);
   }, [defaultExpanded]);
@@ -144,6 +174,8 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
       (p) => {
         const next = new URLSearchParams(p);
         next.delete("comment");
+        // The page opened the tab with the comments for it.
+        next.delete("tab");
         return next;
       },
       { replace: true },
@@ -233,6 +265,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   }
 
   const toggleLock = () => save({ locked: !page.locked });
+  const copyLink = () => actions.copyLink(tabs.single ? undefined : tabs.tab.id);
   const print = () => original && openOriginalForPrint(original.url);
 
   async function duplicate() {
@@ -255,8 +288,11 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
     const run = {
       "page:favorite": actions.toggleFavorite,
       "page:share": () => setSharing(true),
-      "page:comments": () => setExpanded(true),
-      "page:copy-link": actions.copyLink,
+      "page:comments": () => {
+        if (commentsTab) tabs.open(commentsTab);
+        setExpanded(true);
+      },
+      "page:copy-link": copyLink,
       "page:print": print,
     };
     return surfacePalette(t, page, { starred: actions.starred, focus, original: !!original }).map((action) => ({
@@ -265,26 +301,20 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
     }));
   });
 
-  const databaseId = page.kind === "row" ? page.parentId : null;
-  const row: LayoutPart | undefined = databaseId
-    ? (sections) => (
+  const properties: LayoutPart | undefined = databaseId
+    ? (sections, { text }) => (
         <div className={detailsColumn}>
-          <RowProperties
-            databaseId={databaseId}
-            rowId={page.id}
-            layout={STANDARD_SURFACE}
-            sections={sections}
-            locked={page.locked}
-            view={page.propertiesView}
-            template={page.template}
-          />
+          {/* Those pinned under a title that this page doesn't have. */}
+          {text && sections[0]!.id === firstOfRow && <PinnedProperties row={row} />}
+          <RowPropertyList row={row} contents={contents} layout={layout} sections={sections} locked={page.locked} template={page.template} />
         </div>
       )
     : undefined;
+  const firstOfRow = tabs.home.main.find(({ kind }) => kind === "properties" || kind === "links")?.id;
 
   const actionClass = "size-8 !p-0";
   const focusLabel = t(focus ? "pageType.exitFocus" : "pageType.enterFocus");
-  const focusControl = pane === "main" && (
+  const focusControl = pane === "main" && bodyOpen && (
     <Button
       ref={focusButton}
       type="button"
@@ -299,7 +329,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   );
 
   return (
-    <div className="@container relative flex h-full min-h-0 flex-col overflow-hidden" data-surface-frame data-surface-focused={focus || undefined}>
+    <div ref={frame} className="@container relative flex h-full min-h-0 flex-col overflow-hidden" data-surface-frame data-surface-focused={focus || undefined}>
       {focus ? (
         // Exactly where the button sits in the page's bar, so that leaving is found where entering was. The bars that
         // come first in focus mode (a Notebook's tools, a reader's) keep this corner free.
@@ -335,18 +365,20 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
           <span className="hidden shrink-0 rounded bg-neutral-100 px-1.5 py-0.5 text-xs text-neutral-600 @min-[390px]:inline dark:bg-neutral-800 dark:text-neutral-300">
             {typeLabel}
           </span>
-          <Button
-            type="button"
-            variant="ghost"
-            className={actionClass}
-            onClick={() => setExpanded(!expanded)}
-            aria-expanded={expanded}
-            aria-controls={detailsId}
-            title={t("pageType.details")}
-            aria-label={t("pageType.details")}
-          >
-            <ChevronRight className={expanded ? "rotate-90" : ""} size={15} />
-          </Button>
+          {bodyOpen && (
+            <Button
+              type="button"
+              variant="ghost"
+              className={actionClass}
+              onClick={() => setExpanded(!expanded)}
+              aria-expanded={expanded}
+              aria-controls={detailsId}
+              title={t("pageType.details")}
+              aria-label={t("pageType.details")}
+            >
+              <ChevronRight className={expanded ? "rotate-90" : ""} size={15} />
+            </Button>
+          )}
           <SyncStatus className="hidden @min-[620px]:flex" />
           {page.locked && (
             <Button
@@ -366,11 +398,11 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
             type="button"
             variant="ghost"
             className={actionClass}
-            onClick={() => setExpanded(!expanded)}
+            onClick={toggleComments}
             title={t("comments.title")}
             aria-label={t("comments.title")}
-            aria-expanded={expanded}
-            aria-controls={detailsId}
+            aria-expanded={commentsOpen}
+            aria-controls={tabs.tab === tabs.home ? detailsId : panel}
             data-comments-toggle
           >
             <MessageSquare size={16} />
@@ -410,35 +442,47 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
           {focusControl}
         </header>
       )}
+      {!focus && <PageTabBar tabs={tabs} panel={panel} className={`shrink-0 px-2 ${veiled}`} />}
       <LayoutSlots
         className="contents"
-        layout={STANDARD_SURFACE}
+        layout={layout}
+        tab={tabs.tab.id}
+        tabs={tabs.tabs}
+        panel={panel}
         parts={{
-          properties: row,
-          links: row,
-          backlinks: () => (
+          properties,
+          links: properties,
+          backlinks: (_, { text }) => (
             <div className={detailsColumn}>
-              <Backlinks pageId={page.id} compact />
+              <Backlinks pageId={page.id} compact empty={!text} />
             </div>
           ),
-          comments: () => (
-            <div className="pt-2">
-              <CommentsPanel
-                inline
-                pageId={page.id}
-                canComment={atLeast(page.role, "commenter")}
-                active={activeThread}
-                onActive={setActiveThread}
-                draft={null}
-                onDraftDone={() => {}}
-                onClose={() => setExpanded(false)}
-              />
-            </div>
+          comments: (_, { text }) => (
+            <CommentDraftsContext.Provider value={drafts.current}>
+              <div className={text ? "pt-2" : detailsColumn} {...row.watch("comments", false)}>
+                <CommentsPanel
+                  inline
+                  pageId={page.id}
+                  canComment={atLeast(page.role, "commenter")}
+                  active={activeThread}
+                  onActive={setActiveThread}
+                  draft={null}
+                  onDraftDone={() => {}}
+                  onClose={() => setExpanded(false)}
+                  onPassage={text ? undefined : (id) => (setActiveThread(id), tabs.openText())}
+                />
+              </div>
+            </CommentDraftsContext.Provider>
           ),
         }}
-        frame={(sections) => (
+        frame={(sections, isHome) => (
           <>
-            {!focus && expanded && (
+            {!isHome && (
+              <div className={`min-h-0 flex-1 overflow-y-auto pb-24 ${veiled}`} tabIndex={-1} data-tab-scroller>
+                {sections}
+              </div>
+            )}
+            {isHome && !focus && expanded && (
               <section
                 id={detailsId}
                 aria-label={t("pageType.details")}
@@ -464,7 +508,12 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
                 {sections}
               </section>
             )}
-            {toolbar}
+            {/* It stays while another tab is open, as the body does. */}
+            {toolbar && (
+              <div className="contents" hidden={!isHome}>
+                {toolbar}
+              </div>
+            )}
             {error != null && (
               <div role="alert" className="shrink-0 px-3 py-1">
                 <ErrorText error={error} />
@@ -472,7 +521,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
             )}
           </>
         )}
-        textClass="min-h-0 min-w-0 flex-1"
+        textClass={`min-h-0 min-w-0 flex-1 ${veiled}`}
         text={children}
       />
 
@@ -482,7 +531,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
         <Popover anchor={menu} onClose={() => setMenu(null)} width={278}>
           <div role="menu" aria-label={t("page.options")} data-page-menu>
             {inference.item}
-            <PageMenuItem icon={<Link2 size={15} />} onClick={() => run(actions.copyLink)}>
+            <PageMenuItem icon={<Link2 size={15} />} onClick={() => run(copyLink)}>
               {t("page.copyLink")}
             </PageMenuItem>
             <PageMenuItem icon={<Star size={15} />} onClick={() => run(actions.toggleFavorite)}>

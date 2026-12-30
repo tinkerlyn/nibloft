@@ -20,8 +20,9 @@ const { pool } = await vi.hoisted(async () => {
   tinyDom();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("location", { origin: "https://nibloft.test", host: "nibloft.test", protocol: "https:", pathname: "/", search: "", hash: "" });
-  return { pool: { opened: 0, closed: 0 } };
+  return { pool: { opened: 0, closed: 0, paper: false } };
 });
+vi.mock("../src/lib/print", async (original) => ({ ...(await original<object>()), usePrinting: () => pool.paper }));
 
 // The connection of the text: the real editor asks for it when it is mounted, and gives it back when it is taken away.
 vi.mock("../src/editor/document-pool", () => ({
@@ -42,12 +43,15 @@ vi.mock("../src/lib/open-resource", async (original) => ({ ...(await original<ob
 vi.mock("../src/lib/visit", () => ({ useVisit() {} }));
 vi.mock("../src/lib/prefetch", () => ({}));
 // The parts, by name.
-vi.mock("../src/database/RowProperties", () => {
+vi.mock("../src/database/RowProperties", async (original) => {
   const RowProperties = ({ sections }: { sections: Kinds }) => <i data-part={sections.map(({ kind }) => kind).join("+")} />;
-  return { RowProperties, RowPropertyList: RowProperties };
+  return { ...(await original<object>()), RowProperties, RowPropertyList: RowProperties };
 });
 vi.mock("../src/components/Backlinks", () => ({ Backlinks: () => <i data-part="backlinks" /> }));
-vi.mock("../src/comments/CommentsPanel", () => ({ CommentsPanel: () => <i data-part="comments" /> }));
+vi.mock("../src/comments/CommentsPanel", async () => ({
+  CommentDraftsContext: (await import("react")).createContext(null),
+  CommentsPanel: () => <i data-part="comments" />,
+}));
 vi.mock("../src/components/PageFrame", async (original) => ({ ...(await original<object>()), PageTrail: () => null }));
 vi.mock("../src/components/IconPicker", () => ({ IconPicker: () => null }));
 vi.mock("../src/components/PageCover", () => ({ PageCover: () => null, AddCoverButton: () => null }));
@@ -60,7 +64,7 @@ let root: Root;
 let shown: TinyNode;
 let client: QueryClient;
 beforeEach(() => {
-  pool.opened = pool.closed = 0;
+  Object.assign(pool, { opened: 0, closed: 0, paper: false });
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, queryFn: () => new Promise(() => {}) } } });
   shown = document.createElement("div") as unknown as TinyNode;
   root = createRoot(shown as unknown as Element);
@@ -185,7 +189,7 @@ it("remembers what was folded in each of two columns with properties", async () 
   expect(JSON.parse(stored)).toEqual({ left: false, right: true });
 });
 
-it("takes the columns of a document from the stored layout, and the standard page where it has no side column", () => {
+it("takes the page of a document from the stored layout, with what one made for properties alone doesn't name", () => {
   const list = (id: string) => ({ ...section(id, "properties"), title: id });
   const stored = (main: PresentationSection[], side: PresentationSection[]) => layout({ id: "t", name: "", main, side });
   const columns = (from: PresentationLayout | null) => {
@@ -193,8 +197,8 @@ it("takes the columns of a document from the stored layout, and the standard pag
     return [tab!.main, tab!.side].map((sections) => sections.map(({ id, kind }) => (kind === "properties" ? id : `(${kind})`)));
   };
   expect(documentLayout(null)).toBe(STANDARD_DOCUMENT);
-  // As version 0.5.0 stored them: the page finds the sections by itself, as before.
-  expect(documentLayout(stored([list("a"), list("b")], []))).toBe(STANDARD_DOCUMENT);
+  // As version 0.5.0 stored them.
+  expect(columns(stored([list("a"), list("b")], []))).toEqual([["a", "b", "(links)", "(text)", "(backlinks)"], []]);
   expect(hasSideColumn(STANDARD_DOCUMENT)).toBe(false);
   expect(columns(stored([list("a")], [list("b")]))).toEqual([["a", "(links)", "(text)", "(backlinks)"], ["b"]]);
   expect(columns(stored([list("a")], [list("b"), section("links")]))).toEqual([
@@ -204,11 +208,11 @@ it("takes the columns of a document from the stored layout, and the standard pag
   // Only the links beside it: what no section lists needs one to stand with.
   expect(columns(stored([], [section("links")]))).toEqual([["properties", "(text)", "(backlinks)"], ["(links)"]]);
   expect(columns(stored([], [list("b")]))).toEqual([["(links)", "(text)", "(backlinks)"], ["b"]]);
-  // Kinds that a document doesn't place yet are left out, and nothing stands twice.
-  expect(columns(stored([section("links"), list("a"), section("files")], [list("b"), section("text")]))).toEqual([
-    ["a", "(links)", "(text)", "(backlinks)"],
-    ["b"],
-  ]);
+  // One that names the text says all of it: what it leaves out isn't on the page.
+  expect(columns(stored([section("text"), list("a")], [section("comments")]))).toEqual([["(text)", "a"], ["(comments)"]]);
+  // Those whose condition doesn't hold for the row, by their ids.
+  const [tab] = documentLayout(stored([list("a"), section("text")], [section("comments"), section("links")]), ["comments"]).tabs;
+  expect(tab!.side.map(({ kind }) => kind)).toEqual(["links"]);
 });
 
 it("makes columns with a class alone: the side one stays after the main one, and the text where it is", async () => {
@@ -227,6 +231,10 @@ it("makes columns with a class alone: the side one stays after the main one, and
   // Details above a body that fills the window have one column.
   await show(side, (sections) => sections);
   expect(classes()).toBe("own");
+  // A tab without a side column, beside one that has it: the main column stays as wide as there.
+  const tabs = layout(tab("a", ["text"]), tab("b", ["properties"], ["links"]));
+  await draw(<LayoutSlots layout={tabs} tab="a" keepSide parts={parts} text="text" className="own" />);
+  expect([classes(), order()]).toEqual(["own nt-columns nt-columns-kept", ["text"]]);
 });
 
 it("mounts the editor once and leaves it connected in one place, whatever the layout around it becomes", async () => {
@@ -256,7 +264,20 @@ it("mounts the editor once and leaves it connected in one place, whatever the la
     expect(order()).toEqual(expected);
     expect([place() === first, first.parentNode === parent, first.moves]).toEqual([true, true, 1]);
   }
-  expect(pool).toEqual({ opened: 1, closed: 0 });
+  // On paper, from the tab without the text: all tabs in their order, each under its name, and the text once.
+  const third = tab("talk", ["comments"]);
+  await show(layout(work, bug, third), "talk");
+  expect(order()).toEqual(["comments", "(text)"]);
+  pool.paper = true;
+  await show(layout(work, bug, third), "talk");
+  // Hidden for React all the same: the print rules of index.css show it.
+  expect(order()).toEqual(["backlinks", "links", "properties", "(text)", "comments", "links", "comments"]);
+  expect(shown.having("data-print-tab").map(({ textContent }) => textContent)).toEqual(["work", "bug", "talk"]);
+  pool.paper = false;
+  await show(layout(work, bug, third), "talk");
+  expect(order()).toEqual(["comments", "(text)"]);
+  expect([place() === first, first.parentNode === parent, first.moves]).toEqual([true, true, 1]);
+  expect(pool).toMatchObject({ opened: 1, closed: 0 });
   await draw(null);
-  expect(pool).toEqual({ opened: 1, closed: 1 });
+  expect(pool).toMatchObject({ opened: 1, closed: 1 });
 });

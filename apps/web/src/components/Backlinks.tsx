@@ -6,14 +6,20 @@ import { t } from "@nibloft/shared";
 import { backlinksQuery } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
 import { PageGlyph } from "../lib/icons";
+import { ReadState } from "../database/ReadState";
 
-/** "Linked from": the pages that link to or mention this one. Hidden when there are none. */
-export function Backlinks({ pageId, compact = false }: { pageId: string; compact?: boolean }) {
+/** "Linked from": the pages that link to or mention this one. Hidden when there are none, unless it has a place of its own (`empty`). */
+export function Backlinks({ pageId, compact = false, empty = false }: { pageId: string; compact?: boolean; empty?: boolean }) {
   const [open, setOpen] = useState(true);
   const links = useQuery(backlinksQuery(pageId));
-  if (!links.data?.length) return null;
+  if (!links.data?.length)
+    return empty ? (
+      <section className="mt-4 text-sm text-neutral-500" data-backlinks aria-busy={links.isPending}>
+        {links.isError ? <ReadState read={links} lost={null} lines={1} /> : <p className={links.isPending ? "invisible" : ""}>{t("backlinks.none")}</p>}
+      </section>
+    ) : null;
   return (
-    <section className={`${compact ? "mt-2" : "mt-12 border-t border-neutral-200 pt-4 dark:border-neutral-800"}`} data-backlinks>
+    <section className={`${compact ? (empty ? "mt-4" : "mt-2") : "mt-12 border-t border-neutral-200 pt-4 dark:border-neutral-800"}`} data-backlinks>
       <button
         onClick={() => setOpen(!open)}
         aria-expanded={open}
