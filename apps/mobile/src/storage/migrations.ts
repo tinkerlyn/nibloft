@@ -41,6 +41,7 @@ import { sectionFoldsMigration } from "../database/presentation/folds";
 import { lastTabMigration } from "../database/presentation/lastTab";
 import { relatedGroupsMigration } from "../database/model/relatedGroupsStore";
 import { rowActivityMigration } from "../database/model/rowActivityStore";
+import { sectionViewsMigration } from "../database/model/sectionViewsStore";
 import type { ReplicaFiles, Row, SqlConnection } from "./driver";
 import { classify, ReplicaError } from "./errors";
 
@@ -136,6 +137,7 @@ export const replicaMigrations: readonly Migration[] = [
   relatedGroupsMigration,
   lastTabMigration,
   rowActivityMigration,
+  sectionViewsMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

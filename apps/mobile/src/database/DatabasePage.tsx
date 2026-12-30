@@ -17,7 +17,7 @@ import { usePageInset } from "../shell/GutterFrame";
 import { nativePageId } from "../sync/native";
 import { AdvancedCellContext } from "./cells/advanced/context";
 import { createReason, orderingNotice, writeReason } from "./cells/core/value";
-import { canOrder } from "./ordering";
+import { canOrder, sortedBy } from "./ordering";
 import { commitDatabaseCell, commitRowMove, createDatabaseRow, optionCreator, type RowMove } from "./writes";
 import { BoardView } from "./board/BoardView";
 import { CalendarView, type CalendarWrite } from "./calendar/CalendarView";
@@ -25,13 +25,14 @@ import { TimelineView } from "./timeline/TimelineView";
 import { useKeyedWindows } from "./windows/useKeyedWindows";
 import { GalleryView } from "./gallery/GalleryView";
 import { ListView } from "./list/ListView";
-import type { DatabaseModel, DatabaseSelection } from "./model";
+import type { DatabaseModel, DatabaseSelection, ViewOptions } from "./model";
 import { canEditProperties, PropertySettings } from "./schema/PropertySettings";
 import { ProjectionAction } from "./ProjectionAction";
 import { CopyNotice } from "./CopyNotice";
 import { DatabaseToolbar } from "./DatabaseToolbar";
 import type { NativeMenuItem } from "../../modules/popover";
 import { newRowChoices, type RowActions } from "./rowActions";
+import { databaseRowHeight } from "./table/columns";
 import { TableView } from "./table/TableView";
 import { useDatabase, useViewport } from "./useDatabase";
 import type { Range } from "./table/window";
@@ -69,7 +70,20 @@ export function DatabasePage(props: DatabasePageProps) {
   return <DatabaseView {...props} selection={selection} model={model} failed={failed} />;
 }
 
-function DatabaseView({
+/** As high as a section's view gets before it is opened in full: 28rem, as on the web. */
+const SECTION_HEIGHT = 448;
+/** What stays free above and below one that is opened in full, so that the page can still be scrolled past it. */
+const SECTION_MARGIN = 128;
+
+/** The view stands in a section on the page of a row: it alone, in a box of limited height, and never set up from there. */
+type InSection = {
+  at: NonNullable<ViewOptions["section"]>;
+  /** Of what the page is scrolled in. */
+  paneHeight: () => Promise<number>;
+  onEditing: () => () => void;
+};
+
+export function DatabaseView({
   identity,
   title,
   online,
@@ -90,10 +104,12 @@ function DatabaseView({
   selection,
   model,
   failed,
+  section,
 }: DatabasePageProps & {
   selection: DatabaseSelection;
   model?: DatabaseModel;
   failed: boolean;
+  section?: InSection;
 }) {
   const { scheme, t } = useAccountPresentation();
   const plugins = usePluginCatalog();
@@ -102,7 +118,7 @@ function DatabaseView({
   const sideInset = inset ? { paddingHorizontal: inset } : undefined;
   const [subFolds, setSubFolds] = useState<ReadonlySet<string>>(() => new Set());
   const [groupFolds, setGroupFolds] = useState<ReadonlyMap<string, boolean>>(() => new Map());
-  const options = useMemo(() => ({ viewId, folded: subFolds, weekStartsOn }), [viewId, subFolds, weekStartsOn]);
+  const options = useMemo(() => ({ viewId, folded: subFolds, weekStartsOn, section: section?.at }), [viewId, subFolds, weekStartsOn, section?.at]);
   const { viewport, snapshot, editorOptions } = useViewport(model, selection, options);
   const { info, layout, rows, range, anchor, ready } = snapshot;
   const isBoard = info?.view?.type === "board";
@@ -124,7 +140,17 @@ function DatabaseView({
     setPanel(undefined);
     setEditedColumn(undefined);
   }, []);
-  const retainDraft = useCallback(() => model?.protectViewing(selection) ?? (() => undefined), [model, selection]);
+  const onEditing = section?.onEditing;
+  const retainDraft = useCallback(() => {
+    const release = model?.protectViewing(selection);
+    const done = onEditing?.();
+    return () => {
+      release?.();
+      done?.();
+    };
+  }, [model, selection, onEditing]);
+  /** Opened in full: as high as the page leaves. */
+  const [full, setFull] = useState<number>();
   const relatedRows = useMemo(() => model && relatedRowsOf(model, selection, online), [model, online, selection]);
   const relatedColumns = useCallback((databaseId: string) => model?.relatedColumns(databaseId, online) ?? Promise.resolve(undefined), [model, online]);
   const latestInfo = useRef(info);
@@ -158,6 +184,7 @@ function DatabaseView({
     };
   }, [model, online, relations, boardId, selection]);
 
+  if (section && (!info || !layout)) return <ProjectionAction key="projection" {...{ model, selection, online }} />;
   if (!info || !layout) {
     return (
       <View style={[styles.empty, sideInset]}>
@@ -275,7 +302,7 @@ function DatabaseView({
     viewport?.setRange(next, anchorIndex);
   }
 
-  const canChangeViews = !!(viewCommands && info.canConfigureViews && model);
+  const canChangeViews = !!(!section && viewCommands && info.canConfigureViews && model);
   const configureView =
     canChangeViews && info.view
       ? async (config: ViewConfig) => {
@@ -296,8 +323,8 @@ function DatabaseView({
       configureView({ columns: viewColumns.map((col) => (col.propertyId === id ? { ...col, hidden } : col)) })
         .catch((error: unknown) => Alert.alert(t(failureKey(error)))),
   } : undefined;
-  const canEditForms = !!(model?.supportsPropertyCommands() && canConfigureForms(selection, info.schema));
-  const canEditColumns = !!model && canEditProperties(model, selection, info);
+  const canEditForms = !!(!section && model?.supportsPropertyCommands() && canConfigureForms(selection, info.schema));
+  const canEditColumns = !section && !!model && canEditProperties(model, selection, info);
   const editColumn = canEditColumns ? (id: string) => {
     setEditedColumn(id);
     setPanel("properties");
@@ -313,19 +340,40 @@ function DatabaseView({
     ].filter(Boolean) satisfies (NativeMenuItem | false | undefined | null)[],
   );
 
+  // A table or list is as high as its rows. The others have none: they fill the box, and scroll in it.
+  const lines = viewType === "table" || viewType === "list" ? layout.count + (viewType === "table" ? 1 : 0) + (sortedBy(info).length ? 1 : 0) : undefined;
+  const needed = lines === undefined ? Infinity : lines * databaseRowHeight(fontScale) + space[1];
+  const openFull = async () => {
+    const pane = await section!.paneHeight();
+    setFull(Math.max(SECTION_HEIGHT, pane - SECTION_MARGIN));
+  };
   return (
-    <View style={[styles.page, { backgroundColor: colors.background[scheme] }]}>
-      <Text
-        accessibilityRole="header"
-        accessibilityLabel={info.schema.database?.title || title}
-        numberOfLines={2}
-        maxFontSizeMultiplier={2}
-        style={[styles.title, styles.titleInset, sideInset, foreground]}
-      >
-        {info.schema.database?.title || title}
-      </Text>
+    <View style={[!section && styles.page, { backgroundColor: colors.background[scheme] }]}>
+      {!section && (
+        <Text
+          accessibilityRole="header"
+          accessibilityLabel={info.schema.database?.title || title}
+          numberOfLines={2}
+          maxFontSizeMultiplier={2}
+          style={[styles.title, styles.titleInset, sideInset, foreground]}
+        >
+          {info.schema.database?.title || title}
+        </Text>
+      )}
       <DatabaseToolbar
-        info={info}
+        info={section ? { views: [], view: info.view } : info}
+        lead={
+          section &&
+          (full !== undefined || needed > SECTION_HEIGHT) && (
+            <PageAction
+              scheme={scheme}
+              label={t(full === undefined ? "view.sectionFull" : "view.sectionLess")}
+              title={t(full === undefined ? "view.sectionFull" : "view.sectionLess")}
+              symbol={full === undefined ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left"}
+              onPress={() => (full === undefined ? void openFull() : setFull(undefined))}
+            />
+          )
+        }
         scale={fontScale}
         selectView={selectView}
         addView={canChangeViews ? () => setPanel("create") : undefined}
@@ -335,7 +383,7 @@ function DatabaseView({
         moreMenu={moreMenu}
         showPanel={(id) => setPanel(id as Panel)}
       />
-      {model && (
+      {model && !section && (
         <PropertySettings {...{ model, selection, info, online, send, visibility, openRow }} column={editedColumn} open={panel === "properties"} onClose={closePanel} />
       )}
       {canEditColumns && panel === "structure" && (
@@ -388,7 +436,7 @@ function DatabaseView({
       {!info.count && !pendingCopies?.length && <Text style={[styles.note, sideInset, secondary]}>{t("view.noRows")}</Text>}
       <ProjectionAction key="projection" {...{ model, selection, online }} silent />
       <AdvancedCellContext.Provider value={{ model, selection, weekStartsOn, online }}>
-        <View style={[styles.views, !isBoard && sideInset]}>
+        <View style={section ? { height: Math.min(full ?? SECTION_HEIGHT, needed) } : [styles.views, !isBoard && sideInset]}>
         {isCalendar ? (
           <CalendarView
             info={info}

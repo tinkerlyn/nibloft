@@ -5,7 +5,7 @@ export {
   PROPERTY_SHOW,
 } from "@nibloft/shared/presentation";
 export type { PresentationDocument, PresentationPreview, PresentationState, PropertyShow, ShowWhen } from "@nibloft/shared/presentation";
-export type { KnownSection, LayoutHeader, PresentationLayout, PresentationSection } from "@nibloft/shared/presentation";
+export type { KnownSection, ViewSection, LayoutHeader, PresentationLayout, PresentationSection } from "@nibloft/shared/presentation";
 export {
   arrangePage,
   completeLayout,

@@ -15,7 +15,7 @@ import { rowPlace } from "../../sync/rowPlace";
 import { linkedRowOf } from "../../reuse/links";
 import { evaluateRows, readEvaluationContext, relatedLabel, relationRef, type Evaluated, type EvaluationContext } from "./evaluate";
 import { readFilterNames } from "./filterRows";
-import { changedFact, hasDateFilter, layoutInputs, ViewLayout, viewColumns, type Fact } from "./layout";
+import { changedFact, hasDateFilter, layoutInputs, namesThisPage, ViewLayout, viewColumns, type Fact } from "./layout";
 import { readLinkGroups } from "./links";
 import { membershipBasis } from "./membership";
 import { membershipTable, readMemberships, type KeptMembership } from "./membershipStore";
@@ -48,7 +48,19 @@ type RowLookup = { id: string; allowCold?: true };
 const notice = (): Notice => ({ rows: new Set(), related: new Set(), reset: false, overlays: false, viewList: false, membership: false, groups: false });
 type RowFact = Fact & { derived: Record<string, CellValue>; marks: Record<string, CellMark>; references: string[]; clock: boolean; /** The rows it blocks wait for it. */ holdsUp: boolean };
 export type ViewWork = { evaluatedRows: number; filterRows: number; windowRows: number };
-export type ViewOptions = { rowPageId?: string; viewId?: string; folded?: ReadonlySet<string>; weekStartsOn?: 0 | 1; fallbackToFirst?: boolean };
+/**
+ * Where a view stands as a section on the page of a row, and in which relation its rows name that page (without: all rows are shown).
+ * `view`: one that isn't among those of the database, because it was made for the section.
+ */
+export type ShownAt = { page: string; within?: string; view?: DatabaseViewInfo };
+export type ViewOptions = {
+  rowPageId?: string;
+  viewId?: string;
+  folded?: ReadonlySet<string>;
+  weekStartsOn?: 0 | 1;
+  fallbackToFirst?: boolean;
+  section?: ShownAt;
+};
 
 const MAX_WINDOW = 250;
 /** As many as the mark of a blocked row names; of more it only says that there are. */
@@ -558,7 +570,8 @@ export class DatabaseView {
   }
 
   private selectedView(views: readonly DatabaseViewInfo[]) {
-    const selected = this.options.viewId && views.find((item) => item.id === this.options.viewId);
+    const { viewId, section } = this.options;
+    const selected = viewId && (views.find((item) => item.id === viewId) ?? (section?.view?.id === viewId ? section.view : undefined));
     return selected || (!this.options.viewId || this.options.fallbackToFirst ? (views[0] ?? null) : undefined);
   }
 
@@ -623,6 +636,7 @@ export class DatabaseView {
       }
       const links = new Map((yield* rowLinks(tx, this.key)).map(({ id, after }) => [id, after]));
       const columns = viewColumns(view, context.schema.properties, this.selection.databaseId);
+      if (this.options.section?.within) columns.add(this.options.section.within);
       state = {
         context,
         view,
@@ -705,8 +719,9 @@ export class DatabaseView {
     }
     if (reset || changes.membership) {
       const [list] = active.view ? yield* readMemberships(tx, this.key, active.view.id) : [];
-      // A list computed from other filters or sorts (a view edit not yet on the server) does not apply.
-      active.membership = list && active.view && list.basis === membershipBasis(active.view) ? list : undefined;
+      // A list computed from other filters or sorts (a view edit not yet on the server) does not apply, nor one for no page.
+      const applies = list && active.view && list.basis === membershipBasis(active.view) && !(this.options.section && namesThisPage(active.view));
+      active.membership = applies ? list : undefined;
     }
     if (rebuild || reset || changes.membership) {
       const list = active.membership?.state === "listed" ? active.membership : undefined;
@@ -761,7 +776,8 @@ export class DatabaseView {
       related: context.related,
       rollupTargets: active.rollupTargets,
       me: this.account,
-      page: this.selection.owner?.pageId,
+      page: this.options.section?.page ?? this.selection.owner?.pageId,
+      within: this.options.section?.within,
       locale: environment.locale,
       timeZone: environment.timeZone,
       weekStartsOn: this.options.weekStartsOn,
@@ -805,6 +821,7 @@ export class DatabaseView {
     return {
       info: {
         schema: context.schema,
+        ...(this.options.section && { shownAt: { page: this.options.section.page, within: this.options.section.within } }),
         view: active.view,
         views: context.views,
         ordering: active.layout.serverOrdered ? "server" : active.layout.disabled ? "disabled" : "local",

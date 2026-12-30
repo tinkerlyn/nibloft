@@ -68,6 +68,7 @@ vi.mock("../../modules/popover", async () => {
 });
 vi.mock("../../src/discussion/DiscussionPanel", async () => ({ DiscussionPanel: (await import("./native-tree")).native("Discussion") }));
 vi.mock("../../src/database/page/BacklinksSection", async () => ({ BacklinksSection: (await import("./native-tree")).native("Backlinks") }));
+vi.mock("../../src/database/page/ViewSection", async () => ({ ViewSection: (await import("./native-tree")).native("ShownView") }));
 vi.mock("../../src/database/page/ItemCover", async () => ({ ItemCover: (await import("./native-tree")).native("Cover") }));
 vi.mock("../../src/database/gallery/GalleryPreview", async () => ({ GalleryIcon: (await import("./native-tree")).native("Icon") }));
 vi.mock("../../src/account/preferences/AccountProvider", async () => {
@@ -516,6 +517,32 @@ it("gives a canvas the page below what is on its tab, and the whole page to the 
   await f.choose("Details");
   expect(f.scroll().props.style).not.toHaveProperty("maxHeight");
   expect(visible.at(-1)).toBe(false);
+});
+
+describe("a view", () => {
+  const shownRows = { rowTypes: [], open: vi.fn(), inspect: vi.fn(), canEdit: () => true };
+  const items = { ...plain("view"), title: "Items", databaseId: "items", viewId: "v", within: "project" };
+
+  it("alone on a tab is offered, and is told which page it is on", async () => {
+    const f = await mount(arrangement([work, tab("items", "Items", [items])]));
+    await f.show("one", { shownRows });
+    expect(f.tabs()).toEqual(["[Work]", "Items"]);
+    expect(f.kinds("ShownView")).toEqual([]);
+    await f.choose("Items");
+    const { props } = f.all().find(({ kind }) => kind === "ShownView")!;
+    expect(props).toMatchObject({ host: selection.databaseId, pageId: "one", section: items, folded: false, waits: false });
+  });
+
+  it("holds a new arrangement back while somebody types in one of its cells", async () => {
+    const f = await mount(arrangement([tab("items", "Items", [items]), work]));
+    await f.show("one", { shownRows });
+    let done = () => {};
+    await act(async () => void (done = f.all().find(({ kind }) => kind === "ShownView")!.props.onEditing()));
+    await f.arrange(arrangement([work, tab("other", "Other", [plain("comments")])]), 2);
+    expect(f.tabs()).toEqual(["[Items]", "Work"]);
+    await act(async () => done());
+    await f.until(() => expect(f.tabs().join()).toContain("Other"));
+  });
 });
 
 describe("the activity", () => {

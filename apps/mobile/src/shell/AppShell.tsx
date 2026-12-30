@@ -137,6 +137,7 @@ import { RetryParentFirst } from "../sync/engine";
 import { storageRetryFailure } from "../policy/member-storage";
 import { createSidebarRow } from "../database/writes";
 import { usePluginCatalog } from "../plugins/usePluginCatalog";
+import type { DatabaseRow } from "../reuse/database";
 import { DatabasePage } from "../database/DatabasePage";
 import { FileInkPage, SurfaceInkPage } from "../ink/pages";
 import { drainInk } from "../ink/sync/runtime";
@@ -272,7 +273,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const [inspector, setInspector] = useState(false);
   const [coverPageId, setCoverPageId] = useState<string>();
   const [iconPageId, setIconPageId] = useState<string>();
-  const [rowInspector, setRowInspector] = useState<{ databaseId: string; rowId: string }>();
+  const [rowInspector, setRowInspector] = useState<{ databaseId: string; rowId: string; /** The page that shows it in a section. */ on?: string }>();
   const [databaseViews, setDatabaseViews] = useSavedViews(account.identity);
   const [databaseFailures, setDatabaseFailures] = useState<ReadonlyMap<string, DatabaseFailure>>(() => new Map());
   const [inspectorTabs, setInspectorTabs] = useState<Record<string, string>>({});
@@ -414,7 +415,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const activeTab = inspectorTabItems?.find(({ id }) => id === inspectorTabs[inspectorType]) ?? inspectorTabItems?.[0];
   const tab = activeTab?.id ?? inspectorTabs[inspectorType];
   const InspectorContent = tabs?.find(({ id }) => id === tab)?.Content;
-  const inspectedRow = selected.type === "page" && rowInspector?.databaseId === selected.id ? rowInspector : undefined;
+  const inspectedRow = selected.type === "page" && (rowInspector?.on ?? rowInspector?.databaseId) === selected.id ? rowInspector : undefined;
   const commands = server?.descriptor.operations.commands?.pages === true;
   const sidebarCommands = server?.descriptor.operations.commands?.sidebar === true;
   const trashSupported = server?.descriptor.operations.catalog?.trash === true && server?.descriptor.operations.catalog?.sidebarExtras === true;
@@ -2051,6 +2052,13 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     go({ type: "page", id, databaseId });
   }
 
+  const duplicatesRows = !!pageEdits && !!operations?.commands?.duplicateRow;
+  function rowDuplicator(databaseId: string, row: DatabaseRow) {
+    const frame = catalog.pages.get(databaseId);
+    if (!frame || !canDuplicateRow(true, frame, row, server?.descriptor.pageTypes.creatable ?? [])) return;
+    return () => duplicateRow(row.id, databaseId, row.title);
+  }
+
   function databaseBody(target: Target, paneId: PaneId) {
     if (target.type !== "page") return;
     const pendingFile = replica.tree.fileCreates?.find((item) => item.pageId === target.id && !item.failure);
@@ -2087,10 +2095,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
             }}
             canEditRow={canEditRow}
             pendingCopies={replica.tree.pendingRowCopies?.filter((copy) => copy.databaseId === id)}
-            duplicateRow={pageEdits && operations?.commands?.duplicateRow ? (row) => {
-              if (!canDuplicateRow(true, frame, row, server?.descriptor.pageTypes.creatable ?? [])) return;
-              return () => duplicateRow(row.id, id, row.title);
-            } : undefined}
+            duplicateRow={duplicatesRows ? (row) => rowDuplicator(id, row) : undefined}
           />
         </View>
       );
@@ -2119,6 +2124,16 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           discovery={replica.engine?.discovery}
           openPage={(id, databaseId) => go({ type: "page", id, databaseId })}
           openComments={() => showInspector("comments")}
+          shownRows={{
+            rowTypes,
+            open: (shown, rowId) => (rowId ? openDatabaseRow(shown, rowId) : go({ type: "page", id: shown })),
+            inspect: (shown, rowId) => {
+              setRowInspector({ databaseId: shown, rowId, on: target.id });
+              showInspector();
+            },
+            canEdit: canEditRow,
+            duplicate: duplicatesRows ? rowDuplicator : undefined,
+          }}
           send={replica.send}
         />
       );

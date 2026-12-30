@@ -17,6 +17,7 @@ import { storedViews } from "../view-config/projection";
 import { boardGroupProperty, boardSubGroupProperty } from "./board";
 import { hasGroupsTable, readRelatedGroups, relatedGroupsTable, type KeptGroups } from "./relatedGroupsStore";
 import { frameBodies, readableProjection } from "./replica";
+import { readSectionViews } from "./sectionViewsStore";
 import { liveTiming } from "./live";
 import { selectionKey } from "./selection";
 import type { DatabaseSelection, DatabaseTransport } from "./types";
@@ -99,7 +100,8 @@ export function axisGroups(
   };
 }
 
-type Need = { viewId: string; prop: DatabaseProperty; basis: string; empty: boolean };
+/** `place`: it was made for a section, and is given out there alone. */
+type Need = { viewId: string; prop: DatabaseProperty; basis: string; empty: boolean; place?: { page: string; section: string } };
 
 /** The boards of a copy that are grouped by the rows of another database, with what the server has as their settings. */
 function* groupsNeeded(tx: ReadTransaction, key: string, databaseId: string): Task<{ needs: Need[]; watermark: string; fence: number } | undefined> {
@@ -108,12 +110,13 @@ function* groupsNeeded(tx: ReadTransaction, key: string, databaseId: string): Ta
   const [schema] = yield* frameBodies(tx, key, ["schema"]);
   if (schema?.type !== "schema") return;
   const views = (yield* storedViews(tx, key)).sort((a, b) => a.position - b.position || (a.id < b.id ? -1 : 1));
-  const needs = views.flatMap((view) =>
+  const made = (yield* readSectionViews(tx, key)).flatMap(({ view, page, section }) => (view ? [{ view, place: { page, section } }] : []));
+  const needs = [...views.map((view) => ({ view, place: undefined })), ...made].flatMap(({ view, place }) =>
     (["groupBy", "subGroupBy"] as const).flatMap((axis) => {
       const prop = boardRelation(view, schema.properties, axis);
       if (!prop?.config.databaseId || prop.config.databaseId === databaseId) return [];
       const chosen = relatedGroupsOf(view, axis);
-      return [{ viewId: view.id, prop, basis: groupsBasis(chosen), empty: chosen !== "used" }];
+      return [{ viewId: view.id, prop, basis: groupsBasis(chosen), empty: chosen !== "used", place }];
     }),
   );
   return { needs, watermark: JSON.stringify(projection.environment.watermark), fence: projection.fence };
@@ -275,7 +278,7 @@ export class RelatedGroupAnswers {
   }
 
   /** As many pages as are shown. None when this board has no answer for this account: it reads only part of the database. */
-  private async ask(selection: DatabaseSelection, { viewId, prop }: Need, pages: number, signal?: AbortSignal) {
+  private async ask(selection: DatabaseSelection, { viewId, prop, place }: Need, pages: number, signal?: AbortSignal) {
     const session = await this.transport.session(signal);
     const rows = new Map<string, FoundRow>();
     let first: MobileDatabaseGroups | undefined;
@@ -283,7 +286,7 @@ export class RelatedGroupAnswers {
     for (let page = 0; page < pages; page++) {
       let answer: MobileDatabaseGroups;
       try {
-        answer = await this.transport.groups!({ databaseId: selection.databaseId, property: prop.id, viewId, ...(next && { cursor: next }) }, session, signal);
+        answer = await this.transport.groups!({ databaseId: selection.databaseId, property: prop.id, viewId, ...place, ...(next && { cursor: next }) }, session, signal);
       } catch (error) {
         const { status } = error instanceof ConnectionError ? error.details : {};
         if (status === 400 || status === 403 || status === 404) return;

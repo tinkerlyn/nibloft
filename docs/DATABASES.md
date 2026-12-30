@@ -148,8 +148,8 @@ fits. For rows that have all of several, add one rule for each to the advanced f
   rows at all, also beside other filters joined by "or".
 - On the iPad, exact filters are made and changed the same way, also offline, and show the same rows. Offline, the iPad
   offers all rows of the linked database if you have opened or downloaded that one; otherwise the rows it already has,
-  and it says so. A row that was chosen once keeps its name there without a connection. The iPad shows no views that lie
-  on a page yet, so "This page" is set on the web for now.
+  and it says so. A row that was chosen once keeps its name there without a connection. The iPad shows a view on
+  the page of an item, also one with "This page", which is set on the web for now.
 
 ## One entry only
 
@@ -282,7 +282,9 @@ locked.
   start. Filters, sorting and columns are set on the page. A new view is changed only there; one of the database's own views is changed in both places,
   and so is that of a layout you made as a copy: take the section out there and add it anew for a view of its own.
   A long view has a limited height; *Open in full* shows all of it. Whoever can't open the database sees nothing of the section, and no tab that holds nothing else.
-  In print, all rows are on paper. Public pages, row templates and, for now, the iPad app don't show such sections.
+  In print, all rows are on paper. Public pages and row templates don't show such sections.
+  The iPad app shows the same rows, also without a connection once the database is on the iPad. Rows are opened, changed, moved and added there; the
+  view's filters, sorting and columns are set in a browser.
 - **Side column.** Sections, and the links between rows, can stand beside the text: drag a section there or choose the
   column in its settings. In a narrow window and on a phone the side column comes below the main one, and in print after it.
 - **Order and sections.** Drag a property by its handle, or focus the handle and press the arrow keys; on a phone, tap

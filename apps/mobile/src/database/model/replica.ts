@@ -32,6 +32,7 @@ import { copyFreshFor, copyStop, noteCopyStopped, noteCopyUpdated, readCopyRow }
 import { forgetMemberships, heldRows, pruneMemberships } from "./membershipStore";
 import { forgetRelatedGroups } from "./relatedGroupsStore";
 import { forgetActivityWithoutRow, forgetRowActivity } from "./rowActivityStore";
+import { forgetSectionViews } from "./sectionViewsStore";
 import { clearDatabaseProjections, clearSelection, framesTable, purgeDatabasePage, receiptTable, revokeDatabaseGrants, suspendSourceAssets, unavailableSelectionKey } from "./purge";
 import { sameCell } from "./overlay";
 import { indexRowKeys } from "./rowKeys";
@@ -740,6 +741,7 @@ function* deleteSelection(tx: WriteTransaction, key: string): Task<void> {
   yield* forgetMemberships(tx, key);
   yield* forgetRelatedGroups(tx, key);
   yield* forgetRowActivity(tx, key);
+  yield* forgetSectionViews(tx, key);
   // The person directory is kept only as long as the database or row it was read for.
   if (selection.rowId) yield* forgetDirectories(tx, selection.rowId, "row");
   else if (!selection.owner) yield* forgetDirectories(tx, selection.databaseId, "database");

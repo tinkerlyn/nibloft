@@ -6,17 +6,21 @@ import {
   mobileDatabaseMembershipQuery,
   mobileDatabasePeopleQuery,
   mobileDatabaseRowsQuery,
+  mobileDatabaseSectionQuery,
   t,
+  type MobileDatabaseSection,
   viewOwnerSchema,
 } from "@nibloft/shared";
 import { z } from "zod";
-import { findRows } from "../../databases.js";
+import { canReadAs, findRows, listProperties, readableGroups } from "../../databases.js";
 import { HttpError, isNotModified, notFound, parseBody } from "../../http.js";
 import { recheckMobileAccess } from "../access.js";
 import { catalogPublicationError } from "../changes/publication.js";
 import type { MobileArea } from "../index.js";
 import { turnNow } from "../../formula-turns.js";
+import { shownInSection } from "../../presentations.js";
 import { groupsAccess, relationGroups } from "../../relation-groups.js";
+import { requireDatabase } from "../../row-creation.js";
 import { databaseMembership } from "./membership.js";
 import { databasePeople } from "./people.js";
 import { selectionAccess } from "./projection.js";
@@ -49,7 +53,7 @@ const query = z
   .refine(({ rowId, pageId, blockId, generation, position }) => !!pageId === !!blockId && !(rowId && pageId) && !!generation === !!position);
 
 export const mobileArea: MobileArea = {
-  describe: () => ({ operations: { database: { projection: true, deltas: true, people: true, membership: true, rowSearch: true, itemKeys: true, groups: true, structure: true, activity: true } } }),
+  describe: () => ({ operations: { database: { projection: true, deltas: true, people: true, membership: true, rowSearch: true, itemKeys: true, groups: true, structure: true, activity: true, sections: true } } }),
   routes: async (app) => {
     const store = createDatabaseStore(app.db, app.config.appSecret);
     const cleanup = setInterval(() => {
@@ -153,7 +157,7 @@ export const mobileArea: MobileArea = {
         },
       },
       async (req, reply) => {
-        const { databaseId, ...input } = parseBody(mobileDatabaseGroupsQuery, req.query);
+        const { databaseId, page, section, ...input } = parseBody(mobileDatabaseGroupsQuery, req.query);
         await grouping.call(app, req, reply);
         const groups = await app.reads.member(
           req,
@@ -161,12 +165,51 @@ export const mobileArea: MobileArea = {
           (access, userId) =>
             app.db.transaction((tx) => {
               recheckMobileAccess(tx, req);
-              return relationGroups(tx, userId, databaseId, access, input);
+              return relationGroups(tx, userId, databaseId, access, input, page && section ? shownInSection(tx, userId, databaseId, { page, section }) : undefined);
             }),
           { without: ["text"] },
         );
         reply.header("cache-control", "private, no-store").header("vary", "authorization");
         return groups;
+      },
+    );
+
+    // The view that a section on the page of a row shows: the browser's GET /api/databases/:id?page=…&section=…, judged the same way,
+    // without the rows, which the device has. It has a limit of its own, so that such a page never holds up the copies.
+    const showing = app.rateLimit({
+      max: 120,
+      timeWindow: "1 minute",
+      keyGenerator: (req) => "section:" + req.mobilePrincipal!.sessionId,
+      errorResponseBuilder: () => new HttpError(429, "too_many_requests", t("error.tooManyRequests")),
+    });
+    app.get(
+      "/v1/database/section",
+      {
+        exposeHeadRoute: false,
+        config: {
+          mobileScopes: [
+            { credentials: "device", methods: ["GET"], kind: "account", target: "self", minimum: "viewer", guests: { method: "GET", route: "/api/databases/:id" } },
+          ],
+        },
+      },
+      async (req, reply) => {
+        const { databaseId, ...place } = parseBody(mobileDatabaseSectionQuery, req.query);
+        await showing.call(app, req, reply);
+        const answer = await app.reads.member(
+          req,
+          (userId) => {
+            requireDatabase(app.db, userId, databaseId, "viewer");
+            return shownInSection(app.db, userId, databaseId, place);
+          },
+          ({ view }, userId): MobileDatabaseSection => {
+            recheckMobileAccess(app.db, req);
+            const views = view ? readableGroups(app.db, databaseId, listProperties(app.db, databaseId), [view], canReadAs(app.db, userId)) : [];
+            return { view: views[0] ?? null };
+          },
+          { without: ["text"] },
+        );
+        reply.header("cache-control", "private, no-store").header("vary", "authorization");
+        return answer;
       },
     );
 

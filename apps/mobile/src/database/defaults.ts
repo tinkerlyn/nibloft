@@ -19,8 +19,11 @@ export function rowDefaults(
   lane?: string,
 ): Pick<RowCreate, "values" | "links" | "pageType"> {
   // A view ordered by the server (or not at all) cannot tell which values keep a new row in it.
-  if (info.ordering !== "local" || !info.view) return {};
-  const { config, type } = info.view;
+  const known = info.ordering === "local" && !!info.view;
+  // In a section a new row names the page all the same: it would not be shown there else.
+  if (!info.view || (!known && !info.shownAt?.within)) return {};
+  const { type } = info.view;
+  const config = known ? info.view.config : {};
   const properties = info.schema.properties;
   const prop = type === "board" ? viewGroupProperty(type, properties, config) : properties.find(({ id }) => id === config.groupBy);
   const at = new Date(info.evaluatedAt);
@@ -28,14 +31,14 @@ export function rowDefaults(
   // As on the web, a card added to a row of columns takes its value when cards can move between those rows.
   const sub = type === "board" && lane !== undefined && takesCards(info, "groupBy", prop) ? boardSubGroupProperty(properties, config) : undefined;
   const groups = [
-    ...(prop && group !== undefined ? [{ prop, key: group }] : []),
-    ...(takesCards(info, "subGroupBy", sub) ? [{ prop: sub, key: lane! }] : []),
+    ...(known && prop && group !== undefined ? [{ prop, key: group }] : []),
+    ...(known && takesCards(info, "subGroupBy", sub) ? [{ prop: sub, key: lane! }] : []),
   ];
   // The groups of a relation are its rows, named by their titles.
   const named = [prop?.type === "relation" ? info.groups : [], sub?.type === "relation" ? info.subGroups : []].flat();
   const related = named.length ? Object.fromEntries(named.map(({ key, label }) => [key, { title: label }])) : undefined;
   const prefill = newRowValues(
-    { properties, rows: [], me: accountId, page: info.schema.linked?.pageId, related, weekStartsOn, timeZone: info.timeZone },
+    { properties, rows: [], me: accountId, page: info.shownAt?.page ?? info.schema.linked?.pageId, within: info.shownAt?.within, related, weekStartsOn, timeZone: info.timeZone },
     config,
     groups,
     now,

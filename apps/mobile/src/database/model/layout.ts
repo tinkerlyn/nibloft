@@ -1,5 +1,6 @@
 import {
   BLOCKED_FILTER_ID,
+  THIS_PAGE,
   blockedInputs,
   calcFunctionsFor,
   computeCalc,
@@ -62,6 +63,9 @@ export function groupingColumns(view: DatabaseViewInfo | null, properties: reado
 }
 
 const viewFilters = (view: DatabaseViewInfo | null) => [...(view?.config.simpleFilters ?? []), ...(view?.config.filters ?? [])];
+
+/** Which rows it shows depends on the page it stands on. */
+export const namesThisPage = (view: DatabaseViewInfo | null) => viewFilters(view).some(({ rowIds }) => rowIds?.includes(THIS_PAGE));
 
 /** The columns that a view's filters read: "is blocked" reads two, also of other rows than the one it is about. */
 const filterColumns = (view: DatabaseViewInfo | null, properties: readonly DatabaseProperty[]): string[] =>
@@ -230,7 +234,9 @@ export class ViewLayout {
       this.pipeline = prepareView(ctx, {}, new Date(at));
       this.keys.clear();
       const listed = new Set(rows);
-      this.order = [...rows.filter((id) => facts.has(id)), ...created.filter((id) => facts.has(id) && !listed.has(id))];
+      // In a section, the list has the rows of all pages.
+      const here = (id: string) => facts.has(id) && (!ctx.within || this.pipeline!.includes(facts.get(id)!.row));
+      this.order = [...rows.filter(here), ...created.filter((id) => here(id) && !listed.has(id))];
       return manual.length;
     }
     if (rebuild) {

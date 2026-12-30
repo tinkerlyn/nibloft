@@ -21,7 +21,7 @@ import { OrderNote } from "../OrderNote";
 import { BlockedMark } from "../links/BlockedMark";
 import { blockedNote } from "../links/kinds";
 import { rowMenu, type RowActions } from "../rowActions";
-import { minimumTitleWidth, tableColumns } from "./columns";
+import { databaseRowHeight, minimumTitleWidth, tableColumns } from "./columns";
 import { DatabaseKeys, type GridKeysHandle } from "./DatabaseKeys";
 import { nextCell, type GridKey, type GridPosition } from "./keyboard";
 import { RecyclingRows } from "./RecyclingRows";
@@ -84,7 +84,7 @@ export function TableView({
   const verticalScroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const keys = useRef<GridKeysHandle>(null);
   const editor = useRef<CellEditorHandle>(null);
-  const rowHeight = Math.max(hitTarget.min, Math.ceil(typography.contentBody.size * scale * (scale >= 1.6 ? 2.35 : 1.45) + space[3]));
+  const rowHeight = databaseRowHeight(scale);
   const columns = useMemo(
     () => tableColumns(info.schema.properties, info.view?.config.columns, width, scale),
     [info.schema.properties, info.view?.config.columns, width, scale],

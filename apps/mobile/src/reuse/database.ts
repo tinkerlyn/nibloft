@@ -141,6 +141,8 @@ export {
   withRowToggled,
   mobileDatabaseRowsSchema,
   mobileDatabaseGroupsSchema,
+  mobileDatabaseSectionSchema,
+  type MobileDatabaseSection,
   type MobileDatabaseGroups,
   type FoundRow,
   type MobileDatabaseRows,

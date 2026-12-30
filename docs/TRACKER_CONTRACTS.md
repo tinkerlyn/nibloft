@@ -496,8 +496,13 @@ columns hidden.
     condition; the web, exports and groups of a relation use it.
   - *Somebody with one project alone* has no role on the database of items, and so gets no section until C28.3. It can build on
     `shownInSection`: page, section and `within` say which rows are meant.
-  - *Not there:* on public pages, on row templates (no row names one), and on the iPad, which skips them and keeps
-    them when it saves (C5.2, C6.4). Its copy of the document too has only those whose database the person can open.
+  - *On the iPad* (C5.2) the rows come from the copy of the shown database, with `ViewContext.within`. A view that isn't among those of the
+    copy was made for the section: `GET /api/mobile/v1/database/section` tells it, with the checks of the web's route and without the
+    rows, and it is kept beside the copy (`database_section_views`), once for all pages. It is asked for when the section comes into
+    sight, when the copy got something new and when a connection is back. After a failure it is asked for up to five more times,
+    never sooner than the server wants (`Retry-After`). Its settings are changed on the web. The iPad's editor
+    lists such sections and keeps them when it saves (C6.4).
+  - *Not there:* on public pages, and on row templates (no row names one).
 - *A `plugin` section* (C5) has a title, the id of a plugin, which of its sections it is (`name`) and the sentence to show without it (`fallback`). It is accepted and kept
   everywhere. Until plugins can show something there (E4), the web shows the title and that sentence, or that it isn't available. "Customise page"
   lists one that is there and doesn't offer to add one.
@@ -557,7 +562,7 @@ columns nor tabs yet (C6.4): it lists the sections of the side column after thos
 section where it stands. What the web set there goes back unchanged with whatever is changed on the iPad. A section moved there takes
 the tab and column of the place it is moved to.
 
-**Filled in by** C3.1 (table, route, frame, command), C3.2 (`properties`, conditions), C6.1 (the page on the iPad), C6.2 (header, tabs, columns, comments and activity there), C6.3 (the editor there), C4.2 (header, side column), C4.3 (tabs,
+**Filled in by** C3.1 (table, route, frame, command), C3.2 (`properties`, conditions), C6.1 (the page on the iPad), C6.2 (header, tabs, columns, comments and activity there), C6.3 (the editor there), C5.2 (views there), C4.2 (header, side column), C4.3 (tabs,
 sections), C5 (several layouts, `view`), C7 (pages outside databases: a space as a second kind of owner).
 
 ## Row keys

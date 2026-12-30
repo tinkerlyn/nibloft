@@ -1,6 +1,6 @@
 import { mobileRowActivitySchema } from "../../reuse/activity";
 import { mobileCommandRevisionSchema } from "../../reuse/contracts";
-import { numberingPreviewSchema, mobileDatabaseGroupsSchema, mobileDatabaseMembershipSchema, mobileDatabaseMembershipTag, mobileDatabasePeopleSchema, mobileDatabaseRowsSchema } from "../../reuse/database";
+import { numberingPreviewSchema, mobileDatabaseGroupsSchema, mobileDatabaseMembershipSchema, mobileDatabaseMembershipTag, mobileDatabasePeopleSchema, mobileDatabaseRowsSchema, mobileDatabaseSectionSchema } from "../../reuse/database";
 import type { PresentationPreview } from "../../reuse/presentation";
 import { presentationRevisionQuery } from "../presentation/command";
 import { viewRevisionQuery } from "../view-config/command";
@@ -87,14 +87,22 @@ export function databaseTransport(connection: ConnectionClient, identity: Accoun
       return mobileDatabaseRowsSchema.parse(response.data);
     },
     supportsGroups: () => operations()?.database?.groups === true,
-    async groups({ databaseId, property, viewId, cursor }, session, signal) {
+    async groups({ databaseId, property, viewId, cursor, page, section }, session, signal) {
       if (!pin || pin.session !== session) throw new ConnectionError("cancelled");
-      const query = new URLSearchParams({ databaseId, property, viewId, ...(cursor && { cursor }) });
+      const query = new URLSearchParams({ databaseId, property, viewId, ...(cursor && { cursor }), ...(page && section && { page, section }) });
       // A hundred rows with their titles, and the ids of all others that a card links to.
       const response = await pin.account.request(mobileApiPrefix + "/database/groups?" + query, { maxResponseBytes: 4 * 1024 * 1024, signal });
       const groups = mobileDatabaseGroupsSchema.safeParse(response.notModified ? undefined : response.data);
       if (!groups.success) throw new ConnectionError("malformed");
       return groups.data;
+    },
+    supportsSections: () => operations()?.database?.sections === true,
+    async section(ask, session, signal) {
+      if (!pin || pin.session !== session) throw new ConnectionError("cancelled");
+      const response = await pin.account.request(mobileApiPrefix + "/database/section?" + new URLSearchParams(ask), { maxResponseBytes: 1024 * 1024, signal });
+      const section = mobileDatabaseSectionSchema.safeParse(response.notModified ? undefined : response.data);
+      if (!section.success) throw new ConnectionError("malformed");
+      return section.data;
     },
     supportsActivity: () => operations()?.database?.activity === true,
     async activity({ rowId, filter, cursor }, session, signal) {

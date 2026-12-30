@@ -33,6 +33,11 @@ export function GutterFrame({ children }: { children: ReactNode }) {
   );
 }
 
+/** For a page's content that shows in the gutter of another page already: it adds none of its own. */
+export function GutterFree({ children }: { children: ReactNode }) {
+  return <InsetContext.Provider value={0}>{children}</InsetContext.Provider>;
+}
+
 /** Applies the gutter to a header or text outside a scroll view. */
 export function GutterInset({ children }: { children: ReactNode }) {
   return <View style={usePageInsetStyle()}>{children}</View>;

@@ -4722,6 +4722,7 @@ export const es: Catalogue = {
   "mobileActivity.asOf": "Estado del {date}. Puede que ya no esté al día.",
   "mobileActivity.failed": "No se pudo cargar la actividad.",
   "mobileActivity.needsConnection": "La actividad aparecerá aquí en cuanto haya conexión.",
+  "mobileView.sectionNeedsConnection": "La vista aparecerá aquí en cuanto haya conexión.",
   "mobileActivity.olderNeedsConnection": "Para ver lo anterior hace falta conexión.",
   "mobileActivity.showComment": "Mostrar el comentario",
   "mobileItem.notHere": "No está en este iPad",

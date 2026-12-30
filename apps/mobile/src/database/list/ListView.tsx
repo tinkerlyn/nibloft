@@ -16,7 +16,7 @@ import { OrderNote } from "../OrderNote";
 import { BlockedMark } from "../links/BlockedMark";
 import { blockedNote } from "../links/kinds";
 import { rowMenu } from "../rowActions";
-import { tableColumns } from "../table/columns";
+import { databaseRowHeight, tableColumns } from "../table/columns";
 import { RecyclingRows } from "../table/RecyclingRows";
 import type { RendererProps } from "../table/TableView";
 import { failureKey } from "../refusals";
@@ -28,7 +28,7 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
   const offset = useRef(0);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const [editing, setEditing] = useState<{ rowId: string; propertyId: string }>();
-  const rowHeight = Math.max(hitTarget.min, Math.ceil(typography.contentBody.size * scale * (scale >= 1.6 ? 2.35 : 1.45) + space[3]));
+  const rowHeight = databaseRowHeight(scale);
   const properties = useMemo(
     () => tableColumns(info.schema.properties, info.view?.config.columns, width, scale).map(({ prop }) => prop),
     [info.schema.properties, info.view?.config.columns, width, scale],

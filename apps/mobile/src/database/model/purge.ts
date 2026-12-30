@@ -8,6 +8,7 @@ import { forgetCopyState } from "./copyState";
 import { forgetMemberships } from "./membershipStore";
 import { forgetRelatedGroups, forgetRelatedPage } from "./relatedGroupsStore";
 import { forgetActivityNaming, forgetRowActivity } from "./rowActivityStore";
+import { forgetSectionViews, forgetSectionViewsOf } from "./sectionViewsStore";
 import type { DatabaseSelection } from "./types";
 
 const selectTable = { table: "database_selections" };
@@ -31,6 +32,7 @@ export function* clearSelection(tx: WriteTransaction, key: string): Task<void> {
   yield* forgetMemberships(tx, key);
   yield* forgetRelatedGroups(tx, key);
   yield* forgetRowActivity(tx, key);
+  yield* forgetSectionViews(tx, key);
   yield* forgetCopyState(tx, key);
   // The selection's person directory goes with its frames (selectionKey: [databaseId, rowId, pageId, blockId]).
   const selection = selectionParts(key);
@@ -70,6 +72,7 @@ export function* clearDatabaseProjections(tx: WriteTransaction, scope?: Database
   yield* forgetMemberships(tx);
   yield* forgetRelatedGroups(tx);
   yield* forgetRowActivity(tx);
+  yield* forgetSectionViews(tx);
   yield* forgetCopyState(tx);
   // A grant reset names no pages: every kept directory may name people the account no longer works with.
   yield* forgetDirectories(tx);
@@ -111,6 +114,7 @@ export function* purgeDatabasePage(tx: WriteTransaction, pageId: string, exceptK
   for (const { key } of matches) if (key !== exceptKey) yield* clearSelection(tx, key);
   yield* forgetRelatedPage(tx, pageId);
   yield* forgetActivityNaming(tx, pageId);
+  yield* forgetSectionViewsOf(tx, pageId);
   const affectsView = `(${definitions} AND (${DB} = ? OR json_extract(command, '$.payload.owner.pageId') = ?))`;
   yield* tx.run({ table: "sync_outbox", key: pageId }, `DELETE FROM sync_outbox WHERE state = 'applied' AND ((${commands} AND (${ROW} = ? OR ${DB} = ?)) OR ${affectsView})`, [pageId, pageId, pageId, pageId]);
   yield* tx.run(
