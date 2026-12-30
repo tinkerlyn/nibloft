@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { tIn, type DatabaseData, type DatabaseProperty } from "@nibloft/shared";
+import { CHANGE_SOURCES, ROW_CHANGE_KINDS } from "@nibloft/shared/row-events";
 import { and, eq, isNull, ne } from "drizzle-orm";
 import {
   attachments,
@@ -24,6 +25,8 @@ import {
 } from "../src/db/schema.js";
 import { storageReservations } from "../src/db/storage-schema.js";
 import { LINK_DEFAULTS, writeContent, type ProseMirrorNode } from "../src/collab.js";
+import { buildApp } from "../src/app.js";
+import { openDb } from "../src/db/index.js";
 import { fileStore, uploadsDir } from "../src/files.js";
 import { NotionClient } from "../src/notion/api.js";
 import { patchPolicy, type PolicyScope } from "../src/policy.js";
@@ -406,6 +409,161 @@ describe("Notion import", () => {
     const tasks = await getDb(after.find((p) => p.title === "Tasks")!.id);
     expect(tasks.rows).toHaveLength(2);
     expect(tasks.properties.filter((p) => p.name === "Price")).toHaveLength(1);
+  });
+
+  it("is one operation of the change record: a line for each new row, later one for each row that changed", async () => {
+    const raw = app.db.$client;
+    const me = await boris.id();
+    const recorded = async (write: () => unknown) => {
+      const since = raw.prepare("SELECT coalesce(max(id), 0) FROM row_changes").pluck().get();
+      await write();
+      return (raw.prepare("SELECT *, hex(operation) AS op FROM row_changes WHERE id > ? ORDER BY id").all(since) as Record<string, any>[]).map((line) => ({
+        ...line,
+        kind: ROW_CHANGE_KINDS[line.kind],
+        source: CHANGE_SOURCES[line.source],
+        cells: JSON.parse(line.cells) as Record<string, unknown[]> | null,
+      })) as unknown as { id: number; op: string; kind: string; source: string; actor_id: string; executor: string; row_id: string; cells: Record<string, unknown[]> | null }[];
+    };
+    const offers: { kind: string; changeId: number; rowId: string; source: string; cells: number }[] = [];
+    app.eventDelivery.register({
+      name: "watcher",
+      label: () => "Watcher",
+      reach: "inside",
+      rows: () => (change) => {
+        offers.push({ kind: change.kind, changeId: change.changeId, rowId: change.rowId, source: change.source, cells: Object.keys(change.after).length });
+        return { decision: null };
+      },
+      deliver: () => undefined,
+    });
+
+    const first = await recorded(() => runImport());
+    const rows = raw.prepare("SELECT id FROM pages WHERE kind = 'row' AND template = 0").pluck().all() as string[];
+    expect(first.map((line) => line.row_id).sort()).toEqual([...rows].sort());
+    expect(new Set(first.map((line) => [line.kind, line.source, line.actor_id, line.executor, line.cells].join()))).toEqual(
+      new Set([["row.created", "import", me, "import", null].join()]),
+    );
+    expect(new Set(first.map((line) => line.op)).size).toBe(1);
+    // A handler is asked once about each, when it has its cells.
+    const paint = getPage("Buy paint").id;
+    expect(offers).toEqual(first.map((line) => ({ kind: "row.created", changeId: line.id, rowId: line.row_id, source: "import", cells: expect.any(Number) })));
+    expect(offers.find((offer) => offer.rowId === paint)!.cells).toBeGreaterThan(3);
+
+    // Changed here: a second import that is asked to refresh puts back what Notion has, the title too, in one line.
+    const tasks = await getDb((await tree()).find((p) => p.title === "Tasks")!.id);
+    const price = prop(tasks, "Price").id;
+    const title = tasks.properties.find((p) => p.type === "title")!.id;
+    const edited = await boris.patch(`/api/databases/${tasks.id}/rows/${paint}`, { values: { [price]: 1, [title]: "Buy varnish" } });
+    expect(edited.statusCode, edited.body).toBe(200);
+    offers.length = 0;
+    const again = await recorded(() => runImport({ refresh: true }));
+    expect(again).toMatchObject([{ kind: "row.changed", source: "import", actor_id: me, executor: "import", row_id: paint }]);
+    expect(again[0]!.cells).toEqual({ [price]: [1, 120, { column: "Price" }], [title]: ["Buy varnish", "Buy paint", { column: expect.any(String) }] });
+    expect(offers).toMatchObject([{ kind: "row.changed", changeId: again[0]!.id }]);
+  });
+
+  describe("events of its new rows", () => {
+    /** Registers a handler that wants everything, and keeps the kinds it is given by row. */
+    function watch(on = app) {
+      const kinds = new Map<string, string[]>();
+      on.eventDelivery.register({
+        name: "watcher",
+        label: () => "Watcher",
+        reach: "inside",
+        rows: () => () => ({ decision: null }),
+        deliver: ({ event: { pageId, kind } }) => void kinds.set(pageId!, [...(kinds.get(pageId!) ?? []), kind]),
+      });
+      return kinds;
+    }
+    /** Runs something while the rows are being filled: all of them are there, and "Call plumber" waits for its links. */
+    function whileFilling(run: () => unknown) {
+      const { propertyItems } = NotionClient.prototype;
+      vi.spyOn(NotionClient.prototype, "propertyItems").mockImplementationOnce(async function (this: NotionClient, ...args) {
+        await run();
+        return propertyItems.apply(this, args);
+      });
+    }
+    const rowIds = (client = app.db.$client) => client.prepare("SELECT id FROM pages WHERE kind = 'row' AND template = 0 ORDER BY id").pluck().all() as string[];
+    const recordOf = (id: string) =>
+      (app.db.$client.prepare("SELECT kind FROM row_changes WHERE row_id = ? ORDER BY id").pluck().all(id) as number[]).map((kind) => ROW_CHANGE_KINDS[kind]);
+
+    it("are also written when it stops with an error, for all rows that are there", async () => {
+      const kinds = watch();
+      whileFilling(() => {
+        throw new Error("Stopped on purpose");
+      });
+      expect((await runImport(undefined, "failed")).job.error).toBe("Stopped on purpose");
+      await app.eventDelivery.idle();
+      expect(rowIds()).toHaveLength(3);
+      expect(kinds).toEqual(new Map(rowIds().map((id) => [id, ["row.created"]])));
+    });
+
+    /** Somebody renames one new row and puts another in the trash while the import fills them. */
+    async function changedMeanwhile() {
+      const kinds = watch();
+      let changed: string[] = [];
+      whileFilling(async () => {
+        changed = [getPage("House").id, getPage("Buy paint").id];
+        expect((await boris.patch(`/api/pages/${changed[0]}`, { title: "Edited by hand" })).statusCode).toBe(200);
+        expect((await boris.delete(`/api/pages/${changed[1]}`)).statusCode).toBe(200);
+      });
+      await runImport();
+      await app.eventDelivery.idle();
+      return changed.map((id) => ({ record: recordOf(id), events: kinds.get(id) ?? [] }));
+    }
+    /** The server is gone while the import fills the rows. What the next one finds, and what is delivered there. */
+    async function stoppedMeanwhile() {
+      const kinds = watch();
+      let left: Buffer | undefined;
+      whileFilling(() => void (left = app.db.$client.serialize()));
+      await runImport();
+      await app.eventDelivery.idle();
+      expect(kinds.size).toBe(3);
+      const dataDir = makeTestTempDir("stopped-import-");
+      fs.writeFileSync(path.join(dataDir, "nibloft.db"), left!);
+      const db = openDb(path.join(dataDir, "nibloft.db"));
+      const next = await buildApp({ db, config: { ...app.config, dataDir } });
+      try {
+        const after = watch(next);
+        await next.ready();
+        await next.eventDelivery.idle();
+        return { rows: rowIds(db.$client), events: after };
+      } finally {
+        await next.close();
+        db.$client.close();
+        removeTestTempDirSync(dataDir);
+      }
+    }
+
+    // Two known faults (docs/TRACKER_CONTRACTS.md, "Known faults of events"). The first test of each pair says that the rest
+    // is right, so that the second fails for the fault alone. Once it is cured, `it.fails` turns red: make it an `it`.
+    it("the record of a new row that somebody changes meanwhile begins with the new row", async () => {
+      for (const { record } of await changedMeanwhile()) {
+        expect(record[0]).toBe("row.created");
+        expect(record.length).toBeGreaterThan(1);
+      }
+    });
+    it.fails("FAULT: and so do its events", async () => {
+      expect((await changedMeanwhile()).map(({ events }) => events[0])).toEqual(["row.created", "row.created"]);
+    });
+
+    it("the next start finds the new rows of an import that the server's end cut off", async () => {
+      expect((await stoppedMeanwhile()).rows).toHaveLength(3);
+    });
+    it.fails("FAULT: and handlers are told of them", async () => {
+      const { rows, events } = await stoppedMeanwhile();
+      expect([...events.keys()].sort()).toEqual(rows);
+    });
+  });
+
+  it("leaves a row the name that somebody gives it while it runs", async () => {
+    await runImport();
+    const paint = getPage("Buy paint").id;
+    // Between the pages and the cells of rows, columns are written: that is the moment.
+    app.db.$client.exec(
+      `CREATE TEMP TRIGGER during_import AFTER UPDATE ON main.database_properties BEGIN UPDATE pages SET title = 'Named by hand' WHERE id = '${paint}'; END`,
+    );
+    await runImport({ refresh: true });
+    expect(getPage("Named by hand").id).toBe(paint);
   });
 
   it("keeps one entry, and says so, in a column that takes one only", async () => {

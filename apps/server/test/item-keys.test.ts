@@ -10,11 +10,13 @@ import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import yauzl from "yauzl";
 import { makeTestTempDir, removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
-import { openDb, type Db } from "../src/db/index.js";
+import { newOperation } from "../src/change-context.js";
+import { openDb, type Db, type DbLike } from "../src/db/index.js";
 import { idCounters, pages } from "../src/db/schema.js";
 import { createFilePage } from "../src/file-pages.js";
 import { fileStore } from "../src/files.js";
 import { settleKeys } from "../src/item-keys.js";
+import { recordChanges } from "../src/row-changes.js";
 import { insertRow } from "../src/row-creation.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
@@ -37,6 +39,8 @@ const column = async (type: string, config = {}, id = db, twoWay = false) =>
   ok(await boris.post(url("/properties", id), { name: `${type} ${randomUUID().slice(0, 4)}`, type, config, twoWay })).property;
 const add = async (body: Record<string, unknown> = {}, id = db) =>
   ok(await boris.post(url("/rows", id), body)).row as { id: string; values: Record<string, unknown> };
+const makeRow = (tx: DbLike, databaseId: string, userId: string) =>
+  recordChanges(tx, newOperation("web", userId), () => insertRow(tx, { id: randomUUID(), databaseId, userId, values: {} }));
 const trash = async (id: string) => ok(await boris.delete(`/api/pages/${id}`));
 const deleteForGood = async (id: string) => {
   await trash(id);
@@ -127,7 +131,7 @@ describe("a number is given out once", () => {
     const userId = await boris.id();
     expect(() =>
       app.db.transaction((tx) => {
-        const { id } = insertRow(tx, { id: randomUUID(), databaseId: db, userId, values: {} });
+        const { id } = makeRow(tx, db, userId);
         expect(tx.select({ props: pages.props }).from(pages).where(eq(pages.id, id)).get()).toEqual({ props: { [ref]: 2 } });
         throw new Error("undone");
       }),
@@ -474,7 +478,7 @@ describe("two connections to one database", () => {
   const insert = (on: Pick<Db, "transaction">, during?: () => void) =>
     on.transaction(
       (tx) => {
-        const { id } = insertRow(tx, { id: randomUUID(), databaseId: db, userId, values: {} });
+        const { id } = makeRow(tx, db, userId);
         during?.();
         return id;
       },
@@ -489,7 +493,7 @@ describe("two connections to one database", () => {
       two.transaction((tx) => {
         tx.select().from(idCounters).all();
         insert(one);
-        insertRow(tx, { id: randomUUID(), databaseId: db, userId, values: {} });
+        makeRow(tx, db, userId);
       }),
     ).toThrow(/locked/);
     insert(two);

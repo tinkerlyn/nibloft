@@ -6,6 +6,7 @@ import { eq } from "drizzle-orm";
 import yauzl from "yauzl";
 import mammoth from "mammoth";
 import { FILE_IMPORT_DETAILS_MAX, t, type CellValue, type FileImportJob, type NotionImportDetail, type PageTitleLookup } from "@nibloft/shared";
+import type { ChangeContext } from "@nibloft/shared/row-events";
 import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages } from "./db/schema.js";
 import { fileStore, holdFiles, type FileStore } from "./files.js";
@@ -21,6 +22,7 @@ import { nextPosition } from "./pages.js";
 import { IMPORT_MAX_COLUMNS, IMPORT_MAX_ROWS, parseCsv, planImport, preparePageInsert } from "./import.js";
 import { passageOf, type Simplified } from "./import-fit.js";
 import { settleKeys } from "./item-keys.js";
+import { recordChanges } from "./row-changes.js";
 import { toMarkdown } from "./markdown.js";
 import { withPageLinks } from "./item-links.js";
 import { checkContent, ContentError, parseMarkdown, splitFrontMatter, titleHeading, type ImportedFile, type MarkdownLinks } from "./markdown-in.js";
@@ -65,6 +67,8 @@ export interface FileImportOptions {
   workspaceId: string;
   parentId: string | null;
   userId: string;
+  /** For the change record: one operation, whatever the files hold. */
+  change: ChangeContext;
   job: FileImportServerJob;
   log?: (message: string, data?: Record<string, unknown>) => void;
   authorize?: (tx: DbLike) => void;
@@ -528,12 +532,14 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
     const upload = o.uploads[0]!;
     assertSurfaceArchiveSize(upload.size);
     const archive = readSurfaceArchive(fs.readFileSync(upload.disk));
-    const page = db.transaction(
-      (tx) => {
-        (o.authorizePortable ?? o.authorize)?.(tx);
-        return importSingleSurface(tx, target, archive);
+    const page = recordChanges(
+      db,
+      o.change,
+      () => {
+        (o.authorizePortable ?? o.authorize)?.(db);
+        return importSingleSurface(db, target, archive);
       },
-      { behavior: "immediate" },
+      { immediate: true },
     );
     job.created.push(page.id);
     report[page.kind === "row" ? "rows" : "pages"]++;
@@ -726,17 +732,19 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
     job.done++;
     createChildren(tx, n);
   };
-  db.transaction(
-    (tx) => {
-      o.authorize?.(tx);
+  recordChanges(
+    db,
+    o.change,
+    () => {
+      o.authorize?.(db);
       if (o.parentId) {
-        const { page } = requirePageRole(tx, o.userId, o.parentId, "editor");
+        const { page } = requirePageRole(db, o.userId, o.parentId, "editor");
         if (page.workspaceId !== o.workspaceId || page.kind !== "page") throw notFound();
         assertMayHaveChildren(page);
       }
-      for (const n of top) create(tx, n, o.parentId);
+      for (const n of top) create(db, n, o.parentId);
     },
-    { behavior: "immediate" },
+    { immediate: true },
   );
 
   // --- 3. Contents, with the links between files resolved -------------------------------------------------

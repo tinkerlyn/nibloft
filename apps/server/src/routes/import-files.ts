@@ -5,6 +5,7 @@ import { pipeline } from "node:stream/promises";
 import type { FastifyPluginAsync } from "fastify";
 import { t, WORKSPACE_ROLES, type FileImportJob, type FileImportStatus } from "@nibloft/shared";
 import { scopeAllows } from "../api-tokens.js";
+import { importing, requestChange } from "../change-context.js";
 import { assertDocumentCreation, assertMayHaveChildren } from "../page-types.js";
 import { HttpError, notFound, requireUser } from "../http.js";
 import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "../permissions.js";
@@ -12,6 +13,7 @@ import { recheckRequest } from "../request-credentials.js";
 import { requestLocale, withLocale } from "../i18n.js";
 import { ImportLimitError, runFileImport, undoFileImport, type FileImportServerJob } from "../import-files.js";
 import { readContent } from "../collab.js";
+import { recordChanges } from "../row-changes.js";
 import { storageLimitReason } from "../storage-quota.js";
 
 import type { DbLike } from "../db/index.js";
@@ -149,6 +151,7 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
       }
       jobs.set(jobKey(workspaceId, user.id), job);
       started = true;
+      const change = importing(requestChange(req));
       // Pages get their default names in the language of the person importing.
       void withLocale(requestLocale(req), () =>
         runFileImport({
@@ -162,6 +165,7 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
           workspaceId,
           parentId,
           userId: user.id,
+          change,
           job,
           authorize: accepted?.authorize ?? ((tx) => recheckRequest(tx, req, () => checkDestination(tx))),
           writeDocument(pageId, doc, append, tx) {
@@ -213,7 +217,7 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
       (tx) => {
         const job = checkJob(tx);
         if (job.status === "running") throw new HttpError(409, "import_running", t("error.importRunning"));
-        const trashed = undoFileImport(tx, job, user.id, mobile);
+        const trashed = recordChanges(tx, requestChange(req), () => undoFileImport(tx, job, user.id, mobile));
         committed = { job, trashed };
         return { job: publicJob({ ...job, undone: true }), trashed: trashed.length };
       },

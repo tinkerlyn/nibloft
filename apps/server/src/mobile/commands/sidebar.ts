@@ -15,6 +15,7 @@ import { effectiveWorkspaceMembers, pages, users } from "../../db/schema.js";
 import { HttpError } from "../../http.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
 import { isTrashed } from "../../permissions.js";
+import { commandChange } from "../../change-context.js";
 import { duplicateRow } from "../../row-duplication.js";
 import {
   addFavorite,
@@ -77,6 +78,7 @@ export async function prepareSidebarCommand(
 ) {
   const { db, collab, config } = req.server;
   const { id } = command.payload;
+  const change = commandChange(actor, command);
   let committing = false;
   function finish(preparation: SidebarPreparation) {
     committing = true;
@@ -88,13 +90,13 @@ export async function prepareSidebarCommand(
       await verifyRestoreFiles(db, config.dataDir, page);
       finish({ type: "page.restore" });
     } else if (command.type === "row.duplicate") {
-      await duplicateRow(db, collab, config.dataDir, actor.userId, command.payload.databaseId, id, {
+      await duplicateRow(db, collab, config.dataDir, change, actor.userId, command.payload.databaseId, id, {
         rootId: command.payload.copyId,
         commitCopy: (write, effects) => finish({ type: "row.duplicate", write, ...effects }),
       });
     } else {
       const page = requireDuplicateSource(db, actor.userId, id);
-      await duplicatePage(db, collab, config.dataDir, page, actor.userId, {
+      await duplicatePage(db, collab, config.dataDir, change, page, actor.userId, {
         rootId: command.payload.copyId,
         commitCopy: (write, effects) => finish({ type: "page.duplicate", write, parentId: page.parentId, ...effects }),
       });

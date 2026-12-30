@@ -12,6 +12,7 @@ import {
   type UseGalleryTemplateInput,
   type UseGalleryTemplateResult,
 } from "@nibloft/shared";
+import { copying, requestChange } from "../change-context.js";
 import { linkChildPage } from "../collab.js";
 import type { DbLike } from "../db/index.js";
 import { pages } from "../db/schema.js";
@@ -27,6 +28,7 @@ import { assertDocumentBody } from "../page-types.js";
 import { nextPosition } from "../pages.js";
 import { CAN_CREATE_ROOT_PAGES, getChain, requirePageRole, requireWorkspaceRole } from "../permissions.js";
 import { requestCredential, resolveCredential } from "../request-credentials.js";
+import { recordChanges } from "../row-changes.js";
 import { copyTree } from "../templates.js";
 import { listPageTemplates } from "./pages.js";
 
@@ -156,7 +158,9 @@ export const galleryRoutes: FastifyPluginAsync = async (app) => {
           const previous = replay(tx);
           if (previous) return previous;
           const workspaceId = destination(tx, req, userId, input);
-          const id = insertBuiltin(tx, builtinTemplate(builtin, locale), { workspaceId, userId, pageId: into, parentId }, applyContent);
+          const id = recordChanges(tx, copying(requestChange(req)), () =>
+            insertBuiltin(tx, builtinTemplate(builtin, locale), { workspaceId, userId, pageId: into, parentId }, applyContent),
+          );
           recordCreation(tx, receipt, id);
           return id;
         },
@@ -182,6 +186,7 @@ export const galleryRoutes: FastifyPluginAsync = async (app) => {
       app.config.dataDir,
       page.id,
       {
+        change: copying(requestChange(req)),
         userId,
         workspaceId,
         parentId: into ?? parentId ?? null,

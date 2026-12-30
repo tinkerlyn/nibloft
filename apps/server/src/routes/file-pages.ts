@@ -10,6 +10,7 @@ import { filePageInput, t, type FilePageInput } from "@nibloft/shared";
 import { recheckMobileAccess } from "../mobile/access.js";
 import { recordVisit } from "../home.js";
 import { audit } from "../audit.js";
+import { requestChange } from "../change-context.js";
 import { linkChildPage } from "../collab.js";
 import { fromAutomation, queueRowCreation } from "../automations.js";
 import { validateFilePagePdf } from "../pdf.js";
@@ -19,6 +20,7 @@ import { HttpError, requireUser } from "../http.js";
 import { creationReceipt, findCreation, getCreationKey, readCreationKey, recordCreation } from "../page-creation.js";
 import { readablePageDetail } from "../page-detail.js";
 import { assertPageTypeCreatable } from "../page-types.js";
+import { recordChanges } from "../row-changes.js";
 import { beginStorageWrite, consumeStorage } from "../storage-quota.js";
 
 const localUuid = z.uuid().regex(/^[a-f0-9-]+$/);
@@ -161,7 +163,8 @@ export const filePageRoutes: FastifyPluginAsync = async (app) => {
             if (localPageId && (reservedPageId(tx, localPageId) || tx.select({ id: pages.id }).from(pages).where(eq(pages.id, localPageId)).get())) {
               throw new HttpError(409, "page_id_unavailable", t("error.surfacePageIdUnavailable"));
             }
-            page = insertFilePage(tx, { ...input, id: localPageId ?? randomUUID(), userId: user.id, title, attachment });
+            const made = { ...input, id: localPageId ?? randomUUID(), userId: user.id, title, attachment };
+            page = recordChanges(tx, requestChange(req), () => insertFilePage(tx, made));
             consumeStorage(tx, { id, workspaceId: page.workspaceId, bytes: size });
           } catch (err) {
             if (err instanceof HttpError && err.statusCode === 400) throw new HttpError(400, "validation", err.message);

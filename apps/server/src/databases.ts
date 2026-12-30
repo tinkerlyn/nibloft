@@ -1365,8 +1365,8 @@ export function listsOfOwnedRows(db: DbLike, properties: DatabaseProperty[]): Da
   return properties.filter((p) => p.type === "relation" && single.has(p.config.twinPropertyId ?? ""));
 }
 
-/** Takes a row out of the relation cell of others, wherever they are: one in the trash may come back. */
-function takeOutOfLists(db: DbLike, databaseId: string, propertyId: string, rowIds: string[], rowId: string) {
+/** Takes rows out of the relation cell of others, wherever those are: one in the trash may come back. */
+function takeOutOfLists(db: DbLike, databaseId: string, propertyId: string, rowIds: string[], gone: ReadonlySet<string>) {
   for (const id of rowIds) {
     const row = db
       .select({ props: pages.props })
@@ -1375,8 +1375,8 @@ function takeOutOfLists(db: DbLike, databaseId: string, propertyId: string, rowI
       .get();
     const props = { ...(row?.props ?? {}) } as Record<string, CellValue>;
     const current = (props[propertyId] as string[] | null | undefined) ?? [];
-    if (!current.includes(rowId)) continue;
-    const next = current.filter((x) => x !== rowId);
+    const next = current.filter((x) => !gone.has(x));
+    if (next.length === current.length) continue;
     if (next.length) props[propertyId] = next;
     else delete props[propertyId];
     db.update(pages).set({ props, updatedAt: new Date() }).where(eq(pages.id, id)).run();
@@ -1411,7 +1411,7 @@ function writeTwin(db: DbLike, prop: DatabaseProperty, rowId: string, before: st
     const r = getRowPage(db, databaseId, id);
     if (!r) {
       // In the trash, and it may come back: it must not list this row then.
-      if (!added.includes(id)) takeOutOfLists(db, databaseId, twin, [id], rowId);
+      if (!added.includes(id)) takeOutOfLists(db, databaseId, twin, [id], new Set([rowId]));
       continue;
     }
     const props = { ...(r.props ?? {}) } as Record<string, CellValue>;
@@ -1424,10 +1424,53 @@ function writeTwin(db: DbLike, prop: DatabaseProperty, rowId: string, before: st
     written.push(id);
     if (adds && takes && own?.databaseId) {
       const former = current.filter((x) => x !== rowId);
-      takeOutOfLists(db, own.databaseId, prop.id, former, id);
+      takeOutOfLists(db, own.databaseId, prop.id, former, new Set([id]));
     }
   }
   settleKeys(db, databaseId, written);
+}
+
+/**
+ * What `syncTwin` does for each of many rows just made in a database, one after the other. Each row on the other side is
+ * written once, with all that link to it: a thousand rows of one project don't write its list a thousand times. Where a row
+ * on the other side belongs to one row only, the last one gets it.
+ */
+export function syncTwinsOfNewRows(db: DbLike, databaseId: string, properties: DatabaseProperty[], rows: { id: string; props: Record<string, CellValue> }[]) {
+  tidying("other_side", () => {
+    for (const prop of properties) {
+      const { databaseId: related, twinPropertyId: twin } = prop.config;
+      if (prop.type !== "relation" || !related || !twin) continue;
+      const linking = new Map<string, string[]>();
+      for (const { id, props } of rows)
+        for (const target of new Set((props[prop.id] as string[] | null | undefined) ?? [])) {
+          const known = linking.get(target);
+          if (known) known.push(id);
+          else linking.set(target, [id]);
+        }
+      if (!linking.size) continue;
+      const chain = getChain(db, related);
+      if (chain[0]?.kind !== "database" || isTrashed(chain)) continue;
+      requirePluginRequestPage(db, related);
+      const takes = listsOfOwnedRows(db, [prop]).length > 0;
+      const written: string[] = [];
+      /** Rows that had one of these, and what each has to give up. */
+      const former = new Map<string, Set<string>>();
+      for (const [target, added] of linking) {
+        const row = getRowPage(db, related, target);
+        if (!row) continue;
+        const current = ((row.props as Record<string, CellValue> | null)?.[twin] as string[] | null | undefined) ?? [];
+        const owner = added.at(-1)!;
+        if (takes) for (const id of [...current, ...added]) if (id !== owner) former.set(id, (former.get(id) ?? new Set()).add(target));
+        db.update(pages)
+          .set({ props: { ...row.props, [twin]: takes ? [owner] : [...current, ...added] }, updatedAt: new Date() })
+          .where(eq(pages.id, target))
+          .run();
+        written.push(target);
+      }
+      for (const [id, targets] of former) takeOutOfLists(db, databaseId, prop.id, [id], targets);
+      settleKeys(db, related, written);
+    }
+  });
 }
 
 /**

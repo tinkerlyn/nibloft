@@ -94,7 +94,7 @@ import {
 import { mobilePageTemplateReceipt, mobileTemplateApplication } from "../mobile/parity/content-admin/templates.js";
 import { expectSharingRole, sharingAudit, sharingLookupAndInviteLimit, sharingReceipt, sharingWrite } from "../mobile/parity/sharing/write.js";
 import { activeTeamRole, grantRestrictedTeam, groupScopeForWorkspace, requireTeamPageShareRecipient } from "../team-workspaces.js";
-import { requestChange } from "../change-context.js";
+import { copying, requestChange } from "../change-context.js";
 import { recordChanges } from "../row-changes.js";
 
 const linksQuery = z.object({
@@ -247,7 +247,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: { id: string } }>("/:id/duplicate", async (req) => {
     const user = requireUser(req);
     const page = requireDuplicateSource(db, user.id, req.params.id, req.body);
-    const id = await duplicatePage(db, app.collab, app.config.dataDir, page, user.id, {
+    const id = await duplicatePage(db, app.collab, app.config.dataDir, copying(requestChange(req)), page, user.id, {
       onFilesCopied: app.extractor.wake,
     });
     const copy = getPageMeta(db, id)!;
@@ -310,7 +310,8 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const current = db.select({ content: pages.contentJson }).from(pages).where(eq(pages.id, page.id)).get();
     if (current?.content) recordSnapshot(db, page.id, { content: current.content as ProseMirrorNode, force: true });
     await writeContent(app.collab, db, page.id, snapshot.content as ProseMirrorNode);
-    finishHistoryRestore(db, page.id, user.id, snapshot, readContent(app.collab, db, page.id));
+    const content = readContent(app.collab, db, page.id);
+    recordChanges(db, requestChange(req), () => finishHistoryRestore(db, page.id, user.id, snapshot, content));
     return { ok: true };
   });
 
@@ -378,7 +379,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     assertPageTypeUnspecified(req.body);
     const plan = checkPageMove(db, user.id, current, input);
     const { page, crossing, ids } = plan;
-    db.transaction((tx) => writePageMove(tx, plan, input));
+    recordChanges(db, requestChange(req), () => writePageMove(db, plan, input));
     // Its link moves from the old parent to the end of the new parent's content.
     if (input.parentId !== page.parentId) {
       if (page.parentId) await unlinkChildPage(app.collab, db, page.parentId, page.id);
@@ -396,7 +397,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const page = db.transaction(
       (tx) => {
         const current = requireTrashablePage(tx, user.id, req.params.id);
-        trashPage(tx, user.id, current.id);
+        recordChanges(tx, requestChange(req), () => trashPage(tx, user.id, current.id));
         return current;
       },
       { behavior: "immediate" },
@@ -415,7 +416,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const page = db.transaction(
       (tx) => {
         const plan = requireRestorablePage(tx, user.id, req.params.id);
-        restorePage(tx, plan);
+        recordChanges(tx, requestChange(req), () => restorePage(tx, plan));
         return plan.page;
       },
       { behavior: "immediate" },
@@ -898,6 +899,7 @@ export async function createPage(req: FastifyRequest, reply: FastifyReply, conte
     let id: string;
     try {
       id = await copyTree(db, app.collab, app.config.dataDir, template.id, {
+        change: copying(requestChange(req)),
         workspaceId: input.workspaceId,
         parentId: input.parentId,
         userId: user.id,
@@ -989,7 +991,15 @@ export async function applyPageTemplate(req: FastifyRequest, reply: FastifyReply
       app.collab,
       app.config.dataDir,
       template.id,
-      { workspaceId: page.workspaceId, parentId: page.id, position: 0, userId: user.id, onFilesCopied: app.extractor.wake, ...mobile?.copyOptions },
+      {
+        change: copying(requestChange(req)),
+        workspaceId: page.workspaceId,
+        parentId: page.id,
+        position: 0,
+        userId: user.id,
+        onFilesCopied: app.extractor.wake,
+        ...mobile?.copyOptions,
+      },
       { pageId: page.id, title: page.title, icon: page.icon, cover: page.cover },
     );
   } catch (error) {

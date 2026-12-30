@@ -28,6 +28,7 @@ import { storageReservations } from "../src/db/storage-schema.js";
 import * as files from "../src/files.js";
 import * as importer from "../src/import-files.js";
 import { scopedRestoreDrill } from "../src/machine/scoped-restore.js";
+import { newOperation } from "../src/change-context.js";
 import { createDemo } from "../src/demo.js";
 import { accountSpace, createStarterSpace } from "../src/own-space.js";
 import { captureScopedBackup, verifyScopedBackup, type ScopedBackupScope } from "../src/scoped-backup.js";
@@ -343,7 +344,7 @@ async function personalFixture() {
   f.db.insert(users).values({ id: other, email: "colleague@example.invalid", passwordHash: "colleague hash sentinel", name: "Colleague sentinel" }).run();
   f.document(f.account, "Home note", { contentJson: { type: "doc", content: [paragraph("Home body")] } });
   const starter = createStarterSpace(f.db, f.owner, "en");
-  await createDemo(f.db, f.dataDir, f.owner);
+  await createDemo(f.db, f.dataDir, f.owner, newOperation("copy", f.owner));
   const shared = randomUUID();
   f.db.insert(workspaces).values({ id: shared, name: "Shared by the account", createdBy: f.owner, kind: "shared" }).run();
   f.db
@@ -674,6 +675,7 @@ it.each(["revocation", "write failure"])("releases only the drill's leases and s
       workspaceId,
       parentId: null,
       userId: f.owner,
+      change: newOperation("import", f.owner),
       limits: { maxFileBytes: 2 ** 20, maxTotalBytes: 2 ** 22, maxEntries: 100 },
       job: {
         id: randomUUID(),

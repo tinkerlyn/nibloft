@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { eq } from "drizzle-orm";
+import { newOperation } from "../change-context.js";
 import { writeInitialContent, type ProseMirrorNode } from "../collab.js";
 import { openDb } from "../db/index.js";
 import { attachments, instanceSettings, pages, users, workspaceMembers, workspaces } from "../db/schema.js";
@@ -150,6 +151,7 @@ export function scopedRestoreDrill(options: ScopedRestoreOptions): (input: Scope
               workspaceId,
               parentId: null,
               userId,
+              change: newOperation("import", userId),
               uploads: [{ disk, name: archive.name, size: archive.bytes }],
               get collab(): never {
                 throw new ScopedRestoreError("import_failed");

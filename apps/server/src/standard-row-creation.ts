@@ -79,6 +79,8 @@ export async function withStandardRowCreation<T>(
   let result!: Commit<T>;
   let createdId: string;
   await copyTree(db, app.collab, app.config.dataDir, template.id, {
+    // A new row, not a copy, for whoever reads the record.
+    change,
     workspaceId: database.workspaceId,
     parentId: databaseId,
     rootId,

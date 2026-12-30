@@ -224,3 +224,6 @@ Newest last. Keep this list up to date with each significant change.
 - 2026-12-30: on the iPad, a change that met a newer one can always be settled: "Replace" and the settings of a view ask again
   with the newer version, and a refused change says why. The names of views are shown whole where there is room, and items to
   link to are listed in the order of the web, also offline.
+- 2026-12-30: the record of changes to rows also has imports, copies, templates, the trash, restored versions and changed
+  columns, with who or what did it. A CSV import that fills a two-way relation, and changing or deleting a column
+  of a large database, take a fraction of the time.

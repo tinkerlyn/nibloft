@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { eq } from "drizzle-orm";
 import { notionImportInput, t, type NotionImportStatus } from "@nibloft/shared";
+import { importing, requestChange } from "../change-context.js";
 import type { DbLike } from "../db/index.js";
 import { notionConnections } from "../db/schema.js";
 import { assertDocumentCreation } from "../page-types.js";
@@ -87,6 +88,7 @@ export const notionRoutes: FastifyPluginAsync = async (app) => {
       startedAt: Date.now(),
     };
     jobs.set(input.workspaceId, job);
+    const change = importing(requestChange(req));
     // Pages get their default names in the language of the person importing.
     void withLocale(requestLocale(req), () =>
       runNotionImport({
@@ -100,6 +102,7 @@ export const notionRoutes: FastifyPluginAsync = async (app) => {
         requireTarget,
         refresh: input.refresh ?? false,
         userId: user.id,
+        change,
         job,
         log: (message, data) => req.log.info({ workspaceId: input.workspaceId, ...data }, message),
       }),

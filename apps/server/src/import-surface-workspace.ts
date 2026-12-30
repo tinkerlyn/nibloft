@@ -18,6 +18,7 @@ import { settleKeys } from "./item-keys.js";
 import { checkContent, ContentError, splitFrontMatter, type ImportedFile, type MarkdownLinks } from "./markdown-in.js";
 import { nextPosition } from "./pages.js";
 import { assertPageTypeCreatable } from "./page-types.js";
+import { recordChanges } from "./row-changes.js";
 import { beginStorageWrites, checkSurfaceStorageGrowth, consumeStorage } from "./storage-quota.js";
 import { insertSurfaceArchive, invalidSurfaceArchive, surfaceImportTarget, unsupportedSurfaceLayout, type ImportedSurface } from "./surface-import.js";
 
@@ -342,8 +343,11 @@ export async function importSurfaceWorkspace(
           }
         }
 
-        return db.transaction(
-          (tx) => {
+        return recordChanges(
+          db,
+          o.change,
+          () => {
+            const tx = db;
             const kind = checkTarget(tx);
             const report = { pages: 0, rows: 0, databases: 0 };
             const targetColumns = portableFileCellTargets(kind === "row" ? listProperties(tx, parentId!) : []);
@@ -399,7 +403,7 @@ export async function importSurfaceWorkspace(
             for (const node of nodes.values()) if (node.doc) writeInitialContent(tx, node.id, node.doc);
             return report;
           },
-          { behavior: "immediate" },
+          { immediate: true },
         );
       } catch (error) {
         await Promise.allSettled(attempted.map((id) => store.remove(id)));

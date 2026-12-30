@@ -4,8 +4,10 @@ import type { DatabaseData, DatabaseProperty } from "@nibloft/shared";
 import { eq, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { newOperation } from "../src/change-context.js";
 import { databaseProperties, pages } from "../src/db/schema.js";
 import { databaseRoles, settleOwnedLists } from "../src/property-meanings.js";
+import { recordChanges } from "../src/row-changes.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -262,7 +264,7 @@ describe("one entry only, whatever writes", () => {
       .set({ props: { [items]: [task] } })
       .where(eq(pages.id, house))
       .run();
-    settleOwnedLists(app.db, tasks);
+    recordChanges(app.db, newOperation("import", borisId), () => settleOwnedLists(app.db, tasks));
     expect(projectOf(task)).toEqual([garden]);
     expect(itemsOf(house)).toEqual([]);
     expectOneProjectEach();

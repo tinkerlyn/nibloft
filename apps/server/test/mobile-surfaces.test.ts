@@ -1,6 +1,7 @@
 import { removeTestTempDir } from "../../../scripts/test-temp.mjs";
 import { randomUUID } from "node:crypto";
 import { MOBILE_CLIENT_ID } from "@nibloft/shared";
+import { CHANGE_SOURCES } from "@nibloft/shared/row-events";
 import { RETENTION_MS } from "../src/surface-store.js";
 import { SURFACE_LIMITS, type SurfaceOperation } from "@nibloft/surface";
 import type { FastifyInstance } from "fastify";
@@ -140,6 +141,9 @@ it("sends a device nothing of the links beside its new row, which the page in th
   const body = { id: randomUUID(), databaseId: database.id, pageType: "whiteboard", title: "Board" };
   const made = json(await post(root + "/rows", body, { ...device, ...createHeaders(randomUUID()) }));
   expect(Object.keys(made).sort()).toEqual(["people", "related", "row"]);
+  expect(app.db.$client.prepare("SELECT source, actor_id FROM row_changes WHERE row_id = ?").all(body.id)).toEqual([
+    { source: CHANGE_SOURCES.indexOf("ipad"), actor_id: await owner.id() },
+  ]);
   expect(json(await owner.get(`/api/databases/${database.id}/rows/${body.id}`)).links).toEqual({ rows: [], editable: true });
 });
 

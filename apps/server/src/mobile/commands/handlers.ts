@@ -18,7 +18,7 @@ import {
 import { eq } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { rowSnapshot } from "../../automations.js";
-import { newOperation } from "../../change-context.js";
+import { commandChange } from "../../change-context.js";
 import { recordChanges } from "../../row-changes.js";
 import { InvalidDatabaseCell } from "../../databases.js";
 import type { DbLike } from "../../db/index.js";
@@ -230,7 +230,7 @@ const handlers: Handlers = {
 
 export function applyCommand(context: CommandContext, command: MobileDeviceCommand, action?: ActionHandler): CommandApplication {
   // In the change record of rows a command is one operation. The steps of a button or an automation have their own (`action`).
-  const recorded = <T>(run: () => T) => recordChanges(context.tx, newOperation("ipad", context.actor.userId, { operationId: command.id }), run);
+  const recorded = <T>(run: () => T) => recordChanges(context.tx, commandChange(context.actor, command), run);
   if (command.type === "inbox.capture") return recorded(() => applyCapture(context, command));
   const handler = handlers[command.type as CoreCommand["type"]] as ((ctx: CommandContext, input: MobileDeviceCommand) => MobileCommandTarget) | undefined;
   if (handler) return { target: recorded(() => handler(context, command)) };

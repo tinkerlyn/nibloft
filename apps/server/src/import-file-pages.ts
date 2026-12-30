@@ -24,6 +24,7 @@ import { HttpError, notFound } from "./http.js";
 import type { FileImportOptions, SourceFile } from "./import-files.js";
 import { hasPdfHeader, PDF_HEADER_WINDOW } from "./pdf.js";
 import { requirePageRole } from "./permissions.js";
+import { recordChanges } from "./row-changes.js";
 import { beginStorageWrites, consumeStorage } from "./storage-quota.js";
 import { isSurfaceArchiveName, SURFACE_ARCHIVE_SUFFIX } from "./surface-export.js";
 import { assertSurfaceArchiveSize, invalidSurfaceArchive, readSurfaceArchive, type ImportedSurface } from "./surface-import.js";
@@ -402,8 +403,11 @@ export async function importFileInterchange(
           }
         }
         // Recheck the live target and flag, then publish the whole batch and its row values in one transaction.
-        return o.db.transaction(
-          (tx) => {
+        return recordChanges(
+          o.db,
+          o.change,
+          () => {
+            const tx = o.db;
             (o.authorizePortable ?? o.authorize)?.(tx);
             const target = destination(o, tx);
             const properties = portableFileCellTargets(target.kind === "row" ? listProperties(tx, target.parentId!) : []);
@@ -414,7 +418,7 @@ export async function importFileInterchange(
             }
             return target.kind;
           },
-          { behavior: "immediate" },
+          { immediate: true },
         );
       } catch (error) {
         await Promise.allSettled(attempted.map((id) => store.remove(id)));
