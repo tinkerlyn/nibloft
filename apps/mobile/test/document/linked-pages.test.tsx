@@ -144,6 +144,13 @@ it("asks the server for nothing but IDs, so that one that is none spoils no othe
   expect(request.mock.calls.map(([path]) => path)).toEqual(["/api/pages/here/links?ids=far"]);
 });
 
+it("shows an item whose status is of a category only a newer server knows", async () => {
+  const status = { ...open, group: "paused" };
+  const data = { pages: [{ id: "far", kind: "row", parentId: "other", title: "Far away" }], unavailable: [], items: { far: { key: "APP-7", status } } };
+  const connection = { forAccount: () => ({ request: vi.fn(async () => ({ status: 200, data })) }) } as unknown as Parameters<typeof linkedPagesOnServer>[0];
+  expect(await linkedPagesOnServer(connection, identity, "here", ["far"])).toEqual(new Map([["far", { title: "Far away", databaseId: "other", item: { key: "APP-7", status } }]]));
+});
+
 it("asks again when the connection returns, and when an answer is old and something changes", async () => {
   const { store, shown, model } = await fixture();
   const failing = vi.fn(async () => Promise.reject(new Error("offline")));

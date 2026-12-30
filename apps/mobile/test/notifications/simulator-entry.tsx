@@ -63,7 +63,7 @@ async function prepareFixture() {
   const profile = {
     issuer: identity.issuer,
     instanceId: identity.instanceId,
-    contractVersion: 3,
+    contractVersion: 4,
     descriptor: {
       operations: { push: config && { registration: true, contractVersion: 1, relayOrigin: config.relayOrigin } },
       pageTypes: { creatable: [] },

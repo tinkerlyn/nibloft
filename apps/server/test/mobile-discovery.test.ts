@@ -105,8 +105,8 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
     const { version, sourceCodeUrl } = (await app.inject("/api/health")).json();
     const { issuer } = (await app.inject(oauthMetadata)).json();
     expect(descriptor).toEqual({
-      contractVersion: 3,
-      minContractVersion: 3,
+      contractVersion: 4,
+      minContractVersion: 4,
       instanceId: expect.stringMatching(/^[a-f0-9]{32}$/),
       issuer,
       oauthMetadataUrl: issuer + oauthMetadata,
@@ -240,7 +240,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
   }
 });
 
-it("keeps private Files uploads and sign-in branding additive within contract 3", async () => {
+it("keeps private Files uploads and sign-in branding additive within contract 4", async () => {
   const app = await makeApp();
   try {
     const admin = await setupAdmin(app);
@@ -249,34 +249,34 @@ it("keeps private Files uploads and sign-in branding additive within contract 3"
     const response = await app.inject(discovery);
     expect(response.statusCode).toBe(200);
     const current = response.json();
-    const range = { contractVersion: 3, minContractVersion: 3 };
+    const range = { contractVersion: 4, minContractVersion: 4 };
     expect(current).toMatchObject({
       ...range,
       branding: { name: "Nibloft", logoUrl: null, ...branding },
       operations: { assets: { ...legacyAssetOperations, fileCellUpload: true }, commands: { rows: true } },
     });
 
-    // An older contract 3 decoder strips the additions and keeps its existing assets and branding.
+    // An older contract 4 decoder strips the additions and keeps its existing assets and branding.
     const legacy = legacyDiscoverySchema.parse(current);
     expect(legacy.branding).toEqual({ name: "Nibloft", logoUrl: null });
     expect(legacy.operations.assets).toEqual(legacyAssetOperations);
     expect(negotiateMobileContract(current, range)).toMatchObject({
       state: "compatible",
-      version: 3,
+      version: 4,
       descriptor: { branding, operations: { assets: { fileCellUpload: true } } },
     });
 
     // The pre-extension descriptor is also the wire shape served to newer clients by an older server.
-    expect(negotiateMobileContract(legacy, range)).toEqual({ state: "compatible", version: 3, descriptor: legacy });
+    expect(negotiateMobileContract(legacy, range)).toEqual({ state: "compatible", version: 4, descriptor: legacy });
     const disabled = { ...legacy, operations: { ...legacy.operations, assets: { ...legacyAssetOperations, fileCellUpload: false } } };
-    expect(negotiateMobileContract(disabled, range)).toEqual({ state: "compatible", version: 3, descriptor: disabled });
+    expect(negotiateMobileContract(disabled, range)).toEqual({ state: "compatible", version: 4, descriptor: disabled });
     const malformed = { ...legacy, operations: { ...legacy.operations, assets: { ...legacyAssetOperations, fileCellUpload: "true" } } };
     expect(negotiateMobileContract(malformed, range)).toEqual({ state: "malformed" });
 
     const invalidMessage = { ...current, branding: { ...current.branding, signInMessage: "Welcome\nStudio" } };
     expect(negotiateMobileContract(invalidMessage, range)).toMatchObject({
       state: "compatible",
-      version: 3,
+      version: 4,
       descriptor: { branding: { name: "Nibloft", logoUrl: null, accentColor: branding.accentColor, signInMessage: undefined } },
     });
   } finally {
@@ -324,24 +324,24 @@ it("accepts a newer range and ignores unknown fields, operations and areas", asy
     const current = (await app.inject(discovery)).json();
     const future = {
       ...current,
-      contractVersion: 4,
+      contractVersion: 5,
       extra: true,
       branding: { ...current.branding, futureIcons: [] },
       operations: { catalog: { snapshot: true, futureOperation: { description: "unknown" } }, futureArea: { futureOperation: true } },
       pageTypes: { ...current.pageTypes, supported: [...current.pageTypes.supported, "future"] },
     };
     const parsed = mobileDiscoverySchema.parse(future);
-    expect(parsed.contractVersion).toBe(4);
-    expect(parsed.minContractVersion).toBe(3);
+    expect(parsed.contractVersion).toBe(5);
+    expect(parsed.minContractVersion).toBe(4);
     expect(parsed.operations).toEqual({ catalog: { snapshot: true } });
     expect(parsed).not.toHaveProperty("extra");
     expect(parsed.branding).toEqual(current.branding);
     expect(parsed.pageTypes.supported).toContain("future");
-    expect(mobileDiscoverySchema.safeParse({ ...future, minContractVersion: 3 }).success).toBe(true);
-    expect(mobileDiscoverySchema.safeParse({ ...future, minContractVersion: 5 }).success).toBe(false);
-    expect(negotiateMobileContract(future, { contractVersion: 3, minContractVersion: 2 })).toEqual({
+    expect(mobileDiscoverySchema.safeParse({ ...future, minContractVersion: 4 }).success).toBe(true);
+    expect(mobileDiscoverySchema.safeParse({ ...future, minContractVersion: 6 }).success).toBe(false);
+    expect(negotiateMobileContract(future, { contractVersion: 4, minContractVersion: 3 })).toEqual({
       state: "compatible",
-      version: 3,
+      version: 4,
       descriptor: parsed,
     });
 

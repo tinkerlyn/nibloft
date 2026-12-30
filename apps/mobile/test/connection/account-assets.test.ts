@@ -28,8 +28,8 @@ const { createNativeConnection } = await import("../../src/connection/runtime");
 const identity = { issuer: "https://nibloft.example", instanceId: "1".repeat(32), userId: "account" };
 const descriptor = {
   ...identity,
-  contractVersion: 3,
-  minContractVersion: 3,
+  contractVersion: 4,
+  minContractVersion: 4,
   version: "1.0.0",
   oauthMetadataUrl: `${identity.issuer}/.well-known/oauth-authorization-server`,
   sourceCodeUrl: "https://code.example/nibloft",
@@ -39,7 +39,7 @@ const descriptor = {
   oauthClient: { clientId: "nibloft-ipad", redirectUris: ["nibloft://oauth/callback"] },
 };
 const catalog: Catalog = {
-  profiles: [{ profile: { ...identity, contractVersion: 3, descriptor }, retired: false }],
+  profiles: [{ profile: { ...identity, contractVersion: 4, descriptor }, retired: false }],
   accounts: [{ identity, status: "active" }],
 };
 const endpoint = "/api/users/account/avatar";
@@ -183,7 +183,7 @@ describe("account assets through the native bridge", () => {
     native.loadCatalog.mockResolvedValue(
       JSON.stringify({
         ...catalog,
-        profiles: [...catalog.profiles, { profile: { issuer, instanceId: nested.instanceId, contractVersion: 3, descriptor: nested }, retired: false }],
+        profiles: [...catalog.profiles, { profile: { issuer, instanceId: nested.instanceId, contractVersion: 4, descriptor: nested }, retired: false }],
       }),
     );
     const connection = createNativeConnection();

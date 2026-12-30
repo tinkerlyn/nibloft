@@ -4,7 +4,7 @@ import type { WorkspaceRole } from "./workspaces.js";
 import type { ViewType } from "./views.js";
 import type { ItemMark, ItemMarks } from "./link-kinds.js";
 import { coverCreditSchema, type CoverCredit } from "./covers.js";
-import { selectOptionSchema } from "./databases.js";
+import { anyStatusGroup, selectOptionSchema } from "./databases.js";
 
 /**
  * Access level on a page, from lowest to highest.
@@ -403,7 +403,7 @@ export interface LinkedPages {
 export const linkedPagesSchema = z.object({
   pages: z.array(z.object({ id: z.string(), kind: z.string(), parentId: z.string().nullable(), title: z.string() })),
   unavailable: z.array(z.string()),
-  items: z.record(z.string(), z.object({ key: z.string().min(1), status: selectOptionSchema.optional() })),
+  items: z.record(z.string(), z.object({ key: z.string().min(1), status: selectOptionSchema.extend({ group: anyStatusGroup }).optional() })),
 });
 
 /** At most so many ids or keys in one request: `GET /api/pages/:id/links?ids=` and `GET /api/items/by-keys?keys=`. */

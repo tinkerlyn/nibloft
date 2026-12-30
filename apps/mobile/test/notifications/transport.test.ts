@@ -56,11 +56,11 @@ async function session() {
   const identity = { issuer, instanceId: messages.intent.instanceId, userId: "owner" };
   const profile = {
     ...identity,
-    contractVersion: 3,
+    contractVersion: 4,
     descriptor: {
       ...identity,
-      contractVersion: 3,
-      minContractVersion: 3,
+      contractVersion: 4,
+      minContractVersion: 4,
       version: "test",
       sourceCodeUrl: "https://example.test/source",
       oauthMetadataUrl: issuer + "/.well-known/oauth-authorization-server",

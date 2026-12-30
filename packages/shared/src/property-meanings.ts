@@ -16,8 +16,12 @@ export type StatusCategory = (typeof STATUS_CATEGORIES)[number];
 /** The colour of an option nobody chose one for, and of the category itself where rows are grouped by it. */
 export const CATEGORY_COLORS = { backlog: "gray", todo: "gray", in_progress: "blue", done: "green", cancelled: "brown" } as const satisfies Record<StatusCategory, OptionColor>;
 
-/** Category of a status option (options without one count as "to do"). Here, as `views.ts` needs it before `databases.ts`. */
-export const statusGroupOf = (o: Pick<SelectOption, "group"> | undefined): StatusGroup => o?.group ?? "todo";
+/**
+ * Category of a status option. One without a category counts as "to do", and so does one whose category only a newer version
+ * knows: it is shown there and keeps its own, as a list made without it would delete it. Here, as `views.ts` needs it before
+ * `databases.ts`.
+ */
+export const statusGroupOf = (o: Pick<SelectOption, "group"> | undefined): StatusGroup => STATUS_CATEGORIES.find((category) => category === o?.group) ?? "todo";
 
 /** The categories of an item nobody has to do anything about any more. Only "done" counts as done: see `rowState`. */
 export const CLOSED_CATEGORIES = ["done", "cancelled"] as const satisfies readonly StatusCategory[];

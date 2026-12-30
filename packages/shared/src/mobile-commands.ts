@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { preservingButtonUpdateInput } from "./button-form-config.js";
 import {
+  anyStatusGroup,
   createPropertyInput,
   createRowInput,
   createViewInput,
@@ -115,8 +116,13 @@ const buttonUpdateConfig = z
     }
     return config as PropertyConfig;
   });
+/**
+ * An option with a category the device doesn't know, because the server is newer: sent back as it came. The server takes one
+ * it doesn't know itself only from an option that has it already.
+ */
+const anyGroup = { group: anyStatusGroup };
 /** An option the device got without its name, sent back in its place: the name and colour stay as stored. */
-const keptOption = selectOptionSchema.pick({ id: true, group: true }).strict();
+const keptOption = selectOptionSchema.pick({ id: true }).extend(anyGroup).strict();
 const propertyUpdateConfig = z
   .unknown()
   .superRefine((config, ctx) => {
@@ -124,7 +130,7 @@ const propertyUpdateConfig = z
       ctx.addIssue({ code: "custom", message: t("error.buttonSettingsInvalid") });
     }
   })
-  .pipe(z.union([buttonUpdateConfig, updatePropertyInput.shape.config.unwrap().extend({ options: z.array(z.union([optionInput, keptOption])).max(500).optional() })]));
+  .pipe(z.union([buttonUpdateConfig, updatePropertyInput.shape.config.unwrap().extend({ options: z.array(z.union([optionInput.extend(anyGroup), keptOption])).max(500).optional() })]));
 
 // Checked by the server's handler with the document's own schema: a wrong one is refused alone, not with its batch, and
 // the web app, which loads this file at its start, does without that schema.

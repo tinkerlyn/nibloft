@@ -80,7 +80,7 @@ async function prepare() {
   const profile = {
     issuer,
     instanceId,
-    contractVersion: 3,
+    contractVersion: 4,
     descriptor: { operations: { personal: { reminders: true, notifications: true } }, pageTypes: { creatable: [] }, version: "Simulator" },
   } as unknown as ServerProfile;
   const snapshot: ConnectionSnapshot = {

@@ -60,7 +60,6 @@ export type OptionColor = (typeof OPTION_COLORS)[number];
 export const STATUS_GROUPS = STATUS_CATEGORIES;
 export type StatusGroup = StatusCategory;
 
-
 export const selectOptionSchema = z.object({
   id: z.string().min(1).max(64),
   name: z.string().trim().min(1).max(100),
@@ -72,6 +71,9 @@ export const selectOptionSchema = z.object({
 });
 export type SelectOption = z.infer<typeof selectOptionSchema>;
 
+/** The category of an option for a reader that may be older than whoever sends it, as an iPad app is. `statusGroupOf` reads it. */
+export const anyStatusGroup = z.custom<StatusGroup>((group) => typeof group === "string" && group.length > 0 && group.length <= 64).optional();
+
 /** Types whose cells hold one option id. */
 export const SINGLE_OPTION_TYPES: readonly PropertyType[] = ["select", "status"];
 /** Types whose settings hold a list of options. */
@@ -81,11 +83,12 @@ export const isSingleOption = (type: PropertyType) => SINGLE_OPTION_TYPES.includ
 
 /**
  * Options as stored for a column type: a status column's options all have a category and are
- * sorted by category (keeping their order inside each one); other columns' have none.
+ * sorted by category (keeping their order inside each one); other columns' have none. A category this version doesn't know
+ * stays as it is.
  */
 export function normalizeOptions(type: PropertyType, options: SelectOption[]): SelectOption[] {
   if (type !== "status") return options.map(({ group: _g, ...o }) => o);
-  return STATUS_GROUPS.flatMap((g) => options.filter((o) => statusGroupOf(o) === g).map((o) => ({ ...o, group: g })));
+  return STATUS_GROUPS.flatMap((g) => options.filter((o) => statusGroupOf(o) === g).map((o) => ({ ...o, group: o.group ?? g })));
 }
 
 /** Address a phone number calls (tel:), or null when it has no digit. */

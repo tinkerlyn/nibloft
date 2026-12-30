@@ -394,10 +394,10 @@ it("preserves device identity with a cookie and rejects expired or revoked devic
 it("tells an app of the contract before this one to update, and keeps its session routes usable", async () => {
   const response = await anon.get("/api/mobile/discovery");
   expect(response.statusCode).toBe(200);
-  expect(negotiateMobileContract(response.json(), { contractVersion: 2, minContractVersion: 1 })).toEqual({ state: "update_app" });
-  expect(negotiateMobileContract(response.json(), { contractVersion: 3, minContractVersion: 3 })).toMatchObject({
+  expect(negotiateMobileContract(response.json(), { contractVersion: 3, minContractVersion: 3 })).toEqual({ state: "update_app" });
+  expect(negotiateMobileContract(response.json(), { contractVersion: 4, minContractVersion: 4 })).toMatchObject({
     state: "compatible",
-    version: 3,
+    version: 4,
     descriptor: { operations: { access: { scopedRequests: true }, sessions: { signIn: true, refresh: true, revoke: true } } },
   });
   const { access_token } = await signInDevice(anon, alice, { appVersion: "0.1.0" });

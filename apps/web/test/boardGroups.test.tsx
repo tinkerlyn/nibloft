@@ -214,6 +214,12 @@ it("a board by the categories of a status has a column for each that has options
     ["$cancelled", ["C"]],
     ["", []],
   ]);
+  // The column says the category only, so each card says its status; a column of one option says it for them.
+  const said = (key: string) => elements(cardsIn(column(key))[0]!.props.children).flatMap(({ props }) => (props.prop ? [props.prop.id] : []));
+  expect(said("$todo")).toEqual(["state"]);
+  config = { groupBy: "state" };
+  expect(said("next")).toEqual([]);
+  config = { groupBy: "state", groupCategories: true };
   expect(add("$done")!.props.prefill()).toMatchObject({ values: { state: "shipped" } });
   expect(drag("A", ["$todo"], ["$done"])).toBe(true);
   expect(updateCell).toHaveBeenCalledWith({ rowId: "A", values: { state: "shipped" }, place: { after: "B" } });

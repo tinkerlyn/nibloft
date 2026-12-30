@@ -114,6 +114,62 @@ it("an iPad that changes one option leaves all five categories and every item as
   for (const [id, row] of Object.entries(rows)) expect(after.find((one) => one.id === row).values[w.status]).toBe(id);
 }, 60_000);
 
+it("an option of a category this app doesn't know keeps it, whatever is done to the options here", async () => {
+  // As with a server that is newer than the app: "paused" stands for its sixth category.
+  const w = await setup();
+  const rows = {};
+  for (const { id } of OPTIONS) rows[id] = await w.add(id, { [w.status]: id });
+  const sql = w.instance.app.db.$client;
+  const config = JSON.parse(sql.prepare("SELECT config FROM database_properties WHERE id = ?").pluck().get(w.status));
+  config.options.find(({ id }) => id === "next").group = "paused";
+  sql.prepare("UPDATE database_properties SET config = ? WHERE id = ?").run(JSON.stringify(config), w.status);
+  await w.start();
+  const known = async () => (await w.column()).config.options;
+  // Shown where options without a category are, in the editor and to choose from.
+  expect(ids(optionGroups(true, await known()).find(({ group }) => group === "todo").options)).toEqual(["open", "next"]);
+  expect(ids(optionContent(await w.column(), [], "light", t, false).sections.find(({ title }) => title === "To do").items)).toEqual(["open", "next"]);
+
+  const change = (id, patch) => (list) => list.map((one) => (one.id === id ? { ...one, ...patch } : one));
+  const commands = {
+    add: (list) => [...list, newOption("Later", list, "aaaaaaaa-0000", "todo")],
+    rename: change("open", { name: "Ready" }),
+    colour: change("open", { color: "pink" }),
+    category: change("open", { group: "in_progress" }),
+    "category back": change("open", { group: "todo" }),
+    "order of another": (list) => movedOption(true, list, "open", 1) ?? movedOption(true, list, "open", -1),
+    "its own order": (list) => movedOption(true, list, "next", 1) ?? movedOption(true, list, "next", -1),
+    "its own name and colour": change("next", { name: "Waiting", color: "red" }),
+    "delete another": (list) => list.filter(({ id }) => id !== "dropped"),
+  };
+  for (const [name, edit] of Object.entries(commands)) {
+    const before = await known();
+    const wanted = edit(before);
+    expect(wanted, name).toBeDefined();
+    expect(ids(wanted), name).toContain("next");
+    await w.edit(() => wanted);
+    await w.online();
+    const stored = await w.stored();
+    expect(new Set(ids(stored)), name).toEqual(new Set(ids(wanted)));
+    expect(stored.find(({ id }) => id === "next").group, name).toBe("paused");
+    expect(stored, name).toEqual(await known());
+  }
+  // And all of them at once, waiting for the connection.
+  w.instance.setOffline(true);
+  for (const [name, edit] of [["add", (list) => [...list, newOption("Someday", list, "bbbbbbbb-0000", "backlog")]], ["order", (list) => movedOption(true, list, "next", 1) ?? movedOption(true, list, "next", -1)], ["rename", change("doing", { name: "Now" })]])
+    expect(await w.edit(edit), name).toBeDefined();
+  await w.online();
+  const stored = await w.stored();
+  expect(stored.find(({ id }) => id === "next")).toEqual({ id: "next", name: "Waiting", color: "red", group: "paused" });
+  expect(ids(stored)).toEqual(expect.arrayContaining(["bbbbbbbb", "aaaaaaaa", "doing"]));
+  const { rows: after } = await w.web();
+  for (const [id, row] of Object.entries(rows)) expect(after.find((one) => one.id === row).values[w.status], id).toBe(id === "dropped" ? null : id);
+
+  // It is moved to a category of this app, or deleted, only when somebody asks for that.
+  await w.edit(change("next", { group: "done" }));
+  await w.online();
+  expect((await w.stored()).find(({ id }) => id === "next").group).toBe("done");
+}, 60_000);
+
 it("a cancelled item holds nobody up and isn't in the progress, also without a connection", async () => {
   const w = await setup();
   const top = await w.add("Top");
@@ -184,4 +240,12 @@ it("a view by category that is filtered on “not closed” shows what the brows
   await w.online();
   expect(await board()).toEqual(left);
   expect(await web()).toEqual(left);
+  // A view that is open follows when only the way of grouping changes.
+  await w.using(async (view) => {
+    const keys = async () => (await view.read(0, 0)).info.groups.map(({ key }) => key);
+    expect(await keys()).toEqual(expected.map(([key]) => key));
+    await w.setView({ config: { groupBy: w.status, filters: config.filters } });
+    await w.online();
+    expect(await keys()).toEqual([...ids(OPTIONS), ""]);
+  });
 }, 60_000);

@@ -246,6 +246,9 @@ it("shows the key and the status of a linked item as they are now, and neither o
   // Another status changes no word of the label, and is shown all the same.
   labels("Fix login", { id: "d", name: "Done", color: "green", group: "done" });
   expect(link()).toMatchObject({ label: "WEB-12 Fix login", item: { status: { name: "Done", group: "done" } } });
+  // The native view knows five categories: one that only a newer server knows is shown as "to do".
+  labels("Fix login", { id: "p", name: "Paused", color: "gray", group: "paused" as "todo" });
+  expect(link()).toMatchObject({ item: { status: { name: "Paused", group: "todo" } } });
   labels(null);
   expect(link()).toEqual({ ...page, label: "🔒 Page not found" });
   labels(false);

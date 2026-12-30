@@ -274,6 +274,10 @@ it("counts sub-items that are done, and leaves cancelled ones out", async () => 
   put("d", "Four", { parent: ["me"] });
   await visit("me");
   expect(Object.keys(groups())).toEqual(["Sub-items 2 of 3 done"]);
+  const line = (id: string) => must(items, having("data-linked", id), id).children;
+  const struck = (id: string) => findAll(line(id), (el) => /line-through/.test(el.props.className ?? "")).map(text);
+  expect([struck("a"), struck("c"), struck("d")]).toEqual([["One"], ["Three"], []]);
+  expect(["a", "c", "d"].map((id) => must(line(id), having("role", "img"), "mark").props["aria-label"])).toEqual(["Done", "Cancelled", "Not done"]);
   // With nothing but cancelled ones there is no share to tell: how many there are.
   put("e", "Five", { parent: ["other"], status: "dropped" });
   await visit("other");

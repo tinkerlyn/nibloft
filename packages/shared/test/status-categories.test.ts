@@ -65,6 +65,21 @@ test("options follow the five categories, and every one of them is kept", () => 
   );
 });
 
+test("an option of a category this version doesn't know counts as one without a category, and keeps its own", () => {
+  const paused = "paused" as StatusGroup;
+  const newer = column("status", "status", { options: [option("resting", paused), ...status.config.options!] });
+  const order = ["later", "resting", "plain", "doing", "shipped", "merged", "dropped"];
+  assert.deepEqual(ids(orderedOptions(newer)), order);
+  const kept = normalizeOptions("status", newer.config.options!);
+  assert.deepEqual(ids(kept), order);
+  assert.equal(kept.find(({ id }) => id === "resting")!.group, paused);
+  assert.deepEqual(normalizeOptions("status", kept), kept);
+  const resting = row("resting", "resting");
+  const one = context([resting], [newer]);
+  assert.equal(rowClosed([newer], resting), false);
+  assert.deepEqual(ids(applyView(one, { filters: [on("is", "todo")] })), ["resting"]);
+});
+
 test("a new status column starts with the three options it always had", () => {
   assert.deepEqual(
     defaultStatusOptions().map(({ id, group }) => [id, group]),

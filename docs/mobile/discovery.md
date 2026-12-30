@@ -6,8 +6,8 @@ authorization-server metadata keeps its standard `/.well-known/` location.
 
 ```json
 {
-  "contractVersion": 3,
-  "minContractVersion": 3,
+  "contractVersion": 4,
+  "minContractVersion": 4,
   "issuer": "https://app.nibloft.com",
   "oauthMetadataUrl": "https://app.nibloft.com/.well-known/oauth-authorization-server",
   "oauthClient": { "clientId": "nibloft-ipad", "redirectUris": ["https://nibloft.com/ipad/callback"] },
@@ -46,7 +46,9 @@ Contract 2 introduced the current catalog wire shape. Contract 3 adds columns li
 (`single`, `meaning` and the command `property.setMeaning`), the `presentation` frame in every copy of a database, and
 the command `presentation.update`. In contract 3 the frame of a row also leaves out empty cells, empty results of formulas
 and rollups, and the computed value of relations, which was always the row's own
-([what the app reads instead](../TRACKER_CONTRACTS.md)). Servers using it advertise a minimum of 3, and clients that understand
+([what the app reads instead](../TRACKER_CONTRACTS.md)). Contract 4 adds the status categories `backlog` and `cancelled`
+([what they mean](../TRACKER_CONTRACTS.md#meanings-of-columns)) and lets a client send back a category it doesn't know,
+for an option that has it already. Servers using it advertise a minimum of 4, and clients that understand
 only an earlier contract report an app upgrade during discovery. The authenticated route prefix is
 always `/api/mobile/v1`, independent of the negotiated contract.
 

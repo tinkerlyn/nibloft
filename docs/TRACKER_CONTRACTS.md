@@ -149,10 +149,13 @@ the rule table of link kinds:
 - *What it would give* is read before: `GET /api/databases/:id/properties/:propertyId/numbering` with the three settings
   as query, or without a query for the settings as they are (`NumberingPreview`). It counts and changes nothing. It is for
   editors of the items who may read the whole database of the projects.
-- *There is one list of status categories*, `STATUS_CATEGORIES`; `STATUS_GROUPS` is the same one. `normalizeOptions` and
-  `orderedOptions` leave out options whose category isn't in it, so a second list would lose options. The Notion import
-  keeps its own list of three, as Notion has three. The iPad app up to 0.5.0 has the three as well: it doesn't show an
-  option of the other two, and takes it out when it puts options in another order.
+- *There is one list of status categories*, `STATUS_CATEGORIES`; `STATUS_GROUPS` is the same one. The Notion import
+  keeps its own list of three, as Notion has three.
+- *An option of a category that a version doesn't know is never left out.* An iPad app can be older than its server.
+  `statusGroupOf` counts such an option as "to do", so that every list shows it, and it keeps its own category in every
+  change of the options. A device sends the category back as it came; the server takes one it doesn't know only from an
+  option that has it already. The iPad app up to 0.5.0 leaves such options out, and putting options in another order there
+  deletes them. That is why the version that brought "Backlog" and "Cancelled" raised the device contract to 4.
 - *Done and closed are two questions* (`subitems.ts`). `rowDone`: the category "done", for progress. `rowClosed`: "done" or
   "cancelled", for whether others still wait. Both come from `rowState`, and nothing else reads the categories to decide.
 

@@ -130,6 +130,39 @@ describe("the options of a status column", () => {
   });
 });
 
+describe("a category this server doesn't know", () => {
+  const paused = "paused" as StatusGroup;
+  const resting = { ...option("resting", "todo"), group: paused };
+
+  it("is taken from an iPad only for the option that already has it, and never given to one", async () => {
+    const kept = [...five.slice(0, 2), resting, ...five.slice(2)];
+    app.db.update(databaseProperties).set({ config: { options: kept } }).where(eq(databaseProperties.id, status)).run();
+    const headers = bearer((await signInDevice(new Client(app), owner)).access_token);
+    const { incarnation } = ok(await app.inject({ url: "/api/mobile/v1/catalog/snapshot", headers })).watermark;
+    const at = `/api/mobile/v1/commands/revisions?${new URLSearchParams({ id: status, kind: "property", databaseId: db.id })}`;
+    const send = async (options: SelectOption[]) => {
+      const { revision } = ok(await app.inject({ url: at, headers })).fields.property;
+      const command = { id: uuid(), type: "property.update", payload: { id: status, databaseId: db.id, config: { options } }, base: { property: revision }, dependsOn: [] };
+      const answer = await app.inject({ method: "POST", url: "/api/mobile/v1/commands", headers, payload: { incarnation, commands: [command] } });
+      return { answer, outcome: answer.statusCode === 200 ? answer.json().outcomes[0].outcome : "refused" };
+    };
+    const renamed = kept.map((one) => (one.id === "resting" ? { ...one, name: "Resting" } : one));
+    const sent = await send(renamed);
+    expect(sent.outcome, sent.answer.body).toBe("applied");
+    expect(stored()).toEqual(renamed);
+    const invented = [
+      [...renamed, { ...option("other", "todo"), group: paused }],
+      renamed.map((one) => (one.id === "open" ? { ...one, group: paused } : one)),
+      renamed.map((one) => (one.id === "resting" ? { ...one, group: "asleep" as StatusGroup } : one)),
+    ];
+    for (const options of invented) {
+      const { answer, outcome } = await send(options);
+      expect(outcome, answer.body).toBe("refused");
+      expect(stored()).toEqual(renamed);
+    }
+  });
+});
+
 describe("closed and done", () => {
   it("a cancelled item holds up nothing, and is in neither number of the progress", async () => {
     const { properties } = ok(await owner.put(`/api/databases/${db.id}/structure`, { dependencies: true, subItems: true }));
