@@ -238,3 +238,5 @@ Newest last. Keep this list up to date with each significant change.
   nobody waits for them any more, but they don't count as done. Views can be filtered on a category and grouped by category.
 - 2026-12-30: the page of a database's row has a list of its activity on the web: who changed what, when and how, with its comments and
   edits of its text, as far as the reader may see them. It is a section of the page in "Customise page"; the iPad app keeps it.
+- 2026-12-30: a checkbox on the page of a database's row can be ticked again on the web, with the mouse and the keyboard. The title of
+  a row just added to a table is typed at once.

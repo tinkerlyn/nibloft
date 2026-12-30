@@ -190,7 +190,9 @@ export function TableView({
     actions.updateView.mutate({ viewId: view.id, config: { ...view.config, collapsedGroups: next } });
   };
   const prefill = (group?: { prop: DatabaseProperty; key: string }) => newRowValues(ctx, view?.config ?? {}, group);
-  const addRow = (group?: { prop: DatabaseProperty; key: string }) => actions!.addRow.mutate(prefill(group));
+  /** Its title is typed next. */
+  const named = { onSuccess: ({ row }: { row: DatabaseRow }) => setNaming(row.id) };
+  const addRow = (group?: { prop: DatabaseProperty; key: string }) => actions!.addRow.mutate(prefill(group), named);
   const columns = useMemo(() => orderedColumns(data.properties, view?.config.columns), [data.properties, view?.config.columns]);
   const visible = useMemo(() => columns.filter((c) => !c.col.hidden), [columns]);
   const hidden = columns.filter((c) => c.col.hidden);
@@ -250,7 +252,7 @@ export function TableView({
   function addRowBelow(row: DatabaseRow) {
     const key = groupOf.get(row.id);
     const prefill = newRowValues(ctx, view?.config ?? {}, groupProp && key !== undefined && canMoveBetweenGroups(groupProp.type) ? { prop: groupProp, key } : undefined);
-    actions!.insertRow.mutate({ ...prefill, after: row.id });
+    actions!.insertRow.mutate({ ...prefill, after: row.id }, named);
   }
 
   /** The row whose place this one has in a tree: its own, unless it is only shown for its sub-items. */
