@@ -45,13 +45,19 @@ export interface PageTabsInput {
   ready: boolean;
   /** Whose last tab is remembered. Null: a page that is no row. */
   databaseId: string | null;
-  /** Whether somebody is writing in the text right now: they stay with it when it gets into another tab. */
-  writing?: () => boolean;
+  /** The page. Who is writing in its text stays with that when somebody else moves it to another tab: what isn't saved yet is kept. */
+  page: RefObject<HTMLElement | null>;
   /** The tab where a comment is shown that the address names (`?comment=`). Else the one with the text. */
   commentsTab?: LayoutTab;
 }
 
-export function usePageTabs({ layout, shows, ready, databaseId, writing, commentsTab }: PageTabsInput) {
+/** Also in a note on a passage of a file, which is drawn over the page. */
+function writesInText(page: HTMLElement | null) {
+  const { activeElement } = document;
+  return !!activeElement && (!!page?.querySelector("[data-text-place]")?.contains(activeElement) || !!activeElement.closest("[data-reader-floating]"));
+}
+
+export function usePageTabs({ layout, shows, ready, databaseId, page, commentsTab }: PageTabsInput) {
   const location = useLocation();
   const navigate = useNavigate();
   const [params] = useSearchParams();
@@ -77,7 +83,7 @@ export function usePageTabs({ layout, shows, ready, databaseId, writing, comment
     : (askedFor ?? (databaseId ? sameTab(offered, lastTab(databaseId)) : undefined) ?? offered[0]!);
   if (state.open && request !== state.request && askedFor) tab = askedFor;
   // Somebody rearranged the page: who is writing goes on writing.
-  if (state.open && layout !== state.layout && tab !== home && state.open.id === state.home && writing?.()) tab = home;
+  if (state.open && layout !== state.layout && tab !== home && state.open.id === state.home && writesInText(page.current)) tab = home;
   if (ready && (state.request !== request || state.open?.id !== tab.id || state.open.name !== tab.name || state.layout !== layout))
     setState({ request, open: { id: tab.id, name: tab.name }, layout, home: home.id });
 

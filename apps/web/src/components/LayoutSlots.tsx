@@ -1,4 +1,4 @@
-import { Fragment, useRef, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, type ReactNode } from "react";
 import { completeLayout, isPropertiesSection, layoutSections, textTab, type LayoutTab } from "@nibloft/shared/page-arrangement";
 import type { KnownSection, PresentationLayout, PresentationSection } from "@nibloft/shared/presentation";
 import { usePrinting } from "../lib/print";
@@ -38,6 +38,13 @@ const standard = (...kinds: SingleKind[]): PresentationLayout => ({
 export const STANDARD_DOCUMENT = standard("links", "text", "backlinks");
 /** The same for a page whose body fills the window. It has no panel. */
 export const STANDARD_SURFACE = standard("links", "backlinks", "comments", "text");
+
+const DRAWN: ReadonlySet<string> = new Set(["text", "comments", "backlinks"] satisfies SingleKind[]);
+/**
+ * Whether the pages draw a section, one that isn't of the row's columns (properties, links). A tab with nothing but others isn't
+ * offered. Who gives the pages a part for one more kind (`LayoutParts`) adds it here.
+ */
+export const isDrawn = ({ kind }: PresentationSection) => DRAWN.has(kind);
 
 const isText = ({ kind }: PresentationSection) => kind === "text";
 const onTab = ({ main, side }: LayoutTab) => [...main, ...side];
@@ -146,6 +153,15 @@ export function LayoutSlots({
   onLeaveText?: (place: HTMLElement) => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
+  // Safari's own undo changes the text wherever the focus is, by key, menu or shake. While the text is hidden nobody would see it.
+  useEffect(() => {
+    const page = root.current!;
+    const refuse = (event: InputEvent) => {
+      if (event.inputType.startsWith("history") && (event.target as Element).closest("[data-text-place][hidden]")) event.preventDefault();
+    };
+    page.addEventListener("beforeinput", refuse, true);
+    return () => page.removeEventListener("beforeinput", refuse, true);
+  }, []);
   const home = textTab(layout);
   const tabbed = tabs.length > 1;
   const paper = usePrinting() && tabbed && !frame;

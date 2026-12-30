@@ -145,7 +145,8 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   const contents = useRowContents(row, layout, page.locked);
   const commentsTab = layout.tabs.find(({ main, side }) => [...main, ...side].some(({ kind }) => kind === "comments"));
   const ready = !databaseId || (arrangement !== undefined && (!tabbed || (row.known && !row.waits)));
-  const tabs = usePageTabs({ layout, shows: contents.shows, ready, databaseId, commentsTab });
+  const frame = useRef<HTMLDivElement>(null);
+  const tabs = usePageTabs({ layout, shows: contents.shows, ready, databaseId, page: frame, commentsTab });
   const panel = usePanelId();
   const drafts = useRef<CommentDrafts>(null);
   drafts.current ??= new Map();
@@ -328,7 +329,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   );
 
   return (
-    <div className="@container relative flex h-full min-h-0 flex-col overflow-hidden" data-surface-frame data-surface-focused={focus || undefined}>
+    <div ref={frame} className="@container relative flex h-full min-h-0 flex-col overflow-hidden" data-surface-frame data-surface-focused={focus || undefined}>
       {focus ? (
         // Exactly where the button sits in the page's bar, so that leaving is found where entering was. The bars that
         // come first in focus mode (a Notebook's tools, a reader's) keep this corner free.

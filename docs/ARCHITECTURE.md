@@ -389,8 +389,9 @@ tabs, and `TabChange` does what a change of tabs needs. With one tab there is no
 - *The text is hidden, never moved.* It has the attribute `hidden` on its one place. Before that, in one place for every
   way to leave it (`TabChange.getSnapshotBeforeUpdate`), its menus are closed (`closeSuggestions`), it loses the focus, **and the
   selection is taken out of it**: Safari goes on typing at the selection wherever the focus is. The editor has its own copy of
-  the selection, so the cursor is there again afterwards. Whatever new thing a text opens over the page has to be drawn inside
-  it, or closed there too.
+  the selection, so the cursor is there again afterwards. Safari's own undo changes the text wherever the focus is, too (⌘Z, the
+  Edit menu, a shake): `LayoutSlots` refuses it in a hidden text. The editor's undo is another one, and has all steps. Whatever
+  new thing a text opens over the page has to be drawn inside it, or closed there too.
 - *What measures itself has to cope with no size.* A part of a hidden text has a width of 0. Leave sizes to CSS (the image
   caption does), or wait for the first width with a `ResizeObserver` (the timeline does).
 - *Scrolling.* Each tab is scrolled back to where it was left, at once. What the address asks for wins.
@@ -400,9 +401,12 @@ tabs, and `TabChange` does what a change of tabs needs. With one tab there is no
   arrangement and printing.
 - *A new arrangement* waits while something is edited in a property or a comment (`useEditedProperty`), and until the click is
   done that leaves it: a page that moves between press and release loses the click. Text and title don't wait, since they never move.
+  Who is writing in the text, on a canvas or in a note on a file goes along with it to its new tab (`writesInText`): what is saved
+  when a field is left would else be lost with it.
 - *A new kind of section* needs its kind in `presentation.ts`, a name and help text for the editor (`SINGLE_KINDS` in
-  `arrange-page.ts`, `ArrangePage.tsx`), a part in `PagePage.tsx` and `SurfaceFrame.tsx`, and a line in the iPad's editor. A
-  section's part is mounted when its tab is opened: what it loads is asked for then.
+  `arrange-page.ts`, `ArrangePage.tsx`), a part in `PagePage.tsx` and `SurfaceFrame.tsx`, its name in `DRAWN`
+  (`LayoutSlots.tsx`), and a line in the iPad's editor. A tab with only sections of kinds that aren't in `DRAWN` isn't
+  offered. A section's part is mounted when its tab is opened: what it loads is asked for then.
 
 ## Tests
 

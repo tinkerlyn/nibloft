@@ -318,7 +318,7 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
     shows: contents.shows,
     ready: !databaseId || (row.known && !row.waits),
     databaseId,
-    writing: () => !!root.current?.querySelector("[data-text-place]")?.contains(document.activeElement),
+    page: root,
   });
   const panel = usePanelId();
   // What the sheets have of the other tabs, before they are made.

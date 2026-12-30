@@ -1,8 +1,14 @@
 import { vi } from "vitest";
 
+const matches = (node: TinyNode, selector: string) => {
+  const names = /^(\[[\w-]+\])+$/.test(selector) && selector.slice(1, -1).split("][");
+  return !!names && names.every((name) => name in node.attributes);
+};
+
 /**
  * As much of a DOM as react-dom needs to draw and draw again, for tests of what stays mounted: the web tests run without a
- * browser. It has no layout and no events, and finds nothing by a selector. Call `tinyDom()` in `vi.hoisted` or before react-dom is imported.
+ * browser. It has no layout and no events, and finds elements by their attributes alone (`[data-a][hidden]`). Call `tinyDom()` in
+ * `vi.hoisted` or before react-dom is imported.
  */
 export class TinyNode {
   childNodes: TinyNode[] = [];
@@ -61,11 +67,11 @@ export class TinyNode {
   }
   addEventListener() {}
   dispatchEvent() {}
-  querySelector() {
-    return null;
+  querySelector(selector: string): TinyNode | null {
+    return this.all().find((node) => node !== this && matches(node, selector)) ?? null;
   }
-  closest() {
-    return null;
+  closest(selector: string): TinyNode | null {
+    return matches(this, selector) ? this : (this.parentNode?.closest(selector) ?? null);
   }
   contains(node: unknown) {
     return this.all().includes(node as TinyNode);
@@ -101,6 +107,7 @@ export function tinyDom() {
   document.defaultView = window;
   vi.stubGlobal("document", document);
   vi.stubGlobal("window", window);
+  vi.stubGlobal("getSelection", () => null);
   vi.stubGlobal(
     "ResizeObserver",
     class {

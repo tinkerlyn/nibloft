@@ -9,7 +9,9 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-rou
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { rowKey, type RowData } from "../src/database/hooks";
 import { keepPresentation } from "../src/database/presentation";
+import { closeSuggestions } from "../src/editor/suggestion";
 import { keys } from "../src/lib/queries";
+import { SurfaceFrame } from "../src/page-types/SurfaceFrame";
 import { PagePage } from "../src/pages/PagePage";
 import type { TinyNode } from "./tinyDom";
 
@@ -58,6 +60,7 @@ vi.mock("../src/comments/CommentsPanel", async () => ({
   CommentDraftsContext: (await import("react")).createContext(null),
   CommentsPanel: ({ inline }: { inline?: boolean }) => (inline ? <i data-part="comments" /> : null),
 }));
+vi.mock("../src/editor/suggestion", async (original) => ({ ...(await original<object>()), closeSuggestions: vi.fn() }));
 vi.mock("../src/components/PageFrame", async (original) => ({ ...(await original<object>()), PageTrail: () => null }));
 vi.mock("../src/components/IconPicker", () => ({ IconPicker: ({ beside }: { beside?: boolean }) => <i data-part={beside ? "icon beside" : "icon"} /> }));
 vi.mock("../src/components/PageCover", () => ({ PageCover: () => <i data-part="cover" />, AddCoverButton: () => <i data-part="add cover" /> }));
@@ -430,15 +433,107 @@ describe("with tabs", () => {
     await save(moved);
     expect(names()).toEqual(["Discussion", "*Report"]);
     await save(tabbed(talk, report));
-    const { querySelector } = Object.getPrototypeOf(text!) as TinyNode;
-    vi.spyOn(Object.getPrototypeOf(text!) as TinyNode, "querySelector").mockImplementation(function (this: TinyNode, selector?: string) {
-      return selector === "[data-text-place]" ? (this.having("data-text-place")[0] as never) : querySelector.call(this);
-    } as never);
     page.activeElement = text;
     await save(structuredClone(moved));
     expect(names()).toEqual(["*Discussion", "Report"]);
-    vi.restoreAllMocks();
     expect([pool, text!.moves]).toEqual([{ opened: 1, closed: 0 }, 1]);
+  });
+
+  it.each([
+    ["on the body of the page", (body: TinyNode) => body],
+    ["in a note over it", () => Object.assign(document.createElement("textarea"), { attributes: { "data-reader-floating": "" } })],
+  ])("takes who is writing %s that fills the window along to its new tab, and leaves the others where they are", async (_, focused) => {
+    const [facts, body] = [tab("f", "Facts", [list("Steps", "notes")]), tab("b", "Body", [list("Plan", "state"), plain("text")])];
+    const swapped = tabbed({ ...facts, main: [...facts.main, plain("text")] }, { ...body, main: [list("Plan", "state")] });
+    client.setQueryData(rowKey("p"), cells());
+    await save(tabbed(facts, body));
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={["/page/p?tab=b"]}>
+            <SurfaceFrame page={{ ...detail, pageType: "whiteboard" }}>board</SurfaceFrame>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      ),
+    );
+    expect(names()).toEqual(["Facts", "*Body"]);
+    await save(swapped);
+    expect([names(), hidden()]).toEqual([["Facts", "*Body"], true]);
+    await save(tabbed(facts, body));
+    page.activeElement = focused(shown.having("data-text-place")[0]!);
+    await save(structuredClone(swapped));
+    expect([names(), hidden()]).toEqual([["*Facts", "Body"], false]);
+  });
+
+  describe("when the text is left", () => {
+    /** Presses another tab with the focus and the selection in the text or, `outside`, in the title. */
+    const leave = async (outside = false) => {
+      await start("/page/p?tab=r", tabbed(work, report));
+      const [title, text] = lasting();
+      const at = outside ? title! : text!;
+      const field = Object.assign(at, { blur: vi.fn(() => void (page.activeElement = null)) });
+      const selection = { anchorNode: at, removeAllRanges: vi.fn() };
+      page.activeElement = field;
+      vi.stubGlobal("getSelection", () => selection);
+      vi.mocked(closeSuggestions).mockClear();
+      await press("Work");
+      expect(hidden()).toBe(true);
+      return { text, field, selection };
+    };
+    afterEach(() => vi.stubGlobal("getSelection", () => null));
+
+    it("takes the focus out of it", async () => {
+      expect((await leave()).field.blur).toHaveBeenCalledTimes(1);
+      expect((await leave(true)).field.blur).not.toHaveBeenCalled();
+    });
+
+    it("takes the selection out of it, where Safari would go on typing", async () => {
+      expect((await leave()).selection.removeAllRanges).toHaveBeenCalledTimes(1);
+      expect((await leave(true)).selection.removeAllRanges).not.toHaveBeenCalled();
+    });
+
+    it("closes its menus", async () => {
+      const { text } = await leave();
+      expect(vi.mocked(closeSuggestions).mock.calls).toEqual([[text]]);
+    });
+
+    it("refuses the browser's own undo and redo in it until it is shown again", async () => {
+      const listen = vi.spyOn(Object.getPrototypeOf(shown), "addEventListener" as never) as ReturnType<typeof vi.fn>;
+      const { text } = await leave();
+      const at = listen.mock.calls.findIndex(([type]) => type === "beforeinput");
+      expect((listen.mock.contexts[at] as TinyNode).contains(text)).toBe(true);
+      const refused = (inputType: string, target = text) => {
+        const event = { inputType, target, preventDefault: vi.fn() };
+        listen.mock.calls[at]![1](event);
+        return event.preventDefault.mock.calls.length > 0;
+      };
+      expect([refused("historyUndo"), refused("historyRedo"), refused("insertText")]).toEqual([true, true, false]);
+      // A field on the open tab has its own.
+      expect(refused("historyUndo", cellAt("main", "state"))).toBe(false);
+      await press("Report");
+      expect(refused("historyUndo")).toBe(false);
+      listen.mockRestore();
+    });
+  });
+
+  it.each(["files", "activity", "view", "plugin", "of a newer version"])("offers no tab that has only sections nothing draws: %s", async (kind) => {
+    const more = { databaseId: "db", viewId: "v", pluginId: "jira", name: "x", fallback: "" };
+    const unseen = tab("x", "Unseen", [plain(kind, more)]);
+    await start("/page/p", tabbed(report, unseen, work));
+    expect(names()).toEqual(["*Report", "Work"]);
+    // Asked for by its address too; it is stored all the same, and offered once it has something else.
+    await visit("/page/p?tab=x");
+    expect(names()).toEqual(["*Report", "Work"]);
+    await save(tabbed(report, { ...unseen, side: [plain("backlinks")] }, work));
+    expect(names()).toEqual(["*Report", "Unseen", "Work"]);
+    // Properties that no section lists don't go to it either, where it has an empty list of them.
+    const kindOf = { id: "kind", name: "kind", type: "select", config: {}, position: 9 } as DatabaseProperty;
+    client.setQueryData(rowKey("p"), { ...cells({ kind: "task" }), properties: [...properties, kindOf] });
+    const never = { ...list("Never", "due"), when: { propertyId: "kind", isAnyOf: ["bug"] } };
+    await save(tabbed(report, tab("w", "Work", [list("Plan", "state", "kind")]), { ...unseen, main: [never, plain(kind, more)] }));
+    expect(names()).toEqual(["*Report", "Work"]);
+    await press("Work");
+    expect(shown.having("data-hidden-properties").length).toBe(1);
   });
 
   it("puts every tab on paper, one after the other under its name, and the text once", async () => {

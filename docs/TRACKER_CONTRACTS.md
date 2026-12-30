@@ -335,7 +335,8 @@ section  { id, kind, title, folded, when?, … }
 - In a layout, a property stands in one section at most, and the text in one. Properties in no section appear in the
   last section, "More".
 - *Tabs and sections* (C4.3). A layout has 1 to 20 tabs. With one, the page has no row of tabs. The kinds are `properties`, `text`,
-  `links`, `comments` and `backlinks`, each of the last four at most once in a layout, and `view` and `plugin`, which nothing shows yet.
+  `links`, `comments` and `backlinks`; `files`, `activity`, `view` and `plugin` are stored, and nothing shows them yet. The text stands
+  in a layout at most once. The editor also gives a page one section of links, comments and backlinks at most; the API takes more.
   - **A layout that names the `text` says everything that is on the page.** What it leaves out isn't shown, except that a
     layout always has one section of properties: without one, "More" stands at the top of the text's tab.
   - **A layout that doesn't name it** is one for properties alone, as version 0.5.0 stored them: links (if no section has them), text and
@@ -344,8 +345,9 @@ section  { id, kind, title, folded, when?, … }
   - The text takes no `when`: a page is never without it. The editors put it in main columns only.
   - No `comments` section takes comments from nobody: a document has them in the panel beside it either way, and a page that
     fills the window shows them in the details of the text's tab.
-  - A section or tab with nothing to show for a row isn't drawn; `shownTabs` says which tabs are offered. Whether something is
-    hidden doesn't count as something to show.
+  - A section or tab with nothing to show for a row isn't drawn; `shownTabs` says which tabs are offered. One with only sections
+    that the web has no part for isn't (`isDrawn`), and stays stored as it is. Whether something is hidden doesn't count as
+    something to show.
   - A tab without a name is called "Tab 2", by its place in the document. The ids of tabs are in addresses (`?tab=`): keep them.
 - *The header* (C4.2). `icon` says where the page's icon stands, `cover: false` leaves the cover away, and `pinned` lists the
   properties under the title, in that order. A pinned property keeps its place in a section too, and what hides it there (a

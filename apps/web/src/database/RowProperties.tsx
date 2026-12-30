@@ -3,7 +3,7 @@ import type { DatabaseProperty } from "@nibloft/shared";
 import { linkedIds } from "@nibloft/shared/link-kinds";
 import { isPropertiesSection, layoutSections, shownTabs } from "@nibloft/shared/page-arrangement";
 import type { PresentationLayout, PresentationSection } from "@nibloft/shared/presentation";
-import { ALL_PROPERTIES, STANDARD_DOCUMENT } from "../components/LayoutSlots";
+import { ALL_PROPERTIES, isDrawn, STANDARD_DOCUMENT } from "../components/LayoutSlots";
 import { PropertyIcon } from "./icons";
 import { PinnedProperties } from "./PinnedProperties";
 import { HiddenProperties, PropertySections } from "./PropertySections";
@@ -56,7 +56,7 @@ export function useRowContents(row: RowPage, layout: PresentationLayout, locked 
   const more = filled ? filled.some(({ id }) => id === null) : listed.length > 0;
   const has = (section: PresentationSection): boolean => {
     if (section.kind === "links") return hasLinks;
-    if (!isPropertiesSection(section)) return true;
+    if (!isPropertiesSection(section)) return isDrawn(section);
     return !!filled?.some(({ id }) => id !== null && (section === ALL_PROPERTIES || id === section.id)) || (more && section === lists.at(-1));
   };
   const offered = shownTabs(layout, has);
@@ -79,7 +79,7 @@ export function useRowContents(row: RowPage, layout: PresentationLayout, locked 
     rest,
     /** Whether a section has something to show. */
     shows: (section: PresentationSection) =>
-      section.kind === "links" || isPropertiesSection(section) ? known && (has(section) || (hidden.length > 0 && section.id === rest)) : true,
+      section.kind === "links" || isPropertiesSection(section) ? known && (has(section) || (hidden.length > 0 && section.id === rest)) : has(section),
   };
 }
 export type RowContents = ReturnType<typeof useRowContents>;
