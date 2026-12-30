@@ -520,6 +520,7 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
                     page={page}
                     opened={opened}
                     canEdit={canEdit}
+                    settled={row.settled}
                     onEmpty={offerTemplates || galleryAccount ? reportEmpty : undefined}
                     comments={{
                       // The passage of a comment being written shows as the open one.
@@ -530,7 +531,7 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
                               { id: "draft", pageId: page.id, anchor: draft.anchor, quote: draft.quote, resolvedAt: null, resolvedByName: null, comments: [] },
                             ]
                           : (threads.data ?? []),
-                      active: draft && commentsOpen ? "draft" : showsThreads ? activeThread : null,
+                      active: draft && commentsOpen ? "draft" : showsThreads && threads.data ? activeThread : null,
                       again: threadAgain,
                       canComment,
                       onOpen: (id) => {

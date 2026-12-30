@@ -126,6 +126,8 @@ export function useRowPage(databaseId: string | null, rowId: string, { locked = 
     off,
     /** Undefined while there is nothing to show. */
     data: off ? undefined : data,
+    /** Whether its cells are there, or don't come: nothing is put in above the text any more. */
+    settled: !databaseId || !!data || !!read.failureReason || !read.isFetching,
     /** Undefined while the arrangement isn't known. It is asked for along with the row, so that what it hides isn't shown first. */
     known: held.document !== undefined,
     /**
