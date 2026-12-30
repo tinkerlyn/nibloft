@@ -83,6 +83,7 @@ sequence for each item. An item without a schema change leaves its slots unused.
 | S06 | `commands` · `pages`, `rows` | `0006_s06_commands` |
 | S07 | `documents` · `snapshot`, `updates`, `changes` | `0007_s07_documents` |
 | S07a | `documents` · `liveRead`, `presence`, `livePath` | `0008_s07a_live_documents` (unused) |
+| Links in a text | `documents` · `links` | none |
 | S08 | `assets` · `manifest`, `resumableUpload` | `0009_s08_assets` |
 | [S08a](../../apps/server/src/mobile/annotations/README.md) | `annotations` · `reconcile` | `0010_s08a_annotations` |
 | S09 | `database` · `projection`, `deltas`, `people`, `membership` | `0011_s09_database` |

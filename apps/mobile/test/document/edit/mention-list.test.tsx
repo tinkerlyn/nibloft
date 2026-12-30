@@ -1,6 +1,8 @@
 import { createRequire } from "node:module";
 import { act, useId, useLayoutEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FoundItem } from "../../../src/database/model";
+import type { ItemSearch } from "../../../src/document/edit/items";
 import type { MentionAccount } from "../../../src/document/edit/MentionList";
 import type { MentionDirectory, MentionPages } from "../../../src/document/edit/mentions";
 import type { InputEvent, MentionQuery } from "../../../src/document/input/protocol";
@@ -74,7 +76,9 @@ const input = { setListOpen: vi.fn(async (_open: boolean) => undefined), insertI
 const people = vi.fn<MentionAccount["people"]>();
 // The editor hands the same objects over on every rendering.
 const inputRef = { current: input } as never;
-const mentions: MentionAccount = { userId: "me", newId: () => "new", people };
+const items = { named: vi.fn<ItemSearch["named"]>(), keyed: vi.fn<ItemSearch["keyed"]>() };
+const itemsFor = vi.fn(() => items);
+const mentions: MentionAccount = { userId: "me", newId: () => "new", people, items: itemsFor };
 let root: ReturnType<typeof createRoot>;
 let hook: ReturnType<typeof useMentionList>;
 
@@ -99,6 +103,8 @@ beforeEach(async () => {
   ui.nodes.clear();
   vi.clearAllMocks();
   people.mockReset().mockImplementation(async () => ann);
+  items.named.mockReset().mockResolvedValue([]);
+  items.keyed.mockReset().mockResolvedValue([]);
   const document = { nodeType: 9, addEventListener() {} };
   vi.stubGlobal("document", document);
   vi.stubGlobal("window", { document, HTMLIFrameElement: class {} });
@@ -273,6 +279,94 @@ it("knows a refusal of the choice just made from that of a later edit", async ()
   await key("choose");
   await tell(edits("undo"));
   expect(hook.refused()).toBe(false);
+});
+
+const row = (id: string, title: string, key?: string, database = "Work"): FoundItem => ({
+  id,
+  title,
+  databaseId: database,
+  database,
+  icon: null,
+  pageType: "document",
+  ...(key && { item: { key } }),
+});
+
+describe("the database rows", () => {
+  it("are looked for with what was typed, in one search for each @, and go in as a link to their page", async () => {
+    items.named.mockImplementation(async (text) => (text === "log" ? [row("r1", "Fix login", "WEB-12")] : []));
+    await typed("lo");
+    await typed("log");
+    expect(itemsFor).toHaveBeenCalledTimes(1);
+    expect(read()).toEqual(["*Fix login, WEB 12, Work"]);
+    await key("choose");
+    expect(input.insertInline.mock.calls).toEqual([[1, JSON.stringify({ name: "pageLink", attrs: { pageId: "r1" } })]]);
+    await typed("lo", 2);
+    expect(itemsFor).toHaveBeenCalledTimes(2);
+  });
+
+  it("while they are looked for, those that still match stay and nothing is said to be missing; a late answer is dropped", async () => {
+    const answers = new Map<string, (rows: FoundItem[]) => void>();
+    items.named.mockImplementation((text) => new Promise((resolve) => answers.set(text, resolve)));
+    const answer = (text: string, rows: FoundItem[]) => act(async () => answers.get(text)!(rows));
+    await typed("fix");
+    expect(recorded("view")).toEqual([]);
+    await answer("fix", [row("r1", "Fix login"), row("r2", "Fix the menu")]);
+    expect(read()).toHaveLength(2);
+    await typed("fix l");
+    await typed("fix lo");
+    expect(read()).toEqual(["*Fix login, Work"]);
+    await answer("fix lo", []);
+    await answer("fix l", [row("r1", "Fix login")]);
+    expect(recorded("view")).toHaveLength(0);
+    // A search that fails finds nothing.
+    items.named.mockRejectedValue(new Error("closed"));
+    await typed("zzz", 2);
+    expect(recorded("text").map(({ children }) => children)).toEqual(["search.noResults"]);
+  });
+});
+
+describe("a key in the text", () => {
+  const atKey = (query: string, id = 1) => tell({ type: "mention", mention: { id, query, key: true, ...at } });
+  const edits = (type: "insert" | "undo" | "delete"): InputEvent => ({ type: "edits", revision: 1, edits: [{ sequence: 1, edit: { type } as never }] });
+
+  it("is offered as the item it names, by touch: the arrow keys and Return stay the text's", async () => {
+    items.keyed.mockImplementation(async (key) => (key === "WEB-12" ? [row("r1", "Fix login", "WEB-12"), row("r9", "Other", "WEB-12", "Home")] : []));
+    await atKey("WEB-1");
+    expect(recorded("view")).toEqual([]);
+    await atKey("WEB-12");
+    expect(read()).toEqual(["*Fix login, WEB 12, Work", "Other, WEB 12, Home"]);
+    expect(input.setListOpen).not.toHaveBeenCalled();
+    expect(people).not.toHaveBeenCalled();
+    await act(async () => buttons()[0]!.onPress());
+    expect(input.insertInline.mock.calls).toEqual([[1, JSON.stringify({ name: "pageLink", attrs: { pageId: "r1" } })]]);
+    expect(recorded("view")).toEqual([]);
+  });
+
+  it("that names nothing here, or this page itself, is not spoken of", async () => {
+    items.keyed.mockResolvedValue([row("here", "This page", "WEB-3")]);
+    await atKey("WEB-3");
+    items.keyed.mockResolvedValue([]);
+    await atKey("WEB-4", 2);
+    expect(recorded("view")).toEqual([]);
+    expect(recorded("text")).toEqual([]);
+    expect(ui.announce).not.toHaveBeenCalled();
+  });
+
+  it("that was a link and is text again is not offered at once, but when the person comes back to it", async () => {
+    items.keyed.mockResolvedValue([row("r1", "Fix login", "WEB-12")]);
+    for (const [index, back] of (["undo", "delete"] as const).entries()) {
+      const id = index * 10;
+      await atKey("WEB-12", id);
+      await act(async () => buttons()[0]!.onPress());
+      await tell({ type: "mention" });
+      await tell(edits(back));
+      await atKey("WEB-12", id + 1);
+      expect(read()).toEqual([]);
+      await tell({ type: "mention" });
+      await atKey("WEB-12", id + 2);
+      expect(read()).toHaveLength(1);
+    }
+  });
 });
 
 describe("where it stands", () => {

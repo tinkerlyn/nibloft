@@ -9,6 +9,7 @@ import { holdDocumentEdits } from "../../../src/policy/document-access";
 import { blockText, type Delivery } from "../../../src/document/input/protocol";
 import { content, writeContent, type ContentNode } from "../../../src/document/input/prototypeDocument";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
+import type { SelectOption } from "../../../src/reuse/database";
 import { tIn } from "../../../src/reuse/i18n";
 import { purgeReplicaDerivedData } from "../../../src/storage";
 import type { PageFrame } from "../../../src/sync/types";
@@ -221,6 +222,34 @@ it("shows a link's title on the open page as soon as it is known, and again once
   await vi.waitFor(() => expect(shown().split("🔒 Page not found")).toHaveLength(3), 5000);
   expect(shown()).not.toContain("Renamed");
   expect(await d.drafts.editorBlock("p")).toMatchObject({ draft: false });
+});
+
+it("shows the key and the status of a linked item as they are now, and neither once it can't be read any more", async () => {
+  const w = await world(cleanup);
+  seed(w, [paragraph(null, "see ", node("pageLink", { pageId: "target", title: "Stored" }))]);
+  const d = await w.launch();
+  await d.download();
+  const { editing } = screen(w, d);
+  const labels = (title: string | null | false, status?: SelectOption) =>
+    editing.setLabels({ t: (key) => tIn("en", key), locale: "en", dateOrder: "mdy", pageTitle: () => title, pageItem: () => ({ key: "WEB-12", status }) });
+  labels("Fix login", { id: "o", name: "Open", color: "gray", group: "todo" });
+  const a = pane(editing);
+  await settle(w, d, editing);
+  const link = () => a.view!.blocks[0]!.runs.find((run) => run.atom)!.atom;
+  const page = { kind: "known", href: "/page/target", page: true };
+  expect(link()).toEqual({
+    ...page,
+    label: "WEB-12 Fix login",
+    item: { key: "WEB-12", status: { name: "Open", color: "gray", group: "todo" } },
+    spoken: "WEB 12, Fix login, Open",
+  });
+  // Another status changes no word of the label, and is shown all the same.
+  labels("Fix login", { id: "d", name: "Done", color: "green", group: "done" });
+  expect(link()).toMatchObject({ label: "WEB-12 Fix login", item: { status: { name: "Done", group: "done" } } });
+  labels(null);
+  expect(link()).toEqual({ ...page, label: "🔒 Page not found" });
+  labels(false);
+  expect(link()).toEqual({ ...page, label: "Not on this iPad" });
 });
 
 it("shows a sender block with the unsent typing for Copy, and Discard reopens the page without it", async () => {

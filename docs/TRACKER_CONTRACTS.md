@@ -596,6 +596,10 @@ that name one item for the person; a key of none, of a hidden one or of several 
 person can reach is looked up once for all the keys (`itemsOfKeys`), and an account may ask 120 times a minute. The web asks it
 about keys typed or pasted. "@" asks `GET /api/search?kind=row&rowTitles=1&q=`.
 The event `database` makes the web read the links of the open texts that link to one of its rows.
+On the iPad (C1.8) a typed or pasted key is offered as a link and "@" finds rows, both in the app's own copy, without a
+connection; `by-keys` is not open to devices. A link shows what that copy says. For items that are not in it the app asks
+`GET /api/pages/:id/links?ids=`, open to devices where discovery has `operations.documents.links`, with the browser's answer
+for the same person; it is kept in memory only. Without either, the link says "Not on this iPad" and no title.
 
 **iPad.** `keys` is a field of the row frame. A related row (`relatedRow`) comes with the number of its first ID column in
 `raw.values`, and that column in `relatedSchema`, as far as the reader gets the column (C8.5): the app finds and shows such
@@ -611,7 +615,7 @@ to an item: devices have the route above, with the browser's answer for the same
 project ends, the device loses its keys at the next refresh, with access to a part on or off.
 
 **Filled in by** C1.1 (tables, `settleKeys`), C1.2 (`numberBy`, `keys`, all places that show an ID), C1.3 (find by key,
-in use),
+in use), C1.4 and C1.8 (links in texts),
 C1.5 (change a project's key), C1.6 (imports, wished keys), C1.7 (iPad).
 
 ## The change record and events

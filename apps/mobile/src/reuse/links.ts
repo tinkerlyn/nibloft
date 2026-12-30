@@ -2,6 +2,7 @@ export {
   canAdoptLink,
   closingOptions,
   columnsOfKind,
+  itemMarkOf,
   isLinkColumn,
   linkConflictsSchema,
   kindOfRole,
@@ -12,6 +13,7 @@ export {
   newLinkedValues,
   setStructureInput,
   statusColumn,
+  type ItemMark,
   type LinkConflicts,
   type LinkedRow,
   type LinkGroup,
@@ -19,4 +21,4 @@ export {
   type SetStructure,
 } from "@nibloft/shared/link-kinds";
 export { LINK_ROLES, type LinkRole } from "@nibloft/shared/property-meanings";
-export { MAX_LINKED_ROWS } from "@nibloft/shared";
+export { linkedPagesSchema, LINK_LOOKUP_MAX, MAX_LINKED_ROWS } from "@nibloft/shared";

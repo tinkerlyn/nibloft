@@ -38,7 +38,7 @@ test("the sample Document shows every family the checks name, and names survive 
   expect(mentions.runs.filter((run) => run.atom).map((run) => run.atom)).toEqual([
     { kind: "known", label: "@Ada Lovelace" },
     { kind: "known", label: expect.stringMatching(/^@/) },
-    { kind: "known", label: "…" },
+    { kind: "known", label: "…", href: "/page/page-trail-map", page: true },
     { kind: "opaque", label: "Plugin content" },
   ]);
   const before = document.ref("intro")!;

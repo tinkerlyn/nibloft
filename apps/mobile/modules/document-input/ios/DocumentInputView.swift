@@ -59,11 +59,12 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   private var lastSelection: InputSelection?
   var pasteboard = UIPasteboard.general
   var copied: CopiedText?
-  private var textFocused = false
+  private(set) var textFocused = false
   private var reportedFocus = false
   /// The "@" being typed, for the list JavaScript shows, and whether the list takes the arrow keys, Return and Escape.
   var mention: TypedMention?
   var mentionCount = 0
+  var keySought: KeyPlace?
   var listOpen = false
   private var displayLink: CADisplayLink?
   private var paint: [(sequence: Int, received: CFTimeInterval, ready: CFTimeInterval)] = []
@@ -291,7 +292,8 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       }
       requests.finish()
       input.findSession?.refreshReplaced()
-      if signTyped { beginMention() } else { refreshMention() }
+      if signTyped { beginMention() }
+      refreshMention()
       submitChoice()
     }
     if !drainingDeferred { sendNext() }
@@ -332,7 +334,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     }
     setSelection(retained)
     // Text of someone else's between the word and the caret: the word is not only the person's any more.
-    if remote, let word = mention?.word, selection.map({ $0.to != word.to }) ?? true { endMention() }
+    if remote, mention?.key == false, let word = mention?.word, selection.map({ $0.to != word.to }) ?? true { endMention() }
     input.setContentOffset(viewport, animated: false)
     layoutMarkers()
     return true
@@ -407,11 +409,13 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   func textViewDidBeginEditing(_ textView: UITextView) {
     textFocused = true
     reportSelection()
+    refreshMention()
   }
 
   func textViewDidEndEditing(_ textView: UITextView) {
     textFocused = false
     reportSelection()
+    refreshMention()
   }
 
   func textViewDidChangeSelection(_ textView: UITextView) {

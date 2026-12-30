@@ -48,8 +48,25 @@ struct InputAtom: Codable, Equatable {
   enum Kind: String, Codable { case known, opaque }
   var kind: Kind
   var label: String
-  /// Link chips: the address.
+  /// Link chips: the address. Links to pages: the page's address in the app.
   var href: String?
+  /// A link to a page or an item, which can't be shown as a link.
+  var page: Bool?
+  /// A link to an item: its key, with which the label begins, and its status.
+  var item: InputAtomItem?
+  /// What VoiceOver reads where that is not the label.
+  var spoken: String?
+}
+
+struct InputAtomItem: Codable, Equatable {
+  struct Status: Codable, Equatable {
+    enum Group: String, Codable { case todo, inProgress = "in_progress", done }
+    var name: String
+    var color: String
+    var group: Group
+  }
+  var key: String
+  var status: Status?
 }
 
 struct InputRun: Codable, Equatable {
@@ -339,10 +356,12 @@ struct NativeSelection: Codable {
   var focused: Bool
 }
 
-/// What JavaScript is told of the "@" being typed (`MentionQuery` in protocol.ts), in points of the view.
+/// What JavaScript is told of the "@" being typed, or of the key the caret is at (`MentionQuery` in protocol.ts), in points of the view.
 struct NativeMention: Codable, Equatable {
   var id: Int
   var query: String
+  /// `query` is a key.
+  var key: Bool?
   var x: Double
   var top: Double
   var height: Double

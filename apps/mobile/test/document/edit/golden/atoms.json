@@ -42,7 +42,9 @@
         "text": "￼",
         "atom": {
           "kind": "known",
-          "label": "Page"
+          "label": "Page",
+          "href": "/page/page-id",
+          "page": true
         }
       },
       {
@@ -52,7 +54,9 @@
         "text": "￼",
         "atom": {
           "kind": "known",
-          "label": "Page"
+          "label": "Page",
+          "href": "/page/page-untitled",
+          "page": true
         }
       },
       {
@@ -121,7 +125,9 @@
         "text": "￼",
         "atom": {
           "kind": "known",
-          "label": "Page"
+          "label": "Page",
+          "href": "/page/page-id",
+          "page": true
         }
       },
       {

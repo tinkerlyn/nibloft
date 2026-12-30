@@ -11,8 +11,8 @@ import { reasons } from "../../downloads/messages";
 import { usePluginCatalog } from "../../plugins/usePluginCatalog";
 import { ShellContext } from "../../shell/context";
 import { ScrollerContext, type Scroller } from "../../tabs/scroller";
-import { usePageTitles } from "../pageTitles";
-import { pageAt, type Place } from "../places";
+import { useLinkedPages, useOpenLinked } from "../linkedPages";
+import type { Place } from "../places";
 import { PageStatus } from "../UnsentStatus";
 import { blockGap, DocumentBlock } from "./blocks";
 import { JumpBody, useJump, type Jump } from "./jump";
@@ -30,7 +30,7 @@ export const NEXT_BATCH = 80;
 const subscribeEmpty = () => () => {};
 
 /** The account catalog's pages: titles for the read view, and the frame fields the editor's gate reads. */
-export type CatalogPages = ReadonlyMap<string, { title: string } & Partial<GateFrame>>;
+export type CatalogPages = ReadonlyMap<string, { title: string; parentId?: string | null } & Partial<GateFrame>>;
 type GateFrame = Pick<NonNullable<EditorGateInput["page"]>, "kind" | "pageType" | "role" | "locked">;
 
 type Props = {
@@ -128,7 +128,8 @@ function ReadBody({ pageId, pages, otherwise, place, scroller: own, access, loca
   const images = usePageImages(queue, pageId, readiness, document?.blocks);
 
   const previews = useCardPreviews(queue, pageId, document?.version);
-  const pageTitle = usePageTitles(pages);
+  const links = useLinkedPages(pageId, pages);
+  const openLinked = useOpenLinked(links.find, shell?.open);
   const pane = useContext(ScrollerContext);
   const scroller = own ?? pane;
   const { jump, settled, jumpTo, jumpToKey } = useJump(queue, pageId, document, place, scroller);
@@ -139,16 +140,17 @@ function ReadBody({ pageId, pages, otherwise, place, scroller: own, access, loca
       locale: presentation.locale,
       dateOrder: presentation.dateOrder,
       pageId,
-      pageTitle,
+      pageTitle: links.title,
+      pageItem: links.item,
       // A link to a block of this page moves within it.
-      openPage: shell ? (id, block) => (block && id === pageId ? jumpTo({ block }) : shell.open(pageAt(id, block))) : undefined,
+      openPage: openLinked && ((id, block) => (block && id === pageId ? jumpTo({ block }) : openLinked(id, block))),
       openItem: shell?.openItem,
       showBlock: jumpToKey,
       images,
       previews,
       plugins,
     }),
-    [presentation, pageId, pageTitle, shell, jumpTo, jumpToKey, images, previews, plugins],
+    [presentation, pageId, links, openLinked, shell, jumpTo, jumpToKey, images, previews, plugins],
   );
 
   const state = readerState({ queue: !!queue, document, readiness });

@@ -61,6 +61,8 @@ export interface UndoHistory {
   landed(places: readonly TextPoint[]): void;
   canUndo(): boolean;
   canRedo(): boolean;
+  /** The last step, to tell later whether it is still the last. */
+  last(): unknown;
   step(direction: "undo" | "redo"): StepResult;
   group<T>(run: () => T, open?: boolean): T;
   closeStep(): void;
@@ -234,6 +236,10 @@ export class EditingContext implements UndoHistory {
 
   canRedo() {
     return this.current.manager.canRedo();
+  }
+
+  last(): unknown {
+    return this.current.manager.undoStack.at(-1);
   }
 
   /** Undoes or redoes one step, guarded as the contract above describes. */

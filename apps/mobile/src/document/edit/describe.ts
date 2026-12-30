@@ -2,10 +2,11 @@ import * as Y from "yjs";
 import type { ProseMirrorNode } from "../../reuse/discovery";
 import type { Block as ModelBlock } from "../../reuse/document";
 import { displayHref } from "../../reuse/content";
+import { statusGroupOf } from "../../reuse/database";
 import { t as translate, type MessageKey } from "../../reuse/i18n";
 import { formatMentionDate } from "../../reuse/tasks";
 import { elementRef, headingElements, valueForRef } from "../places";
-import { pageLinkLabel, proseText, readBlocks, readHeading, type Heading, type PageTitles, type ReadBlock } from "../read/model";
+import { itemSpoken, pageLinkLabel, proseText, readBlocks, readHeading, type Heading, type PageItems, type PageTitles, type ReadBlock } from "../read/model";
 import type { CardDescription, Describe } from "./adapter";
 
 export { valueForRef } from "../places";
@@ -21,6 +22,8 @@ export interface DescribeOptions {
   now?: () => Date;
   /** What this iPad calls a page: a Document names the pages it links to by their IDs alone. */
   pageTitle?: PageTitles;
+  /** The key and status of an item a page link leads to. */
+  pageItem?: PageItems;
   /** The installed plugin's name for a plugin block's wire name. */
   pluginName?: (name: string) => string | undefined;
   /** Changes whenever `pageTitle` or `pluginName` would answer differently, such as a catalog revision. */
@@ -58,7 +61,7 @@ export function documentDescriber(source: Y.Doc | (() => Y.Doc), options: Descri
           return typeof attrs.reminder === "number" ? label : "@" + label;
         }
         case "pageLink": {
-          return pageLinkLabel({ pageId: text(attrs.pageId) || null, title: text(attrs.title) }, options.pageTitle, t);
+          return pageLinkLabel({ pageId: text(attrs.pageId) || null, title: text(attrs.title) }, options.pageTitle, t, options.pageItem);
         }
         case "linkChip": {
           const href = text(attrs.href);
@@ -67,6 +70,20 @@ export function documentDescriber(source: Y.Doc | (() => Y.Doc), options: Descri
         case "mathInline":
           return text(attrs.latex);
       }
+    },
+    link({ name, attrs }) {
+      if (name !== "pageLink" || typeof attrs.pageId !== "string" || !attrs.pageId) return;
+      const href = `/page/${encodeURIComponent(attrs.pageId)}`;
+      const title = options.pageTitle?.(attrs.pageId);
+      const item = typeof title === "string" ? options.pageItem?.(attrs.pageId) : undefined;
+      if (!item) return { href, page: true };
+      const { key, status } = item;
+      return {
+        href,
+        page: true,
+        item: { key, ...(status && { status: { name: status.name, color: status.color, group: statusGroupOf(status) } }) },
+        spoken: itemSpoken(item, (title as string).trim() || t("common.untitled")),
+      };
     },
     // The read view shows an unknown inline node's text, else its plugin's name, else its wire name.
     opaque: (inline, block) => {
@@ -180,10 +197,10 @@ export function readCard(doc: Y.Doc, ref: string, issuer?: string): ReadBlock | 
   return readBlocks({ type: "doc", content }, issuer, holdsContents(content) ? pageHeadings(doc) : undefined)[0];
 }
 
-function describeCard(doc: Y.Doc, block: ModelBlock, t: (key: MessageKey) => string, { pluginName, pageTitle }: DescribeOptions): CardDescription {
+function describeCard(doc: Y.Doc, block: ModelBlock, t: (key: MessageKey) => string, { pluginName, pageTitle, pageItem }: DescribeOptions): CardDescription {
   const read = readCard(doc, block.ref);
   if (!read) return { label: t("mobileDocumentInput.unsupportedBlock"), icon: icons.unknown };
-  const preview = lines(read, (link) => pageLinkLabel(link, pageTitle, t))
+  const preview = lines(read, (link) => pageLinkLabel(link, pageTitle, t, pageItem))
     .slice(0, previewLines)
     .join("\n");
   return { ...cardName(read, t, pluginName), ...(preview ? { preview } : {}) };

@@ -4478,6 +4478,8 @@ export const es: Catalogue = {
   // iPad sidebar
   "mobileItem.looking": "Buscando {key}…",
   "mobileItem.notOnDevice": "No hay ningún elemento con esta clave en este iPad. Conéctate para buscar también en el servidor.",
+  "mobileItem.notHere": "No está en este iPad",
+  "mobileItem.notHereHelp": "Nibloft no ha podido buscarlo en el servidor. Comprueba la conexión e inténtalo de nuevo.",
   "mobileItem.otherServer": "Este enlace es de un servidor del que no tienes ninguna cuenta en este iPad.",
   "mobileSearch.offline": "Sin conexión. La búsqueda de texto completo se limita al contenido descargado en este iPad.",
   "mobileSearch.downloadedOnly": "El texto solo se busca en las páginas descargadas en este iPad.",

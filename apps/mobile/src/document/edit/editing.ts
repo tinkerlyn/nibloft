@@ -11,7 +11,7 @@ import type { AskedPage } from "./remote";
 import { DocumentSessions, type DocumentPane, type SessionOptions } from "./session";
 
 /** What the editor screen's labels follow: the account's language, date order, catalog titles and plugins. */
-export type EditorLabels = Pick<DescribeOptions, "t" | "locale" | "dateOrder" | "pageTitle" | "pluginName">;
+export type EditorLabels = Pick<DescribeOptions, "t" | "locale" | "dateOrder" | "pageTitle" | "pageItem" | "pluginName">;
 
 /**
  * The editing sessions of one account slot, for the editor screen: a pane per page on screen, the card sheet's reading
@@ -33,14 +33,14 @@ export class DocumentEditing {
   private destroyed = false;
 
   constructor(
-    options: Omit<SessionOptions, "controller" | "drafts"> & { drafts: DocumentDrafts; people?: MentionAccount["people"] },
+    options: Omit<SessionOptions, "controller" | "drafts"> & { drafts: DocumentDrafts; people?: MentionAccount["people"]; items?: MentionAccount["items"] },
     /** The account's issuer, for the read view's reading of a card (links and images). */
     private readonly issuer?: string,
     live?: LiveOptions,
   ) {
     this.drafts = options.drafts;
-    const { people, tracking, newId } = options;
-    if (people && tracking) this.mentions = { userId: tracking.user.id, newId, people };
+    const { people, items, tracking, newId } = options;
+    if (people && tracking) this.mentions = { userId: tracking.user.id, newId, people, items };
     const labels = () => this.labels;
     const describe: DescribeOptions = {
       t: (key) => (labels().t ?? translate)(key),
@@ -51,6 +51,7 @@ export class DocumentEditing {
         return labels().dateOrder;
       },
       pageTitle: (pageId) => labels().pageTitle?.(pageId),
+      pageItem: (pageId) => labels().pageItem?.(pageId),
       pluginName: (name) => labels().pluginName?.(name),
       version: () => this.labelVersion,
     };
@@ -160,6 +161,7 @@ export class DocumentEditing {
       current.locale === labels.locale &&
       current.dateOrder === labels.dateOrder &&
       current.pageTitle === labels.pageTitle &&
+      current.pageItem === labels.pageItem &&
       current.pluginName === labels.pluginName
     )
       return;

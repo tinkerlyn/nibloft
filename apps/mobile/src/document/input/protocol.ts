@@ -24,8 +24,19 @@ export type Mark =
 export interface Atom {
   readonly kind: "known" | "opaque";
   readonly label: string;
-  /** Link chips: the address, which the view offers to open or to show as a link. */
+  /** Link chips: the address, which the view offers to open or to show as a link. Links to pages: the page's address here. */
   readonly href?: string;
+  /** A link to a page or an item. A tap opens it where the text is only read, and it can't be shown as a link. */
+  readonly page?: true;
+  /** A link to an item: its key, with which the label begins, and its status. */
+  readonly item?: AtomItem;
+  /** What VoiceOver reads where that is not the label. */
+  readonly spoken?: string;
+}
+
+export interface AtomItem {
+  readonly key: string;
+  readonly status?: { readonly name: string; readonly color: string; readonly group: "todo" | "in_progress" | "done" };
 }
 
 /** A run of text. An atom run is exactly one U+FFFC; U+FFFC appears nowhere else. */
@@ -134,7 +145,7 @@ export type Edit =
   /** Over several blocks: what `setBlockType`, a quote, `toggleCallout`, `indent` and `outdent` are at a caret. */
   | { readonly type: "formatBlocks"; readonly range: Selection; readonly format: BlockFormat }
   /**
-   * What was chosen in the "@" list, in place of the "@" and the word typed after it. `expected`: those characters, as the
+   * What was chosen in the "@" list, in place of the "@" and the word typed after it, or in place of a key. `expected`: those characters, as the
    * view showed them; `inline`: the node (`InlineNode`) as JSON, which the view passes on unread.
    */
   | { readonly type: "insertInline"; readonly range: Selection; readonly expected: string; readonly inline: string }
@@ -216,13 +227,15 @@ export type Delivery =
   | { readonly type: "state"; readonly canUndo: boolean; readonly canRedo: boolean };
 
 /**
- * The "@" the person typed and the word after it up to the caret, for the list to choose from, and where the "@" stands
+ * The "@" the person typed and the word after it up to the caret, or a key the caret is at, for the list to choose from, and where the "@" stands
  * in the view, in points: the list goes under its line or above it. `bottom`: where the keyboard begins to cover the view.
  */
 export interface MentionQuery {
   /** Another number for each "@": a choice names the one it was made for. */
   readonly id: number;
   readonly query: string;
+  /** The caret is at a key (WEB-12), which `query` is: the item it names is offered in its place. */
+  readonly key?: true;
   readonly x: number;
   readonly top: number;
   readonly height: number;

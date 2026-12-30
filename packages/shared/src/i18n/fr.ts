@@ -4482,6 +4482,8 @@ export const fr: Messages = {
   // iPad sidebar
   "mobileItem.looking": "Recherche de {key}…",
   "mobileItem.notOnDevice": "Aucun élément avec cette clé n’est sur cet iPad. Connectez-vous à Internet pour chercher aussi sur le serveur.",
+  "mobileItem.notHere": "Pas sur cet iPad",
+  "mobileItem.notHereHelp": "Nibloft n’a pas pu le chercher sur le serveur. Vérifiez la connexion et réessayez.",
   "mobileItem.otherServer": "Ce lien appartient à un serveur dont vous n’avez aucun compte sur cet iPad.",
   "mobileSearch.offline": "Hors ligne. La recherche plein texte se limite au contenu téléchargé sur cet iPad.",
   "mobileSearch.downloadedOnly": "Le texte n’est recherché que dans les pages téléchargées sur cet iPad.",

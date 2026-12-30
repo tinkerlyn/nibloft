@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { mentionChoices, type MentionSources } from "../../../src/document/edit/mentions";
 
@@ -49,6 +50,20 @@ describe("what is offered", () => {
     expect(offered("asa")).toEqual(["person: Åsa Beck"]);
     expect(offered("ann ex")).toEqual(["person: Ann Example"]);
     expect(offered("nobody at all")).toEqual([]);
+  });
+
+  it("the database rows that were found, after the pages, each with its key and database, and never the page itself", () => {
+    const item = { databaseId: "db", icon: null, pageType: "document" as const };
+    const rows = [
+      { ...item, id: "r1", title: "Annual report", database: "Work", item: { key: "WEB-12" } },
+      { ...item, id: "here", title: "Ann's page, being edited", database: "Work" },
+      { ...item, id: "r2", title: " " },
+    ];
+    expect(offered("ann", { rows }).slice(-3)).toEqual(["page: Annual list", "row: Annual report", "row: Untitled"]);
+    const [report, blank] = mentionChoices("ann", { ...sources, rows }).filter(({ kind }) => kind === "row");
+    expect(report).toMatchObject({ hint: "WEB-12 · Work", spoken: "WEB 12, Work" });
+    expect(report!.node(() => "new")).toEqual({ name: "pageLink", attrs: { pageId: "r1" } });
+    expect(blank).not.toHaveProperty("hint");
   });
 
   it("a date that was typed comes first", () => {
@@ -106,4 +121,11 @@ describe("what a choice puts in the text", () => {
     const ids = [1, 2].map(() => ann!.node(() => `id${count++}`).attrs.id);
     expect(ids).toEqual(["id0", "id1"]);
   });
+});
+
+it("the list's choices need the app's shared code alone, not its database or storage: the web's tests load them too", () => {
+  const source = readFileSync(new URL("../../../src/document/edit/mentions.ts", import.meta.url), "utf8");
+  const imports = [...source.matchAll(/(?:from|import)\s*\(?\s*"([^"]+)"/g)].map(([, path]) => path);
+  expect(imports.length).toBeGreaterThan(0);
+  expect(imports.filter((path) => !path!.startsWith("../../reuse/"))).toEqual([]);
 });

@@ -30,6 +30,7 @@ Discovery advertises `operations.contentAdmin.history`, `templates`, `import` an
 | PUT /api/databases/:id/properties/:propId/meaning | Same | Unlocked database editor | Online | Property settings | — |
 | PUT /api/databases/:id/structure | Same | Unlocked database editor | Online | Kinds of links between rows | — |
 | GET /api/items/by-key/:key | Same | Viewer of each result | Online | Items with a key | — |
+| GET /api/pages/:id/links | Same | Page viewer and viewer of each result | Online | What the links of a Document show | — |
 | POST /api/file-pages | Same | Destination editor or space owner | Queued | File | Replays with the original creation key and PDF. |
 | GET /api/import/files | Same | Member or administrator, own job | Online | Document, File, Notebook, Whiteboard | — |
 | POST /api/import/files | Same | Member or administrator with an editable destination | Online | Document, File, Notebook, Whiteboard | — |

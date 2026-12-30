@@ -218,7 +218,6 @@ The owning area names the device contract, where one exists. For outside routes,
 | `GET` | `/api/pages/:id/history/:versionId` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `POST` | `/api/pages/:id/history/:versionId/restore` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/pages/:id/links` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
-| `GET` | `/api/pages/:id/links` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `POST` | `/api/pages/:id/move` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `DELETE` | `/api/pages/:id/permanent` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/pages/:id/public-link` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |

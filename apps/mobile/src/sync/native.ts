@@ -1,7 +1,9 @@
 import { DocumentDrafts } from "../document/drafts";
 import { DocumentEditing } from "../document/edit/editing";
+import { itemSearch } from "../document/edit/items";
 import { documentRemoteWire } from "../document/edit/remote";
 import { documentUpdateWire } from "../document/edit/send";
+import { linkedPagesOnServer } from "../document/servedLinks";
 import { personColor } from "../document/live/presence";
 import { liveRoutes } from "../document/live/protocol";
 import type { EditingHold } from "../downloads/queue";
@@ -254,6 +256,10 @@ export async function openAccountDatabaseModel(identity: AccountIdentity): Promi
   return slotFor(identity).database!;
 }
 
+/** What the server says of pages that a page links to and this iPad doesn't have. */
+export const askLinkedPages = (identity: AccountIdentity, pageId: string, ids: readonly string[], signal?: AbortSignal) =>
+  linkedPagesOnServer(connection, identity, pageId, ids, signal);
+
 export async function openDocumentDrafts(identity: AccountIdentity) {
   await openAccountSync(identity);
   return slotFor(identity).documents!;
@@ -286,6 +292,7 @@ export async function openDocumentEditing(identity: AccountIdentity, downloads: 
       tracking: { user: { id: identity.userId, name: displayName() }, now: Date.now },
       refresh: async () => slot.engine?.syncTaskChanges(),
       people: (pageId) => engine.taskAssignees.load(pageId),
+      items: () => itemSearch(() => openAccountDatabaseModel(identity)),
     },
     identity.issuer,
     {

@@ -128,7 +128,7 @@ function ListRow({ item, style, marker }: { item: ListItem; style: "bullet" | "o
     const first = item.children[0];
     const label =
       first && (first.kind === "paragraph" || first.kind === "heading")
-        ? proseText(first.prose, (link) => pageLinkLabel(link, reader.pageTitle, reader.t))
+        ? proseText(first.prose, (link) => pageLinkLabel(link, reader.pageTitle, reader.t, reader.pageItem))
         : "";
     return (
       <View
@@ -421,7 +421,7 @@ function TableCellContent({ header, blocks }: { header: boolean; blocks: readonl
 }
 
 function ToggleBlock({ block }: { block: Extract<ReadBlock, { kind: "toggle" }> }) {
-  const { scheme, pageTitle, t } = useReader();
+  const { scheme, pageTitle, pageItem, t } = useReader();
   const inherited = useContext(InheritedContext);
   // Each reader keeps their own open state: closed when the page opens, as on the web, until a jump leads inside.
   const path = pathOf(block.key);
@@ -431,7 +431,7 @@ function ToggleBlock({ block }: { block: Extract<ReadBlock, { kind: "toggle" }> 
   const toggle = () => setState({ open: !open, jump });
   const token = block.level ? headingTokens[block.level] : body;
   const color = block.color ? blockColorTokens[block.color].text[scheme] : undefined;
-  const summary = proseText(block.summary, (link) => pageLinkLabel(link, pageTitle, t));
+  const summary = proseText(block.summary, (link) => pageLinkLabel(link, pageTitle, t, pageItem));
   const content = (
     <View style={styles.toggle}>
       <Pressable
@@ -685,7 +685,7 @@ function FallbackBlock({ block }: { block: Extract<ReadBlock, { kind: "fallback"
   }
   const name = fallbackName(block, reader);
   const target = block.pageId;
-  const title = target && (block.type === "database" || block.type === "linkedDatabase") ? reader.pageTitle?.(target)?.trim() : block.title;
+  const title = target && (block.type === "database" || block.type === "linkedDatabase") ? (reader.pageTitle?.(target) || undefined)?.trim() : block.title;
   const open = target && reader.openPage ? () => reader.openPage!(target) : block.href ? () => openLink({ kind: "web", href: block.href! }, reader) : undefined;
   const row: ReactNode = (
     <>

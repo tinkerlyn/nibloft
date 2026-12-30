@@ -31,7 +31,9 @@
         "text": "￼",
         "atom": {
           "kind": "known",
-          "label": "Page"
+          "label": "Page",
+          "href": "/page/page-id",
+          "page": true
         }
       },
       {

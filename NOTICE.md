@@ -232,3 +232,5 @@ Newest last. Keep this list up to date with each significant change.
   them.
 - 2026-12-30: reactions to new rows from a Notion import are no longer lost when the server stops during the import, and come
   before those to later changes of the same rows.
+- 2026-12-30: in the iPad app, "@" finds the rows of databases by title and key, a key written in a page becomes a link with one
+  tap, also offline, and links to items show key, title and status and can be opened.

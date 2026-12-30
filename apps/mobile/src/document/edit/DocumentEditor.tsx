@@ -15,9 +15,10 @@ import type { Delivery, InputEvent, Refusal, Refused, Snapshot } from "../input/
 import { LivePeople, usePeers } from "../live/LivePeople";
 import { PageStatus } from "../UnsentStatus";
 import type { LivePane } from "../live/rooms";
-import { pageAt, type Place } from "../places";
+import type { Place } from "../places";
 import { DocumentBlock } from "../read/blocks";
-import { linkTarget, type PageTitles, type ReadBlock } from "../read/model";
+import { useOpenLinked, type LinkedPages } from "../linkedPages";
+import { linkTarget, type ReadBlock } from "../read/model";
 import { ReaderContext, typeStyle, type Reader } from "../read/Prose";
 import { usePageImages } from "../read/usePageImages";
 import { ScrollerContext, useScroller } from "../../tabs/scroller";
@@ -154,8 +155,8 @@ type Props = {
   locked?: boolean;
   /** The account's pages, which "@" offers. */
   pages?: MentionPages;
-  /** What this iPad calls a page, for the links in a card's sheet. */
-  pageTitle?: PageTitles;
+  /** What the links of the page show and where they lead. */
+  links?: LinkedPages;
   /** Where in the page to open it: shown once the document is. A page that no longer holds it opens at its top. */
   place?: Place;
   style?: StyleProp<ViewStyle>;
@@ -168,7 +169,7 @@ const PLACE_WAIT_MS = 10_000;
  * The native editor for one page in one pane. It opens the page's session while it is mounted (only while the page is
  * on screen) and closes it when it unmounts. Hardware keyboard, IME, Scribble and VoiceOver belong to the native view.
  */
-export function DocumentEditor({ pageId, editing, readView, flush, locked = false, pages, pageTitle, place, style }: Props) {
+export function DocumentEditor({ pageId, editing, readView, flush, locked = false, pages, links, place, style }: Props) {
   const { t, scheme } = useAccountPresentation();
   const shell = useContext(ShellContext);
   const input = useRef<DocumentInputHandle>(null);
@@ -377,15 +378,15 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
   const actions = banner?.actions.filter((action) => action !== "copy" || !!typed) ?? [];
 
   // A link to a block of this page moves within it; any other opens its page, at the block it names.
+  const openLinked = useOpenLinked(links?.find, shell?.open);
   const openPage = useMemo(
     () =>
-      shell
-        ? (id: string, block?: string) => {
-            if (!block || id !== pageId) shell.open(pageAt(id, block));
-            else showPlace({ block });
-          }
-        : undefined,
-    [shell, pageId, showPlace],
+      openLinked &&
+      ((id: string, block?: string) => {
+        if (!block || id !== pageId) openLinked(id, block);
+        else showPlace({ block });
+      }),
+    [openLinked, pageId, showPlace],
   );
 
   const onEvent = (event: InputEvent) => {
@@ -483,13 +484,13 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
           </ScrollView>
         </ScrollerContext.Provider>
       )}
-      {sheet && <CardSheet pageId={pageId} card={sheet} pageTitle={pageTitle} openPage={openPage} openItem={shell?.openItem} showBlock={(key) => showPlace({ block: key })} onClose={() => setSheet(undefined)} />}
+      {sheet && <CardSheet pageId={pageId} card={sheet} links={links} openPage={openPage} openItem={shell?.openItem} showBlock={(key) => showPlace({ block: key })} onClose={() => setSheet(undefined)} />}
     </View>
   );
 }
 
 type CardSheetProps = {
-  pageTitle?: PageTitles;
+  links?: LinkedPages;
   pageId: string;
   card: { block: ReadBlock; label: string };
   openPage: Reader["openPage"];
@@ -500,7 +501,7 @@ type CardSheetProps = {
 };
 
 /** A card's block, drawn by the read view in a sheet. What leads out of it, a link or a contents entry, closes it first. */
-function CardSheet({ pageId, card, pageTitle, openPage, openItem, showBlock, onClose }: CardSheetProps) {
+function CardSheet({ pageId, card, links, openPage, openItem, showBlock, onClose }: CardSheetProps) {
   const presentation = useAccountPresentation();
   const plugins = usePluginCatalog();
   const queue = useDownloadQueue();
@@ -521,14 +522,15 @@ function CardSheet({ pageId, card, pageTitle, openPage, openItem, showBlock, onC
       locale: presentation.locale,
       dateOrder: presentation.dateOrder,
       pageId,
-      pageTitle,
+      pageTitle: links?.title,
+      pageItem: links?.item,
       openPage: openPage && ((id, block) => leave(() => openPage(id, block))),
       openItem: openItem && ((href) => leave(() => openItem(href))),
       showBlock: (key) => leave(() => showBlock(key)),
       images,
       plugins,
     }),
-    [presentation, pageId, pageTitle, openPage, openItem, leave, showBlock, images, plugins],
+    [presentation, pageId, links, openPage, openItem, leave, showBlock, images, plugins],
   );
   return (
     <Sheet

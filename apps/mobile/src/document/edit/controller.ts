@@ -177,6 +177,11 @@ export class DocumentController {
   private cardScope: CardScope = "contents";
   /** While a batch runs: remote patches that must follow its acknowledgments (see `applyBatch`). */
   private deferred: Delivery[] | undefined;
+  /**
+   * The key that has just become a link, while Backspace gives it back as text (`unlinkKey`): the undo step that made it one,
+   * its paragraph as it was then, and the caret after it. Any other edit ends it, as does moving the caret away.
+   */
+  private keyLink: { step: unknown; text: string; caret: Point; arrived: boolean } | undefined;
   private readonly counts = new WeakMap<ModelBlock, number>();
   private readonly trees = new WeakMap<DocumentProjection, Map<string, { block: ModelBlock; parent: ModelBlock | null; index: number }>>();
   readOnly: boolean;
@@ -268,6 +273,15 @@ export class DocumentController {
     else if (event.type === "copy") this.copy(event);
     else if (event.type === "disclose") this.disclose(event.block, event.open);
     else if (event.type === "find") this.find(event.active, event.block);
+    else if (event.type === "selection") this.selected(event.selectionIntent.selection);
+  }
+
+  /** The view tells of a caret on its way to the place after a new link, too: only once it was there can it leave. */
+  private selected({ from, to }: Selection) {
+    if (!this.keyLink) return;
+    const { caret } = this.keyLink;
+    if ([from, to].every(({ block, offset }) => block === caret.block && offset === caret.offset)) this.keyLink.arrived = true;
+    else if (this.keyLink.arrived) this.keyLink = undefined;
   }
 
   // Toggles: which are open is this view's own, and no part of the Document. The view hears of it as of a remote change.
@@ -459,9 +473,10 @@ export class DocumentController {
     const predicted = before && !isAtom(before.block) && target !== PLACEHOLDER_REF ? predictText(characters(before.block.runs), edit) : undefined;
     this.expected = this.adapter.modelRevision;
     let outcome: Outcome;
+    const { keyLink } = this;
     this.local++;
     try {
-      const range = editRange(edit);
+      const range = stepRange(edit);
       this.history.before = range ? this.context.binding.createSelection(range) : null;
       outcome = this.perform(edit);
     } catch {
@@ -471,6 +486,7 @@ export class DocumentController {
       this.expected = undefined;
       this.history.before = null;
     }
+    if (outcome.ok && this.keyLink === keyLink) this.keyLink = undefined;
     this.options.attempted?.(members, outcome.ok, outcome.ok ? outcome.typed : undefined);
     const place = outcome.ok ? outcome.place?.() : undefined;
     const shows = place ? [place.from.block, place.to.block] : [];
@@ -514,7 +530,7 @@ export class DocumentController {
       case "replace":
         return this.replace(edit.range, edit.text);
       case "delete":
-        return this.replace(edit.range, "");
+        return this.unlinkKey(edit.range) ?? this.replace(edit.range, "");
       case "paste":
         return this.pasteCopied(edit) ?? this.paste(edit.range, edit.text);
       case "split":
@@ -1081,7 +1097,32 @@ export class DocumentController {
     const located = this.locate(range.from);
     if (typeof located === "string") return refused(located);
     if (range.to.block !== range.from.block || located.text.slice(range.from.offset, range.to.offset) !== expected) return refused("conflict");
-    return this.putInline(located.entry, range, node, " ");
+    if (expected.startsWith("@")) return this.putInline(located.entry, range, node, " ");
+    // Someone else made it a longer key or a word.
+    if (/^[\p{L}\p{N}]/u.test(located.text.slice(range.to.offset))) return refused("conflict");
+    const outcome = this.putInline(located.entry, range, node, "");
+    if (!outcome.ok) return outcome;
+    // The person goes on writing where they were: after the space or the comma that followed the key.
+    const caret = point(range.from.block, range.from.offset + 1 + afterKey(located.text, range.to.offset));
+    const text = located.text.slice(0, range.from.offset) + atom + located.text.slice(range.to.offset);
+    this.keyLink = { step: this.history.last(), text, caret, arrived: false };
+    return { ...outcome, landing: () => ({ from: caret, to: caret }) };
+  }
+
+  /**
+   * Backspace right after a key has become a link, with the caret still where that left it and the paragraph unchanged,
+   * gives the key back as text, as on the web. Undefined for any other deletion.
+   */
+  private unlinkKey({ from, to }: Selection): Outcome | undefined {
+    const link = this.keyLink;
+    if (!link || this.history.last() !== link.step) return;
+    if (from.block !== to.block || to.block !== link.caret.block || to.offset !== link.caret.offset || from.offset !== to.offset - 1) return;
+    const located = this.locate(from);
+    if (typeof located === "string" || located.text !== link.text) return;
+    const undone = this.undo("undo");
+    if (!undone.ok) return;
+    this.keyLink = undefined;
+    return undone;
   }
 
   private putInline(entry: Entry, range: TextRange, node: InlineNode, text: string): Outcome {
@@ -1563,6 +1604,14 @@ function predictText(text: string, edit: Edit): string | undefined {
     return text.slice(0, edit.range.from.offset) + inserted + text.slice(edit.range.to.offset);
   }
 }
+
+/** The selection an undone edit brings back. A key that became a link is no selection: the caret was after it. */
+function stepRange(edit: Edit): TextRange | undefined {
+  return edit.type === "insertInline" && !edit.expected.startsWith("@") ? { from: edit.range.to, to: edit.range.to } : editRange(edit);
+}
+
+/** 1 where a character that ends a key follows in the line. */
+const afterKey = (text: string, offset: number) => (offset < text.length && text[offset] !== hardBreak ? 1 : 0);
 
 function landing(edit: Edit) {
   return edit.type === "insert" ? { block: edit.at.block, offset: edit.at.offset + edit.text.length } : undefined;

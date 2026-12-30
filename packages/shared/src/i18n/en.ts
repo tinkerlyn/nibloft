@@ -4431,6 +4431,8 @@ export const en = {
   // iPad sidebar
   "mobileItem.looking": "Looking for {key}…",
   "mobileItem.notOnDevice": "No item with this key is on this iPad. Connect to look on the server too.",
+  "mobileItem.notHere": "Not on this iPad",
+  "mobileItem.notHereHelp": "Nibloft couldn’t look it up on the server. Check the connection and try again.",
   "mobileItem.otherServer": "This link belongs to a server you have no account of on this iPad.",
   "mobileSearch.offline": "Offline. Full-text results are limited to content downloaded to this iPad.",
   "mobileSearch.downloadedOnly": "Text is searched only in pages downloaded to this iPad.",

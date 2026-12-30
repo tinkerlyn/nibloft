@@ -38,7 +38,7 @@ hidden.
 | Toggles, also in a list item, in a quote, in a callout and in each other | The title, a line of text or a heading, with the read view's arrow beside it, and below it, one step in, the blocks it holds while it is open | [Typing and marks in the title, and everything else in what it holds](#toggles). **Toggle** in the Block type menu makes one of a line and takes it away again. The heading level and the colour stay as they are stored: only the web changes them. |
 | Dividers | Atom drawn as a rule | Delete as a unit, insert at the root, in the place of an empty line |
 | Hard breaks | U+2028 inside the block | Shift-Return inserts one |
-| Mentions, dates, page links, link chips, inline maths | Inline atom with its label (name, date in the account's date order, page title, chip title, LaTeX source) | People, groups, pages and dates inserted from [the "@" list](#the--list); a link shown as a chip and back; deleted as a unit; not editable inside |
+| Mentions, dates, page links, link chips, inline maths | Inline atom with its label (name, date in the account's date order, page title, an item's key, title and status, chip title, LaTeX source) | People, groups, pages, database rows and dates inserted from [the "@" list](#the--list); a link shown as a chip and back; deleted as a unit; not editable inside |
 | Text with an unknown mark or attribute, opaque inline content | Visible text or a labelled inline atom, marked protected | Edits that touch it are refused |
 | Every other block: tables, images, columns, tabs, synced blocks, embedded databases, files, media, maths, diagrams, file quotes, link cards, contents, plugin and unknown blocks, and known blocks the model protects | A card: icon, the read view's name for the block and up to three lines of its text | Not editable. **View** opens the block drawn by the read view's `DocumentBlock` in a sheet. Enter on a root card inserts a paragraph after it. |
 
@@ -509,8 +509,8 @@ lines before that tail are refused when their copies pass 96 KiB.
 ## The "@" list
 
 Typing "@" at the start of a line, after a space or after an inline item opens a list by the caret, as on the web. The
-block menu's Mention types the "@" for the person. The list offers people, groups, pages and dates in the web's order
-and numbers (`mentionChoices` follows `mentionItems` of the web's `commands.tsx`), and a choice puts in the web's node with
+block menu's Mention types the "@" for the person. The list offers people, groups, pages, database rows and dates in the web's
+order and numbers (`mentionChoices` follows `mentionItems` of the web's `commands.tsx`), and a choice puts in the web's node with
 the web's attributes and a new random `id`: the server tells a person once per `id`
 (`apps/server/src/mentions.ts`), however often the iPad sends the edit and wherever its line is copied.
 
@@ -532,7 +532,22 @@ the web's attributes and a new random `id`: the server tells a person once per `
   buttons named "Ann Example, Person".
 - **Where the entries come from.** Pages from the catalog, dates from the shared `parseNaturalDate`, people and groups from
   the route the task assignee picker reads (`engine.taskAssignees`), asked with each "@" and kept in the replica for the
-  page. So offline, people and groups are offered on a page where the list or that picker was opened online before.
+  page. So offline, people and groups are offered on a page where the list or that picker was opened online before. Those
+  of another page are not offered instead: they may not see this one. Database rows, by title and by key, from the copies
+  of databases on this iPad (`items.ts`), with or without a connection; the titles are read once for each "@".
+
+**Keys.** With the caret in a key (WEB-12), right after it, or behind the one character that ended it, Swift sends `mention`
+with `key: true` and the key as its `query` (`keyAtCaret`, the web's rule for what a key is). The list then offers the item
+with that key, if this iPad has it, and says nothing if not. The arrow keys and Return stay the text's: the list is chosen
+from by touch or VoiceOver. A choice puts a page link in place of the key, without a space after it, as an undo step of its
+own. Undo gives the key back, and so does Backspace while the caret is still where the choice left it and nothing else was
+written in the paragraph, by anyone (`unlinkKey`). The key is not offered again until the caret comes back to it. The web makes the link by itself once the key is finished; here a tap does.
+
+**Links to pages and items.** The text holds the page's ID alone. `LinkedPageStore` (`../linkedPages.ts`) says what a link
+shows: the catalog for a page, this iPad's copy of the database for an item, with unsent changes, and for an item that is
+not here the server (`GET /api/pages/:id/links?ids=`), whose answer is for this reader and stays in memory. An item has its
+key, title and status. Without an answer the link says "Not on this iPad"; one that is gone and one the person can't read
+are both "Page not found". Open Link in the menu opens it, and a tap does where the text is only read.
 
 **Undo.** A choice is one undo step: it leaves the word as it was typed. A mention undone before it was sent never reaches
 the server's list of people to tell: rows that were not sent yet are merged before they leave.
@@ -5429,8 +5444,11 @@ edit of the same lines. These a person can meet in ordinary use:
 - Giving a toggle another heading level or colour; choosing a callout's emoji or colour, or the language of code; colouring code by its language; inserting link cards and formulas.
 - Unchecking a repeating to-do on the day it is due again. A browser with the page open does that and moves its date, for
   one checked on the iPad too; until then the iPad shows it checked. Held in `repeating.mixed.mjs`.
-- **The "@" list has no database rows**: the web asks the server's search for them. A person whose name does not match is not
-  found by their email address either, as the iPad is not told the addresses.
+- **The "@" list and keys know the rows of databases on this iPad only**: the web asks the server's search. A person whose name
+  does not match is not found by their email address, as the iPad is not told the addresses.
+- **Several keys pasted at once** are not all turned into links: each is offered when the caret is at it.
+- **A link to an item that only the server knows** keeps its title on an open page after the person may no longer read the
+  item, until something else changes on this iPad or the page is opened again. When the account's access is read anew, it goes at once.
 - **A link chip keeps the link's text as its name.** The web fetches the title of the address; the route for that is not open
   to devices.
 - Tables, columns, tabs, synced blocks, embedded databases, media, maths and diagrams, passage comments and linked PDF
