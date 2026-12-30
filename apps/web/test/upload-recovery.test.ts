@@ -538,6 +538,19 @@ describe("direct upload recovery", () => {
     expect(records.size).toBe(0);
   });
 
+  it("keeps the files of the page's list apart from those of its text", async () => {
+    const list = () => createUploadRecovery({ pageId: "page", owner: "alice", ownsSession: () => true, list: true, restore: () => ({ apply }), journal });
+    post.mockImplementation(quota);
+    const first = list();
+    await first.start([named("for the list.txt")], { apply });
+    first.reset();
+    const [text, again] = [makeScope(), list()];
+    await Promise.all([text.recheck(), again.recheck()]);
+    expect([text.getSnapshot().names, again.getSnapshot().names]).toEqual([[], ["for the list.txt"]]);
+    // Nothing to say about a lost place: the list has none.
+    expect(again.getSnapshot().restored).toBe(false);
+  });
+
   it("keeps revoked bytes unread until a live check for that account, instance and workspace succeeds", async () => {
     const original = makeScope();
     post.mockImplementation(quota);

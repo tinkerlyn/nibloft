@@ -8,10 +8,12 @@ import { imageWidth, sendImageVariant } from "../image-variants.js";
 import { fileStore, streamToTemp } from "../files.js";
 import { sha256OfFile } from "../pdf.js";
 import { attachments } from "../db/schema.js";
-import { HttpError, notFound, requireUser } from "../http.js";
+import { HttpError, notFound, parseBody, requireUser } from "../http.js";
+import { assertUnlocked } from "../locks.js";
+import { cleanFilename, deletePageFile, listPageFiles, renamePageFile } from "../page-files.js";
 import { requirePageRole } from "../permissions.js";
 import { writeStoredAttachment } from "../storage-quota.js";
-import { IMAGE_WIDTHS, t } from "@nibloft/shared";
+import { IMAGE_WIDTHS, renameFileInput, t, type PageFiles } from "@nibloft/shared";
 
 const CARD_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"]);
 
@@ -34,9 +36,32 @@ export const attachmentRoutes: FastifyPluginAsync = async (app) => {
   const db = app.db;
   const dataDir = app.config.dataDir;
 
+  // The page's section "Files".
+  app.get<{ Params: { id: string } }>("/pages/:id/attachments", async (req): Promise<PageFiles> => {
+    const user = requireUser(req);
+    return listPageFiles(db, app.collab, user.id, req.params.id);
+  });
+
+  app.patch<{ Params: { id: string; fileId: string } }>("/pages/:id/attachments/:fileId", async (req) => {
+    const user = requireUser(req);
+    renamePageFile(db, user.id, req.params.id, req.params.fileId, parseBody(renameFileInput, req.body).filename);
+    return { ok: true };
+  });
+
+  app.delete<{ Params: { id: string; fileId: string }; Querystring: { used?: string } }>("/pages/:id/attachments/:fileId", async (req) => {
+    const user = requireUser(req);
+    const { id: pageId, fileId } = req.params;
+    await deletePageFile({ db, collab: app.collab, dataDir }, { userId: user.id, pageId, fileId, used: req.query.used === "1" }, (err) =>
+      req.log.warn({ err, attachmentId: fileId }, "Couldn't remove a deleted file"),
+    );
+    return { ok: true };
+  });
+
   app.post<{ Params: { id: string }; Querystring: { kind?: string } }>("/pages/:id/attachments", async (req) => {
     const user = requireUser(req);
-    const { workspaceId } = requirePageRole(db, user.id, req.params.id, "editor").page;
+    const { page: target } = requirePageRole(db, user.id, req.params.id, "editor");
+    assertUnlocked(target);
+    const { workspaceId } = target;
     const file = await req.file();
     if (!file) throw new HttpError(400, "no_file", t("error.noFile"));
     const id = randomUUID();
@@ -51,7 +76,7 @@ export const attachmentRoutes: FastifyPluginAsync = async (app) => {
       const prepared = cardImage ? await prepareCardImage(tmp.file) : null;
       const mimeType = prepared?.mimeType ?? (file.mimetype || "application/octet-stream");
       const source = prepared?.png ? converted : tmp.file;
-      let filename = (file.filename || "file").replace(/[\\/\r\n]/g, "_").slice(0, 255);
+      let filename = cleanFilename(file.filename || "file");
       if (prepared?.png) {
         if (prepared.png.length > maxMb * 1024 * 1024) throw tooLarge();
         await fs.promises.writeFile(converted, prepared.png, { mode: 0o600 });
@@ -69,6 +94,7 @@ export const attachmentRoutes: FastifyPluginAsync = async (app) => {
         },
         (tx) => {
           const { page } = requirePageRole(tx, user.id, req.params.id, "editor");
+          assertUnlocked(page);
           return {
             value: insertAttachment(tx, { id, pageId: page.id, filename, mimeType, size, sha256, createdBy: user.id }),
             workspaceId: page.workspaceId,

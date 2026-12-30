@@ -17,6 +17,7 @@ import { commentsKey } from "../comments/queries";
 import { activityKey } from "./activity";
 import { noticesKey, watchKey } from "../notices/queries";
 import { remindersKey } from "./reminders";
+import { pageFilesKey } from "./pageFiles";
 import { refreshClientPolicy } from "./client-policy";
 
 export const surfaceLiveEvent = "nibloft:surface-live";
@@ -36,6 +37,7 @@ type LiveEvent =
   | { type: "comments"; pageId: string }
   | { type: "notices" }
   | { type: "watching"; pageId: string }
+  | { type: "files"; pageId: string }
   | { type: "annotations"; attachmentId: string }
   | { type: "plugin"; pluginId: string; data: unknown };
 
@@ -147,6 +149,7 @@ export function refreshGrantAccess(qc: QueryClient) {
     qc.invalidateQueries({ queryKey: ["database"] }),
     qc.invalidateQueries({ queryKey: ["database-row"] }),
     qc.resetQueries({ queryKey: ["activity"] }),
+    qc.resetQueries({ queryKey: ["page-files"] }),
     qc.invalidateQueries({ queryKey: ["file-info"] }),
     qc.invalidateQueries({ queryKey: ["presentation"] }),
     // The people and groups one sees are those one shares something with.
@@ -237,6 +240,7 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
       void reread(qc, ["comments"]);
       void reread(qc, ["activity"]);
       void reread(qc, noticesKey);
+      void reread(qc, ["page-files"]);
     };
     const onError = () => {
       heard = 0;
@@ -282,7 +286,7 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
         // One's own bell too: watching begins by itself.
         void reread(qc, watchKey(event.pageId));
         void reread(qc, keys.page(event.pageId));
-      }
+      } else if (event.type === "files") void reread(qc, pageFilesKey(event.pageId));
       // Annotations of a file changed: a reader showing it asks for what changed since its cursor (reader/annotations.ts).
       else if (event.type === "annotations")
         void Promise.all([

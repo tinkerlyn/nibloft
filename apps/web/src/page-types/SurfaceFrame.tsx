@@ -27,6 +27,7 @@ import { CommentDraftsContext, CommentsPanel, type CommentDrafts } from "../comm
 import { useComments } from "../comments/queries";
 import { Activity } from "../components/Activity";
 import { Backlinks } from "../components/Backlinks";
+import { Files, usePageUploads } from "../components/Files";
 import { FavoriteButton } from "../components/FavoriteButton";
 import { WatchButton } from "../notices/WatchButton";
 import { IconPicker } from "../components/IconPicker";
@@ -146,6 +147,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   const row = useRowPage(expanded || tabbed ? databaseId : null, page.id, { locked: page.locked, view: page.propertiesView, template: page.template });
   const layout = useMemo(() => surfaceLayout(row.layout, row.absent.split("\n")), [row.layout, row.absent]);
   const contents = useRowContents(row, layout, page.locked);
+  const uploads = usePageUploads(page.id, canEdit);
   const commentsTab = layout.tabs.find(({ main, side }) => [...main, ...side].some(({ kind }) => kind === "comments"));
   const ready = !databaseId || (arrangement !== undefined && (!tabbed || (row.known && !row.waits)));
   const frame = useRef<HTMLDivElement>(null);
@@ -459,6 +461,11 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
           backlinks: (_, { text }) => (
             <div className={detailsColumn}>
               <Backlinks pageId={page.id} compact empty={!text} />
+            </div>
+          ),
+          files: (_, { text }) => (
+            <div className={text ? "" : detailsColumn}>
+              <Files pageId={page.id} canEdit={canEdit} uploads={uploads} whole={!text} alone={!text} />
             </div>
           ),
           activity:

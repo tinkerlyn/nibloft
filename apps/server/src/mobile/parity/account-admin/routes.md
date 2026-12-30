@@ -199,7 +199,9 @@ The owning area names the device contract, where one exists. For outside routes,
 | `HEAD` | `/api/pages/:id` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `DELETE`, `GET`, `PATCH` | `/api/pages/:id` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `POST` | `/api/pages/:id/apply-template` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
-| `POST` | `/api/pages/:id/attachments` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
+| `HEAD` | `/api/pages/:id/attachments` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
+| `GET`, `POST` | `/api/pages/:id/attachments` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
+| `DELETE`, `PATCH` | `/api/pages/:id/attachments/:fileId` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/pages/:id/backlinks` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET` | `/api/pages/:id/backlinks` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/pages/:id/body` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |

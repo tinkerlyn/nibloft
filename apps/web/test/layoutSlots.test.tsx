@@ -49,6 +49,10 @@ vi.mock("../src/database/RowProperties", async (original) => {
 });
 vi.mock("../src/components/Backlinks", () => ({ Backlinks: () => <i data-part="backlinks" /> }));
 vi.mock("../src/components/Activity", () => ({ Activity: ({ whole }: { whole: boolean }) => <i data-part={whole ? "whole activity" : "activity"} /> }));
+vi.mock("../src/components/Files", () => ({
+  usePageUploads: () => ({}),
+  Files: ({ whole, alone }: { whole: boolean; alone: boolean }) => <i data-part={`${whole ? "whole " : ""}files${alone ? " alone" : ""}`} />,
+}));
 vi.mock("../src/comments/CommentsPanel", async () => ({
   CommentDraftsContext: (await import("react")).createContext(null),
   CommentsPanel: () => <i data-part="comments" />,
@@ -113,6 +117,7 @@ const parts: LayoutParts = {
   links: row,
   backlinks: () => <i data-part="backlinks" />,
   comments: () => <i data-part="comments" />,
+  files: () => <i data-part="files" />,
   activity: () => <i data-part="activity" />,
 };
 
@@ -260,7 +265,8 @@ it("mounts the editor once and leaves it connected in one place, whatever the la
     [layout(tab("a", ["properties"], ["links", "text", "comments"])), undefined, ["properties", "links", "text", "comments"]],
     // A layout that doesn't name the text, as those saved for properties alone; one with a kind that isn't known.
     [layout(tab("a", ["properties"]), work), undefined, ["properties", "text"]],
-    [layout(tab("a", ["constructor", "text", "files"])), undefined, ["text"]],
+    [layout(tab("a", ["constructor", "text", "view"])), undefined, ["text"]],
+    [layout(tab("a", ["files", "text"])), undefined, ["files", "text"]],
     [STANDARD_DOCUMENT, undefined, ["properties+links", "text", "backlinks", "activity"]],
   ];
   for (const [now, open, expected] of steps) {

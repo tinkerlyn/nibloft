@@ -62,6 +62,7 @@ const resourceQueries = new Set([
   "database",
   "database-row",
   "activity",
+  "page-files",
   "presentation",
   "database-groups",
   "synced-block",

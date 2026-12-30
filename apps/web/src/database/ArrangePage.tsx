@@ -142,6 +142,7 @@ const KIND_NAMES = {
   text: "arrange.text",
   links: "links.title",
   comments: "comments.title",
+  files: "pageFiles.title",
   backlinks: "arrange.backlinks",
   activity: "arrange.activity",
 } as const satisfies Record<SingleKind, string>;

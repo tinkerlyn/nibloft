@@ -306,7 +306,9 @@ const beside = (main: string[], side: string[], more: object = {}) =>
   });
 
 const plain = (kind: "text" | "links" | "comments" | "backlinks" | "files") => ({ id: kind, kind, title: "", folded: false });
-type Sections = (ReturnType<typeof list> | ReturnType<typeof plain>)[];
+/** One of a newer version, which the editor doesn't show. */
+const newer = { id: "newer", kind: "newer", title: "", folded: false };
+type Sections = (ReturnType<typeof list> | ReturnType<typeof plain> | typeof newer)[];
 /** Each tab as "main|side". */
 const tabbed = (...tabs: [string, Sections, Sections?][]) =>
   presentationDocumentSchema.parse({
@@ -342,36 +344,36 @@ test("a section goes into another column or tab, whatever its kind, and the othe
 });
 
 test("step by step a section goes through all columns and tabs, past what the editor doesn't show", () => {
-  let document = tabbed(["one", [list("a"), plain("comments")], [plain("links")]], ["two", [plain("files"), list("b"), plain("text")]]);
+  let document = tabbed(["one", [list("a"), plain("comments")], [plain("links")]], ["two", [newer, list("b"), plain("text")]]);
   const way = (id: string, by: -1 | 1, times: number) => Array.from({ length: times }, () => places((document = stepInPlaces(document, id, by))).join(" "));
   assert.deepEqual(way("comments", 1, 7), [
-    "one: a|comments,links two: files,b,text|",
-    "one: a|links,comments two: files,b,text|",
-    "one: a|links two: files,comments,b,text|",
-    "one: a|links two: files,b,comments,text|",
-    "one: a|links two: files,b,text,comments|",
-    "one: a|links two: files,b,text|comments",
-    "one: a|links two: files,b,text|comments",
+    "one: a|comments,links two: newer,b,text|",
+    "one: a|links,comments two: newer,b,text|",
+    "one: a|links two: newer,comments,b,text|",
+    "one: a|links two: newer,b,comments,text|",
+    "one: a|links two: newer,b,text,comments|",
+    "one: a|links two: newer,b,text|comments",
+    "one: a|links two: newer,b,text|comments",
   ]);
   assert.deepEqual(way("comments", -1, 7), [
-    "one: a|links two: files,b,text,comments|",
-    "one: a|links two: files,b,comments,text|",
-    "one: a|links two: files,comments,b,text|",
-    "one: a|links,comments two: files,b,text|",
-    "one: a|comments,links two: files,b,text|",
-    "one: a,comments|links two: files,b,text|",
-    "one: comments,a|links two: files,b,text|",
+    "one: a|links two: newer,b,text,comments|",
+    "one: a|links two: newer,b,comments,text|",
+    "one: a|links two: newer,comments,b,text|",
+    "one: a|links,comments two: newer,b,text|",
+    "one: a|comments,links two: newer,b,text|",
+    "one: a,comments|links two: newer,b,text|",
+    "one: comments,a|links two: newer,b,text|",
   ]);
   assert.equal(stepInPlaces(document, "comments", -1), document);
   // The text goes from main column to main column.
   assert.deepEqual(way("text", -1, 4), [
-    "one: comments,a|links two: files,text,b|",
-    "one: comments,a,text|links two: files,b|",
-    "one: comments,text,a|links two: files,b|",
-    "one: text,comments,a|links two: files,b|",
+    "one: comments,a|links two: newer,text,b|",
+    "one: comments,a,text|links two: newer,b|",
+    "one: comments,text,a|links two: newer,b|",
+    "one: text,comments,a|links two: newer,b|",
   ]);
   // Past one that the editor leaves out.
-  assert.deepEqual(places(stepInPlaces(document, "text", 1, ({ id }) => id !== "comments")), ["one: comments,a,text|links", "two: files,b|"]);
+  assert.deepEqual(places(stepInPlaces(document, "text", 1, ({ id }) => id !== "comments")), ["one: comments,a,text|links", "two: newer,b|"]);
 });
 
 test("tabs are added, named, ordered and deleted, and nothing leaves the page with one", () => {
@@ -405,16 +407,16 @@ test("tabs are added, named, ordered and deleted, and nothing leaves the page wi
     addSingle(document, () => "x", "text", { tab: "one", column: "main" }),
     document,
   );
-  assert.deepEqual(missingKinds(document), ["links", "backlinks", "activity"]);
+  assert.deepEqual(missingKinds(document), ["links", "files", "backlinks", "activity"]);
   // To the one before it; the first one's to the next.
   assert.deepEqual(places(deleteTab(document, "two")), ["one: a,text|comments", "three: |"]);
   assert.deepEqual(places(deleteTab(document, "one")), ["two: text,a|comments", "three: |"]);
 });
 
 test("the text can't be deleted, everything else can", () => {
-  const document = tabbed(["one", [list("a"), plain("text"), plain("links"), plain("files")]]);
-  const left = ["a", "text", "links", "files"].reduce(deleteSection, document);
-  assert.deepEqual(places(left), ["one: text,files|"]);
+  const document = tabbed(["one", [list("a"), plain("text"), plain("links"), plain("files"), newer]]);
+  const left = ["a", "text", "links", "files", "newer"].reduce(deleteSection, document);
+  assert.deepEqual(places(left), ["one: text,newer|"]);
 });
 
 test("the editor of the whole page starts with every section of it", () => {

@@ -65,6 +65,8 @@ interface UploadDestination {
   owner: string;
   ownsSession: () => boolean;
   cell?: FileCellDestination;
+  /** The list of the page's files. What is kept for it isn't offered to the page's text, nor the other way round. */
+  list?: boolean;
   restore?: () => UploadTarget;
   journal?: UploadJournal;
 }
@@ -112,8 +114,8 @@ export const EMPTY_UPLOAD_STATE = {
   quotaWorkspace: undefined as string | undefined,
 };
 
-export function createUploadRecovery({ pageId, owner, ownsSession, cell, restore, journal = uploadJournal }: UploadDestination) {
-  const scope = JSON.stringify([location.origin, owner, pageId, cell?.databaseId, cell?.propertyId]);
+export function createUploadRecovery({ pageId, owner, ownsSession, cell, list, restore, journal = uploadJournal }: UploadDestination) {
+  const scope = JSON.stringify([location.origin, owner, pageId, cell?.databaseId, cell?.propertyId, ...(list ? ["files"] : [])]);
   const token = Symbol();
   const owned = new Set<string>();
   let generation = 0;
@@ -151,7 +153,7 @@ export function createUploadRecovery({ pageId, owner, ownsSession, cell, restore
       locked: knownPending && !verified,
       temporary: [...owned].some((id) => journal.temporary(id)) || entries.some((entry) => journal.temporary(entry.id)),
       uncertain: entries.some((entry) => entry.reason === "uncertain"),
-      restored: entries.length > 0 && !original && !cell,
+      restored: entries.length > 0 && !original && !cell && !list,
       quota: refused.length > 0,
       quotaReason: sharedStorageLimitReason(refused.map((entry) => entry.limitReason)),
       quotaWorkspace: refused.length ? verified?.workspaceId : undefined,

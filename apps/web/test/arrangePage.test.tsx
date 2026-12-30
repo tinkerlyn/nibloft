@@ -592,7 +592,7 @@ it("gives the page tabs, names and orders them, and moves sections between them 
     ["Work", "text", "backlinks"],
   ]);
   // What is on the page isn't offered again, but for what a page can have several of.
-  expect(text(focused("kind-side t"))).toBe("Add something else…View of a database…Activity");
+  expect(text(focused("kind-side t"))).toBe("Add something else…View of a database…FilesActivity");
   // The text always stays, in a main column.
   expect(hasButton(items, "Take “Text of the page” off the page")).toBe(false);
   expect(find(items, having("data-focus", "column-text"))).toBeUndefined();

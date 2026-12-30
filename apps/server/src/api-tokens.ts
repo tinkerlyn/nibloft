@@ -128,7 +128,7 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["GET PUT PATCH DELETE", /^\/api\/attachments\/[^/]+\/annotations\/(?!batch$)[^/]+$/],
   ["GET PUT", /^\/api\/attachments\/[^/]+\/reading-state$/],
   ["GET PUT", /^\/api\/me\/reader-settings$/],
-  ["POST", /^\/api\/pages\/[^/]+\/attachments$/],
+  ["GET POST", /^\/api\/pages\/[^/]+\/attachments$/],
   ["POST", /^\/api\/file-pages$/],
   ["GET POST", /^\/api\/pages$/],
   ["GET PATCH DELETE", /^\/api\/pages\/(?!shared$)[^/]+$/],

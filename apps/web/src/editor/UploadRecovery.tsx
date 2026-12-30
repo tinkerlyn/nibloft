@@ -14,7 +14,15 @@ import { subscribeToSessionChange } from "../lib/session-change";
 import { documentUploadTarget, editorUploads } from "./upload";
 import { createUploadRecovery, EMPTY_UPLOAD_STATE, type UploadRecovery, type UploadTarget } from "./upload-recovery";
 
-export function useUploadRecovery(pageId: string | null, enabled: boolean, target?: Editor | string | null, databaseId?: string, restore?: () => UploadTarget) {
+/** `list`: for the files of the page (components/Files.tsx), not for a place in its text. */
+export function useUploadRecovery(
+  pageId: string | null,
+  enabled: boolean,
+  target?: Editor | string | null,
+  databaseId?: string,
+  restore?: () => UploadTarget,
+  list = false,
+) {
   const { user } = useSession();
   const owner = user?.id;
   const recovery = useMemo(() => {
@@ -25,8 +33,9 @@ export function useUploadRecovery(pageId: string | null, enabled: boolean, targe
       cell: databaseId && typeof target === "string" ? { databaseId, propertyId: target } : undefined,
       ownsSession: () => getSessionUser()?.id === owner && canUseOfflineOwner(owner) && mayUseDraft(pageId, true, databaseId),
       restore,
+      list,
     });
-  }, [pageId, owner, enabled, databaseId, target, restore]);
+  }, [pageId, owner, enabled, databaseId, target, restore, list]);
 
   useLayoutEffect(() => {
     if (!recovery) return;

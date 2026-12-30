@@ -62,6 +62,7 @@ import { EditedAt } from "../components/EditedAt";
 import { HistoryDialog, PrintDialog, ShareDialog, TemplateGallery } from "../components/LateDialogs";
 import { Activity } from "../components/Activity";
 import { Backlinks } from "../components/Backlinks";
+import { Files, usePageUploads } from "../components/Files";
 import { IconPicker } from "../components/IconPicker";
 import { documentLayout, hasSideColumn, LayoutSlots, type LayoutPart } from "../components/LayoutSlots";
 import { PageTabBar, usePageTabs, usePanelId } from "../components/PageTabs";
@@ -318,6 +319,7 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
   const header = headerOf(row.layout);
   const layout = useMemo(() => documentLayout(row.layout, row.absent.split("\n")), [row.layout, row.absent]);
   const contents = useRowContents(row, layout, page.locked);
+  const uploads = usePageUploads(page.id, canEdit);
   const tabs = usePageTabs({
     layout,
     shows: contents.shows,
@@ -496,6 +498,16 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
                   const own = column === "side" || !text;
                   return <Backlinks pageId={page.id} compact={own} empty={own} />;
                 },
+            files: (_, { column, text }) => (
+              <Files
+                pageId={page.id}
+                canEdit={canEdit}
+                uploads={uploads}
+                whole={column === "side" || !text}
+                alone={!text}
+                waits={text && documentBody && !textShown}
+              />
+            ),
             // Of a template there is none.
             activity:
               databaseId && !page.template
