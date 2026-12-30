@@ -2,9 +2,9 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { atLeast, cellHasValue, type DatabaseData, type DatabaseProperty, type PropertiesView } from "@nibloft/shared";
 import { isLinkColumn } from "@nibloft/shared/link-kinds";
-import { arrangePage, isPropertiesSection, resolveLayout, type PageArrangement } from "@nibloft/shared/page-arrangement";
+import { arrangePage, isPropertiesSection, layoutSections, resolveLayout, sectionApplies, type PageArrangement } from "@nibloft/shared/page-arrangement";
 import { conditionOf } from "@nibloft/shared/show-when";
-import type { PresentationDocument, PresentationLayout } from "@nibloft/shared/presentation";
+import type { PresentationDocument, PresentationLayout, PresentationSection } from "@nibloft/shared/presentation";
 import { api } from "../lib/api";
 import { isLost } from "../lib/busy-read";
 import { isQueuedPageHeld, useOfflineQueue, withQueuedRow } from "../lib/offline";
@@ -56,17 +56,33 @@ export function useRowPage(databaseId: string | null, rowId: string, { locked = 
   const depends = !!document?.layouts.some(({ when }) => when);
   const layout = data ? resolveLayout(document, data.properties, data.row.values) : depends ? null : resolveLayout(document, [], {});
   const side = layout?.tabs.flatMap((tab) => tab.side) ?? [];
-  const sideKnown =
-    !side.length ||
-    (view === "all" &&
-      side.some(
-        (section) =>
-          isPropertiesSection(section) &&
-          !section.when &&
-          section.items.some(({ propertyId, show }) => show === "always" && !conditionOf(document!, propertyId)),
-      ));
-  const [held, setHeld] = useState<{ document: PresentationDocument | null | undefined; layout: PresentationLayout | null }>({ document, layout });
-  if ((held.document !== document || held.layout !== layout) && !(busy && held.document !== undefined)) setHeld({ document, layout });
+  /** Whether a section shows whatever the cells say: true and false are known, undefined isn't. */
+  const certain = (section: PresentationSection): boolean | undefined => {
+    if (view === "hidden" && (section.kind === "properties" || section.kind === "links")) return false;
+    if ("when" in section && section.when) return undefined;
+    if (section.kind === "text" || section.kind === "comments" || section.kind === "backlinks") return true;
+    const always =
+      view === "all" && isPropertiesSection(section) && section.items.some(({ propertyId, show }) => show === "always" && !conditionOf(document!, propertyId));
+    return always || undefined;
+  };
+  const known = (sections: readonly PresentationSection[]) =>
+    sections.some((section) => certain(section)) || sections.every((section) => certain(section) === false);
+  const looksKnown = known(side) && (!layout || layout.tabs.length < 2 || layout.tabs.every(({ main, side }) => known([...main, ...side])));
+  // Those that aren't for this row. A section with properties says that in what is arranged of it.
+  const absent =
+    data && layout
+      ? layoutSections(layout)
+          .filter((section) => !isPropertiesSection(section) && !sectionApplies(section, data.properties, data.row.values))
+          .map(({ id }) => id)
+          .join("\n")
+      : "";
+  const [held, setHeld] = useState<{ document: PresentationDocument | null | undefined; layout: PresentationLayout | null; absent: string }>({
+    document,
+    layout,
+    absent,
+  });
+  if ((held.document !== document || held.layout !== layout || held.absent !== absent) && !(busy && held.document !== undefined))
+    setHeld({ document, layout, absent });
   // For this visit of the page: another row starts without the hidden ones.
   const [opened, setOpened] = useState<string | null>(null);
 
@@ -115,11 +131,15 @@ export function useRowPage(databaseId: string | null, rowId: string, { locked = 
     /**
      * What an arranged page doesn't show yet, so that nothing on it moves: what stands under the title while its cells are on
      * their way, or all of the page while they also decide which layout it has, or
-     * whether anything stands in its side column (the page is wider with one).
+     * whether anything stands in its side column (the page is wider with one), or which tabs it has.
      */
-    waits: !waiting ? null : depends || (view !== "hidden" && !sideKnown) ? ("page" as const) : view === "hidden" ? null : ("properties" as const),
+    waits: !waiting ? null : depends || !looksKnown ? ("page" as const) : view === "hidden" ? null : ("properties" as const),
     /** The layout in use. Null: the standard page. */
     layout: held.layout,
+    /** The ids of its sections that aren't for this row, one per line: their condition doesn't hold. */
+    absent: held.absent,
+    /** An edit is under way: nothing on the page changes its place meanwhile. */
+    busy,
     /** Null: no arrangement, one list. */
     arranged: arranged ?? null,
     property: (propertyId: string) => byId.get(propertyId)!,

@@ -64,6 +64,12 @@ export class TinyNode {
   querySelector() {
     return null;
   }
+  closest() {
+    return null;
+  }
+  contains(node: unknown) {
+    return this.all().includes(node as TinyNode);
+  }
   removeEventListener() {}
   /** Every element in it, itself first, in the order of the page. */
   all(): TinyNode[] {

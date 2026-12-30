@@ -1,7 +1,7 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { DatabaseProperty } from "@nibloft/shared";
 import { linkedIds } from "@nibloft/shared/link-kinds";
-import { isPropertiesSection, layoutSections } from "@nibloft/shared/page-arrangement";
+import { isPropertiesSection, layoutSections, shownTabs } from "@nibloft/shared/page-arrangement";
 import type { PresentationLayout, PresentationSection } from "@nibloft/shared/presentation";
 import { ALL_PROPERTIES, STANDARD_DOCUMENT } from "../components/LayoutSlots";
 import { PropertyIcon } from "./icons";
@@ -31,6 +31,59 @@ export function PropertyLabel({ prop }: { prop: DatabaseProperty }) {
 /** What is watched as being edited while somebody links an item. No property has this id. */
 const LINKS = "links";
 
+/**
+ * What there is to show in the sections of a layout for this row. A page has one of these, for its tabs and all its lists.
+ *
+ * What no section lists ("More") and the hidden ones stand with the last section of properties in the layout, on whichever tab or side
+ * that is. Hidden ones alone don't keep a tab: they go to the last section on one that has something else.
+ */
+export function useRowContents(row: RowPage, layout: PresentationLayout, locked = false) {
+  const { data, arranged, edited, property } = row;
+  // One that is being filled in among the hidden ones stays there until that is done, though it may show above by now.
+  const heldBelow = edited?.hidden && !arranged?.hidden.some(({ propertyId }) => propertyId === edited.propertyId) ? edited.propertyId : null;
+  /** Null: no arrangement, one list. */
+  const filled = arranged?.sections.flatMap((section) => {
+    const propertyIds = section.propertyIds.filter((id) => id !== heldBelow && (id === edited?.propertyId || row.shows(property(id))));
+    return propertyIds.length ? [{ ...section, propertyIds }] : [];
+  });
+  const below = new Set(arranged && [...arranged.hidden.map(({ propertyId }) => propertyId), ...(heldBelow ? [heldBelow] : [])]);
+  // In the database's order: an element that changes its place loses the focus.
+  const hidden = data?.properties.filter(({ id }) => below.has(id)) ?? [];
+  const listed = data?.properties.filter(row.shows) ?? [];
+  const hasLinks = !!data?.links && ((data.links.editable && !locked) || linkedIds(data.properties, data.row.values).length > 0);
+
+  const lists = layoutSections(layout).filter(isPropertiesSection);
+  const more = filled ? filled.some(({ id }) => id === null) : listed.length > 0;
+  const has = (section: PresentationSection): boolean => {
+    if (section.kind === "links") return hasLinks;
+    if (!isPropertiesSection(section)) return true;
+    return !!filled?.some(({ id }) => id !== null && (section === ALL_PROPERTIES || id === section.id)) || (more && section === lists.at(-1));
+  };
+  const offered = shownTabs(layout, has);
+  const place =
+    more || layout.tabs.length < 2
+      ? lists.at(-1)
+      : (lists.findLast((list) => offered.some(({ main, side }) => main.includes(list) || side.includes(list))) ?? lists.at(-1));
+  // While somebody edits one of the hidden ones, they stay where they are.
+  const [kept, setKept] = useState(place?.id);
+  const rest = row.busy && lists.some(({ id }) => id === kept) ? kept : place?.id;
+  if (rest !== kept) setKept(rest);
+
+  const known = !row.off && !!data && row.known;
+  return {
+    filled,
+    hidden,
+    listed,
+    hasLinks,
+    /** The id of the section with "More" and the hidden ones. */
+    rest,
+    /** Whether a section has something to show. */
+    shows: (section: PresentationSection) =>
+      section.kind === "links" || isPropertiesSection(section) ? known && (has(section) || (hidden.length > 0 && section.id === rest)) : true,
+  };
+}
+export type RowContents = ReturnType<typeof useRowContents>;
+
 interface ListProps {
   locked?: boolean;
   /** A row template of the database, not one of its rows. */
@@ -43,10 +96,11 @@ interface ListProps {
 /** The properties of a row in one place, those that its layout pins first: for a page without a header of its own. */
 export function RowProperties({ databaseId, rowId, view, ...props }: ListProps & RowPageOptions & { databaseId: string; rowId: string }) {
   const row = useRowPage(databaseId, rowId, { view, locked: props.locked });
+  const contents = useRowContents(row, props.layout ?? STANDARD_DOCUMENT, props.locked);
   return (
     <>
       <PinnedProperties row={row} />
-      <RowPropertyList row={row} {...props} />
+      <RowPropertyList row={row} contents={contents} {...props} />
     </>
   );
 }
@@ -56,34 +110,22 @@ export function RowProperties({ databaseId, rowId, view, ...props }: ListProps &
  * (chosen per row in its page menu), of what the arrangement of the database's rows leaves (`arrangePage`). Without an
  * arrangement they stand in one list, in the database's order.
  *
- * A page can have several of these for its `row`, each with some `sections` of its `layout`. What no section lists ("More") and
- * the hidden ones are with the last section of properties in the layout, on whichever tab or side that is.
+ * A page can have several of these for its `row`, each with some `sections` of its layout.
  */
 export function RowPropertyList({
   row,
+  contents: { filled, hidden, listed, hasLinks, rest: restId },
   locked = false,
   template = false,
   layout = STANDARD_DOCUMENT,
   sections = layoutSections(layout),
-}: ListProps & { row: RowPage }) {
-  const { databaseId, rowId, read, data, arranged, edited, property } = row;
+}: ListProps & { row: RowPage; contents: RowContents }) {
+  const { databaseId, rowId, read, data, property } = row;
   const workspaceId = usePluginResourceWorkspace(databaseId, true);
   if (row.off) return null;
   // While it loads nothing is shown: many rows have no properties to show.
   if (!data) return read.failureReason ? <ReadState read={read} lost={null} lines={2} className="mt-4" /> : null;
   if (!row.known) return null;
-  const { properties, row: item } = data;
-  // One that is being filled in among the hidden ones stays there until that is done, though it may show above by now.
-  const heldBelow = edited?.hidden && !arranged?.hidden.some(({ propertyId }) => propertyId === edited.propertyId) ? edited.propertyId : null;
-  const filled = arranged?.sections.flatMap((section) => {
-    const propertyIds = section.propertyIds.filter((id) => id !== heldBelow && (id === edited?.propertyId || row.shows(property(id))));
-    return propertyIds.length ? [{ ...section, propertyIds }] : [];
-  });
-  const below = new Set(arranged && [...arranged.hidden.map(({ propertyId }) => propertyId), ...(heldBelow ? [heldBelow] : [])]);
-  // In the database's order: an element that changes its place loses the focus.
-  const hidden = properties.filter(({ id }) => below.has(id));
-  const listed = properties.filter(row.shows);
-  const hasLinks = !!data.links && ((data.links.editable && !locked) || linkedIds(properties, item.values).length > 0);
 
   const line = (p: DatabaseProperty, isHidden = false) => (
     <div key={p.id} className="flex items-start gap-2" {...row.watch(p.id, isHidden)}>
@@ -92,13 +134,12 @@ export function RowPropertyList({
     </div>
   );
   const blocks: ReactNode[] = [];
-  const last = layoutSections(layout).findLast(isPropertiesSection);
   const linksSection = sections.find(({ kind }) => kind === "links");
   for (const section of sections) {
     if (section === linksSection && hasLinks)
       blocks.push(<RowLinks key={`links ${rowId}`} databaseId={databaseId} data={data} locked={locked} template={template} watch={row.watch(LINKS, false)} />);
     if (!isPropertiesSection(section)) continue;
-    const rest = section.id === last?.id;
+    const rest = section.id === restId;
     for (const one of filled ?? [])
       if (one.id === null ? rest : section === ALL_PROPERTIES || one.id === section.id)
         // Each on its own: links can stand between two of them, and come or go without building the next one anew.

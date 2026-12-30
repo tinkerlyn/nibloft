@@ -34,7 +34,8 @@ export function usePageActions(page: PageSummary) {
       await refresh();
       navigate(`/page/${copy.id}`);
     },
-    copyLink: () => copyText(`${location.origin}/page/${page.id}`, allowed),
+    /** `tab`: the one that is open, on a page with several. */
+    copyLink: (tab?: string) => copyText(`${location.origin}/page/${page.id}${tab ? `?${new URLSearchParams({ tab })}` : ""}`, allowed),
     openInNewTab: () => void window.open(`/page/${page.id}`, "_blank", "noopener"),
     exportMarkdown() {
       if (!allowed()) return;

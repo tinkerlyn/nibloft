@@ -82,7 +82,17 @@ export function TimelineView(props: MoreViewProps) {
     const el = scroller.current;
     if (!el) return;
     const offset = daysBetween(from, today);
-    if (offset >= 0 && offset < span) el.scrollLeft = Math.max(0, offset * px - el.clientWidth / 4);
+    if (offset < 0 || offset >= span) return;
+    const show = () => (el.scrollLeft = Math.max(0, offset * px - el.clientWidth / 4));
+    if (el.clientWidth) return void show();
+    // In a text that is on another tab of the page than the open one: once it has a width.
+    const observer = new ResizeObserver(() => {
+      if (!el.clientWidth) return;
+      observer.disconnect();
+      show();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
   }, [from, px, span, today]);
 
   if (!prop) {

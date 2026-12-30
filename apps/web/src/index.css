@@ -56,16 +56,18 @@ body {
 
 /* A row's page with a side column (components/LayoutSlots.tsx): beside the main one where the pane is wide enough for both and
    something stands in it. Else it follows the main column, as on paper. The main column keeps its usual width, so the page
-   grows by the side column and the gap. Three rows: what is above the text, the text, and what is below it, which takes the rest
+   grows by the side column and the gap. With tabs it does so on each of them if one has a side column (`nt-columns-kept`), or the
+   title would move with every change of tabs. Three rows: what is above the text, the text, and what is below it, which takes the rest
    of a long side column. */
 @media screen {
   @container pane (min-width: 54rem) {
-    .nt-columns:has(> [data-layout-column="side"] > :not(:empty)) {
+    .nt-columns:has(> [data-layout-column="side"] > :not(:empty)),
+    .nt-columns-page:not(.max-w-none) > .nt-columns-kept {
       display: grid;
       grid-template: auto auto 1fr / minmax(0, 1fr) 18rem;
       column-gap: 3rem;
     }
-    .nt-columns-page:not(.max-w-none):has(> .nt-columns.nt-waits, > .nt-columns > [data-layout-column="side"] > :not(:empty)) {
+    .nt-columns-page:not(.max-w-none):has(> .nt-columns.nt-waits, > .nt-columns-kept, > .nt-columns > [data-layout-column="side"] > :not(:empty)) {
       max-width: 69rem;
     }
     .nt-columns > * {
@@ -87,6 +89,10 @@ body {
       width: 7rem;
     }
   }
+}
+
+.nt-page-tabs {
+  scrollbar-width: none;
 }
 
 /* The shortcut buttons: compact icon buttons in a grid, or (data-rows) one full-width row, with the name, for each.
@@ -893,6 +899,17 @@ body.nt-marquee-active .drag-handle {
 .nibloft-content .image-caption {
   @apply mt-1.5 w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-sm leading-snug text-neutral-500 outline-none placeholder:text-neutral-400 dark:text-neutral-400 dark:placeholder:text-neutral-500;
 }
+/* As high as its text: an unseen copy stands in the same place. Nothing is measured, so it is right on a tab opened later and on paper. */
+.nibloft-content .image-caption-box {
+  @apply mt-1.5 grid text-sm leading-snug;
+}
+.nibloft-content .image-caption-box::after {
+  @apply invisible whitespace-pre-wrap [grid-area:1/1] [overflow-wrap:break-word];
+  content: attr(data-text) " ";
+}
+.nibloft-content .image-caption-box > .image-caption {
+  @apply mt-0 min-w-0 [grid-area:1/1];
+}
 .nibloft-content .image-block[data-align="center"] .image-caption {
   @apply text-center;
 }
@@ -1620,7 +1637,10 @@ body.nt-resizing-columns * {
 @layer base {
   @media print {
     .nibloft-content [data-type="detailsContent"][hidden],
-    .nibloft-content .nt-tabs-panel[hidden] {
+    .nibloft-content .nt-tabs-panel[hidden],
+    /* A page's text that is on another of its tabs than the open one (components/LayoutSlots.tsx). A body that fills the
+       window isn't printed with the page. */
+    [data-text-place][hidden]:not([data-surface-frame] *) {
       display: block !important;
       content-visibility: visible !important;
     }

@@ -408,6 +408,23 @@ describe("somebody with access to single rows", () => {
     expect(JSON.stringify(left)).not.toContain(secret);
   });
 
+  it("gets the tabs with something for them, and no name of the others", async () => {
+    const { db, row, kind, budget, project, own, open, secret } = await arranged();
+    const single = (kind: "text" | "comments" | "links"): PresentationSection => ({ id: kind, kind, title: "", folded: false });
+    const work = { id: "work", name: "Work", main: [fields("work", kind.id), { ...single("links"), when: on(project, open) } as PresentationSection], side: [fields("cost", budget.id)] };
+    const talk = { id: "talk", name: "Talk", main: [single("comments"), single("text")], side: [] };
+    const hush = { id: "hush", name: "Hush project", main: [{ ...fields("hush", own.id), when: on(project, secret) } as PresentationSection], side: [] };
+    const arrange = (...tabs: (typeof work)[]) => doc([{ id: "l", name: "", tabs }], { [own.id]: on(project, secret) });
+    ok(await put(boris, db.id, 1, arrange(work, hush, talk)));
+    const told = await read(eve, db.id, row);
+    expect(told).toEqual({ version: null, document: { ...arrange(work, talk), properties: {} } });
+    // The page of the row brings the same: nothing else has to be asked for.
+    expect(ok(await eve.get(`/api/pages/${row}`)).presentation).toEqual(told);
+    await share(row, eve, "viewer");
+    expect(await read(eve, db.id, row)).toEqual(told);
+    expect((await put(eve, db.id, 2, null)).statusCode).toBe(404);
+  });
+
   it("gets no ids of people they don't know", async () => {
     const { db, row, budget } = await arranged();
     const people = await addProp(db.id, "People", "person");
@@ -441,20 +458,12 @@ describe("live events", () => {
     ok(await put(boris, db.id, 0, doc([], { [budget.id]: on(kind, "bug") })));
     // The views too: the column with a condition is put into them as hidden.
     const views = { type: "database", pageId: db.id };
-    expect(heard()).toEqual([
-      [views, { type: "presentation", pageId: db.id, databaseId: db.id }],
-      [{ type: "presentation", pageId: row, databaseId: db.id }],
-      [],
-    ]);
+    expect(heard()).toEqual([[views, { type: "presentation", pageId: db.id, databaseId: db.id }], [{ type: "presentation", pageId: row, databaseId: db.id }], []]);
     // What changed is about a project Eve can't read: a message would tell her that something is hidden.
     ok(await put(boris, db.id, 1, doc([layout("x", [text()], on(project, secret))], { [budget.id]: on(kind, "bug") })));
     expect(heard()).toEqual([[{ type: "presentation", pageId: db.id, databaseId: db.id }], [], []]);
     ok(await put(boris, db.id, 2, null));
-    expect(heard()).toEqual([
-      [views, { type: "presentation", pageId: db.id, databaseId: db.id }],
-      [{ type: "presentation", pageId: row, databaseId: db.id }],
-      [],
-    ]);
+    expect(heard()).toEqual([[views, { type: "presentation", pageId: db.id, databaseId: db.id }], [{ type: "presentation", pageId: row, databaseId: db.id }], []]);
     // A refused one changes nothing.
     expect((await put(boris, db.id, 2, null)).statusCode).toBe(409);
     expect(heard()).toEqual([[], [], []]);

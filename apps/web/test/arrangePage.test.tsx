@@ -6,7 +6,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { ArrangePage } from "../src/database/ArrangePage";
 import { ApiError } from "../src/lib/api";
 import { draw, forget, having } from "./hookedTree";
-import { button, find, findAll, must, text, type Item } from "./machineKeysTree";
+import { button, find, findAll, hasButton, must, text, type Item } from "./machineKeysTree";
 
 const server = vi.hoisted(() => ({
   state: null as unknown,
@@ -337,8 +337,13 @@ it("goes back to the standard page after a second question, and deletes a sectio
     must(items, (el) => el.tag === "button" && el.props["aria-controls"] === "details-s", "section"),
     "onClick",
   );
+  // The last one stays: what no section lists stands in it.
+  expect(hasButton(items, "Delete section")).toBe(false);
+  expect(text(items)).toContain("The last section with properties always stays");
+  await click("Add section");
+  // Its settings are still open.
   await click("Delete section");
-  expect(outline()).toEqual([["More", "project", "type", "browser", "done", "who"]]);
+  expect(outline()).toEqual([["Properties"], ["More", "project", "type", "browser", "done", "who"]]);
   await click("Back to standard");
   expect(server.saved).toEqual([]);
   expect(text(items)).toContain("Values are kept.");
@@ -471,10 +476,10 @@ it("moves sections and the links into the side column and back", async () => {
   expect(inColumns()).toEqual([["Plan"], []]);
   expect(text(items)).not.toContain("stand in the page details");
   // A new one in the side column.
-  await act(focused("add-side"), "onClick");
+  await act(focused("add-side t"), "onClick");
   const added = arrangedSectionIds().at(-1)!;
   await choose(focused(`title-${added}`), "People");
-  await act(focused("add-main"), "onClick");
+  await act(focused("add-main t"), "onClick");
   const second = arrangedSectionIds()[1]!;
   await choose(focused(`title-${second}`), "Details");
   expect(inColumns()).toEqual([["Plan", "Details"], ["People"]]);
@@ -511,17 +516,86 @@ it("moves sections and the links into the side column and back", async () => {
   await act(applyButton(), "onClick");
   const [tab] = layoutOf().tabs;
   expect([tab!.main, tab!.side].map((sections) => sections.map(({ kind, title }) => title || kind))).toEqual([
-    ["Details", "Plan"],
+    ["Details", "text", "backlinks", "Plan"],
     ["People", "links"],
   ]);
   expect(layoutOf().header).toBeUndefined();
   expect(presentationDocumentSchema.safeParse(lastSaved().document).success).toBe(true);
+});
 
-  // Back: the links need no section there.
+/** The tabs with their two columns, as the dialog lists them. */
+const inTabs = () =>
+  findAll(items, having("data-tab")).map((tab) => [
+    must([tab], having("aria-label", "Name of the tab"), "name").props.value || must([tab], having("aria-label", "Name of the tab"), "name").props.placeholder,
+    ...["main", "side"].map((column) =>
+      findAll([must([tab], having("data-column", column), column)], (el) => "data-section" in el.props || "data-single" in el.props)
+        .map((el) => el.props["data-single"] ?? must([el], having("aria-label", "Name of the section"), "name").props.value)
+        .join(),
+    ),
+  ]);
+const said = () => text(must(items, having("aria-live", "polite"), "live"));
+
+it("gives the page tabs, names and orders them, and moves sections between them and their columns", async () => {
   forget();
-  kept({ version: 2, document: lastSaved().document });
+  kept({ version: 1, document: stored("Plan") });
   redraw();
-  await choose(focused("column-links"), "main");
+  // One tab is the page as it is: nothing says "tab" but the button for a second one.
+  expect(inTabs()).toEqual([]);
+  await act(focused("add-tab"), "onClick");
+  expect(inTabs()).toEqual([
+    ["Tab 1", "Plan,text,backlinks", ""],
+    ["Tab 2", "", ""],
+  ]);
+  const second = findAll(items, having("data-tab"))[1]!.props["data-tab"] as string;
+  await choose(focused("name-t"), "Report");
+  await choose(focused(`name-${second}`), "Work");
+  // By its settings, by keyboard over the borders, by dragging into a column.
+  await choose(focused("tab-text"), second);
+  expect(said()).toBe("Text of the page: Work · Main column, 1 of 1");
+  await press("backlinks", "ArrowDown");
+  await press("backlinks", "ArrowDown");
+  expect(inTabs()).toEqual([
+    ["Report", "Plan", ""],
+    ["Work", "backlinks,text", ""],
+  ]);
+  const event = {
+    dataTransfer: { setData() {} },
+    preventDefault() {},
+    stopPropagation() {},
+    clientY: 0,
+    currentTarget: { getBoundingClientRect: () => ({ top: 0, height: 20 }) },
+  };
+  const sideOf = (tab: string) => must([must(items, having("data-tab", tab), tab)], having("data-column", "side"), "side");
+  await act(focused("grip-backlinks"), "onDragStart", event);
+  await act(sideOf(second), "onDragOver", event);
+  await act(sideOf(second), "onDrop", event);
+  // The comments are on no page until somebody puts them there.
+  await choose(focused(`kind-side t`), "comments");
+  expect(inTabs()).toEqual([
+    ["Report", "Plan", "comments"],
+    ["Work", "text", "backlinks"],
+  ]);
+  expect(find(items, having("data-focus", "kind-side t"))).toBeUndefined();
+  // The text always stays, in a main column.
+  expect(hasButton(items, "Take “Text of the page” off the page")).toBe(false);
+  expect(find(items, having("data-focus", "column-text"))).toBeUndefined();
+  expect(text(must(items, having("data-single", "text"), "text"))).toContain("It is always there");
+  await press("t", "ArrowDown");
+  expect([said(), inTabs().map(([name]) => name)]).toEqual(["Report: Tabs of the page, 2 of 2", ["Work", "Report"]]);
+  expect(text(must(items, having("data-section", "more"), "more"))).toContain("is on “Report”, so “More” stands there");
+
   await act(applyButton(), "onClick");
-  expect(JSON.stringify(lastSaved().document)).not.toContain('"links"');
+  const { document } = lastSaved();
+  expect(presentationDocumentSchema.safeParse(document).success).toBe(true);
+  expect(document!.layouts[0]!.tabs.map(({ name, main, side }) => [name, ...[main, side].map((list) => list.map(({ kind }) => kind).join())])).toEqual([
+    ["Work", "text", "backlinks"],
+    // The links stay, though the database has no column for them now.
+    ["Report", "properties,links", "comments"],
+  ]);
+
+  // A tab that is deleted leaves its sections to its neighbour; with one left, the page has no tabs.
+  await click("Delete the tab “Report”");
+  expect(said()).toBe("Its sections move to “Work”.");
+  expect(inTabs()).toEqual([]);
+  expect(findAll(items, having("data-single")).map((el) => el.props["data-single"])).toEqual(["text", "backlinks", "comments"]);
 });

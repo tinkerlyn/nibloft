@@ -309,7 +309,8 @@ test("a section goes into another column or tab, whatever its kind, and the othe
   const placed = (id: string, tab: string, column: "main" | "side", before: string | null = null) =>
     places(placeSection(document, id, { tab, column }, before));
   assert.deepEqual(placed("text", "two", "main"), ["one: a,links|", "two: b,text|comments"]);
-  assert.deepEqual(placed("text", "one", "side"), ["one: a,links|text", "two: b|comments"]);
+  // A side column is too narrow for the text.
+  assert.equal(placeSection(document, "text", { tab: "one", column: "side" }), document);
   assert.deepEqual(placed("a", "two", "side", "comments"), ["one: text,links|", "two: b|a,comments"]);
   assert.deepEqual(placed("links", "one", "main", "a"), ["one: links,a,text|", "two: b|comments"]);
   // What it shall stand before is elsewhere: then last.
@@ -318,6 +319,7 @@ test("a section goes into another column or tab, whatever its kind, and the othe
     assert.equal(same, document);
   assert.deepEqual(placeOf(document, "comments"), { tab: "two", column: "side" });
   assert.deepEqual(places(addSection(document, () => "n", "", { tab: "one", column: "side" })), ["one: a,text,links|n", "two: b|comments"]);
+  assert.deepEqual(places(addSection(document, () => "n", "", { tab: "one", column: "main" })), ["one: a,n,text,links|", "two: b|comments"]);
   // A column takes no more than can be stored.
   const full = tabbed(["one", Array.from({ length: 50 }, (_, at) => list(`s${at}`))], ["two", [plain("text")]]);
   assert.equal(placeSection(full, "text", { tab: "one", column: "main" }), full);
@@ -325,25 +327,36 @@ test("a section goes into another column or tab, whatever its kind, and the othe
 });
 
 test("step by step a section goes through all columns and tabs, past what the editor doesn't show", () => {
-  let document = tabbed(["one", [list("a"), plain("text")], [plain("links")]], ["two", [plain("files"), list("b")]]);
+  let document = tabbed(["one", [list("a"), plain("comments")], [plain("links")]], ["two", [plain("files"), list("b"), plain("text")]]);
   const way = (id: string, by: -1 | 1, times: number) => Array.from({ length: times }, () => places((document = stepInPlaces(document, id, by))).join(" "));
-  assert.deepEqual(way("text", 1, 6), [
-    "one: a|text,links two: files,b|",
-    "one: a|links,text two: files,b|",
-    "one: a|links two: files,text,b|",
-    "one: a|links two: files,b,text|",
-    "one: a|links two: files,b|text",
-    "one: a|links two: files,b|text",
+  assert.deepEqual(way("comments", 1, 7), [
+    "one: a|comments,links two: files,b,text|",
+    "one: a|links,comments two: files,b,text|",
+    "one: a|links two: files,comments,b,text|",
+    "one: a|links two: files,b,comments,text|",
+    "one: a|links two: files,b,text,comments|",
+    "one: a|links two: files,b,text|comments",
+    "one: a|links two: files,b,text|comments",
   ]);
-  assert.deepEqual(way("text", -1, 6), [
-    "one: a|links two: files,b,text|",
-    "one: a|links two: files,text,b|",
-    "one: a|links,text two: files,b|",
-    "one: a|text,links two: files,b|",
-    "one: a,text|links two: files,b|",
-    "one: text,a|links two: files,b|",
+  assert.deepEqual(way("comments", -1, 7), [
+    "one: a|links two: files,b,text,comments|",
+    "one: a|links two: files,b,comments,text|",
+    "one: a|links two: files,comments,b,text|",
+    "one: a|links,comments two: files,b,text|",
+    "one: a|comments,links two: files,b,text|",
+    "one: a,comments|links two: files,b,text|",
+    "one: comments,a|links two: files,b,text|",
   ]);
-  assert.equal(stepInPlaces(document, "text", -1), document);
+  assert.equal(stepInPlaces(document, "comments", -1), document);
+  // The text goes from main column to main column.
+  assert.deepEqual(way("text", -1, 4), [
+    "one: comments,a|links two: files,text,b|",
+    "one: comments,a,text|links two: files,b|",
+    "one: comments,text,a|links two: files,b|",
+    "one: text,comments,a|links two: files,b|",
+  ]);
+  // Past one that the editor leaves out.
+  assert.deepEqual(places(stepInPlaces(document, "text", 1, ({ id }) => id !== "comments")), ["one: comments,a,text|links", "two: files,b|"]);
 });
 
 test("tabs are added, named, ordered and deleted, and nothing leaves the page with one", () => {

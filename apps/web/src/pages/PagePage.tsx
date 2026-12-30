@@ -1,5 +1,6 @@
 import { documentPalette } from "@nibloft/shared";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { headerOf } from "@nibloft/shared/page-arrangement";
@@ -45,7 +46,7 @@ import { useWorkspacePolicy } from "../lib/client-policy";
 import { usePageGallery } from "../lib/gallery";
 import { canUseOfflineOwner, keepPageEdit, parkPageEdit, sendOrQueue } from "../lib/offline";
 import { sessionStamp } from "../lib/session-change";
-import { keys, knownPage, PAGE_VIEW, showSavedPage, usePage, useRefreshPages, useWorkspacePages } from "../lib/queries";
+import { backlinksQuery, keys, knownPage, PAGE_VIEW, showSavedPage, usePage, useRefreshPages, useWorkspacePages } from "../lib/queries";
 import { useRegisterActions } from "../lib/actions";
 import { usePageActions } from "../lib/pageActions";
 import { MoveDialog } from "../components/PageMenu";
@@ -61,19 +62,21 @@ import { HistoryDialog, PrintDialog, ShareDialog, TemplateGallery } from "../com
 import { Backlinks } from "../components/Backlinks";
 import { IconPicker } from "../components/IconPicker";
 import { documentLayout, hasSideColumn, LayoutSlots, type LayoutPart } from "../components/LayoutSlots";
+import { PageTabBar, usePageTabs, usePanelId } from "../components/PageTabs";
 import { AddCoverButton, PageCover } from "../components/PageCover";
 import { PageEditor } from "../editor/PageEditor";
+import { closeSuggestions } from "../editor/suggestion";
 import { DatabaseTable } from "../database/DatabaseTable";
 import { PinnedProperties } from "../database/PinnedProperties";
 import { useRowPage } from "../database/rowPage";
-import { RowPropertyList } from "../database/RowProperties";
+import { RowPropertyList, useRowContents } from "../database/RowProperties";
 import { dbKey } from "../database/hooks";
 import { Popover } from "../database/Popover";
 import { pageBarClass, pageColumnClass, pageTitleClass, PageTrail } from "../components/PageFrame";
 import { isMac } from "../components/QuickCapture";
 import { SyncStatus } from "../components/SyncStatus";
 import { useSession } from "../lib/session";
-import { CommentsPanel, type DraftAnchor } from "../comments/CommentsPanel";
+import { CommentDraftsContext, CommentsPanel, type CommentDrafts, type DraftAnchor } from "../comments/CommentsPanel";
 import { useComments } from "../comments/queries";
 import { nextRunText, recurrenceText, RecurrenceDialog, useRecurrence } from "../components/RecurrenceDialog";
 import { useTypedCreation } from "../components/TypedCreation";
@@ -214,6 +217,8 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
     setCommentsOpen(true);
     setActiveThread(wanted);
     search.delete("comment");
+    // The page opened the tab with the text for it, which is no longer the one asked for here.
+    search.delete("tab");
     setSearch(search, { replace: true });
   }, [search, setSearch]);
   // An empty page can start from a template.
@@ -295,16 +300,6 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
   }
 
   const toggleLock = () => save({ locked: !page.locked });
-  const creationDialog = usePalette(page, {
-    lock: toggleLock,
-    share: openShare,
-    history: () => setHistory(true),
-    comments: () => setCommentsOpen(true),
-    fullWidth: (on) => save({ fullWidth: on }),
-    move: () => setMoving(true),
-    print: openPrint,
-  });
-
   // How the database arranges the pages of its rows. For other pages, and where that can't be known, as the standard page.
   const row = useRowPage(databaseId, page.id, { locked: page.locked, view: page.propertiesView });
   useLayoutEffect(() => {
@@ -316,11 +311,46 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
     // Again when its font size changes with the pane's width, and before the page is shown that waited for its layout.
   }, [title, narrow, titleWidth, row.waits]);
   const header = headerOf(row.layout);
-  const layout = documentLayout(row.layout);
+  const layout = useMemo(() => documentLayout(row.layout, row.absent.split("\n")), [row.layout, row.absent]);
+  const contents = useRowContents(row, layout, page.locked);
+  const tabs = usePageTabs({
+    layout,
+    shows: contents.shows,
+    ready: !databaseId || (row.known && !row.waits),
+    databaseId,
+    writing: () => !!root.current?.querySelector("[data-text-place]")?.contains(document.activeElement),
+  });
+  const panel = usePanelId();
+  // What the sheets have of the other tabs, before they are made.
+  const allTabs = printing && !tabs.single;
+  useEffect(() => {
+    if (allTabs) void qc.prefetchQuery(backlinksQuery(page.id));
+  }, [allTabs, qc, page.id]);
+  const drafts = useRef<CommentDrafts>(null);
+  drafts.current ??= new Map();
+  // The comments stand in the page too: what is picked there shows in the text beside them.
+  const inPage = [...tabs.tab.main, ...tabs.tab.side].some(({ kind }) => kind === "comments");
+  const showsThreads = commentsOpen || inPage;
+  const showPassage = (id: string) => {
+    if (tabs.tab !== tabs.home) setCommentsOpen(true);
+    tabs.openText();
+    pickThread(id);
+  };
+  const creationDialog = usePalette(page, {
+    lock: toggleLock,
+    share: openShare,
+    history: () => setHistory(true),
+    comments: () => setCommentsOpen(true),
+    fullWidth: (on) => save({ fullWidth: on }),
+    move: () => setMoving(true),
+    print: openPrint,
+    tab: tabs.single ? undefined : tabs.tab.id,
+  });
+
   const cover = header.cover && row.waits !== "page" ? page.cover : null;
   const iconBeside = header.icon === "beside" && !!page.icon;
   const properties: LayoutPart | undefined = databaseId
-    ? (sections) => <RowPropertyList row={row} layout={layout} sections={sections} locked={page.locked} template={page.template} />
+    ? (sections) => <RowPropertyList row={row} contents={contents} layout={layout} sections={sections} locked={page.locked} template={page.template} />
     : undefined;
 
   return (
@@ -421,7 +451,8 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.preventDefault();
-                  // A database has no text: Enter goes to its description.
+                  // On this page's tab with the text. A database has none: Enter goes to its description.
+                  flushSync(() => tabs.openText());
                   root.current?.querySelector<HTMLElement>(page.kind === "database" ? "[data-database-description]" : ".nibloft-content")?.focus();
                 }
               }}
@@ -434,10 +465,42 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
         {page.kind === "database" && <DatabaseIntro page={page} canEdit={canEdit} onSave={(description) => save({ description })} />}
         {databaseId && <PinnedProperties row={row} />}
         {page.template && !row.waits && <TemplateBanner page={page} canEdit={canEdit} />}
+        <PageTabBar tabs={tabs} panel={panel} className={`mt-4 ${row.waits ? "nt-waits" : ""}`} />
         <LayoutSlots
           layout={layout}
+          tab={tabs.tab.id}
+          tabs={tabs.tabs}
+          panel={panel}
+          keepSide={!tabs.single && (row.waits ? hasSideColumn(layout) : tabs.tabs.some(({ side }) => side.some(contents.shows)))}
+          onLeaveText={closeSuggestions}
           className={row.waits ? "nt-waits" : undefined}
-          parts={{ properties, links: properties, backlinks: page.home ? undefined : () => <Backlinks pageId={page.id} /> }}
+          parts={{
+            properties,
+            links: properties,
+            backlinks: page.home
+              ? undefined
+              : (_, { column, text }) => {
+                  const own = column === "side" || !text;
+                  return <Backlinks pageId={page.id} compact={own} empty={own} />;
+                },
+            comments: () => (
+              <CommentDraftsContext.Provider value={drafts.current}>
+                {/* The page isn't rearranged while somebody writes here. */}
+                <div {...row.watch("comments", false)}>
+                  <CommentsPanel
+                    inline
+                    pageId={page.id}
+                    canComment={canComment}
+                    active={activeThread}
+                    onActive={pickThread}
+                    onPassage={showPassage}
+                    draft={null}
+                    onDraftDone={() => {}}
+                  />
+                </div>
+              </CommentDraftsContext.Provider>
+            ),
+          }}
           text={
             <>
               {((offerTemplates && (empty || blank)) || galleryAccount) && (
@@ -467,7 +530,7 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
                               { id: "draft", pageId: page.id, anchor: draft.anchor, quote: draft.quote, resolvedAt: null, resolvedByName: null, comments: [] },
                             ]
                           : (threads.data ?? []),
-                      active: commentsOpen ? (draft ? "draft" : activeThread) : null,
+                      active: draft && commentsOpen ? "draft" : showsThreads ? activeThread : null,
                       again: threadAgain,
                       canComment,
                       onOpen: (id) => {
@@ -599,7 +662,11 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
           pageId={page.id}
           canComment={canComment}
           active={activeThread}
-          onActive={pickThread}
+          onActive={(id) => {
+            // A passage is in the text. A comment on the whole page has none.
+            if (id && threads.data?.some((th) => th.id === id && th.anchor)) tabs.openText();
+            pickThread(id);
+          }}
           draft={draft}
           onDraftDone={() => setDraft(null)}
           onClose={() => {
@@ -635,6 +702,8 @@ function usePalette(
     fullWidth: (on: boolean) => Promise<unknown>;
     move: () => void;
     print: () => void;
+    /** The open tab, on a page with several. */
+    tab?: string;
   },
 ) {
   const actions = usePageActions(page);
@@ -670,7 +739,7 @@ function usePalette(
       "page:full-width": () => ui.fullWidth(!page.fullWidth),
       "page:duplicate": actions.duplicate,
       "page:move": ui.move,
-      "page:copy-link": actions.copyLink,
+      "page:copy-link": () => actions.copyLink(ui.tab),
       "page:export": actions.exportMarkdown,
       "page:print": ui.print,
     };

@@ -4,43 +4,57 @@ import { ArrowDown, ArrowUp, GripVertical, Plus, SlidersHorizontal, X } from "lu
 import { intlLocale, t, type DatabaseData, type DatabaseProperty } from "@nibloft/shared";
 import {
   addSection,
+  addSingle,
+  addTab,
   arrangedHeader,
+  arrangedLayout,
   arrangedSections,
+  arrangedTabs,
+  completeDocument,
   controllingColumns,
   controlsSomething,
   deleteSection,
+  deleteTab,
   foldSection,
+  heirOf,
   limitProperty,
   limitSection,
-  linksColumn,
+  missingKinds,
   moveProperty,
-  moveSection,
+  moveTab,
   PAGE_COLUMNS,
   pinnedColumns,
   pinProperty,
-  placeLinks,
+  placeOf,
+  placeSection,
   renameSection,
-  sectionsIn,
+  renameTab,
+  sectionsAt,
   setHeader,
   showProperty,
   startDocument,
+  stepInPlaces,
   stepPinned,
   stepProperty,
-  stepSectionInColumns,
+  stepTab,
   unpinProperty,
   unplaced,
   withoutColumns,
+  type EditedSection,
   type PageColumn,
+  type Place,
+  type SingleKind,
   type Step,
 } from "@nibloft/shared/arrange-page";
 import { isLinkColumn } from "@nibloft/shared/link-kinds";
 import { conditionsOf } from "@nibloft/shared/narrow-database";
-import type { PropertiesSection } from "@nibloft/shared/page-arrangement";
+import { isPropertiesSection, type PropertiesSection } from "@nibloft/shared/page-arrangement";
 import {
   layoutHeaderSchema,
   PRESENTATION_MAX_BYTES,
   PRESENTATION_MAX_PINNED,
   PRESENTATION_MAX_SECTIONS,
+  PRESENTATION_MAX_TABS,
   PROPERTY_SHOW,
   type LayoutHeader,
   type PresentationDocument,
@@ -50,6 +64,7 @@ import {
   type ShowWhen,
 } from "@nibloft/shared/presentation";
 import { canControl, conditionOf } from "@nibloft/shared/show-when";
+import { tabName } from "../components/PageTabs";
 import { Button, ErrorText, Modal, Select } from "../components/ui";
 import { api, ApiError } from "../lib/api";
 import { randomId } from "../lib/browser";
@@ -67,7 +82,7 @@ const iconButton =
 const note = "text-xs text-neutral-500";
 
 /**
- * "Customise page": the header, the two columns, and the order, sections and conditions on the pages of all rows of a database, for people who may change its
+ * "Customise page": the header, the tabs with their two columns, and the order, sections and conditions on the pages of all rows of a database, for people who may change its
  * structure. Everything stays here until it is saved, as one document. Its steps are `arrange-page` in packages/shared.
  */
 export function ArrangePage({ databaseId, onClose }: { databaseId: string; onClose: () => void }) {
@@ -100,21 +115,33 @@ const ICON_NAMES = { above: "arrange.iconAbove", beside: "arrange.iconBeside", n
   string
 >;
 const COLUMN_NAMES = { main: "arrange.mainColumn", side: "arrange.sideColumn" } as const satisfies Record<PageColumn, string>;
-const without = (document: PresentationDocument | null, data: DatabaseData) => {
+const KIND_NAMES = { text: "arrange.text", links: "links.title", comments: "comments.title", backlinks: "arrange.backlinks" } as const satisfies Record<
+  SingleKind,
+  string
+>;
+const editedName = (section: EditedSection) => (isPropertiesSection(section) ? sectionName(section) : t(KIND_NAMES[section.kind]));
+/** What the editor starts with: every section of the page is in it. */
+const starting = (document: PresentationDocument | null, data: DatabaseData) => {
   const links = new Set(data.properties.filter(isLinkColumn).map(({ id }) => id));
-  return document ? withoutColumns(document, (id) => links.has(id)) : startDocument(arranged(data), randomId);
+  return document
+    ? completeDocument(
+        withoutColumns(document, (id) => links.has(id)),
+        randomId,
+      )
+    : startDocument(arranged(data), randomId);
 };
 
 /** "pinned": a property where it stands under the title. */
-type Dragged = { kind: "property" | "section" | "pinned"; id: string };
-/** Where it would land: beside one of its kind, or at the end of a section ("" is "More") or of a page column. */
+type Dragged = { kind: "property" | "section" | "pinned" | "tab"; id: string };
+/** Where it would land: beside one of its kind, or at the end of a section ("" is "More") or of a place (`placeKey`). */
 type Target = { id: string; after: boolean; end?: boolean };
+const placeKey = ({ tab, column }: Place) => `${column} ${tab}`;
 
 function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: PresentationState; onDirty: (dirty: boolean) => void; onDone: () => void }) {
   const qc = useQueryClient();
   // The version this was made from, and what it said then.
   const [base, setBase] = useState(state);
-  const [first, setFirst] = useState(() => without(state.document, data));
+  const [first, setFirst] = useState(() => starting(state.document, data));
   const [draft, setDraft] = useState(first);
   const [open, setOpen] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
@@ -132,7 +159,7 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
   const dirty = JSON.stringify(draft) !== JSON.stringify(first);
   const changed = !busy && (state.version ?? 0) > (base.version ?? 0);
   const take = (next: PresentationState) => {
-    const document = without(next.document, data);
+    const document = starting(next.document, data);
     setBase(next);
     setFirst(document);
     setDraft(document);
@@ -165,9 +192,21 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
   const linkNames = data.properties.filter(isLinkColumn).map(({ name }) => name);
   const header = arrangedHeader(draft);
   const pinned = pinnedColumns(draft, arranged(data));
-  const linksIn = linksColumn(draft);
-  const columnOf = (document: PresentationDocument, id: string): PageColumn =>
-    sectionsIn(document, "side").some((section) => section.id === id) ? "side" : "main";
+  const tabs = arrangedTabs(draft);
+  const several = tabs.length > 1;
+  const nameOfTab = (document: PresentationDocument, id: string) => {
+    const layout = arrangedLayout(document)!;
+    return tabName(
+      layout,
+      layout.tabs.find((tab) => tab.id === id)!,
+    );
+  };
+  const placeName = (document: PresentationDocument, { tab, column }: Place) =>
+    several ? `${nameOfTab(document, tab)} · ${t(COLUMN_NAMES[column])}` : t(COLUMN_NAMES[column]);
+  /** The links stay on the page, but there is nothing to say of them in a database without a column for them. */
+  const listed = (section: EditedSection) => section.kind !== "links" || linkNames.length > 0;
+  const cardsAt = (document: PresentationDocument, place: Place) => sectionsAt(document, place).filter(listed);
+  const missing = missingKinds(draft).filter((kind) => kind !== "links" || linkNames.length > 0);
   const pin = (id: string, before: string | null) => pinProperty(draft, arranged(data), id, before, { max: PRESENTATION_MAX_PINNED, newId: randomId });
 
   const moveTo = (next: PresentationDocument, moved: Dragged, focused?: string) => {
@@ -179,10 +218,14 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
       const position = list.ids.indexOf(moved.id) + 1;
       setSaid(t("arrange.moved", { name: properties.get(moved.id)!.name, section: list.name, position, count: list.ids.length }));
     } else if (moved.kind === "section") {
-      const column = columnOf(next, moved.id);
-      const all = sectionsIn(next, column);
+      const place = placeOf(next, moved.id)!;
+      const all = cardsAt(next, place);
       const at = all.findIndex(({ id }) => id === moved.id);
-      setSaid(t("arrange.moved", { name: sectionName(all[at]!), section: t(COLUMN_NAMES[column]), position: at + 1, count: all.length }));
+      setSaid(t("arrange.moved", { name: editedName(all[at]!), section: placeName(next, place), position: at + 1, count: all.length }));
+    } else if (moved.kind === "tab") {
+      const all = arrangedTabs(next);
+      const position = all.findIndex(({ id }) => id === moved.id) + 1;
+      setSaid(t("arrange.moved", { name: nameOfTab(next, moved.id), section: t("page.tabs"), position, count: all.length }));
     } else {
       const all = pinnedColumns(next, arranged(data));
       const position = all.indexOf(moved.id) + 1;
@@ -191,19 +234,24 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
   };
   const stepped = ({ kind, id }: Dragged, by: Step) =>
     kind === "section"
-      ? stepSectionInColumns(draft, id, by)
-      : kind === "property"
-        ? stepProperty(draft, arranged(data), id, by)
-        : stepPinned(draft, arranged(data), id, by);
+      ? stepInPlaces(draft, id, by, listed)
+      : kind === "tab"
+        ? stepTab(draft, id, by)
+        : kind === "property"
+          ? stepProperty(draft, arranged(data), id, by)
+          : stepPinned(draft, arranged(data), id, by);
 
+  const places = tabs.flatMap(({ id }) => PAGE_COLUMNS.map((column): Place => ({ tab: id, column })));
   const drop = () => {
     if (!dragged || !target) return;
     const beside = (ids: readonly string[]) => (target.after ? (ids[ids.indexOf(target.id) + 1] ?? null) : target.id);
     if (dragged.kind === "pinned") moveTo(pin(dragged.id, beside(pinned)), dragged);
     else if (dragged.kind === "section") {
-      if (target.end) return moveTo(moveSection(draft, dragged.id, null, target.id as PageColumn), dragged);
-      const column = columnOf(draft, target.id);
-      moveTo(moveSection(draft, dragged.id, beside(sectionsIn(draft, column).map(({ id }) => id)), column), dragged);
+      const place = target.end ? places.find((one) => placeKey(one) === target.id) : placeOf(draft, target.id);
+      if (!place) return;
+      moveTo(placeSection(draft, dragged.id, place, target.end ? null : beside(cardsAt(draft, place).map(({ id }) => id))), dragged);
+    } else if (dragged.kind === "tab") {
+      moveTo(moveTab(draft, dragged.id, beside(tabs.map(({ id }) => id))), dragged);
     } else if (target.end) {
       moveTo(moveProperty(draft, dragged.id, target.id || null), dragged);
     } else {
@@ -266,8 +314,8 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
       <GripVertical size={14} aria-hidden />
     </span>
   );
-  /** `short`: on the line of what is moved, without words. */
-  const steps = (moved: Dragged, short = false) =>
+  /** `short`: on the line of what is moved, without words but with its name. */
+  const steps = (moved: Dragged, short?: string) =>
     ([-1, 1] as const).map((by) => {
       const next = stepped(moved, by);
       const key = `${by < 0 ? "up" : "down"}-${keyOf(moved)}`;
@@ -279,7 +327,7 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
           variant="ghost"
           className={short ? "p-1.5! aria-disabled:opacity-30" : "px-2! py-1!"}
           data-focus={key}
-          aria-label={short ? `${label}: ${properties.get(moved.id)?.name}` : undefined}
+          aria-label={short ? `${label}: ${short}` : undefined}
           title={short ? label : undefined}
           // Not disabled, which would lose the focus at the end of the way.
           aria-disabled={next === draft || undefined}
@@ -444,7 +492,7 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
                   <PropertyIcon type={type} size={14} />
                 </span>
                 <span className="min-w-0 flex-1 truncate">{name}</span>
-                {steps(moved, true)}
+                {steps(moved, name)}
                 <button
                   type="button"
                   aria-label={t("arrange.unpin", { name })}
@@ -484,30 +532,99 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
     </section>
   );
 
-  const columnChoice = (column: PageColumn, key: string, onChange: (column: PageColumn) => void) => (
-    <label className="flex items-center gap-2">
-      <span className={note}>{t("arrange.column")}</span>
-      <Select className="py-1!" data-focus={key} value={column} onChange={(event) => onChange(event.target.value as PageColumn)}>
-        {PAGE_COLUMNS.map((name) => (
-          <option key={name} value={name}>
-            {t(COLUMN_NAMES[name])}
-          </option>
-        ))}
-      </Select>
-    </label>
-  );
+  /** Where a section stands. A side column is too narrow for the text. */
+  const placeChoice = (section: EditedSection, place: Place) => {
+    const { id } = section;
+    // Properties go to the others, which are above the text as a rule. The rest goes last.
+    const to = (next: Place, key: string) => {
+      const others = sectionsAt(draft, next);
+      const before = isPropertiesSection(section) ? others[others.findLastIndex(isPropertiesSection) + 1]?.id : undefined;
+      moveTo(placeSection(draft, id, next, before), { kind: "section", id }, key);
+    };
+    return (
+      <>
+        {several && (
+          <label className="flex min-w-0 items-center gap-2">
+            <span className={note}>{t("arrange.tab")}</span>
+            <Select
+              className="max-w-48 min-w-0 py-1!"
+              data-focus={`tab-${id}`}
+              value={place.tab}
+              onChange={(event) => to({ ...place, tab: event.target.value }, `tab-${id}`)}
+            >
+              {tabs.map((tab) => (
+                <option key={tab.id} value={tab.id}>
+                  {nameOfTab(draft, tab.id)}
+                </option>
+              ))}
+            </Select>
+          </label>
+        )}
+        {section.kind !== "text" && (
+          <label className="flex items-center gap-2">
+            <span className={note}>{t("arrange.column")}</span>
+            <Select
+              className="py-1!"
+              data-focus={`column-${id}`}
+              value={place.column}
+              onChange={(event) => to({ ...place, column: event.target.value as PageColumn }, `column-${id}`)}
+            >
+              {PAGE_COLUMNS.map((name) => (
+                <option key={name} value={name}>
+                  {t(COLUMN_NAMES[name])}
+                </option>
+              ))}
+            </Select>
+          </label>
+        )}
+      </>
+    );
+  };
+  const cardClass = (id: string) =>
+    `rounded-lg border border-neutral-200 p-2 dark:border-neutral-800 ${mark("section", id)} ${dragged?.kind === "section" && dragged.id === id ? "opacity-50" : ""}`;
 
-  const sectionCard = (section: PropertiesSection, column: PageColumn) => {
+  /** A section that the page has once: there is nothing in it to order. */
+  const singleCard = (section: EditedSection & { kind: SingleKind }, place: Place) => {
+    const { id, kind } = section;
+    const name = editedName(section);
+    return (
+      <section key={id} aria-label={name} data-single={kind} className={cardClass(id)} {...dropZone("section", id)}>
+        <div className="flex items-center gap-1">
+          {grip({ kind: "section", id }, name)}
+          <h4 className="min-w-0 flex-1 truncate px-2 font-medium">{name}</h4>
+          {steps({ kind: "section", id }, name)}
+          {kind !== "text" && (
+            <button
+              type="button"
+              aria-label={t("arrange.removeSection", { name })}
+              title={t("arrange.removeSection", { name })}
+              className={iconButton}
+              onClick={() => {
+                focus.current = `kind-${placeKey(place)}`;
+                setDraft(deleteSection(draft, id));
+              }}
+            >
+              <X size={14} aria-hidden />
+            </button>
+          )}
+        </div>
+        <div className="space-y-2 pl-8">
+          <p className={note} {...(kind === "links" && { "data-links-place": true })}>
+            {kind === "links"
+              ? t("links.arranged", { names: new Intl.ListFormat(intlLocale(), { type: "conjunction" }).format(linkNames) })
+              : t(`arrange.${kind}Help`)}
+          </p>
+          <div className="flex flex-wrap items-center gap-2 empty:hidden">{placeChoice(section, place)}</div>
+        </div>
+      </section>
+    );
+  };
+
+  const sectionCard = (section: PropertiesSection, place: Place) => {
     const name = sectionName(section);
     const details = `details-${section.id}`;
     return (
-      <section
-        key={section.id}
-        aria-label={name}
-        data-section={section.id}
-        className={`rounded-lg border border-neutral-200 p-2 dark:border-neutral-800 ${mark("section", section.id)} ${dragged?.id === section.id ? "opacity-50" : ""}`}
-        {...dropZone("section", section.id)}
-      >
+      <section key={section.id} aria-label={name} data-section={section.id} className={cardClass(section.id)} {...dropZone("section", section.id)}>
         <div className="flex items-center gap-1">
           {grip({ kind: "section", id: section.id }, name)}
           <input
@@ -548,26 +665,28 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
                 />
                 {t("arrange.startsFolded")}
               </label>
-              {columnChoice(column, `column-${section.id}`, (to) =>
-                moveTo(moveSection(draft, section.id, null, to), { kind: "section", id: section.id }, `column-${section.id}`),
-              )}
+              {placeChoice(section, place)}
               {steps({ kind: "section", id: section.id })}
             </div>
             {condition(section.when, (when) => setDraft(limitSection(draft, section.id, when)))}
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="danger"
-                className="px-2! py-1!"
-                onClick={() => {
-                  focus.current = `add-${column}`;
-                  setDraft(deleteSection(draft, section.id));
-                }}
-              >
-                {t("arrange.deleteSection")}
-              </Button>
-              <span className={note}>{t("arrange.deleteSectionHelp", { more: t("arrange.more") })}</span>
-            </div>
+            {sections.length > 1 ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="danger"
+                  className="px-2! py-1!"
+                  onClick={() => {
+                    focus.current = `add-${placeKey(place)}`;
+                    setDraft(deleteSection(draft, section.id));
+                  }}
+                >
+                  {t("arrange.deleteSection")}
+                </Button>
+                <span className={note}>{t("arrange.deleteSectionHelp", { more: t("arrange.more") })}</span>
+              </div>
+            ) : (
+              <p className={note}>{t("arrange.lastSection", { more: t("arrange.more") })}</p>
+            )}
           </div>
         )}
         {body(lists[sections.indexOf(section)]!.ids, section)}
@@ -575,54 +694,112 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
     );
   };
 
-  /** One column of the page: its sections, and the links where they stand in it. */
-  const columnCard = (column: PageColumn) => {
-    const end = target?.end && target.id === column && dragged?.kind === "section";
+  /** One column of a tab, with its sections. */
+  const columnCard = (tab: string, column: PageColumn) => {
+    const place: Place = { tab, column };
+    const key = placeKey(place);
+    const end = target?.end && target.id === key && dragged?.kind === "section";
+    const full = tabs.find(({ id }) => id === tab)![column].length >= PRESENTATION_MAX_SECTIONS;
     return (
       <section
         key={column}
-        aria-label={t(COLUMN_NAMES[column])}
+        aria-label={placeName(draft, place)}
         data-column={column}
         className={`space-y-3 rounded-lg ${end ? "bg-blue-50 dark:bg-blue-950/40" : ""}`}
-        {...dropZone("section", column, true)}
+        {...dropZone("section", key, true)}
       >
         <div>
           <h3 className="font-medium">{t(COLUMN_NAMES[column])}</h3>
-          {column === "side" && <p className={note}>{t("arrange.sideHelp")}</p>}
+          {column === "side" && tab === tabs[0]!.id && <p className={note}>{t("arrange.sideHelp")}</p>}
         </div>
-        {sectionsIn(draft, column).map((section) => sectionCard(section, column))}
-        {linkNames.length > 0 && linksIn === column && (
-          <section aria-label={t("links.title")} className="rounded-lg border border-neutral-200 p-2 dark:border-neutral-800" data-links-place>
-            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-              <h4 className="font-medium">{t("links.title")}</h4>
-              {columnChoice(column, "column-links", (to) => {
-                focus.current = "column-links";
-                setDraft(placeLinks(draft, to, randomId));
-              })}
-            </div>
-            <p className={`px-1 ${note}`}>{t("links.arranged", { names: new Intl.ListFormat(intlLocale(), { type: "conjunction" }).format(linkNames) })}</p>
-          </section>
-        )}
-        <Button
-          type="button"
-          variant="ghost"
-          data-focus={`add-${column}`}
-          disabled={sections.length >= PRESENTATION_MAX_SECTIONS}
-          onClick={() => {
-            const next = addSection(draft, randomId, "", column);
-            focus.current = `title-${sectionsIn(next, column).at(-1)!.id}`;
-            setDraft(next);
-          }}
-        >
-          <Plus size={15} aria-hidden /> {t("arrange.addSection")}
-        </Button>
-        {sections.length >= PRESENTATION_MAX_SECTIONS && <p className={note}>{t("arrange.tooManySections", { count: PRESENTATION_MAX_SECTIONS })}</p>}
-        {column === "side" && (sectionsIn(draft, "side").length > 0 || linksIn === "side" || pinned.length > 0) && (
-          <p className={note}>{t("arrange.typedHelp")}</p>
-        )}
+        {cardsAt(draft, place).map((section) => (isPropertiesSection(section) ? sectionCard(section, place) : singleCard(section, place)))}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            data-focus={`add-${key}`}
+            disabled={full}
+            onClick={() => {
+              const id = randomId();
+              const next = addSection(draft, () => id, "", place);
+              focus.current = `title-${id}`;
+              setDraft(next);
+            }}
+          >
+            <Plus size={15} aria-hidden /> {t("arrange.addSection")}
+          </Button>
+          {missing.length > 0 && !full && (
+            <Select
+              className="py-1!"
+              aria-label={t("arrange.addKind")}
+              data-focus={`kind-${key}`}
+              value=""
+              onChange={(event) => {
+                const next = addSingle(draft, randomId, event.target.value as SingleKind, place);
+                const { id } = sectionsAt(next, place).at(-1)!;
+                moveTo(next, { kind: "section", id }, `grip-${id}`);
+              }}
+            >
+              <option value="">{t("arrange.addKind")}</option>
+              {missing.map((kind) => (
+                <option key={kind} value={kind}>
+                  {t(KIND_NAMES[kind])}
+                </option>
+              ))}
+            </Select>
+          )}
+        </div>
+        {full && <p className={note}>{t("arrange.tooManySections", { count: PRESENTATION_MAX_SECTIONS })}</p>}
       </section>
     );
   };
+
+  /** One tab with its two columns. A page with one has no row of tabs, and here only its columns. */
+  const tabCard = (id: string) => {
+    if (!several) return PAGE_COLUMNS.map((column) => columnCard(id, column));
+    const name = nameOfTab(draft, id);
+    const heir = heirOf(draft, id)!;
+    const less = deleteTab(draft, id);
+    return (
+      <section
+        key={id}
+        aria-label={name}
+        data-tab={id}
+        className={`space-y-4 rounded-lg border border-neutral-300 p-3 dark:border-neutral-700 ${mark("tab", id)} ${dragged?.kind === "tab" && dragged.id === id ? "opacity-50" : ""}`}
+        {...dropZone("tab", id)}
+      >
+        <div className="flex items-center gap-1">
+          {grip({ kind: "tab", id }, name)}
+          <input
+            value={tabs.find((tab) => tab.id === id)!.name}
+            maxLength={100}
+            data-focus={`name-${id}`}
+            placeholder={name}
+            aria-label={t("arrange.tabName")}
+            className={`${box} min-w-0 flex-1 text-base font-semibold`}
+            onChange={(event) => setDraft(renameTab(draft, id, event.target.value))}
+          />
+          {steps({ kind: "tab", id }, name)}
+          <button
+            type="button"
+            aria-label={t("arrange.deleteTab", { name })}
+            title={`${t("arrange.deleteTab", { name })}. ${t("arrange.deleteTabHelp", { tab: nameOfTab(draft, heir.id) })}`}
+            disabled={less === draft}
+            className={iconButton}
+            onClick={() => {
+              focus.current = tabs.length > 2 ? `name-${heir.id}` : "add-tab";
+              setDraft(less);
+              setSaid(t("arrange.deleteTabHelp", { tab: nameOfTab(draft, heir.id) }));
+            }}
+          >
+            <X size={15} aria-hidden />
+          </button>
+        </div>
+        {PAGE_COLUMNS.map((column) => columnCard(id, column))}
+      </section>
+    );
+  };
+  const lastPlace = placeOf(draft, sections.at(-1)!.id)!;
 
   const unfinished = conditionsOf(draft).some(({ isAnyOf }) => !isAnyOf.length);
   const tooLarge = dirty && new TextEncoder().encode(JSON.stringify(draft)).length > PRESENTATION_MAX_BYTES;
@@ -660,12 +837,31 @@ function Editor({ data, state, onDirty, onDone }: { data: DatabaseData; state: P
         {said}
       </p>
       {headerCard()}
-      {PAGE_COLUMNS.map(columnCard)}
+      {tabs.map(({ id }) => tabCard(id))}
+      <div className="space-y-1">
+        <Button
+          type="button"
+          variant="ghost"
+          data-focus="add-tab"
+          disabled={tabs.length >= PRESENTATION_MAX_TABS}
+          onClick={() => {
+            const next = addTab(draft, randomId);
+            focus.current = `name-${arrangedTabs(next).at(-1)!.id}`;
+            setDraft(next);
+          }}
+        >
+          <Plus size={15} aria-hidden /> {t("arrange.addTab")}
+        </Button>
+        <p className={note}>{tabs.length >= PRESENTATION_MAX_TABS ? t("arrange.tooManyTabs", { count: PRESENTATION_MAX_TABS }) : t("arrange.tabsHelp")}</p>
+        {(several || tabs[0]!.side.length > 0 || pinned.length > 0) && <p className={note}>{t("arrange.typedHelp")}</p>}
+      </div>
       <section aria-label={t("arrange.more")} data-section="more" className="rounded-lg border border-dashed border-neutral-300 p-2 dark:border-neutral-700">
         <h3 className="px-1 font-medium">{t("arrange.more")}</h3>
         <p className={`px-1 pb-1 ${note}`}>
           {t("arrange.moreHelp")}
-          {sectionsIn(draft, "side").length > 0 && ` ${t("arrange.moreInSide", { more: t("arrange.more") })}`}
+          {several
+            ? ` ${t("arrange.moreOnTab", { more: t("arrange.more"), tab: nameOfTab(draft, lastPlace.tab) })}`
+            : lastPlace.column === "side" && ` ${t("arrange.moreInSide", { more: t("arrange.more") })}`}
         </p>
         {body(more, null)}
       </section>

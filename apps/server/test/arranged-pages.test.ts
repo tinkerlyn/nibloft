@@ -518,6 +518,24 @@ describe("a public page", () => {
     });
     const after = await pages();
     expect(after).toEqual(before);
+    // With tabs, everything of all of them is on one page, in their order. Neither their names nor what they hold besides is told.
+    const single = (kind: "text" | "comments" | "backlinks") => ({ id: kind, kind, title: `Internal ${kind}`, folded: false });
+    await save(it.db.id, {
+      ...plain,
+      layouts: [
+        {
+          ...plain.layouts[0]!,
+          tabs: [
+            { id: "t1", name: "Internal first", main: [single("comments"), lists[0]!], side: [] },
+            { id: "t2", name: "Internal second", main: [single("text")], side: [lists[1]!] },
+            { id: "t3", name: "Internal third", main: [single("backlinks"), section("Internal section", [], on(it.kind, "bug"))], side: [] },
+          ],
+        },
+      ],
+    });
+    const tabbed = await pages();
+    expect(tabbed).toEqual(before);
+    expect(tabbed.join()).not.toMatch(/Internal|"t[123]"|tabs|layout/);
     expect(after[0]).toContain("value-browser");
     for (const hidden of ["value-browser", it.browser.id, "example.com/spec", link.id, "Beside"]) expect(after[1], hidden).not.toContain(hidden);
     expect(after.join()).not.toMatch(/example\.com\/spec|pinned/);
