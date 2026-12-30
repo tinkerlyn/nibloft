@@ -47,6 +47,7 @@ export function RowMenu({
   rowHref,
   onClose,
   onDone,
+  onSubItem,
 }: {
   data: DatabaseData;
   rows: DatabaseRow[];
@@ -59,6 +60,8 @@ export function RowMenu({
   onClose: () => void;
   /** After the rows were trashed or duplicated (to clear the selection). */
   onDone?: () => void;
+  /** After a sub-item was added to a row. */
+  onSubItem?: (rowId: string, parentId: string) => void;
 }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -125,7 +128,7 @@ export function RowMenu({
       section: "",
       icon: <CornerDownRight size={15} />,
       label: t("subItems.add"),
-      run: close(() => addSubItem(data, actions, row)),
+      run: close(() => addSubItem(data, actions, row, (id) => onSubItem?.(id, row.id))),
     });
   }
   if (editable) {

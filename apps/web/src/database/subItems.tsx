@@ -33,11 +33,12 @@ export function useFoldedRows(databaseId: string): [ReadonlySet<string>, (rowId:
   return [folded, toggle];
 }
 
-/** Adds a sub-item to a row, placed after its last sub-item in the database's order. */
-export async function addSubItem(data: DatabaseData, actions: Actions, parent: DatabaseRow) {
+/** Adds a sub-item to a row, placed after its last sub-item in the database's order. `added` is told its id as soon as it is there. */
+export async function addSubItem(data: DatabaseData, actions: Actions, parent: DatabaseRow, added?: (rowId: string) => void) {
   const sub = subItemProps(data.properties);
   if (!sub) return;
   const { items } = subItemsOf(data.properties, data.rows, parent);
-  await actions.insertRow.mutateAsync({ values: { [sub.parent.id]: [parent.id] }, after: items[items.length - 1]?.id ?? parent.id });
+  const { row } = await actions.insertRow.mutateAsync({ values: { [sub.parent.id]: [parent.id] }, after: items[items.length - 1]?.id ?? parent.id });
+  added?.(row.id);
   await actions.refresh();
 }

@@ -1,4 +1,4 @@
-import { useContext, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Plus, Trash2 } from "lucide-react";
 import { isLost } from "../lib/busy-read";
 import { ReadState } from "./ReadState";
@@ -203,6 +203,11 @@ export function TableView({
   const drag = useRef<string | null>(null);
   const mobile = useIsMobile();
   const [rowMenu, setRowMenu] = useState<{ rowId: string; group?: string; anchor: MenuAnchor } | null>(null);
+  // The row just added whose title is to be typed. Once the table has it, its cell has begun, or it isn't shown in this view.
+  const [naming, setNaming] = useState<string | null>(null);
+  useEffect(() => {
+    if (naming && data.rows.some((r) => r.id === naming)) setNaming(null);
+  }, [naming, data.rows]);
   const rowDrag = useRef<{ rowId: string; group?: string } | null>(null);
   /** In a sorted view a row is dropped in a group (`before` null), not beside a row. */
   const [dropAt, setDropAt] = useState<{ rowId: string; group?: string; before: boolean | null } | null>(null);
@@ -403,6 +408,7 @@ export function TableView({
       group={group}
       selected={selected.has(row.id)}
       highlighted={!!menuTargets?.has(row.id)}
+      naming={naming === row.id}
       dropLine={dropAt?.rowId === row.id && dropAt.group === group && dropAt.before !== null ? (dropAt.before ? "before" : "after") : undefined}
     />
   );
@@ -624,6 +630,10 @@ export function TableView({
           rowHref={rowHref}
           onClose={() => setRowMenu(null)}
           onDone={() => setSelected(new Set())}
+          onSubItem={(rowId, parentId) => {
+            if (tree && folded.has(parentId)) toggleFold(parentId);
+            setNaming(rowId);
+          }}
         />
       )}
 

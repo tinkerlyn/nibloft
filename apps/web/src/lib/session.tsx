@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { useQuery, useQueryClient, type Query, type QueryClient } from "@tanstack/react-query";
-import { currentLocale, setDateOrder, type FileInfo, type PublicUser } from "@nibloft/shared";
+import { currentLocale, setDateOrder, type FileInfo, type PageDetail, type PublicUser } from "@nibloft/shared";
 import { api, instanceSettingsSaved } from "./api";
 import { applyLocale, loadLocale } from "./i18n";
 import {
@@ -44,7 +44,7 @@ import {
   type Clock,
 } from "./offline-authorization";
 import { liveStream } from "./live-stream";
-import { isPageView } from "./queries";
+import { isPageView, keys } from "./queries";
 import { forgetServerIdentity, isWaitingForServer, readServerIdentity, subscribeServerWait } from "./server-identity";
 import { mayServeOfflineAsset, mentions } from "./resource-authorization";
 import { sessionChanging, sessionStamp, subscribeToSessionChange } from "./session-change";
@@ -345,7 +345,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!userId || syncStarted) return;
     syncStarted = true;
-    setFlushedHandler(() => void qc.invalidateQueries());
+    setFlushedHandler(
+      () => void qc.invalidateQueries(),
+      (id, body) => void qc.setQueryData<PageDetail>(keys.page(id), (page) => page && { ...page, ...body }),
+    );
     startOfflineSync();
   }, [userId, qc]);
 
