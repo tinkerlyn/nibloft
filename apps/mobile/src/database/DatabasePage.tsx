@@ -37,8 +37,9 @@ import { useDatabase, useViewport } from "./useDatabase";
 import type { Range } from "./table/window";
 
 const LinkKindsSheet = lazy(async () => ({ default: (await import("./links/LinkKindsSheet")).LinkKindsSheet }));
+const TaskListSheet = lazy(async () => ({ default: (await import("./schema/TaskListSheet")).TaskListSheet }));
 
-type Panel = "settings" | "create" | "properties" | "forms" | "structure";
+type Panel = "settings" | "create" | "properties" | "forms" | "structure" | "tasks";
 
 export type DatabasePageProps = {
   identity: AccountIdentity;
@@ -307,6 +308,7 @@ function DatabaseView({
       canChangeViews && { id: "create", title: t("view.add"), symbol: "plus.rectangle.on.rectangle", group: "view", disabled: info.views.length >= 64 },
       canEditColumns && { id: "properties", title: t("row.properties"), symbol: "list.bullet.rectangle", group: "database" },
       canEditColumns && model.linkKinds.supported() && { id: "structure", title: t("subItems.section"), symbol: "list.bullet.indent", group: "database" },
+      canEditColumns && { id: "tasks", title: t("taskList.use"), symbol: "checklist", group: "database" },
       canEditForms && { id: "forms", title: t("mobileForm.title"), symbol: "doc.text", group: "database" },
     ].filter(Boolean) satisfies (NativeMenuItem | false | undefined | null)[],
   );
@@ -339,6 +341,11 @@ function DatabaseView({
       {canEditColumns && panel === "structure" && (
         <Suspense fallback={null}>
           <LinkKindsSheet {...{ model, selection, online, send, openRow }} close={closePanel} />
+        </Suspense>
+      )}
+      {canEditColumns && panel === "tasks" && (
+        <Suspense fallback={null}>
+          <TaskListSheet {...{ model, selection, send }} close={closePanel} />
         </Suspense>
       )}
       {canChangeViews && model && relatedRows && (

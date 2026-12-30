@@ -255,3 +255,5 @@ Newest last. Keep this list up to date with each significant change.
   and comments and changes of what they watch (off) are new there; access is checked again when an e-mail is sent.
 - 2026-12-30: the page of a database's row can have a section with its files on the web: add them with a button, by dropping or by
   pasting, look at them, download, rename and delete them. Files can no longer be uploaded to a locked page.
+- 2026-12-30: in the iPad app, a database can be used as a task list too: which columns are the status, the person responsible and
+  the due date is chosen in the database's menu, also without a connection, and all three change together or not at all.

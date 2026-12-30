@@ -10,7 +10,7 @@ import {
   type MobileCommandTarget,
   type MobileDatabaseCommand,
 } from "@nibloft/shared";
-import { taskColumns } from "@nibloft/shared/task-columns";
+import { declaredTaskColumnIds, taskColumns } from "@nibloft/shared/task-columns";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -1675,6 +1675,134 @@ it("declares a task list with one command for each column, moves a part to anoth
   expect(list()).toEqual({ status: stage, assignee: second, due });
   await applied(await mean(stage));
   expect(list()).toBeUndefined();
+});
+
+it("sets all columns of a task list with one command, whole or not at all, and says who changed them meanwhile", async () => {
+  const db = await database();
+  const add = (name: string, type: string) => property(db, { name, type });
+  const [stage, second, who, due] = [await add("Stage", "status"), await add("Phase", "status"), await add("Who", "person"), await add("When", "date")];
+  const none = { status: null, assignee: null, due: null };
+  const set = (columns: object, expected: object, base = {}) => command("properties.setTaskColumns", { id: db, ...columns, expected }, base);
+  const list = () => declaredTaskColumnIds({ properties: listProperties(app.db, db) });
+  const all = { status: stage, assignee: who, due };
+
+  const target = await applied(set(all, none));
+  expect(list()).toEqual(all);
+  expect(target).toMatchObject({ id: db, fields: { taskColumns: { value: all } } });
+  // The web has the same declaration.
+  expect(declaredTaskColumnIds(await webDatabase(db))).toEqual(all);
+  // Moved to another column and one part taken away.
+  await applied(set({ status: second, assignee: who, due: null }, all));
+  expect(list()).toEqual({ status: second, assignee: who, due: null });
+
+  // Changed on the web since: a conflict with what is declared now, and nothing is changed.
+  ok(await owner.put(web(db, "/task-columns"), all));
+  expect((await outcomes([set(none, { status: second, assignee: who, due: null })]))[0]).toMatchObject({
+    outcome: "conflicted",
+    current: { id: db, fields: { taskColumns: { value: all } } },
+  });
+  expect(list()).toEqual(all);
+  // Unless that is what this command wants too.
+  await applied(set(all, none));
+  // One column that doesn't fit, or is gone: none of the three is changed.
+  expect((await outcomes([set({ status: second, assignee: due, due: null }, all)]))[0]).toMatchObject({ outcome: "refused", reason: "validation" });
+  expect((await outcomes([set({ status: second, assignee: who, due: "gone" }, all)]))[0]).toMatchObject({ outcome: "refused", reason: "target_deleted" });
+  expect((await outcomes([set({ status: second, assignee: who, due }, all, bases(await propertyRevision(who, db), "property"))]))[0]).toMatchObject({
+    outcome: "refused",
+    reason: "validation",
+  });
+  expect(list()).toEqual(all);
+  // Without a status there is no list to say the rest of: such a command isn't read.
+  expect((await send([set({ status: null, assignee: who, due: null }, all)])).statusCode).toBe(400);
+  await applied(set(none, all));
+  expect(list()).toEqual(none);
+});
+
+it.each(["rename", "options", "delete"] as const)("never lets a change that follows a task list overwrite somebody else's: %s", async (kind) => {
+  const db = await database();
+  const stage = await property(db, { name: "Stage", type: "status" });
+  const now = () => listProperties(app.db, db).find(({ id }) => id === stage);
+  const none = { status: null, assignee: null, due: null };
+  const seen = await propertyRevision(stage, db);
+  const options = now()!.config.options!;
+  const renamed = (index: number, name: string) => ({ config: { options: options.map((option, i) => (i === index ? { ...option, name } : option)) } });
+  const mine = kind === "rename" ? { name: "Mine" } : kind === "options" ? renamed(1, "Mine") : {};
+  const theirs = kind === "options" ? renamed(0, "Theirs") : { name: "Theirs" };
+  const change = (base: MobileDatabaseCommand["base"], dependsOn: string[] = []) =>
+    command(
+      kind === "delete" ? "property.delete" : "property.update",
+      { id: stage, databaseId: db, ...mine },
+      { ...base, ...(kind === "delete" && bases(seen, "cells")) },
+      dependsOn,
+    );
+  const kept = () => (kind === "options" ? now()?.config.options![0]!.name : now()?.name);
+
+  ok(await owner.patch(web(db, `/properties/${stage}`), theirs));
+  expect(await outcomes([change(bases(seen, "property"))])).toMatchObject([{ outcome: "conflicted" }]);
+  // The task list was declared without saying how the device saw the column, so it is no base for a change of it.
+  const declare = command("properties.setTaskColumns", { id: db, ...none, status: stage, expected: none });
+  expect(await outcomes([declare, change({ property: { commandId: declare.id } }, [declare.id])])).toMatchObject([
+    { outcome: "applied" },
+    { outcome: "refused", reason: "validation" },
+  ]);
+  expect(kept()).toBe("Theirs");
+  // With what the device saw before, it stays the conflict that it is.
+  expect(await outcomes([change(bases(seen, "property"))])).toMatchObject([{ outcome: "conflicted" }]);
+  expect(kept()).toBe("Theirs");
+});
+
+it("tells somebody without the role nothing of a task list, and a device that its copy has the change", async () => {
+  const db = await database();
+  const stage = await property(db, { name: "Stage", type: "status" });
+  const none = { status: null, assignee: null, due: null };
+  const declared = { ...none, status: stage };
+  const set = (id: string, columns: object, expected: object) => command("properties.setTaskColumns", { id, ...columns, expected });
+  const declare = set(db, declared, none);
+  await applied(declare);
+  const { page } = await collect(deviceDatabase(app, headers), { databaseId: db, pendingCommands: declare.id });
+  expect(page.settledCommands).toEqual([declare.id]);
+
+  // A conflict would name the columns, and a missing one would say that the others are there.
+  const person = await inviteUser(app, owner, { name: "Alice", email: "alice@example.test", password: "alice-passphrase" });
+  const theirs = await device(person);
+  const ask = async (id: string) =>
+    (await outcomes([set(id, none, none), set(id, none, { ...none, status: "guess" }), set(id, { ...none, status: "gone" }, declared)], theirs)).map(
+      ({ id: _, ...answer }) => answer,
+    );
+  const missing = await ask(randomUUID());
+  expect(missing).toMatchObject(Array(3).fill({ outcome: "refused", reason: "no_permission" }));
+  expect(await ask(db)).toEqual(missing);
+  app.db.insert(pagePermissions).values({ pageId: db, userId: await person.id(), role: "viewer" }).run();
+  expect(await ask(db)).toEqual(missing);
+  expect(declaredTaskColumnIds({ properties: listProperties(app.db, db) })).toEqual(declared);
+});
+
+it("refuses the columns of a task list from somebody who may not change the whole database, and in a locked one", async () => {
+  const db = await database();
+  const stage = await property(db, { name: "Stage", type: "status" });
+  const declare = () =>
+    command("properties.setTaskColumns", { id: db, status: stage, assignee: null, due: null, expected: { status: null, assignee: null, due: null } });
+  const declared = () => declaredTaskColumnIds({ properties: listProperties(app.db, db) }).status;
+  const person = await inviteUser(app, owner, { name: "Alice", email: "alice@example.test", password: "alice-passphrase" });
+  const theirs = await device(person);
+  const refused = { outcome: "refused", reason: "no_permission" };
+  // No access at all, then to read, then to one row to edit: the answer is the same.
+  expect((await outcomes([declare()], theirs))[0]).toMatchObject(refused);
+  const userId = await person.id();
+  const share = (pageId: string, role: "viewer" | "editor") => app.db.insert(pagePermissions).values({ pageId, userId, role }).run();
+  share(await row(db, "Task"), "editor");
+  expect((await outcomes([declare()], theirs))[0]).toMatchObject(refused);
+  share(db, "viewer");
+  expect((await outcomes([declare()], theirs))[0]).toMatchObject(refused);
+  expect(declared()).toBeNull();
+
+  ok(await owner.patch(`/api/pages/${db}`, { locked: true }));
+  expect((await outcomes([declare()]))[0]).toMatchObject({ outcome: "refused", reason: "locked" });
+  expect(declared()).toBeNull();
+  ok(await owner.patch(`/api/pages/${db}`, { locked: false }));
+  app.db.update(pagePermissions).set({ role: "editor" }).where(eq(pagePermissions.pageId, db)).run();
+  expect((await outcomes([declare()], theirs))[0]).toMatchObject({ outcome: "applied" });
+  expect(declared()).toBe(stage);
 });
 
 it("asks before cells are cut down to one entry, needs the cells the person saw, and the right to do it", async () => {

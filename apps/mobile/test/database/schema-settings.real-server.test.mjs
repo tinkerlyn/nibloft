@@ -6,7 +6,7 @@ import { afterEach, expect, it } from "vitest";
 import { describeNotSent } from "../../src/sidebar/notSent";
 import { createDatabaseRow } from "../../src/database/writes";
 import { movedOption, newOption } from "../../src/database/schema/options";
-import { CREATABLE_TYPES, defaultPropertyConfig, emptyButtonConfig, STRUCTURAL_TYPES, taskColumns } from "../../src/reuse/database";
+import { CREATABLE_TYPES, declaredTaskColumnIds, defaultPropertyConfig, emptyButtonConfig, STRUCTURAL_TYPES, taskColumns } from "../../src/reuse/database";
 import { tIn } from "../../src/reuse/i18n";
 import { inviteUser } from "../../../server/test/helpers.ts";
 import { fixture, follow, ok } from "../sync/cell-edit-fixture.mjs";
@@ -295,6 +295,173 @@ it("keeps a task list declared through every ordinary change of its columns, and
   await w.online();
   expect(await w.notSent()).toEqual([]);
   expect(await list()).toEqual({ status: stage.id, assignee: who.id, due: undefined });
+}, 60_000);
+
+it("makes a database a task list, changes and switches it off offline, whole or not at all, as the web has it", async () => {
+  const w = await world();
+  const [stage, phase] = [(await w.column("status", "Stage")).id, (await w.column("status", "Phase")).id];
+  const [who, due] = [(await w.column("person", "Who")).id, (await w.column("date", "When")).id];
+  const none = { status: null, assignee: null, due: null };
+  const all = { status: stage, assignee: who, due };
+  const { engine, model } = await w.open();
+  const declare = (columns) => model.changeProperty(w.selection, { kind: "tasks", columns });
+  const here = async () => declaredTaskColumnIds(await model.readColumns(w.selection));
+  const there = async () => declaredTaskColumnIds({ properties: await w.properties() });
+
+  w.offline();
+  await declare(all);
+  expect(await here()).toEqual(all);
+  expect(await there()).toEqual(none);
+  const deadline = randomUUID();
+  await model.createProperty(w.selection, deadline, { type: "date", name: "Deadline" });
+  await declare({ status: phase, assignee: who, due: deadline });
+  await w.online();
+  expect(await w.notSent()).toEqual([]);
+  expect(await there()).toEqual({ status: phase, assignee: who, due: deadline });
+  await model.refresh(w.selection);
+  // Once the copy has it, its columns can be changed again.
+  w.offline();
+  await w.change(who, { name: "Owner" });
+  await w.change(deadline, { name: "Due" });
+  await w.online();
+  expect(await w.notSent()).toEqual([]);
+  expect((await w.properties()).filter(({ id }) => id === who || id === deadline).map(({ name }) => name)).toEqual(["Owner", "Due"]);
+  await model.refresh(w.selection);
+  expect(await here()).toEqual(await there());
+  w.offline();
+  await declare(none);
+  expect(await here()).toEqual(none);
+  await w.online();
+  expect(await there()).toEqual(none);
+
+  // The web chose other columns meanwhile: nothing of this iPad's is applied until the person says so.
+  await model.refresh(w.selection);
+  w.offline();
+  await declare(all);
+  w.f.instance.setOffline(false);
+  const theirs = { status: phase, assignee: null, due: deadline };
+  ok(await w.browser.put(w.db + "/task-columns", theirs));
+  await w.online();
+  expect(await there()).toEqual(theirs);
+  let [held] = await w.notSent();
+  expect(held.shown).toMatchObject({
+    title: "Tasks",
+    label: "Use as a task list",
+    message: "The task list was changed elsewhere in the meantime.",
+    intent: "Status: Stage\nResponsible: Owner\nDue date: When",
+    current: "As it is now:\nStatus: Phase\nResponsible: No column\nDue date: Due",
+    canRetry: true,
+  });
+  // Changed once more before the person answers: they are asked again.
+  ok(await w.browser.put(w.db + "/task-columns", none));
+  const again = await model.replacePropertyFailure(held.record).catch((error) => error);
+  expect(again).toMatchObject({ label: "mobileTaskList.changedAgain", record: { values: { taskColumns: { current: none } } } });
+  expect(await there()).toEqual(none);
+  [held] = await w.notSent();
+  await model.replacePropertyFailure(held.record);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(await w.notSent()).toEqual([]);
+  expect(await there()).toEqual(all);
+
+  // One of the columns is gone: none of the three is changed.
+  await model.refresh(w.selection);
+  w.offline();
+  await declare({ status: phase, assignee: who, due: deadline });
+  w.f.instance.setOffline(false);
+  ok(await w.browser.delete(`${w.db}/properties/${deadline}`));
+  await w.online();
+  expect(await there()).toEqual(all);
+  [held] = await w.notSent();
+  expect(held.shown).toMatchObject({ message: t("mobileTaskList.columnGone"), intent: "Status: Phase\nResponsible: Owner\nDue date: Due", canRetry: false });
+  await engine.discardNotSent(held.record.command.id);
+  await model.refresh(w.selection);
+  expect(await here()).toEqual(all);
+}, 120_000);
+
+const mine = {
+  rename: () => ({ name: "Mine" }),
+  options: ({ config }) => ({ config: { ...config, options: config.options.map((option, i) => (i === 1 ? { ...option, name: "Mine" } : option)) } }),
+};
+it.each(["rename", "options", "delete"])(
+  "never overwrites what somebody else did to a column of the task list: %s",
+  async (kind) => {
+    const w = await world();
+    const stage = (await w.column("status", "Stage")).id;
+    const { model } = await w.open();
+    const change = async () => (kind === "delete" ? w.remove(stage) : w.change(stage, mine[kind](await w.read(stage))));
+    const there = async () => (await w.properties()).find(({ id }) => id === stage);
+    const kept = async () => (kind === "options" ? (await there())?.config.options[0].name : (await there())?.name);
+
+    w.offline();
+    await model.changeProperty(w.selection, { kind: "tasks", columns: { status: stage, assignee: null, due: null } });
+    // The list says nothing of how the column looked, so the next change of it waits until this iPad has the column anew.
+    await expect(change()).rejects.toMatchObject({ reason: "waiting", label: "mobileProperty.waiting" });
+    w.f.instance.setOffline(false);
+    const { options } = (await there()).config;
+    const theirs = kind === "options" ? { config: { options: options.map((option, i) => (i ? option : { ...option, name: "Theirs" })) } } : { name: "Theirs" };
+    ok(await w.browser.patch(`${w.db}/properties/${stage}`, theirs));
+    await w.online();
+    expect(await w.notSent()).toEqual([]);
+    expect(taskColumns({ properties: await w.properties() })?.status.id).toBe(stage);
+    expect(await kept()).toBe("Theirs");
+
+    // Now the person sees it, and what they change is changed.
+    await model.refresh(w.selection);
+    expect(kind === "options" ? (await w.read(stage)).config.options[0].name : (await w.read(stage)).name).toBe("Theirs");
+    await change();
+    await w.online();
+    expect(await w.notSent()).toEqual([]);
+    expect(await there()).toEqual(kind === "delete" ? undefined : expect.objectContaining({ id: stage }));
+    if (kind === "rename") expect(await kept()).toBe("Mine");
+    if (kind === "options") expect((await there()).config.options.slice(0, 2).map(({ name }) => name)).toEqual(["Theirs", "Mine"]);
+  },
+  60_000,
+);
+
+it("holds a rename from before the task list as a conflict, with no second one that overwrites", async () => {
+  const w = await world();
+  const stage = (await w.column("status", "Stage")).id;
+  const { model } = await w.open();
+  w.offline();
+  await w.change(stage, { name: "Mine" });
+  await model.changeProperty(w.selection, { kind: "tasks", columns: { status: stage, assignee: null, due: null } });
+  await expect(w.change(stage, { name: "Mine, better" })).rejects.toMatchObject({ reason: "waiting" });
+  w.f.instance.setOffline(false);
+  ok(await w.browser.patch(`${w.db}/properties/${stage}`, { name: "Theirs" }));
+  await w.online();
+  expect((await w.properties()).find(({ id }) => id === stage).name).toBe("Theirs");
+  expect((await w.notSent()).map(({ record }) => [record.command.type, record.command.payload.name])).toEqual([["property.update", "Mine"]]);
+  // The list doesn't wait for the rename: it is there.
+  expect(taskColumns({ properties: await w.properties() })?.status.id).toBe(stage);
+}, 60_000);
+
+it("lets nobody declare a task list who may not change the whole database, or while it is locked", async () => {
+  const w = await world();
+  const stage = (await w.column("status", "Stage")).id;
+  const tasks = { kind: "tasks", columns: { status: stage, assignee: null, due: null } };
+  const { model } = await w.open();
+  const refused = async (model) => {
+    expect(await model.readColumns(w.selection)).toBeUndefined();
+    await expect(model.changeProperty(w.selection, tasks)).rejects.toMatchObject({ reason: "unavailable" });
+  };
+  // Locked after it was declared offline: it waits in "Changes not sent", and nothing is declared.
+  w.offline();
+  await model.changeProperty(w.selection, tasks);
+  w.f.instance.setOffline(false);
+  ok(await w.browser.patch("/api/pages/" + w.tasks, { locked: true }));
+  await w.online();
+  expect((await w.notSent()).map(({ shown }) => shown)).toMatchObject([{ label: "Use as a task list", message: t("error.pageLocked"), canRetry: false }]);
+  await model.refresh(w.selection);
+  await refused(model);
+  ok(await w.browser.patch("/api/pages/" + w.tasks, { locked: false }));
+
+  const person = await inviteUser(w.f.instance.app, w.browser, { name: "Alice", email: "alice@example.test", password: "alice-passphrase" });
+  ok(await w.browser.put(`/api/pages/${w.tasks}/shares`, { userId: await person.id(), role: "viewer" }));
+  const theirs = await w.f.secondDevice(person.cookie);
+  expect(await theirs.engine.sync()).toEqual({ phase: "idle" });
+  await follow(theirs.model, w.selection);
+  await refused(theirs.model);
+  expect(taskColumns({ properties: await w.properties() })).toBeUndefined();
 }, 60_000);
 
 it("names the templates and trashed rows it doesn't have when the server refuses one entry only, and keeps the first on request", async () => {

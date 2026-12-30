@@ -6,6 +6,7 @@ import {
   createPropertyInput,
   CREATABLE_TYPES,
   STRUCTURAL_TYPES,
+  TASK_PARTS,
   type DatabaseProperty,
   type OptionInput,
   type PropertyConfig,
@@ -15,11 +16,26 @@ import {
 
 export type OptionPropertyType = "select" | "multi_select" | "status";
 export const maxProperties = 128;
-const propertyCommands = ["property.create", "property.update", "property.setMeaning", "property.delete", "properties.reorder"] as const;
+const propertyCommands = [
+  "property.create",
+  "property.update",
+  "property.setMeaning",
+  "property.delete",
+  "properties.reorder",
+  "properties.setTaskColumns",
+] as const;
 export const propertyCommandSql = `json_extract(command, '$.type') IN (${propertyCommands.map((type) => `'${type}'`).join(", ")})`;
 export const isPropertyCommand = <C extends { type: string }>(command: C): command is C & PropertyCommand =>
   propertyCommands.some((type) => type === command.type);
-export const propertyDatabase = (command: PropertyCommand) => (command.type === "properties.reorder" ? command.payload.id : command.payload.databaseId);
+export const propertyDatabase = ({ payload }: PropertyCommand) => ("databaseId" in payload ? payload.databaseId : payload.id);
+
+/** The columns that a change is about. Of a task list, those that are chosen and those that had a part. */
+export function changedColumns(command: PropertyCommand): string[] {
+  if (command.type === "properties.reorder") return [];
+  if (command.type !== "properties.setTaskColumns") return [command.payload.id];
+  const { expected } = command.payload;
+  return [...new Set(TASK_PARTS.flatMap((part) => [command.payload[part] ?? [], expected[part] ?? []].flat()))];
+}
 
 const propertyProblems = {
   unavailable: "mobileProperty.unavailable",
@@ -42,8 +58,11 @@ export class PropertyEditError extends EditRefused {
 
 /** A held change of a column that is to be replaced, but the column isn't as the person saw it. `record`: with the column as it is now. */
 export class PropertyChangedAgain extends EditRefused {
-  constructor(readonly record: NotSent) {
-    super("mobileProperty.changedAgain", "The property changed again.");
+  constructor(
+    readonly record: NotSent,
+    label: MessageKey = "mobileProperty.changedAgain",
+  ) {
+    super(label, "The property changed again.");
   }
 }
 /** A column to make. */

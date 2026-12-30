@@ -1,13 +1,17 @@
 import {
   canHoldOne,
+  columnsForPart,
+  declaredTaskColumnIds,
   hasOptions,
   setMeaning,
   STRUCTURAL_TYPES,
+  TASK_PARTS,
   type DatabaseProperty,
   type PropertyConfig,
   type PropertyType,
   type RelatedRow,
   type SetPropertyMeaning,
+  type SetTaskColumns,
 } from "../../reuse/database";
 import type { ReadTransaction, Task } from "../../storage";
 import { equalValue, type FieldValue } from "../../sync/editValues";
@@ -17,6 +21,7 @@ import type { ProjectionState } from "../model/replica";
 import type { DatabaseSchema } from "../model/types";
 import { readPropertyChoices } from "./choices";
 import {
+  changedColumns,
   completeRollup,
   isPropertyCommand,
   maxProperties,
@@ -37,6 +42,8 @@ export type PropertyAction =
   | { kind: "update"; expected: DatabaseProperty; name?: string; type?: PropertyType; config?: PropertyConfig; named?: Record<string, RelatedRow> }
   | { kind: "meaning"; expected: DatabaseProperty; change: Pick<SetPropertyMeaning, "single" | "keep"> }
   | { kind: "delete"; expected: DatabaseProperty }
+  /** The columns of the task list, all at once. All null: it is none any more. */
+  | { kind: "tasks"; columns: SetTaskColumns }
   | { kind: "move"; order: readonly string[] };
 
 export type SchemaSource = {
@@ -57,8 +64,7 @@ const unavailable = () => new PropertyEditError("unavailable", "This database do
 const waiting = () => new PropertyEditError("waiting", "An earlier change of this property must be sent first.");
 
 const unsent = (entry: Entry) => entry.state === "queued" && !entry.wire_command && !entry.receipt;
-const targets = (entry: Entry, id: string) =>
-  isPropertyCommand(entry.command) && entry.command.type !== "properties.reorder" && entry.command.payload.id === id;
+const targets = (entry: Entry, id: string) => isPropertyCommand(entry.command) && changedColumns(entry.command).includes(id);
 
 function* hasDependents(tx: ReadTransaction, id: string): Task<boolean> {
   return (yield* tx.all("SELECT 1 FROM sync_outbox, json_each(command, '$.dependsOn') AS dependency WHERE dependency.value = ? LIMIT 1", [id])).length > 0;
@@ -113,6 +119,35 @@ export function* planPropertyChange(
     );
   }
 
+  if (action.kind === "tasks") {
+    const { status, assignee, due } = action.columns;
+    const columns = { status, assignee, due };
+    const { properties } = schema;
+    for (const part of TASK_PARTS) {
+      if (columns[part] !== null && !columnsForPart(properties, part).some(({ id }) => id === columns[part])) throw changed();
+    }
+    const declared = declaredTaskColumnIds(schema);
+    // What stands in the settings of a column that no longer fits is taken away too.
+    const left = status === null && properties.some(({ config }) => config.meaning?.some((meaning) => meaning.startsWith("task.")));
+    if (equalValue(columns, declared) && !left) return;
+    const last = entries.at(-1);
+    const replaced = !supersedes && last?.command.type === "properties.setTaskColumns" && unsent(last) ? last : undefined;
+    const expected = replaced?.command.type === "properties.setTaskColumns" ? replaced.command.payload.expected : declared;
+    // Back to what the server has: nothing is left to send.
+    if (replaced && equalValue(columns, expected)) return { effect: {}, replaces: replaced.id };
+    const chosen = new Set(Object.values(columns));
+    for (const entry of entries) {
+      const { command } = entry;
+      const makes = command.type === "property.create" || (command.type === "property.update" && !!command.payload.type);
+      if (makes && chosen.has(command.payload.id)) dependsOn.add(entry.id);
+    }
+    if (dependsOn.size > maxDependencies) throw waiting();
+    const command = { type: "properties.setTaskColumns", payload: { id: databaseId, ...columns, expected } } as const;
+    const named = new Set([...chosen, ...Object.values(expected)]);
+    const columnNames = Object.fromEntries(properties.flatMap(({ id, name }) => (named.has(id) ? [[id, name]] : [])));
+    return finish(command, { columnNames }, replaced?.id);
+  }
+
   if (action.kind === "create") {
     const { id, input } = action;
     if (schema.properties.some((property) => property.id === id)) throw changed();
@@ -141,7 +176,8 @@ export function* planPropertyChange(
       ? previous
       : undefined;
   const propertyBase = () => {
-    if (columns.followed.has(id)) throw waiting();
+    // The columns of a task list are declared without a proof of them. A change based on that would overwrite somebody else's.
+    if (columns.followed.has(id) || previous?.command.type === "properties.setTaskColumns") throw waiting();
     if (previous) return after(previous);
     const proof = proofs?.properties?.[id]?.property;
     if (typeof proof !== "string") throw missingBase();

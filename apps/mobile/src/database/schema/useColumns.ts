@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert } from "react-native";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
-import type { DatabaseProperty, MessageKey } from "../../reuse/database";
+import type { DatabaseProperty, MessageKey, SetTaskColumns } from "../../reuse/database";
 import type { DatabaseModel, DatabaseSelection } from "../model";
 import { failureKey } from "../refusals";
 import { PropertyEditError } from "./definition";
@@ -84,6 +84,8 @@ export function useColumns(model: DatabaseModel, selection: DatabaseSelection, s
         const action = current && make(current);
         if (action) await model.changeProperty(selection, action);
       }),
+    /** Makes the database a task list with these columns, or none. */
+    declare: (columns: SetTaskColumns) => run(() => model.changeProperty(selection, { kind: "tasks", columns })),
     move: (id: string, step: 1 | -1) =>
       run(async ({ properties }) => {
         const order = properties.map((property) => property.id);

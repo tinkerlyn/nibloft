@@ -6,12 +6,13 @@ import { propertyDefinition, parsePropertyInput } from "../../src/database/schem
 import { mergedPropertyRevisions } from "../../src/database/schema/projection";
 import type { DatabaseSchema } from "../../src/database/model/types";
 import { selectionKey } from "../../src/database/model/selection";
-import type { DatabaseProperty } from "../../src/reuse/database";
+import { declaredTaskColumnIds, type DatabaseProperty } from "../../src/reuse/database";
+import { tIn } from "../../src/reuse/i18n";
 import type { ViewInfo } from "../../src/database/model";
 import { describeNotSent } from "../../src/sidebar/notSent";
 import { compareEdit } from "../../src/sync/editValues";
 import { enqueueIn, planBatch, readOutbox } from "../../src/sync/outbox";
-import type { CommandDraft, LocalEffect, NotSent, PageFrame } from "../../src/sync/types";
+import type { CommandDraft, LocalEffect, NotSent, PageFrame, PropertyCommand } from "../../src/sync/types";
 import {
   at,
   device,
@@ -66,6 +67,8 @@ const update = {
   dependsOn: [],
 } as const;
 
+const t: Parameters<typeof describeNotSent>[2] = (key, params) => tIn("en", key, params);
+
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0)) await close();
@@ -92,11 +95,11 @@ const queueForPlanner = (replica: Awaited<ReturnType<typeof local>>["replica"], 
     return id;
   });
 
-function planned(replica: Awaited<ReturnType<typeof local>>["replica"], supported = true) {
+function planned(replica: Awaited<ReturnType<typeof local>>["replica"], supported = true, signedIn = session) {
   const transport = { supportsPropertyCommands: () => supported, supportsViewCommands: () => true };
   return planBatch(
     replica,
-    context,
+    { session: signedIn, generation },
     async () => true,
     new Set(),
     { ...tools, transport: transport as never },
@@ -526,5 +529,117 @@ describe("what options are offered for, in changes that wait", () => {
     await change(w, [option("a", when("target-a", "target-z")), option("b", when("target-a"))]);
     expect((await names()).sort()).toEqual(["Target A", "Zed"]);
     expect(JSON.stringify((await queued(w.replica)).map(({ command }) => command))).not.toContain("Zed");
+  });
+});
+
+describe("the columns of a task list", () => {
+  const [stage, phase, who, due] = [property("stage", "status"), property("phase", "status"), property("who", "person"), property("due", "date")];
+  const none = { status: null, assignee: null, due: null };
+  const all = { status: "stage", assignee: "who", due: "due" };
+  const tasks = (columns: typeof none | typeof all): PropertyAction => ({ kind: "tasks", columns }) as PropertyAction;
+  const list = async (model: Awaited<ReturnType<typeof local>>["model"]) => declaredTaskColumnIds((await model.readColumns(selection))!);
+  const open = () => local(undefined, true, [stage, phase, who, due]);
+  const sent = (replica: Awaited<ReturnType<typeof local>>["replica"]) =>
+    queued(replica).then((entries) => entries.map(({ command }) => command.type === "properties.setTaskColumns" && command.payload));
+
+  it("shows at once, keeps one unsent change with what the server had, and none when it is taken back", async () => {
+    const { model, replica } = await open();
+    await model.changeProperty(selection, tasks(all));
+    expect(await list(model)).toEqual(all);
+    expect([...(await model.readColumns(selection))!.unsent].sort()).toEqual(["due", "stage", "who"]);
+    const moved = { status: "phase", assignee: null, due: "due" };
+    await model.changeProperty(selection, tasks(moved as never));
+    expect(await list(model)).toEqual(moved);
+    expect(await sent(replica)).toEqual([{ id: selection.databaseId, ...moved, expected: none }]);
+    await model.changeProperty(selection, tasks(moved as never));
+    expect(await sent(replica)).toHaveLength(1);
+    await model.changeProperty(selection, tasks(none));
+    expect(await list(model)).toEqual(none);
+    expect(await sent(replica)).toEqual([]);
+    await expect(model.changeProperty(selection, tasks({ ...all, assignee: "due" }))).rejects.toMatchObject({ reason: "changed" });
+  });
+
+  it("follows a column that is made or given its type before it, and the columns it names wait until it is through", async () => {
+    const { model, replica } = await open();
+    const made = randomUUID();
+    await model.createProperty(selection, made, { type: "status", name: "New" });
+    await model.changeProperty(selection, tasks({ ...all, status: made }));
+    const column = async (id: string) => (await model.readColumns(selection))!.properties.find((property) => property.id === id)!;
+    for (const id of [made, "who", "due"]) {
+      await expect(model.changeProperty(selection, rename("Mine", await column(id)))).rejects.toMatchObject({ reason: "waiting" });
+      await expect(model.changeProperty(selection, { kind: "delete", expected: await column(id) })).rejects.toMatchObject({ reason: "waiting" });
+    }
+    // Any other column can be changed. As something came after the list, another choice is a change of its own.
+    await model.changeProperty(selection, rename("Mine", await column("phase")));
+    await model.changeProperty(selection, tasks({ ...all, status: "phase", due: null } as never));
+    const [create, declare, renamed, again] = await queued(replica);
+    expect(declare!.command.dependsOn).toEqual([create!.id]);
+    expect(renamed!.command).toMatchObject({ type: "property.update", payload: { id: "phase" }, dependsOn: [] });
+    expect(again!.command).toMatchObject({ payload: { status: "phase", due: null, expected: { ...all, status: made } }, dependsOn: [] });
+    // One that had a part before and has none now waits too.
+    await expect(model.changeProperty(selection, rename("Mine", await column("due")))).rejects.toMatchObject({ reason: "waiting" });
+  });
+
+  it("goes out after another sign-in too: it says itself what the person saw", async () => {
+    const { model, replica } = await open();
+    await model.changeProperty(selection, tasks(all));
+    await model.changeProperty(selection, rename("New name"));
+    const batch = await planned(replica, true, "another-session");
+    expect(batch.map(({ command }) => command)).toMatchObject([{ type: "properties.setTaskColumns", payload: { ...all, expected: none } }]);
+    expect((await queued(replica)).map(({ state, reason }) => [state, reason])).toEqual([
+      ["sent", null],
+      ["not_sent", "edit_base_requires_review"],
+    ]);
+  });
+
+  it("says in Changes not sent what was to be the task list and what is, or why it can't be sent again", () => {
+    const command: PropertyCommand = {
+      id: randomUUID(),
+      type: "properties.setTaskColumns",
+      payload: { id: "database", ...all, expected: none },
+      base: {},
+      dependsOn: [],
+    };
+    const columns = [
+      { ...stage, name: "Stage" },
+      { ...phase, name: "Phase" },
+      { ...who, name: "Who" },
+      { ...due, name: "When" },
+    ];
+    const shown = (patch: Partial<NotSent> = {}, frame: PageFrame | null = page("database"), now: object = { status: "phase", assignee: null, due: null }) =>
+      describeNotSent(
+        {
+          command,
+          reason: "conflicted",
+          outcome: null,
+          values: compareEdit(command, {}, { taskColumns: now as never }),
+          columnNames: { stage: "Stage", who: "Who", due: "When" },
+          offers: { properties: columns, related: {}, people: {} },
+          ...patch,
+        } as NotSent,
+        { pages: new Map(frame ? [["database", frame]] : []), spaces: new Map(), siblings: new Map() },
+        t,
+      );
+    expect(shown()).toMatchObject({
+      title: "database",
+      label: "Use as a task list",
+      message: "The task list was changed elsewhere in the meantime.",
+      intent: "Status: Stage\nResponsible: Who\nDue date: When",
+      current: "As it is now:\nStatus: Phase\nResponsible: No column\nDue date: No column",
+      canRetry: true,
+    });
+    expect(shown({}, null, none).current).toBeUndefined();
+    expect(shown({}, page("database"), none).current).toBe("As it is now:\nNot a task list");
+    const gone = { message: "A column you chose was deleted in the meantime, so your change can only be discarded.", canRetry: false };
+    const left = { properties: columns.slice(1), related: {}, people: {} };
+    expect(shown({ offers: left })).toMatchObject({ ...gone, intent: "Status: Stage\nResponsible: Who\nDue date: When" });
+    expect(shown({ offers: left, reason: "target_deleted", values: {} })).toMatchObject(gone);
+    expect(shown({}, page("database", { locked: true }))).toMatchObject({ message: t("error.pageLocked"), canRetry: false });
+    expect(shown({ reason: "no_permission" }, page("database", { role: "viewer" }))).toMatchObject({
+      message: t("mobileSidebar.noPermission"),
+      canRetry: false,
+    });
+    const stop: PropertyCommand = { ...command, payload: { id: "database", ...none, expected: all } };
+    expect(shown({ command: stop })).toMatchObject({ label: "Stop using as a task list", intent: undefined });
   });
 });

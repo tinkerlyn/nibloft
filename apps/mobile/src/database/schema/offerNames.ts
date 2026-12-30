@@ -62,14 +62,14 @@ export function* readOfferNames(
   return { related: yield* readOfferRows(tx, state, databaseId, properties, related, account), people: yield* peopleNames(tx, state.key) };
 }
 
-/** Changes of columns that weren't sent, with what is needed to say what options are offered for in both versions. */
+/** Changes of columns that weren't sent, with what is needed to say what options are offered for, or which columns are named, in both versions. */
 export function* withOfferNames(tx: ReadTransaction, records: NotSent[]): Task<NotSent[]> {
   const result: NotSent[] = [];
   for (const record of records) {
     const { command, values } = record;
     const versions = [command.payload, values.property?.base, values.property?.current] as (Pick<DatabaseProperty, "config"> | null | undefined)[];
     const limited = isPropertyCommand(command) ? versions.flatMap((version) => (version?.config && hasConditions(version) ? [version] : [])) : [];
-    const databaseId = limited.length && isPropertyCommand(command) ? propertyDatabase(command) : undefined;
+    const databaseId = isPropertyCommand(command) && (limited.length || command.type === "properties.setTaskColumns") ? propertyDatabase(command) : undefined;
     const state = databaseId && (yield* readableProjection(tx, selectionKey({ databaseId })));
     const [schema] = state ? yield* frameBodies(tx, state.key, ["schema"]) : [];
     if (!databaseId || !state || schema?.type !== "schema") {

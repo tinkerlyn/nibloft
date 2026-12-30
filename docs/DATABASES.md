@@ -176,7 +176,11 @@ the person responsible and the due date. The columns can have any name.
 - Renaming a column changes nothing. Before you delete one of the three or change its type, Nibloft says what ends. Without
   the status, the database is no longer a task list until you choose another status column.
 - You need the right to edit the whole database, and it must not be locked. A copy of the database is a task list too.
-- So far, nothing else in Nibloft changes with it. On the iPad it can't be set yet, and stays as it is.
+- The iPad app has the same dialog, also without a connection. If somebody chose other columns in the meantime, yours wait
+  under "Changes not sent", with both versions, and nothing changes until you decide. Until your choice has reached the server,
+  the iPad doesn't let you change those columns in other ways, such as their names or options.
+- The three columns decide [what people are told](#watching-items-and-what-you-are-told). The iPad app doesn't show these
+  notifications yet.
 
 ## Watching items, and what you are told
 

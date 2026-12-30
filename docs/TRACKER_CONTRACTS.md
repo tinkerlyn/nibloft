@@ -209,8 +209,12 @@ are due.
 - **Declared at once.** `PUT /api/databases/:id/task-columns` with `setTaskColumnsInput`: `{ status, assignee, due }`, each a
   column's id or `null`. It sets all three in one transaction and takes a part from the column that had it. All `null` switches
   it off, and nothing else changes. It needs what every change of the columns needs: an editor of the whole database that isn't locked.
-- **Devices** use `property.setMeaning`, one command for each column. A column that has a part gives it up first
-  (`meaning_taken` otherwise). As the status decides, send it last when declaring and first when switching off.
+- **Devices** use the command `properties.setTaskColumns`: the same three ids in one transaction, and in `expected` the ones the
+  person saw. If others are declared by then, it is a conflict that holds the present ones, and nothing changes; if the wanted
+  ones are declared already, it is applied. It has no base, so it holds after hours offline and after another sign-in. It
+  says nothing of how the device saw the columns themselves, so its receipt proves none of them: until the declaration is
+  through and the copy refreshed, the iPad takes no other change of a column it names.
+  `property.setMeaning` still takes these meanings, for a single column.
 - **When a column goes** (deleted, or another type), its part goes with it, after a question that names the task list
   (`usesOfColumn`, the same words on the web, the iPad and through MCP). What is left of the declaration stays and rests until
   there is a status again. `declaredTaskColumns` shows it to the dialog that repairs it.
@@ -220,15 +224,12 @@ are due.
 
 **Copies and files, iPad.** As for all [meanings](#meanings-of-columns).
 
-**Open, decided in C24.4.** The iPad moves a part with two commands, "take it from A" and "give it to B". If B was changed
-elsewhere meanwhile, the first can be applied and the second refused. When that part is the status, the database is no task
-list until somebody repairs it. It is never declared twice, and the dialog says that no column is the status. One device command
-for all three parts would avoid it.
+**Decisions.** *One route for the three*, beside the one for a single column: with three requests, one that fails would leave
+half a task list, and moving a part to another column would need a fourth. *One device command for the three* (C24.4), for the
+same reason: of several commands in a queue, some can be applied hours later and others refused. *It compares the declaration
+and not the columns*: a column that somebody renamed meanwhile is still the one the person chose.
 
-**Decision.** *One route for the three*, beside the one for a single column: with three requests, one that fails would leave
-half a task list, and moving a part to another column would need a fourth.
-
-**State.** In use since C24.1: declaring on the web. Read by the notices (C10.1).
+**State.** In use since C24.1: declaring on the web, and on the iPad since C24.4. Read by the notices (C10.1).
 
 **Filled in by** C24.1, C24.4 (the menu on the iPad).
 

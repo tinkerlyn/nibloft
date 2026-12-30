@@ -67,6 +67,10 @@ export function editedValues(command: JournalCommand, base: FieldValues): FieldV
     }
     case "property.delete":
       return { property: null };
+    case "properties.setTaskColumns": {
+      const { status, assignee, due } = command.payload;
+      return { taskColumns: { status, assignee, due } };
+    }
     case "properties.reorder":
       return { order: command.payload.propertyIds };
     case "row.setCells":

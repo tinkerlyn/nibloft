@@ -6,6 +6,7 @@ import { ConnectionError } from "../../src/connection/errors";
 import type { DatabaseTransport, ViewInfo } from "../../src/database/model";
 import { straightQuote } from "../../src/database/schema/FormulaEditor";
 import { PropertySettings } from "../../src/database/schema/PropertySettings";
+import { TaskListSheet } from "../../src/database/schema/TaskListSheet";
 import { CREATABLE_TYPES, STRUCTURAL_TYPES, type DatabaseProperty, type MobileDatabaseFrame, type NumberingPreview } from "../../src/reuse/database";
 import { tIn } from "../../src/reuse/i18n";
 import { readOutbox } from "../../src/sync/outbox";
@@ -176,7 +177,7 @@ async function sheet(
   properties: DatabaseProperty[],
   rows: MobileDatabaseFrame[] = [],
   column?: string,
-  { online = false, server }: { online?: boolean; server?: Partial<DatabaseTransport> } = {},
+  { online = false, server, tasks }: { online?: boolean; server?: Partial<DatabaseTransport>; tasks?: boolean } = {},
 ) {
   const all = [title, ...properties].map((entry, position) => ({ ...entry, position }));
   const projection = fakeProjection([
@@ -209,6 +210,7 @@ async function sheet(
   const render = (patch: Partial<ViewInfo> = {}, on: object = selection, connected = online) =>
     act(async () =>
       root.render(
+        tasks ? <TaskListSheet {...{ selection, send, close }} model={local.model} /> :
         <PropertySettings
           model={local.model}
           selection={{ ...selection, ...on }}
@@ -836,5 +838,57 @@ describe("what options are offered for", () => {
     const s = await sheet([area(option("ui", by("urgent", "true"))), urgent], [], "area");
     await s.render({ canEditCells: false });
     expect(native.elements.size).toBe(0);
+  });
+});
+
+describe("Use as a task list", () => {
+  const stage = property("stage", "status", "Stage");
+  const phase = property("phase", "status", "Phase");
+  const who = property("who", "person", "Assigned to");
+  const contact = property("contact", "person", "Contact");
+  const due = property("due", "date", "Bought on");
+  const field = async (label: string) => (await element("pressable", label)).accessibilityValue?.text;
+  const fields = async () => [await field(t("taskList.status")), await field(t("taskList.assignee")), await field(t("taskList.due"))];
+  const means = (entry: DatabaseProperty, meaning: "task.status" | "task.assignee" | "task.due") => ({ ...entry, config: { ...entry.config, meaning: [meaning] } });
+
+  it("suggests the columns that look like it, and declares the chosen ones in one change", async () => {
+    const s = await sheet([stage, phase, contact, who, due], [], undefined, { tasks: true });
+    expect(await fields()).toEqual(["Stage", "Assigned to", t("taskList.none")]);
+    expect(has(t("taskList.stop"))).toBe(false);
+    await choose(t("taskList.due"), "Bought on");
+    await choose(t("taskList.assignee"), t("taskList.none"));
+    await press(t("taskList.use"));
+    await s.queues({ type: "properties.setTaskColumns", payload: { status: "stage", assignee: null, due: "due", expected: { status: null, assignee: null, due: null } } });
+    expect(await s.commands()).toHaveLength(1);
+    expect(s.send).toHaveBeenCalled();
+    expect(s.close).toHaveBeenCalledOnce();
+  });
+
+  it("changes a list that is there, leaving out what nobody chose", async () => {
+    const s = await sheet([means(stage, "task.status"), phase, who, due], [], undefined, { tasks: true });
+    // Nobody is responsible in this list, though a column looks like it.
+    expect(await fields()).toEqual(["Stage", t("taskList.none"), t("taskList.none")]);
+    expect((await element("pressable", t("common.save"))).disabled).toBe(true);
+    await choose(t("taskList.status"), "Phase");
+    await press(t("common.save"));
+    await s.queues({ type: "properties.setTaskColumns", payload: { status: "phase", expected: { status: "stage", assignee: null, due: null } } });
+    expect(s.close).toHaveBeenCalledOnce();
+  });
+
+  it("switches it off", async () => {
+    const s = await sheet([means(stage, "task.status"), means(due, "task.due")], [], undefined, { tasks: true });
+    await press(t("taskList.stop"));
+    await s.queues({ type: "properties.setTaskColumns", payload: { status: null, assignee: null, due: null, expected: { status: "stage", assignee: null, due: "due" } } });
+    expect(s.close).toHaveBeenCalledOnce();
+  });
+
+  it("says what is missing: a status column, or one that is the status now", async () => {
+    await sheet([who], [], undefined, { tasks: true });
+    await act(async () => vi.waitFor(() => expect(says(t("taskList.noStatus"))).toBe(true), 5_000));
+    expect((await element("pressable", t("taskList.use"))).disabled).toBe(true);
+    native.elements.clear();
+    await sheet([stage, means(who, "task.assignee")], [], undefined, { tasks: true });
+    await act(async () => vi.waitFor(() => expect(says(t("taskList.ended"))).toBe(true), 5_000));
+    expect(has(t("taskList.stop"))).toBe(true);
   });
 });
