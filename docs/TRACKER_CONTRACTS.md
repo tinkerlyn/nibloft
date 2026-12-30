@@ -3,7 +3,7 @@
 **Work in progress: filled in as the packages land.** Nibloft is getting what a tracker for projects needs: keys such as
 `WEB-12`, page layouts, links between items, an activity list, projects shared on their own. That is built in many
 packages, several of which change the same format. This page fixes those formats before anything is built on them.
-**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C1.3, C1.6, C2.1, C2.2, C9.1, C18.7, C21, C22, C24.1, C28.1, C28.2.
+**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C1.3, C1.6, C2.1, C2.2, C9.1, C10.1, C18.7, C21, C22, C24.1, C28.1, C28.2.
 
 Codes such as C20 are the names of packages in the plan for this work, which isn't part of the repository. A
 **Decision** is a point the plan left open, or where the code or a limit speaks against the plan; the reason stands
@@ -228,7 +228,7 @@ for all three parts would avoid it.
 **Decision.** *One route for the three*, beside the one for a single column: with three requests, one that fails would leave
 half a task list, and moving a part to another column would need a fourth.
 
-**State.** In use since C24.1: declaring on the web. Nothing reads it yet.
+**State.** In use since C24.1: declaring on the web. Read by the notices (C10.1).
 
 **Filled in by** C24.1, C24.4 (the menu on the iPad).
 
@@ -994,7 +994,7 @@ activity list online.
 **In use:** the change record, since C9.1, and for every way of writing rows since C9.4 (the table above):
 `row-changes.ts` (writing, the net), `row-change-log.ts` (reading, old lines), `change-context.ts` (who and by what) on the
 server. The delivery of events, since C22: `event-handlers.ts` (the question), `event-delivery.ts` (the worker, cleaning,
-the list of what was given up), `event-readers.ts` (what a person may know). No handler is registered yet.
+the list of what was given up), `event-readers.ts` (what a person may know). The first handler is that of the notices (below).
 
 **Filled in by** C9.1 (table, `recordChanges`, everyday ways of writing, the net), C22 (events, delivery), C9.2 (the
 list), C9.3 (time in status), C10.1 (watching), C9.4 (all other ways of writing), E3.1 (space features), C16.1
@@ -1111,7 +1111,8 @@ way. None of this is built yet, except where it says so.
 
 - `forPerson(userId)` gives what this person may know **now**, or null: no role on the item any more, account disabled, item in
   the trash, from before `historyStart`, or nothing left that they may see. Hidden columns, related rows they can't read and
-  names of options they aren't sent are gone. Whatever writes to a person (notice, e-mail, push) takes its result, the type
+  names of options they aren't sent are gone. Of the change that brought an item into a project of theirs (`entranceOf`) they get
+  the access column and what was added to lists, no value from before. Whatever writes to a person (notice, e-mail, push) takes its result, the type
   `PersonalEvent`, and never the event. Of something that isn't a change of a row it says that it happened, without the
   content: read what the ids name with that person's rights. Call it as late as possible, inside `once`.
 - `unfiltered()` gives everything, whoever may read it. It is for work that nobody is shown and whose rights are checked
@@ -1151,6 +1152,69 @@ row and without anything of a cell.
 - A question that fails is logged for each row of an import, and the server's log has the whole error, which can quote a cell.
 - All handlers are given the same `cells`. Don't change them.
 - `forPerson` judges columns by the database of the event. If rows can be moved to another database one day, look at it again.
+
+## Watching and notices
+
+People watch pages and rows, and are told of what happens there and when an item is assigned to them. Which columns count is
+what `taskColumns` says (above): another column of people tells nobody.
+
+**Tables.** `page_watches` has a line for each person and page: watching or not, why, since when. Off is a line, too: whoever
+stopped doesn't start again by itself. A line says nothing of access. `notifications` has the notices of assignments and of
+watching. Mentions, replies and reminders stay in `comment_notifications`, `page_mentions` and `reminders`, which the iPad and
+its pushes read.
+
+**Watching begins by itself** (`watchByItself`, rows only) for whoever makes a row, comments on it, is assigned to it or is
+mentioned by name (not with a group). `users.watch_prefs` turns a reason off (`{ "assigned": false }`; missing is on). There are
+no settings for it yet (C10.2). Lines of a file, a form or an automation make nobody watch as their maker.
+
+**What tells whom**, never whoever did it:
+
+| What | Who | Shown as |
+| --- | --- | --- |
+| Added to the column "Responsible" | that person, watching or not | assigned |
+| Status, due date, who is responsible | those who watch | the change, from what it was to what it is |
+| A new comment | those who watch and have no mention or reply for it | comment |
+| A mention, a reply | that person, as before | mention, reply |
+
+Of an automation or a recurrence (`depth` above 0, or that source) only assignments and the status are told, without a name;
+whoever set it off isn't told. What a copy or a form writes counts like a change by hand. Rows that come with a copy of a page
+and its database are nobody's news.
+
+*An import* tells each person once for each database: "Ben imported 5,000 items assigned to you", on the page of the database.
+The line has `imported` in its content, and the items are counted from the change record when it is given: those that are still
+there and still theirs. A single one becomes a notice of that item. They watch each of them. Whoever reads only a part of the
+database gets a notice for each item instead: the number would tell of items they don't know of.
+
+**From change to notice** (`notices.ts`):
+
+1. *The question*, in the transaction of the change, makes people watch and notes who might be told: ids only.
+2. *The delivery* asks `forPerson` for each of them, and writes only what it gives into a line that waits. The line is found by
+   person, page, doer, and whether it is a comment (`group_key`), so what the same person does next joins it: from the first
+   value to the last.
+3. *The giving*: five minutes after the first change (`ready_at`) a worker looks once more. Are they still allowed to read the
+   page, and was it in their part of its history? Is the assignment, the change or the comment still there, do they still watch?
+   What is left is given (`delivered_at`); if nothing is, the line goes. The wait is in the table, so a restart changes nothing.
+   After a stop, a line waits for events of its page that are still on their way, unless they failed several times.
+4. *The inbox* (`inbox.ts`, `GET /api/notices`) reads all four tables and applies the rights of that moment again. What cannot be
+   read isn't there and isn't counted.
+
+Read and later are in the tables themselves (`read_at`, `later_until`), and so is done for `notifications` and `reminders`. Done for
+mentions and replies is `mobile_personal_notification_dismissals`, where the iPad notes it, too. Notices of `notifications` that
+were done 90 days ago are deleted.
+
+**Live.** `{ type: "notices" }` to the person whose inbox changed, `{ type: "watching", pageId }` to those who can read a page whose
+watchers changed.
+
+**iPad.** Knows mentions, replies and reminders as before, and none of the new kinds: `MobilePersonalItem` has a fixed list of them. Done
+and read are the same on both, "later" isn't known there: it still shows what was put off. To bring the new kinds (C10.4): a kind of
+its own in the replica, projected from delivered lines of `notifications` through `readInbox`'s rules, triggers on that table for
+the clock (`mobile_personal_clock_*`), and the badge query in `mobile/personal/sidebar.ts`.
+
+**Later packages.** *E-mail and settings (C10.2):* the giving is the moment to announce an event for a handler with
+`reach: "outside"`: by then changes are joined and rights checked. *Watching a view, adding others (C10.5):* more lines in
+`page_watches`, or a second source for `watcherIds`. *Automations (C16.1)* get the same events, `comment.created` too.
+
+**In use** since C10.1, on the server and on the web.
 
 ## The filter tree
 
@@ -1448,6 +1512,7 @@ do.
 | `narrowDatabase(part, reader)` (shared) | Columns and presentation document without what a partial reader must not get. On the server through `narrowing.ts` | C28.2, C28.3 |
 | `getPageRole`, `roleFromChain`, `pageRolesFromChains` | The role on a page, through shares and projects | C28.1 |
 | `historyStart(db, userId, pageId)` | From when on somebody may see an item's past, in milliseconds; 0 = everything | C28.2 |
+| `entranceOf(db, rowId, databaseId, start)` | The line of the record with which an item came to somebody whose past of it begins at `start`: what it was before isn't theirs | C10.1 |
 | `setAccessColumn(tx, userId, databaseId, propertyId, { earlierHistory })` | The only one that writes which column gives access. Refuses while `partialDatabases` is off | C28.1; its route in C28.9 |
 
 ```ts

@@ -10,6 +10,7 @@ import { loadConfig } from "./config.js";
 import { configuredBackupDestinations } from "./machine/configured-backup-destinations.js";
 import { purgeCreationKeys } from "./page-creation.js";
 import { cleanEvents } from "./event-delivery.js";
+import { cleanNotices } from "./notices.js";
 import { cleanRowChanges } from "./row-change-log.js";
 import { openDb } from "./db/index.js";
 import { runStorageRecount } from "./storage-quota.js";
@@ -45,6 +46,7 @@ purgeOrphanViews(db);
 purgeOldAuditEvents(db);
 purgeAnnotationTombstones(db);
 purgeCreationKeys(db);
+cleanNotices(db);
 void cleanChanges();
 void cleanOldEvents();
 setInterval(() => {
@@ -53,6 +55,7 @@ setInterval(() => {
   purgeOldAuditEvents(db);
   purgeAnnotationTombstones(db);
   purgeCreationKeys(db);
+  cleanNotices(db);
   void cleanStorage();
   void cleanChanges();
   void cleanOldEvents();

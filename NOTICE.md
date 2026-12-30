@@ -246,3 +246,6 @@ Newest last. Keep this list up to date with each significant change.
   page" on the web. Whoever can't open that database sees nothing of it. The iPad app leaves such a section out and keeps it.
 - 2026-12-30: in the iPad app, the page of a database's row has the header, pinned properties, tabs and side column it was given on
   the web, with comments and backlinks in the page. Its text, and a first comment, can be written by whoever may, also offline.
+- 2026-12-30: people are told when an item of a task list is assigned to them, and can watch pages and items: comments and
+  changes of status, assignee and due date are told, several quick ones together. The web's notifications are an inbox by item,
+  with "Done" and "Remind me later".

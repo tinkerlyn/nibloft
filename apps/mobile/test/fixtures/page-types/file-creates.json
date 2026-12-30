@@ -41,7 +41,8 @@
           "updatedAt": "2026-01-02T03:04:05.000Z",
           "home": false,
           "template": false,
-          "locked": false
+          "locked": false,
+          "watching": false
         },
         "body": {
           "pageType": "file",
@@ -84,7 +85,8 @@
           "updatedAt": "2026-01-02T03:04:05.000Z",
           "home": false,
           "template": false,
-          "locked": false
+          "locked": false,
+          "watching": false
         },
         "body": {
           "pageType": "file",
@@ -153,7 +155,8 @@
           "updatedAt": "2026-01-02T03:04:05.000Z",
           "home": false,
           "template": false,
-          "locked": false
+          "locked": false,
+          "watching": true
         },
         "body": {
           "pageType": "file",
@@ -203,7 +206,8 @@
           "updatedAt": "2026-01-02T03:04:05.000Z",
           "home": false,
           "template": false,
-          "locked": false
+          "locked": false,
+          "watching": true
         },
         "body": {
           "pageType": "file",

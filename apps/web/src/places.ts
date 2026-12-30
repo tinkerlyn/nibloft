@@ -7,7 +7,6 @@ export { FilePage } from "./pages/FilePage";
 export { GuestHomePage, HomePage } from "./pages/HomePage";
 export { LibraryPage } from "./pages/LibraryPage";
 export { PagePage } from "./pages/PagePage";
-export { RemindersPage } from "./pages/RemindersPage";
 export { TrashPage } from "./pages/TrashPage";
 export { WorkspacePage } from "./pages/WorkspacePage";
 export { TasksPage } from "./tasks/TasksPage";

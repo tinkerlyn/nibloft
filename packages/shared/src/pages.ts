@@ -73,6 +73,8 @@ export interface PageDetail extends PageSummary {
   updatedAt: string;
   /** The reader's own home page. */
   home: boolean;
+  /** The reader watches it (notices.ts). Only in the answer to `GET /api/pages/:id`. */
+  watching?: boolean;
   /** A page template, or (for a row) a row template of its database. */
   template: boolean;
   /** Locked: the content is read-only for everyone until someone who can edit unlocks it (for a database: its columns and views). */

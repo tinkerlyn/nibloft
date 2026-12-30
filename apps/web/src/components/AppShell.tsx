@@ -5,8 +5,8 @@ import { Plus, Settings, Share2, Users, Download, Search, Star, X, FileUp } from
 import { createPortal } from "react-dom";
 import { Toasts } from "./Toasts";
 import { ChunkErrorBoundary } from "./ChunkErrorBoundary";
-import { useReminderNotifications, useReminders } from "../lib/reminders";
-import { useCommentNotifications } from "../comments/queries";
+import { useReminderNotifications } from "../lib/reminders";
+import { useUnreadNotices } from "../notices/queries";
 import { t, type PageSummary, type SidebarItem, type WorkspaceSummary } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { captureContentAccess, contentLinkEvents } from "../lib/content-access";
@@ -94,8 +94,7 @@ export function AppShell() {
     setParams((p) => (p.delete("capture"), p), { replace: true });
   }, [params, setParams]);
   useReminderNotifications();
-  // Reminders due and unread mentions or replies.
-  const due = (useReminders().data?.filter((r) => r.due).length ?? 0) + (useCommentNotifications().data?.filter((n) => !n.read).length ?? 0);
+  const due = useUnreadNotices();
 
   const [gallery, setGallery] = useState<{ account: string; workspaceId?: string } | null>(null);
   function openGallery() {

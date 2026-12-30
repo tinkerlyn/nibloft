@@ -10,6 +10,7 @@ import { withStoredTitles } from "./page-links.js";
 import { getPageRole, pageReader, pageRolesForReaders } from "./permissions.js";
 import { itemMarks, linkLabel, readablePageLabels } from "./item-links.js";
 import { withoutTokenScope } from "./api-tokens.js";
+import { watchByItself } from "./watching.js";
 
 const EXCERPT = 200;
 
@@ -140,6 +141,8 @@ export async function syncMentions(app: FastifyInstance, pageId: string, content
       const inserted = db.insert(pageMentions).values(batch.map(({ id }) =>
         ({ id: randomUUID(), pageId, mentionId: f.mentionId, userId: id, actorId, excerptSource: source }),
       )).onConflictDoNothing().returning({ id: pageMentions.id, userId: pageMentions.userId }).all();
+      // Named themselves: a group is often everybody.
+      if (!group) watchByItself(db, pageId, inserted.map(({ userId }) => userId), "mentioned");
       const locales = new Map(batch.map(({ id, locale }) => [id, locale as Locale]));
       await Promise.all(
         inserted.map(({ id, userId }) => {
@@ -182,16 +185,16 @@ export function preserveMentionExcerpts(db: DbLike, pageId: string) {
   }
 }
 
-/** The user's latest mentions in pages they can still read, as notifications. */
-export function listPageMentions(db: DbLike, userId: string, locale: Locale, references?: Set<string>): CommentNotification[] {
+/** The user's latest mentions in pages they can still read, as notifications, or those with these ids. */
+export function listPageMentions(db: DbLike, userId: string, locale: Locale, references?: Set<string>, only?: string[]): CommentNotification[] {
   const rows = db
     .select({ m: pageMentions, title: pages.title, icon: pages.icon, actor: users.name })
     .from(pageMentions)
     .innerJoin(pages, eq(pages.id, pageMentions.pageId))
     .leftJoin(users, eq(users.id, pageMentions.actorId))
-    .where(and(eq(pageMentions.userId, userId), isNull(pages.deletedAt)))
+    .where(and(eq(pageMentions.userId, userId), isNull(pages.deletedAt), only && inArray(pageMentions.id, only)))
     .orderBy(desc(pageMentions.createdAt))
-    .limit(50)
+    .limit(only ? -1 : 50)
     .all();
   const canReadSource = pageReader(db, userId, rows.map(({ m }) => m.pageId));
   const readable = rows.filter(({ m }) => canReadSource(m.pageId));

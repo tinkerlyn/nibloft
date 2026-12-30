@@ -41,7 +41,7 @@ vi.mock("../src/places", async () => {
     PageSkeleton: () => <p>grey shapes</p>,
     HomePage: () => <p>the home page</p>,
     ...Object.fromEntries(
-      ["GuestHomePage", "PagePage", "FilePage", "WorkspacePage", "TrashPage", "LibraryPage", "RemindersPage", "TasksPage", "CapturePage"].map((name) => [
+      ["GuestHomePage", "PagePage", "FilePage", "WorkspacePage", "TrashPage", "LibraryPage", "InboxPage", "TasksPage", "CapturePage"].map((name) => [
         name,
         nothing,
       ]),

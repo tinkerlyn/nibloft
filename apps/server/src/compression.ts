@@ -26,6 +26,7 @@ export const COMPRESSED_ROUTES = new Set([
   "/api/groups",
   "/api/icons",
   "/api/inbox",
+  "/api/notices",
   "/api/pages/:id",
   "/api/pages/:id/activity",
   "/api/pages/:id/backlinks",

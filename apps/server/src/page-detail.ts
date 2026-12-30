@@ -5,6 +5,7 @@ import { homePageOf } from "./home.js";
 import { breadcrumbFor, toDetail } from "./pages.js";
 import { getWorkspaceRole, pageReader, requirePageRole, requiresLocalPageShares, type ChainEntry } from "./permissions.js";
 import { featureSetting } from "./sharing-policy.js";
+import { isWatching } from "./watching.js";
 
 export function readablePageDetail(db: Db, userId: string, pageId: string) {
   const { page, chain, role } = requirePageRole(db, userId, pageId, "viewer");
@@ -43,5 +44,5 @@ export function readablePageDetail(db: Db, userId: string, pageId: string) {
   // An unconfigured direct share historically returned its same-space parent ID without a breadcrumb.
   const legacyParent = !localOnly && parent?.workspaceId === page.workspaceId && visibleFrom === 1 && featureSetting(db, page.workspaceId, "guests") === undefined;
   const parentId = parent && (canSee(parent) || legacyParent) ? page.parentId : null;
-  return toDetail({ ...page, parentId }, role, breadcrumb, homePageOf(db, userId) === page.id);
+  return { ...toDetail({ ...page, parentId }, role, breadcrumb, homePageOf(db, userId) === page.id), watching: isWatching(db, userId, page.id) };
 }

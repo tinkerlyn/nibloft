@@ -79,6 +79,8 @@ const publicPage = code(() => import("../pages/PublicPage"));
 const places = code(() => import("../places"));
 const account = code(() => import("../pages/AccountPage"));
 const graph = code(() => import("../pages/GraphPage"));
+/** The inbox, and what opens under the bell of a page (notices/WatchButton.tsx). */
+export const inbox = code(() => import("../inbox"));
 /** "/item/WEB-12": only for who follows such an address, and it needs the server anyway. Not loaded ahead. */
 const item = code(() => import("../pages/ItemPage"));
 /** A part of the import settings, apart because its module can be off. Drawn by components/LazyPart.tsx, not a screen. */
@@ -100,7 +102,7 @@ export const FilePage = screen(places, (m) => m.FilePage);
 export const WorkspacePage = screen(places, (m) => m.WorkspacePage);
 export const TrashPage = screen(places, (m) => m.TrashPage);
 export const LibraryPage = screen(places, (m) => m.LibraryPage);
-export const RemindersPage = screen(places, (m) => m.RemindersPage);
+export const InboxPage = screen(inbox, (m) => m.InboxPage);
 export const TasksPage = screen(places, (m) => m.TasksPage);
 export const CapturePage = screen(places, (m) => m.CapturePage);
 export const AccountPage = screen(account, (m) => m.AccountPage);
@@ -113,6 +115,7 @@ export const SetupAssistantPage = screen(admin, ([, m]) => m.SetupAssistantPage)
 const OWN_CODE = new Map<string, { loaded: () => unknown; preload: () => Promise<void> }>([
   ["account", account],
   ["graph", graph],
+  ["reminders", inbox],
   ["admin", admin],
   ["item", item],
 ]);

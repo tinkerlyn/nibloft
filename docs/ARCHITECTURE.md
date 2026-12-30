@@ -248,14 +248,15 @@ Timers in the server process, each reading what is due from the database, so tha
 What reacts to a change is a handler of events. It is asked in the transaction of the change; if it wants it, an event is
 written (`event-handlers.ts`), and a worker delivers it afterwards, again after a failure or a restart
 (`event-delivery.ts`). What it changes in Nibloft it changes once, what follows from it is counted so that no loop goes on
-(`event-depth.ts`), and a person is told only what they may read at that moment (`event-readers.ts`). How to write one: [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md#writing-a-handler). There is no
-handler yet: automations and notices still have their own ways, below.
+(`event-depth.ts`), and a person is told only what they may read at that moment (`event-readers.ts`). How to write one: [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md#writing-a-handler). The
+notices are one ([how they work](TRACKER_CONTRACTS.md#watching-and-notices)); automations still have their own way, below.
 
 | What | Where |
 | --- | --- |
 | Automations (a row added, a column changed, a date reached) | `automations.ts`, steps shared with buttons in `buttons.ts` |
 | Recurring templates | `recurrences.ts` |
 | Reminders, notifications, e-mails | `reminders.ts`, `mail.ts` |
+| Notices of assignments and of what somebody watches, and the inbox | `watching.ts`, `notices.ts`, `inbox.ts` |
 | Text of attached files (PDF, OCR) for search | `extract.ts` |
 | Automatic backups | `backups.ts` |
 | Old lines of the activity log, expired sessions, old tombstones of annotations | `audit.ts`, `auth/sessions.ts`, `annotations.ts` (hourly, from `index.ts`) |

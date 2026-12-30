@@ -18,6 +18,7 @@ import { loadConfig } from "../src/config.js";
 import { newToken } from "../src/auth/tokens.js";
 import { readContent } from "../src/collab.js";
 import { openDb } from "../src/db/index.js";
+import { countUnread, readInbox } from "../src/inbox.js";
 import { cleanPageLinks } from "../src/page-links.js";
 import { effectivePolicy, workspaceScope } from "../src/policy.js";
 import { changesOfDatabase, recordedSince } from "../src/row-change-log.js";
@@ -410,6 +411,36 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
     const search = async (name: "alice" | "reader") => (await browser(name).get("/api/search?q=notes")).body;
     expect(await search("alice")).toContain(pages.own);
     expect(await search("reader")).not.toContain(pages.own);
+  });
+
+  it("has every notice from before in the inbox, read, done or neither as it was", async () => {
+    const { dir, file: copy } = restore();
+    dirs.push(dir);
+    // Alice had read one of hers, and was done with another on her iPad.
+    const old = new Database(copy);
+    const of = (user: string) =>
+      old
+        .prepare("SELECT id FROM (SELECT id, user_id, created_at FROM comment_notifications UNION SELECT id, user_id, created_at FROM page_mentions) WHERE user_id = ? ORDER BY created_at")
+        .pluck()
+        .all(user) as string[];
+    const [hers, admins] = [of(users.alice), of(users.admin)];
+    expect([hers.length > 1, admins.length > 0]).toEqual([true, true]);
+    const [read, done] = hers;
+    for (const table of ["comment_notifications", "page_mentions"]) old.prepare(`UPDATE ${table} SET read_at = 1000 WHERE id = ?`).run(read);
+    old.prepare("INSERT INTO mobile_personal_notification_dismissals VALUES (?, ?, 1000)").run(users.alice, done);
+    old.close();
+    const db = openDb(copy);
+    const inbox = (user: string, list: "open" | "done") =>
+      readInbox(db, user, "en", { list, limit: 100 }).groups.flatMap(({ notices }) => notices.map(({ id, unread }) => [id, unread] as const));
+    try {
+      const open = new Map(inbox(users.alice, "open"));
+      expect([open.get(read!), open.has(done!), inbox(users.alice, "done").map(([id]) => id)]).toEqual([false, false, [done]]);
+      for (const id of hers.slice(2)) expect(open.get(id), id).toBe(true);
+      expect(countUnread(db, users.alice)).toBe(hers.length - 2);
+      expect(inbox(users.admin, "open").sort()).toEqual(admins.map((id) => [id, true]).sort());
+    } finally {
+      db.$client.close();
+    }
   });
 
   it("opens the public links and the form, and takes an answer", async () => {

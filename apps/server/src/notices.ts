@@ -1,0 +1,459 @@
+import { AsyncResource } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { atLeast, t, WATCH_NOTICE_KINDS, type DateValue, type WatchNoticeKind } from "@nibloft/shared";
+import { CHANGE_SOURCES, type CellChange } from "@nibloft/shared/row-events";
+import { taskColumns } from "@nibloft/shared/task-columns";
+import { and, eq, gte, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { canReadAs, listProperties } from "./databases.js";
+import type { Db, DbLike } from "./db/index.js";
+import { notifications, pages, users } from "./db/schema.js";
+import type { EventHandler, OtherOffer, RowOffer, Wish } from "./event-handlers.js";
+import type { PersonalEvent } from "./event-readers.js";
+import { getPageRole, historyStart, kept } from "./permissions.js";
+import { kindNumber, operationBytes } from "./row-changes.js";
+import { isWatching, watchByItself, watcherIds } from "./watching.js";
+
+/**
+ * Notices: somebody was given an item, or something they watch was changed or commented on. How they work, and who is told of
+ * what, is in docs/TRACKER_CONTRACTS.md, "Watching and notices".
+ *
+ * An event (event-handlers.ts) becomes a line for each person who may know of it. The line waits, so that several changes by
+ * one person to one item become one notice. Then the rights are asked once more, and it is given (`giveDue`). The waiting is
+ * in the table, so a restart changes nothing. The inbox (inbox.ts) asks for the rights again each time it is read.
+ */
+
+/** How long a notice waits for more from the same person about the same item. */
+export const NOTICE_WAIT = 5 * 60_000;
+const LOOK_EVERY = 5_000;
+const PORTION = 100;
+/** Of one event, how many people in one transaction. */
+const TOGETHER = 25;
+/** More comments than this by one person in five minutes are counted no further. */
+const MAX_COMMENTS = 50;
+const KEPT_DONE = 90 * 86_400_000;
+
+type Change<T> = { column: string; before: T | null; after: T | null };
+
+/** What a notice tells, as it is stored. Ids, options and dates: names and titles are read with the rights of the reader. */
+export interface NoticeContent {
+  /** They are responsible for it now: the column that says so. */
+  assigned?: string;
+  status?: Change<string>;
+  due?: Change<DateValue>;
+  assignee?: { column: string; removed: string[]; added: string[] };
+  comments?: string[];
+  /**
+   * They were made responsible by an import. One notice for all of its items in a database, and that is its page. `from`: a
+   * line of the change record that isn't after the first of them. `items`: how many there were when it was given.
+   */
+  imported?: { operation: string; from: number; items?: number };
+  /** An automation or a schedule did it. */
+  automatic?: true;
+}
+
+export const strongest = (content: NoticeContent): WatchNoticeKind | undefined =>
+  WATCH_NOTICE_KINDS.find((kind) => (kind === "comment" ? content.comments?.length : content[kind]));
+
+// --- The question, in the transaction of the change ---
+
+interface RowDecision {
+  /** Made responsible by this change. */
+  assigned: string[];
+  watchers: string[];
+  /** The columns of the task list at that moment. */
+  columns: { status: string; assignee?: string; due?: string };
+  automatic: boolean;
+  /** It is one of the rows that an import made. `from`: the line of the first of them that was asked about together with it. */
+  imported?: { databaseId: string; operation: string; from: number };
+}
+interface CommentDecision {
+  watchers: string[];
+  commentId: string;
+}
+type Decision = RowDecision | CommentDecision;
+
+const AUTOMATIC = new Set<string>(["automation", "recurrence"]);
+const isAutomatic = ({ source, depth }: Pick<RowOffer, "source" | "depth">) => depth > 0 || AUTOMATIC.has(source);
+/** Whoever makes a row in one of these ways watches it. Not the lines of a file, nor what a plugin writes down for them. */
+const MADE_BY_HAND = new Set<string>(["web", "ipad", "api", "agent", "button", "copy"]);
+/** What the server tidies up because a column changed is nobody's news. */
+const SILENT = new Set<string>(["column", "repair", "unknown"]);
+
+const causeQuery = "SELECT actor_id AS actorId, source, depth, cause FROM row_changes WHERE id = ?";
+/** Who did it. Of an automation, the person whose change set it off: nobody when a time came. */
+function doerOf(tx: DbLike, change: RowOffer): string | null {
+  if (!isAutomatic(change)) return change.actorId;
+  let cause = change.causeId;
+  for (let step = 0; cause !== null && step < 10; step++) {
+    const line = kept<[number], { actorId: string | null; source: number; depth: number; cause: number | null }>(tx, causeQuery).get(cause);
+    if (!line) return null;
+    if (!isAutomatic({ source: CHANGE_SOURCES[line.source]!, depth: line.depth })) return line.actorId;
+    cause = line.cause;
+  }
+  return null;
+}
+
+const ids = (value: unknown): string[] => (Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : []);
+/** The people added to a person cell and removed from it. */
+const peopleIn = (change?: CellChange) => (change && change.slice(0, 2).every(Array.isArray) ? { removed: ids(change[0]), added: ids(change[1]) } : null);
+
+// Most databases are no task lists: that is known without reading all of their columns.
+const declaredQuery = "SELECT 1 FROM database_properties WHERE database_id = ? AND instr(config, '\"task.status\"') LIMIT 1";
+// A copy of a page brings its databases along in the same operation: nothing in their record is earlier, and they were added
+// here a moment ago. An old database can have an empty record, too, but it has been here for longer.
+const earlierQuery = `
+  SELECT 1 FROM row_changes WHERE database_id = @databaseId AND id < @changeId
+  UNION ALL SELECT 1 FROM row_change_starts WHERE database_id = @databaseId AND since < @at - 60000 LIMIT 1`;
+
+function aboutRows(tx: DbLike) {
+  const lists = new Map<string, RowDecision["columns"] | null>();
+  const columnsOf = (databaseId: string) => {
+    let columns = lists.get(databaseId);
+    if (columns === undefined) {
+      const list = kept<[string], unknown>(tx, declaredQuery).get(databaseId) ? taskColumns({ properties: listProperties(tx, databaseId) }) : undefined;
+      columns = list ? { status: list.status.id, assignee: list.assignee?.id, due: list.due?.id } : null;
+      lists.set(databaseId, columns);
+    }
+    return columns;
+  };
+  // A duplicated item is a new task. The rows of a copied page with a database in it are not: that database is new, too.
+  const copies = new Map<string, boolean>();
+  const intoNewDatabase = ({ source, databaseId, changeId, at }: RowOffer) => {
+    if (source !== "copy") return false;
+    let isNew = copies.get(databaseId);
+    if (isNew === undefined)
+      copies.set(
+        databaseId,
+        (isNew = !kept<[{ databaseId: string; changeId: number; at: number }], unknown>(tx, earlierQuery).get({ databaseId, changeId, at })),
+      );
+    return isNew;
+  };
+
+  const firstLines = new Map<string, number>();
+
+  return (change: RowOffer): Wish<Decision> | null => {
+    const { kind, source, databaseId, rowId, cells, actorId, at } = change;
+    const made = kind === "row.created";
+    if ((!made && kind !== "row.changed") || SILENT.has(source) || source === "other_side") return null;
+    if (intoNewDatabase(change)) return null;
+    const automatic = isAutomatic(change);
+    if (made && actorId && !automatic && MADE_BY_HAND.has(source)) watchByItself(tx, rowId, [actorId], "created", at);
+
+    const columns = columnsOf(databaseId);
+    if (!columns) return null;
+    const { status, assignee, due } = columns;
+    const assigned = !assignee ? [] : made ? ids(change.after[assignee]) : (peopleIn(cells?.[assignee])?.added ?? []);
+    if (assigned.length) watchByItself(tx, rowId, assigned, "assigned", at);
+    // Of what automations change, only who is responsible and the status is told.
+    const told = !made && [status, assignee, automatic ? undefined : due].some((id) => id && cells?.[id]);
+    const doer = doerOf(tx, change);
+    const others = (list: string[]) => list.filter((id) => id !== doer);
+    const decision: RowDecision = { assigned: others(assigned), watchers: told ? others(watcherIds(tx, rowId)) : [], columns, automatic };
+    if (made && source === "import") {
+      const from = firstLines.get(databaseId) ?? change.changeId;
+      firstLines.set(databaseId, from);
+      decision.imported = { databaseId, operation: change.operationId, from };
+    }
+    if (!decision.assigned.length && !decision.watchers.length) return null;
+    return { decision, snapshot: made && assignee ? [assignee] : [] };
+  };
+}
+
+export const COMMENT_CREATED = "comment.created";
+function aboutComments(tx: DbLike) {
+  return ({ kind, pageId, actorId, depth, content }: OtherOffer): Wish<Decision> | null => {
+    if (kind !== COMMENT_CREATED || !pageId || depth > 0) return null;
+    const watchers = watcherIds(tx, pageId).filter((id) => id !== actorId);
+    return watchers.length ? { decision: { watchers, commentId: (content as { commentId: string }).commentId } } : null;
+  };
+}
+
+// --- The delivery: a line for each person who may know of it ---
+
+/** What this person is told of the change. Only from what `forPerson` gave: columns they aren't sent are not in it. */
+function contentFor(tx: DbLike, { userId, pageId, cells, snapshot }: PersonalEvent, decision: Decision): NoticeContent {
+  const watching = isWatching(tx, userId, pageId);
+  if ("commentId" in decision) return watching ? { comments: [decision.commentId] } : {};
+  const { status, assignee, due } = decision.columns;
+  const content: NoticeContent = decision.automatic ? { automatic: true } : {};
+  const people = assignee ? peopleIn(cells?.[assignee]) : null;
+  if (assignee && decision.assigned.includes(userId) && [...(people?.added ?? []), ...ids(snapshot?.[assignee])].includes(userId)) content.assigned = assignee;
+  if (!watching) return content;
+  const change = <T>(column?: string): Change<T> | undefined => {
+    const [before, after] = (column && cells?.[column]) || [];
+    return before === undefined ? undefined : { column: column!, before: before as T | null, after: after as T | null };
+  };
+  if (cells?.[status]) content.status = change<string>(status);
+  if (due && cells?.[due] && !decision.automatic) content.due = change<DateValue>(due);
+  if (assignee && people) content.assignee = { column: assignee, ...people };
+  return content;
+}
+
+/** The same field changed twice: from what it was at first to what it is at last. */
+const joinChange = <T>(old?: Change<T>, next?: Change<T>) => (old && next && old.column === next.column ? { ...next, before: old.before } : (next ?? old));
+
+function joinPeople(old?: NoticeContent["assignee"], next?: NoticeContent["assignee"]) {
+  if (!old || !next || old.column !== next.column) return next ?? old;
+  const [removed, added] = [new Set(old.removed), new Set(old.added)];
+  for (const id of next.removed) if (!added.delete(id)) removed.add(id);
+  for (const id of next.added) if (!removed.delete(id)) added.add(id);
+  return { column: next.column, removed: [...removed], added: [...added] };
+}
+
+function join(old: NoticeContent, next: NoticeContent): NoticeContent {
+  const comments = [...new Set([...(old.comments ?? []), ...(next.comments ?? [])])].slice(-MAX_COMMENTS);
+  return {
+    assigned: next.assigned ?? old.assigned,
+    status: joinChange(old.status, next.status),
+    due: joinChange(old.due, next.due),
+    assignee: joinPeople(old.assignee, next.assignee),
+    ...(comments.length ? { comments } : {}),
+    ...(next.automatic ? { automatic: true as const } : {}),
+  };
+}
+
+/** Adds to the line that waits for more of the same, or begins one. */
+function note(tx: DbLike, theirs: PersonalEvent, decision: Decision) {
+  const content = contentFor(tx, theirs, decision);
+  const kind = strongest(content);
+  if (!kind) return;
+  const { userId, at } = theirs;
+  const actorId = content.automatic ? null : theirs.actorId;
+  const imported = "imported" in decision && content.assigned ? decision.imported : undefined;
+  // Whoever has only a part of the database is told of each item: how many there are in all isn't for them.
+  if (imported && readsWhole(tx, userId, imported.databaseId)) return noteImport(tx, theirs, actorId, content, imported);
+  const { pageId } = theirs;
+  // Comments and changes apart: a notice is about one or the other.
+  const groupKey = [pageId, content.automatic ? "automatic" : (actorId ?? "nobody"), content.comments ? "comments" : "changes"].join(" ");
+  const waiting = tx
+    .select({ id: notifications.id, content: notifications.content, createdAt: notifications.createdAt })
+    .from(notifications)
+    .where(and(eq(notifications.userId, userId), eq(notifications.groupKey, groupKey), isNull(notifications.deliveredAt)))
+    .get();
+  // What waits from an earlier stay in their project won't be given, and mustn't take this along.
+  if (waiting && !mayKnow(tx, userId, pageId, waiting.createdAt.getTime())) tx.delete(notifications).where(eq(notifications.id, waiting.id)).run();
+  else if (waiting) {
+    const joined = join(waiting.content, content);
+    tx.update(notifications)
+      .set({ content: joined, kind: strongest(joined) })
+      .where(eq(notifications.id, waiting.id))
+      .run();
+    return;
+  }
+  tx.insert(notifications)
+    .values({ id: randomUUID(), userId, kind, pageId, actorId, content, groupKey, createdAt: new Date(at), readyAt: new Date(at + NOTICE_WAIT) })
+    .run();
+}
+
+const readsWhole = (db: DbLike, userId: string, databaseId: string) => canReadAs(db, userId).grants(databaseId) === true;
+
+/** One line for all that an import gives somebody. How many items it is about is counted when it is given. */
+function noteImport(
+  tx: DbLike,
+  { userId, at }: PersonalEvent,
+  actorId: string | null,
+  content: NoticeContent,
+  { databaseId, operation, from }: NonNullable<RowDecision["imported"]>,
+) {
+  const groupKey = `${databaseId} import ${operation}`;
+  // Given already, it has counted this item too: the rows were all there before the first of them was delivered.
+  const own = and(eq(notifications.userId, userId), eq(notifications.groupKey, groupKey));
+  const known =
+    tx
+      .select()
+      .from(notifications)
+      .where(and(own, isNull(notifications.deliveredAt)))
+      .get() ??
+    tx
+      .select()
+      .from(notifications)
+      .where(and(own, gte(notifications.deliveredAt, new Date(at))))
+      .get();
+  if (known) {
+    const { imported } = known.content;
+    if (known.deliveredAt || !imported || imported.from <= from) return;
+    tx.update(notifications)
+      .set({ content: { ...known.content, imported: { ...imported, from } } })
+      .where(eq(notifications.id, known.id))
+      .run();
+    return;
+  }
+  tx.insert(notifications)
+    .values({
+      ...{ id: randomUUID(), userId, kind: "assigned", pageId: databaseId, actorId, groupKey },
+      ...{ content: { ...content, imported: { operation, from } }, createdAt: new Date(at), readyAt: new Date(at + NOTICE_WAIT) },
+    })
+    .run();
+}
+
+export const noticeHandler: EventHandler<Decision> = {
+  name: "notices",
+  label: () => t("reminders.title"),
+  reach: "inside",
+  rows: aboutRows,
+  others: aboutComments,
+  deliver({ decision, once, forPerson }) {
+    const people = [...new Set(["assigned" in decision ? decision.assigned : [], decision.watchers].flat())];
+    for (let from = 0; from < people.length; from += TOGETHER)
+      once(`people-${from}`, (tx) => {
+        for (const userId of people.slice(from, from + TOGETHER)) {
+          const theirs = forPerson(userId);
+          if (theirs) note(tx, theirs, decision);
+        }
+      });
+  },
+};
+
+// --- Giving it, after the wait ---
+
+/** Whether this person may know now of what happened to the page then. */
+export function mayKnow(db: DbLike, userId: string, pageId: string, at: number): boolean {
+  if (!atLeast(getPageRole(db, userId, pageId), "viewer")) return false;
+  const start = historyStart(db, userId, pageId);
+  return start !== null && at >= start;
+}
+
+/** Of these comments, those that are still there and that this person has no mention or reply for: that notice says it already. */
+export function untoldComments(db: DbLike, userId: string, pageId: string, commentIds: string[]) {
+  if (!commentIds.length) return [];
+  return db.all<{ id: string; threadId: string; authorId: string; body: string }>(sql`
+    SELECT c.id, c.thread_id AS threadId, c.author_id AS authorId, c.body
+    FROM json_each(${JSON.stringify(commentIds)}) wanted CROSS JOIN comments c ON c.id = wanted.value JOIN comment_threads th ON th.id = c.thread_id
+    WHERE th.page_id = ${pageId} AND NOT EXISTS (SELECT 1 FROM comment_notifications n WHERE n.comment_id = c.id AND n.user_id = ${userId})
+    ORDER BY c.created_at, wanted.key`);
+}
+
+/** The rows of an import that are still there and still this person's. */
+const importedQuery = `
+  SELECT count(*) AS items, min(p.id) AS one FROM row_changes c JOIN pages p ON p.id = c.row_id
+  WHERE c.database_id = ? AND c.id >= ? AND c.operation = ? AND c.kind = ${kindNumber("row.created")} AND p.parent_id = c.database_id
+    AND p.deleted_at IS NULL AND EXISTS (SELECT 1 FROM json_each(p.props, '$."' || ? || '"') WHERE value = ?)`;
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+type Left = { pageId: string; content: NoticeContent };
+
+/** What is left to tell once the wait is over: nothing that was undone meanwhile, nor of what they stopped watching. */
+function leftToTell(tx: DbLike, line: typeof notifications.$inferSelect): Left | null {
+  const { userId, pageId, content } = line;
+  const account = tx.select({ disabled: users.disabled }).from(users).where(eq(users.id, userId)).get();
+  if (!account || account.disabled || !mayKnow(tx, userId, pageId, line.createdAt.getTime())) return null;
+  const left: NoticeContent = content.automatic ? { automatic: true } : {};
+  const { imported, assigned } = content;
+  if (imported && assigned) {
+    const { items, one } = kept<[string, number, Buffer, string, string], { items: number; one: string | null }>(tx, importedQuery).get(
+      pageId,
+      imported.from,
+      operationBytes(imported.operation),
+      assigned,
+      userId,
+    )!;
+    // A single item is a notice of that item, like any other.
+    return !one
+      ? null
+      : items === 1
+        ? { pageId: one, content: { ...left, assigned } }
+        : { pageId, content: { ...left, assigned, imported: { ...imported, items } } };
+  }
+  if (assigned) {
+    const cells = tx.select({ props: pages.props }).from(pages).where(eq(pages.id, pageId)).get()?.props as Record<string, unknown> | null | undefined;
+    if (ids(cells?.[assigned]).includes(userId)) left.assigned = assigned;
+  }
+  if (!isWatching(tx, userId, pageId)) return { pageId, content: left };
+  const { status, due, assignee } = content;
+  if (status && !same(status.before, status.after)) left.status = status;
+  if (due && !same(due.before, due.after)) left.due = due;
+  if (assignee?.added.length || assignee?.removed.length) left.assignee = assignee;
+  const untold = untoldComments(tx, userId, pageId, content.comments ?? []);
+  if (untold.length) left.comments = untold.map(({ id }) => id);
+  return { pageId, content: left };
+}
+
+function give(tx: DbLike, line: typeof notifications.$inferSelect, now: number) {
+  const left = leftToTell(tx, line);
+  const kind = left && strongest(left.content);
+  const own = eq(notifications.id, line.id);
+  if (!kind) tx.delete(notifications).where(own).run();
+  else
+    tx.update(notifications)
+      .set({ ...left, kind, deliveredAt: new Date(now) })
+      .where(own)
+      .run();
+}
+
+/** Gives a portion of the notices that have waited long enough. Returns how many there were. */
+function giveDue(db: Db, now: number, log: Log): number {
+  return db.transaction(
+    (tx) => {
+      const due = tx
+        .select()
+        .from(notifications)
+        .where(
+          and(
+            isNull(notifications.deliveredAt),
+            // The second: the clock was ahead when it was written.
+            sql`(${notifications.readyAt} <= ${now} OR ${notifications.readyAt} > ${now + NOTICE_WAIT})`,
+            // After a stop, what was done in the same minutes may still be on its way, and joins the line first. Not for one
+            // that failed several times: that is tried again much later.
+            sql`NOT EXISTS (SELECT 1 FROM event_deliveries d JOIN events e ON e.id = d.event_id
+              WHERE d.handler = ${noticeHandler.name} AND d.stream = ${notifications.pageId} AND d.state = 'waiting'
+                AND d.next_at <= ${now + 60_000} AND e.at <= ${notifications.readyAt})`,
+          ),
+        )
+        .orderBy(notifications.readyAt)
+        .limit(PORTION)
+        .all();
+      for (const line of due) {
+        try {
+          tx.transaction((step) => give(step, line, now));
+        } catch (err) {
+          log.error({ err }, "Couldn't give a notice");
+          // The others mustn't wait for it.
+          tx.update(notifications)
+            .set({ readyAt: new Date(now + NOTICE_WAIT) })
+            .where(eq(notifications.id, line.id))
+            .run();
+        }
+      }
+      return due.length;
+    },
+    { behavior: "immediate" },
+  );
+}
+
+type Log = { error: (obj: unknown, msg?: string) => void };
+
+/** Looks every few seconds for notices whose wait is over. */
+export function createNotices(db: Db, log: Log) {
+  let timer: NodeJS.Timeout | undefined;
+  let stopped = false;
+  let working: Promise<void> | undefined;
+  const work = async (now: number) => {
+    while (!stopped && giveDue(db, now, log) === PORTION) await nextTurn();
+  };
+  /** `now`: for tests. */
+  const tick = (now = Date.now()) => (working ??= work(now).finally(() => (working = undefined)));
+  // Bound to the start of the server, not to whatever request it runs beside.
+  const look = AsyncResource.bind(() => void tick().catch((err) => log.error({ err }, "Couldn't give notices")));
+  return {
+    tick,
+    start() {
+      look();
+      timer = setInterval(look, LOOK_EVERY).unref();
+    },
+    async stop() {
+      stopped = true;
+      clearInterval(timer);
+      await working?.catch(() => undefined);
+    },
+  };
+}
+export type Notices = ReturnType<typeof createNotices>;
+
+/** Deletes notices that were done 90 days ago. Called every hour. */
+export const cleanNotices = (db: DbLike, now = Date.now()) =>
+  db
+    .delete(notifications)
+    .where(and(isNotNull(notifications.doneAt), lt(notifications.doneAt, new Date(now - KEPT_DONE))))
+    .run().changes;

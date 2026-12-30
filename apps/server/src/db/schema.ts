@@ -13,10 +13,11 @@ import {
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
-import type { CoverCredit } from "@nibloft/shared";
+import type { CoverCredit, WatchNoticeKind, WatchReason } from "@nibloft/shared";
 import type { PresentationDocument } from "@nibloft/shared/presentation";
 import type { ProseMirrorNode } from "../collab.js";
 import type { HistoryRetentionPreview } from "../history-retention.js";
+import type { NoticeContent } from "../notices.js";
 import type { PolicyFeatures, PolicyLimits } from "../policy.js";
 
 const createdAt = () =>
@@ -57,6 +58,8 @@ export const users = sqliteTable(
     sidebarHidden: text("sidebar_hidden", { mode: "json" }).$type<string[]>().notNull().default([]),
     // E-mails the user turned off, by kind (EmailPrefs); missing kinds are on.
     emailPrefs: text("email_prefs", { mode: "json" }).$type<Record<string, boolean>>().notNull().default({}),
+    // What the user doesn't want to watch by itself (WatchReason: false); missing reasons are on. See watching.ts.
+    watchPrefs: text("watch_prefs", { mode: "json" }).$type<Partial<Record<WatchReason, boolean>>>().notNull().default({}),
     // Legacy SSO subject without provider provenance. Current bindings are in sso_identities.
     ssoSubject: text("sso_subject").unique(),
     // The provider's id for the account, given over SCIM.
@@ -1218,6 +1221,8 @@ export const reminders = sqliteTable(
     notifiedAt: integer("notified_at", { mode: "timestamp_ms" }),
     // Marked as done by the user.
     dismissedAt: integer("dismissed_at", { mode: "timestamp_ms" }),
+    // "Remind me later", in the inbox (inbox.ts).
+    laterUntil: integer("later_until", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
   },
   (t) => [
@@ -1392,9 +1397,71 @@ export const commentNotifications = sqliteTable(
       .references(() => comments.id, { onDelete: "cascade" }),
     kind: text("kind", { enum: ["mention", "reply"] }).notNull(),
     readAt: integer("read_at", { mode: "timestamp_ms" }),
+    // "Remind me later", in the inbox (inbox.ts).
+    laterUntil: integer("later_until", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
   },
   (t) => [index("comment_notifications_user_idx").on(t.userId, t.createdAt), uniqueIndex("comment_notifications_unique").on(t.userId, t.commentId)],
+);
+
+/**
+ * Who watches a page or a row (watching.ts). A line with `watching` off is somebody who stopped: what makes others watch by
+ * itself leaves it alone. It says nothing about access: whoever tells somebody of the page, or shows who watches it, asks.
+ */
+export const pageWatches = sqliteTable(
+  "page_watches",
+  {
+    pageId: text("page_id")
+      .notNull()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    watching: integer("watching", { mode: "boolean" }).notNull(),
+    reason: text("reason").$type<WatchReason>().notNull(),
+    at: integer("at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.pageId, t.userId] }), index("page_watches_user").on(t.userId)],
+);
+
+/**
+ * Notices of assignments, and of changes and comments of what somebody watches (notices.ts). Mentions and replies have
+ * tables of their own, `comment_notifications` and `page_mentions`; the inbox shows all of them (inbox.ts).
+ */
+export const notifications = sqliteTable(
+  "notifications",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** The strongest of what it tells of. */
+    kind: text("kind").$type<WatchNoticeKind>().notNull(),
+    pageId: text("page_id")
+      .notNull()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    /** Null when nobody did it: an automation, a form, an account that is gone. */
+    actorId: text("actor_id").references(() => users.id, { onDelete: "set null" }),
+    /** Ids and values, no titles and no names (NoticeContent): shown with the rights of the moment. */
+    content: text("content", { mode: "json" }).$type<NoticeContent>().notNull(),
+    /** While it waits, what else the same person does to the same page joins the line with the same text here. */
+    groupKey: text("group_key").notNull(),
+    /** When the first change was made. */
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    /** From when on it may be given. */
+    readyAt: integer("ready_at", { mode: "timestamp_ms" }).notNull(),
+    /** When it was given, after a last look at the rights. Null: it still waits, and nobody is shown it. */
+    deliveredAt: integer("delivered_at", { mode: "timestamp_ms" }),
+    readAt: integer("read_at", { mode: "timestamp_ms" }),
+    laterUntil: integer("later_until", { mode: "timestamp_ms" }),
+    doneAt: integer("done_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [
+    uniqueIndex("notifications_waiting").on(t.userId, t.groupKey).where(sql`${t.deliveredAt} IS NULL`),
+    index("notifications_ready").on(t.readyAt).where(sql`${t.deliveredAt} IS NULL`),
+    index("notifications_user").on(t.userId, t.deliveredAt),
+    index("notifications_page").on(t.pageId),
+  ],
 );
 
 /** "When this happens to a row of the database, run these steps" (see automations.ts). */
@@ -1478,6 +1545,8 @@ export const pageMentions = sqliteTable(
     excerpt: text("excerpt").notNull().default(""),
     excerptSource: text("excerpt_source", { mode: "json" }).$type<ProseMirrorNode>(),
     readAt: integer("read_at", { mode: "timestamp_ms" }),
+    // As for comments.
+    laterUntil: integer("later_until", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
   },
   (t) => [index("page_mentions_user_idx").on(t.userId, t.createdAt), uniqueIndex("page_mentions_unique").on(t.pageId, t.mentionId, t.userId)],

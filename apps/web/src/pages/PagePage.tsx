@@ -53,6 +53,7 @@ import { MoveDialog } from "../components/PageMenu";
 import { pageRoleLabel } from "../lib/labels";
 import { pageTitle } from "../lib/tree";
 import { FavoriteButton } from "../components/FavoriteButton";
+import { WatchButton } from "../notices/WatchButton";
 import { TypedPage } from "../page-types/TypedPage";
 import { preloadSurface } from "../page-types/registry";
 import { hasTypedBody } from "../page-types/type";
@@ -379,10 +380,18 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
             </Button>
           )}
           {documentBody && (
-            <Button variant="ghost" onClick={() => setHistory(true)} title={t("history.title")} aria-label={t("history.title")}>
+            // On phones it is in the menu: the title needs the room.
+            <Button
+              variant="ghost"
+              className={narrow ? "hidden" : "max-sm:hidden"}
+              onClick={() => setHistory(true)}
+              title={t("history.title")}
+              aria-label={t("history.title")}
+            >
               <History size={16} />
             </Button>
           )}
+          <WatchButton page={page} />
           {!page.home && <FavoriteButton page={page} />}
           <Button
             variant="ghost"
@@ -633,6 +642,19 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
                 }}
               />
             </label>
+          )}
+          {documentBody && (
+            <button
+              type="button"
+              onClick={() => {
+                setMenu(null);
+                setHistory(true);
+              }}
+              className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-neutral-100 dark:hover:bg-neutral-800 ${narrow ? "" : "sm:hidden"}`}
+              data-history-item
+            >
+              <History size={15} className="text-neutral-500" /> {t("history.title")}
+            </button>
           )}
           {pane === "main" && hasSplitRoom() && (
             <button

@@ -1,11 +1,10 @@
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { CommentNotification, CommentThread } from "@nibloft/shared";
+import type { CommentThread } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useChangePolling } from "../lib/live-stream";
 import { noteRead, readMark, readSince } from "../lib/reads";
 
 export const commentsKey = (pageId: string) => ["comments", pageId] as const;
-export const commentNotificationsKey = ["comment-notifications"] as const;
 
 export const commentsQuery = (pageId: string) =>
   queryOptions({
@@ -23,16 +22,6 @@ export function useComments(pageId: string, enabled = true) {
     ...commentsQuery(pageId),
     ...useChangePolling("comments", 20_000),
     enabled,
-  });
-}
-
-/** Mentions and replies for the user. */
-export function useCommentNotifications() {
-  return useQuery({
-    queryKey: commentNotificationsKey,
-    queryFn: async () => (await api<{ notifications: CommentNotification[] }>("/comments/notifications")).notifications,
-    refetchInterval: 60_000,
-    refetchIntervalInBackground: true,
   });
 }
 

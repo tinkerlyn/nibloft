@@ -21,7 +21,7 @@ import { apiTokens, automations, databaseProperties, pages, rowChanges, users } 
 import { HttpError, notFound } from "./http.js";
 import { itemMarks } from "./item-links.js";
 import { narrowedToRow } from "./narrowing.js";
-import { accessColumnOf, getPageRole, historyStart, pageReader, requirePageRole } from "./permissions.js";
+import { entranceOf, getPageRole, historyStart, pageReader, requirePageRole } from "./permissions.js";
 import { readRecordedLine } from "./row-change-log.js";
 import { isLongText, kindNumber, operationText } from "./row-changes.js";
 import { avatarUrl } from "./users.js";
@@ -229,7 +229,7 @@ function changeReader(db: DbLike, { userId, rowId, databaseId, role, start, plug
       : narrowedToRow(db, userId, databaseId, rowId, role, { canRead, properties: [...stored.values()] }).properties
     ).map((property) => [property.id, property]),
   );
-  const entrance = start > 0 ? entranceOf(db, rowId, databaseId, start) : null;
+  const entrance = entranceOf(db, rowId, databaseId, start);
   const viaName = executorNames(db, userId, sent, pluginName);
   const elsewhere = new Map<string, boolean>();
   /** A column no database has any more. One that is there and isn't sent is not to be named, wherever it is. */
@@ -312,18 +312,6 @@ function changeReader(db: DbLike, { userId, rowId, databaseId, role, start, plug
       ];
     });
   };
-}
-
-/**
- * The line with which a row came to somebody whose past of it begins later: the first since then that has the column which gives
- * access. What else it says is about the time before: only that column is told of it. A line before it can have the same moment.
- */
-function entranceOf(db: DbLike, rowId: string, databaseId: string, start: number) {
-  const column = accessColumnOf(db, databaseId);
-  if (!column) return null;
-  const line = db.get<{ id: number }>(sql`
-    SELECT id FROM row_changes WHERE row_id = ${rowId} AND at >= ${start} AND EXISTS (SELECT 1 FROM json_each(cells) WHERE key = ${column}) ORDER BY id LIMIT 1`);
-  return line ? { line: line.id, column } : null;
 }
 
 /** The names of what carried changes out, for those this reader could look up themselves. A token's is in the versions of a page too. */

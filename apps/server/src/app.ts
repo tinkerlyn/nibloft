@@ -93,6 +93,8 @@ import { minuteLimiter, toolCall } from "./rate-limit.js";
 import { announceRowsLeftBehind } from "./row-changes.js";
 import { createNotifier, type Notifier, type PushSender } from "./reminders.js";
 import { reminderRoutes } from "./routes/reminders.js";
+import { noticeRoutes } from "./routes/notices.js";
+import { createNotices, noticeHandler, type Notices } from "./notices.js";
 import { apiTokenRoutes } from "./routes/api-tokens.js";
 import { auditRoutes } from "./routes/audit.js";
 import { browserDraftRecoveryRoutes } from "./routes/team-draft-recovery.js";
@@ -145,6 +147,7 @@ declare module "fastify" {
     updates: Updates;
     liveEvents: LiveEvents;
     eventDelivery: EventDelivery;
+    notices: Notices;
     reads: DatabaseReads;
     coverSearch: CoverSearch;
   }
@@ -384,6 +387,12 @@ export async function buildApp(opts: {
   // Hands changes to what reacts to them (event-handlers.ts).
   const eventDelivery = createEventDelivery(opts.db, app.log);
   app.decorate("eventDelivery", eventDelivery);
+  // The handlers belong to the connection: another server on it has this one already (tests).
+  if (!eventDelivery.handlers.has(noticeHandler.name)) eventDelivery.register(noticeHandler);
+  const notices = createNotices(opts.db, app.log);
+  app.decorate("notices", notices);
+  app.addHook("onReady", async () => notices.start());
+  app.addHook("onClose", () => notices.stop());
   const closing = new AbortController();
   let leftBehind = Promise.resolve();
   app.addHook("onReady", async () => {
@@ -710,6 +719,7 @@ export async function buildApp(opts: {
   await app.register(liveEventRoutes, { prefix: "/api" });
   await app.register(iconRoutes, { prefix: "/api/icons" });
   await app.register(reminderRoutes, { prefix: "/api/reminders" });
+  await app.register(noticeRoutes, { prefix: "/api" });
   await app.register(apiTokenRoutes, { prefix: "/api/tokens" });
   await app.register(buttonRoutes, { prefix: "/api/buttons" });
   await app.register(publicFormRoutes, { prefix: "/api/forms" });

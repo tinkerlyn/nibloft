@@ -237,6 +237,9 @@ The owning area names the device contract, where one exists. For outside routes,
 | `HEAD` | `/api/pages/:id/surface/scopes/:scopeId/items` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET` | `/api/pages/:id/surface/scopes/:scopeId/items` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `POST` | `/api/pages/:id/visit` | Outside device scope | Legacy route policy | — | Browser page view says that a page was opened. |
+| `HEAD` | `/api/pages/:id/watch` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
+| `GET` | `/api/pages/:id/watch` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
+| `PUT` | `/api/pages/:id/watch` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/pages/:pageId/comments` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET`, `POST` | `/api/pages/:pageId/comments` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `POST` | `/api/pages/:pageId/synced-blocks` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
@@ -337,6 +340,13 @@ The owning area names the device contract, where one exists. For outside routes,
 | `GET`, `HEAD` | `/api/auth/workspaces/:workspaceId/policy` | Outside device scope | Legacy route policy | — | A member's browser session with a direct or group workspace role. |
 | `GET` | `/api/mobile/v1/account/policy` | Client policy | Member device | Yes | Reads the signed-in member's own account policy. |
 | `GET` | `/api/mobile/v1/workspaces/:workspaceId/policy` | Client policy | Member device | Yes | Requires a current workspace viewer role or higher. |
+| `HEAD` | `/api/notices` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
+| `GET` | `/api/notices` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
+| `HEAD` | `/api/notices/count` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
+| `GET` | `/api/notices/count` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
+| `POST` | `/api/notices/done` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
+| `POST` | `/api/notices/later` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
+| `POST` | `/api/notices/read` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `GET` | `/api/auth/me/teams` | Outside device scope | Legacy route policy | — | Browser member's own team roles and authorized workspace IDs. |
 | `GET` | `/api/mobile/v1/account/teams` | Team discovery | Member device | Yes | Device member's own team roles and authorized workspace IDs. |
 | `GET` | `/api/teams/:teamId/directory` | Outside device scope | Legacy route policy | — | Active team member's browser session. |

@@ -155,7 +155,7 @@ const keptStatements = new WeakMap<Database.Database, Map<string, Database.State
  * answer, and rights are asked for every page anybody opens or changes. Compare a column with `(SELECT ?)`: with a
  * parameter beside it, SQLite would prepare the statement again for each value.
  */
-function kept<Params extends unknown[], Row>(db: DbLike, text: string) {
+export function kept<Params extends unknown[], Row>(db: DbLike, text: string) {
   // The same connection for the database and for a transaction in it. Drizzle keeps it out of its types.
   const { client } = (db as unknown as { session: { client: Database.Database } }).session;
   let statements = keptStatements.get(client);
@@ -545,6 +545,19 @@ const historyQuery = `
 /** The column by which a database's rows are read by those who have only a project of theirs. Null: it has none. */
 export const accessColumnOf = (db: DbLike, databaseId: string) =>
   kept<[string], string>(db, "SELECT property_id FROM access_columns WHERE database_id = ?").pluck().get(databaseId) ?? null;
+
+/**
+ * The line of the change record with which a row came to somebody whose past of it begins later (`historyStart` above 0): the
+ * first since then that has the column which gives access. What else it changed says what the row was before, which isn't
+ * theirs to know. A line before it can have the same moment.
+ */
+export function entranceOf(db: DbLike, rowId: string, databaseId: string, start: number): { line: number; column: string } | null {
+  const column = start > 0 ? accessColumnOf(db, databaseId) : null;
+  const line = column === null ? undefined : kept<[string, number, string], number>(db, entranceQuery).pluck().get(rowId, start, column);
+  return column === null || line === undefined ? null : { line: line as number, column };
+}
+const entranceQuery = `
+  SELECT id FROM row_changes WHERE row_id = ? AND at >= ? AND EXISTS (SELECT 1 FROM json_each(cells) WHERE key = ?) ORDER BY id LIMIT 1`;
 
 /** Live titles for a reader, with unreadable and missing targets omitted. */
 export function readablePageTitles(db: DbLike, userId: string, ids: Iterable<string>): Map<string, string> {

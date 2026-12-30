@@ -1,0 +1,80 @@
+import type { WatchInfo, WatchReason } from "@nibloft/shared";
+import { taskColumns } from "@nibloft/shared/task-columns";
+import { and, asc, eq } from "drizzle-orm";
+import { withoutTokenScope } from "./api-tokens.js";
+import { listProperties } from "./databases.js";
+import type { DbLike } from "./db/index.js";
+import { pages, pageWatches, users } from "./db/schema.js";
+import { knownTo } from "./narrowing.js";
+import { kept, pageRolesForReaders } from "./permissions.js";
+import { avatarUrl } from "./users.js";
+
+/**
+ * Who watches which page or row. A line says nothing about access: somebody can be assigned to an item they can't read yet, and
+ * somebody who lost access keeps their line for when they get it back. So whoever tells a watcher something, or shows who
+ * watches, asks for their role at that moment.
+ */
+
+const watchQuery = `
+  INSERT INTO page_watches (page_id, user_id, watching, reason, at)
+  SELECT p.id, u.id, 1, ?, ? FROM pages p JOIN users u ON u.id = ?
+   WHERE p.id = ? AND p.kind = 'row' AND p.template = 0 AND coalesce(json_extract(u.watch_prefs, '$.' || ?), 1) <> 0
+  ON CONFLICT DO NOTHING`;
+
+/**
+ * Has these people watch a row because of something they did, or that was done with them. Whoever watches already, or stopped,
+ * stays as they are, and so does everybody who doesn't want this reason. Plain pages are only watched by hand.
+ */
+export function watchByItself(db: DbLike, pageId: string, userIds: Iterable<string>, reason: Exclude<WatchReason, "manual">, at = Date.now()) {
+  const insert = kept<[string, number, string, string, string], never>(db, watchQuery);
+  for (const userId of userIds) insert.run(reason, at, userId, pageId, reason);
+}
+
+const watchersQuery = "SELECT user_id FROM page_watches WHERE page_id = ? AND watching = 1 ORDER BY user_id";
+/** The ids of those who watch, whoever may read the page. */
+export const watcherIds = (db: DbLike, pageId: string) => kept<[string], string>(db, watchersQuery).pluck().all(pageId) as string[];
+
+const watchesQuery = "SELECT 1 FROM page_watches WHERE page_id = ? AND user_id = ? AND watching = 1";
+export const isWatching = (db: DbLike, userId: string, pageId: string) => !!kept<[string, string], unknown>(db, watchesQuery).get(pageId, userId);
+
+export function setWatching(db: DbLike, userId: string, pageId: string, watching: boolean, at = new Date()) {
+  const values = { watching, reason: "manual" as const, at };
+  db.insert(pageWatches)
+    .values({ pageId, userId, ...values })
+    .onConflictDoUpdate({ target: [pageWatches.pageId, pageWatches.userId], set: values })
+    .run();
+}
+
+/** What the bell of a page shows somebody who may read it. */
+export function watchInfo(db: DbLike, userId: string, pageId: string): WatchInfo {
+  const own = db
+    .select({ watching: pageWatches.watching, reason: pageWatches.reason })
+    .from(pageWatches)
+    .where(and(eq(pageWatches.pageId, pageId), eq(pageWatches.userId, userId)))
+    .get();
+  const watchers = db
+    .select({ id: users.id, name: users.name, avatar: users.avatar })
+    .from(pageWatches)
+    .innerJoin(users, eq(users.id, pageWatches.userId))
+    .where(and(eq(pageWatches.pageId, pageId), eq(pageWatches.watching, true), eq(users.disabled, false)))
+    .orderBy(asc(users.name), asc(users.id))
+    .all();
+  const known = watchers.length ? knownTo(db, userId) : null;
+  const familiar = watchers.filter(({ id }) => !known || known.has(id));
+  // Theirs, not those of the token or plugin that asks.
+  const role = withoutTokenScope(() =>
+    pageRolesForReaders(
+      db,
+      familiar.map(({ id }) => id),
+      [pageId],
+    ),
+  );
+  const people = familiar.filter(({ id }) => role(id, pageId)).map(({ id, name, avatar }) => ({ id, name, avatarUrl: avatarUrl({ id, avatar }) }));
+  const row = db
+    .select({ databaseId: pages.parentId })
+    .from(pages)
+    .where(and(eq(pages.id, pageId), eq(pages.kind, "row")))
+    .get();
+  const changes = !!row?.databaseId && !!taskColumns({ properties: listProperties(db, row.databaseId) });
+  return { watching: own?.watching ?? false, reason: own?.reason ?? null, people, changes };
+}
