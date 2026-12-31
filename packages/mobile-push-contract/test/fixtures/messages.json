@@ -2,7 +2,7 @@
   "now": 1800000000,
   "messages": {
     "discovery": {
-      "contractVersion": 1,
+      "contractVersion": 2,
       "minContractVersion": 1
     },
     "nonceIssued": {

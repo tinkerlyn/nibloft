@@ -1,3 +1,5 @@
 "PUSH_REMINDER_DUE" = "Eine Erinnerung ist fällig";
 "PUSH_COMMENT_REPLY" = "Jemand hat dir geantwortet";
 "PUSH_MENTION" = "Du wurdest erwähnt";
+"PUSH_ASSIGNED" = "Dir wurde ein Eintrag zugewiesen";
+"PUSH_WATCHED" = "Etwas, das du beobachtest, hat sich geändert";

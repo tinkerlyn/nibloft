@@ -108,7 +108,10 @@ export const capabilityReceiptSchema = z.strictObject({ ...binding, capabilityId
 export const installationRevokeSchema = z.strictObject({ ...binding, nonce: nonceSchema });
 export const installationRevokedSchema = z.strictObject({ status: z.literal("revoked") });
 
-export const pushAlertKindSchema = z.enum(["reminder_due", "comment_reply", "mention"]);
+const firstKinds = ["reminder_due", "comment_reply", "mention"] as const;
+export const pushAlertKindSchema = z.enum([...firstKinds, "assigned", "watched"]);
+/** The kinds that a peer takes with which this version was negotiated. A relay of version 1 refuses the later ones. */
+export const pushKindsOf = (version: number): readonly PushAlertKind[] => (version < 2 ? firstKinds : pushAlertKindSchema.options);
 /** Server deadline for the relay to hand the alert to APNs. It never goes to Apple. */
 export const sendRequestSchema = z.strictObject({
   capabilityId: capabilityIdSchema,

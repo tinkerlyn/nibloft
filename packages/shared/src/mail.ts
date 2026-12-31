@@ -61,5 +61,19 @@ export type EmailPrefs = Record<AccountEmailKind, boolean>;
 export const EMAIL_DEFAULTS: EmailPrefs = { assigned: true, mentions: true, replies: true, watched: false, reminders: true };
 export const accountEmailInput = kinds(ACCOUNT_EMAIL_KINDS);
 
+/** The same kinds as push notifications, chosen for each iPad on which somebody switched them on (`/api/account/push`). */
+export const accountPushInput = accountEmailInput;
+export interface PushDevice {
+  /** Of its session, as in the list of devices. */
+  id: string;
+  name: string;
+  prefs: EmailPrefs;
+}
+export interface PushDevices {
+  devices: PushDevice[];
+  /** False: the push service of this server doesn't take the newer kinds yet, those about assigned items and about watching. */
+  complete: boolean;
+}
+
 export const forgotPasswordInput = z.object({ email: z.string().trim().email().max(320) });
 export const resetPasswordInput = z.object({ token: z.string().min(10).max(200), password: passwordSchema });

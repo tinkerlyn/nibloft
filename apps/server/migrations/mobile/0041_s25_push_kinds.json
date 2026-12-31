@@ -1,0 +1,7 @@
+{
+  "sha256": "d74eea74d5f22be20b457d2747ca3c1bf6f78bed38fffb0d9c9f0fdb1e8dfd71",
+  "dependsOn": [
+    "0013_s11_personal",
+    "0018_s13_push"
+  ]
+}

@@ -41,16 +41,21 @@ export type ReminderSource = {
 
 export function eventKey(event: PendingEvent): string {
   const d = event.destination;
-  if ("reminderId" in d) return "reminder_due:" + d.reminderId;
-  return "commentId" in d ? "comment:" + d.commentId : event.kind + ":" + d.mentionId;
+  const [name, id] = "commentId" in d ? ["comment", d.commentId] : [event.kind, "reminderId" in d ? d.reminderId : "noticeId" in d ? d.noticeId : d.mentionId];
+  // Shown once more, even if its first alert is remembered as shown.
+  return event.again ? `later:${id}:${event.occurredAt}` : `${name}:${id}`;
 }
+
+/** Only these are also alerts of the iPad's own, from the copy it keeps. */
+const isLocalReminder = (event: PendingEvent) => "reminderId" in event.destination && !event.again;
 
 export const alertId = (partition: string, key: string) => prefix + partition + ":" + key;
 export const presentationTarget = (partition: string, pageId: string) => partition + ":" + pageId;
 
 export async function removeAccountAlerts(center: AlertCenter, partition: string, installationId?: string, kinds?: readonly PushAlertKind[]) {
   const scope = alertId(partition, "");
-  const matches = (id: string) => id.startsWith(scope) && (!kinds || kinds.some((kind) => id.startsWith(alertId(partition, kind + ":"))));
+  const matches = (id: string) =>
+    id.startsWith(scope) && (!kinds || kinds.some((kind) => id.startsWith(scope + kind + ":") || (kind === "reminder_due" && id.startsWith(scope + "later:"))));
   const [pending, delivered] = await Promise.all([center.scheduled(), center.delivered()]);
   await Promise.all([
     center.removeScheduled(pending.filter(matches)),
@@ -179,7 +184,7 @@ export function matchesPushHandle(item: DeliveredNotification, installationId: s
 }
 
 async function rememberReminder(center: AlertCenter, account: DeliveryAccount, event: PendingEvent, now: number) {
-  if (!("reminderId" in event.destination)) return;
+  if (!("reminderId" in event.destination) || event.again) return;
   const { reminderId } = event.destination;
   const id = alertId(account.partition, eventKey(event));
   const expiresAt = now + historySeconds;
@@ -241,7 +246,7 @@ export function presentPending(
       const hasReceipt = receipts.some(({ presented }) => presented);
       const shown = matches.filter((item) => matchesPushHandle(item, account.installationId, handleSet));
       if (hasReceipt || shown.length || deliveredIds.has(id)) {
-        const isReminder = entries[0]!.kind === "reminder_due";
+        const isReminder = isLocalReminder(entries[0]!);
         const shownHandles = new Set(shown.flatMap((item) => handlesFor(item)));
         const presented = entries.filter(({ eventHandle }) => eventHandle && (options.receipts?.get(eventHandle)?.presented || shownHandles.has(eventHandle)));
         if (isReminder && deliveredIds.has(id) && !presented.length) presented.push(entries[0]!);

@@ -130,7 +130,7 @@ export function buildFixtures() {
   const send = { capabilityId, idempotencyKey, kind: "reminder_due" as const, expiresAt: now + 300 };
 
   const messages = {
-    discovery: { contractVersion: 1, minContractVersion: 1 },
+    discovery: { contractVersion: 2, minContractVersion: 1 },
     nonceIssued,
     prepare: { installationId },
     intent: { instanceHandle, installationId, instanceId, intentId, expiresAt: now + 600 },

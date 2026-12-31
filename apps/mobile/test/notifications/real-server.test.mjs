@@ -242,7 +242,7 @@ it("enrols two accounts, presents and resolves replies, mentions and reminders, 
     await clearPushTables(a.replica);
     expect(osAlerts.size).toBe(0);
     expect(scheduled.size).toBe(0);
-    expect(await a.store.read()).toEqual({ categories: [] });
+    expect(await a.store.read()).toEqual({ categories: [], defaults: 1 });
     expect(await a.replica.read("SELECT * FROM push_deliveries")).toEqual([]);
     expect(new Set(events.map(eventKey)).size).toBe(3);
     expect((await b.store.read()).status).toBe("active");

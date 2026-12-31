@@ -42,6 +42,8 @@ type Notifications = {
   removeScheduled(ids: string[]): Promise<void>;
   removeDelivered(ids: string[]): Promise<void>;
   setSuppressed(targets: string[]): Promise<void>;
+  /** The number on the app's icon. 0 takes it away. */
+  setBadge(count: number): Promise<void>;
   ensureKey(slot: string): Promise<string>;
   readKey(slot: string): Promise<string | null>;
   deleteKey(slot: string): Promise<void>;

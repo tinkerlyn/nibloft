@@ -683,6 +683,8 @@ export const aside: Record<string, string[]> = {
     "GET /.well-known/openid-configuration",
     "GET /api/account-space",
     "GET, PUT /api/account/email",
+    "GET /api/account/push",
+    "PUT /api/account/push/:id",
     "GET, PUT /api/account/watching",
     "GET /api/auth/2fa",
     "POST /api/auth/2fa/disable",

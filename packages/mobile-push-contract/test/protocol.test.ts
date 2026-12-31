@@ -50,6 +50,8 @@ import {
   parsePushBody,
   pickPendingNotification,
   PUSH_RATE_LIMITS,
+  pushAlertKindSchema,
+  pushKindsOf,
   pushRetryAfter,
   rateRetryAfter,
   pushSigningBytes,
@@ -187,13 +189,17 @@ describe("wire formats", () => {
   });
 
   it("selects the highest common version and detects incompatible peers", () => {
-    expect(negotiatePushContract(messages.discovery)).toEqual({ state: "compatible", version: 1 });
+    expect(negotiatePushContract(messages.discovery)).toEqual({ state: "compatible", version: 2 });
+    // A relay from before version 2, and a server from before it: both go on with version 1.
+    const first = { contractVersion: 1, minContractVersion: 1 };
+    expect(negotiatePushContract(first)).toEqual({ state: "compatible", version: 1 });
+    expect(negotiatePushContract(messages.discovery, first)).toEqual({ state: "compatible", version: 1 });
     expect(negotiatePushContract({ contractVersion: 4, minContractVersion: 2 }, { contractVersion: 3, minContractVersion: 1 })).toEqual({
       state: "compatible",
       version: 3,
     });
-    expect(negotiatePushContract({ contractVersion: 3, minContractVersion: 2 })).toEqual({ state: "update_caller" });
-    expect(negotiatePushContract(messages.discovery, { contractVersion: 3, minContractVersion: 2 })).toEqual({ state: "update_peer" });
+    expect(negotiatePushContract({ contractVersion: 4, minContractVersion: 3 })).toEqual({ state: "update_caller" });
+    expect(negotiatePushContract(messages.discovery, { contractVersion: 4, minContractVersion: 3 })).toEqual({ state: "update_peer" });
     expect(negotiatePushContract({ contractVersion: 1, minContractVersion: 2 })).toEqual({ state: "malformed" });
   });
 });
@@ -797,6 +803,13 @@ describe("strict bodies and headers", () => {
   });
 });
 
+it("asks a peer of version 1 only for the kinds it knows, and signs the messages of both versions alike", () => {
+  expect(pushKindsOf(1)).toEqual(["reminder_due", "comment_reply", "mention"]);
+  expect(pushKindsOf(2)).toEqual(pushAlertKindSchema.options);
+  const signed = pushSigningBytes({ action: "send", body: { ...messages.send, instanceHandle: messages.intent.instanceHandle, kind: "assigned" } });
+  expect(Buffer.from(signed).toString("latin1")).toContain("nibloft-push/1/send");
+});
+
 describe("APNs", () => {
   const collapseId = ed25519.collapseId.collapseId;
   const eventHandle = fixtures.sendResponses[0].eventHandle!;
@@ -806,6 +819,8 @@ describe("APNs", () => {
     ["reminder_due", "PUSH_REMINDER_DUE", "10"],
     ["comment_reply", "PUSH_COMMENT_REPLY", "5"],
     ["mention", "PUSH_MENTION", "5"],
+    ["assigned", "PUSH_ASSIGNED", "5"],
+    ["watched", "PUSH_WATCHED", "5"],
   ] as const)("builds the fixed %s alert from relay-made values", (kind, localizationKey, priority) => {
     const output = buildApnsAlert(kind, { eventHandle, collapseId, acceptedAt: now }, target);
     expect(output).toEqual({

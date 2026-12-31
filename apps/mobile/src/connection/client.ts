@@ -764,7 +764,8 @@ export class ConnectionClient {
         }
         const result = await this.request<WireResponse>(
           account,
-          `${mobileApiPrefix}/push${path}`,
+          // Asks for the kinds of version 2 and what belongs to them. A server from before them answers as it did.
+          `${mobileApiPrefix}/push${path}${/^\/(?:registration|pending|resolve)$/.test(path) ? "?v=2" : ""}`,
           {
             method,
             pushWire: { body, signature },

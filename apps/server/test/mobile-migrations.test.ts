@@ -23,6 +23,7 @@ const deletionReasonSlot = "0019_a03a_tombstone_reason";
 const revocationLookupSlot = "0020_s02d_revocation_lookup";
 const timerSlot = "0025_s14_timer_personal";
 const sharingReceiptsSlot = "0026_s15_sharing_receipts";
+const pushKindsSlot = "0041_s25_push_kinds";
 const spaceAdminSlot = "0029_s16_space_admin";
 let dir: string;
 let sqlite: Database.Database;
@@ -139,6 +140,42 @@ it("adds the sharing quota index to a main database while preserving the origina
       .prepare("EXPLAIN QUERY PLAN SELECT count(*), min(issued_at) FROM mobile_command_receipts WHERE user_id = 'owner' AND command_id GLOB 'sharing:*'")
       .all(),
   ).toEqual([expect.objectContaining({ detail: expect.stringContaining("mobile_command_receipts_sharing_quota") })]);
+});
+
+it("carries what waits to be pushed over to the outbox with more kinds", () => {
+  migrate(drizzle(sqlite), { migrationsFolder: migrations });
+  fs.cpSync(mobileDir, dir, { recursive: true, filter: (source) => !path.basename(source).startsWith(pushKindsSlot) });
+  writeJournal(...readMobileMigrationJournal(dir).filter((tag) => tag !== pushKindsSlot));
+  migrateMobile(sqlite, dir, { strict: true });
+  sqlite.exec(`
+    INSERT INTO users (id, name, email, password_hash) VALUES ('owner', 'Owner', 'owner@example.test', 'fixture');
+    INSERT INTO mobile_push_installations (installation_id, user_id, binding, state, categories) VALUES ('install', 'owner', 'binding', 'stale', 7);
+    INSERT INTO mobile_push_events (id, installation_id, user_id, source_id, source_version, kind, is_page_mention, created_at, expires_at, retry_at, event_handle) VALUES
+      (3, 'install', 'owner', 'r', 5, 'reminder_due', 0, 1, 301, 1, NULL),
+      (4, 'install', 'owner', 'c', 0, 'mention', 0, 1, 301, NULL, 'handle'),
+      (9, 'install', 'owner', 'p', 0, 'mention', 1, 1, 301, 1, NULL),
+      (20, 'install', 'owner', 'gone', 0, 'mention', 1, 1, 301, NULL, NULL);
+    DELETE FROM mobile_push_events WHERE id = 20;
+  `);
+  const counts = () => sqlite.prepare("SELECT * FROM mobile_push_lane_counts ORDER BY lane").all();
+  const before = counts();
+  migrateMobile(sqlite, mobileDir, { strict: true });
+  expect(sqlite.prepare("SELECT id, source, source_id, kind, again, retry_at, event_handle FROM mobile_push_events ORDER BY id").raw().all()).toEqual([
+    [3, "reminder", "r", "reminder_due", 0, 1, null],
+    [4, "comment", "c", "mention", 0, null, "handle"],
+    [9, "page_mention", "p", "mention", 0, 1, null],
+  ]);
+  expect(counts()).toEqual(before);
+  expect(sqlite.prepare("SELECT categories FROM mobile_push_installations").pluck().get()).toBe(7);
+  // The numbers go on from there, and what is taken away is counted.
+  sqlite.exec(`INSERT INTO mobile_push_events (installation_id, user_id, source, source_id, source_version, kind, created_at, expires_at, retry_at)
+    VALUES ('install', 'owner', 'notice', 'n', 0, 'assigned', 2, 302, 2)`);
+  expect(sqlite.prepare("SELECT max(id) FROM mobile_push_events").pluck().get()).toBe(21);
+  sqlite.exec("DELETE FROM mobile_push_events");
+  expect(counts()).toEqual([
+    { lane: 0, unsent: 0, settled: 0 },
+    { lane: 1, unsent: 0, settled: 0 },
+  ]);
 });
 
 it("keeps an existing instance closed after the last restored account is removed", () => {

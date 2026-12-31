@@ -2,36 +2,57 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ListFilter } from "lucide-react";
 import { Link } from "react-router-dom";
-import { ACCOUNT_EMAIL_KINDS, AUTOMATIC_WATCHING, t, type EmailPrefs, type WatchedView, type WatchPrefs } from "@nibloft/shared";
+import {
+  ACCOUNT_EMAIL_KINDS,
+  AUTOMATIC_WATCHING,
+  t,
+  type AccountEmailKind,
+  type EmailPrefs,
+  type PushDevices,
+  type WatchedView,
+  type WatchPrefs,
+} from "@nibloft/shared";
 import { toastError } from "../components/Toasts";
 import { Button, ErrorText } from "../components/ui";
 import { api } from "../lib/api";
 import { watchedViewsKey, watchView } from "./queries";
 
-/** My account › Notifications: what one watches by itself, and what comes by e-mail. */
+/** My account › Notifications: what one watches by itself, what comes by e-mail, and what comes to one's iPads. */
 
 export const emailPrefsKey = ["email-prefs"] as const;
 export const watchPrefsKey = ["watch-prefs"] as const;
+export const pushDevicesKey = ["push-devices"] as const;
 
 type Prefs<K extends string> = Record<K, boolean>;
+
+interface SavedPrefs<K extends string> {
+  prefs: Prefs<K>;
+}
+
+/** Only the switch that was saved: another one may be on its way. */
+function useStorePrefs<K extends string>(queryKey: readonly string[]) {
+  const qc = useQueryClient();
+  return (kind: K, { prefs }: SavedPrefs<K>) =>
+    qc.setQueryData<SavedPrefs<K>>(queryKey, (old) => ({ ...old, prefs: { ...(old?.prefs ?? prefs), [kind]: prefs[kind] } }));
+}
 
 /** Switches that are saved one by one. */
 function Switches<K extends string>({
   url,
-  queryKey,
+  store,
   prefs,
   kinds,
   label,
   help,
 }: {
   url: string;
-  queryKey: readonly string[];
+  /** Keeps what the server says it stored. */
+  store: (kind: K, saved: SavedPrefs<K>) => void;
   prefs: Prefs<K>;
   kinds: readonly K[];
   label: (kind: K) => string;
   help: string;
 }) {
-  const qc = useQueryClient();
   const [error, setError] = useState<unknown>(null);
   // Shown at once, and until the server has said what it stored.
   const [chosen, setChosen] = useState<Partial<Prefs<K>>>({});
@@ -39,8 +60,7 @@ function Switches<K extends string>({
     setError(null);
     setChosen((old) => ({ ...old, [kind]: on }));
     try {
-      const saved = await api<{ prefs: Prefs<K> }>(url, { method: "PUT", body: { [kind]: on } });
-      qc.setQueryData<{ prefs: Prefs<K> }>(queryKey, (old) => ({ ...old, prefs: { ...(old?.prefs ?? saved.prefs), [kind]: saved.prefs[kind] } }));
+      store(kind, await api<SavedPrefs<K>>(url, { method: "PUT", body: { [kind]: on } }));
     } catch (err) {
       setError(err);
     }
@@ -70,13 +90,14 @@ function Switches<K extends string>({
 
 export function WatchSettings() {
   const url = "/account/watching";
+  const store = useStorePrefs<keyof WatchPrefs>(watchPrefsKey);
   const { data, error } = useQuery({ queryKey: watchPrefsKey, queryFn: () => api<{ prefs: WatchPrefs }>(url) });
   if (!data) return <ErrorText error={error} />;
   return (
     <>
       <Switches
         url={url}
-        queryKey={watchPrefsKey}
+        store={store}
         prefs={data.prefs}
         kinds={AUTOMATIC_WATCHING}
         label={(reason) => t(`watch.auto.${reason}`)}
@@ -127,17 +148,51 @@ export function WatchedViews() {
 /** Which e-mails somebody gets, once administrators set e-mail up. */
 export function EmailSettings() {
   const url = "/account/email";
+  const store = useStorePrefs<AccountEmailKind>(emailPrefsKey);
   const { data, error } = useQuery({ queryKey: emailPrefsKey, queryFn: () => api<{ enabled: boolean; prefs: EmailPrefs }>(url) });
   if (!data) return <ErrorText error={error} />;
   if (!data.enabled) return <p className="text-sm text-neutral-500">{t("account.emailsOff")}</p>;
   return (
     <Switches
       url={url}
-      queryKey={emailPrefsKey}
+      store={store}
       prefs={data.prefs}
       kinds={ACCOUNT_EMAIL_KINDS}
       label={(kind) => t(`account.email_${kind}`)}
       help={t("account.emailsHelp")}
     />
+  );
+}
+
+/** Which push notifications come to each iPad on which they are switched on. Its own settings show the same choice. */
+export function PushSettings() {
+  const qc = useQueryClient();
+  const url = "/account/push";
+  const { data, error } = useQuery({ queryKey: pushDevicesKey, queryFn: () => api<PushDevices>(url) });
+  if (!data) return <ErrorText error={error} />;
+  const { devices, complete } = data;
+  if (!devices.length) return <p className="text-sm text-neutral-600 dark:text-neutral-400">{t("account.pushesNone")}</p>;
+  const store = (id: string, kind: AccountEmailKind, { prefs }: SavedPrefs<AccountEmailKind>) =>
+    qc.setQueryData<PushDevices>(
+      pushDevicesKey,
+      (old) => old && { ...old, devices: old.devices.map((one) => (one.id === id ? { ...one, prefs: { ...one.prefs, [kind]: prefs[kind] } } : one)) },
+    );
+  return (
+    <div className="grid gap-5">
+      {devices.map(({ id, name, prefs }) => (
+        <Switches
+          key={id}
+          url={`${url}/${id}`}
+          store={(kind, saved) => store(id, kind, saved)}
+          prefs={prefs}
+          kinds={ACCOUNT_EMAIL_KINDS}
+          label={(kind) => t(`account.email_${kind}`)}
+          help={t("account.pushesHelp", { name })}
+        />
+      ))}
+      {!complete && devices.some(({ prefs }) => prefs.assigned || prefs.watched) && (
+        <p className="text-xs text-neutral-500 dark:text-neutral-400">{t("account.pushesLater")}</p>
+      )}
+    </div>
   );
 }

@@ -82,7 +82,7 @@ final class NotificationCallbacks: NSObject, UNUserNotificationCenterDelegate {
           aps["thread-id"] as? String == installation,
           installation.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil,
           handle.range(of: "^[A-Za-z0-9_-]{32}$", options: .regularExpression) != nil else { return false }
-    return ["PUSH_REMINDER_DUE", "PUSH_COMMENT_REPLY", "PUSH_MENTION"].contains(key)
+    return ["PUSH_REMINDER_DUE", "PUSH_COMMENT_REPLY", "PUSH_MENTION", "PUSH_ASSIGNED", "PUSH_WATCHED"].contains(key)
   }
 
   func drain() -> [[String: String]] {
@@ -157,6 +157,8 @@ final class NotificationCallbacks: NSObject, UNUserNotificationCenterDelegate {
       guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
       let request = response.notification.request
       if request.trigger is UNPushNotificationTrigger, let payload = self.payload(request.content.userInfo) {
+        // iPadOS has taken it away, so nothing else says that it was shown: the app would show the same one again.
+        self.remember(self.handles(request))
         self.enqueue(["kind": "tapRemote", "payload": payload])
       } else if request.identifier.hasPrefix(Self.prefix) {
         var event = ["kind": "tapLocal", "id": request.identifier]

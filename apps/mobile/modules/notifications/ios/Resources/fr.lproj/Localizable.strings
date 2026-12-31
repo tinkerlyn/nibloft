@@ -1,3 +1,5 @@
 "PUSH_REMINDER_DUE" = "Vous avez un rappel maintenant";
 "PUSH_COMMENT_REPLY" = "Quelqu’un vous a répondu";
 "PUSH_MENTION" = "Quelqu’un vous a mentionné";
+"PUSH_ASSIGNED" = "Un élément vous a été attribué";
+"PUSH_WATCHED" = "Quelque chose que vous suivez a changé";

@@ -53,6 +53,14 @@ export type PushStatus =
 
 export type PushState = {
   categories: PushAlertKind[];
+  /** Those the server had when this iPad last asked. What differs from it was chosen since, here or in the browser. */
+  known?: PushAlertKind[];
+  /** The kinds that were on when notifications were switched off as a whole. */
+  before?: PushAlertKind[];
+  /** The kinds that this server doesn't send to this iPad yet: it or its relay is older. */
+  notYet?: PushAlertKind[];
+  /** 1: a choice made before there were pushes about assigned items has got them. */
+  defaults?: 1;
   installationId?: string;
   sender?: string;
   sessionId?: string;

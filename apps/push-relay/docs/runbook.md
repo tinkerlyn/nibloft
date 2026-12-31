@@ -37,6 +37,17 @@ Only `GET /v1/nonce` is cached at the edge. The relay supplies the end of the cu
 
 [Configuration and operator endpoints](configuration.md)
 
+## Install a new version
+
+A new version keeps serving servers and apps from before it, so the relay can go first. The configuration, the secrets and the database stay as they are.
+
+1. Note what public `GET /discovery` answers now, and keep the current image under its own tag to go back to.
+2. Build the new [relay image](../Dockerfile) from the repository root and replace the container, for example with `docker compose up -d relay`. The relay drains outstanding work before it exits. Alerts that arrive meanwhile are sent again by the servers within their five minutes.
+3. Check public `GET /health` and `GET /discovery` over TLS. A relay that takes pushes about assignments and watched items answers `{"minContractVersion":1,"contractVersion":2}`. Check the authenticated operator `GET /health` too.
+4. Servers read `/discovery` before they send and find the new kinds by themselves, within a minute or so. Nothing is switched on at the servers.
+
+To go back, start the old image with the same database. Servers find version 1 again and send the first three kinds only.
+
 ## APNs key rotation and blocked routes
 
 1. Create a replacement scoped key in the Apple developer account and stage it in the operator secret store. Keep the existing key available until the replacement is verified. Stage the new `keyId` and `keyPath` for the one route. Use an atomic config update and a supervisor that restarts on a clean exit.

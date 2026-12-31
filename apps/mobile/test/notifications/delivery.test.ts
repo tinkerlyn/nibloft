@@ -271,6 +271,8 @@ it.each(LOCALES)("matches shared %s alert copy to the iPadOS fallback resources"
   expect(resource).toContain(`"PUSH_REMINDER_DUE" = "${tIn(locale, "mobilePush.reminderAlert")}";`);
   expect(resource).toContain(`"PUSH_COMMENT_REPLY" = "${tIn(locale, "mobilePush.replyAlert")}";`);
   expect(resource).toContain(`"PUSH_MENTION" = "${tIn(locale, "mobilePush.mentionAlert")}";`);
+  expect(resource).toContain(`"PUSH_ASSIGNED" = "${tIn(locale, "mobilePush.assignedAlert")}";`);
+  expect(resource).toContain(`"PUSH_WATCHED" = "${tIn(locale, "mobilePush.watchedAlert")}";`);
 });
 
 it("rechecks authorization and clock after reading local alert copy", async () => {
@@ -347,4 +349,44 @@ it("rechecks a profile that loses access during reminder removal", async () => {
   const reminders = [{ reminderId: "future", pageId: "page", dueAt: now + 10 }];
   await scheduleReminders(device, [{ partition: "partition", reminders, copy: { title: "Reminder", body: "Open the app" }, live }], now);
   expect(device.schedule).not.toHaveBeenCalled();
+});
+
+it("reads notices about items, and what came back from later, with the database the item is in", () => {
+  const read = (event: object) => readPending(JSON.stringify({ events: [{ eventHandle: null, occurredAt: now, ...event }] }));
+  const row = { pageId: "row", databaseId: "tasks" };
+  const good = [
+    { kind: "assigned", destination: { ...row, noticeId: "n" } },
+    { kind: "watched", destination: { ...row, noticeId: "n", threadId: "t" } },
+    { kind: "mention", destination: { ...row, threadId: "t", commentId: "c" } },
+    { kind: "reminder_due", again: true, destination: { ...row, noticeId: "n" } },
+    { kind: "reminder_due", again: true, destination: { pageId: "page", mentionId: "m" } },
+  ];
+  for (const event of good) expect(read(event)).toEqual([{ eventHandle: null, occurredAt: now, ...event }]);
+  const bad = [
+    { kind: "reminder_due", destination: { ...row, noticeId: "n" } },
+    { kind: "assigned", again: true, destination: { ...row, noticeId: "n" } },
+    { kind: "assigned", destination: row },
+    { kind: "assigned", destination: { ...row, noticeId: "n", mentionId: "m" } },
+    { kind: "assigned", destination: { ...row, databaseId: "../x", noticeId: "n" } },
+    { kind: "assigned", destination: { ...row, noticeId: "n", title: "Secret" } },
+  ];
+  for (const event of bad) expect(read(event)).toBeUndefined();
+});
+
+it("alerts once more for what came back, though its first alert was shown, and not twice", async () => {
+  const { device, posted } = center();
+  const a = { ...account(), categories: ["reminder_due", "assigned"] as const };
+  const notice: PendingEvent = { eventHandle: null, kind: "assigned", occurredAt: now, destination: { pageId: "row", databaseId: "tasks", noticeId: "n" } };
+  expect(await presentPending(device, a, [notice], now)).toBe(true);
+  posted.clear();
+  expect(await presentPending(device, a, [notice], now + 1)).toBe(false);
+  const back: PendingEvent = { ...notice, kind: "reminder_due", again: true, occurredAt: now + 60 };
+  expect(await presentPending(device, a, [back], now + 60)).toBe(true);
+  posted.clear();
+  expect(await presentPending(device, a, [back], now + 61)).toBe(false);
+  expect(await presentPending(device, a, [reminder], now)).toBe(true);
+  posted.clear();
+  expect(await presentPending(device, a, [{ ...reminder, eventHandle: null, again: true, occurredAt: now + 60 }], now + 60)).toBe(true);
+  await removeAccountAlerts(device, "partition", undefined, ["reminder_due"]);
+  expect([...posted.keys()]).toEqual([]);
 });

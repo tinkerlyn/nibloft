@@ -46,16 +46,28 @@ export const noticeMailHandler = (db: Db, mailer: Mailer): EventHandler<GivenNot
         const title = importedSentence(locale, items.actorName, items.count);
         return prefs.assigned ? { title, body: "", url: "/reminders" } : null;
       }
-      const [group] = readGiven(db, userId, locale, [items ? items.one! : (decision as { noticeId: string }).noticeId]);
-      const watched = (views: string[]) => new Set(watchedAmong(db, userId, views));
-      const wanted = group && without(group.notices[0]!, prefs, isWatching(db, userId, group.pageId), watched);
-      return wanted ? noticeMail(group, wanted, locale, dateOrder) : null;
+      const told = noticeFor(db, userId, locale, items ? items.one! : (decision as { noticeId: string }).noticeId, prefs);
+      return told ? noticeMail(told.group, told.notice, locale, dateOrder) : null;
     });
   },
 });
 
+type Wanted = { assigned: boolean; watched: boolean };
+
+/**
+ * A notice as this person may know of it now, with what they want to be told of outside the inbox: for e-mail and for pushes.
+ * Null: nothing. `wanted` null: all of it, for one that they put off themselves. `done`: also if it is done.
+ */
+export function noticeFor(db: Db, userId: string, locale: Locale, noticeId: string, wanted: Wanted | null, options?: { done: boolean }) {
+  const [group] = readGiven(db, userId, locale, [noticeId], options);
+  if (!group) return null;
+  const [whole] = group.notices as [Notice];
+  const notice = wanted ? without(whole, wanted, isWatching(db, userId, group.pageId), (views) => new Set(watchedAmong(db, userId, views))) : whole;
+  return notice && { group, notice };
+}
+
 /** Of the items that an import gave somebody one by one, those that are still theirs to know of. */
-async function itemsOf(db: Db, userId: string, batch: string) {
+export async function itemsOf(db: Db, userId: string, batch: string) {
   const ids = db
     .all<{ id: string }>(sql`SELECT id FROM notifications WHERE user_id = ${userId} AND delivered_at IS NOT NULL AND content ->> '$.batch' = ${batch}`)
     .map(({ id }) => id);
@@ -73,11 +85,11 @@ async function itemsOf(db: Db, userId: string, batch: string) {
   return found;
 }
 
-/** What is left of a notice for somebody who wants only one of its kinds by e-mail. Null: nothing. */
-function without(notice: Notice, prefs: { assigned: boolean; watched: boolean }, watching: boolean, watched: (views: string[]) => Set<string>): Notice | null {
+/** What is left of a notice for somebody who wants only one of its kinds. Null: nothing. */
+function without(notice: Notice, prefs: Wanted, watching: boolean, watched: (views: string[]) => Set<string>): Notice | null {
   if (notice.kind === "assigned" && prefs.assigned) return notice;
   if (!prefs.watched) return null;
-  // Of their own comment, but on a page like any other: whoever stopped watching it wants no e-mail from there.
+  // Of their own comment, but on a page like any other: whoever stopped watching it wants no e-mail and no push from there.
   if (notice.kind === "reaction") return watching ? notice : null;
   const still = watched((notice.views ?? []).map(({ id }) => id));
   const views = notice.views?.filter(({ id }) => still.has(id));

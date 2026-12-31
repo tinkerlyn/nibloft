@@ -98,6 +98,9 @@ public final class NibloftNotificationsModule: Module {
     AsyncFunction("removeDelivered") { (ids: [String]) in center.removeDeliveredNotifications(withIdentifiers: ids) }
     AsyncFunction("setSuppressed") { (targets: [String]) in callbacks.suppressed = Set(targets) }.runOnQueue(.main)
 
+    // Without the permission for it this changes nothing.
+    AsyncFunction("setBadge") { (count: Int) async throws in try await center.setBadgeCount(max(0, count)) }
+
     AsyncFunction("ensureKey") { (slot: String) in try keys.ensure(slot) }
     AsyncFunction("readKey") { (slot: String) in try keys.load(slot)?.publicKey.rawRepresentation.pushBase64URL }
     AsyncFunction("deleteKey") { (slot: String) in try keys.remove(slot) }
