@@ -1,4 +1,5 @@
 import {
+  atLeast,
   BLOCKED_FILTER_ID,
   categoryGroupKey,
   GROUP_SETTINGS,
@@ -41,12 +42,14 @@ import {
   rowClocks,
   storedInputs,
   toRow,
+  withProjects,
   type CanRead,
 } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { computingOutside } from "./formula-turns.js";
 import { HttpError, notFound } from "./http.js";
 import { onlyKeys } from "./item-keys.js";
+import { cellLimits } from "./row-rights.js";
 import { forColumns, knownTo, namedTargets, narrowedTo, withoutFormulas } from "./narrowing.js";
 import { getPageMeta } from "./pages.js";
 import type { ShownView } from "./presentations.js";
@@ -276,11 +279,12 @@ export function loadPart(part: ReadPart, place: PartPlace = {}) {
   const rollupTargets = forColumns(properties, targets);
   for (const row of rows) withRole(row, access.rows.get(row.id)!);
   const people = collectPeople(db, properties, rows, rollupTargets);
-  const told = viewsTold(part, place);
-  const views = told.length ? told.map((view) => cutView(part, view, { people, related, rollupTargets })) : [plainView(part, place)];
+  const viewsOfPlace = viewsTold(part, place);
+  const views = viewsOfPlace.length ? viewsOfPlace.map((view) => cutView(part, view, { people, related, rollupTargets })) : [plainView(part, place)];
   if (views.some((view) => view.type === "gallery")) addImagePreviews(db, rows);
   Object.assign(related, namedInFilters(db, properties, views, canRead, related, place.page, optionConditions(properties)));
-  const templates = listRowTemplates(db, page.id).filter(({ id }) => access.rows.has(id));
+  const told = listRowTemplates(db, page.id).filter(({ id }) => access.rows.has(id));
+  const templates = access.createIn.size && part.scope ? withProjects(db, told, part.scope) : told;
   const data: DatabaseData = {
     id: page.id,
     title: page.title,
@@ -288,6 +292,8 @@ export function loadPart(part: ReadPart, place: PartPlace = {}) {
     role: "viewer",
     partial: true,
     createIn: [...access.createIn],
+    ...(access.createIn.size && part.scope && { accessPropertyId: part.scope }),
+    ...(rows.some(({ role }) => role && atLeast(role, "editor")) && cellLimits(db, part.userId, page.id, properties)),
     locked: page.locked,
     properties,
     views,

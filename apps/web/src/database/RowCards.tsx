@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowDownUp, Plus } from "lucide-react";
-import { canMoveBetweenGroups, categoryOfGroup, moveInputs, newRowValues, t, type RowGroup, type DatabaseData, type DatabaseProperty, type DatabaseRow, type DatabaseViewInfo, type ViewColumn, type ViewContext } from "@nibloft/shared";
+import { canMoveBetweenGroups, categoryOfGroup, moveInputs, newRowValues, t, type RowGroup, type DatabaseData, type DatabaseProperty, type DatabaseRow, type DatabaseViewInfo, type NewRowValues, type ViewColumn, type ViewContext } from "@nibloft/shared";
 import { MoveCard } from "../components/LateDialogs";
 import { ReadOnlyCell } from "./Cell";
 import { mayChange } from "./rowRights";
@@ -52,9 +52,9 @@ export function RowCards({
   const byCategory = !!groupProp && !!groups?.some((g) => categoryOfGroup(groupProp, g.key));
   const shown = columns.filter((c) => c.prop.type !== "title" && (c.prop.id !== groupProp?.id || byCategory));
 
-  async function addRow(group?: { prop: DatabaseProperty; key: string }) {
+  async function addRow(values: NewRowValues) {
     try {
-      const { row } = await actions!.addRow.mutateAsync(newRowValues(ctx, view?.config ?? {}, group));
+      const { row } = await actions!.addRow.mutateAsync(values);
       navigate(rowHref(row));
     } catch (e) {
       toastError(e);
@@ -69,7 +69,7 @@ export function RowCards({
   const regroup = (row: DatabaseRow, from: string, to: string) =>
     actions?.updateCell.mutate({ rowId: row.id, values: moveInputs(data.properties, row, [{ prop: groupProp!, from, to }]) });
 
-  const moves = (row: DatabaseRow, group: RowGroup | null) => (canOrder && (group?.rows ?? rows).length > 1) || (canRegroup && mayChange(data, row));
+  const moves = (row: DatabaseRow, group: RowGroup | null) => ((canOrder && (group?.rows ?? rows).length > 1) || canRegroup) && mayChange(data, row);
   const card = (row: DatabaseRow, group: RowGroup | null) => (
     <div key={row.id} role="listitem">
       <article
@@ -115,14 +115,14 @@ export function RowCards({
 
   const newButton = (group?: { prop: DatabaseProperty; key: string }) => (
     <NewRowControl
-      databaseId={data.id}
+      data={data}
       prefill={() => newRowValues(ctx, view?.config ?? {}, group)}
+      add={(values) => void addRow(values)}
       onCreated={(id) => navigate(`/page/${id}`)}
       className="inline-flex items-center [&>button:first-child]:w-auto"
       primary={
         <button
           data-print-hide
-          onClick={() => void addRow(group)}
           disabled={actions?.addRow.isPending}
           className="flex w-full items-center gap-1.5 rounded-lg px-2 py-2 text-neutral-500 active:bg-neutral-100 dark:active:bg-neutral-800"
         >

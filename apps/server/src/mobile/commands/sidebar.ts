@@ -91,6 +91,7 @@ export async function prepareSidebarCommand(
       finish({ type: "page.restore" });
     } else if (command.type === "row.duplicate") {
       await duplicateRow(db, collab, config.dataDir, change, actor.userId, command.payload.databaseId, id, {
+        whole: true,
         rootId: command.payload.copyId,
         commitCopy: (write, effects) => finish({ type: "row.duplicate", write, ...effects }),
       });

@@ -6,7 +6,6 @@ import { Link, useNavigate } from "react-router-dom";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarPlus, Rss, Settings2, Trash2 } from "lucide-react";
 import {
-  atLeast,
   calendarDateProp,
   calendarSources,
   daysBetween,
@@ -18,9 +17,10 @@ import {
   type DatabaseData,
   type DatabaseRow,
   type DateValue,
+  type NewRowValues,
   type OptionColor,
 } from "@nibloft/shared";
-import { mayChange } from "./rowRights";
+import { mayChange, mayMakeRows, placed } from "./rowRights";
 import { api } from "../lib/api";
 import { busyRetry, isLost, pollingAfter } from "../lib/busy-read";
 import { useModuleOn } from "../lib/modules";
@@ -104,21 +104,23 @@ export function CalendarBlockView({ node, updateAttributes, editor, extension }:
     return map;
   })();
 
-  // Databases where the reader can add a dated row.
-  const writable = loaded.filter(({ source, data }) => atLeast(data.role, "editor") && calendarDateProp(data.properties, source.propertyId)?.type === "date");
+  // Databases where the reader can add a dated row. Among several, one where they would have to choose a project isn't offered.
+  const datable = loaded.filter(({ source, data }) => mayMakeRows(data) && calendarDateProp(data.properties, source.propertyId)?.type === "date");
+  const writable = datable.length > 1 ? datable.filter(({ data }) => placed(data, {}) !== "ask") : datable;
   const typed = useTypedCreation(!token && writable.length > 1);
   const [adding, setAdding] = useState<{ day: string; anchor: HTMLElement } | null>(null);
   const prefill = ({ source, data }: Loaded, day: string) => {
     const prop = calendarDateProp(data.properties, source.propertyId)!;
-    return { values: { [prop.id]: { start: day, end: null } }, links: {} };
+    const row: NewRowValues = { values: { [prop.id]: { start: day, end: null } }, links: {} };
+    const theirs = placed(data, row);
+    return theirs && theirs !== "ask" ? theirs : row;
   };
   const openRow = (id: string) => navigate(`/page/${id}`);
-  const addRow = async (target: Loaded, day: string) => {
-    const { data } = target;
+  const addRow = async ({ data }: Loaded, { values }: NewRowValues) => {
     setAdding(null);
     const { row } = await api<{ row: DatabaseRow }>(`/databases/${data.id}/rows`, {
       method: "POST",
-      body: { values: prefill(target, day).values },
+      body: { values },
     });
     await qc.invalidateQueries({ queryKey: dbKey(data.id) });
     openRow(row.id);
@@ -187,14 +189,15 @@ export function CalendarBlockView({ node, updateAttributes, editor, extension }:
           onMode={setMode}
           entries={entries}
           onMove={token ? undefined : onMove}
-          onAdd={writable.length ? (day, anchor) => (writable.length === 1 ? addRow(writable[0]!, day) : setAdding({ day, anchor })) : undefined}
+          onAdd={writable.length ? (day, anchor) => (writable.length === 1 ? addRow(writable[0]!, prefill(writable[0]!, day)) : setAdding({ day, anchor })) : undefined}
           wrapAdd={
             writable.length === 1
               ? (day, primary) => (
                   <NewRowControl
-                    databaseId={writable[0]!.data.id}
+                    data={writable[0]!.data}
                     primary={primary}
                     prefill={() => prefill(writable[0]!, day)}
+                    add={(row) => void addRow(writable[0]!, row)}
                     onCreated={openRow}
                     toggleClassName={calendarTypeButton}
                   />
@@ -234,7 +237,7 @@ export function CalendarBlockView({ node, updateAttributes, editor, extension }:
               primary={
                 <button
                   className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
-                  onClick={() => addRow(w, adding.day)}
+                  onClick={() => addRow(w, prefill(w, adding.day))}
                 >
                   <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${OPTION_CLASSES[w.source.color]}`} />
                   <span className="truncate">{pageTitle(w.data.title)}</span>

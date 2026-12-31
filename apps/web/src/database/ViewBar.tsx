@@ -58,6 +58,7 @@ import { PropertyIcon } from "./icons";
 import { AddFilterMenu, FilterBar, newFilter, type FilterFocus } from "./Filters";
 import { sectionQuery, type useDatabaseActions } from "./hooks";
 import { api } from "../lib/api";
+import { templatesFor } from "./rowRights";
 import { toast, toastError } from "../components/Toasts";
 import { useIsMobile } from "../lib/mobile";
 import { code } from "../lib/screens";
@@ -259,9 +260,14 @@ export function ViewBar({
       {showTools && (
         // Wraps in narrow places (a pane of the split view) rather than overflowing.
         <div className="ml-auto flex flex-wrap items-center justify-end gap-0.5" data-print-hide>
-          {!editable && rowsEditable && (
+          {!editable && rowsEditable && !data.createIn && (
             <button className={tool(false)} onClick={() => setAutomations(true)} data-automations-button>
               <Zap size={14} /> {t("automation.button")}
+            </button>
+          )}
+          {data.createIn && rowsEditable && templatesFor(data).length > 0 && (
+            <button className={tool(true)} onClick={(e) => setMenu({ kind: "templates", anchor: e.currentTarget })}>
+              <LayoutTemplate size={14} /> {t("template.button")}
             </button>
           )}
           {editable && (
@@ -285,8 +291,8 @@ export function ViewBar({
               <button className={tool(false)} onClick={(e) => setMenu({ kind: "props", anchor: e.currentTarget })}>
                 <Eye size={14} /> {t("row.properties")}
               </button>
-              {/* Those of the whole database, which somebody with a part of it can't open. */}
-              {!data.partial && (
+              {/* Those of the whole database, which somebody with a part of it can't open, or change with the right to add rows in some projects. */}
+              {!data.partial && !data.createIn && (
                 <>
                   <button className={tool(data.templates.length > 0)} onClick={(e) => setMenu({ kind: "templates", anchor: e.currentTarget })}>
                     <LayoutTemplate size={14} /> {t("template.button")}

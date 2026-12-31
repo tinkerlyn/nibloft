@@ -1,5 +1,5 @@
 import type { FastifyRequest } from "fastify";
-import { atLeast, currentLocale, type DatabaseProperty, type DatabaseRow } from "@nibloft/shared";
+import { atLeast, currentLocale, type DatabaseData, type DatabaseProperty, type DatabaseRow, type PageRole } from "@nibloft/shared";
 import { isLinkColumn, linkedIds, type RowLinks } from "@nibloft/shared/link-kinds";
 import { currentTokenScope, withoutTokenScope, withTokenScope } from "./api-tokens.js";
 import { canReadAs, linkedRows, type CanRead } from "./databases.js";
@@ -8,8 +8,9 @@ import type { Asked, Turns, Withheld } from "./formula-turns.js";
 import { requireUser } from "./http.js";
 import { recheckMobileAccess } from "./mobile/access.js";
 import { readRow } from "./narrowing.js";
-import { getPageRole } from "./permissions.js";
 import { recheckRequest } from "./request-credentials.js";
+import { accessColumnOf, projectsToMakeIn } from "./permissions.js";
+import { cellLimits, mayEditLinks } from "./row-rights.js";
 import { requireRow } from "./row-creation.js";
 
 interface Options {
@@ -70,7 +71,7 @@ export function savedRow(req: FastifyRequest, databaseId: string, rowId: string,
     ({ role }, userId) => {
       const canRead = canReadAs(db, userId);
       const { row, related, people, properties } = readRow(db, userId, databaseId, rowId, role, canRead);
-      return { row, related, people, ...rowLinks(req, userId, databaseId, { row, properties }, canRead) };
+      return { row, related, people, ...rowLinks(req, userId, databaseId, { row, properties }, canRead), ...rowRights(req, userId, databaseId, properties, role) };
     },
     { without: TABLE_WITHOUT, always: true },
   );
@@ -85,7 +86,7 @@ export function rowLinks(
   req: FastifyRequest,
   userId: string,
   databaseId: string,
-  { row, properties }: { row: Pick<DatabaseRow, "values">; properties: DatabaseProperty[] },
+  { row, properties }: { row: Pick<DatabaseRow, "id" | "values">; properties: DatabaseProperty[] },
   canRead: CanRead,
 ): { links?: RowLinks } {
   if (req.mobilePrincipal || !properties.some(isLinkColumn)) return {};
@@ -93,8 +94,28 @@ export function rowLinks(
   return {
     links: {
       rows: linkedRows(db, databaseId, canRead, linkedIds(properties, row.values)),
-      // A link is written on both rows: a role on this one alone isn't enough.
-      editable: atLeast(getPageRole(db, userId, databaseId), "editor"),
+      // A link is written on both rows. Who may edit this one is offered the others they may edit (`findRows`).
+      editable: mayEditLinks(db, userId, databaseId, row.id),
     },
   };
+}
+
+/**
+ * Beside a row, for its editor who is none of the whole database, in the browser: the projects in which they may make rows, and what
+ * they can't do with its cells. The page offers nothing that would be refused.
+ */
+export function rowRights(
+  req: FastifyRequest,
+  userId: string,
+  databaseId: string,
+  properties: DatabaseProperty[],
+  role: PageRole,
+): Pick<DatabaseData, "createIn" | "accessPropertyId" | "limits"> {
+  if (req.mobilePrincipal || !atLeast(role, "editor")) return {};
+  const { db } = req.server;
+  const limits = cellLimits(db, userId, databaseId, properties);
+  const scope = limits.limits?.readers && accessColumnOf(db, databaseId);
+  if (!scope) return limits;
+  const createIn = projectsToMakeIn(db, userId, databaseId);
+  return { ...limits, ...(createIn.size && { createIn: [...createIn], accessPropertyId: scope }) };
 }

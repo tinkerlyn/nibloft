@@ -238,7 +238,7 @@ describe("the rows a relation can be grouped by", () => {
       expect((await ask(project.id, {}, eva)).body).toBe(unknown.body);
       const answer = await ask(project.id, {}, ada);
       if (!on) expect([answer.statusCode, answer.body]).toEqual([404, unknown.body]);
-      else expect(ok(answer)).toEqual({ rows: [{ id: p.web, title: "Web", icon: null, pageType: "document" }], nextCursor: null, writable: false });
+      else expect(ok(answer)).toEqual({ rows: [{ id: p.web, title: "Web", icon: null, pageType: "document" }], nextCursor: null, writable: true, readOnly: [""] });
       if (on) expect((await ask(project.id, { viewId: view }, ada)).statusCode).toBe(404);
     }
   });

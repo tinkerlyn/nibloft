@@ -33,7 +33,8 @@ import { requireFormulas, turnNow } from "./formula-turns.js";
 import { HttpError, notFound } from "./http.js";
 import type { ShownView } from "./presentations.js";
 import { databaseAccess, type DatabaseAccess } from "./permissions.js";
-import { canWriteRelation, findProperty } from "./row-creation.js";
+import { findProperty } from "./row-creation.js";
+import { linkRules } from "./row-rights.js";
 
 /** Rows of a related database offered as groups at once. */
 export const GROUPS_PAGE = 100;
@@ -117,6 +118,9 @@ export function relationGroups(
           .all()
           .map(({ id }) => id)
       : [];
+  const rule = linkRules(db, userId, databaseId, null)(prop);
+  const writable = rule.all || rows.some(({ id }) => rule.links(id));
+  const readOnly = writable && !rule.all ? [...(rule.keeps?.side === "item" ? [""] : []), ...rows.flatMap(({ id }) => (rule.links(id) ? [] : [id]))] : [];
   const keysOf = rowKeysFor(
     db,
     target,
@@ -130,7 +134,8 @@ export function relationGroups(
     }),
     nextCursor: more ? String(input.cursor + GROUPS_PAGE) : null,
     ...(later.length && { later }),
-    writable: canWriteRelation(db, userId, prop),
+    writable,
+    ...(readOnly.length && { readOnly }),
   };
 }
 

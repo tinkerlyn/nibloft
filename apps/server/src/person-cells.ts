@@ -4,7 +4,9 @@ import type { DbLike } from "./db/index.js";
 import { users } from "./db/schema.js";
 import { InvalidDatabaseCell } from "./databases.js";
 import { notFound } from "./http.js";
-import { getChain, isTrashed, roleFromChain, type ChainEntry } from "./permissions.js";
+import { withoutTokenScope } from "./api-tokens.js";
+import { accessColumnOf, databaseAccess, getPageRole, pageRolesForReaders } from "./permissions.js";
+import { projectIn } from "./row-rights.js";
 import { pickablePeople } from "./users.js";
 
 /**
@@ -14,6 +16,9 @@ import { pickablePeople } from "./users.js";
  * guest's picker never lists. People the cell already names are not judged, so an edit of another person in the same
  * cell still goes through. Every refusal reads the same, whether the account is missing, disabled or without access.
  * The row routes, device commands, API tokens, MCP, buttons and automations share this rule; imports do not use it.
+ *
+ * Where access follows the project of a row, the second case asks whether they can read the row as the change leaves it (`after`),
+ * and an editor of some projects only can name nobody else.
  */
 export function assertChoosablePeople(
   db: DbLike,
@@ -22,18 +27,16 @@ export function assertChoosablePeople(
   properties: DatabaseProperty[],
   values: Record<string, unknown>,
   current: Record<string, unknown> | null,
+  after?: { rowId?: string; values: Record<string, unknown> },
 ) {
   let choosable: Set<string> | undefined;
-  let chain: ChainEntry[] | undefined;
-  const canOpenDatabase = (personId: string) => {
+  const canOpen = (personId: string) => {
     const person = db
       .select({ id: users.id })
       .from(users)
       .where(and(eq(users.id, personId), eq(users.disabled, false)))
       .get();
-    if (!person) return false;
-    chain ??= getChain(db, databaseId);
-    return chain.length > 0 && !isTrashed(chain) && atLeast(roleFromChain(db, personId, chain), "viewer");
+    return !!person && readsRow(db, personId, databaseId, after);
   };
   for (const prop of properties) {
     const value = values[prop.id];
@@ -46,9 +49,33 @@ export function assertChoosablePeople(
     if (!choosable) {
       const user = db.select({ id: users.id, role: users.role }).from(users).where(eq(users.id, userId)).get();
       if (!user) throw notFound();
-      choosable = new Set(pickablePeople(db, user).map(({ id }) => id));
+      const onlyReaders = accessColumnOf(db, databaseId) !== null && !atLeast(getPageRole(db, userId, databaseId), "editor");
+      choosable = new Set(onlyReaders ? [] : pickablePeople(db, user).map(({ id }) => id));
     }
-    if (added.some((id) => !choosable!.has(id) && !canOpenDatabase(id)))
+    if (added.some((id) => !choosable!.has(id) && !canOpen(id)))
       throw new InvalidDatabaseCell(prop.id, "person_unavailable", t("error.personUnavailable", { name: prop.name }));
   }
+}
+
+/** Whether somebody can read a row with these cells: through the database, the project the cells name, or a share of the row itself. */
+function readsRow(db: DbLike, personId: string, databaseId: string, { rowId, values }: { rowId?: string; values: Record<string, unknown> } = { values: {} }) {
+  const access = databaseAccess(db, personId, databaseId);
+  if (!access || access.kind === "whole") return access !== null;
+  const column = accessColumnOf(db, databaseId);
+  const project = column && projectIn({ id: column }, values);
+  return (!!project && access.projects.has(project)) || (!!rowId && access.shared.has(rowId));
+}
+
+/** The people somebody is offered for a person cell of a row: those of their directory, and where access follows the project of a row, those of them who can read it. */
+export function choosablePeople(db: DbLike, user: Parameters<typeof pickablePeople>[1], databaseId: string, rowId: string): { id: string; name: string }[] {
+  const people = pickablePeople(db, user).map(({ id, name }) => ({ id, name }));
+  if (accessColumnOf(db, databaseId) === null) return people;
+  return withoutTokenScope(() => {
+    const role = pageRolesForReaders(
+      db,
+      people.map(({ id }) => id),
+      [rowId],
+    );
+    return people.filter(({ id }) => role(id, rowId));
+  });
 }

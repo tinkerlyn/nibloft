@@ -20,7 +20,8 @@ import { settleKeys } from "./item-keys.js";
 import { setNumbering } from "./numbering.js";
 import { getPageMeta } from "./pages.js";
 import { getChain, isTrashed } from "./permissions.js";
-import { canWriteRelation, requireDatabase, writeRowEdit } from "./row-creation.js";
+import { requireDatabase, writeRowEdit } from "./row-creation.js";
+import { canWriteRelation } from "./row-rights.js";
 import { tidying } from "./row-changes.js";
 
 /** What a column means (docs/TRACKER_CONTRACTS.md, "Meanings of columns"): the one way to change it, and to read it on the server. */

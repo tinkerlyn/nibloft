@@ -102,7 +102,7 @@ const line = (place: string) => {
 describe("the matrix", () => {
   for (const { place, pending } of matrix) if (pending) it.todo(`${place} (pending ${pending})`);
   it("has a test for every other line", () => {
-    expect([...tested].sort()).toEqual(matrix.flatMap(({ place, pending }) => (pending ? [] : [place])).sort());
+    expect([...tested].sort()).toEqual(matrix.flatMap(({ place, pending, suite }) => (pending || suite ? [] : [place])).sort());
   });
 });
 
@@ -829,10 +829,11 @@ describe.each([
       const { page } = tracker;
       expect((await linksOf("T", page.inA))[1]).toEqual(expect.arrayContaining([page.plain, page.inB, page.two, page.none]));
       for (const account of ["G", "E", "V", "H"] as const) {
-        expect(await linksOf(account, page.inA), account).toEqual([false, on ? [page.plain] : []]);
-        expect(await linksOf(account, page.alone), account).toEqual([false, on ? [page.plain] : []]);
+        const edits = on && (account === "E" || account === "H");
+        expect(await linksOf(account, page.inA), account).toEqual([edits, on ? [page.plain] : []]);
+        expect(await linksOf(account, page.alone), account).toEqual([edits, on ? [page.plain] : []]);
       }
-      expect(await linksOf("S", page.alone)).toEqual([false, []]);
+      expect(await linksOf("S", page.alone)).toEqual([on, []]);
     });
 
     it("have the key and the state as the item's own page tells them", async () => {
@@ -904,13 +905,14 @@ describe.each([
       ] as const) {
         const before = app.db.select({ props: pages.props }).from(pages).where(eq(pages.id, row)).get();
         const answers = [];
-        for (const id of [page.plain, page.inB, page.none, randomUUID()])
-          for (const input of [[id], { add: [id] }, { remove: [id] }, { add: [id], remove: [page.inB] }]) {
+        // The one that E and H are sent is theirs to link: see project-leaks-writes.test.ts.
+        for (const id of [...(on ? [] : [page.plain]), page.inB, page.none, page.two, page.template, randomUUID()])
+          for (const input of [[id], { add: [id] }, { add: [id], remove: [page.inB] }, ...(on ? [] : [{ remove: [id] }])]) {
             const { statusCode, body } = await searched(tracker, account).patch(`/api/databases/${page.items}/rows/${row}`, { values: { [column.blockedBy]: input } });
             answers.push(`${statusCode} ${body}`);
           }
         expect(new Set(answers).size, account).toBe(1);
-        expect(answers[0]).toMatch(/^404 /);
+        expect(answers[0]).toMatch(on ? /^400 .*"unknown_row"/ : /^404 /);
         expect(app.db.select({ props: pages.props }).from(pages).where(eq(pages.id, row)).get()).toEqual(before);
       }
     });
@@ -973,7 +975,8 @@ describe.each([
             for (const id of hidden) expect(await byDevice(id, input), account).toBe(device);
             for (const name of [`${SECRET} one`, `${SECRET} many`]) expect(await byAssistant(name, input), account).toBe(assistant);
           }
-          // One they are sent and may not write says so, whatever else is wrong.
+          // One they are sent and may not write says so, whatever else is wrong. With rights on a part they may.
+          if (on) continue;
           const refused = await inBrowser(column.project, { add: [page.a] });
           expect(refused).toMatch(/^404 /);
           for (const input of inputs(row)) expect(await inBrowser(column.project, input), account).toBe(refused);
@@ -1532,8 +1535,9 @@ describe.each([
         const answer = await ask(account, page.items, column.project);
         if (!on || !ids) expect([answer.statusCode, answer.body], account).toEqual([404, unknown]);
         else {
-          const { rows, nextCursor, writable } = ok(answer);
-          expect([rows.map(({ id }: { id: string }) => id).sort(), nextCursor, writable], account).toEqual([[...ids].sort(), null, false]);
+          const { rows, nextCursor, writable, readOnly } = ok(answer);
+          const edits = account === "E" || account === "H";
+          expect([rows.map(({ id }: { id: string }) => id).sort(), nextCursor, writable, readOnly], account).toEqual([[...ids].sort(), null, edits, edits ? [""] : undefined]);
         }
       }
       for (const [account, id] of [
@@ -2581,6 +2585,7 @@ describe.each([
       // Those about single rows ask for the rights on each row.
       const single = [
         "GET /api/databases/:id/rows/:rowId",
+        "GET /api/databases/:id/rows/:rowId/people",
         "PATCH /api/databases/:id/rows/:rowId",
         "POST /api/databases/:id/rows/delete",
         "GET /api/databases/:id/rows/search",
@@ -2589,10 +2594,12 @@ describe.each([
       expect(Object.keys(routes("x")).concat(single).sort()).toEqual([...registered].filter((route) => route.includes(" /api/databases/:id")).sort());
       const unknown = Object.values(routes(randomUUID()));
       // With a project, these are answered from the part it gives: see "The database with its rows" and the lines after it.
+      const forMakers = ["POST /api/databases/:id/rows", "POST /api/databases/:id/rows/:rowId/duplicate", "POST /api/databases/:id/rows/:rowId/move"];
       const opened = ["GET /api/databases/:id", "POST /api/databases/:id/query", "GET /api/databases/:id/export"];
       for (const account of partial)
         for (const [i, [route, [url, body]]] of Object.entries(routes(tracker.page.items)).entries()) {
           if (on && account !== "S" && opened.includes(route)) continue;
+          if (on && (account === "E" || account === "H") && forMakers.includes(route)) continue;
           const method = route.split(" ")[0]!;
           const answer = await searched(tracker, account).request(method, url, body);
           const invented = await tracker.client[account].request(method, unknown[i]![0], unknown[i]![1]);
@@ -2632,14 +2639,16 @@ describe.each([
       const before = ok(await client.O.get(`/api/databases/${page.items}`)).database.rows.map(({ id }: { id: string }) => id);
       for (const account of partial) {
         const answers = new Set<string>();
+        // Whoever may make items may order them, beside those they read: see project-leaks-writes.test.ts.
+        const orders = on && (account === "E" || account === "H");
         for (const row of [page.inA, page.alone])
-          for (const target of [page.plain, page.inB, page.two, page.template, randomUUID(), null])
+          for (const target of [...(orders ? [] : [page.plain, null]), page.inB, page.two, page.template, randomUUID()])
             for (const place of target ? [{ after: target }, { before: target }] : [{ after: null }])
               for (const values of [{}, { [column.estimate]: 1 }]) {
                 const answer = await searched(tracker, account).patch(`/api/databases/${page.items}/rows/${row}`, { values, ...place });
                 answers.add(`${answer.statusCode} ${answer.body}`);
               }
-        expect([...answers], account).toEqual([expect.stringMatching(/^404 /)]);
+        expect([...answers], account).toEqual([expect.stringMatching(orders ? /^400 .*"unknown_place"/ : /^404 /)]);
       }
       // Nor can one tell from a move of a hidden row between two that they see.
       const seen = async () => (await searched(tracker, "G").get(`/api/databases/${page.items}/rows/${page.inA}`)).body;

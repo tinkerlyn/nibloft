@@ -98,6 +98,7 @@ import { expectSharingRole, sharingAudit, sharingLookupAndInviteLimit, sharingRe
 import { activeTeamRole, grantRestrictedTeam, groupScopeForWorkspace, requireTeamPageShareRecipient } from "../team-workspaces.js";
 import { copying, requestChange } from "../change-context.js";
 import { recordChanges } from "../row-changes.js";
+import { mayTrashRow } from "../row-rights.js";
 
 const contentBody = markdownBody.extend({ content: z.unknown().optional() }).passthrough();
 
@@ -311,7 +312,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     if (!req.tokenScope && req.headers["x-nibloft-app-read"] !== "1") recordVisit(db, user.id, page.id);
     // How the page of a row is arranged decides what stands above its title: sent along, so that nothing moves once it shows.
     const presentation = page.kind === "row" && page.parentId ? readPresentation(db, user.id, page.parentId, page.id, req.mobilePrincipal ? undefined : opensPart(db, user.id)) : undefined;
-    return { page, presentation };
+    return { page: { ...page, ...mayTrashRow(db, user.id, page.id, page.role) }, presentation };
   });
 
   app.post<{ Params: { id: string } }>("/:id/visit", async (req) => {

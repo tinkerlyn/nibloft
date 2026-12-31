@@ -72,13 +72,14 @@ import {
   optionValueById,
   readableColumns,
   readableGroups,
+  withProjects,
   databaseVersion,
   needsPageError,
   ordersByFormulas,
 } from "../databases.js";
 import type { DbLike } from "../db/index.js";
 import { databaseCsv, databaseJson, exportRows, safeName } from "../export.js";
-import { rowLinks, savedRow, TABLE_WITHOUT } from "../database-reads.js";
+import { rowLinks, rowRights, savedRow, TABLE_WITHOUT } from "../database-reads.js";
 import { formulasWithheld, requireFormulas, turnNow } from "../formula-turns.js";
 import { IMPORT_MAX_ROWS, parseCsvLines, planImport, preparePageInsert, type ImportPlan } from "../import.js";
 import { offersOfView, t } from "@nibloft/shared";
@@ -87,7 +88,6 @@ import { requirePluginRequestDescendants } from "../plugin-policy.js";
 import { assertUnlocked } from "../locks.js";
 import { dispatchStandardRowCreation, standardRowTemplate, withStandardRowCreation } from "../standard-row-creation.js";
 import {
-  canWriteRelation,
   findProperty,
   checkPlace,
   requireDatabase,
@@ -95,6 +95,8 @@ import {
   prepareRowEdit,
   writeRowEdit,
 } from "../row-creation.js";
+import { choosablePeople } from "../person-cells.js";
+import { assertLifecycleOfRow, canWriteRelation, cellLimits } from "../row-rights.js";
 import { creationReceipt, declaredPageType, findCreation, readCreationKey, recordCreation } from "../page-creation.js";
 import { readRow } from "../narrowing.js";
 import { relationGroups } from "../relation-groups.js";
@@ -282,11 +284,19 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         const sections = databasesShownIn(presentation.document);
         if (sections.length) version = `${version.slice(0, -1)}:${createHash("sha1").update(sections.join()).digest("base64url").slice(0, 10)}"`;
         // The rows they may change, of a database they may only read.
-        const more = !atLeast(role, "editor") && accessColumnOf(db, page.id) ? opened.more : null;
+        const scope = atLeast(role, "editor") ? null : accessColumnOf(db, page.id);
+        const more = scope ? opened.more : null;
+        // And where they may make one.
+        const making = scope && opened.createIn !== "anywhere" && opened.createIn.size ? { createIn: [...opened.createIn], accessPropertyId: scope } : null;
+        if (making) version = `${version.slice(0, -1)}:${createHash("sha1").update(JSON.stringify(making)).digest("base64url").slice(0, 10)}"`;
         if (more?.size) version = `${version.slice(0, -1)}:${createHash("sha1").update(JSON.stringify([...more].sort())).digest("base64url").slice(0, 10)}"`;
         if (req.headers["if-none-match"] === version) return { version };
-        const database = { ...loadDatabase(db, page, role, canRead, linked, undefined, views), ...(publicViews.length && { publicViews }), ...(watchedViews.length && { watchedViews }) };
-        if (more?.size) for (const row of database.rows) if (more.has(row.id)) row.role = more.get(row.id);
+        const database = { ...loadDatabase(db, page, role, canRead, linked, undefined, views), ...(publicViews.length && { publicViews }), ...(watchedViews.length && { watchedViews }), ...making };
+        if (making) database.templates = withProjects(db, database.templates, making.accessPropertyId);
+        if (more?.size) {
+          for (const row of database.rows) if (more.has(row.id)) row.role = more.get(row.id);
+          if (database.rows.some(({ role }) => role && atLeast(role, "editor"))) Object.assign(database, cellLimits(db, userId, page.id, database.properties));
+        }
         // Formulas that took too long this time may not the next: the answer isn't one to keep.
         return { version: formulasWithheld() === "long" ? undefined : version, database, presentation };
       },
@@ -538,7 +548,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       ({ role }, userId) => {
         const canRead = canReadAs(db, userId);
         const read = readRow(db, userId, req.params.id, req.params.rowId, role, canRead);
-        return { ...read, ...rowLinks(req, userId, req.params.id, read, canRead), role };
+        return { ...read, ...rowLinks(req, userId, req.params.id, read, canRead), ...rowRights(req, userId, req.params.id, read.properties, role), role };
       },
       { without: TABLE_WITHOUT },
     ),
@@ -560,11 +570,11 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const input = parseBody(updateRowInput, req.body);
     const { page: row } = requireRow(db, user.id, req.params.id, req.params.rowId, "editor");
     assertPageTypeUnspecified(req.body);
-    const place = placeOf(input);
-    if (place) checkPlace(db, user.id, req.params.id, place);
-    if (place && !Object.keys(input.values).length && input.title === undefined) {
+    const asked = placeOf(input);
+    const place = asked && checkPlace(db, user.id, req.params.id, req.params.rowId, asked);
+    if (asked && !Object.keys(input.values).length && input.title === undefined) {
       // Its place alone: nothing of the row itself changes.
-      db.transaction((tx) => placeRow(tx, req.params.id, req.params.rowId, place));
+      if (place) db.transaction((tx) => placeRow(tx, req.params.id, req.params.rowId, place));
       return savedRow(req, req.params.id, req.params.rowId);
     }
     // A row locked on its own keeps its cells too.
@@ -610,13 +620,20 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     return savedRow(req, req.params.id, id);
   });
 
+  // Whom somebody can name in a person cell of this row: those of their directory who can read it.
+  app.get<{ Params: { id: string; rowId: string } }>("/:id/rows/:rowId/people", async (req) => {
+    const user = requireUser(req);
+    requireRow(db, user.id, req.params.id, req.params.rowId, "editor");
+    return { people: choosablePeople(db, user, req.params.id, req.params.rowId) };
+  });
+
   // Changes the manual order of the rows (used by views without a sort).
   app.post<{ Params: { id: string; rowId: string } }>("/:id/rows/:rowId/move", async (req) => {
     const user = requireUser(req);
-    const place = placeOf(parseBody(placeRowInput, req.body))!;
+    const asked = placeOf(parseBody(placeRowInput, req.body))!;
     requireRow(db, user.id, req.params.id, req.params.rowId, "editor");
-    checkPlace(db, user.id, req.params.id, place);
-    db.transaction((tx) => placeRow(tx, req.params.id, req.params.rowId, place));
+    const place = checkPlace(db, user.id, req.params.id, req.params.rowId, asked);
+    if (place) db.transaction((tx) => placeRow(tx, req.params.id, req.params.rowId, place));
     return { ok: true };
   });
 
@@ -625,7 +642,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     const { ids } = parseBody(z.object({ ids: z.array(z.string()).min(1).max(1000) }), req.body);
     for (const id of ids) {
-      requireRow(db, user.id, req.params.id, id, "editor");
+      assertLifecycleOfRow(db, user.id, requireRow(db, user.id, req.params.id, id, "editor").page);
       requirePluginRequestDescendants(db, id);
     }
     recordChanges(db, requestChange(req), () =>
@@ -919,7 +936,7 @@ export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply
   if (offline) {
     const notify = !fromAutomation(req);
     const response = db.transaction(
-      (tx) => recheckRequest(tx, req, () => recordChanges(tx, requestChange(req), () => createOfflineSurfaceRow(tx, offline, databaseId, input, notify))),
+      (tx) => recheckRequest(tx, req, () => recordChanges(tx, requestChange(req), () => createOfflineSurfaceRow(tx, offline, databaseId, input, notify, !!req.mobilePrincipal))),
       { behavior: "immediate" },
     );
     req.creationReplay = response.replayed;
@@ -932,7 +949,8 @@ export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply
   const previous = findCreation(db, receipt);
   if (previous) return replay(previous);
   let stored: ProseMirrorNode | null = null;
-  const row = { ...input, pageType: type, databaseId, userId: user.id };
+  // Devices have no copy of a part yet, and make no rows in one.
+  const row = { ...input, pageType: type, databaseId, userId: user.id, whole: !!req.mobilePrincipal };
   const invalidTypedBody = type && type !== "document" && (raw?.markdown !== undefined || raw?.content !== undefined);
   if (mobile || invalidTypedBody) {
     const { template } = standardRowTemplate(db, row);

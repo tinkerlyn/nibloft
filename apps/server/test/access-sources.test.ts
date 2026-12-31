@@ -84,6 +84,8 @@ it("writes an access column in one place, and what follows from it nowhere", () 
     "src/db/schema.ts": 3,
     // Reads which database the projects of one are in (`databaseAccess`), and which column it is (`accessColumnOf`).
     "src/permissions.ts": 2,
+    // Asks whether the rows of a database are projects that give access.
+    "src/row-rights.ts": 1,
   });
   expect(Object.keys(uses(/row_scopes|rowScopes|row_scope_past|rowScopePast|row_scope_source/gi)).sort()).toEqual([
     "src/access-columns.ts",
@@ -101,7 +103,12 @@ it("writes an access column in one place, and what follows from it nowhere", () 
 it("leaves access to a part of a database switched off, but for the tests that ask for it", () => {
   // The value in the code: this file never turns it on.
   expect(partialDatabases).toEqual({ on: false });
-  expect(uses(/partialDatabases/g)).toEqual({ "src/access-columns.ts": 2, "src/permissions.ts": 2 });
+  expect(uses(/partialDatabases/g)).toEqual({
+    "src/access-columns.ts": 2,
+    "src/permissions.ts": 2,
+    // Writing with rights on a part: nowhere else is asked whether they count.
+    "src/row-rights.ts": 10,
+  });
   const tests = files("test").filter((file) => file !== "test/access-sources.test.ts" && /partialDatabases\b.*\bon\b.*=/.test(read(file)));
   expect(tests).toEqual(["test/helpers.ts"]);
   expect(read("test/helpers.ts").match(/partialDatabases\.on = on/g)).toHaveLength(1);

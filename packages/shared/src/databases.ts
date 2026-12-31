@@ -415,6 +415,18 @@ export interface RelatedGroupsPage {
   later?: string[];
   /** Whether the asker may link rows to them: else no row can be dropped in these groups. */
   writable: boolean;
+  /** Those of `rows` that the asker may not link rows to, though they may others; "" for taking the link away. Left out where there are none. */
+  readOnly?: string[];
+}
+
+/** For an editor of single rows, and not of the whole database: what they can't do with the cells of these. */
+export interface CellLimits {
+  /** Columns they can't write. */
+  fixed?: string[];
+  /** Relations that can't lose an entry: one can be added, or take the place of another. */
+  kept?: string[];
+  /** Only somebody who can read the row can be named in it: `GET /api/databases/:id/rows/:rowId/people` lists them. */
+  readers?: true;
 }
 
 /** A row as a picker of related rows offers it (`GET /api/databases/:id/rows/search`). `key`: what its first ID column shows. */
@@ -458,8 +470,11 @@ export interface DatabaseData {
    * down to what these tell, and the database itself can't be opened as a page. `role` is "viewer" then.
    */
   partial?: true;
-  /** With `partial`: the projects in which they may make rows. */
+  /** For somebody who may not make rows everywhere: the projects in which they may. */
   createIn?: string[];
+  /** With `createIn`: the column that names the project of a row. A row they make needs one of these there, and keeps one. */
+  accessPropertyId?: string;
+  limits?: CellLimits;
   /** Columns and views can't be changed (rows still can). */
   locked: boolean;
   properties: DatabaseProperty[];
@@ -501,6 +516,8 @@ export interface RowTemplate {
   id: string;
   title: string;
   icon: string | null;
+  /** With `createIn`: the project whose rows it is for. */
+  project?: string;
 }
 
 export interface RelatedRow {

@@ -83,6 +83,10 @@ export function columnsToWrite(db: DbLike, userId: string, databaseId: string, r
   return narrowedTo(db, userId, databaseId, [{ values, next, role: "editor" }], { properties }).properties;
 }
 
+/** The same for a row to be made with these cells, by somebody who has no role on the database. */
+export const columnsForNewRow = (db: DbLike, userId: string, databaseId: string, properties: DatabaseProperty[], cells: Record<string, unknown>) =>
+  narrowedTo(db, userId, databaseId, [{ values: {}, next: cells as DatabaseRow["values"], role: "editor" }], { properties }).properties;
+
 /**
  * The columns of somebody with a part of the database, without the text of formulas, which may name a hidden option or project:
  * the server works them out.

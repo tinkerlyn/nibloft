@@ -112,7 +112,7 @@ export const pageHandlers: PageHandlers = {
     const { tx, actor, revisions, preparation } = ctx;
     const { id, databaseId, copyId } = command.payload;
     requireEmptyBase(command.base);
-    requireRowDuplicate(tx, actor.userId, databaseId, id);
+    requireRowDuplicate(tx, actor.userId, databaseId, id, true);
     assertCopyId(tx, copyId);
     if (!preparation) throw new PrepareSidebarCommand(command, actor);
     if (preparation.type === "failed") throw preparation.error;

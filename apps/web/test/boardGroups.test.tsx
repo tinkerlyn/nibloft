@@ -24,7 +24,7 @@ const board = vi.hoisted(() => ({
   slots: [] as unknown[],
   at: 0,
   /** What the server answers for the groups of a property, by its id; undefined: nothing yet. */
-  answers: {} as Record<string, { rows: { id: string; title: string }[]; writable?: boolean; more?: boolean; later?: string[] } | "failed" | undefined>,
+  answers: {} as Record<string, { rows: { id: string; title: string }[]; writable?: boolean; readOnly?: string[]; more?: boolean; later?: string[] } | "failed" | undefined>,
   asked: [] as string[],
   next: 0,
 }));
@@ -56,7 +56,7 @@ vi.mock("@tanstack/react-query", async (importOriginal) => ({
     const answer = enabled ? board.answers[property] : undefined;
     const pages =
       typeof answer === "object"
-        ? [{ rows: answer.rows, later: answer.later, nextCursor: null, writable: answer.writable ?? true } as unknown as RelatedGroupsPage]
+        ? [{ rows: answer.rows, later: answer.later, nextCursor: null, writable: answer.writable ?? true, readOnly: answer.readOnly } as unknown as RelatedGroupsPage]
         : undefined;
     return {
       data: pages && { pages },
@@ -292,11 +292,23 @@ describe("a board by a relation", () => {
     config = { groupBy: "sprint", subGroupBy: "state", relatedGroups: "all" };
     expect(made("s13", "todo")).toMatchObject({ links: { sprint: ["s13"] }, values: { state: "todo" } });
     // The button makes one with the same.
-    add("s13", "todo")!.props.primary.props.onClick();
+    add("s13", "todo")!.props.add(made("s13", "todo"));
     expect(addRow).toHaveBeenCalledWith(made("s13", "todo"));
     // One sprint only: the column wins over the filter.
     config = { groupBy: "sprint", relatedGroups: "all", filters: [{ propertyId: "sprint", operator: "contains", rowIds: ["s12"] }] };
     expect(made("s13").links).toEqual({ sprint: ["s13"] });
+  });
+
+  it("takes cards and adds some only for the sprints that the person can link, where that isn't all", () => {
+    board.answers = { sprint: { ...sprints, readOnly: ["s13"] } };
+    expect(drag("A", ["s12"], ["s13"])).toBe(false);
+    expect(updateCell).not.toHaveBeenCalled();
+    expect([!!add("s12"), !!add("s13"), !!add("")]).toEqual([true, false, true]);
+    expect(drag("C", [""], ["s12"])).toBe(true);
+    // Taking the sprint away isn't theirs to do either.
+    board.answers = { sprint: { ...sprints, readOnly: [""] } };
+    expect(drag("A", ["s12"], [""])).toBe(false);
+    expect(drag("A", ["s12"], ["s13"])).toBe(true);
   });
 
   it("takes no cards and adds none where the person can't link a sprint", () => {

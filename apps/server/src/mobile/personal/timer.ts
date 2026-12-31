@@ -224,9 +224,10 @@ function matchesSavedLog(app: FastifyInstance, tx: DbLike, userId: string, comma
   try {
     const { row, reviewedProperties, reviewTitle, template } = logPlan(app, tx, userId, mobileLogInput(command), true);
     if (row.databaseId !== record.databaseId) return false;
+    const { databaseId } = row;
     const planned = prepareRow(tx, { ...row, id: record.rowId });
     const defaults = template ? tx.select({ props: pages.props }).from(pages).where(eq(pages.id, template)).get()?.props : undefined;
-    const values = template ? templateRowValues(tx, userId, planned.sent, (defaults ?? null) as Record<string, CellValue> | null, planned.values) : withStartingStatus(planned.sent, planned.values);
+    const values = template ? templateRowValues(tx, userId, databaseId, planned, (defaults ?? null) as Record<string, CellValue> | null, planned.values) : withStartingStatus(planned.sent, planned.values);
     const stored = saved.props as Record<string, CellValue> | null;
     const unordered = new Set(planned.properties.filter(({ type }) => type === "multi_select" || type === "person" || type === "relation").map(({ id }) => id));
     const valueHash = (key: string, value: CellValue | undefined) =>
