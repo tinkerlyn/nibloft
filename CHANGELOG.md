@@ -8,6 +8,13 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-31
+
+- **Button settings stay with the database**: Somebody who was given a single row of a database, without access to the database itself, was sent the settings of its buttons along with the row, including the address of a webhook. They now get only what a button looks like, and can still press it. If you shared single rows of a database whose buttons call a webhook, update and then renew those webhook addresses.
+- **Checkboxes on an item's page**: A checkbox among the properties on an item's page can be ticked and unticked again.
+
+[All changes in 0.5.1](https://github.com/tinkerlyn/nibloft/releases/tag/v0.5.1)
+
 ## [0.5.0] - 2026-12-29
 
 - **Keys for items**: An ID column can number by project, so items are called WEB-12 or APP-3. Search finds an item by its key, `/item/WEB-12` in the address bar opens it, and an item that moved to another project is still found by its old key.
