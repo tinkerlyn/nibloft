@@ -6,7 +6,7 @@ import { expect, it } from "vitest";
 
 const module = "modules/shell/ios";
 
-/** What the shell takes from Expo. */
+/** What the shell takes from Expo and React Native. */
 const expo = `import UIKit
 public class AppContext {}
 open class ExpoView: UIView {
@@ -19,6 +19,9 @@ public final class EventDispatcher {
   public var handler: (([String: Any]) -> Void)?
   public init() {}
   public func callAsFunction(_ payload: [String: Any] = [:]) { handler?(payload) }
+}
+public final class RCTSurfaceTouchHandler: UIGestureRecognizer {
+  public func attach(to view: UIView) { view.addGestureRecognizer(self) }
 }
 `;
 
@@ -39,12 +42,12 @@ const expoOnly: Record<string, RegExp> = {
 };
 
 /** The shell's sources with UIKit on macOS (Mac Catalyst), so its split view collapses and expands without a simulator. */
-it.runIf(process.platform === "darwin")("keeps the top bar of a document and a database item while the window changes width", { timeout: 300_000 }, () => {
+it.runIf(process.platform === "darwin")("keeps the top bar and one listener for touches while the window changes width", { timeout: 300_000 }, () => {
   const dir = mkdtempSync(join(tmpdir(), "nibloft-top-bar-"));
   try {
     const sources = readdirSync(module).filter((name) => name.endsWith(".swift"));
     for (const name of sources) {
-      let source = readFileSync(join(module, name), "utf8").replace(/^import Expo(ModulesCore)?$/gm, "");
+      let source = readFileSync(join(module, name), "utf8").replace(/^import (Expo(ModulesCore)?|React)$/gm, "");
       const registration = expoOnly[name];
       if (registration) {
         expect(source).toMatch(registration);
@@ -53,6 +56,7 @@ it.runIf(process.platform === "darwin")("keeps the top bar of a document and a d
       writeFileSync(join(dir, name), source);
     }
     writeFileSync(join(dir, "Expo.swift"), expo);
+    writeFileSync(join(dir, "InspectorTests.swift"), readFileSync("test/shell/InspectorTests.swift"));
     // Top-level statements must live in main.swift when compiling several files.
     writeFileSync(join(dir, "main.swift"), readFileSync("test/shell/TopBarTests.swift"));
     const sdk = execFileSync("xcrun", ["--sdk", "macosx", "--show-sdk-path"], { encoding: "utf8" }).trim();
@@ -67,7 +71,7 @@ it.runIf(process.platform === "darwin")("keeps the top bar of a document and a d
         ...["swiftc", "-sdk", sdk, "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-ios26.0-macabi`],
         ...["-Fsystem", join(support, "System/Library/Frameworks"), "-I", join(support, "usr/lib/swift")],
         ...["-L", join(support, "usr/lib/swift"), "-L", join(support, "usr/lib"), "-o", binary],
-        ...[...sources, "Expo.swift", "main.swift"].map((name) => join(dir, name)),
+        ...[...sources, "Expo.swift", "InspectorTests.swift", "main.swift"].map((name) => join(dir, name)),
       ],
       { stdio: "pipe" },
     );

@@ -20,9 +20,9 @@ let item = Page(
   toolbar: #"[{"placement":"trailing","items":[{"id":"toolbar:item","title":"Item options","symbol":"ellipsis.circle"}]}]"#
 )
 
-func configuration(_ page: Page, compactPage: Bool, compactVersion: Int) -> ShellConfiguration {
+func configuration(_ page: Page, compactPage: Bool, compactVersion: Int, inspector: Bool = false) -> ShellConfiguration {
   let json = """
-  {"sidebar":"docked","inspector":"closed","layoutClass":"wide","sceneKey":"test","workspaceCommands":[],"createTypes":[],
+  {"sidebar":"docked","inspector":"\(inspector ? "column" : "closed")","layoutClass":"wide","sceneKey":"test","workspaceCommands":[],"createTypes":[],
   "rowTypes":[],"toolbarGroups":\(page.toolbar),"title":"\(page.name)","subtitle":"","symbol":"\(page.symbol)",
   "canBack":true,"canForward":true,"compactPage":\(compactPage),"compactVersion":\(compactVersion),"smokeWidth":0,
   "focus":false,"scheme":"light","titleActions":[],"backHistory":[],"forwardHistory":[],
@@ -45,7 +45,7 @@ func labels(_ groups: [UIBarButtonItemGroup]) -> [String] {
 final class Harness {
   let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1180, height: 820))
   let shell = ShellView(appContext: nil)
-  private let root = UIViewController()
+  let root = UIViewController()
   private var version = 1
 
   init(showing page: Page) {
@@ -60,9 +60,9 @@ final class Harness {
   }
 
   /// Navigation in the app: a new compact version says which column a narrow window shows.
-  func open(_ page: Page, compactPage: Bool = true) {
+  func open(_ page: Page, compactPage: Bool = true, inspector: Bool = false) {
     version += 1
-    shell.configure(configuration(page, compactPage: compactPage, compactVersion: version))
+    shell.configure(configuration(page, compactPage: compactPage, compactVersion: version, inspector: inspector))
     spin()
   }
 
@@ -124,6 +124,7 @@ func run() {
   app.expectBar(document, "page from the sidebar, narrow")
   app.resize(width: 1180, height: 820, step: "page from the sidebar, wide")
   app.expectBar(document, "page from the sidebar, wide")
+  failures += checkInspector()
 }
 
 final class Delegate: UIResponder, UIApplicationDelegate {
