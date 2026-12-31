@@ -328,7 +328,10 @@ printed: no sidebar, buttons or handles, on white even with the dark theme.
 
 - Toggles are printed open, tabs print each tab under its title, and databases print all their rows (not only the
   first ones loaded), in the view shown.
+- The page of an item is printed with all its tabs, one after the other (see [DATABASES.md](DATABASES.md)).
 - Rows and blocks are not cut across two sheets.
+- What is still loading is waited for, up to ten seconds, and Nibloft says so. If a part is missing on paper after that, it says that
+  too. Leaving the page meanwhile cancels the print. Printing from the browser's own menu doesn't wait.
 - **New sheet before**: nothing, each heading 1, or each heading 1 and 2.
 - **Write the address of links**: the address is printed after each link, for a paper copy.
 
@@ -391,7 +394,8 @@ views show, and nothing else: filtered rows and hidden columns never leave the s
 
 - Under the link's address, **Databases** lists the views. Tick those to publish. Sharing a database starts with the view
   you are looking at.
-- A row visitors get can be opened: its page, its subpages and its files are public too.
+- A row visitors get can be opened: its page, its subpages and its files are public too. Its page is arranged as in the app, with
+  the text and properties alone: no comments, activity, links or lists of files.
 - A column that groups a view, or places its rows on a calendar or timeline, counts as shown even if it is hidden.
 - A published view stays live: changing its filters or columns, or adding a column, changes what visitors see. It has a
   **Public** badge next to the view tabs.

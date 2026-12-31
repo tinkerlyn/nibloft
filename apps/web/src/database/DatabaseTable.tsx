@@ -484,7 +484,7 @@ export function TableView({
       )}
       {/* The rows' + and ⋮⋮ buttons sit in the left margin. */}
       <div className={`thin-scroll overflow-x-auto ${actions ? "-ml-12 pl-12" : ""} ${compact ? "" : "pb-2"}`}>
-        <div role="grid" aria-label={data.title || t("common.database")} className="inline-block min-w-full align-top">
+        <div role="grid" aria-label={data.title || t("common.database")} className="inline-block min-w-full align-top print:block">
           {/* Header */}
           <div role="row" className="flex border-b border-neutral-200 text-neutral-500 dark:border-neutral-800">
             <div className={`${gutter} flex items-center justify-center`}>
@@ -535,7 +535,7 @@ export function TableView({
               </button>
             )}
             {hidden.length > 0 && (
-              <button onClick={(e) => setShowHidden(e.currentTarget)} className="shrink-0 px-2 text-xs hover:text-neutral-800 dark:hover:text-neutral-200">
+              <button data-print-hide onClick={(e) => setShowHidden(e.currentTarget)} className="shrink-0 px-2 text-xs hover:text-neutral-800 dark:hover:text-neutral-200">
                 {t("table.hidden", { count: hidden.length })}
               </button>
             )}

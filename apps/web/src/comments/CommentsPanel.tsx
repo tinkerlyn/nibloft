@@ -83,6 +83,8 @@ export function CommentsPanel({
   const update = useThreadUpdate(pageId);
   const [showResolved, setShowResolved] = useState(false);
   const list = (threads.data ?? []).filter((th) => showResolved || !th.resolvedAt || th.id === active);
+  // Paper has the open ones: `print:hidden` below leaves out the resolved, also while they are shown.
+  const printed = list.some((th) => !th.resolvedAt);
   const resolvedCount = (threads.data ?? []).filter((th) => th.resolvedAt).length;
 
   const panel = useRef<HTMLElement>(null);
@@ -103,7 +105,7 @@ export function CommentsPanel({
       className={
         inline
           ? section
-            ? "mt-4"
+            ? `mt-4 ${printed ? "" : "print:hidden"}`
             : "flex max-h-80 min-h-0 flex-col"
           : `nt-panel-right inset-y-0 right-0 z-40 flex w-full flex-col border-l border-neutral-200 bg-white shadow-xl dark:border-neutral-800 dark:bg-neutral-900 ${overlay ? "absolute max-w-96" : "fixed sm:w-96"}`
       }
@@ -173,7 +175,7 @@ export function CommentsPanel({
 
 function Quote({ text }: { text: string }) {
   if (!text) return null;
-  return <p className="mb-2 line-clamp-3 border-l-2 border-amber-400 pl-2 text-sm text-neutral-500">{text}</p>;
+  return <p className="mb-2 line-clamp-3 border-l-2 print:line-clamp-none border-amber-400 pl-2 text-sm text-neutral-500">{text}</p>;
 }
 
 function Thread({
@@ -197,7 +199,7 @@ function Thread({
     update(() => api<{ thread: CommentThread }>(`/comments/threads/${thread.id}/resolve`, { method: "POST", body: { resolved: value } }));
   return (
     <div
-      className={`rounded-lg border p-3 transition-colors duration-150 ${active ? "border-amber-300 bg-amber-50/40 dark:border-amber-700 dark:bg-amber-950/20" : "border-neutral-200 dark:border-neutral-800"} ${resolved ? "opacity-70" : ""}`}
+      className={`rounded-lg border p-3 transition-colors duration-150 ${active ? "border-amber-300 bg-amber-50/40 dark:border-amber-700 dark:bg-amber-950/20" : "border-neutral-200 dark:border-neutral-800"} ${resolved ? "opacity-70 print:hidden" : ""}`}
       // A click on the open thread (not on its buttons, nor in its reply) shows its passage again: it may be in a tab or a
       // toggle closed since.
       onClick={(e) => (!active || !(e.target as Element).closest("button, a, input, textarea, [contenteditable]")) && onActive(thread.id)}
@@ -284,6 +286,7 @@ function Comment({ comment, pageId, threadId, canComment }: { comment: CommentIn
         </span>
         {mine && !editing && (
           <button
+            data-print-hide
             onClick={(e) => {
               e.stopPropagation();
               setMenu(e.currentTarget);

@@ -401,19 +401,21 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     return walk(root);
   };
 
-  /** The cells and content of a page the link publishes. */
+  const emptyLine = ({ type, content }: ProseMirrorNode) => type === "paragraph" && !content?.length;
+  /** The content of a page the link publishes and, of a row, its cells and how its page is arranged. */
   const published = (link: PublicLink, p: typeof pages.$inferSelect) => {
-    const content = !isTypedPage(p) && p.contentJson ? sanitize(link, publication(link).contentOf(p.contentJson as ProseMirrorNode)) : null;
+    const typed = isTypedPage(p);
+    const content = !typed && p.contentJson ? sanitize(link, publication(link).contentOf(p.contentJson as ProseMirrorNode)) : null;
+    const text = !!content?.content?.some((node) => !emptyLine(node));
     return {
       times: tellsTimes(link, p.id),
-      // Properties the page doesn't show are not sent.
-      row: p.kind === "row" && p.parentId && p.propertiesView !== "hidden" ? publication(link).rowCells(p.parentId, p) : null,
+      ofRow: p.kind === "row" && p.parentId ? publication(link).rowPage(p.parentId, p, { typed, text }) : null,
       content,
       // Of the links that are left in it: those to pages the link doesn't publish name none any more.
       items: content ? publication(link).itemMarks(documentPageReferenceIds(content)) : {},
     };
   };
-  const publicPage = async (link: PublicLink, p: typeof pages.$inferSelect, { row, content, items, times }: ReturnType<typeof published>) => {
+  const publicPage = async (link: PublicLink, p: typeof pages.$inferSelect, { ofRow, content, items, times }: ReturnType<typeof published>) => {
     const filePage = resolvePageType(p.kind, p.pageType) === "file";
     const original = filePage ? filePageOriginal(db, p.id) : undefined;
     // The frame only offers a PDF that the file route can serve: the stored bytes may be gone (a damaged or partial restore).
@@ -433,6 +435,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
           url: `/api/public/${link.token}/pages/${p.id}/file`,
         }
       : undefined;
+    const cover = ofRow?.cover === false ? null : publicCover(link, p.cover, filePage);
     // Of a row, its place among the others isn't published, nor when it changed unless a column may say so.
     const quiet = p.kind === "row" && !link.wholeDatabases;
     return {
@@ -442,13 +445,14 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
       description: p.description,
       fullWidth: p.fullWidth,
       propertiesView: p.propertiesView,
-      cover: publicCover(link, p.cover, filePage),
-      coverPosition: p.coverPosition,
-      coverCredit: p.coverCredit ?? null,
+      cover,
+      coverPosition: cover ? p.coverPosition : 50,
+      coverCredit: cover ? (p.coverCredit ?? null) : null,
       content,
       items,
       embeds: content ? app.plugins.publishedEmbeds(content) : [],
-      row,
+      row: ofRow?.row ?? null,
+      ...(ofRow && { layout: ofRow.layout }),
       ...(body && { body }),
     };
   };

@@ -2954,7 +2954,10 @@ export const de: Catalogue = {
   "print.button": "Drucken",
   "print.help":
     "Die Seite wird ohne Seitenleiste und Buttons gedruckt, mit geöffneten aufklappbaren Blöcken und allen Zeilen ihrer Datenbanken. Für ein PDF wähle „Als PDF speichern“ als Drucker.",
+  "print.incomplete":
+    "Ein Teil der Seite konnte nicht rechtzeitig geladen werden und fehlt auf dem Papier. Drucke sie noch einmal, um auch diesen Teil zu bekommen.",
   "print.linkUrls": "Adresse von Links ausschreiben",
+  "print.preparing": "Die Seite wird für den Druck vorbereitet…",
   "print.title": "Drucken oder als PDF speichern",
   "property.confirmDelete": "Die Spalte „{name}“ und alle ihre Werte löschen?",
   "property.confirmType": "„{name}“ in {type} ändern? Vorhandene Werte werden nach Möglichkeit umgewandelt.",

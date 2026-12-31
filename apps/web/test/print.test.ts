@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_PRINT_OPTIONS, printPage, readPrintOptions } from "../src/lib/print";
+import { DEFAULT_PRINT_OPTIONS, isPrintKey, printPage, readPrintOptions } from "../src/lib/print";
 import { captureContentAccess } from "../src/lib/content-access";
 import {
   acceptAuthorization,
@@ -36,6 +36,17 @@ describe("print options", () => {
     vi.stubGlobal("localStorage", undefined);
     expect(readPrintOptions()).toEqual(DEFAULT_PRINT_OPTIONS);
   });
+});
+
+it("prints by the key of each system, and leaves Ctrl+P to the text on a Mac", () => {
+  const key = (more: Partial<KeyboardEvent>) =>
+    isPrintKey({ key: "p", ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...more } as KeyboardEvent);
+  const presses = () => [key({ ctrlKey: true }), key({ metaKey: true }), key({ ctrlKey: true, shiftKey: true }), key({ metaKey: true, altKey: true }), key({})];
+  vi.stubGlobal("navigator", { platform: "MacIntel" });
+  expect(presses()).toEqual([false, true, false, false, false]);
+  vi.stubGlobal("navigator", { platform: "Win32" });
+  expect(presses()).toEqual([true, false, false, false, false]);
+  vi.unstubAllGlobals();
 });
 
 it("does not print an old page after access is lost while the print dialog is preparing", async () => {

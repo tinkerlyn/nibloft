@@ -166,7 +166,7 @@ export function PageCover({
         // The credit sits in the bottom right corner, barely visible until the cover is hovered; the buttons appear left of it.
         <div className="absolute bottom-2 right-2 flex max-w-[calc(100%-1rem)] items-center justify-end gap-1">
           {editable && (
-            <div className="flex shrink-0 gap-1 opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 touch:opacity-100">
+            <div data-print-hide className="flex shrink-0 gap-1 opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 touch:opacity-100">
               <button className={btn} onClick={(e) => setPicker(e.currentTarget)}>
                 {t("cover.change")}
               </button>
@@ -429,7 +429,7 @@ function PhotoSearch({ source, pageId, onPick }: { source: CoverSource; pageId: 
 /** Read-only banner, for public pages. */
 export function CoverBanner({ cover, position, credit }: { cover: string; position: number; credit?: CoverCredit | null }) {
   return (
-    <div className={`group ${BANNER}`}>
+    <div className={`group ${BANNER}`} data-cover>
       <CoverFill cover={cover} position={position} />
       {credit && <CoverCreditLine credit={credit} className="absolute bottom-2 right-2 opacity-40 transition hover:opacity-100 group-hover:opacity-90" />}
     </div>

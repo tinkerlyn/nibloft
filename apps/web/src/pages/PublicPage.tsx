@@ -1,20 +1,15 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { CellValue, CoverCredit, DatabaseProperty, PageSummary, PropertiesView, RelatedRow } from "@nibloft/shared";
+import type { CoverCredit, PageSummary, PublicLayout } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { busyRetry } from "../lib/busy-read";
 import { buildTree, pageTitle, type TreeNode } from "../lib/tree";
-import type { RowKeys } from "@nibloft/shared/row-keys";
 import type { JSONContent } from "@tiptap/core";
 import { PublicContent } from "../editor/PublicContent";
 import { ReadState } from "../database/ReadState";
-import { ReadOnlyCell } from "../database/Cell";
-import { PropertyLabel } from "../database/RowProperties";
-import { PropertySections } from "../database/PropertySections";
-import type { ArrangedSection } from "@nibloft/shared/page-arrangement";
 import { PublicDatabase } from "../database/DatabaseBlockView";
-import { cellHasValue, hasDocumentBody, t } from "@nibloft/shared";
+import { hasDocumentBody, t } from "@nibloft/shared";
 import { MobileBar, SidebarLayout } from "../components/SidebarLayout";
 import { CoverBanner } from "../components/PageCover";
 import { PageGlyph } from "../lib/icons";
@@ -27,12 +22,14 @@ import { Opening, WaitContext, type Wait } from "../page-types/Opening";
 import { PublicFrame } from "../page-types/PublicFrame";
 import { publicSurfaces, type PublicSurfaceCode, type PublicSurfaceProps } from "../page-types/registry";
 import { hasTypedBody } from "../page-types/type";
+import { PublicItem, type PublicRow } from "./PublicItem";
 import { answerOf, isTemporary, isUnavailable, lockOf, PublicLock, type Answer } from "./PublicLock";
 
 /** Read-only view of a page published with a public link. Works without an account. */
 export function PublicPage() {
   const { token = "", pageId } = useParams();
   const qc = useQueryClient();
+  const column = useRef<HTMLDivElement>(null);
   const link = ["public", token];
   const site = useQuery({
     queryKey: link,
@@ -52,8 +49,9 @@ export function PublicPage() {
             embeds?: EmbedProvider[];
             items?: ItemMarks;
             row: PublicRow | null;
+            /** Of a row: how its page is arranged. */
+            layout?: PublicLayout;
             fullWidth: boolean;
-            propertiesView?: PropertiesView;
             cover: string | null;
             coverPosition: number;
             coverCredit?: CoverCredit | null;
@@ -120,46 +118,65 @@ export function PublicPage() {
 
   const surface = publicSurfaces.get(page.data?.pageType ?? "");
 
+  const icon = page.data && (page.data.icon || hasTypedBody(page.data)) && (
+    <PageGlyph icon={page.data.icon} kind={page.data.kind} pageType={page.data.pageType} size={40} generic={false} />
+  );
+  const body = page.data && (
+    <>
+      {page.data.kind === "database" && (
+        <div className="mt-6">
+          <PublicDatabase id={page.data.id} token={token} />
+        </div>
+      )}
+      {hasTypedBody(page.data) && (
+        <div className="mt-6">
+          {surface ? (
+            <ChunkErrorBoundary resetOn={page.data.id}>
+              <PublicSurface key={page.data.id} code={surface} page={page.data} token={token} body={page.data.body} />
+            </ChunkErrorBoundary>
+          ) : (
+            <p className="text-sm text-neutral-500">{t("page.typeUnavailablePublic")}</p>
+          )}
+        </div>
+      )}
+      {hasDocumentBody(page.data) && page.data.content && (
+        <div className="mt-6">
+          <PublicContent content={page.data.content} token={token} pageId={page.data.id} embeds={page.data.embeds} items={page.data.items} />
+        </div>
+      )}
+    </>
+  );
+
   const content = (
     <DatabasePluginWorkspace.Provider value={undefined}>
       {page.data?.cover && <CoverBanner cover={page.data.cover} position={page.data.coverPosition} credit={page.data.coverCredit} />}
       <div
-        className={`mx-auto pb-24 ${page.data?.cover ? "pt-6" : "pt-(--nt-gutter-y)"} ${page.data?.fullWidth ? "max-w-none px-(--nt-gutter-full)" : page.data?.kind === "database" || surface ? "max-w-6xl px-(--nt-gutter)" : "max-w-3xl px-(--nt-gutter)"}`}
+        ref={column}
+        className={`mx-auto pb-24 ${page.data?.cover ? "pt-6" : "pt-(--nt-gutter-y)"} ${page.data?.fullWidth ? "max-w-none px-(--nt-gutter-full)" : page.data?.kind === "database" || surface ? "max-w-6xl px-(--nt-gutter)" : "max-w-3xl px-(--nt-gutter)"}${page.data?.layout ? " nt-public-item" : ""}${page.data?.layout?.tabs.some(({ side }) => side.length) ? " nt-columns-page" : ""}`}
       >
-        {page.data && (
-          <>
-            {(page.data.icon || hasTypedBody(page.data)) && (
-              <div className="mb-2 text-5xl">
-                <PageGlyph icon={page.data.icon} kind={page.data.kind} pageType={page.data.pageType} size={40} generic={false} />
-              </div>
-            )}
-            <h1 className="text-3xl font-bold sm:text-4xl">{pageTitle(page.data.title)}</h1>
-            {page.data.row && <PublicRowProperties row={page.data.row} token={token} rowId={page.data.id} view={page.data.propertiesView ?? "all"} />}
-            {page.data.kind === "database" && page.data.description && (
-              <p className="mt-2 whitespace-pre-wrap text-sm text-neutral-600 dark:text-neutral-300">{page.data.description}</p>
-            )}
-            {page.data.kind === "database" && (
-              <div className="mt-6">
-                <PublicDatabase id={page.data.id} token={token} />
-              </div>
-            )}
-            {hasTypedBody(page.data) && (
-              <div className="mt-6">
-                {surface ? (
-                  <ChunkErrorBoundary resetOn={page.data.id}>
-                    <PublicSurface key={page.data.id} code={surface} page={page.data} token={token} body={page.data.body} />
-                  </ChunkErrorBoundary>
-                ) : (
-                  <p className="text-sm text-neutral-500">{t("page.typeUnavailablePublic")}</p>
-                )}
-              </div>
-            )}
-            {hasDocumentBody(page.data) && page.data.content && (
-              <div className="mt-6">
-                <PublicContent content={page.data.content} token={token} pageId={page.data.id} embeds={page.data.embeds} items={page.data.items} />
-              </div>
-            )}
-          </>
+        {page.data?.layout ? (
+          <PublicItem
+            key={page.data.id}
+            rowId={page.data.id}
+            token={token}
+            arrangement={page.data.layout}
+            row={page.data.row}
+            icon={icon}
+            title={pageTitle(page.data.title)}
+            text={body}
+            page={column}
+          />
+        ) : (
+          page.data && (
+            <>
+              {icon && <div className="mb-2 text-5xl">{icon}</div>}
+              <h1 className="text-3xl font-bold sm:text-4xl">{pageTitle(page.data.title)}</h1>
+              {page.data.kind === "database" && page.data.description && (
+                <p className="mt-2 whitespace-pre-wrap text-sm text-neutral-600 dark:text-neutral-300">{page.data.description}</p>
+              )}
+              {body}
+            </>
+          )
         )}
         {!pageQuery.data && isTemporary(pageQuery.failureReason) ? (
           <ReadState read={pageQuery} lost={null} />
@@ -210,52 +227,6 @@ function PublicSurface({ code, ...props }: PublicSurfaceProps & { code: PublicSu
         </PublicFrame>
       )}
     </WaitContext.Provider>
-  );
-}
-
-interface PublicRow {
-  properties: DatabaseProperty[];
-  /** How the row's page is arranged, of what is sent. Absent: one list. */
-  sections?: ArrangedSection[];
-  values: Record<string, CellValue>;
-  keys?: RowKeys;
-  related: Record<string, RelatedRow>;
-  rollupTargets: Record<string, DatabaseProperty | null>;
-}
-
-function PublicRowProperties({ row, token, rowId, view }: { row: PublicRow; token: string; rowId: string; view: PropertiesView }) {
-  // The row's own choice in its page menu: all its properties, only those with a value, or none.
-  const shown = row.properties.filter((p) => p.type !== "title" && view !== "hidden" && (view === "all" || cellHasValue(p, row.values[p.id])));
-  if (!shown.length) return null;
-  const line = (p: DatabaseProperty) => (
-    <div key={p.id} className="flex items-start gap-2">
-      <PropertyLabel prop={p} />
-      <div className="min-w-0 flex-1">
-        <ReadOnlyCell
-          data={{ ...row, people: {} }}
-          prop={p}
-          row={{ id: rowId, values: row.values, keys: row.keys }}
-          rowHref={(id) => `/p/${token}/${id}`}
-          fileUrl={(id) => `/api/public/${token}/attachments/${id}`}
-        />
-      </div>
-    </div>
-  );
-  const byId = new Map(shown.map((p) => [p.id, p]));
-  const sections = row.sections?.flatMap((section) => {
-    const propertyIds = section.propertyIds.filter((id) => byId.has(id));
-    return propertyIds.length ? [{ ...section, propertyIds }] : [];
-  });
-  return (
-    <div className="mt-4 space-y-0.5 border-b border-neutral-200 pb-4 text-sm dark:border-neutral-800">
-      {sections ? (
-        <PropertySections databaseId="public" sections={sections}>
-          {(id) => line(byId.get(id)!)}
-        </PropertySections>
-      ) : (
-        shown.map(line)
-      )}
-    </div>
   );
 }
 

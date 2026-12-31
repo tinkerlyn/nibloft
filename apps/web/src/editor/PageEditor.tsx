@@ -402,7 +402,7 @@ function CollabEditor({
   return (
     <div>
       <UploadRecoveryActions recovery={uploads} progress />
-      <div className="mb-2 flex h-6 items-center justify-end gap-2 text-xs text-neutral-400">
+      <div data-print-hide className="mb-2 flex h-6 items-center justify-end gap-2 text-xs text-neutral-400">
         {peers.map((p) => (
           <span
             key={p.clientId}

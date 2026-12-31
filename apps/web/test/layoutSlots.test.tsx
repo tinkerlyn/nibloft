@@ -246,6 +246,18 @@ it("makes columns with a class alone: the side one stays after the main one, and
   expect([classes(), order()]).toEqual(["own nt-columns nt-columns-kept", ["text"]]);
 });
 
+it("prints no tab without anything for the paper, and no name where one is left", async () => {
+  const log = tab("log", ["files", "activity"]);
+  const headings = () => shown.having("data-print-tab").map(({ textContent }) => textContent);
+  const show = (now: PresentationLayout, prints?: (section: PresentationSection) => boolean) =>
+    draw(<LayoutSlots layout={now} tab="log" parts={parts} text="text" prints={prints} />);
+  pool.paper = true;
+  await show(layout(tab("report", ["text"]), tab("talk", ["comments"]), log));
+  expect(headings()).toEqual(["report", "talk"]);
+  await show(layout(tab("report", ["text"]), tab("talk", ["comments"]), log), ({ kind }) => kind !== "comments");
+  expect([headings(), order()]).toEqual([[], ["(text)"]]);
+});
+
 it("mounts the editor once and leaves it connected in one place, whatever the layout around it becomes", async () => {
   const text = <PageEditor page={page()} opened={0} canEdit />;
   const show = (now: PresentationLayout, open?: string) => draw(<LayoutSlots layout={now} tab={open} parts={parts} text={text} />);

@@ -80,6 +80,9 @@ export function useRowContents(row: RowPage, layout: PresentationLayout, locked 
     /** Whether a section has something to show. */
     shows: (section: PresentationSection) =>
       section.kind === "links" || isPropertiesSection(section) ? known && (has(section) || (hidden.length > 0 && section.id === rest)) : has(section),
+    /** The same on paper, where the hidden ones are only when they were opened. */
+    prints: (section: PresentationSection) =>
+      (has(section) && (known || isDrawn(section))) || (known && row.opened && hidden.length > 0 && section.id === rest),
   };
 }
 export type RowContents = ReturnType<typeof useRowContents>;

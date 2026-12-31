@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ArrangedSection } from "./page-arrangement.js";
 import type { PageKind } from "./pages.js";
 
 export const OPTIONAL_PAGE_TYPES = ["file", "notebook", "whiteboard"] as const;
@@ -57,6 +58,15 @@ export interface PublicFileBody {
   size: number;
   pageCount?: number;
   url: string;
+}
+
+/** What stands on a public page of a row: its text, or properties (`ArrangedSection`), which are named by the columns sent with it. */
+export type PublicSection = { kind: "text" } | ({ kind: "properties" } & ArrangedSection);
+/** How that page is arranged, finished: only what visitors see, and nothing of what they don't. See apps/server/src/public-presentation.ts. */
+export interface PublicLayout {
+  header: { icon: "above" | "beside" | "none"; pinned: string[] };
+  /** At least one. One alone has no name. */
+  tabs: { name: string; main: PublicSection[]; side: PublicSection[] }[];
 }
 
 export interface UnsupportedBody {

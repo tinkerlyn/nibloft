@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Link2, MessageSquare } from "lucide-react";
 import { t } from "@nibloft/shared";
+import { usePrinting } from "../lib/print";
 import { backlinksQuery } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
 import { PageGlyph } from "../lib/icons";
@@ -10,11 +11,12 @@ import { ReadState } from "../database/ReadState";
 
 /** "Linked from": the pages that link to or mention this one. Hidden when there are none, unless it has a place of its own (`empty`). */
 export function Backlinks({ pageId, compact = false, empty = false }: { pageId: string; compact?: boolean; empty?: boolean }) {
-  const [open, setOpen] = useState(true);
+  const [unfolded, setOpen] = useState(true);
+  const open = usePrinting() || unfolded;
   const links = useQuery(backlinksQuery(pageId));
   if (!links.data?.length)
     return empty ? (
-      <section className="mt-4 text-sm text-neutral-500" data-backlinks aria-busy={links.isPending}>
+      <section className="mt-4 text-sm text-neutral-500" data-backlinks aria-busy={links.isPending} data-print-wait={links.isPending ? "" : undefined}>
         {links.isError ? <ReadState read={links} lost={null} lines={1} /> : <p className={links.isPending ? "invisible" : ""}>{t("backlinks.none")}</p>}
       </section>
     ) : null;
@@ -25,7 +27,7 @@ export function Backlinks({ pageId, compact = false, empty = false }: { pageId: 
         aria-expanded={open}
         className="flex items-center gap-1.5 text-sm font-medium text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
       >
-        <ChevronRight size={14} className={`transition ${open ? "rotate-90" : ""}`} />
+        <ChevronRight size={14} className={`transition print:hidden ${open ? "rotate-90" : ""}`} />
         <Link2 size={14} /> {t("backlinks.title", { count: links.data.length })}
       </button>
       {open && (

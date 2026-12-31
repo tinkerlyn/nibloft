@@ -44,8 +44,8 @@ import {
   type ViewOffers,
   type ViewOwner,
 } from "@nibloft/shared";
-import { itemMarkOf, type ItemMarks } from "@nibloft/shared/link-kinds";
-import { arrangePage, type ArrangedSection } from "@nibloft/shared/page-arrangement";
+import { isLinkColumn, itemMarkOf, type ItemMarks } from "@nibloft/shared/link-kinds";
+import { arrangePage } from "@nibloft/shared/page-arrangement";
 import { canControl } from "@nibloft/shared/show-when";
 import type { ProseMirrorNode } from "./collab.js";
 import type { Db, DbLike } from "./db/index.js";
@@ -72,6 +72,7 @@ import { inTurn, turnNow } from "./formula-turns.js";
 import { addKeys, onlyKeys } from "./item-keys.js";
 import { getPageMeta, listDescendants, type PageMeta } from "./pages.js";
 import { getChain, getPageRole, isTrashed, pageRolesForReaders, roleFromChain, type ChainEntry } from "./permissions.js";
+import { publicPresentation } from "./public-presentation.js";
 import { storedPresentation } from "./stored-presentation.js";
 import { featureAllowed, featureSetting } from "./sharing-policy.js";
 import { inlineSyncedBlocks, shows } from "./synced-blocks.js";
@@ -695,30 +696,42 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
   const only = (values: DatabaseRow["values"], columns: (id: string) => boolean) =>
     Object.fromEntries(Object.entries(values).flatMap(([id, value]) => (columns(id) ? [[id, publicCell(value)]] : [])));
 
-  /** The cells of a row's page: only those with a value when the page shows no others. */
-  const rowCells = (databaseId: string, page: Parameters<typeof toRow>[0] & Pick<PageMeta, "propertiesView">) => {
+  /**
+   * A row's page: how it is arranged, and the cells to show there, only those with a value when the page shows no others. Without
+   * the links to other rows of the database, which have a section of their own that isn't public; tables show them. `text`: whether
+   * there is one to show.
+   */
+  const rowPage = (databaseId: string, page: Parameters<typeof toRow>[0] & Pick<PageMeta, "propertiesView">, body: { typed: boolean; text: boolean }) => {
     const all = listProperties(db, databaseId);
     const columns = columnsOf(databaseId, page.id);
     const row = toRow(page, all);
-    const stored = { ...row.values };
+    const input = { document: documentOf(databaseId), properties: all, values: { ...row.values }, typed: body.typed, hasText: body.text };
+    // Properties the page doesn't show are not sent.
+    if (page.propertiesView === "hidden") return { ...publicPresentation({ ...input, published: () => false, hasValue: undefined }), row: null };
     const { related, rollupTargets } = enrichRows(db, all, [row], canRead, { project: concealIn(databaseId) });
-    const properties = all.filter(
-      (p) => (!columns || columns.has(p.id)) && (page.propertiesView !== "filled" || p.type === "title" || cellHasValue(p, row.values[p.id])),
+    const open = new Set(
+      all
+        .filter((p) => (!columns || columns.has(p.id)) && !isLinkColumn(p) && (page.propertiesView !== "filled" || cellHasValue(p, row.values[p.id])))
+        .map((p) => p.id),
     );
+    // A value visitors don't get (a link to a row that isn't published) counts as none.
+    const presentation = publicPresentation({ ...input, published: (id) => open.has(id), hasValue: (p) => cellHasValue(p, row.values[p.id]) });
+    // Only what the page shows is sent: not the name of one that is there "when filled", and empty.
+    const placed = new Set(
+      presentation.layout.tabs.flatMap(({ main, side }) => [...main, ...side].flatMap((one) => (one.kind === "text" ? [] : one.propertyIds))),
+    );
+    const properties = all.filter((p) => placed.has(p.id) || p.type === "title");
     const shown = new Set(properties.map((p) => p.id));
     const cells = [{ values: only(row.values, (id) => shown.has(id)) }];
-    const document = documentOf(databaseId);
-    // A value visitors don't get (a link to a row that isn't published) counts as none. What is hidden isn't told.
-    const hasValue = (p: { id: string; type: DatabaseProperty["type"] }) => cellHasValue(p, row.values[p.id]);
-    const sections: ArrangedSection[] | null =
-      document && arrangePage({ document, properties: all, elsewhere: (id) => !shown.has(id), values: stored, gone: false, hasValue }).sections;
     return {
-      ...(sections && { sections }),
-      properties: columnsIn(properties, cells, all),
-      values: cells[0]!.values,
-      keys: onlyKeys(row.keys, (id) => shown.has(id)),
-      related: relatedIn(cells, related),
-      rollupTargets: targetsIn(properties, rollupTargets, cells),
+      ...presentation,
+      row: {
+        properties: columnsIn(properties, cells, all),
+        values: cells[0]!.values,
+        keys: onlyKeys(row.keys, (id) => shown.has(id)),
+        related: relatedIn(cells, related),
+        rollupTargets: targetsIn(properties, rollupTargets, cells),
+      },
     };
   };
 
@@ -863,7 +876,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
     columnsOf,
     showsColumn,
     showsTimes,
-    rowCells,
+    rowPage,
     itemMarks,
     database,
   };

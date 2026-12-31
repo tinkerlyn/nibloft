@@ -2946,7 +2946,10 @@ export const es: Catalogue = {
   "print.button": "Imprimir",
   "print.help":
     "La página se imprime sin la barra lateral ni los botones, con sus desplegables abiertos y todas las filas de sus bases de datos. Para obtener un PDF, elige «Guardar como PDF» como impresora.",
+  "print.incomplete":
+    "Una parte de la página no se pudo cargar a tiempo y falta en el papel. Vuelve a imprimirla para obtenerla también.",
   "print.linkUrls": "Escribir la dirección de los enlaces",
+  "print.preparing": "Preparando la página para imprimir…",
   "print.title": "Imprimir o guardar como PDF",
   "property.confirmDelete": "¿Eliminar la columna «{name}» y todos sus valores?",
   "property.confirmType": "¿Cambiar «{name}» a {type}? Los valores existentes se convertirán cuando sea posible.",

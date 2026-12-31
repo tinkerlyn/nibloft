@@ -2951,7 +2951,10 @@ export const fr: Messages = {
   "print.button": "Imprimer",
   "print.help":
     "La page est imprimée sans la barre latérale ni les boutons, avec ses blocs dépliables ouverts et toutes les lignes de ses bases. Pour obtenir un PDF, choisissez « Enregistrer au format PDF » comme imprimante.",
+  "print.incomplete":
+    "Une partie de la page n'a pas pu être chargée à temps et manque sur le papier. Imprimez à nouveau pour l'obtenir aussi.",
   "print.linkUrls": "Écrire l'adresse des liens",
+  "print.preparing": "Préparation de la page pour l'impression…",
   "print.title": "Imprimer ou enregistrer en PDF",
   "property.confirmDelete": "Supprimer la colonne « {name} » et toutes ses valeurs ?",
   "property.confirmType": "Changer « {name} » en {type} ? Les valeurs existantes seront converties quand c'est possible.",

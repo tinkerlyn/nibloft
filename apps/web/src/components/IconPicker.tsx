@@ -99,6 +99,7 @@ export function IconPicker({
         </button>
       ) : (
         <button
+          data-print-hide
           onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}
           className="flex items-center gap-1 rounded px-2 py-1 text-sm text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800"
         >

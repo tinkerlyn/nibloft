@@ -1,6 +1,8 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
-import { getFocusedPane } from "./panes";
+import { t } from "@nibloft/shared";
+import { dismissToast, toast } from "../components/Toasts";
+import { getFocusedPane, usePane, watchPlace } from "./panes";
 import { checkAuthorization, lossGeneration } from "./offline-authorization";
 import { captureContentAccess } from "./content-access";
 
@@ -11,7 +13,8 @@ import { captureContentAccess } from "./content-access";
  * It opens toggles and lets the page run over several sheets. What CSS alone can't do is done here, while the
  * browser prints: databases show all their rows (not only the first batch), and a dark theme is put aside.
  *
- * Ctrl+P works too: the browser's own `beforeprint` puts the page in the same state.
+ * Ctrl+P works too (`usePrintKey`). The browser's own menu can't be made to wait: its `beforeprint` puts the page in the same state, and
+ * what isn't loaded by then, such as a view on a tab never opened, is missing on the sheets.
  */
 
 /** Where a new sheet starts: never on its own, before each heading 1, or before headings 1 and 2. */
@@ -95,45 +98,80 @@ if (typeof window !== "undefined") {
   window.addEventListener("beforeprint", () => {
     flushSync(checkAuthorization);
     if (!printing) applyOptions(readPrintOptions());
-    // What is being typed in a property is saved first: the sections of another tab are drawn anew for the paper.
-    const active = document.activeElement as HTMLElement | null;
-    if (active?.closest("[data-layout-column]")) active.blur();
+    leaveField();
     setPrinting(true);
   });
   window.addEventListener("afterprint", () => setPrinting(false));
+}
+
+/** What is being typed in a property is saved first: the sections of another tab are drawn anew for the paper. */
+function leaveField() {
+  const active = document.activeElement as HTMLElement | null;
+  if (active?.closest("[data-layout-column]")) active.blur();
 }
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
 /**
  * Prints the open page with these options (remembered for the next time). Every row is put on the page first, and
- * the images still loading are awaited a moment, so the sheets aren't printed half filled.
+ * the images still loading are awaited a moment, so the sheets aren't printed half filled. Who goes to another page meanwhile
+ * doesn't get that one printed.
  */
 export async function printPage(options: PrintOptions, allowed = captureContentAccess()) {
   if (!allowed()) return;
   // Content of anything lost meanwhile may still be on the sheets.
   const before = lossGeneration();
+  const stays = watchPlace();
   saveOptions(options);
   applyOptions(options);
+  leaveField();
   setPrinting(true);
   await nextFrame();
   await nextFrame();
   const page = document.querySelector("main") ?? document.body;
-  await rowsLoaded(page, 3000);
-  await imagesLoaded(page, 3000);
+  let notice: number | undefined;
+  const slow = setTimeout(() => (notice = toast({ text: t("print.preparing"), lasts: true })), 500);
+  const complete = await rowsLoaded(page, 10_000, stays);
+  await imagesLoaded(page, stays() ? 3000 : 0);
+  clearTimeout(slow);
+  if (notice !== undefined) dismissToast(notice);
   try {
     flushSync(checkAuthorization);
-    if (allowed() && before === lossGeneration()) window.print();
+    if (!stays() || !allowed() || before !== lossGeneration()) return;
+    window.print();
+    if (!complete) toast({ text: t("print.incomplete"), tone: "error" });
   } finally {
     // window.print() returns once the dialog is closed (most browsers); afterprint may not come on all of them.
     setPrinting(false);
   }
 }
 
-/** Waits for the views on the page that are only read now (database/ViewSlot.tsx), for at most `ms`. */
-async function rowsLoaded(root: Element, ms: number) {
+/** On a Mac, Ctrl+P goes up a line in a text. */
+export const isPrintKey = ({ key, ctrlKey, metaKey, shiftKey, altKey }: KeyboardEvent) =>
+  key.toLowerCase() === "p" && !shiftKey && !altKey && (/Mac|iPhone|iPad/.test(navigator.platform) ? metaKey && !ctrlKey : ctrlKey && !metaKey);
+
+/** Ctrl+P (⌘P) on a page prints as its menu does, with the options last chosen: the browser's own print waits for nothing. */
+export function usePrintKey(allowed: () => boolean) {
+  const pane = usePane();
+  const latest = useRef(allowed);
+  latest.current = allowed;
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isPrintKey(event) || event.defaultPrevented || getFocusedPane() !== pane) return;
+      event.preventDefault();
+      if (!event.repeat && !printing) void printPage(readPrintOptions(), latest.current);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pane]);
+}
+
+/** Waits for the views (database/ViewSlot.tsx) and lists on the page that are only read now, for at most `ms`. Whether all are there. */
+async function rowsLoaded(root: Element, ms: number, goOn: () => boolean) {
   const until = Date.now() + ms;
-  while (root.querySelector("[data-print-wait]") && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
+  const waits = () => !!root.querySelector("[data-print-wait]");
+  while (waits() && goOn() && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
+  return !waits();
 }
 
 /** Waits for the images of an element to load (lazy ones are asked to load now), for at most `ms`. */

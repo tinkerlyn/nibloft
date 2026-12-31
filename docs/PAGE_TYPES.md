@@ -286,6 +286,11 @@ from the URL. The root is in scope. With subpages enabled, live descendants are 
 reach rows of a published database and databases embedded in reachable content, with their rows. Trash and templates
 are excluded. Published typed frames return `pageType` and `content: null`.
 
+The page of a row has `row` (its public columns that the page shows, and their values; `null` when it shows none) and `layout`: how its page is arranged
+for visitors. `layout.header` has `icon` (`above`, `beside` or `none`) and `pinned` (ids of columns), and `layout.tabs` at least one tab
+with `name`, `main` and `side`. A section is `{"kind":"text"}` or has `kind` `properties`, `id`, `title`, `folded`, `headed` and
+`propertyIds`. Nothing says what else the page has in the app. `cover` is `null` when the layout shows none.
+
 #### What a link publishes of a database
 
 `GET /api/public/:token/databases/:id` returns the rows and columns of the published views, worked out on the server.
