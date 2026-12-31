@@ -22,7 +22,7 @@ const setSidebar = vi.fn().mockResolvedValue(undefined);
 const model = vi.hoisted(() => ({ guest: false }));
 vi.mock("./sidebarBranding", () => ({ useSidebarBranding: () => [true, vi.fn()] }));
 vi.mock("./SettingsModel", () => ({
-  FieldStatus: "FieldStatus",
+  useFieldStatus: () => () => null,
   useSignedInSettings: () => ({
     identity,
     preferences,

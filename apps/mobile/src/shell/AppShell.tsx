@@ -106,6 +106,7 @@ import { askForThread } from "../discussion/asked";
 import { Inbox } from "../notices/Inbox";
 import type { NoticeTarget } from "../notices/model";
 import { WatchBell } from "../notices/watching/WatchBell";
+import { ViewWatchBell } from "../notices/watching/views/ViewWatchBell";
 import { connection, partitionId } from "../connection/runtime";
 import { accountKey, type AccountConnection, type ServerProfile } from "../connection/types";
 import {
@@ -409,6 +410,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   // A page or an item, as on the web: no database, nor the home page, nor what the server hasn't got yet.
   const watchable = inspectedPage && page?.kind !== "database" &&
     !replica.pending.some(({ target, type }) => target === inspectedPage && (type === "page.create" || type === "row.create")) ? inspectedPage : undefined;
+  // Of an item that the catalog doesn't list, its database decides.
+  const watchedRole = (page ?? (selected.type === "page" ? catalog.pages.get(databaseRowParent(selected, undefined) ?? "") : undefined))?.role;
   const inspectorType = page ? (page.kind === "database" ? "database" : (page.pageType ?? "document")) : item ? "document" : "destination";
   const registeredTabs = registeredInspectors.get(inspectorType);
   const discussionTab = useDiscussionInspector(
@@ -2123,6 +2126,21 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
             canEditRow={canEditRow}
             pendingCopies={replica.tree.pendingRowCopies?.filter((copy) => copy.databaseId === id)}
             duplicateRow={duplicatesRows ? (row) => rowDuplicator(id, row) : undefined}
+            bell={
+              replica.engine && operations?.personal?.watchedViews === true
+                ? (view, filtered) => (
+                    <ViewWatchBell
+                      key={view.id}
+                      filtered={filtered}
+                      identity={account.identity}
+                      engine={replica.engine!}
+                      viewId={view.id}
+                      databaseId={id}
+                      online={replica.canPrefetch}
+                    />
+                  )
+                : undefined
+            }
           />
         </View>
       );
@@ -2382,6 +2400,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           engine={replica.engine}
           pageId={watchable}
           online={replica.canPrefetch}
+          canAdd={operations.personal.watchedViews === true && watchedRole !== undefined && watchedRole !== "viewer"}
         />
       )}
       {spaceSettings && (

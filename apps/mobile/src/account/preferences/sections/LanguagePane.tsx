@@ -1,7 +1,7 @@
 import { DATE_ORDERS } from "../../../reuse/account";
 import { LOCALES, LOCALE_NAMES } from "../../../reuse/i18n";
 import { useAccountPresentation } from "../AccountProvider";
-import { FieldStatus, useSignedInSettings } from "../SettingsModel";
+import { useFieldStatus, useSignedInSettings } from "../SettingsModel";
 import { Choices, SettingsGroup } from "../SettingsUI";
 
 const orderLabels = { dmy: "account.dateOrderDmy", mdy: "account.dateOrderMdy" } as const;
@@ -10,6 +10,7 @@ const orderLabels = { dmy: "account.dateOrderDmy", mdy: "account.dateOrderMdy" }
 export function LanguagePane() {
   const { t } = useAccountPresentation();
   const { preferences, session, canEdit, save } = useSignedInSettings();
+  const fieldStatus = useFieldStatus();
   const { values, unknown } = preferences;
   return (
     <SettingsGroup footer={t("account.dateOrderHelp")}>
@@ -20,7 +21,7 @@ export function LanguagePane() {
         onChange={(value) => save(session?.edit({ field: "locale", value }))}
         disabled={!canEdit}
       />
-      <FieldStatus field="locale" />
+      {fieldStatus("locale")}
       <Choices
         label={t("account.dateOrder")}
         choices={[{ value: null, label: t("account.dateOrderAuto") }, ...DATE_ORDERS.map((value) => ({ value, label: t(orderLabels[value]) }))]}
@@ -28,7 +29,7 @@ export function LanguagePane() {
         onChange={(value) => save(session?.edit({ field: "dateOrder", value }))}
         disabled={!canEdit}
       />
-      <FieldStatus field="dateOrder" />
+      {fieldStatus("dateOrder")}
     </SettingsGroup>
   );
 }

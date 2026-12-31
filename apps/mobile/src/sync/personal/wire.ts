@@ -41,6 +41,8 @@ export interface PersonalTransport {
     savedSearches?: boolean;
     /** Every kind of notice, what is done with them, and watching pages. */
     notices?: boolean;
+    /** Watching views, and adding other people to those who watch a page. */
+    watchedViews?: boolean;
   };
   savedSearchOrder?(session: string): Promise<string>;
   revalidateTimer?(): Promise<unknown>;

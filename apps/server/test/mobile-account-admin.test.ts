@@ -37,6 +37,12 @@ let app: FastifyInstance;
 let admin: Client;
 let anon: Client;
 
+const uuid = (time: number) => {
+  const hex = time.toString(16).padStart(12, "0");
+  const id = randomUUID();
+  return `${hex.slice(0, 8)}-${hex.slice(8)}-7${id.slice(15)}`;
+};
+
 beforeEach(async () => {
   app = await makeApp();
   admin = await setupAdmin(app);
@@ -458,11 +464,6 @@ it("queues only preferences and shares field comparison and replay with existing
   const commands = "/api/mobile/v1/commands";
   const revise = async (on = token) => expectStatus(await device(on, "GET", ACCOUNT + "/preferences"), 200).json();
   const base = await revise();
-  const uuid = (time: number) => {
-    const hex = time.toString(16).padStart(12, "0");
-    const id = randomUUID();
-    return `${hex.slice(0, 8)}-${hex.slice(8)}-7${id.slice(15)}`;
-  };
   const make = (payload: Record<string, unknown>, fields: string[], at = Date.now()) => ({
     id: uuid(at),
     type: "preferences.set",
@@ -516,11 +517,6 @@ it("queues reader settings as preference fields with the same receipts and confl
   const commands = "/api/mobile/v1/commands";
   const revise = async () => expectStatus(await device(token, "GET", ACCOUNT + "/preferences"), 200).json();
   const base = await revise();
-  const uuid = (time: number) => {
-    const hex = time.toString(16).padStart(12, "0");
-    const id = randomUUID();
-    return `${hex.slice(0, 8)}-${hex.slice(8)}-7${id.slice(15)}`;
-  };
   const make = (reader: Record<string, unknown>, fields: string[], at = Date.now(), bases = base) => ({
     id: uuid(at),
     type: "preferences.set",
@@ -586,11 +582,6 @@ it("applies a carried-over reader setting only on an exact base, so a value chos
   const second = await signInDevice(anon, admin);
   const commands = "/api/mobile/v1/commands";
   const revise = async (on: TokenPair) => expectStatus(await device(on, "GET", ACCOUNT + "/preferences"), 200).json();
-  const uuid = (time: number) => {
-    const hex = time.toString(16).padStart(12, "0");
-    const id = randomUUID();
-    return `${hex.slice(0, 8)}-${hex.slice(8)}-7${id.slice(15)}`;
-  };
   type Revisions = { incarnation: string; fields: Record<string, { revision: string }> };
   const carry = (bases: Revisions, reader: Record<string, unknown>, field: string, extra: Record<string, unknown> = { exactBases: true }) => ({
     id: uuid(Date.now()),
@@ -975,4 +966,49 @@ it("uses the caller's account for all four parameterized legacy credential handl
   const disconnect = vi.spyOn(app.plugins, "disconnectAccount").mockResolvedValueOnce(undefined);
   expectStatus(await device(token, "DELETE", "/api/plugins/accounts/fixture", { userId: aliceId }), 200);
   expect(disconnect).toHaveBeenCalledExactlyOnceWith("fixture", await admin.id());
+});
+
+it("sets what somebody watches by themselves and every kind of e-mail, with the same receipts and conflict rule", async () => {
+  const token = await signInDevice(anon, admin);
+  const revise = async () => expectStatus(await device(token, "GET", ACCOUNT + "/preferences"), 200).json();
+  const base = await revise();
+  expect(Object.fromEntries(Object.entries<{ value: unknown }>(base.fields).flatMap(([field, { value }]) => (/^(email|watch)\./.test(field) ? [[field, value]] : [])))).toEqual({
+    "email.assigned": true,
+    "email.mentions": true,
+    "email.replies": true,
+    "email.watched": false,
+    "email.reminders": true,
+    "watch.created": true,
+    "watch.assigned": true,
+    "watch.commented": true,
+    "watch.mentioned": true,
+  });
+  const make = (payload: Record<string, unknown>, field: string, from = base) => ({
+    id: uuid(Date.now()),
+    type: "preferences.set",
+    dependsOn: [],
+    payload: { id: "preferences", ...payload },
+    base: { [field]: from.fields[field].revision },
+  });
+  const submit = (body: object) => device(token, "POST", "/api/mobile/v1/commands", { incarnation: base.incarnation, commands: [body] });
+  const send = async (body: object) => expectStatus(await submit(body), 200).json().outcomes[0];
+  const watching = async () => expectStatus(await admin.get("/api/account/watching"), 200).json().prefs;
+  const off = make({ watch: { created: false } }, "watch.created");
+  const applied = await send(off);
+  expect(applied).toMatchObject({ outcome: "applied", target: { fields: { "watch.created": { value: false } } } });
+  expect(await watching()).toEqual({ created: false, assigned: true, commented: true, mentioned: true });
+  expect(await send(make({ email: { watched: true } }, "email.watched"))).toMatchObject({ outcome: "applied" });
+  expect((await admin.get("/api/account/email")).json().prefs).toEqual({ assigned: true, mentions: true, replies: true, watched: true, reminders: true });
+  // Changed in the browser since: the same again answers as before, and a change on the old base gives way.
+  const old = make({ watch: { assigned: false } }, "watch.assigned");
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  expectStatus(await admin.put("/api/account/watching", { created: true, assigned: false }), 200);
+  expectStatus(await admin.put("/api/account/watching", { assigned: true }), 200);
+  expect(await send(off)).toEqual(applied);
+  expect(await send(old)).toMatchObject({ outcome: "conflicted", current: { fields: { "watch.assigned": { value: true } } } });
+  expect(await watching()).toEqual({ created: true, assigned: true, commented: true, mentioned: true });
+  for (const payload of [{ watch: { manual: false } }, { watch: { created: 1 } }, { email: { security: false } }]) expectStatus(await submit(make(payload, "watch.created")), 400);
+  // Nobody else's.
+  const other = await inviteUser(app, admin, { name: "Other", email: "other-prefs@example.test", password: "other-password" });
+  expect((await other.get("/api/account/watching")).json().prefs).toEqual({ created: true, assigned: true, commented: true, mentioned: true });
 });

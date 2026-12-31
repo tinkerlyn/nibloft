@@ -116,3 +116,34 @@ it("lets the first of two iPads fill a never-chosen setting and the second give 
     expect(await store.snapshot()).toMatchObject({ pending: 0, notices: {}, reader: { defaultZoom: 1.25 } });
   }
 }, 30_000);
+
+it("sends which e-mails somebody gets and what they watch by themselves, also after a time without a connection, and keeps a later change of the browser", async () => {
+  const { owner, ipad, storage, store, sync } = await fixture();
+  const other = await ipad();
+  // Chosen before the first answer: shown at once, and sent when it is known what it changes.
+  await store.enqueue(nextId(), { field: "watch.commented", value: false });
+  expect(await store.snapshot()).toMatchObject({ served: [], values: { "watch.commented": false, "watch.created": true, "email.watched": false, "email.assigned": true } });
+  await sync.run();
+  await other.sync.run();
+  expect((await store.snapshot()).served).toEqual(expect.arrayContaining(["watch.created", "watch.assigned", "watch.commented", "watch.mentioned", "email.assigned", "email.watched"]));
+  const watching = async () => ok(await owner.get("/api/account/watching")).prefs;
+  const mail = async () => ok(await owner.get("/api/account/email")).prefs;
+  expect(await watching()).toEqual({ created: true, assigned: true, commented: false, mentioned: true });
+
+  // Both are changed here without a connection; one of them in the browser afterwards.
+  await store.enqueue(nextId(), { field: "email.watched", value: true });
+  await store.enqueue(nextId(), { field: "email.assigned", value: false });
+  await store.enqueue(nextId(), { field: "watch.assigned", value: false });
+  await store.enqueue(nextId(), { field: "watch.mentioned", value: false });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  ok(await owner.put("/api/account/watching", { mentioned: false }));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  ok(await owner.put("/api/account/watching", { mentioned: true }));
+  await sync.run();
+  expect(await watching()).toEqual({ created: true, assigned: false, commented: false, mentioned: true });
+  expect(await mail()).toMatchObject({ assigned: false, watched: true, mentions: true, replies: true, reminders: true });
+  expect(await store.snapshot()).toMatchObject({ pending: 0, notices: { "watch.mentioned": "conflict" }, values: { "watch.mentioned": true, "watch.assigned": false, "email.watched": true } });
+  expect(await storage.read("SELECT id FROM preference_commands")).toEqual([]);
+  await other.sync.run();
+  expect(await other.store.snapshot()).toMatchObject({ values: { "watch.assigned": false, "watch.mentioned": true, "email.assigned": false, "email.watched": true } });
+}, 30_000);

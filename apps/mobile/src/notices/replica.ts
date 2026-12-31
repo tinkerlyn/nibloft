@@ -5,7 +5,7 @@ import { commandTime, enqueueIn, readOutbox, recoveryLocked, type Entry } from "
 import { readPersonalState } from "../sync/personal/store";
 import type { CommandContext, SyncServices } from "../sync/types";
 import { isInboxCommand } from "../reminders/model";
-import { isNoticeCommand } from "./commands";
+import { isNoticeCommand, isWatchCommand, type WatchCommand } from "./commands";
 import { afterCommand, emptyInbox, itemOf, type Inbox, type InboxItem, type ReminderFrame } from "./model";
 
 export function* readInboxContext(tx: ReadTransaction): Task<(Pick<Inbox, "limited" | "complete"> & { context: CommandContext }) | undefined> {
@@ -66,7 +66,7 @@ export function* readInbox(tx: ReadTransaction): Task<Inbox> {
     let { notice } = item;
     for (const entry of made) {
       const { command } = entry;
-      if (!isNoticeCommand(command) || command.type === "page.watch" || !command.payload.ids.includes(item.id) || !counts(entry)) continue;
+      if (!isNoticeCommand(command) || isWatchCommand(command) || !command.payload.ids.includes(item.id) || !counts(entry)) continue;
       notice = afterCommand(notice, command, commandTime(entry.wire_command?.id ?? entry.id));
     }
     return notice === item.notice ? [item] : [{ ...item, notice }];
@@ -74,7 +74,7 @@ export function* readInbox(tx: ReadTransaction): Task<Inbox> {
   return { ...source, items };
 }
 
-type NoticeAction = Exclude<MobileNoticeCommand, { type: "page.watch" }> extends infer C ? (C extends MobileNoticeCommand ? { type: C["type"]; payload: Omit<C["payload"], "id"> } : never) : never;
+type NoticeAction = Exclude<MobileNoticeCommand, WatchCommand> extends infer C ? (C extends MobileNoticeCommand ? { type: C["type"]; payload: Omit<C["payload"], "id"> } : never) : never;
 
 /** Leaves what a person did with these notices for the server. `supersedes`: a refused one that they try again. */
 export function* queueNoticesIn(tx: WriteTransaction, services: Pick<SyncServices, "randomBytes" | "now">, { type, payload }: NoticeAction, supersedes?: string): Task<void> {

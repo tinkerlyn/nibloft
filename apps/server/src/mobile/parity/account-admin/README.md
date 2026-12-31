@@ -211,7 +211,8 @@ Read the preference revisions from `GET /api/mobile/v1/account/preferences`. Its
 | `locale` | `locale` |
 | `dateOrder` | `dateOrder` |
 | `sidebarHidden` | `sidebarHidden` |
-| Each enabled/disabled notification under `email` | `email.reminders`, `email.mentions`, or `email.replies` |
+| Each kind of e-mail under `email` | `email.assigned`, `email.mentions`, `email.replies`, `email.watched`, or `email.reminders` |
+| Each reason to watch by oneself under `watch` | `watch.created`, `watch.assigned`, `watch.commented`, or `watch.mentioned` |
 | `reader.defaultZoom`, `reader.quoteTarget`, `reader.dimPagesInDarkMode`, `reader.showOthersAnnotations`, `reader.defaultColor` | The same name |
 | Each color label under `reader.colorLabels` | `reader.colorLabels.<color>`, one field per color |
 

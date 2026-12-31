@@ -1,19 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { AccessibilityInfo, StyleSheet, View } from "react-native";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { SettingsButton, SettingsText } from "../../account/preferences/SettingsUI";
 import { connection } from "../../connection/runtime";
 import { ConnectionError } from "../../connection/errors";
 import type { AccountIdentity } from "../../connection/types";
 import { Sheet } from "../../design/Sheet";
-import { colors, hitTarget, radius, space } from "../../design/tokens";
+import { space } from "../../design/tokens";
 import { useShell } from "../../shell/context";
 import type { SyncEngine } from "../../sync/engine";
 import type { ShownWatching } from "./replica";
+import { AddWatchers } from "./AddWatchers";
+import { Person } from "./Person";
+import { useAsked, useShown } from "./useShown";
 import { watchersOnServer } from "./wire";
-
-/** Whoever only passes a page asks nothing. */
-export const askAfter = 600;
 
 type Props = {
   identity: AccountIdentity;
@@ -22,69 +22,30 @@ type Props = {
   engine: Pick<SyncEngine, "readWatching" | "askWatching" | "queueWatching" | "subscribeWatching" | "sync">;
   pageId: string;
   online: boolean;
+  /** Whoever may comment on the page can add others, where the server admits it. */
+  canAdd: boolean;
 };
 
 /**
  * The bell of the page or item in use, in the toolbar: whether one watches it, and under it a sheet to watch or stop, with why and
  * who else does. Adapted from `WatchButton` and `WatchPanel` in apps/web/src/notices.
  */
-export function WatchBell({ identity, name, engine, pageId, online }: Props) {
+export function WatchBell({ identity, name, engine, pageId, online, canAdd }: Props) {
   const { t } = useAccountPresentation();
   const { registerToolbar } = useShell();
-  const [shown, setShown] = useState<ShownWatching>();
   const [open, setOpen] = useState(false);
-  // `refused`: there is nothing here that this account could watch.
-  const [asked, setAsked] = useState<"refused" | "failed">();
   const { userId } = identity;
+  const shown = useShown(
+    engine,
+    useCallback(() => engine.readWatching(pageId, { id: userId, name }), [engine, pageId, userId, name]),
+  );
+  const ask = useCallback(() => engine.askWatching(pageId, (id) => watchersOnServer(connection, identity, id)), [engine, identity, pageId]);
+  const error = useAsked(ask, { online, waiting: shown?.waiting === true, open });
+  const status = error instanceof ConnectionError ? error.details.status : undefined;
+  // There is nothing here that this account could watch.
+  const refused = status === 400 || status === 403 || status === 404;
 
-  useEffect(() => {
-    let live = true;
-    let version = 0;
-    const refresh = () => {
-      const read = ++version;
-      void engine.readWatching(pageId, { id: userId, name }).then(
-        (next) => {
-          if (live && read === version) setShown(next);
-        },
-        () => {
-          if (live && read === version) setShown(undefined);
-        },
-      );
-    };
-    const stop = engine.subscribeWatching(refresh);
-    refresh();
-    return () => {
-      live = false;
-      stop();
-    };
-  }, [engine, pageId, userId, name]);
-
-  const live = useRef(true);
-  useEffect(() => {
-    live.current = true;
-    return () => void (live.current = false);
-  }, []);
-  const ask = useCallback(() => {
-    void engine
-      .askWatching(pageId, (id) => watchersOnServer(connection, identity, id))
-      .then(
-        () => live.current && setAsked(undefined),
-        (error: unknown) => {
-          const status = error instanceof ConnectionError ? error.details.status : undefined;
-          if (live.current) setAsked(status === 400 || status === 403 || status === 404 ? "refused" : "failed");
-        },
-      );
-  }, [engine, identity, pageId]);
-  // When the page opens, when there is a connection again, when a change made here has arrived, and when the sheet opens.
-  const waiting = shown?.waiting === true;
-  useEffect(() => {
-    if (!online || waiting) return;
-    if (open) return ask();
-    const timer = setTimeout(ask, askAfter);
-    return () => clearTimeout(timer);
-  }, [online, waiting, open, ask]);
-
-  const available = !!shown && asked !== "refused";
+  const available = !!shown && !refused;
   const watching = shown?.watching === true;
   useEffect(() => {
     if (!available) return;
@@ -100,20 +61,22 @@ export function WatchBell({ identity, name, engine, pageId, online }: Props) {
     <WatchSheet
       shown={shown}
       online={online}
-      failed={asked === "failed"}
+      failed={error !== undefined}
       close={() => setOpen(false)}
       change={async (next) => {
         await engine.queueWatching(pageId, next);
         AccessibilityInfo.announceForAccessibility(t(next ? "watch.watching" : "watch.stopped"));
         if (online) void engine.sync();
       }}
-    />
+    >
+      {canAdd && <AddWatchers {...{ identity, engine, pageId, online }} watching={shown.info?.people.length} />}
+    </WatchSheet>
   );
 }
 
-type SheetProps = { shown: ShownWatching; online: boolean; failed: boolean; close(): void; change(watching: boolean): Promise<void> };
+type SheetProps = { shown: ShownWatching; online: boolean; failed: boolean; close(): void; change(watching: boolean): Promise<void>; children?: ReactNode };
 
-function WatchSheet({ shown: { info, watching, waiting }, online, failed, close, change }: SheetProps) {
+function WatchSheet({ shown: { info, watching, waiting }, online, failed, close, change, children }: SheetProps) {
   const { t, scheme } = useAccountPresentation();
   const [broken, setBroken] = useState(false);
   const toggle = (next: boolean) => {
@@ -143,21 +106,15 @@ function WatchSheet({ shown: { info, watching, waiting }, online, failed, close,
           <SettingsText kind="header">{t("watch.people")}</SettingsText>
           {!info.people.length && <SettingsText kind="detail">{t("watch.nobody")}</SettingsText>}
           {info.people.map(({ id, name }) => (
-            <View key={id} accessible accessibilityLabel={name} style={styles.person}>
-              <View style={[styles.avatar, { backgroundColor: colors.fillSecondary[scheme] }]}>
-                <Text allowFontScaling={false} style={{ color: colors.labelPrimary[scheme] }}>
-                  {Array.from(name.trim())[0]?.toLocaleUpperCase() ?? ""}
-                </Text>
-              </View>
-              <View style={styles.name}>
-                <SettingsText>{name}</SettingsText>
-              </View>
+            <View key={id} accessible accessibilityLabel={name}>
+              <Person name={name} />
             </View>
           ))}
         </View>
       ) : (
         <SettingsText kind="detail">{t(!online || failed ? "mobileWatch.unknown" : "common.loading")}</SettingsText>
       )}
+      {children}
     </Sheet>
   );
 }
@@ -165,7 +122,4 @@ function WatchSheet({ shown: { info, watching, waiting }, online, failed, close,
 const styles = StyleSheet.create({
   texts: { gap: space[1] },
   people: { gap: space[1], paddingTop: space[2] },
-  person: { flexDirection: "row", alignItems: "center", gap: space[3], minHeight: hitTarget.min },
-  avatar: { width: 28, height: 28, borderRadius: radius.capsule, alignItems: "center", justifyContent: "center" },
-  name: { flex: 1, minWidth: 0 },
 });

@@ -196,7 +196,6 @@ it("keeps those of an item as long as one copy of its database has it", async ()
   expect(await shown(engine, "item")).toMatchObject({ watching: true });
 });
 
-it("comes after the other migrations of its range, once", () => {
-  expect(replicaMigrations.at(-1)).toBe(pageWatchingMigration);
+it("is one of the migrations, once", () => {
   expect(replicaMigrations.filter(({ owner, id }) => owner === pageWatchingMigration.owner && id === pageWatchingMigration.id)).toHaveLength(1);
 });

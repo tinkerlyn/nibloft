@@ -1312,16 +1312,19 @@ with the inbox's own rules, so a device is never sent more than the browser show
 server's inbox and the app get the list from `noticeState`. A notice also says by what its reader reaches the item (`source`), because
 the app has no list of all rows: it hides a notice once neither the page nor its `source` is in its catalog, before the server has
 taken it away. What is done with notices, and watching a page, are commands without a base (`notices.read`, `notices.done`,
-`notices.later`, `page.watch`). They count from the time they were made, which is in their id. Who watches a page comes from the
+`notices.later`, `page.watch`, `view.watch`). They count from the time they were made, which is in their id. Who watches a page comes from the
 browser's route when the page is open, and the last answer is kept (`page_watching`) until the page goes. What a notice says can
-change without a write to it, as when a reaction is taken back: `0039_s23_notices` moves the stream's clock then. A new kind of notice
+change without a write to it, as when a reaction is taken back: `0039_s23_notices` moves the stream's clock then.
+Watched views (`watched_views`, C10.6) are asked for and kept the same way, with no name of what the account can't open there.
+Adding others needs a connection: whom one may add is only true at that moment, so it isn't kept. What one watches by oneself
+and the kinds of e-mail are fields of `preferences.set` (`watch.*`, `email.*`). A new kind of notice
 needs its words in `noticeSentence` and a symbol in `NoticeLine.tsx` of the app; the frames carry any kind of `NOTICE_KINDS`. The
 schema of an app from before refuses a kind it doesn't know, so that raises the contract version.
 
 **Later packages.** *Push (C10.3):* a second handler for `notice.given`, with `readGiven` when it sends. *Automations (C16.1)* get the same events, `comment.created` too.
 
 **In use** since C10.1, e-mail and settings since C10.2, views and adding others since C10.5, on the server and on the web; the
-inbox and watching pages on the iPad since C10.4.
+inbox and watching pages on the iPad since C10.4, the settings, views and adding others there since C10.6.
 
 ## The filter tree
 

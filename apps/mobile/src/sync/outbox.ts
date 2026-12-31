@@ -22,8 +22,9 @@ import { hasCommentHead, readCommentHead } from "./personal/store";
 import { differentTaskOccurrence, isTaskCommand, isTaskEdit } from "../tasks/model";
 import { hasDocumentBody } from "../reuse/sidebar";
 import { isInboxCommand } from "../reminders/model";
-import { isNoticeCommand } from "../notices/commands";
+import { isNoticeCommand, isWatchCommand } from "../notices/commands";
 import { forgetWatching, receiveWatching } from "../notices/watching/store";
+import { receiveViewWatching } from "../notices/watching/views/store";
 import type { PersonalTransport } from "./personal/wire";
 import {
   MOBILE_COMMAND_BATCH_MAX,
@@ -1092,7 +1093,9 @@ export async function planBatch(
           : command.type === "notification.read"
             ? personalSupport?.notifications
             : notice
-              ? personalSupport?.notices
+              ? command.type === "view.watch"
+                ? personalSupport?.watchedViews
+                : personalSupport?.notices
               : savedSearch
                 ? personalSupport?.savedSearches
                 : personalSupport?.comments;
@@ -2075,16 +2078,18 @@ export async function acknowledge(
           continue;
         }
       }
-      if (dispatch.command.type === "page.watch") {
+      if (isWatchCommand(dispatch.command)) {
         // Whether somebody watches comes with no list. What was kept of it here changes with the answer.
-        const { id: pageId, watching } = dispatch.command.payload;
+        const { type, payload } = dispatch.command;
         if (outcome.outcome === "applied") {
           const now = outcome.target.fields.watching?.value;
-          yield* receiveWatching(tx, pageId, typeof now === "boolean" ? now : watching);
+          const watching = typeof now === "boolean" ? now : payload.watching;
+          if (type === "page.watch") yield* receiveWatching(tx, payload.id, watching);
+          else yield* receiveViewWatching(tx, payload.id, { databaseId: payload.databaseId, watching });
           yield* tx.run(change, "DELETE FROM sync_outbox WHERE id = ?", [id]);
         } else {
           const refusal = "reason" in outcome ? outcome.reason : "conflicted";
-          if (refusal === "no_permission") yield* forgetWatching(tx, pageId);
+          if (refusal === "no_permission") yield* type === "page.watch" ? forgetWatching(tx, payload.id) : receiveViewWatching(tx, payload.id, { databaseId: payload.databaseId, watching: false });
           yield* report(tx, id, refusal, dispatch.command);
         }
         continue;

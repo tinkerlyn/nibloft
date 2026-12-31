@@ -22,14 +22,14 @@ import { mobileCatalogWatermarkSchema, mobileCommandFieldRevisionSchema as revis
 import { localeSchema, updateMeInput } from "./auth.js";
 import { setPropertyMeaningInput, severalEntriesSchema } from "./property-meanings.js";
 import { BUILTIN_TEMPLATES } from "./gallery.js";
-import { emailPrefsInput } from "./mail.js";
+import { accountEmailInput } from "./mail.js";
 import { readerPreferencesInput } from "./annotations.js";
 import { sidebarInput } from "./sidebar.js";
 import { mobileActionPayloads, mobileActionResultSchema, type MobileActionType } from "./mobile-actions.js";
 import { commentBodyInput, resolveThreadInput } from "./comments.js";
 import { setTaskColumnsInput, taskColumnIds } from "./task-columns.js";
 import { checkTaskInput } from "./tasks.js";
-import { NOTICES_READ, watchInput } from "./notices.js";
+import { NOTICES_READ, watchInput, watchPrefsInput } from "./notices.js";
 import { createPageInput, movePageInput, reorderFavoritesInput, savedSearchInput, updatePageInput } from "./pages.js";
 import { mobileTimerLogDestination, mobileTimerPreferencesPatch } from "./mobile-timer.js";
 import { reorderWorkspacesInput } from "./workspaces.js";
@@ -196,7 +196,9 @@ export const mobileCommandSchema = z.discriminatedUnion("type", [
     updateMeInput.pick({ locale: true, dateOrder: true }).extend({
       id: z.literal("preferences"),
       sidebarHidden: sidebarInput.shape.hidden.optional(),
-      email: emailPrefsInput.strict().optional(),
+      email: accountEmailInput.strict().optional(),
+      /** For what somebody watches by themselves. */
+      watch: watchPrefsInput.optional(),
       reader: readerPreferencesInput.optional(),
       // Only an exact base applies; an out-of-date one is a conflict instead of being settled by the edit's time.
       exactBases: z.literal(true).optional(),
@@ -226,7 +228,7 @@ const savedSearchCommands = [
 export type MobileSavedSearchCommand = z.infer<(typeof savedSearchCommands)[number]>;
 
 /**
- * What a person does with their notices, any number at once, and whether they watch a page. None has a base: the state is
+ * What a person does with their notices, any number at once, and whether they watch a page or a view. None has a base: the state is
  * theirs alone, and the time of the command decides against what happened later.
  */
 const noticeIds = z.array(id).min(1).max(NOTICES_READ);
@@ -236,6 +238,8 @@ const noticeCommands = [
   command("notices.done", z.strictObject({ id: allNotices, ids: noticeIds })),
   command("notices.later", z.strictObject({ id: allNotices, ids: noticeIds, until: z.iso.datetime({ offset: true }).nullable() })),
   command("page.watch", watchInput.extend({ id })),
+  /** `databaseId`: the one the view is of. */
+  command("view.watch", watchInput.extend({ id, databaseId: id })),
 ] as const;
 export type MobileNoticeCommand = z.infer<(typeof noticeCommands)[number]>;
 

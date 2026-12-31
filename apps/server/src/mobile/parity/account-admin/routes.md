@@ -21,7 +21,6 @@ The owning area names the device contract, where one exists. For outside routes,
 | `GET` | `/api/account-space` | Outside device scope | Legacy route policy | — | Browser Trash lists the private space; the device catalog carries it. |
 | `HEAD` | `/api/account/email` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `HEAD` | `/api/account/watched-views` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
-| `GET` | `/api/account/watched-views` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/account/watching` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET`, `PUT` | `/api/account/watching` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/admin/audit` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
@@ -244,7 +243,6 @@ The owning area names the device contract, where one exists. For outside routes,
 | `HEAD` | `/api/pages/:id/watch` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `PUT` | `/api/pages/:id/watch` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/pages/:id/watch/people` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
-| `GET`, `POST` | `/api/pages/:id/watch/people` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/pages/:pageId/comments` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET`, `POST` | `/api/pages/:pageId/comments` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `GET`, `HEAD` | `/api/pages/:pageId/comments/links` | Outside device scope | Legacy route policy | — | What the links in comments show, in the browser. The iPad shows a comment as its text. |

@@ -1288,6 +1288,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "GET /api/account/watched-views": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/account/watched-views",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+      "target": "self",
+    },
+  },
   "GET /api/admin/audit": {
     "accountAdmin": {
       "administrator": true,
@@ -2559,6 +2575,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "guests": {
         "method": "GET",
         "route": "/api/pages/:id/watch",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+      "target": "self",
+    },
+  },
+  "GET /api/pages/:id/watch/people": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/pages/:id/watch/people",
       },
       "kind": "account",
       "methods": [
@@ -4029,6 +4061,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "POST /api/pages/:id/watch/people": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "POST",
+        "route": "/api/pages/:id/watch/people",
+      },
+      "kind": "account",
+      "methods": [
+        "POST",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
   "POST /api/public/:token/unlock": {
     "credentials": "legacy",
     "ignoreDeviceBearer": true,
@@ -4642,7 +4690,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /.well-known/oauth-protected-resource/mcp",
     "GET /.well-known/openid-configuration",
     "GET /api/account-space",
-    "GET /api/account/watched-views",
     "GET /api/account/watching",
     "GET /api/admin/event-deliveries",
     "GET /api/admin/groups",
@@ -4736,7 +4783,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/pages/:id/history/:versionId",
     "GET /api/pages/:id/surface",
     "GET /api/pages/:id/surface/scopes/:scopeId/items",
-    "GET /api/pages/:id/watch/people",
     "GET /api/pages/:pageId/comments",
     "GET /api/pages/:pageId/comments/links",
     "GET /api/pages/all",
@@ -4880,7 +4926,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/pages/:id/restore",
     "POST /api/pages/:id/surface/ops",
     "POST /api/pages/:id/visit",
-    "POST /api/pages/:id/watch/people",
     "POST /api/pages/:pageId/comments",
     "POST /api/pages/:pageId/comments/files",
     "POST /api/pages/:pageId/synced-blocks",
@@ -5015,6 +5060,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "DELETE /api/workspaces/:id/groups/:groupId",
     "DELETE /api/workspaces/:id/members/:userId",
     "GET /api/account/email",
+    "GET /api/account/watched-views",
     "GET /api/admin/audit",
     "GET /api/admin/audit/actors",
     "GET /api/admin/audit/export",
@@ -5094,6 +5140,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/pages/:id/recurrence",
     "GET /api/pages/:id/shares",
     "GET /api/pages/:id/watch",
+    "GET /api/pages/:id/watch/people",
     "GET /api/plugins/accounts",
     "GET /api/tokens",
     "GET /api/tokens/activity",
@@ -5163,6 +5210,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/mobile/v1/surfaces/rows",
     "POST /api/onboarding/tour/done",
     "POST /api/pages/:id/guests",
+    "POST /api/pages/:id/watch/people",
     "POST /api/teams/:teamId/workspaces",
     "POST /api/workspaces",
     "PUT /api/account/email",

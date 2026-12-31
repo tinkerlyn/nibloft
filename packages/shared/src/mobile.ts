@@ -55,6 +55,8 @@ export const mobileOperationsSchema = z.object({
       notifications: flag,
       /** Every kind of notice with `includeNotices`, the commands `notices.*` and `page.watch`, and who watches a page. */
       notices: flag,
+      /** The command `view.watch`, the views somebody watches, and adding others to those who watch a page. */
+      watchedViews: flag,
       timer: flag,
       timerSync: flag,
       timerLogDestination: flag,

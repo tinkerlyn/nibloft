@@ -256,6 +256,7 @@ export class SqlitePreferences implements PreferenceQueue {
         reader: readerSynced ? readerFromValues(values) : localReader(state.reader),
         readerSynced,
         ready: true,
+        served: fields.filter((field) => state.observed?.target.fields[field]),
         reset: state.notice === "reset",
         notices: state.notices,
         unknown: unknown.filter((field) => !queue.some((item) => item.field === field)),

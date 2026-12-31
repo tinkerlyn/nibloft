@@ -136,6 +136,7 @@ export {
   searchableRow,
   searchRows,
   viewFilters,
+  needsPage,
   viewFilterSchema,
   withRelationOperator,
   withRowToggled,

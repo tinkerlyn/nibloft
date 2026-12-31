@@ -11,6 +11,7 @@ import type { CommandContext } from "../commands/handlers.js";
 import { commandTime, createRevisions, invalidCommand, type Actor } from "../commands/revisions.js";
 import type { CheckedCommandOutcome } from "../commands/store.js";
 import { markDone, markRead, putOff } from "../../inbox.js";
+import { requireWatchableView, setWatchingViewFrom } from "../../view-watching.js";
 import { requireWatchable, setWatchingFrom } from "../../watching.js";
 import { applySavedSearch } from "../library/saved-searches.js";
 import { applyCommentWrite, recheckCommentWrite } from "./comment-commands.js";
@@ -96,7 +97,8 @@ export function personalHandlers(app: FastifyInstance, liveUpdates: LiveTaskUpda
       case "notices.read":
       case "notices.done":
       case "notices.later":
-      case "page.watch": {
+      case "page.watch":
+      case "view.watch": {
         if (Object.keys(command.base).length) throw invalidCommand();
         // What came, came back or was decided after the person did this isn't meant.
         const then = new Date(Math.min(now, commandTime(command.id)));
@@ -106,8 +108,11 @@ export function personalHandlers(app: FastifyInstance, liveUpdates: LiveTaskUpda
         else if (command.type === "notices.done") markDone(tx, userId, command.payload.ids, then);
         else if (command.type === "notices.later") putOff(tx, userId, command.payload.ids, command.payload.until === null ? null : new Date(command.payload.until), then);
         else {
-          requireWatchable(tx, userId, id);
-          const watching = setWatchingFrom(tx, userId, id, command.payload.watching, then);
+          const { payload } = command;
+          if (command.type === "page.watch") requireWatchable(tx, userId, id);
+          // As in the browser, stopping is answered alike whether there is such a view or not.
+          else if (payload.watching) requireWatchableView(tx, userId, id, command.payload.databaseId);
+          const watching = (command.type === "page.watch" ? setWatchingFrom : setWatchingViewFrom)(tx, userId, id, payload.watching, then);
           fields.set("watching", { value: watching, clock: 0, hash: canonicalPayloadHash(watching) });
           // No frame says who watches, but a restored backup has to be noticed.
           tx.run(sql`UPDATE mobile_personal_clock SET seq = seq + 1 WHERE id = 1`);
@@ -159,6 +164,9 @@ export function personalReplay(app: FastifyInstance) {
         return;
       case "page.watch":
         requireWatchable(tx, actor.userId, id);
+        return;
+      case "view.watch":
+        if (command.payload.watching) requireWatchableView(tx, actor.userId, id, command.payload.databaseId);
         return;
       case "timer.start":
       case "timer.stop":

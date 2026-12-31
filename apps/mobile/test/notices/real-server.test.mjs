@@ -4,7 +4,7 @@ import { NOTICE_WAIT } from "../../../server/src/notices.ts";
 import { ConnectionError } from "../../src/connection/errors";
 import { inboxGroups, upcomingReminders } from "../../src/notices/model";
 import { dismissReminder } from "../../src/reminders/replica";
-import { watchersOnServer } from "../../src/notices/watching/wire";
+import { addableOnServer, addOnServer, watchedViewsOnServer, watchersOnServer } from "../../src/notices/watching/wire";
 import { replicaMigrations } from "../../src/storage/migrations";
 import { cells, follow, ok } from "../sync/cell-edit-fixture.mjs";
 
@@ -50,7 +50,8 @@ async function open() {
     const shown = await from.engine.readWatching(id, { id: me, name: "Reporter" });
     return shown && { watching: shown.watching, waiting: shown.waiting, people: shown.info?.people.map(({ name }) => name) };
   };
-  return { ...account, app, owner, web, me, who, device, wait, page, item, comment, browser, ask, bell };
+  const askViews = (from) => from.engine.askWatchedViews(() => watchedViewsOnServer(credentials.client, credentials.identity));
+  return { ...account, app, owner, web, me, who, status, device, wait, page, item, comment, browser, ask, bell, askViews };
 }
 async function signedIn(app, email, password) {
   const { Client } = await import("../../../server/test/helpers.ts");
@@ -293,4 +294,93 @@ it("a server without the one inbox gets nothing it doesn't know, and everything 
   expect(f.personalCalls.map(({ type }) => type)).toEqual(["notices.done"]);
   expect(idsOf(await account.browser("done"))).toEqual(ids);
   await same(account);
+});
+
+it("a view: watched and stopped without a connection, sent once, and it tells of what comes into it", async () => {
+  const account = await open();
+  const { engine, device, me, owner, askViews, db, selection } = account;
+  const { view } = ok(await owner.post(`${db}/views`, { name: "Finished", type: "table" }));
+  ok(await owner.patch(`${db}/views/${view.id}`, { config: { filters: [{ propertyId: account.status, operator: "is", value: "done" }] } }));
+  const target = { id: view.id, databaseId: selection.databaseId };
+  const names = async (from) => (await from.engine.readWatchedViews()).views.map(({ name }) => name);
+  await engine.sync();
+  await follow(account.model, selection);
+  await askViews(account);
+  expect(await engine.readWatchedView(target)).toEqual({ watching: false, waiting: false });
+
+  device.offline = true;
+  await engine.queueViewWatching(target, true);
+  // With its name, from the copy of the database here.
+  expect(await names(account)).toEqual(["Finished"]);
+  const again = await restarted(account);
+  expect(await again.engine.readWatchedView(target)).toEqual({ watching: true, waiting: true });
+  device.offline = false;
+  account.f.dropPersonalReply();
+  await again.engine.sync();
+  account.f.skew(60_000);
+  await again.engine.sync();
+  expect(account.f.personalCalls.map(({ type }) => type)).toEqual(["view.watch", "view.watch"]);
+  expect(new Set(account.f.personalCalls.map(({ id }) => id)).size).toBe(1);
+  expect(await queued(again)).toEqual([]);
+  expect(await again.engine.readWatchedView(target)).toEqual({ watching: true, waiting: false });
+  expect(ok(await account.web.get("/api/account/watched-views")).views.map(({ id }) => id)).toEqual([view.id]);
+  const row = await account.item("Comes in", { [account.status]: "done" });
+  await account.wait();
+  await again.engine.sync();
+  const { items } = await again.engine.readInbox();
+  expect(items.map(({ pageId, notice }) => [pageId, notice.kind])).toEqual([[row, "entered"]]);
+
+  // Stopped on another iPad of theirs: this one hears it when it asks.
+  const other = await account.f.secondDevice(account.web.cookie);
+  await other.engine.sync();
+  await other.engine.askWatchedViews(() => watchedViewsOnServer(account.credentials.client, account.credentials.identity));
+  expect(await names(other)).toEqual(["Finished"]);
+  await other.engine.queueViewWatching(target, false);
+  await other.engine.sync();
+  await askViews(again);
+  expect(await names(again)).toEqual([]);
+
+  await again.engine.queueViewWatching(target, true);
+  await again.engine.sync();
+  await askViews(again);
+  await again.engine.queueViewWatching(target, false);
+  ok(await owner.delete(`/api/workspaces/${account.workspaceId}/members/${me}`));
+  await again.engine.sync();
+  await again.engine.sync();
+  expect(await names(again)).toEqual([]);
+  expect(await again.replica.read("SELECT views, answers FROM watched_views")).toEqual([{ views: null, answers: "{}" }]);
+  expect(await again.engine.readWatchedView(target)).toBeUndefined();
+  await askViews(again);
+  expect(await names(again)).toEqual([]);
+});
+
+it("others are added to those who watch, and are told once", async () => {
+  const account = await open();
+  const { app, owner, engine, credentials, ask, bell } = account;
+  const { client, identity } = credentials;
+  const colleague = await inviteUser(app, owner, { name: "Colleague", email: "colleague@example.test", password: "colleague-password" });
+  const them = await colleague.id();
+  ok(await owner.put(`/api/workspaces/${account.workspaceId}/members`, { userId: them, role: "editor" }));
+  const row = await account.item("Item");
+  await engine.sync();
+  await follow(account.model, account.selection);
+  await ask(account, row);
+  const offered = await addableOnServer(client, identity, row);
+  expect(offered).toEqual(ok(await account.web.get(`/api/pages/${row}/watch/people`)).people);
+  expect(offered.map(({ name }) => name)).toContain("Colleague");
+  const add = (userId) => engine.askWatching(row, (id) => addOnServer(client, identity, id, userId), true);
+  await add(them);
+  // Shown at once, beside who made the item, and nothing happens when it is asked for again.
+  expect(await bell(account, row)).toEqual({ watching: false, waiting: false, people: ["Admin 0", "Colleague"] });
+  await add(them);
+  await expect(add("nobody")).rejects.toMatchObject({ details: { status: 400 } });
+  // What is known of the page stays.
+  expect(await bell(account, row)).toMatchObject({ people: ["Admin 0", "Colleague"] });
+  await account.wait();
+  const { groups } = ok(await colleague.get("/api/notices?list=open"));
+  expect(groups.flatMap(({ notices }) => notices.map(({ kind }) => kind))).toEqual(["added"]);
+  // A viewer may see who watches and add nobody.
+  ok(await owner.put(`/api/workspaces/${account.workspaceId}/members`, { userId: account.me, role: "viewer" }));
+  await expect(addableOnServer(client, identity, row)).rejects.toMatchObject({ details: { status: 404 } });
+  await expect(add(await owner.id())).rejects.toMatchObject({ details: { status: 404 } });
 });

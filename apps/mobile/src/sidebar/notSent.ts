@@ -14,7 +14,7 @@ import { isStorageLimit, storedStorageLimitKey } from "../policy/storage-limit";
 import type { NotSent } from "../sync";
 import { isDiscussionCommand, type DiscussionCommand } from "../sync/personal/commands";
 import { isInboxCommand } from "../reminders/model";
-import { isNoticeCommand } from "../notices/commands";
+import { isNoticeCommand, isWatchCommand } from "../notices/commands";
 import { isTimerCommand } from "../plugins/timer/core/wire";
 import { heldReason } from "../database/refusals";
 import { breadcrumb, pageTitle, type Translate, type indexCatalog } from "./model";
@@ -115,12 +115,13 @@ export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Cata
   }
   if (isNoticeCommand(command)) {
     // Of a page that this account can't open any more, not even the title is said.
-    const page = command.type === "page.watch" ? catalog.pages.get(command.payload.id) : undefined;
+    const page = command.type === "page.watch" ? catalog.pages.get(command.payload.id) : command.type === "view.watch" ? catalog.pages.get(command.payload.databaseId) : undefined;
     const label = {
       "notices.read": "mobileReminders.markRead",
       "notices.done": "reminders.done",
       "notices.later": "notices.remindLater",
-      "page.watch": command.type === "page.watch" && !command.payload.watching ? "watch.stop" : "watch.watch",
+      "page.watch": isWatchCommand(command) && !command.payload.watching ? "watch.stop" : "watch.watch",
+      "view.watch": isWatchCommand(command) && !command.payload.watching ? "watch.stop" : "watch.view",
     } as const;
     return {
       title: page ? pageTitle(page, t) : t("reminders.title"),

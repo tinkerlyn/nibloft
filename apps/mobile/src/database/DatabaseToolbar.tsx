@@ -19,9 +19,11 @@ type Props = {
   showPanel(id: string): void;
   /** In the place of the views, where there is one alone. */
   lead?: ReactNode;
+  /** Whether one watches the view that is open. */
+  bell?: ReactNode;
 };
 
-export function DatabaseToolbar({ info, scale, selectView, addView, rowChoices, disabledReason, insert, moreMenu, showPanel, lead }: Props) {
+export function DatabaseToolbar({ info, scale, selectView, addView, rowChoices, disabledReason, insert, moreMenu, showPanel, lead, bell }: Props) {
   const { scheme, t } = useAccountPresentation();
   const inset = usePageInsetStyle();
   const [row, setRow] = useState(0);
@@ -79,6 +81,7 @@ export function DatabaseToolbar({ info, scale, selectView, addView, rowChoices, 
           ) : (
             <PageAction {...create} disabled={disabledReason !== undefined} hint={disabledReason} onPress={() => insert("document")} />
           )}
+          {bell}
           {moreMenu !== "[]" && <PageMenu scheme={scheme} label={t("mobileSidebar.more")} symbol="ellipsis" menu={moreMenu} onPick={showPanel} />}
         </View>
       </View>
