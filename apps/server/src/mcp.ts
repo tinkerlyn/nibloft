@@ -25,6 +25,7 @@ import {
 import { findTokenUser, type TokenScope } from "./api-tokens.js";
 import { HttpError } from "./http.js";
 import { requestLocale, withLocale } from "./i18n.js";
+import { commentReadTools, commentWriteTools } from "./mcp-comments.js";
 import { databaseReadTools, databaseWriteTools } from "./mcp-databases.js";
 import { columnsOf } from "./mcp-columns.js";
 import {
@@ -49,14 +50,15 @@ import {
 import { toolCall } from "./rate-limit.js";
 import { VIA_MCP_HEADER, VIA_MCP_VALUE } from "./usage-limits.js";
 
-const VERSION = "1.4.0";
+const VERSION = "1.5.0";
 
 const INSTRUCTIONS = `Nibloft is a self-hosted app for notes and databases. Each space holds a tree of pages.
 Pages and database rows have a pageType describing their body. Databases describe the columns and views of their rows.
 Find things with search or list_pages. Read Documents as Markdown with read_page, and query databases with query_database.
-An item with a key (WEB-12) can be named by it in read_page and update_database_row. In a text, a link to a page with its key, its title or both as the words, such as [WEB-12 Fix login](address of the page), follows the page's key, title and status: keep such links as they are.
+An item with a key (WEB-12) can be named by it in read_page, read_comments, add_comment and update_database_row. In a text, a link to a page with its key, its title or both as the words, such as [WEB-12 Fix login](address of the page), follows the page's key, title and status: keep such links as they are.
 Columns and select options are named by their names. Shape a database with add_column, update_options, create_view and create_row_template, and check the result with get_database. Changes show at once to people who have the page open, and each version you write is kept in the page's history, marked with your name.
-Prefer append_to_page to add to a page; replace_page_content rewrites all of it.`;
+Prefer append_to_page to add to a page; replace_page_content rewrites all of it.
+Pages and database rows have comments: read_comments gives their threads. Say something about a page with add_comment, answer with reply_to_comment, and mark a thread as settled with resolve_comment. Comments are written in your person's name, and those concerned are told of them.`;
 
 /** Calls the API as the token's user: the same checks, limits and logs as any request made with the token. */
 function apiCaller(app: FastifyInstance, req: FastifyRequest): Call {
@@ -171,6 +173,7 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
       }
     }) as never);
   const kit: ToolKit = { call, tool, cells: (properties, row, people, related) => readable(properties, row, people, related) };
+  const comments = { ...kit, baseUrl, pageOf: (page: string, databaseId?: string) => itemId(call, page, databaseId) };
 
   tool(
     "search",
@@ -370,7 +373,11 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
     },
   );
 
+  commentReadTools(comments);
+
   if (scope.readOnly) return server;
+
+  commentWriteTools(comments);
 
   tool(
     "create_page",
