@@ -6,7 +6,8 @@ import { randomId } from "../lib/browser";
 import { sessionChanging, sessionStamp, stableSession } from "../lib/session-change";
 import { sharedStorageLimitReason } from "../lib/storage-limit";
 import { uuidv7 } from "../surface/ids";
-import { uploadAuthority, type FileCellDestination } from "./upload-access";
+import { toast } from "../components/Toasts";
+import { lockedNow, uploadAuthority, type FileCellDestination } from "./upload-access";
 import { signalUploadJournal, subscribeToUploadJournal, uploadJournal, type HeldUpload, type UploadJournal } from "./upload-journal";
 
 export interface UploadedFile {
@@ -410,16 +411,20 @@ export function createUploadRecovery({ pageId, owner, ownsSession, cell, list, r
       return;
     }
     original = target;
+    const stamp = sessionStamp();
+    const kept: HeldUpload[] = [];
+    let unsent = false;
     const workspaceId = authorizedPageWorkspace(pageId) ?? (cell ? authorizedPageWorkspace(cell.databaseId) : undefined);
     await run(
       false,
       async (op, signal) => {
         const files = typeof selection === "function" ? await selection(signal) : selection;
         if (!files.length) return;
+        unsent = !cell;
         const retainBeforeCheck = async () => {
           if (!workspaceId) return;
           const tentative = { destination: JSON.stringify([scope, workspaceId, op.stamp, "preflight"]), durable: true };
-          for (const file of files) await keep(op, tentative, file, "access", target.kind);
+          for (const file of files) kept.push(await keep(op, tentative, file, "access", target.kind));
         };
         let entered = false;
         try {
@@ -443,7 +448,7 @@ export function createUploadRecovery({ pageId, owner, ownsSession, cell, list, r
             let accessLost = false;
             for (const [index, file] of files.entries()) {
               if (!current(op, target)) {
-                for (const held of files.slice(index)) await keep(op, authority, held, "access", target.kind);
+                for (const held of files.slice(index)) kept.push(await keep(op, authority, held, "access", target.kind));
                 break;
               }
               try {
@@ -453,21 +458,23 @@ export function createUploadRecovery({ pageId, owner, ownsSession, cell, list, r
               } catch (error) {
                 accessLost = error instanceof ApiError && ACCESS_LOST.has(error.status);
                 if (error instanceof ApiError && error.code === "storage_limit") {
-                  await keep(op, authority, file, "storage_limit", target.kind, error.reason);
+                  kept.push(await keep(op, authority, file, "storage_limit", target.kind, error.reason));
                   continue;
                 }
                 if (accessLost || !current(op, target)) {
-                  await keep(op, authority, file, accessLost ? "access" : "uncertain", target.kind);
-                  for (const held of files.slice(index + 1)) await keep(op, authority, held, "access", target.kind);
+                  kept.push(await keep(op, authority, file, accessLost ? "access" : "uncertain", target.kind));
+                  for (const held of files.slice(index + 1)) kept.push(await keep(op, authority, held, "access", target.kind));
                   break;
                 }
                 showError(error, file);
                 if (!(error instanceof ApiError) || error.status === 429 || error.status >= 500) break;
               }
             }
-            if (uploaded.length && (accessLost || !current(op, target) || !(await applyFiles(op, target, uploaded.map(({ result }) => result))))) {
+            const placed = uploaded.length > 0 && !accessLost && current(op, target) && (await applyFiles(op, target, uploaded.map(({ result }) => result)));
+            unsent = !placed || uploaded.length < files.length;
+            if (!placed) {
               for (const { file } of uploaded) {
-                await keep(op, authority, file, "uncertain", target.kind);
+                kept.push(await keep(op, authority, file, "uncertain", target.kind));
               }
             }
             if (accessLost) {
@@ -487,6 +494,19 @@ export function createUploadRecovery({ pageId, owner, ownsSession, cell, list, r
       false,
     );
     if (!operation && original === target && !owned.size) releaseOriginal();
+    if (unsent && sessionStamp() === stamp && (await lockedNow(pageId))) await giveUp(kept);
+  }
+
+  /** Somebody locked the page meanwhile. The files aren't kept for when it is unlocked: the person is told, and still has them. */
+  async function giveUp(kept: HeldUpload[]) {
+    for (const entry of kept) await journal.change(entry, undefined, () => true).catch(() => false);
+    if (kept.some(({ id }) => owned.has(id))) releaseOriginal();
+    if (!operation) {
+      knownPending = false;
+      invalidate();
+    }
+    if (kept.length) signalUploadJournal(token);
+    toast({ text: t("error.pageLocked"), tone: "error" });
   }
 
   async function resolve(retry: boolean) {

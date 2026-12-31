@@ -125,6 +125,39 @@ describe("for people of the space", () => {
     expect((await inbox(alice)).map(({ kind }) => kind)).toEqual(["assigned", "assigned"]);
   });
 
+  it("an option used by 500 items is deleted, then the columns: nobody is told, by a notice or by e-mail", { timeout: 120_000 }, async () => {
+    for (const who of [alice, carl]) await wants(who, { watched: true });
+    const rows: string[] = [];
+    for (let n = 0; n < 500; n++) rows.push(await add(`Item ${n}`, { [col.status]: "doing", [col.who]: [id.alice], [col.due]: { start: "2027-01-05" } }));
+    for (const row of rows.slice(0, 20)) await watch(row, carl);
+    // Whoever is responsible watches by itself.
+    expect(raw().prepare("SELECT count(*) FROM page_watches WHERE user_id = ? AND watching").pluck().get(id.alice)).toBe(500);
+    await wait();
+    mails.length = 0;
+    const told = async () => ({ mails: mails.length, alice: (await inbox(alice)).length, carl: (await inbox(carl)).length, given: raw().prepare("SELECT count(*) FROM events WHERE kind = 'notice.given'").pluck().get() });
+    const before = await told();
+    const statusOf = async () => {
+      const { database } = ok(await boris.get(`/api/databases/${tasks}`));
+      return database.rows.filter(({ values }: { values: Record<string, unknown> }) => values[col.status]).length;
+    };
+    expect(await statusOf()).toBe(500);
+
+    const options = [
+      { id: "todo", name: "To do", color: "gray", group: "todo" },
+      { id: "done", name: "Done", color: "green", group: "done" },
+    ];
+    ok(await boris.patch(`/api/databases/${tasks}/properties/${col.status}`, { config: { options } }));
+    expect(await statusOf()).toBe(0);
+    await wait();
+    expect(await told()).toEqual(before);
+
+    for (const column of [col.due, col.status, col.who]) ok(await boris.delete(`/api/databases/${tasks}/properties/${column}`));
+    await wait();
+    // Without a column for who is responsible, what was said of it no longer shows.
+    const { alice: shown, ...rest } = before;
+    expect(await told()).toEqual({ ...rest, alice: expect.toSatisfy((n: number) => n <= shown) });
+  });
+
   it("what is watched: off until it is turned on, then ten quick changes are one", async () => {
     const row = await add("A", { [col.status]: "todo", [col.due]: { start: "2027-01-05" } });
     await watch(row, alice);

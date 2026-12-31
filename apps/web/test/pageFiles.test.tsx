@@ -8,7 +8,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Files, type PageUploads } from "../src/components/Files";
 import { ApiError } from "../src/lib/api";
 import { refreshGrantAccess } from "../src/lib/live";
-import { keys } from "../src/lib/queries";
 import { filesList } from "../src/lib/screens";
 import type { TinyNode } from "./tinyDom";
 
@@ -217,24 +216,6 @@ it("adds what is dropped, without folders, and what is pasted where nothing else
   expect(start).toHaveBeenCalledTimes(1);
   await paste(zone());
   expect(start).toHaveBeenCalledTimes(2);
-});
-
-it("says so when the page was locked while the files were chosen, and only then", async () => {
-  await open([]);
-  picked.mockResolvedValue([{ name: "plan.pdf" }]);
-  const page = { locked: false };
-  await client.fetchQuery({ queryKey: keys.page("row"), queryFn: async () => ({ ...page }) });
-  type Start = (selection: () => Promise<object[]>, target: { apply: (files: object[]) => unknown }) => Promise<void>;
-  const add = async (starting: Start) => {
-    (start as unknown as { mockImplementationOnce: (call: Start) => void }).mockImplementationOnce(starting);
-    await press(shown.having("data-files-add")[0]!);
-  };
-  await add(async (choose) => void (await choose()));
-  page.locked = true;
-  await add(async (choose, target) => void target.apply(await choose()));
-  expect(told).not.toHaveBeenCalled();
-  await add(async (choose) => void (await choose()));
-  expect(told.mock.calls).toEqual([[{ text: "This page is locked: unlock it to change it.", tone: "error" }]]);
 });
 
 it("leaves what is pasted beside it to the text", async () => {

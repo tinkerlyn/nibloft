@@ -22,6 +22,7 @@ import { useSharedEditor } from "./pluginSchema";
 import type { UnknownBlock } from "./unknownBlocks";
 import { createSuggestionExtension } from "./suggestion";
 import { mentionItems, mentionRowItems, slashItems, type CommandContext } from "./commands";
+import { toast } from "../components/Toasts";
 import { insertFiles } from "./upload";
 import { UploadRecoveryActions, useEditorUploads } from "./UploadRecovery";
 import { subscribeToAppPlugins, usePlugins } from "../plugins/registry";
@@ -296,6 +297,14 @@ function CollabEditor({
     ],
     [ctx, plugins, qc, page.id, page.workspaceId, pluginCanWrite, provider, userId, userName],
   );
+  const lockedRef = useRef(false);
+  lockedRef.current = page.locked && atLeast(page.role, "editor");
+  const refuseLocked = (event: Event, data: DataTransfer | null) => {
+    if (!lockedRef.current || !data?.files.length) return false;
+    event.preventDefault();
+    toast({ text: t("error.pageLocked"), tone: "error" });
+    return true;
+  };
   const { editor, stuck } = useSharedEditor({
     page: page.id,
     doc,
@@ -307,6 +316,12 @@ function CollabEditor({
       editable: canEdit,
       editorProps: {
         attributes: { class: "nibloft-content", "aria-label": t("editor.content") },
+        // On a locked page, where nothing is handled: the browser would do nothing, or open the file in place of the app.
+        handleDOMEvents: {
+          dragover: (_view, event) => lockedRef.current && !!event.dataTransfer?.types.includes("Files") && (event.preventDefault(), true),
+          drop: (_view, event) => refuseLocked(event, event.dataTransfer),
+          paste: (_view, event) => refuseLocked(event, event.clipboardData),
+        },
         handlePaste: (view, event) => {
           const files = Array.from(event.clipboardData?.files ?? []);
           if (!files.length || !view.editable) return false;

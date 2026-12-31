@@ -1,4 +1,4 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { expect, it, vi } from "vitest";
 import { api } from "../src/lib/api";
 import { keys } from "../src/lib/queries";
@@ -9,6 +9,21 @@ vi.mock("../src/pages/PagePage", () => ({ PagePage: () => null }));
 vi.mock("../src/lib/branding", () => ({}));
 vi.mock("../src/lib/session", () => ({}));
 vi.mock("../src/components/SidebarLayout", () => ({ MenuButton: () => null }));
+
+it("doesn't keep a list that was asked for before the pages were made and comes after them", async () => {
+  const qc = new QueryClient();
+  const answers: ((pages: string[]) => void)[] = [];
+  const queryFn = () => new Promise<string[]>((resolve) => answers.push(resolve));
+  const sidebar = new QueryObserver(qc, { queryKey: keys.pages("space"), queryFn, retry: false });
+  const stop = sidebar.subscribe(() => {});
+  vi.mocked(api).mockResolvedValueOnce({ pageId: "home", examples: true });
+  await readHome(qc);
+  await vi.waitFor(() => expect(answers).toHaveLength(2));
+  answers[0]!([]);
+  answers[1]!(["example"]);
+  await vi.waitFor(() => expect(sidebar.getCurrentResult().data).toEqual(["example"]));
+  stop();
+});
 
 it("has the sidebar read its pages again when the first visit made the example pages, and only then", async () => {
   const qc = new QueryClient();

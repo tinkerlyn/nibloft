@@ -20,6 +20,12 @@ async function live<T>(path: string, signal: AbortSignal) {
   return body as T;
 }
 
+/** Whether the page is locked now, asked of the server: what this tab knows may be a moment old. */
+export async function lockedNow(pageId: string) {
+  const answer = await live<{ page?: PageDetail }>(`/pages/${encodeURIComponent(pageId)}`, AbortSignal.timeout(8_000)).catch(() => null);
+  return answer?.page?.locked === true;
+}
+
 export async function uploadAuthority(owner: string, pageId: string, cell: FileCellDestination | undefined, signal: AbortSignal) {
   const probe = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
   async function checkAccount() {

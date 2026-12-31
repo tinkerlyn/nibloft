@@ -635,15 +635,16 @@ it("inline atoms written on the web: deleted as a unit, text typed beside them, 
   ]);
   expect(acks).toEqual([["applied"], ["applied"], ["applied"], ["applied"]]);
   const lines = await settled(world);
+  // The golden files' describer calls every page "Page".
   expect(shown(world.pane.blocks())).toEqual([
-    "paragraph: ab<example.com/untitled>c<x^2>itypedbesidee<Untitled>f<@date(2026-03-08)>g<date(2026-03-09)>h<@Reader>",
+    "paragraph: ab<example.com/untitled>c<x^2>itypedbesidee<Page>f<@date(2026-03-08)>g<date(2026-03-09)>h<@Reader>",
     "paragraph: ibeforereader<@Reader>\u2028<y>",
     "paragraph: 😀<Page>😀",
   ]);
   expect(lines).toEqual([
     "paragraph: ab<linkChip{href=https://example.com/untitled}>c<mathInline{latex=x^2}>itypedbesidee<pageLink>f<dateMention{date=2026-03-08}>g<dateMention{date=2026-03-09}>h<userMention{name=Reader}>",
     "paragraph: ibeforereader<userMention{name=Reader}>\u2028<mathInline{latex=y}>",
-    "paragraph: 😀<pageLink{title=Page}>😀",
+    "paragraph: 😀<pageLink>😀",
   ]);
   await webOpens(world.w, world.pageId, lines);
 });
@@ -661,17 +662,17 @@ it("inline atoms written on the web: Enter between atoms and before a page link 
   const lines = await settled(world);
   expect(shown(world.pane.blocks())).toEqual([
     "paragraph: a<Chip>b<example.com/untitled>c<x^2>",
-    "paragraph: d<Page>e<Untitled>f<@date(2026-03-08)>g<date(2026-03-09)>h<@Reader>",
+    "paragraph: d<Page>e<Page>f<@date(2026-03-08)>g<date(2026-03-09)>h<@Reader>",
     "paragraph: <@Reader>\u2028<y>",
     "paragraph: 😀",
     "paragraph: <Page>😀",
   ]);
   expect(lines).toEqual([
     "paragraph: a<linkChip{href=https://example.com/page title=Chip}>b<linkChip{href=https://example.com/untitled}>c<mathInline{latex=x^2}>",
-    "paragraph: d<pageLink{title=Page}>e<pageLink>f<dateMention{date=2026-03-08}>g<dateMention{date=2026-03-09}>h<userMention{name=Reader}>",
+    "paragraph: d<pageLink>e<pageLink>f<dateMention{date=2026-03-08}>g<dateMention{date=2026-03-09}>h<userMention{name=Reader}>",
     "paragraph: <userMention{name=Reader}>\u2028<mathInline{latex=y}>",
     "paragraph: 😀",
-    "paragraph: <pageLink{title=Page}>😀",
+    "paragraph: <pageLink>😀",
   ]);
   await webOpens(world.w, world.pageId, lines);
 });

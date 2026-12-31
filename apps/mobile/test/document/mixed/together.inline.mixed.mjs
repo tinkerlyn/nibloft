@@ -269,7 +269,7 @@ for (const order of ORDERS)
 const ATOMS = (w, pageId) => ({
   chip: [{ type: "linkChip", attrs: { href: "https://example.com/chip", title: "Chip" } }, "<Chip>"],
   maths: [{ type: "mathInline", attrs: { latex: "a^2" } }, "<a^2>"],
-  page: [{ type: "pageLink", attrs: { pageId, title: "Linked" } }, "<Linked>"],
+  page: [{ type: "pageLink", attrs: { pageId } }, "<Linked>"],
   date: [{ type: "dateMention", attrs: { date: "2030-01-15" } }, "<@Jan 15, 2030>"],
   person: [{ type: "userMention", attrs: { userId: w.ownerId, name: "Owner" } }, "<@Owner>"],
   break: [{ type: "hardBreak" }, "\u2028"],
