@@ -29,6 +29,14 @@ private final class ReactSlot: UIView {
 private final class ContentColumn: UIViewController {
   let slot = ReactSlot()
   var didLayout: () -> Void = {}
+  /// The split view whose shortcuts and menu commands this column passes on while it is a sheet: UIKit looks for somebody
+  /// who takes them from the field one writes in upwards, and from a sheet it doesn't get to the split view.
+  weak var commands: WorkspaceSplit?
+  private var passesCommands: Bool { commands?.isCollapsed == true }
+
+  override var canBecomeFirstResponder: Bool { passesCommands }
+  override var keyCommands: [UIKeyCommand]? { passesCommands ? commands?.keyCommands : super.keyCommands }
+  @objc func routeKey(_ command: UIKeyCommand) { commands?.routeKey(command) }
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
@@ -126,6 +134,7 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
     super.init(appContext: appContext)
     // Let React Native own both content trees while UIKit owns their window positions.
     split.delegate = self
+    inspector.commands = split
     split.setViewController(sidebar, for: .primary)
     split.setViewController(page, for: .secondary)
     split.primaryBackgroundStyle = .sidebar

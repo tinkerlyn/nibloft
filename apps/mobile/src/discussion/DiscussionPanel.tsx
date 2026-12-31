@@ -10,11 +10,13 @@ import {
   Text,
   View,
   useWindowDimensions,
+  type ViewInstance,
 } from "react-native";
 import { NativeDiscussionViewport, copyShellText } from "../../modules/shell";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { useConnectionSnapshot } from "../connection";
 import { accountKey, type AccountIdentity } from "../connection/types";
+import { SeenContext } from "../database/page/seen";
 import { InspectorHeader, InspectorMessage } from "../design/InspectorSection";
 import { PageAction } from "../design/PageAction";
 import { colors, hitTarget, motion, radius, space, syncStatus, typeScale, typography } from "../design/tokens";
@@ -636,11 +638,15 @@ function DiscussionContent({
     if (wanted.resolvedAt) showResolved(true);
     setGoTo(wanted.id);
   }, [asked, wanted]);
+  const page = useContext(SeenContext);
+  const goal = useRef<ViewInstance>(null);
   const place = goTo === undefined ? -1 : visible.findIndex(({ id }) => id === goTo);
   useEffect(() => {
     if (place < 0) return;
     setGoTo(undefined);
-    list.current?.scrollToIndex({ index: place, viewPosition: 0 });
+    if (inline) {
+      if (goal.current) page?.show(goal.current);
+    } else list.current?.scrollToIndex({ index: place, viewPosition: 0 });
   }, [place]);
 
   // A half-written new comment is there again with its tab or the inspector, as an answer is.
@@ -700,7 +706,11 @@ function DiscussionContent({
       if (drafts?.sent(draftKey, record, version, { body: comment.body, files: placed })) return;
       input.current?.leave();
       if (compose) setCompose(undefined);
-      if (action.type === "comment.create") select(result);
+      if (action.type === "comment.create") {
+        select(result);
+        // It stands behind the older ones.
+        setGoTo(result);
+      }
     });
   }
 
@@ -946,7 +956,7 @@ function DiscussionContent({
         {(threadId === undefined || !visible.some(({ id }) => id === threadId)) && composer}
         {rows.map((row) => (
           <Fragment key={"thread" in row ? "thread:" + row.thread.id : "held:" + row.item.id}>
-            {renderRow(row)}
+            <View ref={"thread" in row && row.thread.id === goTo ? goal : undefined}>{renderRow(row)}</View>
             {"thread" in row && row.thread.id === threadId && composer}
           </Fragment>
         ))}

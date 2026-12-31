@@ -1,5 +1,5 @@
-import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AccessibilityInfo, Alert, Pressable, StyleSheet, Text, useWindowDimensions, View, type ViewInstance } from "react-native";
 import { NativeShellSymbol } from "../../../modules/shell";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { InspectorHeader } from "../../design/InspectorSection";
@@ -15,6 +15,11 @@ const LinkItemSheet = lazy(async () => ({ default: (await import("./LinkItemShee
 
 /** Drawn with the page. A longer list has the rest right after it, so that the page itself never waits for them. */
 const drawnAtOnce = 40;
+
+/** Room for a readable title between the key and the status: a side column (272 pt) and the inspector are too narrow for that. */
+const ENTRY_LINE = 440;
+/** Whether an entry has its title on lines of its own, under the key and the status. A width of 0 isn't known yet. */
+export const stacksEntries = (width: number, fontScale: number) => fontScale >= typeScale.accessibility || (width > 0 && width < ENTRY_LINE * fontScale);
 
 /** Named in the notice above the section, each on a line that can be tapped. All of them stand under "Blocked by". */
 const waitingNamed = 5;
@@ -54,6 +59,14 @@ export function LinksSection({
   const { groups } = item;
   const shown = groups.filter(({ rows }) => rows.length);
   const total = shown.reduce((count, { rows }) => count + rows.length, 0);
+  // Known before it is first drawn: the entries would change their shape on screen else.
+  const place = useRef<ViewInstance>(null);
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    place.current?.measureInWindow((_x, _y, width) => setWidth(width));
+  }, []);
+  const { fontScale } = useWindowDimensions();
+  const stacked = stacksEntries(width, fontScale);
   const [limit, setLimit] = useState(drawnAtOnce);
   useEffect(() => {
     if (total > limit) startTransition(() => setLimit(Infinity));
@@ -82,7 +95,7 @@ export function LinksSection({
   const waiting = groups.find(({ role }) => role === "blockedBy")?.rows.filter(({ holdsUp }) => holdsUp) ?? [];
   let left = limit;
   return (
-    <View style={own.section}>
+    <View ref={place} style={own.section} onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}>
       {waiting.length > 0 && <Waiting rows={waiting} openRow={open} />}
       <View style={own.header}>
         {inspector ? (
@@ -105,6 +118,7 @@ export function LinksSection({
                 key={row.id}
                 row={row}
                 role={group.role}
+                stacked={stacked}
                 open={open}
                 remove={editable ? remove : undefined}
               />
@@ -177,15 +191,37 @@ function GroupHeading({ group: { role, rows } }: { group: LinkGroup }) {
 }
 
 const LinkedEntry = memo(
-  function LinkedEntry({ row, role, open, remove }: { row: LinkedRow; role: LinkRole; open?: (id: string) => void; remove?: (role: LinkRole, row: LinkedRow) => void }) {
+  function LinkedEntry({ row, role, stacked, open, remove }: { row: LinkedRow; role: LinkRole; stacked: boolean; open?: (id: string) => void; remove?: (role: LinkRole, row: LinkedRow) => void }) {
     const { t, scheme } = useAccountPresentation();
-    const { fontScale } = useWindowDimensions();
     const { spoken } = itemName(row, t);
     const kind = groupName(role, t);
     const chip = row.status && optionChip[row.status.color ?? "gray"];
     const state = row.done === null ? undefined : t(row.done ? "links.done" : row.cancelled ? "status.group.cancelled" : "links.notDone");
     const closed = row.done || !!row.cancelled;
     const icon = !!row.icon || row.pageType !== "document";
+    const marks = (
+      <>
+        {row.done !== null && (
+          <NativeShellSymbol
+            name={row.done ? "checkmark.circle.fill" : row.cancelled ? "xmark.circle" : "circle"}
+            color={row.done ? optionChip.green.label[scheme] : colors.labelTertiary[scheme]}
+            style={own.symbol}
+          />
+        )}
+        {icon && <GalleryIcon row={row as unknown as DatabaseRow} size={16} />}
+        {!!row.key && <Text style={[own.key, { color: colors.labelSecondary[scheme] }]}>{row.key}</Text>}
+      </>
+    );
+    const name = (
+      <Text style={[!stacked && own.name, { color: closed ? colors.labelSecondary[scheme] : colors.labelPrimary[scheme] }, closed && own.done]}>
+        {row.title.trim() || t("common.untitled")}
+      </Text>
+    );
+    const status = chip && (
+      <Text numberOfLines={1} style={[own.chip, stacked && own.wideChip, { color: chip.label[scheme], backgroundColor: chip.fill[scheme] }]}>
+        {statusMark(row.status!) + row.status!.name}
+      </Text>
+    );
     return (
       <View style={own.entry}>
         <Pressable
@@ -195,21 +231,25 @@ const LinkedEntry = memo(
           onAccessibilityAction={({ nativeEvent }) => (nativeEvent.actionName === "remove" ? remove?.(role, row) : open?.(row.id))}
           disabled={!open}
           onPress={() => open?.(row.id)}
-          style={({ pressed }) => [own.target, fontScale >= typeScale.accessibility && own.wrapped, pressed && { backgroundColor: colors.fillPressed[scheme] }]}
+          style={({ pressed }) => [own.target, stacked ? own.stacked : own.line, pressed && { backgroundColor: colors.fillPressed[scheme] }]}
         >
-          {row.done !== null && (
-            <NativeShellSymbol
-              name={row.done ? "checkmark.circle.fill" : row.cancelled ? "xmark.circle" : "circle"}
-              color={row.done ? optionChip.green.label[scheme] : colors.labelTertiary[scheme]}
-              style={own.symbol}
-            />
+          {stacked ? (
+            <>
+              {(row.key || chip || icon || row.done !== null) && (
+                <View style={own.marks}>
+                  {marks}
+                  {status}
+                </View>
+              )}
+              {name}
+            </>
+          ) : (
+            <>
+              {marks}
+              {name}
+              {status}
+            </>
           )}
-          {icon && <GalleryIcon row={row as unknown as DatabaseRow} size={16} />}
-          {!!row.key && <Text style={[own.key, { color: colors.labelSecondary[scheme] }]}>{row.key}</Text>}
-          <Text style={[own.name, { color: closed ? colors.labelSecondary[scheme] : colors.labelPrimary[scheme] }, closed && own.done]}>
-            {row.title.trim() || t("common.untitled")}
-          </Text>
-          {chip && <Text numberOfLines={1} style={[own.chip, { color: chip.label[scheme], backgroundColor: chip.fill[scheme] }]}>{statusMark(row.status!) + row.status!.name}</Text>}
         </Pressable>
         {remove && (
           <Pressable
@@ -224,7 +264,7 @@ const LinkedEntry = memo(
       </View>
     );
   },
-  (a, b) => a.role === b.role && a.open === b.open && a.remove === b.remove && JSON.stringify(a.row) === JSON.stringify(b.row),
+  (a, b) => a.role === b.role && a.stacked === b.stacked && a.open === b.open && a.remove === b.remove && JSON.stringify(a.row) === JSON.stringify(b.row),
 );
 
 function TextButton({ label, symbol, press }: { label: string; symbol: string; press: () => void }) {
@@ -252,13 +292,16 @@ const own = StyleSheet.create({
   count: { fontSize: typography.propertyName.size, fontVariant: ["tabular-nums"] },
   bar: { width: 96, height: 6, borderRadius: 3, overflow: "hidden" },
   entry: { flexDirection: "row", alignItems: "stretch", minHeight: hitTarget.min },
-  target: { flex: 1, flexDirection: "row", alignItems: "center", gap: space[2], paddingHorizontal: space[1], paddingVertical: space[1], borderRadius: radius.row },
-  wrapped: { flexWrap: "wrap" },
+  target: { flex: 1, paddingHorizontal: space[1], paddingVertical: space[1], borderRadius: radius.row },
+  line: { flexDirection: "row", alignItems: "center", gap: space[2] },
+  stacked: { justifyContent: "center", gap: space[0.5] },
+  marks: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: space[2], rowGap: space[0.5] },
   symbol: { width: 18, height: 18 },
   key: { fontVariant: ["tabular-nums"] },
   name: { flexShrink: 1, flexGrow: 1 },
   done: { textDecorationLine: "line-through" },
   chip: { maxWidth: "40%", fontSize: typography.cardMeta.size, paddingHorizontal: space[1], borderRadius: radius.chip, overflow: "hidden" },
+  wideChip: { maxWidth: "100%" },
   remove: { width: hitTarget.min, alignItems: "center", justifyContent: "center", borderRadius: radius.row },
   cross: { width: 14, height: 14 },
   button: { minHeight: hitTarget.min, flexDirection: "row", alignItems: "center", gap: space[1], paddingHorizontal: space[1], borderRadius: radius.row, alignSelf: "flex-start" },

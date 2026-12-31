@@ -7,8 +7,10 @@ import { DatabaseRowPage } from "../../src/database/DatabaseRowPage";
 // Loaded before it is first opened, which is timed.
 import "../../src/database/links/LinkItemSheet";
 import { LinkKindsSheet } from "../../src/database/links/LinkKindsSheet";
+import { stacksEntries } from "../../src/database/links/LinksSection";
 import type { DatabaseTransport } from "../../src/database/model";
 import { liveTiming } from "../../src/database/model/live";
+import { typeScale } from "../../src/design/tokens";
 import type { DatabaseProperty, DatabaseRow, MobileDatabaseFrame } from "../../src/reuse/database";
 import { tIn } from "../../src/reuse/i18n";
 import { LINK_ROLES, type LinkRole } from "../../src/reuse/links";
@@ -199,6 +201,17 @@ const linked: Rows = {
 };
 
 describe("the section on an item's page", () => {
+  it("gives a title a line of its own where the column is narrow or the text large", () => {
+    // Before anything is measured it is one line.
+    expect(stacksEntries(0, 1)).toBe(false);
+    // Beside the text, in the inspector and in a narrow window; then in the page's own column.
+    expect([272, 312, 335].map((width) => stacksEntries(width, 1))).toEqual([true, true, true]);
+    expect([500, 700].map((width) => stacksEntries(width, 1))).toEqual([false, false]);
+    // As the text grows, so does what a line needs.
+    expect(stacksEntries(500, 1.35)).toBe(true);
+    expect(stacksEntries(1000, typeScale.accessibility)).toBe(true);
+  });
+
   it("shows the kinds that have links, each with its count, and takes their columns out of the properties", async () => {
     const f = await mount(linked);
     await f.page("me");

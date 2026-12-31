@@ -87,3 +87,13 @@ it("counts a person once when the server's answer has the reaction already that 
   expect([shown(undefined, true), shown(mine, true)]).toEqual([mine, mine]);
   expect([shown(undefined, false), shown(mine, false)]).toEqual([undefined, undefined]);
 });
+
+it("keeps the threads by age, as the web does, when an answer comes to one of them; the resolved ones are last", () => {
+  const comment = (id: string, day: number) => ({ id, body: id, authorName: "Ada", authorId: "ada", authorAvatarUrl: null, createdAt: `2026-12-${day}`, editedAt: null });
+  const thread = (id: string, day: number, resolvedAt: string | null = null, ...answers: ReturnType<typeof comment>[]) =>
+    ({ id, pageId: "page", target: null, anchor: null, quote: "", resolvedAt, resolvedByName: null, comments: [comment(`${id}-1`, day), ...answers] });
+  const shown = (threads: ReturnType<typeof thread>[]) =>
+    projectDiscussion({ status: "ready", canComment: true, entries: [], threads }, "me").threads.map(({ id }) => id);
+  expect(shown([thread("a", 10, "2026-12-20"), thread("b", 11), thread("c", 12), thread("d", 13)])).toEqual(["b", "c", "d", "a"]);
+  expect(shown([thread("a", 10, "2026-12-20"), thread("b", 11), thread("c", 12, null, comment("answer", 21)), thread("d", 13)])).toEqual(["b", "c", "d", "a"]);
+});

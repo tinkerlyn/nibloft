@@ -10,7 +10,7 @@ import { usePageInset } from "../../shell/GutterFrame";
 import { useScroller, type Scroller } from "../../tabs/scroller";
 import type { KnownTab } from "../presentation/lastTab";
 import { openTab, tabParts, type ItemContents, type ItemPart } from "./contents";
-import { SeenContext, type SeenPage } from "./seen";
+import { scrollToShow, SeenContext, type SeenPage } from "./seen";
 import { TabStrip } from "./TabStrip";
 
 /** Where a part stands. `side`: beside the main column. `text`: on the tab with the text, where what is empty needn't say so. */
@@ -82,13 +82,6 @@ export function ItemPage({ pageId, layout, contents, lastTab, place, header, dra
   const moved = () => {
     for (const listener of [...movers.current]) listener();
   };
-  const [seenPage] = useState<SeenPage>(() => ({
-    pane,
-    onMove(listener) {
-      movers.current.add(listener);
-      return () => void movers.current.delete(listener);
-    },
-  }));
   const [ready, setReady] = useState(false);
   // Where the text begins in the page: its column's top and its own in there.
   const [top, setTop] = useState({ body: 0, text: 0 });
@@ -166,9 +159,42 @@ export function ItemPage({ pageId, layout, contents, lastTab, place, header, dra
   const [covered, setCovered] = useState(0);
   const shownHeight = useRef(0);
   shownHeight.current = view.height - covered;
-  // UIKit's line of the field is above the keyboard by now, but not the whole field.
+  /** The field of a comment that is written on the page. */
+  const written = useRef<ViewInstance>(undefined);
+  const show = (view: ViewInstance) =>
+    pane.current?.measureInWindow((_x, top) =>
+      view.measureInWindow((_x, y, _width, height) => {
+        if (!height) return;
+        const by = scrollToShow({ y: y - top, height, shown: shownHeight.current, margin: space[3] });
+        if (by) scrollTo(Math.max(0, offset.current + by), true);
+      }),
+    );
+  const showWritten = () => {
+    if (written.current) show(written.current);
+  };
+  const [seenPage] = useState<SeenPage>(() => ({
+    pane,
+    onMove(listener) {
+      movers.current.add(listener);
+      return () => void movers.current.delete(listener);
+    },
+    keepInSight(field) {
+      written.current = field;
+      show(field);
+    },
+    letGo(field) {
+      if (written.current === field) written.current = undefined;
+    },
+    show,
+  }));
+  // The page is told how much is covered only after the keyboard has begun to come.
+  useEffect(() => {
+    if (covered) showWritten();
+  }, [covered]);
+  // UIKit's line of React Native's own fields is above the keyboard by now, but not the whole field.
   useEffect(() => {
     const shown = Keyboard.addListener("keyboardDidShow", () => {
+      showWritten();
       const field = TextInput.State.currentlyFocusedInput();
       pane.current?.measureInWindow((_x, top) =>
         field?.measureInWindow((_x, y, _width, height) => {
@@ -270,6 +296,8 @@ export function ItemPage({ pageId, layout, contents, lastTab, place, header, dra
           onContentSizeChange={(_width, content) => {
             contentHeight.current = content;
             moved();
+            // An answer to a thread above it came, for one.
+            showWritten();
             if (wanted.current === undefined) return;
             const y = wanted.current;
             if (content - scroller.height >= y) wanted.current = undefined;
@@ -282,6 +310,8 @@ export function ItemPage({ pageId, layout, contents, lastTab, place, header, dra
           onScrollBeginDrag={() => {
             wanted.current = undefined;
             from.current = undefined;
+            // They look elsewhere: the page stays there until the next letter.
+            written.current = undefined;
             scroller.dragged();
           }}
           onTouchEnd={onTouchEnd}

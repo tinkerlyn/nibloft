@@ -112,8 +112,9 @@ export function* readCommentHead(tx: ReadTransaction, pageId: string): Task<Comm
   return (yield* tx.all<CommentHead>("SELECT * FROM personal_comment_pages WHERE page_id = ?", [pageId]))[0];
 }
 
+/** In the order the server sends them, which is by age. */
 export function* readCommentThreads(tx: ReadTransaction, pageId: string): Task<PersonalThread[]> {
-  return (yield* tx.all<{ thread: string }>("SELECT thread FROM personal_comment_threads WHERE page_id = ?", [pageId])).map(
+  return (yield* tx.all<{ thread: string }>("SELECT thread FROM personal_comment_threads WHERE page_id = ? ORDER BY rowid", [pageId])).map(
     ({ thread }) => JSON.parse(thread) as PersonalThread,
   );
 }

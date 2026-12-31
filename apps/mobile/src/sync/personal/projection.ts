@@ -89,8 +89,8 @@ export function projectDiscussion(cache: DiscussionCache, accountId: string) {
     thread.resolvedByName = resolved ? (entry.effect.personal?.authorName ?? null) : null;
     thread.pendingResolution = command.type === "comment.resolve" && entry.state !== "applied";
   }
-  const activity = (thread: DiscussionThread) => thread.comments.at(-1)?.createdAt ?? "";
-  const sorted = [...threads.values()].sort((a, b) => Number(!!a.resolvedAt) - Number(!!b.resolvedAt) || activity(b).localeCompare(activity(a)));
+  // The open ones first, each by age, as on the web: an answer must not move the thread somebody is writing in.
+  const sorted = [...threads.values()].sort((a, b) => Number(!!a.resolvedAt) - Number(!!b.resolvedAt));
   return { threads: sorted, held };
 }
 

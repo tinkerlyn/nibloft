@@ -4,6 +4,7 @@ import { DiscussionPanel } from "../../src/discussion/DiscussionPanel";
 import { askForThread } from "../../src/discussion/asked";
 import { tIn } from "../../src/reuse/i18n";
 import { ShellContext } from "../../src/shell/context";
+import { SeenContext } from "../../src/database/page/seen";
 import { CatalogPagesContext } from "../../src/document/linkedPages";
 import { nativeRoot, type Element } from "../database/native-tree";
 import type { Field } from "./field";
@@ -132,6 +133,7 @@ async function mount({ canComment = true, online = true, inline = true, more = [
     sync: async () => {},
   };
   const onWriting = vi.fn();
+  const page = { pane: { current: null }, onMove: () => () => {}, keepInSight: vi.fn(), letGo: vi.fn(), show: vi.fn() };
   const tree = nativeRoot();
   cleanup.push(tree.unmount);
   const all = () => tree.container.all();
@@ -139,7 +141,9 @@ async function mount({ canComment = true, online = true, inline = true, more = [
     await tree.render(
       <ShellContext.Provider value={shell as never}>
         <CatalogPagesContext.Provider value={pages}>
-          <DiscussionPanel account={identity} pageId="item" inline={inline} onWriting={onWriting} />
+          <SeenContext.Provider value={inline ? page : undefined}>
+            <DiscussionPanel account={identity} pageId="item" inline={inline} onWriting={onWriting} />
+          </SeenContext.Provider>
         </CatalogPagesContext.Provider>
       </ShellContext.Provider>,
     );
@@ -151,7 +155,7 @@ async function mount({ canComment = true, online = true, inline = true, more = [
   const named = (label: string) => all().filter(({ props }) => props.accessibilityLabel === label && props.onPress);
   const input = () => all().find(({ kind }) => kind === "Input");
   const field = () => input()!.props.field as Field;
-  return { all, named, onWriting, field, type: (text: string) => field().type(text), written: () => field().text, queue, show, hide: () => tree.render(null), press: (element: Element) => act(async () => element.props.onPress()), input };
+  return { all, named, onWriting, page, field, type: (text: string) => field().type(text), written: () => field().text, queue, show, hide: () => tree.render(null), press: (element: Element) => act(async () => element.props.onPress()), input };
 }
 
 it("is as long as its comments, without a list or a heading of its own, and offers nothing to write before it is asked for", async () => {
@@ -375,6 +379,34 @@ it("beside the page goes there when it is only opened by that", async () => {
   askForThread("item", "page");
   await mount({ inline: false });
   await vi.waitFor(() => expect(ui.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ index: 1, viewPosition: 0 }));
+});
+
+it("asks the page to keep the field in sight while it is written in, as it opens and with each letter", async () => {
+  const f = await mount();
+  await f.press(f.named(t("mobileDiscussion.replyTo", { name: "Luca" }))[0]!);
+  expect(f.page.keepInSight).not.toHaveBeenCalled();
+  await act(async () => f.field().tellSelection());
+  expect(f.page.keepInSight).toHaveBeenCalledOnce();
+  await act(async () => f.type("On it"));
+  expect(f.page.keepInSight.mock.calls.length).toBeGreaterThan(5);
+  // Left, it may be scrolled away.
+  f.page.keepInSight.mockClear();
+  await act(async () => f.field().tellSelection(false));
+  await act(async () => f.field().tell({ type: "height", offset: 60 }));
+  expect([f.page.letGo.mock.calls.length, f.page.keepInSight.mock.calls.length]).toEqual([1, 0]);
+  await f.press(f.named(t("common.cancel"))[0]!);
+  expect(f.page.letGo).toHaveBeenCalledTimes(2);
+});
+
+it.each([true, false])("goes to a thread somebody just started, which stands behind the older ones (on the page: %s)", async (inline) => {
+  const f = await mount({ inline });
+  ui.scrollToIndex.mockClear();
+  f.queue.mockResolvedValueOnce("page");
+  await f.press(f.named(t("mobileDiscussion.startThread"))[0]!);
+  await act(async () => f.type("New"));
+  await f.press(f.named(t("comments.send"))[0]!);
+  if (inline) expect(f.page.show).toHaveBeenCalledOnce();
+  else expect(ui.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ index: 1, viewPosition: 0 });
 });
 
 const said = (body: string, extra: object = {}) => {

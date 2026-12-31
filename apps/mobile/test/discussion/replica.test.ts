@@ -335,6 +335,22 @@ it("keeps no partial batch when the session is revoked and rebinds a new session
   expect((await state())?.session).toBe("new-session");
 });
 
+it("keeps the threads in the order the server sends them, whatever their ids", async () => {
+  const f = await fixture();
+  const { engine } = await f.open();
+  engine.personal!.watchPage(pageId);
+  const send = (...ids: string[]) =>
+    f.personal.page.mockResolvedValueOnce({ id: pageId, incarnation: generation, sequence, cursor: null, threads: ids.map((id) => ({ ...thread(id), id })) });
+  const order = async () => (await engine.readDiscussion(pageId)).threads.map(({ id }) => id);
+  send("m", "z", "a");
+  await engine.sync();
+  expect(await order()).toEqual(["m", "z", "a"]);
+  f.personal.heads.mockResolvedValueOnce({ incarnation: generation, changed: [{ id: pageId, sequence: "2" }], unavailable: [] });
+  send("m", "z", "a", "b");
+  await engine.sync();
+  expect(await order()).toEqual(["m", "z", "a", "b"]);
+});
+
 it("restarts comment page paging on a changed head, merges fragments, and reprobes an unavailable retained page without its old sequence", async () => {
   const f = await fixture();
   const { engine } = await f.open();
