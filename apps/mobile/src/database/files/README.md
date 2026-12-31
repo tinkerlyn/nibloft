@@ -121,6 +121,9 @@ server that advertises `operations.assets.pageFiles`.
 
 ## Opening a file
 
+A file that isn't on this iPad yet is downloaded by the tap and opens then, in a cell's editor and in the section "Files" alike
+(`useFilePreview.ts`). Offline the tap says that it needs a connection.
+
 A file of a cell, of a page or of a comment is opened in the system's viewer only when the ending of its name is on the list in
 `FileOpening.swift` (`modules/nibloft-core`): pictures, PDF, films, sound, office documents, plain text and tables. The viewer goes by
 that ending, and it does more than show some of the others: it loads the web page that a `.webloc` names and runs its scripts.

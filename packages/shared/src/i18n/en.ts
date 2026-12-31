@@ -4876,6 +4876,7 @@ export const en = {
   "mobileSidebar.inspector": "Inspector",
   "mobileSidebar.forward": "Forward",
   "mobileSidebar.changesNotSent": "Changes not sent",
+  "mobileSidebar.changesLocked": "Some changes you made on this iPad aren’t sent, because you may not edit what they belong to right now. They stay locked on this iPad: you can’t open, copy or discard them. They unlock when you have edit access again.",
   "mobileSidebar.editFailed": "The iPad couldn’t save this change, so nothing was changed. Try again. If it fails again, close Nibloft and open it again.",
   "mobileSidebar.notAccepted": "The server didn’t accept this change. Discard it, look at what is there now and make the change again.",
   "mobileSidebar.noPermission": "You no longer have permission to change this. Ask for edit access, or discard the change.",

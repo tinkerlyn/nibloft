@@ -326,6 +326,7 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
     },
     readPendingPageCommands: async () => [],
     readNotSent: async () => [],
+    readChangesLocked: async () => false,
     subscribe: () => () => {},
     getSnapshot: () => ({ phase: "idle" }),
     subscribeSidebar: (update: () => void) =>
@@ -475,6 +476,25 @@ it.each([
   expect(native.alert.mock.calls).toEqual([[t(message)]]);
   // Only a sync can lock what the person may no longer change.
   expect(native.wake).toHaveBeenCalledTimes(syncs);
+});
+
+it("says that changes are locked where nothing may be shown of them, and nothing once they are free", async () => {
+  const { f, account, event } = await mount([space("a"), member]);
+  native.drawn = new Map();
+  let locked = true;
+  Object.assign(await native.engine(), { readChangesLocked: async () => locked });
+  const nav = makeWindow();
+  const navigation = { ...nav, main: openTab(nav.main, { type: "destination" as const, id: "status" }) };
+  await act(async () => event("restoreWorkspace", JSON.stringify({ version: 1, account: accountKey(account.identity), navigation })));
+  const refresh = () => act(async () => void (await f.replica.write((tx) => tx.run({ table: "sync_catalog", key: "seq" }, "UPDATE sync_catalog SET session = session"))));
+  const texts = () => [...native.drawn!.values()].map(({ text }) => text);
+  await refresh();
+  expect(texts()).toContain(t("mobileSidebar.changesLocked"));
+  expect(texts()).not.toContain(t("common.copy"));
+  locked = false;
+  native.drawn = new Map();
+  await refresh();
+  expect(texts()).not.toContain(t("mobileSidebar.changesLocked"));
 });
 
 it("asks again with the newer version when a column changed once more before Replace, and says when it is gone", async () => {

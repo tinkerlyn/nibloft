@@ -4931,6 +4931,7 @@ export const fr: Messages = {
   "mobileSidebar.inspector": "Inspecteur",
   "mobileSidebar.forward": "Avancer",
   "mobileSidebar.changesNotSent": "Modifications non envoyées",
+  "mobileSidebar.changesLocked": "Certaines modifications faites sur cet iPad ne sont pas envoyées, car vous n’êtes pas autorisé à modifier ce qu’elles concernent pour le moment. Elles restent verrouillées sur cet iPad : vous ne pouvez ni les ouvrir, ni les copier, ni les abandonner. Elles seront déverrouillées quand vous aurez de nouveau un accès en modification.",
   "mobileSidebar.editFailed": "L’iPad n’a pas pu enregistrer cette modification, rien n’a donc été modifié. Réessayez. En cas de nouvel échec, fermez Nibloft et rouvrez-le.",
   "mobileSidebar.notAccepted": "Le serveur n’a pas accepté cette modification. Abandonnez-la, regardez l’état actuel et refaites la modification.",
   "mobileSidebar.noPermission": "Vous n’avez plus l’autorisation de modifier ceci. Demandez un accès en modification ou abandonnez la modification.",

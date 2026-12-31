@@ -19,9 +19,11 @@ type ReplicaSidebar = {
   gallerySnapshot?: GallerySnapshot;
   pending: Awaited<ReturnType<SyncEngine["readPendingPageCommands"]>>;
   held: NotSent[];
+  /** Changes made here are locked: the person may not edit what they belong to now. */
+  locked: boolean;
 };
 
-const empty: ReplicaSidebar = { current: () => false, catalogReady: false, tree: emptyTree, pending: [], held: [] };
+const empty: ReplicaSidebar = { current: () => false, catalogReady: false, tree: emptyTree, pending: [], held: [], locked: false };
 
 export function useReplicaSidebar(account: AccountConnection, prefetchProfile = true) {
   const { identity } = account;
@@ -67,9 +69,9 @@ export function useReplicaSidebar(account: AccountConnection, prefetchProfile = 
             return;
           }
           reading = true;
-          void Promise.all([opened.readSidebarSnapshot(), opened.readPendingPageCommands(), opened.readNotSent()])
+          void Promise.all([opened.readSidebarSnapshot(), opened.readPendingPageCommands(), opened.readNotSent(), opened.readChangesLocked()])
             .then(
-              ([{ catalogReady, tree, gallery }, pending, held]) => {
+              ([{ catalogReady, tree, gallery }, pending, held, locked]) => {
                 if (current && !dirty) {
                   if (hadSpaces && !tree.spaces.length) lostSidebarMembership(identity);
                   hadSpaces = tree.spaces.length > 0;
@@ -82,6 +84,7 @@ export function useReplicaSidebar(account: AccountConnection, prefetchProfile = 
                     tree: projectSidebarTree(tree),
                     pending,
                     held,
+                    locked,
                   });
                 }
               },

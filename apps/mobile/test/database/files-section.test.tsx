@@ -56,7 +56,7 @@ vi.mock("../../src/account/preferences/AccountProvider", async () => {
   return { useAccountPresentation: () => presentation };
 });
 vi.mock("../../src/downloads/context", () => {
-  const queue = { readAsset: ui.asset, recordOpen: async () => {} };
+  const queue = { readAsset: ui.asset, recordOpen: async () => {}, viewPage: () => () => {} };
   return { useDownloadQueue: () => queue, usePageReadiness: () => ui.readiness };
 });
 vi.mock("../../src/database/files/useFileCells", () => ({
@@ -240,7 +240,7 @@ it("opens a file with the system's viewer, and one that isn't here once it is", 
   ui.asset.mockResolvedValue(null);
   await render({ online: false });
   await open();
-  expect(root.container.text).toContain("Not downloaded");
+  expect(root.container.text).toContain("You're offline: this needs a connection to the server.");
 });
 
 it("says that the storage limit is in the way, and opens the file once there is room", async () => {

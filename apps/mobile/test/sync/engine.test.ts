@@ -589,6 +589,32 @@ describe("File page journal", () => {
     expect(await readFile((await replica.originalPath(file.hash))!)).toEqual(bytes);
   });
 
+  it("says that a change is locked once the page may only be read, without showing it, and sends it when it may be edited again", async () => {
+    const f = await fixture();
+    const { engine } = await f.open();
+    await engine.sync();
+    const role = async (role: "viewer" | "full") => {
+      f.setFrames([{ ...page, role }, { ...sidebar, hidden: [] }, space]);
+      f.changes(async () => f.reply([{ type: "upsert", entry: { ...page, role } }]));
+      await settle(engine);
+    };
+    const id = await engine.enqueue(draft("Written offline"), {}, context);
+    expect(await engine.readChangesLocked()).toBe(false);
+    let told = 0;
+    const detach = engine.subscribeSidebar(() => told++);
+    await role("viewer");
+    expect(told).toBeGreaterThan(0);
+    expect(await engine.readChangesLocked()).toBe(true);
+    expect(await engine.readNotSent()).toEqual([]);
+    expect(await engine.canCopyNotSent(id)).toBe(false);
+    expect(await engine.discardNotSent(id)).toBe(false);
+    expect(f.submissions.flatMap((body) => JSON.parse(body).map(({ id }: MobileCommand) => id))).not.toContain(id);
+    await role("full");
+    expect(await engine.readChangesLocked()).toBe(false);
+    expect(f.submissions.flatMap((body) => JSON.parse(body).map(({ id }: MobileCommand) => id))).toContain(id);
+    detach();
+  });
+
   it("does not upload bytes after losing write access", async () => {
     const f = await fixture();
     const { engine, replica } = await f.open();
