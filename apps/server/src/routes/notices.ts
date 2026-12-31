@@ -1,4 +1,5 @@
 import {
+  accountPushInput,
   addWatchersInput,
   doneNoticesInput,
   laterNoticesInput,
@@ -11,7 +12,7 @@ import {
   type Locale,
 } from "@nibloft/shared";
 import type { FastifyPluginAsync } from "fastify";
-import { HttpError, parseBody, requireUser } from "../http.js";
+import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { countUnread, markDone, markRead, putOff, readInbox } from "../inbox.js";
 import { advancePreferenceClocks } from "../mobile/parity/account-admin/preferences.js";
 import { contentBudget } from "../mobile/parity/content-admin/requests.js";
@@ -61,6 +62,17 @@ export const noticeRoutes: FastifyPluginAsync = async (app) => {
       advancePreferenceClocks(tx, user.id, Object.keys(input).map((reason) => `watch.${reason}`));
     });
     return { prefs: watchPrefs(db, user.id) };
+  });
+
+  // What the iPads of this person are sent pushes about. An iPad reads and changes its own choice at /api/mobile/v1/push.
+  app.get("/account/push", async (req) => app.mobilePush.devices(requireUser(req).id));
+
+  app.put<{ Params: { id: string } }>("/account/push/:id", async (req) => {
+    const user = requireUser(req);
+    const input = parseBody(accountPushInput, req.body);
+    const changed = app.mobilePush.changeDevice(user.id, req.params.id, input);
+    if (!changed) throw notFound();
+    return changed;
   });
 
   // Devices ask here too. They watch and stop with a command (`page.watch`).

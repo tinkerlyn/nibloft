@@ -196,7 +196,7 @@ describe("relay admission and lifecycle", () => {
     const headers = { "nibloft-push-instance": proof.instanceHandle, "nibloft-push-signature": proof.signature };
     const post = (body: string) => fetch(`${origin}/v1/send`, { method: "POST", headers, body });
     expect(await (await fetch(`${origin}/health`)).json()).toMatchObject({ healthy: true });
-    expect(await (await fetch(`${origin}/discovery`)).json()).toEqual({ contractVersion: 1, minContractVersion: 1 });
+    expect(await (await fetch(`${origin}/discovery`)).json()).toEqual({ contractVersion: 2, minContractVersion: 1 });
     const duplicate = await post(JSON.stringify(body));
     expect(duplicate.status).toBe(200);
     expect(duplicate.headers.get("cache-control")).toBe("no-store");
@@ -276,6 +276,22 @@ describe("APNs transport and feedback", () => {
     const refreshed = h.fake.requests.find((row) => row.session === reminder.session && row !== reminder && row !== reply);
     expect(refreshed).toBeDefined();
     expect(refreshed!.headers.authorization).not.toBe(reminder.headers.authorization);
+  });
+
+  it("takes the kinds of version 2, each with its own fixed text and nothing else", async () => {
+    const h = await harness();
+    const cap = h.capability();
+    for (const kind of ["assigned", "watched"] as const) expect(h.send(cap, { kind }).result.status).toBe("accepted");
+    await delivered(h, 2);
+    const bodies = h.fake.requests.map(({ body }) => JSON.parse(body));
+    expect(bodies.map(({ aps }) => aps.alert["loc-key"]).sort()).toEqual(["PUSH_ASSIGNED", "PUSH_WATCHED"]);
+    for (const body of bodies)
+      expect(body).toEqual({
+        aps: { alert: { "loc-key": expect.any(String) }, "thread-id": cap.installationId, sound: "default" },
+        installationId: cap.installationId,
+        eventHandle: expect.any(String),
+      });
+    expect(h.fake.requests.map(({ headers }) => headers["apns-priority"])).toEqual(["5", "5"]);
   });
 
   it("retries 5xx promptly on a fresh connection, then backs off and keeps both APNs identifiers stable", async () => {

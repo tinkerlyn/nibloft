@@ -8,6 +8,7 @@ import {
   installationIdSchema,
   parsePushBody,
   pushAlertKindSchema,
+  pushKindsOf,
   registrationPrepareSchema,
   type CapabilityReceipt,
   type PushAlertKind,
@@ -16,6 +17,8 @@ import {
 export type PushRequest = (method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: string, signature?: string) => Promise<WireResponse>;
 export const registration = "/registration";
 export const categories = pushAlertKindSchema.options;
+/** What a server from before the kinds of version 2 lets people choose from. */
+export const firstCategories = pushKindsOf(1);
 
 export function failure(response: WireResponse) {
   const parsed = parsePushBody(enrollmentErrorSchema, response.body);
@@ -50,6 +53,8 @@ export type Registration = {
   categories: PushAlertKind[];
   installationId?: string;
   receipt?: CapabilityReceipt;
+  /** The kinds that the relay of this server takes. Absent: the server is from before the kinds of version 2. */
+  sends?: PushAlertKind[];
 };
 
 export function readRegistration(body: string): Registration | undefined {
@@ -60,50 +65,62 @@ export function readRegistration(body: string): Registration | undefined {
     (status !== "unregistered" && status !== "preparing" && status !== "active" && status !== "stale" && status !== "lapsed" && status !== "removing") ||
     typeof available !== "boolean" ||
     (value.renewAt != null && (typeof value.renewAt !== "number" || !Number.isSafeInteger(value.renewAt) || value.renewAt <= 0)) ||
-    Object.keys(value).some((key) => !["status", "available", "categories", "installationId", "receipt", "renewAt"].includes(key))
+    Object.keys(value).some((key) => !["status", "available", "categories", "installationId", "receipt", "renewAt", "sends"].includes(key))
   )
     return;
   const parsed = pushAlertKindSchema.array().max(categories.length).safeParse(wanted);
   if (!parsed.success || new Set(parsed.data).size !== parsed.data.length) return;
+  // A newer server may name kinds that this app doesn't know.
+  const sends = Array.isArray(value.sends) ? { sends: categories.filter((kind) => (value.sends as unknown[]).includes(kind)) } : {};
   if (status === "unregistered") {
     return value.installationId === undefined && value.receipt === undefined && value.renewAt === undefined
-      ? { status, available, categories: parsed.data }
+      ? { status, available, categories: parsed.data, ...sends }
       : undefined;
   }
   const id = installationIdSchema.safeParse(value.installationId);
   const receipt = capabilityReceiptSchema.safeParse(value.receipt).data;
   if (!id.success || (receipt && receipt.installationId !== id.data) || (!receipt && (status === "active" || value.receipt != null))) return;
-  return { status, available, categories: parsed.data, installationId: id.data, receipt };
+  return { status, available, categories: parsed.data, installationId: id.data, receipt, ...sends };
 }
 
-export type Destination =
-  { pageId: string; reminderId: string } | { pageId: string; threadId: string; commentId: string } | { pageId: string; mentionId: string };
+/** `databaseId`: the page is a row, which opens as an item of this database. */
+export type Destination = { pageId: string; databaseId?: string } & (
+  { reminderId: string } | { threadId: string; commentId: string } | { mentionId: string } | { noticeId: string; threadId?: string }
+);
 
 export type PendingEvent = {
   eventHandle: string | null;
   kind: PushAlertKind;
   occurredAt: number;
+  /** It was put off until later and came back at `occurredAt`. */
+  again?: true;
   destination: Destination;
 };
 
 export const validResourceId = (id: unknown): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id);
 
 function readEvent(value: unknown): PendingEvent | undefined {
-  const { eventHandle, kind, occurredAt, destination, ...extra } = record(value);
+  const { eventHandle, kind, occurredAt, again, destination, ...extra } = record(value);
   if (Object.keys(extra).length || (eventHandle !== null && !eventHandleSchema.safeParse(eventHandle).success)) return;
   const category = pushAlertKindSchema.safeParse(kind);
   if (!category.success || typeof occurredAt !== "number" || !Number.isSafeInteger(occurredAt) || occurredAt <= 0) return;
-  const { pageId, reminderId, threadId, commentId, mentionId, ...other } = record(destination);
-  if (!validResourceId(pageId) || Object.keys(other).length) return;
-  let target: Destination;
-  if (kind === "reminder_due" && validResourceId(reminderId) && threadId === undefined && commentId === undefined && mentionId === undefined) {
-    target = { pageId, reminderId };
-  } else if (kind === "mention" && validResourceId(mentionId) && reminderId === undefined && threadId === undefined && commentId === undefined) {
-    target = { pageId, mentionId };
-  } else if (kind !== "reminder_due" && validResourceId(threadId) && validResourceId(commentId) && reminderId === undefined && mentionId === undefined) {
-    target = { pageId, threadId, commentId };
-  } else return;
-  return { eventHandle: eventHandle as string | null, kind: category.data, occurredAt, destination: target };
+  if (again !== undefined && (again !== true || kind !== "reminder_due")) return;
+  const about = record(destination);
+  if (!validResourceId(about.pageId) || Object.values(about).some((id) => !validResourceId(id))) return;
+  const names = Object.keys(about)
+    .filter((name) => name !== "pageId" && name !== "databaseId")
+    .sort()
+    .join();
+  // What was put off can be of any kind, and comes back as something that is due.
+  const allowed: readonly (readonly [string, readonly PushAlertKind[]])[] = [
+    ["reminderId", ["reminder_due"]],
+    ["mentionId", ["mention"]],
+    ["commentId,threadId", ["mention", "comment_reply"]],
+    ["noticeId", ["assigned", "watched"]],
+    ["noticeId,threadId", ["assigned", "watched"]],
+  ];
+  if (!allowed.some(([expected, kinds]) => expected === names && (again || kinds.includes(category.data)))) return;
+  return { eventHandle: eventHandle as string | null, kind: category.data, occurredAt, ...(again && { again }), destination: about as Destination };
 }
 
 /** S13 returns up to 128 events. Each object uses the strict shared parser, while the

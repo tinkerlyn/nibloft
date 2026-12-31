@@ -87,6 +87,8 @@ const columnsOf = (db: Database.Database) =>
       db.prepare(`SELECT name FROM pragma_table_info(?)`).pluck().all(name) as string[],
     ]),
   );
+/** Columns the releases had and that a later migration put into another: `is_page_mention` is in `source` (mobile-migrations.test.ts has rows of it). */
+const REPLACED: Record<string, string[]> = { mobile_push_events: ["is_page_mention"] };
 const schemaOf = (db: Database.Database) => db.prepare<[], Row>("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name").all();
 /**
  * What an upgrade may change in the tables the release had: the two lists of applied migrations, and the arrangements of item pages,
@@ -106,6 +108,8 @@ function expectRowsKept(before: Tables, after: Tables) {
     if (name === "__drizzle_migrations" || name === "_nibloft_mobile_migrations") expect(now, name).toEqual(expect.arrayContaining(rows));
     else if (before.get("database_presentations")?.length && Object.hasOwn(CHANGED, name))
       expect(without(now, CHANGED[name]!), name).toEqual(expect.arrayContaining(without(rows, CHANGED[name]!)));
+    // A table that was made anew counts on, but stands last in this list.
+    else if (name === "sqlite_sequence") expect(new Set(now), name).toEqual(new Set(rows));
     else expect(now, name).toEqual(rows);
   }
 }
@@ -167,7 +171,7 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
     dirs.push(copy.dir);
     file = copy.file;
     released = readFile(file, (db) => {
-      const columns = columnsOf(db);
+      const columns = new Map([...columnsOf(db)].map(([name, all]) => [name, all.filter((column) => !REPLACED[name]?.includes(column))]));
       return { columns, rows: contents(db, columns), grants: contents(db, grantViews) };
     });
   });

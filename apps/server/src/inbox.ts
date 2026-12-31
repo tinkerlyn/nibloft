@@ -427,13 +427,13 @@ export function deviceNotices(db: DbLike, userId: string, locale: Locale, now = 
   });
 }
 
-/** Notices of watching as their person may read them at this moment, one in each group. Without those that are done or not given yet. */
-export function readGiven(db: DbLike, userId: string, locale: Locale, ids: string[], now = Date.now()): NoticeGroup[] {
+/** Notices of watching as their person may read them at this moment, one in each group. Without those that aren't given yet, or, if `done` isn't said, are done. */
+export function readGiven(db: DbLike, userId: string, locale: Locale, ids: string[], { done = false, now = Date.now() } = {}): NoticeGroup[] {
   const ms = (at: Date | null) => at?.getTime() ?? null;
   const lines = db
     .select()
     .from(notifications)
-    .where(and(eq(notifications.userId, userId), inArray(notifications.id, ids), isNotNull(notifications.deliveredAt), isNull(notifications.doneAt)))
+    .where(and(eq(notifications.userId, userId), inArray(notifications.id, ids), isNotNull(notifications.deliveredAt), done ? undefined : isNull(notifications.doneAt)))
     .orderBy(notifications.createdAt, notifications.id)
     .all()
     .map((row): [string, Line[]] => [
@@ -441,7 +441,7 @@ export function readGiven(db: DbLike, userId: string, locale: Locale, ids: strin
       [
         {
           ...{ source: "watch", id: row.id, pageId: row.pageId, came: row.deliveredAt!.getTime(), at: row.deliveredAt!.getTime(), since: row.createdAt.getTime() },
-          ...{ readAt: ms(row.readAt), laterUntil: ms(row.laterUntil), doneAt: null },
+          ...{ readAt: ms(row.readAt), laterUntil: ms(row.laterUntil), doneAt: ms(row.doneAt) },
         },
       ],
     ]);

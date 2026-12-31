@@ -17,6 +17,8 @@ export const PUSH_ALERT_LOCALIZATION_KEYS = {
   reminder_due: "PUSH_REMINDER_DUE",
   comment_reply: "PUSH_COMMENT_REPLY",
   mention: "PUSH_MENTION",
+  assigned: "PUSH_ASSIGNED",
+  watched: "PUSH_WATCHED",
 } as const satisfies Record<PushAlertKind, string>;
 
 export const apnsAlertPayloadSchema = z
@@ -41,8 +43,11 @@ export const apnsEnrollmentPayloadSchema = z.strictObject({
 export type ApnsAlertPayload = z.infer<typeof apnsAlertPayloadSchema>;
 export type ApnsEnrollmentPayload = z.infer<typeof apnsEnrollmentPayloadSchema>;
 
-/** APNs priority per kind. Reminders are time-bound; replies and mentions may wait for the device's power policy. */
-export const PUSH_ALERT_PRIORITY = { reminder_due: "10", comment_reply: "5", mention: "5" } as const satisfies Record<PushAlertKind, "5" | "10">;
+/** APNs priority per kind. Reminders are time-bound; the others may wait for the device's power policy. */
+export const PUSH_ALERT_PRIORITY = { reminder_due: "10", comment_reply: "5", mention: "5", assigned: "5", watched: "5" } as const satisfies Record<
+  PushAlertKind,
+  "5" | "10"
+>;
 
 /**
  * Provider request for an accepted send. Apple and the device get only relay-made values and the kind: the

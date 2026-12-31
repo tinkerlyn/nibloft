@@ -8,11 +8,12 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { Client, inviteUser, makeApp, setupAdmin } from "../../../server/test/helpers.ts";
 import { bearer, signInDevice } from "../../../server/test/mobile-session-helpers.ts";
+import { NOTICE_WAIT } from "../../../server/src/notices.ts";
 import { reminders } from "../../../server/src/db/schema.ts";
 import { pushCrypto, relayTransport as serverRelayTransport } from "../../../server/src/mobile/push/relay.ts";
 import { setupEnrolled, clientHeader } from "../../../push-relay/test/enrollment-support.ts";
 import { asCommit, asProof, Enrollment } from "../../src/notifications/enrollment";
-import { apnsEnrollmentPayloadSchema, PUSH_SIGNATURE_HEADER } from "../../src/notifications/contract";
+import { apnsEnrollmentPayloadSchema, pushAlertKindSchema, PUSH_SIGNATURE_HEADER } from "../../src/notifications/contract";
 import { listPending, readRemoteAlert, resolveTap } from "../../src/notifications/delivery";
 import { readRegistration } from "../../src/notifications/protocol";
 import { compatibleRelay, relayTransport } from "../../src/notifications/relay";
@@ -26,7 +27,9 @@ const origin = "https://nibloft.example.test";
 const relayOrigin = "https://relay.example.test";
 const prefix = "/api/mobile/v1/push";
 const route = { environment: "sandbox", topic: "dev.nibloft.ipad" };
-const categories = ["comment_reply", "mention", "reminder_due"];
+const categories = ["comment_reply", "mention", "reminder_due", "assigned", "watched"];
+/** As in the app's connection (`requestPush`). */
+const asked = (path) => prefix + path + (/^\/(?:registration|pending|resolve)$/.test(path) ? "?v=2" : "");
 const hashOf = (token) => createHash("sha256").update(token).digest("hex");
 
 it("enrols, renews with a rotated token, delivers, resolves and revokes against the real relay and server", async () => {
@@ -76,7 +79,7 @@ it("enrols, renews with a rotated token, delivers, resolves and revokes against 
     const store = pushStore(replica);
     await store.write({ categories: [...categories], installationId });
     const server = async (method, path, body, signature) => {
-      const result = await anon.request(method, prefix + path, body, {
+      const result = await anon.request(method, asked(path), body, {
         ...auth,
         ...(body && { "content-type": "application/json" }),
         ...(signature && { [PUSH_SIGNATURE_HEADER]: signature }),
@@ -101,7 +104,7 @@ it("enrols, renews with a rotated token, delivers, resolves and revokes against 
     const registration = async () => readRegistration((await server("GET", "/registration")).body);
 
     // GET /registration as the runtime reads it before anything exists.
-    expect(await registration()).toEqual({ status: "unregistered", available: true, categories: [] });
+    expect(await registration()).toEqual({ status: "unregistered", available: true, categories: [], sends: pushAlertKindSchema.options });
 
     async function challengeFor(nonce) {
       const found = () =>
@@ -232,6 +235,61 @@ it("enrols, renews with a rotated token, delivers, resolves and revokes against 
       expect(event.eventHandle).toEqual(expect.any(String));
       expect(await resolveTap(account, event.eventHandle, () => true)).toEqual({ destination: event.destination });
     }
+
+    // An assignment: once, with nothing of the item in it, and a tap finds the item in its database.
+    const space = (await admin.post("/api/workspaces", { name: "Team" })).json().workspace.id;
+    expect((await admin.put(`/api/workspaces/${space}/members`, { userId: accountId, role: "editor" })).statusCode).toBe(200);
+    const databaseId = (await admin.post("/api/databases", { workspaceId: space, title: "Confidential tasks" })).json().database.id;
+    const column = async (name, type, config = {}) => (await admin.post(`/api/databases/${databaseId}/properties`, { name, type, config })).json().property.id;
+    const options = [
+      { id: "todo", name: "To do", color: "gray", group: "todo" },
+      { id: "done", name: "Done", color: "green", group: "done" },
+    ];
+    const [status, assignee, due] = [await column("Status", "status", { options }), await column("Who", "person"), await column("Due", "date")];
+    expect((await admin.put(`/api/databases/${databaseId}/task-columns`, { status, assignee, due })).statusCode).toBe(200);
+    const newAlerts = async (wanted) => {
+      await app.eventDelivery.idle();
+      await app.notices.tick(Date.now() + NOTICE_WAIT + 1000);
+      await app.eventDelivery.idle();
+      const before = alerts().length;
+      // A few passes more than are needed, for one that comes twice.
+      for (let i = 0; i < 40 && alerts().length < before + wanted; i++) {
+        await app.mobilePush.drain();
+        await h.spin(30);
+      }
+      for (let i = 0; i < 5; i++) {
+        await app.mobilePush.drain();
+        await h.spin(30);
+      }
+      return alerts().slice(before);
+    };
+    const row = (await admin.post(`/api/databases/${databaseId}/rows`, { title: "Confidential item", values: { [assignee]: [accountId] } })).json().row.id;
+    const [assigned, ...more] = await newAlerts(1);
+    expect(more).toEqual([]);
+    const { eventHandle, aps } = readRemoteAlert(assigned.body);
+    expect(JSON.parse(assigned.body)).toEqual({
+      aps: { alert: { "loc-key": "PUSH_ASSIGNED" }, "thread-id": installationId, sound: "default" },
+      installationId,
+      eventHandle,
+    });
+    expect(aps.alert["loc-key"]).toBe("PUSH_ASSIGNED");
+    expect(await resolveTap(account, eventHandle, () => true)).toEqual({ destination: { pageId: row, databaseId, noticeId: expect.any(String) } });
+
+    // Ten quick changes to what is watched: one.
+    expect((await reader.put(`/api/pages/${row}/watch`, { watching: true })).statusCode).toBe(200);
+    for (let i = 0; i < 9; i++)
+      expect((await admin.patch(`/api/databases/${databaseId}/rows/${row}`, { values: { [status]: i % 2 ? "todo" : "done" } })).statusCode).toBe(200);
+    expect((await admin.patch(`/api/databases/${databaseId}/rows/${row}`, { values: { [due]: { start: "2027-02-05" } } })).statusCode).toBe(200);
+    expect((await newAlerts(1)).map(({ body }) => JSON.parse(body).aps.alert["loc-key"])).toEqual(["PUSH_WATCHED"]);
+
+    // Out of the space before it is sent: nothing, and the tap on the earlier one leads nowhere.
+    await admin.post(`/api/databases/${databaseId}/rows`, { title: "Another", values: { [assignee]: [accountId] } });
+    await app.eventDelivery.idle();
+    await app.notices.tick(Date.now() + NOTICE_WAIT + 1000);
+    await app.eventDelivery.idle();
+    expect((await admin.delete(`/api/workspaces/${space}/members/${accountId}`)).statusCode).toBe(200);
+    expect(await newAlerts(0)).toEqual([]);
+    expect(await resolveTap(account, eventHandle, () => true)).toEqual({ failure: "missing" });
 
     // App-signed revoke at the real relay, then DELETE at the server.
     const binding = { sender: second.done.sender, installationId };

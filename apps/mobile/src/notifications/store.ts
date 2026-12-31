@@ -1,11 +1,18 @@
 import type { Replica } from "../storage/replica";
 import type { PushState, StateStore } from "./enrollment";
 
+/** Whoever has pushes about mentions or replies from before those about assigned items gets these, too, once. */
+function withAssigned(state: PushState): PushState {
+  if (state.defaults) return state;
+  const wanted = state.categories.some((kind) => kind === "mention" || kind === "comment_reply");
+  return { ...state, defaults: 1, categories: wanted ? [...state.categories.filter((kind) => kind !== "assigned"), "assigned"] : state.categories };
+}
+
 export function pushStore(replica: Replica): StateStore {
   return {
     async read() {
       const [row] = await replica.read<{ state: string }>("SELECT state FROM push_preferences WHERE singleton = 1");
-      return row ? (JSON.parse(row.state) as PushState) : { categories: [] };
+      return row ? withAssigned(JSON.parse(row.state) as PushState) : { categories: [], defaults: 1 };
     },
     write: (state) =>
       replica.write(function* (tx) {

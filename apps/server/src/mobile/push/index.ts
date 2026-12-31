@@ -18,7 +18,7 @@ const prefix = "/v1/push";
 const categories = registrationPrepareSchema.extend({
   categories: z
     .array(pushAlertKindSchema)
-    .max(3)
+    .max(pushAlertKindSchema.options.length)
     .refine((value) => new Set(value).size === value.length),
 });
 const resolution = registrationPrepareSchema.extend({ eventHandle: eventHandleSchema });
@@ -43,6 +43,9 @@ function principal(req: FastifyRequest) {
   if (!identity || identity.clientId !== MOBILE_CLIENT_ID) throw notFound();
   return { sessionId: identity.sessionId, userId: identity.user.id };
 }
+
+/** Apps from before the kinds of version 2 read these answers strictly, so what is new is only for one that asks for it. */
+const first = (req: FastifyRequest) => (req.query as { v?: string }).v !== "2";
 
 function parse<T extends z.ZodType>(req: FastifyRequest, schema: T): z.output<T> {
   const parsed = typeof req.body === "string" && parsePushBody(schema, req.body);
@@ -78,7 +81,7 @@ export const mobileArea: MobileArea = {
       config: scope(method),
       ...(method === "GET" ? {} : { preHandler: guard }),
     });
-    app.get(registration, options("GET"), async (req) => push.state(principal(req)));
+    app.get(registration, options("GET"), async (req) => push.state(principal(req), first(req)));
 
     app.post(registration + "/prepare", options("POST"), async (req, reply) => {
       const account = principal(req);
@@ -120,14 +123,14 @@ export const mobileArea: MobileArea = {
     app.post(prefix + "/pending", options("POST"), async (req) => {
       const account = principal(req);
       const { installationId } = parse(req, registrationPrepareSchema);
-      const result = push.pending(account, installationId);
+      const result = push.pending(account, installationId, { first: first(req) });
       if (!result) throw notFound();
       return result;
     });
     app.post(prefix + "/resolve", options("POST"), async (req) => {
       const account = principal(req);
       const { installationId, eventHandle } = parse(req, resolution);
-      const result = push.pending(account, installationId, eventHandle);
+      const result = push.pending(account, installationId, { eventHandle, first: first(req) });
       if (!result) throw notFound();
       return result;
     });

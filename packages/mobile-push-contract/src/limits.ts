@@ -1,5 +1,10 @@
+/** The messages: their paths, fields and signatures. The app and its server speak this one. */
 export const PUSH_CONTRACT_VERSION = 1;
-export const PUSH_VERSION_RANGE = { minContractVersion: 1, contractVersion: PUSH_CONTRACT_VERSION } as const;
+/**
+ * What a relay or a server supports. Version 2 is version 1 with more kinds of alerts (`pushKindsOf`): the same paths, fields and
+ * signatures. So a relay says by its version which kinds it takes, and both sides go on working with one from before.
+ */
+export const PUSH_VERSION_RANGE = { minContractVersion: 1, contractVersion: 2 } as const;
 
 /** Largest relay request body in UTF-8 bytes. Checked by `parsePushBody`. */
 export const MAX_PUSH_BODY_BYTES = 2_048;

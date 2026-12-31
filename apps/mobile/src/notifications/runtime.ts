@@ -36,7 +36,7 @@ import {
   type TapFailure,
 } from "./delivery";
 import { asCommit, asProof, Enrollment, needsReplacementKey, type PushState, type PushStatus, type StateStore } from "./enrollment";
-import { failure, readRegistration, registration, type PendingEvent, type PushRequest } from "./protocol";
+import { categories, failure, firstCategories, readRegistration, registration, type Registration, type PendingEvent, type PushRequest } from "./protocol";
 import { compatibleRelay, relayTransport } from "./relay";
 import { reminderSource } from "./reminder-source";
 import { deliveryLedger, pushStore } from "./store";
@@ -61,18 +61,31 @@ let tapListener: ((tap: NotificationTap) => void) | undefined;
 let queuedTap: NotificationTap | undefined;
 const remoteReceipts = new Map<string, { installationId: string; eventHandle: string; receipt: RemoteReceipt }>();
 
-export type NotificationSettings = { categories: readonly PushAlertKind[]; status: PushStatus; loading?: boolean; quiet?: boolean };
+export type NotificationSettings = {
+  categories: readonly PushAlertKind[];
+  status: PushStatus;
+  loading?: boolean;
+  quiet?: boolean;
+  /** Something that is on isn't sent yet: the server or its relay is older. */
+  notYet?: boolean;
+};
 export type NotificationTap = { account: AccountIdentity; event: PendingEvent } | { failure: TapFailure; account?: AccountIdentity };
 
 export const categoryLabels = {
   reminder_due: "account.email_reminders",
   comment_reply: "account.email_replies",
   mention: "account.email_mentions",
+  assigned: "account.email_assigned",
+  watched: "account.email_watched",
 } as const;
+/** What is on when notifications are switched on for the first time. What one watches changes often, so that is a choice. */
+const defaultCategories: readonly PushAlertKind[] = ["assigned", "mention", "comment_reply", "reminder_due"];
 const alertCopy = {
   reminder_due: "mobilePush.reminderAlert",
   comment_reply: "mobilePush.replyAlert",
   mention: "mobilePush.mentionAlert",
+  assigned: "mobilePush.assignedAlert",
+  watched: "mobilePush.watchedAlert",
 } as const;
 
 export const readSettings = (identity: AccountIdentity) => statuses.get(accountKey(identity)) ?? empty;
@@ -87,10 +100,15 @@ function publish(identity: AccountIdentity, state: PushState, status = state.sta
   const displayStatus = status === "denied" ? status : !pushConfig ? "buildUnavailable" : relayMismatch(identity) ? "relayMismatch" : status;
   const categories =
     displayStatus === "relayMismatch" || displayStatus === "buildUnavailable" ? state.categories.filter((kind) => kind === "reminder_due") : state.categories;
-  const view = { categories, status: displayStatus, quiet: authorization === "provisional" && categories.length > 0 };
+  const view = {
+    categories,
+    status: displayStatus,
+    quiet: authorization === "provisional" && categories.length > 0,
+    notYet: categories.some((kind) => state.notYet?.includes(kind)),
+  };
   const key = accountKey(identity);
   const old = statuses.get(key);
-  if (old?.status === view.status && old.quiet === view.quiet && old.categories.join() === view.categories.join()) return;
+  if (old?.status === view.status && old.quiet === view.quiet && old.notYet === view.notYet && old.categories.join() === view.categories.join()) return;
   statuses.set(key, view);
   for (const listener of listeners) listener();
 }
@@ -167,7 +185,8 @@ function delivery(account: Account): DeliveryAccount | undefined {
   return {
     partition,
     installationId: state.installationId,
-    categories: state.categories,
+    // Also what was switched on in the browser since the last look. Not what was switched off here and the server doesn't know yet.
+    categories: categories.filter((kind) => state.categories.includes(kind) || (state.known && !state.known.includes(kind))),
     seen: account.seen,
     claim: account.claim,
     rememberReminder: account.rememberReminder,
@@ -209,12 +228,14 @@ async function stopPush(account: Account, next: PushState) {
 }
 
 function preserved(state: PushState, status: PushStatus) {
-  const { categories, lastRecoveryAt, initialAttempts, initialHourAt, challenges } = state;
-  return { categories, lastRecoveryAt, initialAttempts, initialHourAt, challenges, status };
+  const { categories, before, defaults, lastRecoveryAt, initialAttempts, initialHourAt, challenges } = state;
+  return { categories, before, defaults, lastRecoveryAt, initialAttempts, initialHourAt, challenges, status };
 }
 
 export async function loadNotificationSettings(identity: AccountIdentity) {
   if (!notifications || !signedIn(identity)) return;
+  // The choice may have been changed in the browser.
+  requestCycle();
   const { store } = await accountStore(identity);
   const state = await store.read();
   const status = await notifications.authorization();
@@ -224,29 +245,49 @@ export async function loadNotificationSettings(identity: AccountIdentity) {
   publish(identity, state, effective);
 }
 
-export function changeCategory(identity: AccountIdentity, kind: PushAlertKind, enabled: boolean) {
+export const changeCategory = (identity: AccountIdentity, kind: PushAlertKind, enabled: boolean) =>
+  change(identity, enabled, (state) => ({ categories: [...state.categories.filter((entry) => entry !== kind), ...(enabled ? [kind] : [])] }));
+
+/** All of them at once: on again, it is what it was before. */
+export const switchNotifications = (identity: AccountIdentity, enabled: boolean) =>
+  change(identity, enabled, ({ categories: chosen, before }) =>
+    enabled ? { categories: before?.length ? before : [...defaultCategories], before: undefined } : { categories: [], before: chosen },
+  );
+
+function change(identity: AccountIdentity, enabled: boolean, choose: (state: PushState) => Pick<PushState, "categories" | "before">) {
   return serial.add(async () => {
     const native = notifications;
     if (!native || !signedIn(identity)) return;
     if (!pushConfig || relayMismatch(identity)) {
-      if (kind !== "reminder_due") return;
       const { store } = await accountStore(identity);
+      // Only reminders are the iPad's own. The permission is asked for nothing else.
+      if (choose(await store.read()).categories.includes("reminder_due") !== enabled) return;
       if (enabled && (await native.isForeground()) && (await native.authorization()) === "undetermined") await native.requestAuthorization();
       if (!signedIn(identity)) return;
       const state = await store.read();
-      const categories = state.categories.filter((entry) => entry !== kind);
-      const next = { ...state, categories: enabled ? [...categories, kind] : categories };
+      const others = state.categories.filter((kind) => kind !== "reminder_due");
+      const next: PushState = { ...state, categories: enabled ? [...others, "reminder_due"] : others };
       await store.write(next);
       publish(identity, next, (await native.authorization()) === "denied" && enabled ? "denied" : next.status);
       return;
     }
     const account = await open(identity);
+    if (account && signedIn(identity) && !account.state.installationId && bindingBlocked(account.partition)) {
+      // Switched off a moment ago, which the server and the relay don't all know yet. It is set up anew after that.
+      const next = { ...account.state, ...choose(account.state) };
+      const state: PushState = { ...next, status: next.categories.length ? "finishing" : "off" };
+      if (enabled && (await native.isForeground()) && (await native.authorization()) === "undetermined") await native.requestAuthorization();
+      await account.store.write(state);
+      publish(identity, state);
+      requestCycle();
+      return;
+    }
     if (!account?.live()) return;
-    const categories = account.state.categories.filter((entry) => entry !== kind);
-    if (enabled) categories.push(kind);
-    let next: PushState = { ...account.state, categories };
+    const { categories: old } = account.state;
+    let next: PushState = { ...account.state, ...choose(account.state) };
+    const chosen = next.categories;
     if (enabled && next.status === "consentAgain") next = { ...next, status: "finishing" };
-    if (!categories.length) {
+    if (!chosen.length) {
       await stopPush(account, preserved(next, "off"));
     } else {
       if (enabled && (await native.isForeground()) && (await native.authorization()) === "undetermined" && account.live() && !relayMismatch(identity)) {
@@ -255,7 +296,8 @@ export function changeCategory(identity: AccountIdentity, kind: PushAlertKind, e
       if (!account.live()) return;
       await account.store.write(next);
       publish(identity, next, next.status);
-      if (!enabled) await removeAccountAlerts(native, account.partition, undefined, [kind]);
+      const gone = old.filter((kind) => !chosen.includes(kind));
+      if (gone.length) await removeAccountAlerts(native, account.partition, undefined, gone);
     }
     requestCycle();
   });
@@ -329,7 +371,7 @@ async function syncRegistration(account: Account, route: NonNullable<typeof push
   const sessionId = await account.session();
   if (!sessionId || !canEnroll(account)) return;
   if (state.sessionId && state.sessionId !== sessionId) {
-    await stopPush(account, { ...preserved(state, "consentAgain"), categories: [] });
+    await stopPush(account, { ...preserved(state, "consentAgain"), categories: [], before: state.categories });
     return;
   }
   if (state.attempt?.step === "commit" || state.attempt?.step === "proof") return;
@@ -341,7 +383,7 @@ async function syncRegistration(account: Account, route: NonNullable<typeof push
     await account.store.write(account.state);
   } else if ((await native.readKey(account.partition)) !== state.installationId) {
     const response = await server("DELETE", registration, JSON.stringify({ installationId: state.installationId }));
-    if (response.status === 204) await stopPush(account, { ...preserved(state, "consentAgain"), categories: [] });
+    if (response.status === 204) await stopPush(account, { ...preserved(state, "consentAgain"), categories: [], before: state.categories });
     return;
   }
   if (!account.state.attempt) {
@@ -382,13 +424,7 @@ async function syncRegistration(account: Account, route: NonNullable<typeof push
       account.state = { ...account.state, status: "paused" };
       await account.store.write(account.state);
     }
-    if (registrationState.installationId && [...registrationState.categories].sort().join() !== [...state.categories].sort().join()) {
-      const reply = await server("PATCH", registration, JSON.stringify({ installationId: account.state.installationId, categories: state.categories }));
-      if (reply.status === 404) {
-        account.state = { ...account.state, intent: undefined };
-        await account.store.write(account.state);
-      }
-    }
+    if (!(await syncCategories(account, registrationState, server))) return;
     if (!account.state.sender && !account.state.intent) {
       await enrollment(account, route, request).prepare(account.state);
       if (needsReplacementKey(account.state)) {
@@ -399,6 +435,50 @@ async function syncRegistration(account: Account, route: NonNullable<typeof push
     }
   }
   publish(account.identity, account.state);
+}
+
+/**
+ * The choice of kinds is changed here and in the browser. Of each kind that change counts which the other side doesn't know
+ * yet; changed on both, that of the iPad. False: everything was switched off in the browser, and it is off now.
+ */
+async function syncCategories(account: Account, { installationId, categories: theirs, sends }: Registration, server: PushRequest) {
+  const { state } = account;
+  const takes = sends ? categories : firstCategories;
+  const notYet = categories.filter((kind) => !(sends ?? firstCategories).includes(kind));
+  if (!installationId) {
+    if (state.notYet?.join() !== notYet.join()) await saveState(account, { ...state, notYet });
+    return true;
+  }
+  const base = state.known ?? theirs;
+  const chosen = categories.filter((kind) => {
+    const here = state.categories.includes(kind);
+    return !takes.includes(kind) || here !== base.includes(kind) ? here : theirs.includes(kind);
+  });
+  const gone = state.categories.filter((kind) => !chosen.includes(kind));
+  if (!chosen.length) {
+    await stopPush(account, preserved({ ...state, categories: [], before: state.categories }, "off"));
+    return false;
+  }
+  if (gone.length || chosen.length !== state.categories.length) {
+    await saveState(account, { ...state, categories: chosen });
+    await removeAccountAlerts(notifications!, account.partition, undefined, gone);
+  }
+  let known = theirs;
+  const wanted = chosen.filter((kind) => takes.includes(kind));
+  if ([...theirs].sort().join() !== [...wanted].sort().join()) {
+    const reply = await server("PATCH", registration, JSON.stringify({ installationId, categories: wanted }));
+    if (reply.status === 404) await saveState(account, { ...account.state, intent: undefined });
+    if (reply.status !== 200) return true;
+    known = wanted;
+  }
+  if (state.known?.join() !== known.join() || state.notYet?.join() !== notYet.join()) await saveState(account, { ...account.state, known, notYet });
+  return true;
+}
+
+async function saveState(account: Account, state: PushState) {
+  if (!account.live()) return;
+  account.state = state;
+  await account.store.write(state);
 }
 
 async function collectAccounts(rediscover: boolean) {
@@ -697,13 +777,9 @@ async function tap(
     const result = await resolveTap(target, handle, () => pinned(identity));
     if ("failure" in result) return sendTap({ ...result, account: identity });
     const event = pending.find((item) => item.eventHandle === handle);
-    const kind =
-      event?.kind ??
-      (remote?.aps.alert["loc-key"] === "PUSH_REMINDER_DUE"
-        ? "reminder_due"
-        : remote?.aps.alert["loc-key"] === "PUSH_COMMENT_REPLY"
-          ? "comment_reply"
-          : "mention");
+    // The alert names its kind, too: PUSH_ASSIGNED is "assigned".
+    const named = remote?.aps.alert["loc-key"].slice("PUSH_".length).toLowerCase();
+    const kind = event?.kind ?? categories.find((one) => one === named) ?? "mention";
     sendTap({ account: identity, event: { eventHandle: handle, kind, occurredAt: event?.occurredAt ?? now(), destination: result.destination } });
   } catch (error) {
     const status = error instanceof ConnectionError ? error.code : undefined;

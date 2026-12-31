@@ -291,7 +291,7 @@ it("clears the replica's delivery ledger and all enrolment state", async () => {
   expect(await ledger.claim("reminder_due:r1", now + 200, now)).toBe(false);
   await clearPushTables(f.replica);
   await f.restart();
-  expect(await f.read()).toEqual({ categories: [] });
+  expect(await f.read()).toEqual({ categories: [], defaults: 1 });
   expect(await f.replica.read("SELECT * FROM push_deliveries")).toEqual([]);
 });
 

@@ -1,12 +1,14 @@
 # Mobile push contract
 
-Version 1 of the protocol between the iPad app, its Nibloft server and the publisher relay. The [push relay threat model](../../docs/mobile/push-relay.md) describes the parties, what each learns and the retention limits. [Message fixtures](test/fixtures/messages.json), the [rejection corpus](test/fixtures/rejected.json) and the [cryptographic vectors](test/fixtures/ed25519.json) are portable JSON.
+The protocol between the iPad app, its Nibloft server and the publisher relay. The [push relay threat model](../../docs/mobile/push-relay.md) describes the parties, what each learns and the retention limits. [Message fixtures](test/fixtures/messages.json), the [rejection corpus](test/fixtures/rejected.json) and the [cryptographic vectors](test/fixtures/ed25519.json) are portable JSON.
 
 The package is TypeScript and Zod only. It uses no Node built-ins, DOM or `TextEncoder`, so the app runs it under Hermes. The sources import each other with `.js` suffixes; the app's Metro config must resolve them for this package before P03 imports it (today `apps/mobile/metro.config.cjs` strips the suffix only for `shared` and `surface`). Ed25519 verification and HMAC-SHA-256 come from the caller through [`PushCrypto`](src/signing.ts): Node `crypto` on the relay and the server, CryptoKit through a native module in the app. Each `decide…` and `accepts…` function in [authorization.ts](src/authorization.ts) takes the state the caller looked up and returns the decision. Storage, atomicity and random numbers stay with the caller.
 
 ## Wire rules
 
-The relay has its own `GET /discovery` with the strict inclusive `minContractVersion` and `contractVersion` envelope. Both are 1 for this release. Pick the highest shared version. An empty intersection disables relay push. The path selects the version for every other request.
+The relay has its own `GET /discovery` with the strict inclusive `minContractVersion` and `contractVersion` envelope. This release takes versions 1 to 2. Pick the highest shared version. An empty intersection disables relay push. The messages, paths and signatures are the same in both, so the paths stay under `/v1/`.
+
+Version 2 adds two alert kinds, `assigned` and `watched`. That is how a server learns whether the relay takes them: a relay of version 1 would refuse such a send. [`pushKindsOf`](src/wire.ts) gives the kinds for a negotiated version, and the server sends no others. A server from before version 2 goes on with version 1 and the first three kinds.
 
 Parse every relay and registration body with [`parsePushBody`](src/json.ts) before anything else reads it. It rejects bodies over 2,048 UTF-8 bytes, malformed JSON, and a member name repeated at any depth (also when escaped differently), then applies the strict schema. All objects are strict, including nested ones. Read push headers with `readSenderProof` or `readInstallationSignature`. They reject repeated headers in both forms Node produces: an array, or values joined with a comma. Times are positive safe integers in UTC Unix seconds, and a deadline is exclusive.
 
@@ -231,7 +233,7 @@ The designed largest audience for one event is 500 installations within a minute
 
 A server can give each user a different instance key. This gains it nothing beyond the instance window and the per-instance token budget: every alert still counts against its installation and the token's own cap. Capabilities and grants exist for an instance key only through enrolment, and each enrolment needs a real device to receive a challenge and return the receipt, with at most 8 active installations per token. Revokes are the exception: a revoke for an unknown pair, under any instance key, writes a 24-hour tombstone. Those are limited per address by `unverifiedPerAddress` and by the service-wide limits.
 
-Server duties. Send `reminder_due` before other kinds from the queue. Coalesce mentions and replies: while a push of the same kind for an installation is queued or sent within the last minute, do not send another. The app fetches the whole pending list on every push anyway.
+Server duties. Send `reminder_due` before other kinds from the queue. Send only the kinds of the version negotiated with the relay. Coalesce all other kinds: while a push of the same kind for an installation is queued or sent within the last minute, do not send another. The app fetches the whole pending list on every push anyway.
 
 ### Control traffic
 
@@ -261,10 +263,10 @@ Also apply bounded queues and service-wide abuse limits.
 
 ## APNs
 
-The only kinds are `reminder_due` from [the due-reminder job](../../apps/server/src/reminders.ts), `comment_reply` from [thread replies](../../apps/server/src/routes/comments.ts), and `mention` from comment, [page and group mentions](../../apps/server/src/mentions.ts). [`buildApnsAlert`](src/apns.ts) builds every alert from relay-made values and the kind:
+The only kinds are `reminder_due` from [the due-reminder job](../../apps/server/src/reminders.ts), `comment_reply` from [thread replies](../../apps/server/src/routes/comments.ts), `mention` from comment, [page and group mentions](../../apps/server/src/mentions.ts), and, from version 2, `assigned` and `watched` from [the notices about items](../../apps/server/src/notices.ts). A notice put off until later also comes back as `reminder_due`. [`buildApnsAlert`](src/apns.ts) builds every alert from relay-made values and the kind:
 
 - `apns-push-type: alert`, and `apns-topic` set to the bundle ID.
-- `apns-priority` 10 for `reminder_due` and 5 for replies and mentions. Apple sends 5 "based on power considerations". Such pushes "might get grouped and delivered in bursts", and may be "throttled, saved in storage, and in some cases, not delivered".
+- `apns-priority` 10 for `reminder_due` and 5 for the others. Apple sends 5 "based on power considerations". Such pushes "might get grouped and delivered in bursts", and may be "throttled, saved in storage, and in some cases, not delivered".
 - `apns-expiration` at the relay's acceptance time plus 5 minutes. Apple stores and retries until then and "may deliver after" it. A push Apple cannot deliver by then is dropped.
 - `apns-collapse-id` set to the 43-character relay-keyed HMAC of (instance, installation, idempotency key). Apple's limit is 64 bytes.
 - `aps.alert` holding a single bundled `loc-key`, `aps.sound: "default"` (the system sound), and `aps.thread-id` set to the installation key, which groups a profile's banners. Users can silence the app in iPadOS Settings.
@@ -272,7 +274,7 @@ The only kinds are `reminder_due` from [the due-reminder job](../../apps/server/
 
 The publisher's localized strings choose the visible text, which is generic.
 
-**A remote push is a hint, not a record.** Replies and mentions at priority 5 can be delayed, grouped or not delivered. For a device that is offline, APNs stores only one notification per bundle ID, so a later mention can replace a stored reminder, and anything still undelivered after 5 minutes is gone. The app therefore also schedules reminders as local notifications, and the pending list on the server is the source of truth for what happened. On every push and every foreground the app reads that list.
+**A remote push is a hint, not a record.** The kinds at priority 5 can be delayed, grouped or not delivered. For a device that is offline, APNs stores only one notification per bundle ID, so a later mention can replace a stored reminder, and anything still undelivered after 5 minutes is gone. The app therefore also schedules reminders as local notifications, and the pending list on the server is the source of truth for what happened. On every push and every foreground the app reads that list.
 
 The enrolment challenge uses `apns-push-type: background`, priority 5 and `apns-expiration: 0` (one attempt, not stored), as Apple requires. Its `aps` dictionary holds only `content-available: 1`.
 

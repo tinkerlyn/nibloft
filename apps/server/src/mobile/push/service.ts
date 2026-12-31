@@ -1,4 +1,4 @@
-import { mobileIssuerSchema } from "@nibloft/shared";
+import { ACCOUNT_EMAIL_KINDS, mobileIssuerSchema, type EmailPrefs, type PushDevice, type PushDevices } from "@nibloft/shared";
 import type { FastifyBaseLogger } from "fastify";
 import {
   CAPABILITY_TTL_SECONDS,
@@ -11,6 +11,8 @@ import {
   decideCommitRetry,
   enrollmentErrorSchema,
   negotiatePushContract,
+  pushAlertKindSchema,
+  pushKindsOf,
   instanceIdSchema,
   type CapabilityReceipt,
   type EnrollmentError,
@@ -22,11 +24,16 @@ import type { Config } from "../../config.js";
 import type { Db, DbLike } from "../../db/index.js";
 import { createRelayClient, digest, loadPushSigner, opaque, pushCrypto, relayTransport, type RelayTransport } from "./relay.js";
 import {
+  bitsOf,
   categoryBits,
+  KIND_OF,
+  prefsOf,
   EVENT_RETENTION_SECONDS,
   enqueueDuePushReminder,
+  enqueueReturned,
   type DuePushReminder,
   eventDestination,
+  kindsIn,
   liveInstallSession,
   MAX_INSTALLATIONS,
   MAX_INSTALLATIONS_PER_ACCOUNT,
@@ -45,6 +52,8 @@ const SEND_DEADLINE_SECONDS = 240;
 const LEASE_SECONDS = CAPABILITY_TTL_SECONDS - 12 * 60 * 60;
 const CLOCK_WARNING_INTERVAL_MS = 60 * 60 * 1000;
 const RETAIN_REVOKE_SECONDS = 24 * 60 * 60;
+const RETURNED_EVERY_SECONDS = 5;
+const firstKinds = pushKindsOf(1);
 
 function backoff(attempts: number, retryAfter = 0) {
   return Math.max(retryAfter, Math.min(120, 2 ** Math.min(7, attempts + 1)));
@@ -72,6 +81,9 @@ export function createMobilePush(db: Db, config: Config, log: FastifyBaseLogger,
   let compatible = false;
   let available = false;
   let probeAt = 0;
+  let returnedAt = 0;
+  /** The kinds that the relay takes, as it said when it was last asked. */
+  let taken: readonly PushAlertKind[] = [];
   let reachable: boolean | undefined;
   let nextClockWarning = 0;
   let timer: NodeJS.Timeout | undefined;
@@ -197,16 +209,17 @@ export function createMobilePush(db: Db, config: Config, log: FastifyBaseLogger,
     return { status: "pending" };
   }
 
-  function state(principal: SessionPrincipal) {
+  /** `first`: for an app from before the kinds of version 2, which takes neither them nor a word about them. */
+  function state(principal: SessionPrincipal, first = false) {
     const row = owned(principal);
-    if (!row || !signer || row.binding !== binding) return { status: "unregistered", categories: [], available };
+    if (!row || !signer || row.binding !== binding) return { status: "unregistered", categories: [], available, ...(first ? {} : { sends: taken }) };
     const receipt = receiptFor(row, signer.instanceHandle);
     const status = row.state === "active" && receipt && receipt.expiresAt <= clock() ? "lapsed" : row.state;
-    const categories = (Object.keys(categoryBits) as PushAlertKind[]).filter((kind) => !!(row.categories & categoryBits[kind]));
     return {
       status,
       available,
-      categories,
+      categories: kindsIn(row.categories).filter((kind) => !first || firstKinds.includes(kind)),
+      ...(first ? {} : { sends: taken }),
       installationId: row.installation_id,
       receipt: status === "active" ? receipt : null,
       renewAt: status === "active" && receipt ? receipt.expiresAt - RENEWAL_THRESHOLD_SECONDS + 1 : null,
@@ -216,21 +229,48 @@ export function createMobilePush(db: Db, config: Config, log: FastifyBaseLogger,
   function updateCategories(principal: SessionPrincipal, installationId: string, categories: PushAlertKind[]) {
     const row = owned(principal);
     if (!row || row.installation_id !== installationId || row.binding !== binding) return undefined;
-    const mask = categories.reduce((bits, kind) => bits | categoryBits[kind], 0);
+    setCategories(installationId, categories);
+    return state(principal);
+  }
+
+  function setCategories(installationId: string, categories: readonly PushAlertKind[]) {
     sql
       .transaction(() => {
-        sql.prepare("UPDATE mobile_push_installations SET categories = ? WHERE installation_id = ?").run(mask, installationId);
+        sql.prepare("UPDATE mobile_push_installations SET categories = ? WHERE installation_id = ?").run(bitsOf(categories), installationId);
         sql
-          .prepare(
-            `
-        DELETE FROM mobile_push_events WHERE installation_id = ?
-          AND (? & CASE kind WHEN 'reminder_due' THEN 1 WHEN 'comment_reply' THEN 2 WHEN 'mention' THEN 4 END) = 0
-      `,
-          )
-          .run(installationId, mask);
+          .prepare("DELETE FROM mobile_push_events WHERE installation_id = ? AND kind NOT IN (SELECT value FROM json_each(?))")
+          .run(installationId, JSON.stringify(categories));
       })
       .immediate();
-    return state(principal);
+  }
+
+  const readDevices = sql.prepare<[string, string, number, number], Registration & { session_id: string; name: string }>(`
+    SELECT i.*, s.device_name AS name FROM mobile_push_installations i JOIN mobile_device_sessions s ON s.id = i.session_id AND s.user_id = i.user_id
+    WHERE i.user_id = ? AND i.binding = ? AND i.state IN ('active', 'stale') AND i.opted_in_at IS NOT NULL
+      AND s.revoked_at IS NULL AND s.expires_at > ? AND s.absolute_expires_at > ?
+    ORDER BY s.last_used_at DESC, i.installation_id
+  `);
+  /**
+   * The iPads on which this person switched on notifications, for the settings in the browser. Switching an iPad on is done
+   * on it alone, as is the permission. `id` is that of the session, as in the list of devices.
+   */
+  function devices(userId: string): PushDevices {
+    const rows = binding ? readDevices.all(userId, binding, Date.now(), Date.now()) : [];
+    return { devices: rows.map((row) => ({ id: row.session_id, name: row.name, prefs: prefsOf(row.categories) })), complete: available && allTaken() };
+  }
+
+  const allTaken = () => pushAlertKindSchema.options.every((kind) => taken.includes(kind));
+
+  /** Null: this isn't one of them. */
+  function changeDevice(userId: string, id: string, changes: Partial<EmailPrefs>): PushDevice | null {
+    const row = binding && readDevices.all(userId, binding, Date.now(), Date.now()).find(({ session_id }) => session_id === id);
+    if (!row) return null;
+    const prefs = { ...prefsOf(row.categories), ...changes };
+    setCategories(
+      row.installation_id,
+      ACCOUNT_EMAIL_KINDS.filter((kind) => prefs[kind]).map((kind) => KIND_OF[kind]),
+    );
+    return { id, name: row.name, prefs };
   }
 
   function remove(principal: SessionPrincipal, installationId: string) {
@@ -241,10 +281,18 @@ export function createMobilePush(db: Db, config: Config, log: FastifyBaseLogger,
   function visibleEvent(row: Registration, event: PushEvent, unread = true) {
     if (!(row.categories & categoryBits[event.kind]) || row.user_id !== event.user_id) return undefined;
     const destination = eventDestination(db, event, unread);
-    if (destination) return { eventHandle: event.event_handle, kind: event.kind, occurredAt: event.created_at, destination };
+    if (destination)
+      return { eventHandle: event.event_handle, kind: event.kind, occurredAt: event.created_at, ...(event.again ? { again: true } : {}), destination };
   }
 
-  function pending(principal: SessionPrincipal, installationId: string, eventHandle?: string) {
+  function pending(principal: SessionPrincipal, installationId: string, { eventHandle, first = false }: { eventHandle?: string; first?: boolean } = {}) {
+    /** An event as that app reads it, or nothing if it is of the newer kinds. */
+    const readable = (event: PushEvent, unread: boolean) => {
+      if (first && (event.again || !firstKinds.includes(event.kind))) return undefined;
+      const visible = visibleEvent(row!, event, unread);
+      if (visible && first) delete visible.destination.databaseId;
+      return visible;
+    };
     const row = owned(principal);
     if (!row || row.installation_id !== installationId || row.binding !== binding || row.opted_in_at === null) return undefined;
     const cutoff = clock() - EVENT_RETENTION_SECONDS;
@@ -256,7 +304,7 @@ export function createMobilePush(db: Db, config: Config, log: FastifyBaseLogger,
       `,
         )
         .get(eventHandle, installationId, cutoff);
-      return event && visibleEvent(row, event, false);
+      return event && readable(event, false);
     }
     const events = sql
       .prepare<[string, number, number], PushEvent>(
@@ -267,7 +315,7 @@ export function createMobilePush(db: Db, config: Config, log: FastifyBaseLogger,
       .all(installationId, cutoff, PENDING_LIMIT);
     return {
       events: events.flatMap((event) => {
-        const visible = visibleEvent(row, event);
+        const visible = readable(event, true);
         return visible ? [visible] : [];
       }),
     };
@@ -432,6 +480,17 @@ export function createMobilePush(db: Db, config: Config, log: FastifyBaseLogger,
   const stopDelivery = sql.prepare("UPDATE mobile_push_events SET retry_at = NULL WHERE id = ?");
 
   const queuedEvent = sql.prepare<[number], PushEvent>("SELECT * FROM mobile_push_events WHERE id = ? AND retry_at IS NOT NULL");
+  const joinedTo = sql.prepare<[object], PushEvent>(`
+    SELECT * FROM mobile_push_events WHERE installation_id = @installation_id AND kind = @kind AND again = @again AND id > @id
+      AND retry_at IS NULL AND idempotency_key IS NULL AND expires_at > @at ORDER BY id`);
+  const queue = sql.prepare("UPDATE mobile_push_events SET retry_at = ? WHERE id = ?");
+
+  /** Gives an event up. It would have been the push for those that came while it waited, too: now the first of them that is still news is. */
+  function giveUp(row: Registration, event: PushEvent, at: number) {
+    stopDelivery.run(event.id);
+    const next = joinedTo.all({ ...event, at }).find((one) => visibleEvent(row, one));
+    if (next) queue.run(at, next.id);
+  }
 
   async function send(event: PushEvent, currentMs: () => number) {
     const nowMs = currentMs();
@@ -446,7 +505,7 @@ export function createMobilePush(db: Db, config: Config, log: FastifyBaseLogger,
       return;
     }
     if (!visibleEvent(row, event)) {
-      stopDelivery.run(event.id);
+      giveUp(row, event, now);
       return;
     }
     const idempotencyKey = event.idempotency_key ?? opaque(16);
@@ -494,7 +553,7 @@ export function createMobilePush(db: Db, config: Config, log: FastifyBaseLogger,
       if (retry) await send(retry, currentMs);
     } else if (!result || result.status === "rate_limited") {
       const next = now + backoff(event.attempts, result && "retryAfterSeconds" in result ? result.retryAfterSeconds : 0);
-      if (next >= event.expires_at) stopDelivery.run(event.id);
+      if (next >= event.expires_at) giveUp(row, event, next);
       else sql.prepare("UPDATE mobile_push_events SET retry_at = ?, attempts = attempts + 1 WHERE id = ?").run(next, event.id);
     } else {
       if (terminal.has(result.status)) retireCapability(row, result.status);
@@ -540,8 +599,10 @@ export function createMobilePush(db: Db, config: Config, log: FastifyBaseLogger,
       if (!version && reachable !== false) log.warn("Native push relay is unreachable.");
       if (version && reachable === false) log.info("Native push relay is reachable again.");
       reachable = !!version;
-      available = !!version && negotiatePushContract(version).state === "compatible";
+      const negotiated = version && negotiatePushContract(version);
+      available = negotiated?.state === "compatible";
       if (version) compatible = available;
+      if (negotiated?.state === "compatible") taken = pushKindsOf(negotiated.version);
     }
     if (!compatible || stopping) return;
     now = msToSeconds(currentMs());
@@ -567,15 +628,20 @@ export function createMobilePush(db: Db, config: Config, log: FastifyBaseLogger,
     if (stopping) return;
     nowMs = currentMs();
     now = msToSeconds(nowMs);
+    if (now >= returnedAt) {
+      returnedAt = now + RETURNED_EVERY_SECONDS;
+      enqueueReturned(db, nowMs);
+    }
+    // What the relay doesn't take yet waits, until it does or the five minutes are over. It is in the pending list all along.
     const ready = sql
-      .prepare<[string, number, number, number], PushEvent>(
+      .prepare<[string, number, number, string, number], PushEvent>(
         `
       SELECT e.* FROM mobile_push_events e JOIN mobile_push_installations i ON i.installation_id = e.installation_id
-      WHERE i.binding = ? AND e.retry_at <= ? AND e.expires_at > ?
+      WHERE i.binding = ? AND e.retry_at <= ? AND e.expires_at > ? AND e.kind IN (SELECT value FROM json_each(?))
       ORDER BY (e.kind = 'reminder_due') DESC, e.retry_at, e.id LIMIT ?
     `,
       )
-      .all(binding, now, now, SENDS_PER_PASS);
+      .all(binding, now, now, JSON.stringify(taken), SENDS_PER_PASS);
     const checks = sql
       .prepare<[string, number, number, number], Registration>(
         `
@@ -642,6 +708,8 @@ export function createMobilePush(db: Db, config: Config, log: FastifyBaseLogger,
     commit,
     state,
     updateCategories,
+    devices,
+    changeDevice,
     remove,
     pending,
     start,

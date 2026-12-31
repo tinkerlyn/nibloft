@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import fixtures from "../../../../packages/mobile-push-contract/test/fixtures/messages.json";
+import type { PushAlertKind } from "../../src/notifications/contract";
 import type { PushState } from "../../src/notifications/enrollment";
 import type { NotificationTap } from "../../src/notifications/runtime";
 import type { Replica } from "../../src/storage/replica";
@@ -89,6 +90,7 @@ vi.mock("../../modules/notifications", () => ({
     removeScheduled: async (ids: string[]) => ids.forEach((id) => h.local.delete(id)),
     removeDelivered: async (ids: string[]) => ids.forEach((id) => h.posted.delete(id)),
     setSuppressed: async () => undefined,
+    setBadge: async () => undefined,
     ensureKey: async (slot: string) => {
       if (!h.keys.has(slot)) {
         h.createdKeys++;
@@ -827,4 +829,102 @@ it("coalesces a burst of reminder replica events before reading the account", as
     stop?.();
     await replica.close();
   }
+});
+
+/** An iPad that is registered, and what its server says of it. */
+async function registeredPad(state: Partial<PushState>, registration: Record<string, unknown>) {
+  enableBuild();
+  h.auth = "authorized";
+  const { capabilityReceiptSchema } = await import("../../src/notifications/contract");
+  const { partitionId } = await import("../../src/connection/runtime");
+  const installationId = messages.prepare.installationId;
+  const sender = messages.intent.instanceHandle;
+  const receipt = capabilityReceiptSchema.parse(messages.capability);
+  const partition = await partitionId(A);
+  h.keys.set(partition, installationId);
+  h.vault.set("notification-bindings-v1", JSON.stringify([{ partition, installationId, sender, relayOrigin }]));
+  const replica = await seedPushState(A, {
+    categories: [],
+    defaults: 1,
+    installationId,
+    sender,
+    sessionId: "session-alice",
+    receipt,
+    status: "active",
+    ...state,
+  });
+  const there: Record<string, unknown> = { status: "active", available: true, installationId, receipt: messages.capability, renewAt: null, ...registration };
+  const patches: PushAlertKind[][] = [];
+  h.server = (_user, method, path, body) => {
+    if (path !== "/registration") return { status: 503, body: "{}" };
+    if (method === "PATCH") patches.push((there.categories = JSON.parse(body!).categories));
+    return { status: method === "DELETE" ? 204 : 200, body: JSON.stringify(there) };
+  };
+  const { pushStore } = await import("../../src/notifications/store");
+  const runtime = await import("../../src/notifications/runtime");
+  onTestFinished(runtime.startNotifications());
+  return { runtime, patches, there, read: () => pushStore(replica).read() };
+}
+const every: PushAlertKind[] = ["reminder_due", "comment_reply", "mention", "assigned", "watched"];
+
+it("takes over what was changed in the browser, and tells the server what was changed here", async () => {
+  // Since the last look, watched was switched on there and mentions off; here, replies were switched on.
+  const pad = await registeredPad(
+    { categories: ["assigned", "mention", "comment_reply"], known: ["assigned", "mention"] },
+    { categories: ["assigned", "watched"], sends: every },
+  );
+  await vi.waitFor(async () => expect((await pad.read()).known).toEqual(["comment_reply", "assigned", "watched"]), { timeout: 10_000 });
+  expect(pad.patches).toEqual([["comment_reply", "assigned", "watched"]]);
+  expect((await pad.read()).categories).toEqual(["comment_reply", "assigned", "watched"]);
+  expect(pad.runtime.readSettings(A)).toMatchObject({ categories: ["comment_reply", "assigned", "watched"], notYet: false });
+});
+
+it("asks a server from before the newer kinds only for those it knows, and keeps the choice", async () => {
+  const pad = await registeredPad({ categories: ["assigned", "mention"] }, { categories: [] });
+  await vi.waitFor(async () => expect((await pad.read()).known).toEqual(["mention"]), { timeout: 10_000 });
+  expect(pad.patches).toEqual([["mention"]]);
+  expect((await pad.read()).categories).toEqual(["assigned", "mention"]);
+  expect(pad.runtime.readSettings(A).notYet).toBe(true);
+});
+
+it("is off when everything was switched off in the browser, and on again as it was", async () => {
+  const pad = await registeredPad({ categories: ["mention", "watched"], known: ["mention", "watched"] }, { categories: [], sends: every });
+  await vi.waitFor(async () => expect(await pad.read()).toMatchObject({ categories: [], status: "off", before: ["mention", "watched"] }), { timeout: 10_000 });
+  expect(pad.patches).toEqual([]);
+  await pad.runtime.switchNotifications(A, true);
+  expect((await pad.read()).categories).toEqual(["mention", "watched"]);
+});
+
+it("switched on for the first time: all but what one watches", async () => {
+  enableBuild();
+  h.auth = "authorized";
+  const runtime = await import("../../src/notifications/runtime");
+  await runtime.switchNotifications(A, true);
+  expect([...runtime.readSettings(A).categories].sort()).toEqual(["assigned", "comment_reply", "mention", "reminder_due"]);
+  await runtime.changeCategory(A, "mention", false);
+  await runtime.switchNotifications(A, false);
+  expect(runtime.readSettings(A).categories).toEqual([]);
+  await runtime.switchNotifications(A, true);
+  expect([...runtime.readSettings(A).categories].sort()).toEqual(["assigned", "comment_reply", "reminder_due"]);
+});
+
+it("opens what was switched on in the browser since the last look, and not what was switched off here since", async () => {
+  const pad = await registeredPad(
+    { categories: ["mention"], known: ["mention", "comment_reply"] },
+    { categories: ["mention", "comment_reply", "assigned"], sends: every },
+  );
+  // Before a first look at the server: only what is pending is asked for.
+  h.foreground = false;
+  const event = (kind: PushAlertKind, destination: object) => ({
+    eventHandle: null,
+    kind,
+    occurredAt: Math.floor(Date.now() / 1000),
+    destination: { pageId: "page", ...destination },
+  });
+  const assigned = event("assigned", { databaseId: "tasks", noticeId: "n" });
+  h.server = (_user, _method, path) =>
+    path === "/pending"
+      ? { status: 200, body: JSON.stringify({ events: [assigned, event("comment_reply", { threadId: "t", commentId: "c" })] }) }
+      : { status: 503, body: "{}" };
+  await vi.waitFor(async () => expect(await pad.runtime.notificationList(A)).toEqual([assigned]), { timeout: 10_000 });
 });

@@ -19,7 +19,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { InboxPage, stillListed } from "../src/notices/InboxPage";
 import { laterChoices } from "@nibloft/shared";
 import { noticesKey, watchedViewsKey, watchKey } from "../src/notices/queries";
-import { EmailSettings, emailPrefsKey, WatchedViews, watchPrefsKey, WatchSettings } from "../src/notices/NoticeSettings";
+import { EmailSettings, emailPrefsKey, pushDevicesKey, PushSettings, WatchedViews, watchPrefsKey, WatchSettings } from "../src/notices/NoticeSettings";
 import { ViewWatchPanel } from "../src/notices/ViewWatchPanel";
 import { ViewWatchButton, WatchButton } from "../src/notices/WatchButton";
 import { WatchPanel } from "../src/notices/WatchPanel";
@@ -183,6 +183,24 @@ it("has a switch for each reason to watch and for each kind of e-mail, or says t
   qc.setQueryData(emailPrefsKey, { enabled: false, prefs });
   expect(html(<EmailSettings />)).toContain(t("account.emailsOff"));
   expect(html(<EmailSettings />)).not.toContain("<input");
+});
+
+it("has the same switches for each iPad with push notifications, says how to get one, and what doesn't come yet", () => {
+  const off = { assigned: false, mentions: false, replies: false, watched: false, reminders: false };
+  const show = (names: string[], complete = true, prefs = off) => {
+    qc.setQueryData(pushDevicesKey, { devices: names.map((name) => ({ id: name, name, prefs })), complete });
+    return html(<PushSettings />);
+  };
+  expect(show([])).toContain(t("account.pushesNone"));
+  const one = show(["Desk"], true, { ...off, assigned: true });
+  expect(one).toContain(t("account.pushesHelp", { name: "Desk" }));
+  expect([...one.matchAll(/<input[^>]*>/g)].map(([input]) => input.includes("checked"))).toEqual([true, false, false, false, false]);
+  const two = show(["Desk", "Bag"]);
+  for (const name of ["Desk", "Bag"]) expect(two).toContain(t("account.pushesHelp", { name }));
+  expect(two.match(/<input/g)).toHaveLength(10);
+  expect(show(["Desk"], false, { ...off, watched: true })).toContain(t("account.pushesLater"));
+  for (const quiet of [show(["Desk"], false, { ...off, mentions: true }), show(["Desk"], true, { ...off, watched: true })])
+    expect(quiet).not.toContain(t("account.pushesLater"));
 });
 
 it("names the views an item came into, and says how many an import brought", () => {

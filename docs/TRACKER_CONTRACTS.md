@@ -1301,7 +1301,7 @@ line is the comment's (`group_key`: its id), so all of them, whoever they are of
 given until it is read. It holds who gave which sign. `reactionsLeft` compares that with what the comment still has, when the
 notice is given and each time it is read, so one that was taken back is told nowhere, and a notice of which nothing is left isn't
 there. A sign that is in a line already isn't told again when it is taken back and given anew. By e-mail it belongs to `watched`, and only
-while they watch the page. Nothing is pushed.
+while they watch the page. Pushes do the same.
 
 **Adding others** needs the role commenter. Offered and accepted are only people whom the one who adds knows and who can read the
 page then (`addableWatchers`); anybody else is refused alike (`not_addable`), whether they exist or not. Whoever watches already
@@ -1357,10 +1357,25 @@ it, and shows it once an update knows it. Until then the browser counts one more
 doesn't know is left out, and the colour of an option is grey. A field that is there today has to keep its form: another one is
 refused, and with it the whole answer. Apps built before this was so (0.5.1 and earlier) don't ask for `notice` frames.
 
-**Later packages.** *Push (C10.3):* a second handler for `notice.given`, with `readGiven` when it sends. *Automations (C16.1)* get the same events, `comment.created` too.
+**As pushes to the iPad** (`notice-push.ts`, C10.3). A second handler for the same event, `reach: "inside"`: all it does is put the id of
+the notice into the outbox (`mobile_push_events`), for each iPad of the person that wants one of its kinds. A notice about both kinds is one
+push, that about the assignment. The rights, whether they still watch, and whether it was read or done meanwhile are asked when it is sent
+and when it is tapped (`eventDestination`), with the same function as for the e-mail (`noticeFor`). The relay and Apple get
+the kind and nothing else: no title, no name, no id, no number for the icon. The kinds are those of the e-mail, chosen for each
+iPad, in the app and at `/api/account/push`. The app starts with all of them but `watched`.
+What was put off comes back as a push, too: the worker looks every few seconds for a `later_until` that was reached in the last five
+minutes, in all four tables. Such an event has `again` and the time as its version, and goes out as `reminder_due`, whatever it was
+about. It is sent if nobody did, read or put it off again since. Several that come back together are one push.
+Several pushes of one kind that wait together are sent as the first of them. If that one is given up, the next that is still news is sent.
+A server asks its relay which kinds it takes ([contract](../packages/mobile-push-contract/README.md#wire-rules)) and sends an older one only the first
+three; the app shows the others when it is opened. A new kind of push needs a new version of that contract, a bit in `categoryBits`,
+the CHECK and the bits in the trigger of `0041_s25_push_kinds`, and its text in the app's `Localizable.strings`.
+
+**Later packages.** *Automations (C16.1)* get the same events, `comment.created` too.
 
 **In use** since C10.1, e-mail and settings since C10.2, views and adding others since C10.5, on the server and on the web; the
-inbox and watching pages on the iPad since C10.4, the settings, views and adding others there since C10.6.
+inbox and watching pages on the iPad since C10.4, the settings, views and adding others there since C10.6,
+pushes since C10.3.
 
 ## The filter tree
 

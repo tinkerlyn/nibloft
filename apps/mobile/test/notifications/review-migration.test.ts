@@ -25,7 +25,12 @@ it("upgrades a main-built replica with data, then refuses a different migration 
     const upgraded = await new ReplicaManager(nodeSql, nodeFiles(root)).open(identity);
     const store = pushStore(upgraded);
     await store.write({ categories: ["mention"] });
+    // Chosen before there were pushes about assigned items: those come along, until the next choice.
+    expect(await store.read()).toEqual({ categories: ["mention", "assigned"], defaults: 1 });
+    await store.write({ ...(await store.read()), categories: ["mention"] });
     expect((await store.read()).categories).toEqual(["mention"]);
+    await store.write({ categories: ["reminder_due"] });
+    expect((await store.read()).categories).toEqual(["reminder_due"]);
     expect(await deliveryLedger(upgraded).claim("k", 10, 1)).toBe(true);
     expect(await upgraded.read("SELECT value FROM timer_snapshot WHERE singleton = ?", [1])).toEqual([{ value: '{"probe":true}' }]);
     await upgraded.close();

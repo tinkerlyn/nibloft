@@ -5,9 +5,8 @@ import { useAccountPreferences, useAccountPresentation } from "../account/prefer
 import { SettingsRow, SettingsSection, SettingsToggleRow } from "../design/SettingsList";
 import { accountKey, type AccountIdentity } from "../connection/types";
 import { pushConfig } from "./config";
-import { categories } from "./protocol";
 import { setNotificationNotice } from "./navigation";
-import { categoryLabels, changeCategory, loadNotificationSettings, readSettings, subscribeSettings } from "./runtime";
+import { categoryLabels, changeCategory, loadNotificationSettings, readSettings, subscribeSettings, switchNotifications } from "./runtime";
 import type { PushStatus } from "./enrollment";
 import type { MessageKey } from "../reuse/i18n";
 
@@ -28,6 +27,9 @@ const statusKeys: Record<PushStatus, MessageKey> = {
   consentAgain: "mobilePush.consentAgain",
   setupFailed: "mobilePush.setupFailed",
 };
+
+/** In the order of the e-mails in the browser's settings. */
+const order = ["assigned", "mention", "comment_reply", "watched", "reminder_due"] as const;
 
 export function NotificationSettings({ identity }: { identity: AccountIdentity }) {
   const { t, scheme } = useAccountPresentation();
@@ -54,9 +56,24 @@ export function NotificationSettings({ identity }: { identity: AccountIdentity }
     };
   }, [identity]);
   const localOnly = !pushConfig || view.status === "relayMismatch";
+  const on = view.categories.length > 0;
+  const kinds = localOnly ? (["reminder_due"] as const) : on ? order : [];
+  const footer = [t("mobilePush.help"), status, view.quiet && t("mobilePush.quiet"), !localOnly && view.notYet && t("account.pushesLater")];
   return (
-    <SettingsSection scheme={scheme} header={title} footer={[t("mobilePush.help"), status, view.quiet && t("mobilePush.quiet")].filter(Boolean).join("\n")}>
-      {(localOnly ? (["reminder_due"] as const) : categories).map((kind) => (
+    <SettingsSection scheme={scheme} header={title} footer={footer.filter(Boolean).join("\n")}>
+      {!localOnly && (
+        <SettingsToggleRow
+          scheme={scheme}
+          label={t("mobilePush.all")}
+          value={on}
+          disabled={view.loading}
+          onChange={(enabled) => {
+            setFailed(false);
+            void switchNotifications(identity, enabled).catch(() => setFailed(true));
+          }}
+        />
+      )}
+      {kinds.map((kind) => (
         <SettingsToggleRow
           scheme={scheme}
           key={kind}

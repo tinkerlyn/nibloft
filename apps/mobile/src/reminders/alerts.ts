@@ -14,6 +14,8 @@ export function startLocalReminderAlerts(identity?: AccountIdentity) {
   if (!notifications) return;
   const center = notifications;
   if (!identity) {
+    // Signed out: the icon of the app tells nobody of the account that was here.
+    void center.setBadge(0).catch(() => undefined);
     void scheduleReminders(center, [], seconds(), true).catch(() => undefined);
     return;
   }

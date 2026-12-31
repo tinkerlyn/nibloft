@@ -45,7 +45,7 @@ it("limits relay paths and negotiates the advertised contract only on HTTP 200",
   relay
     .mockResolvedValueOnce(json(200, { minContractVersion: 1, contractVersion: 1 }))
     .mockResolvedValueOnce(json(503, { minContractVersion: 1, contractVersion: 1 }))
-    .mockResolvedValueOnce(json(200, { minContractVersion: 2, contractVersion: 2 }));
+    .mockResolvedValueOnce(json(200, { minContractVersion: 3, contractVersion: 3 }));
   expect(await compatibleRelay(relay)).toBe(true);
   expect(await compatibleRelay(relay)).toBe(false);
   expect(await compatibleRelay(relay)).toBe(false);
@@ -116,7 +116,7 @@ it("handles an authenticated push 401 by refreshing before repeating the pinned 
   const { push, wire } = await session();
   await expect(push("POST", "/pending", "{}")).resolves.toMatchObject({ status: 200 });
   expect(wire.mock.calls.filter(([{ url }]) => url.endsWith("/api/oauth/token"))).toHaveLength(1);
-  expect(wire.mock.calls.filter(([{ url }]) => url.endsWith("/push/pending")).map(([{ headers }]) => headers.authorization)).toEqual([
+  expect(wire.mock.calls.filter(([{ url }]) => url.endsWith("/push/pending?v=2")).map(([{ headers }]) => headers.authorization)).toEqual([
     "Bearer before",
     "Bearer after",
   ]);
@@ -125,7 +125,7 @@ it("handles an authenticated push 401 by refreshing before repeating the pinned 
 it("treats a terminal push 401 as a revoked session instead of returning it as push wire data", async () => {
   const { push, wire } = await session();
   const usual = wire.getMockImplementation()!;
-  wire.mockImplementation(async (request) => (request.url.endsWith("/push/pending") ? json(401, { error: "session_revoked" }) : usual(request)));
+  wire.mockImplementation(async (request) => (request.url.endsWith("/push/pending?v=2") ? json(401, { error: "session_revoked" }) : usual(request)));
   await expect(push("POST", "/pending", "{}")).rejects.toMatchObject({ code: "session_revoked" });
   await expect(push("POST", "/resolve", "{}")).rejects.toBeInstanceOf(Error);
 });

@@ -20,6 +20,9 @@ The owning area names the device contract, where one exists. For outside routes,
 | `HEAD` | `/api/account-space` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET` | `/api/account-space` | Outside device scope | Legacy route policy | — | Browser Trash lists the private space; the device catalog carries it. |
 | `HEAD` | `/api/account/email` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
+| `HEAD` | `/api/account/push` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
+| `GET` | `/api/account/push` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
+| `PUT` | `/api/account/push/:id` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/account/watched-views` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `HEAD` | `/api/account/watching` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET`, `PUT` | `/api/account/watching` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |

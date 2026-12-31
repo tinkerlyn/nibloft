@@ -100,7 +100,10 @@ function AccountNavigation({ fixtureScheme }: { fixtureScheme?: string }) {
         navigation.navigate("Notifications");
       } else if (acceptsNotificationLink(tap.account, tap.event.destination, connection.getSnapshot())) {
         select(tap.account);
-        queueNotificationTarget({ account: tap.account, destination: tap.event.destination });
+        // As from the inbox: a row opens as an item of its database, and a comment beside its page.
+        const { pageId, databaseId, ...about } = tap.event.destination;
+        const threadId = "threadId" in about ? about.threadId : undefined;
+        queueNotificationTarget({ account: tap.account, destination: { notice: { pageId, databaseId, threadId } } });
         navigation.navigate("Home");
       } else {
         setNotificationNotice({ failure: "wrongServer" });

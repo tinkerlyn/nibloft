@@ -1,3 +1,5 @@
 "PUSH_REMINDER_DUE" = "A reminder is due";
 "PUSH_COMMENT_REPLY" = "Someone replied to you";
 "PUSH_MENTION" = "You were mentioned";
+"PUSH_ASSIGNED" = "You were given an item";
+"PUSH_WATCHED" = "Something you watch changed";

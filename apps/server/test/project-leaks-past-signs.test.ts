@@ -124,9 +124,9 @@ it("sends no push that waited while the item went away and came back", async () 
   const notice = sqlite.prepare("SELECT n.id FROM comment_notifications n ORDER BY n.rowid DESC LIMIT 1").pluck().get() as string;
   const waiting = () =>
     [
-      { kind: "mention", source_id: notice, is_page_mention: 0 },
-      { kind: "mention", source_id: mention, is_page_mention: 1 },
-    ].map((event) => !!eventDestination(app.db, { ...event, user_id: ids.V, source_version: 0 } as never, true));
+      { kind: "mention", source: "comment", source_id: notice },
+      { kind: "mention", source: "page_mention", source_id: mention },
+    ].map((event) => !!eventDestination(app.db, { ...event, user_id: ids.V, source_version: 0, again: 0 } as never, true));
   expect(waiting()).toEqual([true, true]);
   await move(id, page.b);
   expect(waiting()).toEqual([false, false]);

@@ -15,6 +15,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { createApiToken } from "../src/api-tokens.js";
 import { eventForPerson } from "../src/event-readers.js";
+import { eventDestination, type PushEvent } from "../src/mobile/push/store.js";
 import { mobileGeneration } from "../src/mobile/commands/generation.js";
 import { readContent, writeContent } from "../src/collab.js";
 import { documentPageLabels } from "../src/item-links.js";
@@ -554,6 +555,34 @@ describe(line("The past: versions, comments"), () => {
     mention(Date.now());
     const one = await noticesOf("E");
     expect([one.older.length, one.count]).toEqual([none.older.length + 1, none.count + 1]);
+
+    // The same as pushes, when they are sent and when they are tapped, also for what was put off and comes back.
+    const pushed = (user: string, source: "comment" | "page_mention" | "notice", kind: "comment_reply" | "mention" | "assigned", from: string) => {
+      const found = sqlite().prepare(from).all(user, id) as { id: string; at: number }[];
+      const leads = found.map(({ id: source_id, at }) => {
+        const event = { user_id: user, source, source_id, source_version: 0, kind, again: 0 } as PushEvent;
+        const to = [event, { ...event, again: 1 }].map((one) => !!eventDestination(app.db, one, false));
+        return { old: at < Date.now() - 1_800_000, to };
+      });
+      expect(leads.map(({ old }) => old).sort()).toEqual([false, true]);
+      for (const { old, to } of leads) expect(to, source).toEqual([!old, !old]);
+    };
+    pushed(ids.E, "page_mention", "mention", "SELECT id, created_at AS at FROM page_mentions WHERE user_id = ? AND page_id = ?");
+    const earlier = (table: string, one: string) => sqlite().prepare(`UPDATE ${table} SET created_at = 1000 WHERE id = ?`).run(one);
+    const replies = [await say("O", id, `<@${ids.E}> before`), await say("O", id, `<@${ids.E}> now`)].map(({ comments }) => comments[0]!.id);
+    earlier("comments", replies[0]!);
+    const those = `SELECT n.id, c.created_at AS at FROM comment_notifications n JOIN comments c ON c.id = n.comment_id JOIN comment_threads t ON t.id = c.thread_id
+      WHERE n.user_id = ? AND t.page_id = ? AND c.id IN ('${replies.join("', '")}')`;
+    pushed(ids.E, "comment", "mention", those);
+    const notice = (at: number) =>
+      sqlite()
+        .prepare(
+          "INSERT INTO notifications (id, user_id, kind, page_id, actor_id, content, group_key, created_at, ready_at, delivered_at) VALUES (?, ?, 'assigned', ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run(randomUUID(), ids.E, id, ids.O, JSON.stringify({ assigned: tracker.column.lead }), randomUUID(), at, at, at);
+    notice(1000);
+    notice(Date.now());
+    pushed(ids.E, "notice", "assigned", "SELECT id, created_at AS at FROM notifications WHERE user_id = ? AND page_id = ? AND kind = 'assigned'");
   });
 
   it("is lost to nobody who may read both projects, and shorter for who loses one", async () => {
