@@ -1,18 +1,29 @@
 import type { ConnectionClient, RequestResult } from "../../connection/client";
 import { mobileApiPrefix } from "../../connection/client";
 import { ConnectionError } from "../../connection/errors";
-import { mobileFileCellFinalizeResponse, mobileAssetStageResponse, mobileFileCellStartResponse } from "../../reuse/contracts";
+import {
+  mobileAssetFinalizeResponse,
+  mobileAssetStageResponse,
+  mobileAssetStartResponse,
+  mobileFileCellFinalizeResponse,
+  mobileFileCellStartResponse,
+} from "../../reuse/contracts";
 import type { AccountIdentity } from "../../connection/types";
 import { storageChanged } from "../../policy/member-storage";
 import type { UploadTransport } from "./uploads";
 
 const uploads = mobileApiPrefix + "/assets/uploads";
 
-function parse<T>(schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } }, result: RequestResult<unknown>): T {
+type Schema<T> = { safeParse(value: unknown): { success: true; data: T } | { success: false } };
+
+/** `other`: the upload may also have been for something that is answered differently. */
+function parse<T, U = never>(schema: Schema<T>, result: RequestResult<unknown>, other?: Schema<U>): T | U {
   if (result.notModified) throw new ConnectionError("malformed");
   const parsed = schema.safeParse(result.data);
-  if (!parsed.success) throw new ConnectionError("malformed", { status: result.status });
-  return parsed.data;
+  if (parsed.success) return parsed.data;
+  const second = other?.safeParse(result.data);
+  if (!second?.success) throw new ConnectionError("malformed", { status: result.status });
+  return second.data;
 }
 
 /** The device upload routes (docs: apps/server/src/mobile/assets/README.md), on one pinned authorization per call. */
@@ -23,7 +34,11 @@ export function uploadTransport(connection: Pick<ConnectionClient, "pinAccount">
   return {
     async start(input, signal, beforeSend) {
       const { request } = await remote();
-      return parse(mobileFileCellStartResponse, await changesStorage(request(uploads, { method: "POST", body: input, signal, beforeSend })));
+      return parse(
+        mobileFileCellStartResponse,
+        await changesStorage(request(uploads, { method: "POST", body: input, signal, beforeSend })),
+        mobileAssetStartResponse,
+      );
     },
     async status({ incarnation, stageId }, signal, beforeSend) {
       const query = new URLSearchParams({ incarnation, stageId });
@@ -39,6 +54,7 @@ export function uploadTransport(connection: Pick<ConnectionClient, "pinAccount">
       return parse(
         mobileFileCellFinalizeResponse,
         await changesStorage(request(uploads + "/finalize", { method: "POST", body: input, signal, beforeSend, timeoutMs: 120_000 })),
+        mobileAssetFinalizeResponse,
       );
     },
   };

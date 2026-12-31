@@ -21,9 +21,9 @@ import type { RowSection } from "../rowSections";
 
 /**
  * The kinds of sections that the page draws besides properties and links. A tab with nothing else isn't offered, and a section
- * of any other kind is skipped. A new kind (files) gets its place here, in `ItemPart` and in `draw` of `DatabaseRowPage`.
+ * of any other kind is skipped. A new kind gets its place here, in `ItemPart` and in `draw` of `DatabaseRowPage`.
  */
-export type DrawnKind = "text" | "comments" | "backlinks" | "activity" | "view";
+export type DrawnKind = "text" | "comments" | "backlinks" | "files" | "activity" | "view";
 
 /** The section that stands for all properties, on a page whose database has no arrangement. */
 export const ALL_PROPERTIES = "properties";
@@ -55,7 +55,7 @@ export type ItemPart =
   /** Properties of one section. `rest`: also those that no section lists ("More") and the line of the hidden ones. */
   | { kind: "properties"; key: string; sections: RowSection[]; rest: boolean }
   | { kind: "links"; key: string }
-  | { kind: "comments" | "backlinks" | "activity"; key: string; title: string; folded: boolean }
+  | { kind: "comments" | "backlinks" | "files" | "activity"; key: string; title: string; folded: boolean }
   | { kind: "view"; key: string; section: ViewSection; folded: boolean };
 
 type ContentsInput = {
@@ -74,7 +74,7 @@ type ContentsInput = {
   edited?: string;
 };
 
-const drawn: readonly string[] = ["text", "comments", "backlinks", "activity", "view"] satisfies DrawnKind[];
+const drawn: readonly string[] = ["text", "comments", "backlinks", "files", "activity", "view"] satisfies DrawnKind[];
 
 export function itemContents({ layout, sections, hidden, links, draws, folds, kept, edited }: ContentsInput) {
   const lists = layoutSections(layout).filter(isPropertiesSection);
@@ -108,7 +108,7 @@ export function itemContents({ layout, sections, hidden, links, draws, folds, ke
       const { id, title, folded: starts } = section as { id: string; title: string; folded: boolean };
       const isFolded = folds[id] ?? (starts || folded);
       if (section.kind === "view") return [{ kind: "view", key: id, section: section as ViewSection, folded: isFolded }];
-      return [{ kind: section.kind as "comments" | "backlinks" | "activity", key: id, title, folded: isFolded }];
+      return [{ kind: section.kind as "comments" | "backlinks" | "files" | "activity", key: id, title, folded: isFolded }];
     });
   return { rest, shows, parts };
 }

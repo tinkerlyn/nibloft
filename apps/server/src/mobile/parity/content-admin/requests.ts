@@ -11,7 +11,7 @@ import { commandReceipts } from "../../commands/store.js";
 
 export { onlineWriteHeaders as contentHeaders } from "../../commands/online-keys.js";
 
-export type Verb = "GET" | "POST" | "PUT" | "DELETE";
+export type Verb = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type BrowserRoute = { method: Verb; route: string };
 
 export const contentPath = "/v1/content";

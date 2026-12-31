@@ -1,6 +1,7 @@
 import { storageLimitKey } from "../../policy/storage-limit";
 import type { Translate } from "../../sidebar/model";
-import { fileCellLimit, type FileCellReason, type KeptFile } from "./uploads";
+import type { FileChangeReason, RefusedFileChange } from "./page/changes";
+import { fileCellLimit, pageFilesPlace, type FileCellReason, type KeptFile } from "./uploads";
 
 const messages = {
   too_large: "mobileDatabase.fileRefusedTooLarge",
@@ -66,7 +67,10 @@ export function describeFileRefusal(file: KeptFile, t: Translate, formatBytes?: 
   const limit = file.failure?.maxBytes;
   return {
     title: file.rowTitle || t("common.untitled"),
-    label: t("mobileDatabase.fileRefusedLabel", { name: file.filename, property: file.propertyName }),
+    label:
+      file.propertyId === pageFilesPlace
+        ? t("mobilePageFiles.uploadLabel", { name: file.filename })
+        : t("mobileDatabase.fileRefusedLabel", { name: file.filename, property: file.propertyName }),
     message:
       reason === "too_large" && limit && formatBytes
         ? t("mobileDatabase.fileRefusedTooLargeLimit", { size: formatBytes(limit) })
@@ -83,4 +87,26 @@ export function formatFileSize(bytes: number, locale: string | undefined) {
   if (bytes < 1024) return format(bytes, { unit: "byte", unitDisplay: "long" });
   if (bytes < 1048576) return format(bytes / 1024, { unit: "kilobyte", maximumFractionDigits: 0 });
   return format(bytes / 1048576, { unit: "megabyte", maximumFractionDigits: 1 });
+}
+
+const changeMessages = {
+  in_text: "mobilePageFiles.refusedInText",
+  in_other_text: "mobilePageFiles.refusedInOtherText",
+  no_permission: "mobilePageFiles.refusedNoPermission",
+  row_unavailable: "mobilePageFiles.refusedRowUnavailable",
+  file_gone: "mobilePageFiles.refusedGone",
+  locked: "mobilePageFiles.refusedLocked",
+  refused: "mobilePageFiles.refused",
+} as const satisfies Record<FileChangeReason, string>;
+
+/** How Changes not sent names a file that was not renamed or deleted. `asks`: it can be deleted all the same. */
+export function describeFileChange({ rowTitle, filename: name, newName, reason }: RefusedFileChange, t: Translate) {
+  const asks = reason === "in_text" || reason === "in_other_text";
+  return {
+    title: rowTitle || t("common.untitled"),
+    label: newName === undefined ? t("mobilePageFiles.deleteLabel", { name }) : t("mobilePageFiles.renameLabel", { name, newName }),
+    message: t(changeMessages[reason], { name }),
+    asks,
+    retryLabel: reason === "file_gone" ? undefined : t(asks ? "mobilePageFiles.deleteAnyway" : "surfaceSync.retry"),
+  };
 }

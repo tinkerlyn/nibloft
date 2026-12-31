@@ -13,6 +13,7 @@ public final class ConnectionKeychainModule: Module {
   private var picker: (any UIDocumentPickerDelegate)?
   private var importPicker: ImportFilePicker?
   private var photoPicker: AttachmentPhotoPicker?
+  private var camera: AttachmentCamera?
   private var monitor: NWPathMonitor?
 
   private static func downloadPath(_ path: NWPath?) -> [String: Bool] {
@@ -28,6 +29,11 @@ public final class ConnectionKeychainModule: Module {
       Prop("closeLabel") { (view: ImportSheetBar, value: String) in view.setClose(value) }
       Prop("primaryLabel") { (view: ImportSheetBar, value: String) in view.setPrimary(value) }
       Prop("primaryEnabled") { (view: ImportSheetBar, value: Bool) in view.setPrimaryEnabled(value) }
+    }
+
+    View(FileDropView.self) {
+      Events("onFiles")
+      Prop("enabled") { (view: FileDropView, value: Bool) in view.enabled = value }
     }
 
     OnStartObserving("connectionPathChanged") {
@@ -77,6 +83,7 @@ public final class ConnectionKeychainModule: Module {
       // Remove any temporary archive left by an interrupted export on an older app version.
       let staging = FileManager.default.temporaryDirectory.appendingPathComponent("nibloft-operator-exports", isDirectory: true)
       try? FileManager.default.removeItem(at: staging)
+      DroppedFiles.removeAll()
     }
     OnDestroy {
       self.stopMonitor()
@@ -215,10 +222,23 @@ public final class ConnectionKeychainModule: Module {
     }
 
     AsyncFunction("pickAttachments") { (source: String, paths: [String], limit: Int, promise: Promise) in
-      guard (1 ... 10).contains(paths.count), (1 ... AttachmentCopy.limit).contains(limit), ["files", "photos"].contains(source),
-        self.picker == nil, self.importPicker == nil, self.photoPicker == nil,
+      guard (1 ... 10).contains(paths.count), (1 ... AttachmentCopy.limit).contains(limit), ["files", "photos", "camera"].contains(source),
+        self.picker == nil, self.importPicker == nil, self.photoPicker == nil, self.camera == nil,
         let presenter = self.appContext?.utilities?.currentViewController() else {
         promise.resolve(["error": "invalid_request"])
+        return
+      }
+      if source == "camera" {
+        guard AttachmentCamera.available, !AttachmentCamera.refused else {
+          promise.resolve(["error": "camera_unavailable"])
+          return
+        }
+        let camera = AttachmentCamera(path: paths[0], limit: limit) { [weak self] result in
+          self?.camera = nil
+          promise.resolve(result)
+        }
+        self.camera = camera
+        presenter.present(AttachmentCamera.controller(delegate: camera), animated: true)
         return
       }
       if source == "photos" {
@@ -237,6 +257,16 @@ public final class ConnectionKeychainModule: Module {
       self.picker = picker
       presenter.present(AttachmentFilePicker.controller(multiple: paths.count > 1, delegate: picker), animated: true)
     }.runOnQueue(.main)
+
+    Function("cameraAvailable") { AttachmentCamera.available }
+
+    AsyncFunction("adoptDroppedFiles") { (files: [[String: String]], paths: [String], limit: Int, promise: Promise) in
+      guard (1 ... 10).contains(files.count), (1 ... AttachmentCopy.limit).contains(limit) else {
+        promise.resolve(["error": "invalid_request"])
+        return
+      }
+      DispatchQueue.global(qos: .userInitiated).async { promise.resolve(DroppedFiles.adopt(files, to: paths, limit: limit)) }
+    }
 
     AsyncFunction("pickAccountFile") { (mimeTypes: [String], promise: Promise) in
       let types = mimeTypes.compactMap { UTType(mimeType: $0) }

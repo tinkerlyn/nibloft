@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import PhotosUI
 import UIKit
@@ -50,6 +51,13 @@ enum AttachmentCopy {
     } catch {
       return CoverMultipart.diskFull(error) ? .diskFull : .failed
     }
+  }
+
+  /// The name of a file that an item provider hands over, with the ending of its type.
+  static func providedName(_ provider: NSItemProvider, _ url: URL, _ type: UTType) -> String {
+    let ext = type.preferredFilenameExtension ?? url.pathExtension
+    let base = provider.suggestedName ?? url.deletingPathExtension().lastPathComponent
+    return ext.isEmpty || base.lowercased().hasSuffix("." + ext.lowercased()) ? base : base + "." + ext
   }
 
   static func result(_ outcomes: [Outcome]) -> [String: Any]? {
@@ -194,12 +202,157 @@ final class AttachmentPhotoPicker: NSObject, PHPickerViewControllerDelegate, UIA
       defer { done.signal() }
       // The file exists only until this handler returns.
       guard let url else { return }
-      let ext = type.preferredFilenameExtension ?? url.pathExtension
-      let base = provider.suggestedName ?? url.deletingPathExtension().lastPathComponent
-      let filename = ext.isEmpty || base.lowercased().hasSuffix("." + ext.lowercased()) ? base : base + "." + ext
+      let filename = AttachmentCopy.providedName(provider, url, type)
       outcome = AttachmentCopy.copy(url, to: path, limit: self.limit, filename: filename, contentType: AttachmentCopy.contentType(url, type))
     }
     done.wait()
     return outcome
+  }
+}
+
+/// Takes one photo with the system's camera and copies it, as JPEG, into the first stage.
+final class AttachmentCamera: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate, UIAdaptivePresentationControllerDelegate,
+  @unchecked Sendable {
+  private let path: String
+  private let limit: Int
+  private let complete: @Sendable ([String: Any]?) -> Void
+  private var finished = false
+
+  init(path: String, limit: Int, complete: @escaping @Sendable ([String: Any]?) -> Void) {
+    self.path = path
+    self.limit = limit
+    self.complete = complete
+  }
+
+  static var available: Bool { UIImagePickerController.isSourceTypeAvailable(.camera) }
+
+  /// The person, or a restriction of this iPad, said no before: the system does not ask again.
+  static var refused: Bool { [.denied, .restricted].contains(AVCaptureDevice.authorizationStatus(for: .video)) }
+
+  static func controller(delegate: AttachmentCamera) -> UIImagePickerController {
+    let controller = UIImagePickerController()
+    controller.sourceType = .camera
+    // Photos only: a film would also need the microphone.
+    controller.mediaTypes = [UTType.image.identifier]
+    controller.delegate = delegate
+    controller.modalPresentationStyle = .fullScreen
+    controller.presentationController?.delegate = delegate
+    return controller
+  }
+
+  static func filename(_ date: Date = Date()) -> String {
+    let format = DateFormatter()
+    format.locale = Locale(identifier: "en_US_POSIX")
+    format.dateFormat = "yyyyMMdd_HHmmss"
+    return "IMG_" + format.string(from: date) + ".jpg"
+  }
+
+  private func finish(_ result: [String: Any]?) {
+    guard !finished else { return }
+    finished = true
+    complete(result)
+  }
+
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { finish(nil) }
+
+  func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+    picker.dismiss(animated: true)
+    finish(nil)
+  }
+
+  func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+    picker.dismiss(animated: true)
+    guard !finished else { return }
+    guard let image = info[.originalImage] as? UIImage else { finish(["error": "storage"]); return }
+    finished = true
+    DispatchQueue.global(qos: .userInitiated).async {
+      let result = self.keep(image)
+      DispatchQueue.main.async { self.complete(result) }
+    }
+  }
+
+  func keep(_ image: UIImage) -> [String: Any]? {
+    let source = FileManager.default.temporaryDirectory.appendingPathComponent("camera-" + UUID().uuidString + ".jpg")
+    defer { try? FileManager.default.removeItem(at: source) }
+    do {
+      guard let data = image.jpegData(compressionQuality: 0.9) else { return ["error": "storage"] }
+      try data.write(to: source, options: .completeFileProtection)
+    } catch {
+      return AttachmentCopy.result([CoverMultipart.diskFull(error) ? .diskFull : .failed])
+    }
+    return AttachmentCopy.result([AttachmentCopy.copy(source, to: path, limit: limit, filename: Self.filename(), contentType: "image/jpeg")])
+  }
+}
+
+/// Files dropped on the app from elsewhere. An item provider gives its file only for the drop, so the bytes are copied into a folder
+/// of our own until the app adopts them into its stages. What nobody adopts goes when the app starts again.
+enum DroppedFiles {
+  static let folder = FileManager.default.temporaryDirectory.appendingPathComponent("nibloft-dropped-files", isDirectory: true)
+
+  static func removeAll() { try? FileManager.default.removeItem(at: folder) }
+
+  /// The representation to ask for: a file or a picture, and nothing for a folder, a link or text that was dragged.
+  static func type(of provider: NSItemProvider) -> UTType? {
+    let types = provider.registeredTypeIdentifiers.compactMap(UTType.init).filter { $0.conforms(to: .data) }
+    // Every browser shows a JPEG, as with pictures chosen from Photos.
+    if let picture = types.first(where: { $0.conforms(to: .jpeg) }) ?? types.first(where: { $0.conforms(to: .image) || $0.conforms(to: .movie) }) {
+      return picture
+    }
+    let written = types.allSatisfy { $0.conforms(to: .text) || $0.conforms(to: .url) }
+    return provider.suggestedName == nil && written ? nil : types.first { !$0.conforms(to: .url) }
+  }
+
+  /// Calls back on the main queue with the copies in their order, and with how many could not be read.
+  static func receive(_ providers: [NSItemProvider], complete: @escaping @Sendable ([[String: String]], Int) -> Void) {
+    let drop = folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let group = DispatchGroup()
+    let copies = Copies()
+    try? FileManager.default.createDirectory(at: drop, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
+    for (index, provider) in providers.enumerated() {
+      guard let type = type(of: provider) else { continue }
+      group.enter()
+      provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
+        defer { group.leave() }
+        guard let url else { return }
+        let copy = drop.appendingPathComponent(String(index))
+        guard (try? FileManager.default.copyItem(at: url, to: copy)) != nil else { return }
+        copies.add(index, [
+          "path": copy.path,
+          "filename": AttachmentCopy.name(AttachmentCopy.providedName(provider, url, type)),
+          "contentType": AttachmentCopy.contentType(url, type)
+        ])
+      }
+    }
+    group.notify(queue: .main) {
+      let files = copies.sorted
+      complete(files, providers.count - files.count)
+    }
+  }
+
+  private final class Copies: @unchecked Sendable {
+    private let lock = NSLock()
+    private var files: [Int: [String: String]] = [:]
+    func add(_ index: Int, _ file: [String: String]) { lock.withLock { files[index] = file } }
+    var sorted: [[String: String]] { lock.withLock { files.sorted { $0.key < $1.key }.map(\.value) } }
+  }
+
+  /// Moves dropped copies into the stages, one file per path. Takes nothing that is not in the folder above.
+  static func adopt(_ files: [[String: String]], to paths: [String], limit: Int) -> [String: Any]? {
+    let root = folder.standardizedFileURL.path + "/"
+    let sources = files.compactMap { file -> (URL, String, String)? in
+      guard let path = file["path"], let filename = file["filename"], let contentType = file["contentType"] else { return nil }
+      let url = URL(fileURLWithPath: path).standardizedFileURL
+      return url.path.hasPrefix(root) ? (url, filename, contentType) : nil
+    }
+    guard sources.count == files.count, sources.count <= paths.count else { return ["error": "invalid_request"] }
+    defer { for (url, _, _) in sources { try? FileManager.default.removeItem(at: url) } }
+    var outcomes: [AttachmentCopy.Outcome] = []
+    for ((url, filename, contentType), path) in zip(sources, paths) {
+      let outcome = AttachmentCopy.copy(url, to: path, limit: limit, filename: filename, contentType: contentType)
+      outcomes.append(outcome)
+      if case .copied = outcome { continue }
+      break
+    }
+    return AttachmentCopy.result(outcomes)
   }
 }

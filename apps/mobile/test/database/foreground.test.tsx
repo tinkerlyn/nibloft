@@ -77,6 +77,8 @@ vi.mock("../../modules/shell", () => ({ NativeShellSymbol: () => null, NativeDis
 vi.mock("../../modules/popover", () => ({ NativeMenuButton: () => null, NativeSegmented: () => null }));
 vi.mock("../../src/discussion/DiscussionPanel", () => ({ DiscussionPanel: () => null }));
 vi.mock("../../src/database/page/BacklinksSection", () => ({ BacklinksSection: () => null }));
+vi.mock("../../src/database/page/FilesSection", () => ({ FilesSection: () => null }));
+vi.mock("../../src/database/files/useFileCells", () => ({ usePageFilesSupported: () => false }));
 vi.mock("../../src/database/page/ItemCover", () => ({ ItemCover: () => null }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({
   useAccountPreferences: () => ({}),

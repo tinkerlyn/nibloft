@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeEach, describe, expect, test, vi, type TestAPI } from "vitest";
+import { queueFileChange } from "../../src/database/files/page/changes";
 import type { RecoveryIntent } from "../../src/account/recovery/flow";
 import { accountKey, type AccountRecoveryReason } from "../../src/connection/types";
 import { pendingFileCellWork } from "../../src/database/files/uploads";
@@ -190,6 +191,20 @@ describe("a set-aside copy beside one with work of its own", () => {
     await drawOn(f.replica, "own-board");
     await expectShared(f, { surfaceInkOps: [{ page_id: "own-board" }] });
     expect(await f.replica.read("SELECT page_id FROM surface_ink_ops")).toEqual([{ page_id: "own-board" }]);
+  });
+
+  it("exports the files that were to be renamed or deleted", async ({ f }) => {
+    await f.replica.write(function* (tx) {
+      const target = { selection: "{}", databaseId: "database", rowId: "row", rowTitle: "Row" };
+      yield* queueFileChange(tx, target, { id: "a", filename: "a.txt" }, { newName: "b.txt" }, "first");
+      yield* queueFileChange(tx, target, { id: "c", filename: "c.txt" }, { used: true }, "second");
+    });
+    await expectShared(f, {
+      fileChanges: [
+        { databaseId: "database", rowId: "row", rowTitle: "Row", fileId: "a", filename: "a.txt", newName: "b.txt" },
+        { databaseId: "database", rowId: "row", rowTitle: "Row", fileId: "c", filename: "c.txt", delete: true },
+      ],
+    });
   });
 
   it("exports a kept file whose refused cell edit is not exported itself", async ({ f }) => {

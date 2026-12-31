@@ -24,7 +24,8 @@ position and continues. A throttled page includes `retryAfter` in seconds.
 The manifest scans the saved Document,
 including attachment links, the original PDF of a File page, attachment-backed covers
 and icons, and Files cells. A database's manifest also includes Files cells of its
-live rows. It scans the database's cells once per request and rechecks page and file
+live rows. The manifest of an item also lists the files of its section "Files" when a
+layout of its database has one. It scans the database's cells once per request and rechecks page and file
 access before replying. A row's own manifest includes its own body and cells. A reference grants no
 file access. The caller must be able to open the attachment's owning page in the browser.
 
@@ -144,9 +145,22 @@ original incarnation. Preparations expire 30 days after the start request ID's t
 
 Require the capability before starting an upload and the private receipt before queuing publication. If the flag
 is missing or false, keep existing Files cells readable and leave mobile additions disabled. A server with the
-capability rejects an older client's plain device `attachment` upload to a database row with
-`400 file_cell_target_required`. Published row attachments remain available through the usual manifest and
-download checks. Plain device uploads to other pages and the File page destination keep their existing responses.
+capability never puts a plain `attachment` upload into a cell: on an item it goes to the section "Files".
+
+## The section "Files" of an item
+
+With `operations.assets.pageFiles: true`, a plain upload with `target: { kind: "attachment", pageId }` may name an
+item. Each step asks for the editor role on that page and refuses a locked one with `423`, as the browser's upload does.
+
+`GET /api/pages/:id/attachments` gives the section's list and `PATCH` and `DELETE` of
+`/api/pages/:id/attachments/:fileId` rename and delete, all three with the browser's answers and checks. Writes take the
+`X-Nibloft-Generation` and `Idempotency-Key` headers of the
+[online writes](../parity/content-admin/README.md#requests-and-retries). Deleting a file that a text shows gets
+`409 file_in_text` or `409 file_in_other_text`, until the request says `?used=1`.
+
+The `row` frame of the database projection has `files`, a short digest of the ids and names in that list, for databases
+with a layout that shows it. When it differs from the one the kept list was read with, ask for the list again. It says
+nothing of the mark "in the text", which follows at the next reading.
 
 ## Cover images
 

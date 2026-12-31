@@ -1,15 +1,21 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { connection } from "../../connection/runtime";
 import type { AccountIdentity } from "../../connection/types";
 import { checkStorageRetry } from "../../policy/member-storage";
 import { listedSpace } from "../../policy/pending";
+import type { DatabaseSelection } from "../model";
 import type { Replica } from "../../storage";
 import { replicaStorage } from "../../storage/expo";
 import { openFileCellUploads, type FileCellRuntime } from "./native";
+import type { RefusedFileChange, ShownPageFiles } from "./page/changes";
 import { addHeldFileAgain, discardHeldFile, readHeldFiles, type KeptFile } from "./uploads";
 
 /** Adding files requires private preparation and publication through the Files cell command. */
-export function useFileCellsSupported(identity: AccountIdentity | undefined) {
+export const useFileCellsSupported = (identity: AccountIdentity | undefined) => useAssetOperation(identity, "fileCellUpload");
+/** The server lists the files of an item for devices, and lets them add, rename and delete some. */
+export const usePageFilesSupported = (identity: AccountIdentity | undefined) => useAssetOperation(identity, "pageFiles");
+
+function useAssetOperation(identity: AccountIdentity | undefined, operation: "fileCellUpload" | "pageFiles") {
   const read = useCallback(
     () =>
       !!identity &&
@@ -17,9 +23,9 @@ export function useFileCellsSupported(identity: AccountIdentity | undefined) {
         .getSnapshot()
         .profiles.some(
           ({ profile }) =>
-            profile.issuer === identity.issuer && profile.instanceId === identity.instanceId && profile.descriptor.operations.assets?.fileCellUpload === true,
+            profile.issuer === identity.issuer && profile.instanceId === identity.instanceId && profile.descriptor.operations.assets?.[operation] === true,
         ),
-    [identity],
+    [identity, operation],
   );
   return useSyncExternalStore(connection.subscribe, read, read);
 }
@@ -83,6 +89,75 @@ export function useKeptFiles(runtime: FileCellRuntime | undefined, databaseId: s
 /** Refused files for Changes not sent. */
 export function useRefusedFiles(runtime: FileCellRuntime | undefined) {
   return useKept(runtime, (opened) => opened.uploads.refused(), "refused");
+}
+
+const noChanges: RefusedFileChange[] = [];
+
+/** Files that were not renamed or deleted, for Changes not sent. */
+export function useRefusedFileChanges(runtime: FileCellRuntime | undefined) {
+  const [changes, setChanges] = useState(noChanges);
+  useEffect(() => {
+    setChanges(noChanges);
+    return runtime && follow(runtime.page.subscribe, () => runtime.page.refused(), setChanges);
+  }, [runtime]);
+  return changes;
+}
+
+/** Reads now and after every notice, and hands over only the newest answer. */
+function follow<T>(subscribe: (listener: () => void) => () => void, read: () => Promise<T>, take: (value: T) => void) {
+  let current = true;
+  let version = 0;
+  const refresh = () => {
+    const mine = ++version;
+    void read().then(
+      (value) => {
+        if (current && mine === version) take(value);
+      },
+      () => undefined,
+    );
+  };
+  const detach = subscribe(refresh);
+  refresh();
+  return () => {
+    current = false;
+    detach();
+  };
+}
+
+/**
+ * The files of an item as its section lists them. The server is asked for them when the section comes onto the screen, when
+ * the iPad is online again and when the copy of the item says that they are others now; nothing is asked at intervals.
+ */
+export function useItemFiles(runtime: FileCellRuntime | undefined, selection: DatabaseSelection, rowId: string, online: boolean, shown: boolean) {
+  const [state, setState] = useState<{ list?: ShownPageFiles; loaded: boolean }>({ loaded: false });
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setState({ loaded: false });
+    setFailed(false);
+    return (
+      runtime &&
+      follow(
+        runtime.page.subscribe,
+        () => runtime.page.read({ selection, rowId }),
+        (list) => setState({ list, loaded: true }),
+      )
+    );
+  }, [runtime, selection, rowId]);
+  const refresh = useCallback(() => {
+    setFailed(false);
+    void runtime?.page.refresh({ selection, rowId }).catch(() => setFailed(true));
+  }, [runtime, selection, rowId]);
+  const { list, loaded } = state;
+  // One question per reason: a server that fails is not asked again until something changes.
+  const reason = shown && online && list ? JSON.stringify([rowId, list.stamp]) : undefined;
+  const asked = useRef<{ refresh: typeof refresh; reason?: string }>(undefined);
+  useEffect(() => {
+    if (reason === asked.current?.reason && refresh === asked.current?.refresh) return;
+    const first = asked.current?.refresh !== refresh || asked.current?.reason === undefined;
+    asked.current = { refresh, reason };
+    if (reason !== undefined && (first || list?.stale)) refresh();
+  }, [reason, refresh, list?.stale]);
+  return { list, loaded, failed, refresh };
 }
 
 /**

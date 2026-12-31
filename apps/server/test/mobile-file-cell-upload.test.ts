@@ -50,8 +50,6 @@ it("publishes only from the matching device Files cell command and excludes both
     const metadata = { incarnation, filename, mediaType: "text/plain", size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
     const target = { kind: "fileCell", workspaceId, databaseId, rowId, propertyId };
 
-    const legacy = await anon.request("POST", uploads, { ...metadata, requestId: requestId(), target: { kind: "attachment", pageId: rowId } }, editorToken);
-    expect(legacy.json().error).toBe("file_cell_target_required");
     const wrongWorkspace = await anon.request(
       "POST",
       uploads,

@@ -1,13 +1,22 @@
 {
-  "en": { "NSLocalNetworkUsageDescription": "Nibloft uses your local network to connect to the Nibloft server you enter if it is on this network." },
+  "en": {
+    "NSLocalNetworkUsageDescription": "Nibloft uses your local network to connect to the Nibloft server you enter if it is on this network.",
+    "NSCameraUsageDescription": "Nibloft uses the camera when you take a photo to attach it to an item."
+  },
   "fr": {
-    "NSLocalNetworkUsageDescription": "Nibloft utilise votre réseau local pour se connecter au serveur Nibloft dont vous saisissez l’adresse, s’il se trouve sur ce réseau."
+    "NSLocalNetworkUsageDescription": "Nibloft utilise votre réseau local pour se connecter au serveur Nibloft dont vous saisissez l’adresse, s’il se trouve sur ce réseau.",
+    "NSCameraUsageDescription": "Nibloft utilise l’appareil photo lorsque vous prenez une photo pour la joindre à un élément."
   },
   "de": {
-    "NSLocalNetworkUsageDescription": "Nibloft verwendet dein lokales Netzwerk, um sich mit dem Nibloft-Server zu verbinden, dessen Adresse du eingibst, wenn er sich in diesem Netzwerk befindet."
+    "NSLocalNetworkUsageDescription": "Nibloft verwendet dein lokales Netzwerk, um sich mit dem Nibloft-Server zu verbinden, dessen Adresse du eingibst, wenn er sich in diesem Netzwerk befindet.",
+    "NSCameraUsageDescription": "Nibloft verwendet die Kamera, wenn du ein Foto aufnimmst, um es an einen Eintrag anzuhängen."
   },
-  "es": { "NSLocalNetworkUsageDescription": "Nibloft usa tu red local para conectarse al servidor de Nibloft cuya dirección indiques si está en esa red." },
+  "es": {
+    "NSLocalNetworkUsageDescription": "Nibloft usa tu red local para conectarse al servidor de Nibloft cuya dirección indiques si está en esa red.",
+    "NSCameraUsageDescription": "Nibloft usa la cámara cuando haces una foto para adjuntarla a un elemento."
+  },
   "it": {
-    "NSLocalNetworkUsageDescription": "Nibloft usa la tua rete locale per connettersi al server Nibloft di cui inserisci l’indirizzo, se si trova su questa rete."
+    "NSLocalNetworkUsageDescription": "Nibloft usa la tua rete locale per connettersi al server Nibloft di cui inserisci l’indirizzo, se si trova su questa rete.",
+    "NSCameraUsageDescription": "Nibloft usa la fotocamera quando scatti una foto per allegarla a un elemento."
   }
 }

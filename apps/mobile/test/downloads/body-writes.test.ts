@@ -18,7 +18,8 @@ import { catalog, fixture, page, space } from "./fixtures";
  * that finds none: for editor rows, one before a Document body is asked for and one in its write, and one more there for
  * any row of this iPad's that search indexes with the body. Without such rows nothing else runs.
  * The recording was made again when the queue began to look for locks on unsent edits (`document_edit_holds`): it is the
- * first one and those looks, without the three for rows.
+ * first one and those looks, without the three for rows. In it, the one that asks what waits to be sent also names the
+ * changes to files of an item (`database_file_changes`), which came later.
  * `NIBLOFT_RECORD_BODY_WRITES=1` writes the file again from the queue it runs on; record it only from sources without the
  * change it is to judge.
  */

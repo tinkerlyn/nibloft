@@ -16,7 +16,7 @@ const columns = [property("kind", "select", "kind", { options }), ...["budget", 
 
 type Options = { values?: Record<string, string>; view?: "all" | "filled" | "hidden"; links?: boolean; draws?: DrawnKind[]; folds?: Record<string, boolean>; kept?: string; edited?: string };
 /** The page of a row under these tabs (null: its database has no arrangement), as `DatabaseRowPage` puts it together. */
-function page(tabs: object[] | null, { values = {}, view = "all", links = true, draws = ["text", "comments", "backlinks"], folds = {}, kept, edited }: Options = {}) {
+function page(tabs: object[] | null, { values = {}, view = "all", links = true, draws = ["text", "comments", "backlinks", "files"], folds = {}, kept, edited }: Options = {}) {
   const document = tabs && presentationDocumentSchema.parse({ format: 1, layouts: [{ id: "l", name: "", tabs }], properties: {} });
   const stored = document && resolveLayout(document, columns, values);
   const absent = stored ? layoutSections(stored).filter((section) => !isPropertiesSection(section) && !sectionApplies(section, columns, values)) : [];
@@ -42,18 +42,19 @@ describe("the tabs of an item's page", () => {
   it("are all those that have something this app shows, in their order", () => {
     const tabs = [
       tab("a", [fields("Plan", ["kind", "budget", "steps", "who"]), plain("text")]),
-      tab("files", [plain("files"), plain("something-new")]),
+      tab("new", [plain("something-new")]),
+      tab("files", [plain("files"), plain("something-else")]),
       tab("talk", [plain("comments"), plain("activity")]),
       tab("links", [plain("links")]),
     ];
-    expect(offered(page(tabs))).toEqual(["a", "talk", "links"]);
-    expect(offered(page(tabs, { links: false }))).toEqual(["a", "talk"]);
-    // A server without comments has none to show.
+    expect(offered(page(tabs))).toEqual(["a", "files", "talk", "links"]);
+    expect(offered(page(tabs, { links: false }))).toEqual(["a", "files", "talk"]);
+    // A server without comments, or without lists of files for devices, has none to show.
     expect(offered(page(tabs, { draws: ["text"], links: false }))).toEqual(["a"]);
   });
 
   it("skip a section of a kind this app can't draw without a trace", () => {
-    const f = page([tab("a", [plain("files"), fields("Plan", ["kind", "budget", "steps", "who"]), plain("text"), plain("view", { databaseId: "x", viewId: "y" }), plain("comments")], [plain("activity")])]);
+    const f = page([tab("a", [plain("something-new"), fields("Plan", ["kind", "budget", "steps", "who"]), plain("text"), plain("view", { databaseId: "x", viewId: "y" }), plain("comments")], [plain("activity")])]);
     expect(drawn(f, "a", { fills: false, wide: true })).toEqual([["Plan: kind budget steps who", "hidden"], ["comments"], []]);
   });
 
@@ -75,7 +76,7 @@ describe("the tabs of an item's page", () => {
 });
 
 describe("the open tab", () => {
-  const f = page([tab("a", [plain("text"), fields("Plan", ["kind", "budget", "steps", "who"])]), tab("b", [plain("comments")]), tab("c", [plain("files")])]);
+  const f = page([tab("a", [plain("text"), fields("Plan", ["kind", "budget", "steps", "who"])]), tab("b", [plain("comments")]), tab("c", [plain("something-new")])]);
   const at = (more: Partial<Parameters<typeof openTab>[0]>) => openTab({ ...f, writing: false, ...more });
 
   it("is the first, or the one last chosen in the database if it is offered here", () => {

@@ -64,6 +64,7 @@ export const mobileArea: MobileArea = {
           manifest: true,
           resumableUpload: true,
           fileCellUpload: true,
+          pageFiles: true,
           coverUpload: true,
           coverGallery: true,
           customIcons: true,

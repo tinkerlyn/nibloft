@@ -1,4 +1,6 @@
-# Files added to database file cells
+# Files added to database file cells and to items
+
+This page is about file cells. What differs for the section "Files" of an item's page is under [that heading](#the-section-files).
 
 A file cell's editor adds files from Files or Photos, up to ten per choice, with the browser's limits: at most 50
 attachments per cell (the shared cell schema) and the server's upload limit (`MAX_UPLOAD_MB`, 50 MB unless the
@@ -94,6 +96,28 @@ guidance and offers **Retry** and **Discard**. Retry uses a new cell command and
 while it is available. The file stays in Changes not sent across app restart. Discard removes the iPad's kept
 copy. The unpublished server preparation stays private until its normal expiry. Older servers without the
 response header show the general held-file message and Add again.
+
+## The section "Files"
+
+An item's page can list the files attached to it (`page/FilesSection.tsx`, `docs/TRACKER_CONTRACTS.md`, C4.5 and C4.6). It needs a
+server that advertises `operations.assets.pageFiles`.
+
+- **The list** is the server's answer for this person, kept in `database_page_files` with the digest (`files`) that the row's frame
+  had when it was asked for. It is asked for when the section comes onto the screen, when the iPad is online again and when the
+  frame has another digest: `LiveCopies` already asks for changes of a copy on the screen, so nothing is polled for the files. The
+  list goes as soon as no copy of a database on this iPad has its row (`forgetUnreadablePageFiles`), and with the page.
+- **Adding** uses the same queue as cells, `database_file_uploads`, with an empty `property_id`. The upload's target is
+  `attachment`: finalizing attaches the file, there is no cell edit, and one transaction takes the kept copy out and the file into
+  the list (`FileCellUploads.settle`).
+- **Renaming and deleting** wait in `database_file_changes`, at most one per file, the last (`page/changes.ts`). Each is one
+  request with a stored idempotency key, so a lost answer is asked for again and nothing happens twice. A change of a file that is
+  itself still waiting names the kept file and is moved to the attachment when that is settled.
+- **Refusals** are listed under **Changes not sent** with a sentence that names the file. When a text shows a file that was to be
+  deleted (409), its section asks right away if it is on the screen, otherwise **Delete anyway** is offered there.
+- **Lost access** holds these changes back like every other edit (`policy/pending.ts`), and sharing the unsent work lists them as
+  `fileChanges`.
+- **Known faults.** If the answer to the last upload request is lost and the file is removed on the iPad before it is asked for
+  again, the file stays on the server. The mark "in the text" changes when the list is read the next time.
 
 ## Private data
 

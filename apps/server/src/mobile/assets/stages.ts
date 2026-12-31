@@ -21,6 +21,7 @@ import type { DbLike } from "../../db/index.js";
 import { checkFileDestination, insertFilePage, type StoredPdf } from "../../file-pages.js";
 import { fileStore, keepFiles } from "../../files.js";
 import { HttpError, notFound } from "../../http.js";
+import { assertUnlocked } from "../../locks.js";
 import { fileCellUploadExpiry } from "../../file-cell-uploads.js";
 import { assertPageTypeCreatable } from "../../page-types.js";
 import { sha256OfFile, validateFilePagePdf } from "../../pdf.js";
@@ -57,8 +58,8 @@ function checkTarget(db: DbLike, userId: string, target: Target) {
   if (target.kind === "fileCell") return checkDeviceFileCell(db, userId, target);
   if (target.kind === "attachment") {
     const { page } = requirePageRole(db, userId, target.pageId, "editor");
-    // Older native Files pickers send a plain row attachment and have no association proof.
-    if (page.kind === "row") throw new HttpError(400, "file_cell_target_required", t("error.invalidInput"));
+    // As in the browser. A row lists the file in its section "Files".
+    assertUnlocked(page);
     return page.workspaceId;
   }
   assertPageTypeCreatable(db, "file");

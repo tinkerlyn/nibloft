@@ -18,6 +18,7 @@ const ui = vi.hoisted(() => ({
   open: vi.fn(),
   scrollTo: vi.fn(),
   editable: true,
+  files: false,
   width: 1194,
   /** Where a view stands in the window, for those that ask: all of them in sight else. */
   y: undefined as ((props: { style?: unknown; onLayout?: unknown }) => number) | undefined,
@@ -69,6 +70,8 @@ vi.mock("../../modules/popover", async () => {
 vi.mock("../../src/discussion/DiscussionPanel", async () => ({ DiscussionPanel: (await import("./native-tree")).native("Discussion") }));
 vi.mock("../../src/database/page/BacklinksSection", async () => ({ BacklinksSection: (await import("./native-tree")).native("Backlinks") }));
 vi.mock("../../src/database/page/ViewSection", async () => ({ ViewSection: (await import("./native-tree")).native("ShownView") }));
+vi.mock("../../src/database/page/FilesSection", async () => ({ FilesSection: (await import("./native-tree")).native("Files") }));
+vi.mock("../../src/database/files/useFileCells", () => ({ usePageFilesSupported: () => ui.files }));
 vi.mock("../../src/database/page/ItemCover", async () => ({ ItemCover: (await import("./native-tree")).native("Cover") }));
 vi.mock("../../src/database/gallery/GalleryPreview", async () => ({ GalleryIcon: (await import("./native-tree")).native("Icon") }));
 vi.mock("../../src/account/preferences/AccountProvider", async () => {
@@ -123,7 +126,7 @@ vi.mock("../../src/database/cells", async () => {
 const identity = { issuer: "https://example.test", instanceId: "a".repeat(32), userId: "owner" };
 const cleanup: (() => Promise<unknown>)[] = [];
 beforeEach(() => {
-  Object.assign(ui, { editable: true, width: 1194, y: undefined });
+  Object.assign(ui, { editable: true, files: false, width: 1194, y: undefined });
   Object.assign(ui.text, { log: [], typing: false, mounted: 0 });
   ui.scrollTo.mockClear();
   // The page scrolls to the text in the next frame.
@@ -295,6 +298,23 @@ describe("the tabs", () => {
     const single = await mount(arrangement([work]));
     await single.show();
     expect(single.tabs()).toEqual([]);
+  });
+
+  it("are offered for the files alone, from a server that lists them for an iPad", async () => {
+    const files = arrangement([work, tab("files", "Files", [plain("files")])]);
+    const f = await mount(files);
+    await f.show();
+    expect(f.tabs()).toEqual([]);
+    ui.files = true;
+    const listed = await mount(files);
+    await listed.show();
+    expect(listed.tabs()).toEqual(["[Work]", "Files"]);
+    await listed.choose("Files");
+    const section = () => listed.all().find(({ kind }) => kind === "Files")!.props;
+    expect(section()).toMatchObject({ rowId: "one", rowTitle: "one", editable: true });
+    // A locked item offers no changes.
+    await listed.show("one", { canEdit: false });
+    expect(section().editable).toBe(false);
   });
 
   it("open where they were last chosen in the database, for every item, also without a connection and after a start", async () => {

@@ -1,5 +1,6 @@
 import PhotosUI
 import UIKit
+import UniformTypeIdentifiers
 
 // Compiled for Mac Catalyst by attachment-picker.test.ts, so UIKit and PhotosUI are the real ones.
 @main
@@ -23,6 +24,69 @@ struct AttachmentPickerTests {
     filePicker.documentPickerWasCancelled(fileController)
     filePicker.documentPicker(fileController, didPickDocumentsAt: [])
     precondition(files.count == 1 && files[0] == nil, "a dismissed Files sheet settles once with nothing picked")
+
+    checkCamera()
+    checkDrops()
     print("ok")
+  }
+  static func stage() -> String {
+    let path = NSTemporaryDirectory() + "attachment-stage-" + UUID().uuidString
+    FileManager.default.createFile(atPath: path, contents: nil)
+    return path
+  }
+
+  static func checkCamera() {
+    let path = stage()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    var calls: [[String: Any]?] = []
+    let camera = AttachmentCamera(path: path, limit: 1_000_000) { calls.append($0) }
+    let image = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { $0.fill(CGRect(x: 0, y: 0, width: 8, height: 8)) }
+    let file = (camera.keep(image)?["files"] as? [[String: Any]])?.first
+    precondition(file?["contentType"] as? String == "image/jpeg", "a photo is kept as JPEG")
+    precondition(FileManager.default.contents(atPath: path)?.count == file?["size"] as? Int, "the photo is in its stage")
+    precondition(AttachmentCamera.filename(Date(timeIntervalSince1970: 0)).hasPrefix("IMG_19"), "a photo is named after its time")
+    camera.imagePickerControllerDidCancel(UIImagePickerController())
+    camera.imagePickerControllerDidCancel(UIImagePickerController())
+    precondition(calls.count == 1 && calls[0] == nil, "a camera that is closed settles once")
+  }
+
+  static func checkDrops() {
+    func provider(_ name: String?, _ types: [UTType]) -> NSItemProvider {
+      let provider = NSItemProvider()
+      provider.suggestedName = name
+      for type in types {
+        provider.registerFileRepresentation(forTypeIdentifier: type.identifier, fileOptions: [], visibility: .all) { done in
+          let source = URL(fileURLWithPath: NSTemporaryDirectory() + UUID().uuidString)
+          try? Data("dropped".utf8).write(to: source)
+          done(source, false, nil)
+          return nil
+        }
+      }
+      return provider
+    }
+    precondition(DroppedFiles.type(of: provider(nil, [.heic, .jpeg])) == .jpeg, "a picture comes as JPEG if there is one")
+    precondition(DroppedFiles.type(of: provider(nil, [.utf8PlainText])) == nil, "dragged text is not a file")
+    precondition(DroppedFiles.type(of: provider(nil, [.url])) == nil, "a dragged link is not a file")
+    precondition(DroppedFiles.type(of: provider("Folder", [.folder])) == nil, "a folder is not a file")
+    precondition(DroppedFiles.type(of: provider("Notes", [.utf8PlainText])) == .utf8PlainText, "a text file is one")
+
+    var received: ([[String: String]], Int)?
+    DroppedFiles.receive([provider("Report", [.pdf]), provider(nil, [.url]), provider("b.txt", [.plainText])]) { received = ($0, $1) }
+    let end = Date(timeIntervalSinceNow: 20)
+    while received == nil, Date() < end { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05)) }
+    precondition(received?.0.map { $0["filename"] } == ["Report.pdf", "b.txt"] && received?.1 == 1, "the files keep their order and names")
+
+    let paths = [stage(), stage()]
+    defer { for path in paths { try? FileManager.default.removeItem(atPath: path) } }
+    let outside = stage()
+    defer { try? FileManager.default.removeItem(atPath: outside) }
+    for path in [outside, DroppedFiles.folder.path + "/../" + URL(fileURLWithPath: outside).lastPathComponent] {
+      let refused = DroppedFiles.adopt([["path": path, "filename": "x", "contentType": "text/plain"]], to: paths, limit: 100)
+      precondition(refused?["error"] as? String == "invalid_request", "only what was dropped is taken")
+    }
+    let adopted = DroppedFiles.adopt(received!.0, to: paths, limit: 100)?["files"] as? [[String: Any]]
+    precondition(adopted?.map { $0["size"] as? Int } == [7, 7], "dropped files reach their stages")
+    precondition(received!.0.allSatisfy { !FileManager.default.fileExists(atPath: $0["path"]!) }, "the copies made for the drop are gone")
+    DroppedFiles.removeAll()
   }
 }

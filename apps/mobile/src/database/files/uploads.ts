@@ -4,12 +4,15 @@ import { keptCopyChanged, type AuthoredFile } from "../../connection/assets";
 import { ConnectionError } from "../../connection/errors";
 import type { FileValue } from "../../reuse/database";
 import type { StorageLimitReason } from "../../reuse/storage";
-import type { MobileAssetStage, MobileAssetStageInput, MobileFileCellFinalized, MobileFileCellStart } from "../../reuse/contracts";
-import { type Replica, type Task, type WriteTransaction } from "../../storage";
+import type { MobileAssetFinalized, MobileAssetStage, MobileAssetStageInput, MobileAssetStart, MobileFileCellFinalized, MobileFileCellStart } from "../../reuse/contracts";
+import type { PageFile } from "../../reuse/page-files";
+import { type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../../storage";
 import { guardCommit } from "../../storage/transaction";
 import { finishFilePurges, readCatalogState } from "../../sync/catalog";
 import { discardNotSent, recoveryLocked } from "../../sync/outbox";
 import { CellChanged, type DatabaseModel, type DatabaseSelection } from "../model";
+import { queueFileChange } from "./page/changes";
+import { changeColumns, editPageFiles, fileChangesTable, pageFilesMigration } from "./page/store";
 
 /** The browser's file cell holds at most this many attachments (the shared cell schema). */
 export const fileCellLimit = 50;
@@ -17,6 +20,9 @@ export const fileCellLimit = 50;
 export const filePickLimit = 10;
 /** A safety ceiling for one kept file. The server's own upload limit applies when it is sent. */
 export const keptFileCeiling = 500 * 1024 * 1024;
+
+/** In the place of a property: the file is for the section "Files" of the item's page. It is attached by the upload itself, without a cell edit. */
+export const pageFilesPlace = "";
 
 const table = "database_file_uploads";
 const columns = [
@@ -41,11 +47,14 @@ const columns = [
   "retry_at",
 ] as const;
 
-/** Sign-out and account deletion count kept files as unsent work and can export them. */
+/** Sign-out and account deletion count kept files, and files to be renamed or deleted, as unsent work and can export them. */
 export const pendingFileCellWork = {
   owner: "D02",
-  query: "SELECT 1 FROM database_file_uploads WHERE command_id IS NULL LIMIT 1",
-  salvage: [{ table, columns: [...columns] }],
+  query: "SELECT 1 FROM database_file_uploads WHERE command_id IS NULL UNION ALL SELECT 1 FROM database_file_changes LIMIT 1",
+  salvage: [
+    { table, columns: [...columns] },
+    { table: fileChangesTable, columns: [...changeColumns], migration: pageFilesMigration.id },
+  ],
 };
 
 export type FileCellReason =
@@ -89,10 +98,10 @@ export type KeptFile = {
 
 export type UploadSource = { path: string; offset: number; length: number };
 export type UploadTransport = {
-  start(input: MobileAssetStageInput, signal: AbortSignal, beforeSend?: RequestOptions["beforeSend"]): Promise<MobileFileCellStart>;
+  start(input: MobileAssetStageInput, signal: AbortSignal, beforeSend?: RequestOptions["beforeSend"]): Promise<MobileFileCellStart | MobileAssetStart>;
   status(query: { incarnation: string; stageId: string }, signal: AbortSignal, beforeSend?: RequestOptions["beforeSend"]): Promise<MobileAssetStage>;
   chunk(query: { incarnation: string; stageId: string; offset: number }, source: UploadSource, signal: AbortSignal, beforeSend?: RequestOptions["beforeSend"]): Promise<MobileAssetStage>;
-  finalize(input: { incarnation: string; stageId: string; requestId: string }, signal: AbortSignal, beforeSend?: RequestOptions["beforeSend"]): Promise<MobileFileCellFinalized>;
+  finalize(input: { incarnation: string; stageId: string; requestId: string }, signal: AbortSignal, beforeSend?: RequestOptions["beforeSend"]): Promise<MobileFileCellFinalized | MobileAssetFinalized>;
 };
 
 export type FileCellDependencies = {
@@ -110,6 +119,10 @@ export type FileCellDependencies = {
   now?: () => number;
   /** Asks the server about a space again before a Retry after a storage refusal (`checkStorageRetry`). Throws to send nothing. */
   checkStorage?: (workspaceId: string | undefined) => Promise<void>;
+  /** Who adds files here, for the list of a page's files until the server has said it. */
+  me?: () => PageFile["createdBy"];
+  /** A file has reached the section "Files" of an item. */
+  added?: (rowId: string) => void;
   /** Wakes the uploader at the earliest retry time. */
   schedule?: (at: number) => void;
 };
@@ -260,7 +273,8 @@ export async function discardHeldFile(replica: Replica, id: string): Promise<boo
   return discarded;
 }
 
-function* creationPending(tx: Parameters<Parameters<Replica["readSnapshot"]>[0]>[0], rowId: string) {
+/** The item was made on this iPad, and the server does not have it yet. */
+export function* creationPending(tx: ReadTransaction, rowId: string): Task<boolean> {
   const rows = yield* tx.all(
     `SELECT 1 FROM sync_outbox WHERE json_extract(command, '$.type') = 'row.create' AND json_extract(command, '$.payload.id') = ?
      AND state IN ('queued', 'sent') LIMIT 1`,
@@ -277,10 +291,16 @@ function* selectionWithWorkspace(tx: WriteTransaction, selection: KeptSelection)
   return database?.workspaceId ? { ...selection, fileCellWorkspaceId: database.workspaceId } : selection;
 }
 
+/** The files of an item are kept for the item. A space is named only while the account has it: a guest of the item does not. */
+function* pageFileSelection(tx: WriteTransaction, { selection, rowId }: FileCellTarget): Task<KeptSelection> {
+  const fileCellWorkspaceId = yield* listedSpace(tx, rowId, selection.databaseId);
+  return { ...selection, ...(fileCellWorkspaceId && { fileCellWorkspaceId }) };
+}
+
 /**
- * Files added to file cells, kept on this iPad until they are attached. One pass sends one file at a time: it starts
+ * Files added to file cells and to the section "Files" of items, kept on this iPad until they are attached. One pass sends one file at a time: it starts
  * or resumes the server's upload stage, finalizes it, and queues the cell edit that names the new attachment in the
- * same transaction that records the edit's ID on the kept file.
+ * same transaction that records the edit's ID on the kept file. A file for the section "Files" is attached once finalized.
  */
 export class FileCellUploads {
   private work?: Promise<void>;
@@ -377,7 +397,7 @@ export class FileCellUploads {
             if (!deps.available() || (yield* tx.all("SELECT 1 FROM sync_recovery")).length) throw new ConnectionError("cancelled");
             const state = yield* readCatalogState(tx);
             if (!state || state.reset) throw new ConnectionError("cancelled");
-            const selection = yield* selectionWithWorkspace(tx, target.selection);
+            const selection = target.propertyId === pageFilesPlace ? yield* pageFileSelection(tx, target) : yield* selectionWithWorkspace(tx, target.selection);
             yield* tx.run(
               { table, key: id },
               `INSERT INTO database_file_uploads (id, selection, database_id, row_id, property_id, row_title, property_name, hash, size, filename,
@@ -565,13 +585,17 @@ export class FileCellUploads {
 
   /** Returns the next retry time when the file must wait. */
   private async process(row: Row, incarnation: string, signal: AbortSignal): Promise<number | undefined> {
-    const current = await this.upgrade(row);
+    const forPage = row.property_id === pageFilesPlace;
+    const current = forPage ? row : await this.upgrade(row);
     if (!current) return;
     const known = await this.precheck(current);
     if (known) return void (await this.refuse(current.id, known));
     let prepared: MobileFileCellFinalized["fileUpload"];
     try {
-      prepared = await this.upload(current, incarnation, signal);
+      const receipt = await this.upload(current, incarnation, signal);
+      // Also after a cancellation: the file is on the page now.
+      if ("filename" in receipt) return void (await this.settle(current, receipt));
+      prepared = receipt;
       if (signal.aborted || !this.deps.online() || !(await this.recordAttachment(current, prepared))) return;
     } catch (error) {
       if (signal.aborted || (error instanceof ConnectionError && error.code === "cancelled")) return;
@@ -604,8 +628,9 @@ export class FileCellUploads {
 
   private async precheck(row: Row): Promise<FileCellFailure | undefined> {
     try {
-      const failure = cellFailure(await this.deps.model.readLiveRow(JSON.parse(row.selection) as DatabaseSelection, row.row_id), row.property_id, row.attachment_id ?? undefined);
-      if (failure) return failure;
+      const live = await this.deps.model.readLiveRow(JSON.parse(row.selection) as DatabaseSelection, row.row_id);
+      if (row.property_id === pageFilesPlace) return live.row ? undefined : { reason: "row_unavailable" };
+      return cellFailure(live, row.property_id, row.attachment_id ?? undefined);
     } catch (error) {
       // A projection that is not readable now does not refuse the file: the cell edit checks again.
       const outcome = bindFailure(error);
@@ -668,10 +693,16 @@ export class FileCellUploads {
       };
     });
     const { fileCellWorkspaceId } = JSON.parse(row.selection) as KeptSelection;
-    if (!fileCellWorkspaceId) throw new ConnectionError("cancelled");
-    const receipt = ({ pageId, fileUpload }: MobileFileCellFinalized) => {
-      if (pageId !== row.row_id || fileUpload.id !== row.start_request) throw new ConnectionError("malformed");
-      return fileUpload;
+    const forPage = row.property_id === pageFilesPlace;
+    if (!forPage && !fileCellWorkspaceId) throw new ConnectionError("cancelled");
+    const target: MobileAssetStageInput["target"] = forPage
+      ? { kind: "attachment", pageId: row.row_id }
+      : { kind: "fileCell", workspaceId: fileCellWorkspaceId!, databaseId: row.database_id, rowId: row.row_id, propertyId: row.property_id };
+    const receipt = (result: MobileFileCellFinalized | MobileAssetFinalized) => {
+      if (result.pageId !== row.row_id || forPage !== "asset" in result) throw new ConnectionError("malformed");
+      if ("asset" in result) return result.asset;
+      if (result.fileUpload.id !== row.start_request) throw new ConnectionError("malformed");
+      return result.fileUpload;
     };
     let stage: MobileAssetStage | undefined;
     let missing: string | undefined;
@@ -690,7 +721,7 @@ export class FileCellUploads {
         {
           incarnation,
           requestId: row.start_request,
-          target: { kind: "fileCell", workspaceId: fileCellWorkspaceId, databaseId: row.database_id, rowId: row.row_id, propertyId: row.property_id },
+          target,
           filename: row.filename,
           mediaType: row.media_type,
           size: row.size,
@@ -774,6 +805,39 @@ export class FileCellUploads {
       );
       return result.changes > 0;
     });
+  }
+
+  /**
+   * The file is on the item's page. The kept copy goes and the list has the file, in one transaction, and what was asked of the
+   * file meanwhile is asked of the attachment from now on: its new name, or, if it was removed here while the last request was
+   * on its way, that it be deleted.
+   */
+  private async settle(row: Row, { id, filename, size, mediaType }: MobileAssetFinalized["asset"]) {
+    const { deps } = this;
+    const createdAt = new Date(this.now()).toISOString();
+    await this.replica.write(function* (tx) {
+      const kept = (yield* tx.all("SELECT 1 FROM database_file_uploads WHERE id = ?", [row.id])).length > 0;
+      if (!kept) {
+        const { selection, database_id: databaseId, row_id: rowId, row_title: rowTitle } = row;
+        yield* queueFileChange(tx, { selection, databaseId, rowId, rowTitle }, { id, filename }, { used: false }, deps.requestId());
+        return;
+      }
+      yield* tx.run({ table: fileChangesTable, key: row.row_id }, "UPDATE database_file_changes SET file_id = ? WHERE file_id = ?", [id, row.id]);
+      yield* tx.run({ table, key: row.id }, "DELETE FROM database_file_uploads WHERE id = ?", [row.id]);
+      const file: PageFile = {
+        id,
+        filename,
+        size,
+        mimeType: mediaType,
+        url: `/api/attachments/${encodeURIComponent(id)}`,
+        createdAt,
+        createdBy: deps.me?.() ?? null,
+        inText: false,
+      };
+      // The kept list can be newer than this answer (it was lost once): what it says of the file counts.
+      yield* editPageFiles(tx, row.row_id, (files) => (files.some((other) => other.id === id) ? files : [file, ...files]));
+    });
+    deps.added?.(row.row_id);
   }
 
   private async refuse(id: string, failure: FileCellFailure) {

@@ -165,6 +165,8 @@ vi.mock("../../src/discussion/DiscussionInspector", () => ({ useDiscussionInspec
 vi.mock("../../src/file/useFilePages", () => ({ useFilePages: vi.fn() }));
 vi.mock("../../src/database/files/useFileCells", () => ({
   useFileCellsSupported: () => false,
+  usePageFilesSupported: () => false,
+  useRefusedFileChanges: () => [],
   useFileCellRuntime: () => undefined,
   useRefusedFiles: () => [],
   useHeldFileEdits: () => ({ files: [], loaded: true, addAgain: async () => undefined, discard: async () => undefined }),
