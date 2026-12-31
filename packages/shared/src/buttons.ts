@@ -68,6 +68,8 @@ export const buttonConfigSchema = z.object({
     .default(null),
 });
 export type ButtonConfig = z.infer<typeof buttonConfigSchema>;
+/** As an answer has it for somebody who isn't told what the button does: `runs` says whether it does anything. */
+export type SentButton = Partial<ButtonConfig> & { runs?: boolean };
 /** Settings as written, before defaults are filled in. */
 export type ButtonConfigInput = z.input<typeof buttonConfigSchema>;
 

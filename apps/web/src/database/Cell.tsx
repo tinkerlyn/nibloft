@@ -11,6 +11,7 @@ import {
   type DatabaseProperty,
   type DatabaseRow,
   type SelectOption,
+  type SentButton,
   type DateValue,
   type FileValue,
   type FormulaResult,
@@ -134,6 +135,7 @@ export function Cell(props: CellProps) {
           compact={!panel}
           label={prop.name}
           config={config.success ? config.data : emptyButtonConfig()}
+          runs={(prop.config.button as SentButton | undefined)?.runs}
           source={props.databaseId && !props.fileUrl ? { kind: "column", databaseId: props.databaseId, propertyId: prop.id, rowId: props.rowId } : null}
         />
       </div>

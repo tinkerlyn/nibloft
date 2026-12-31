@@ -30,12 +30,15 @@ export function ButtonAction({
   config,
   source,
   label,
+  runs = config.steps.length > 0,
   compact,
 }: {
   config: ButtonConfig;
   source: RunButtonInput["source"] | null;
   /** Shown when the button has no label of its own. */
   label: string;
+  /** It does something, which `config` may leave out. */
+  runs?: boolean;
   compact?: boolean;
 }) {
   const ref = useRef<HTMLButtonElement>(null);
@@ -46,7 +49,7 @@ export function ButtonAction({
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const runnable = !!source && config.steps.length > 0;
+  const runnable = !!source && runs;
 
   async function run(answers: Record<string, unknown>) {
     setBusy(true);

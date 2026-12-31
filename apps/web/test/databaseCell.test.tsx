@@ -1,4 +1,5 @@
 import type { DatabaseData, DatabaseProperty, DatabaseViewInfo } from "@nibloft/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
@@ -64,6 +65,20 @@ it("keeps the full address available in the opened row", () => {
   expect(html).toContain(`href="${value}"`);
   expect(html).toContain(`>${value}</a>`);
   expect(html).toContain(`title="${value}"`);
+});
+
+it("keeps a button enabled whose steps aren't sent, unless it does nothing", () => {
+  const disabled = (button: object) => {
+    const prop = { id: "go", name: "Go", type: "button", config: { button }, position: 0 } as DatabaseProperty;
+    const cell = <Cell prop={prop} value={null} rowId="row" databaseId="database" people={{}} editable={false} onChange={vi.fn()} />;
+    const html = renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}><MemoryRouter>{cell}</MemoryRouter></QueryClientProvider>);
+    return / disabled=""/.test(html.match(/<button [^>]*data-button-run[^>]*>/)![0]);
+  };
+  const button = { label: "Finish", color: "blue", steps: [], form: null };
+  expect(disabled({ ...button, runs: true })).toBe(false);
+  expect(disabled({ ...button, runs: false })).toBe(true);
+  expect(disabled(button)).toBe(true);
+  expect(disabled({ ...button, steps: [{ type: "open", url: "https://example.org" }] })).toBe(false);
 });
 
 it("keeps ordinary text on one line with the full value on hover", () => {

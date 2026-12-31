@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { inviteUser, usePartialDatabases } from "../../../server/test/helpers.ts";
+import { cellValue, formatCell } from "../../src/database/cells/core/value";
 import { rowSections } from "../../src/database/rowSections";
 import { tableColumns } from "../../src/database/table/columns";
+import { readButton } from "../../src/forms/admin/draft";
 import { orderedColumns } from "../../src/reuse/database";
 import { cleanup, fixture, idle, ipad, ok } from "./presentation-server.mjs";
 
@@ -121,6 +123,27 @@ it("gives a person with one row their part only, which they can't change", async
   ok(await f.browser.put(`/api/pages/${secret}/shares`, { userId: await guest.id(), role: "viewer" }));
   expect(await device.model.refresh(selection)).toBe("current");
   expect((await device.model.readPresentation(selection)).document.layouts).toHaveLength(1);
+});
+
+it("shows a person with one row a button column without what the button does", async () => {
+  const f = await fixture();
+  const { databaseId, item } = f;
+  const url = "https://example.test/address";
+  const button = { label: "Finish", color: "blue", steps: [{ type: "open", url }], form: null };
+  const { id } = ok(await f.browser.post(`/api/databases/${databaseId}/properties`, { name: "Go", type: "button", config: { button } })).property;
+  const guest = await inviteUser(f.instance.app, f.browser, { name: "Guest", email: "guest@example.test", password: "guest-password", locale: "en" });
+  ok(await f.browser.put(`/api/pages/${item}/shares`, { userId: await guest.id(), role: "editor" }));
+  const device = await ipad(f.local, f.instance, guest);
+  const selection = { databaseId, rowId: item };
+  await device.open(selection);
+  const view = device.model.openView(selection, { rowPageId: item });
+  const { info, rows } = await view.read();
+  view.close();
+  const column = info.schema.properties.find((property) => property.id === id);
+  expect(readButton(column)).toEqual({ ...button, steps: [] });
+  expect(rows.map(({ row }) => [row.id, formatCell(column, cellValue({ row }, column), {})])).toEqual([[item, ""]]);
+  expect(JSON.stringify(await device.replica.read("SELECT body FROM database_frames"))).not.toContain(url);
+  expect(await device.model.refresh(selection)).toBe("current");
 });
 
 const part = (id, title, items, extra = {}) => ({

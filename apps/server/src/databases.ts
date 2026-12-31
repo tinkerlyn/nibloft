@@ -33,6 +33,7 @@ import {
   type FoundRow,
   type RelatedRow,
   type RollupValue,
+  type ButtonConfig,
   type CellValue,
   type DatabaseData,
   type DatabaseProperty,
@@ -43,6 +44,7 @@ import {
   type PropertyConfig,
   type PropertyType,
   type SelectOption,
+  type SentButton,
   namedOption,
   type OfferContext,
   type ViewConfig,
@@ -1022,10 +1024,22 @@ const usedOptions = (db: DbLike, databaseId: string, propertyId: string): Set<st
       .map(({ id }) => id),
   );
 
+/**
+ * The columns for somebody who has only rows of the database: what a button does names other rows, columns and addresses. That it
+ * does something, how it looks and what it asks is all they get. The server runs it.
+ */
+export const withoutButtonSteps = (properties: DatabaseProperty[]): DatabaseProperty[] =>
+  properties.map((property) => {
+    const { button } = property.config;
+    if (!button) return property;
+    const sent: ButtonConfig & SentButton = { ...button, steps: [], runs: button.steps.length > 0 };
+    return { ...property, config: { ...property.config, button: sent } };
+  });
+
 /** The columns of a related database for somebody who may read these rows of it and not all. No cell of theirs is changed there, so an option they don't use isn't sent. */
 function narrowRelated(db: DbLike, databaseId: string, properties: DatabaseProperty[], rows: DatabaseRow[], canRead: CanRead) {
   const { document } = storedPresentation(db, databaseId);
-  return narrowDatabase(
+  const { properties: sent } = narrowDatabase(
     { properties, document, rows: rows.map((row) => row.values), choosing: [] },
     {
       row: (id, relatedId) => !!relatedId && canRead(relatedId) && canRead.row(relatedId, id),
@@ -1034,7 +1048,8 @@ function narrowRelated(db: DbLike, databaseId: string, properties: DatabasePrope
       gone: () => false,
       database: (id) => canRead.grants(id) === true,
     },
-  ).properties;
+  );
+  return withoutButtonSteps(sent);
 }
 
 /** The columns a view is filtered and sorted by. */
