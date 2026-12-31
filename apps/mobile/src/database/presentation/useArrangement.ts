@@ -3,6 +3,7 @@ import type { PresentationDocument, PresentationPreview } from "../../reuse/pres
 import type { DatabaseModel } from "../model";
 import type { Arrangement } from "./arrangement";
 import { newConditions } from "./editor";
+import type { ShownDatabase } from "./shownDatabase";
 
 /**
  * The arrangement as this iPad has it, kept up to date while the editor is open. Undefined: not read yet. Null: there is no
@@ -35,6 +36,36 @@ export function useArrangement(model: DatabaseModel, databaseId: string, heldId?
     };
   }, [model, databaseId, heldId]);
   return arrangement;
+}
+
+/** Follows the copy of a database while it is looked at here, and loads it if there is none. Null: it couldn't be. */
+export function useShownDatabase(model: DatabaseModel, databaseId: string | undefined, online: boolean): ShownDatabase | null | undefined {
+  const [state, setState] = useState<{ databaseId: string; shown?: ShownDatabase | null }>();
+  useEffect(() => {
+    if (!databaseId) return;
+    let open = true;
+    let failed = false;
+    let release: (() => void) | undefined;
+    const read = async () => {
+      const shown = await model.readShownDatabase(databaseId).catch(() => undefined);
+      if (open) setState({ databaseId, shown: shown ?? (failed ? null : undefined) });
+    };
+    const stop = model.subscribeColumns(() => void read());
+    void read();
+    void (async () => {
+      release = await model.retainForViewing({ databaseId });
+      if (!open) return release();
+      if (!online || (await model.refreshForViewing({ databaseId })) !== "current") failed = true;
+    })()
+      .catch(() => void (failed = true))
+      .then(read);
+    return () => {
+      open = false;
+      stop();
+      release?.();
+    };
+  }, [model, databaseId, online]);
+  return state && state.databaseId === databaseId ? state.shown : undefined;
 }
 
 const pause = 300;

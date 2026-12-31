@@ -25,7 +25,6 @@ import {
   missingKinds,
   moveLayout,
   moveProperty,
-  moveSection,
   moveTab,
   pinnedColumns,
   pinProperty,
@@ -38,8 +37,6 @@ import {
   ruleCanHold,
   ruledLayouts,
   ruleIsTaken,
-  sectionsIn,
-  sectionsAt,
   setHeader,
   setWithin,
   showProperty,
@@ -48,7 +45,6 @@ import {
   stepInPlaces,
   stepLayout,
   stepProperty,
-  stepSection,
   stepTab,
   unpinProperty,
   unplaced,
@@ -157,15 +153,6 @@ test("step by step a property goes through all sections to More and back", () =>
   // Past a column that was deleted, whose place is kept.
   assert.equal(step(-1), "a:gone,kind,steps b: c:budget");
   assert.equal(stepProperty(document, properties, "kind", -1), document);
-  assert.deepEqual(
-    outline(stepSection(document, "c", -1)).map(([id]) => id),
-    ["a", "c", "b"],
-  );
-  assert.deepEqual(
-    outline(stepSection(document, "a", 1)).map(([id]) => id),
-    ["b", "a", "c"],
-  );
-  assert.equal(stepSection(document, "c", 1), document);
 });
 
 test("sections are added after the last, named, folded, moved and deleted", () => {
@@ -180,12 +167,13 @@ test("sections are added after the last, named, folded, moved and deleted", () =
     outline(document).map(([id]) => id),
     [first, "b", "c"],
   );
-  document = moveSection(document, "c", first);
+  const place = placeOf(document, first)!;
+  document = placeSection(document, "c", place, first);
   assert.deepEqual(
     outline(document).map(([id]) => id),
     ["c", first, "b"],
   );
-  document = moveSection(document, "c", null);
+  document = placeSection(document, "c", place);
   assert.deepEqual(
     outline(document).map(([id]) => id),
     [first, "b", "c"],
@@ -234,7 +222,7 @@ test("what the editor doesn't show stays as it was, at its place", () => {
     properties: { gone: when },
   });
   const kinds = (from: PresentationDocument) => from.layouts[1]!.tabs.map(({ main, side }) => [main.map(({ id }) => id), side.map(({ id }) => id)]);
-  const moved = moveSection(document, "c", "a");
+  const moved = placeSection(document, "c", { tab: "one", column: "main" }, "a");
   // Only the one that is moved changes its column or tab.
   assert.deepEqual(kinds(moved), [
     [["text", "c", "a", "later"], ["b"]],
@@ -293,11 +281,6 @@ test("columns with a place of their own leave the sections and the conditions, a
   );
 });
 
-/** The ids in the main and the side column. */
-const columnsOf = (document: PresentationDocument) => {
-  presentationDocumentSchema.parse(document);
-  return (["main", "side"] as const).map((column) => sectionsIn(document, column).map(({ id }) => id));
-};
 const beside = (main: string[], side: string[], more: object = {}) =>
   presentationDocumentSchema.parse({
     format: 1,
@@ -432,34 +415,6 @@ test("the editor of the whole page starts with every section of it", () => {
   // One that names the text is as somebody wanted it.
   const own = tabbed(["one", [plain("text")]], ["two", [list("a")]]);
   assert.deepEqual(completeDocument(own, ids()), own);
-});
-
-test("an editor that shows one list moves only what it moves: the rest stays in its column", () => {
-  // As the iPad's, which names no column.
-  const document = beside(["a", "b"], ["c", "d"], { header: { icon: "beside", cover: false, pinned: ["kind"] } });
-  const moved = (id: string, before: string | null) => {
-    const next = moveSection(document, id, before);
-    assert.deepEqual(next.layouts[0]!.header, document.layouts[0]!.header);
-    return columnsOf(next);
-  };
-  assert.deepEqual(moved("a", "c"), [
-    ["b", "a"],
-    ["c", "d"],
-  ]);
-  assert.deepEqual(moved("a", "d"), [["b"], ["c", "a", "d"]]);
-  assert.deepEqual(moved("a", null), [["b"], ["c", "d", "a"]]);
-  assert.deepEqual(moved("d", "c"), [
-    ["a", "b"],
-    ["d", "c"],
-  ]);
-  assert.deepEqual(moved("d", "b"), [["a", "d", "b"], ["c"]]);
-  assert.deepEqual(moved("d", "a"), [["d", "a", "b"], ["c"]]);
-  assert.deepEqual(columnsOf(stepSection(document, "c", -1)), [["a", "c", "b"], ["d"]]);
-  assert.deepEqual(columnsOf(addSection(document, () => "n")), [
-    ["a", "b"],
-    ["c", "d", "n"],
-  ]);
-  assert.deepEqual(columnsOf(deleteSection(document, "c")), [["a", "b"], ["d"]]);
 });
 
 test("the header is stored once it differs from the standard one", () => {
@@ -610,8 +565,6 @@ test("views and what plugins show are placed, named, limited and taken off like 
   let next = addView(withPlugin, place, { id: "items", databaseId: "d", viewId: "v", within: "project" });
   const shown = (document: PresentationDocument) => listedAt(document, place).at(-1);
   assert.deepEqual(shown(next), { id: "items", kind: "view", title: "", folded: false, databaseId: "d", viewId: "v", within: "project" });
-  // The iPad lists neither.
-  assert.ok(sectionsAt(next, place).every(({ kind }) => kind !== "view"));
   const when = { propertyId: "kind", isAnyOf: ["bug"] };
   next = limitSection(renameSection(next, "items", "Work"), "items", when);
   assert.deepEqual(shown(setWithin(next, "items", null)), { id: "items", kind: "view", title: "Work", folded: false, databaseId: "d", viewId: "v", when });

@@ -1,60 +1,70 @@
+import { Fragment } from "react";
 import { StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { breakpoints, colors, radius, space } from "../../design/tokens";
-import { conditionOf, type PresentationDocument } from "../../reuse/presentation";
+import { conditionOf, isPropertiesSection, type PresentationDocument } from "../../reuse/presentation";
 import { Action, Note } from "../view-config/controls";
-import { conditionText, editorLists, headerLines, sectionDetails, sectionTitle, type Names } from "./editor";
+import { conditionText, outlineOf, sectionDetails, sectionTitle, type Names } from "./editor";
 
-/** An arrangement in words: its header, its sections with their properties, and what each depends on. */
+/** An arrangement in words: each layout with its header, its tabs and sections with their properties, and what each depends on. */
 function Outline({ title, document, names }: { title: string; document: PresentationDocument | null; names: Names }) {
   const { t, scheme } = useAccountPresentation();
   const primary = { color: colors.labelPrimary[scheme] };
   const secondary = { color: colors.labelSecondary[scheme] };
-  const header = document ? headerLines(document, names.properties, t) : [];
+  const heading = (text: string, style: object = own.name) => (
+    <Text accessibilityRole="header" style={[style, primary]}>
+      {text}
+    </Text>
+  );
   return (
     <View style={[own.outline, { borderColor: colors.separator[scheme] }]}>
-      <Text accessibilityRole="header" style={[own.title, primary]}>
-        {title}
-      </Text>
+      {heading(title, own.title)}
       {!document && <Text style={secondary}>{t("mobileArrange.standardPage")}</Text>}
-      {header.length > 0 && (
-        <View style={own.section}>
-          <Text accessibilityRole="header" style={[own.name, primary]}>
-            {t("arrange.header")}
-          </Text>
-          {header.map((line) => (
-            <Text key={line} style={primary}>
-              {line}
-            </Text>
-          ))}
-        </View>
-      )}
       {document &&
-        editorLists(document, names.properties).map(({ section, ids }) => {
-          if (!section && !ids.length) return null;
-          const details = section && sectionDetails(document, section, names, t);
-          return (
-            <View key={section?.id ?? "more"} style={own.section}>
-              <Text accessibilityRole="header" style={[own.name, primary]}>
-                {sectionTitle(section, t)}
-              </Text>
-              {!!details && <Text style={[own.small, secondary]}>{details}</Text>}
-              {!ids.length && <Text style={[own.small, secondary]}>{t("arrange.empty")}</Text>}
-              {ids.map((id) => {
-                const show = section?.items.find(({ propertyId }) => propertyId === id)?.show;
-                const more = [show && show !== "always" && t(`arrange.${show}`), conditionText(conditionOf(document, id), names, t)]
-                  .filter(Boolean)
-                  .join(" · ");
-                return (
-                  <Text key={id} style={primary}>
-                    {names.properties.find((property) => property.id === id)!.name || t("common.untitled")}
-                    {!!more && <Text style={[own.small, secondary]}>{"  " + more}</Text>}
+        outlineOf(document, names, t).map((layout) => (
+          <View key={layout.id} style={[own.layout, layout.title !== undefined && [own.lined, { borderColor: colors.separator[scheme] }]]}>
+            {layout.title !== undefined && heading(layout.title, own.layoutName)}
+            {!!layout.rule && <Text style={[own.small, secondary]}>{layout.rule}</Text>}
+            {layout.header.length > 0 && (
+              <View style={own.section}>
+                {heading(t("arrange.header"))}
+                {layout.header.map((line) => (
+                  <Text key={line} style={primary}>
+                    {line}
                   </Text>
-                );
-              })}
-            </View>
-          );
-        })}
+                ))}
+              </View>
+            )}
+            {layout.parts.map(({ key, tab, column, sections }) => (
+              <Fragment key={key}>
+                {tab !== undefined && heading(t("arrange.tab") + ": " + tab, own.tab)}
+                {column !== undefined && <Text style={[own.small, own.column, secondary]}>{column}</Text>}
+                {sections.map(({ section, ids }) => {
+                  const details = section && sectionDetails(section, names, t);
+                  return (
+                    <View key={section?.id ?? "more"} style={own.section}>
+                      {heading(sectionTitle(section, t, names.databases))}
+                      {!!details && <Text style={[own.small, secondary]}>{details}</Text>}
+                      {section && isPropertiesSection(section) && !ids.length && <Text style={[own.small, secondary]}>{t("arrange.empty")}</Text>}
+                      {ids.map((id) => {
+                        const show = section && isPropertiesSection(section) ? section.items.find(({ propertyId }) => propertyId === id)?.show : undefined;
+                        const more = [show && show !== "always" && t(`arrange.${show}`), conditionText(conditionOf(document, id), names, t)]
+                          .filter(Boolean)
+                          .join(" · ");
+                        return (
+                          <Text key={id} style={primary}>
+                            {names.properties.find((property) => property.id === id)!.name || t("common.untitled")}
+                            {!!more && <Text style={[own.small, secondary]}>{"  " + more}</Text>}
+                          </Text>
+                        );
+                      })}
+                    </View>
+                  );
+                })}
+              </Fragment>
+            ))}
+          </View>
+        ))}
     </View>
   );
 }
@@ -127,6 +137,11 @@ const own = StyleSheet.create({
     borderRadius: radius.card,
   },
   title: { fontWeight: "600", fontSize: 17 },
+  layout: { gap: space[2] },
+  lined: { paddingTop: space[2], borderTopWidth: StyleSheet.hairlineWidth },
+  layoutName: { fontWeight: "600", fontSize: 16 },
+  tab: { fontWeight: "600", paddingTop: space[2] },
+  column: { paddingTop: space[1] },
   section: { gap: space[1], paddingTop: space[1] },
   name: { fontWeight: "600" },
   small: { fontSize: 13 },

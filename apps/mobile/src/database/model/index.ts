@@ -5,6 +5,7 @@ import { changeButtonForm, FormError, formPayload, type FormEdit } from "../../f
 import { canConfigureForms } from "../../forms/admin/projection";
 import { readArrangement } from "../presentation/arrangement";
 import { readPresentation, writePresentation } from "../presentation/document";
+import { readShownDatabase } from "../presentation/shownDatabase";
 import { writeFold } from "../presentation/folds";
 import { writeLastTab, type KnownTab } from "../presentation/lastTab";
 import { ArrangementPreview } from "../presentation/preview";
@@ -911,6 +912,13 @@ export class DatabaseModel {
     if (!this.canRead() || this.replica.restoredFromBackup) return;
     const arrangement = await this.replica.readSnapshot((tx) => readArrangement(tx, databaseId, this.dependencies.accountId, heldId));
     if (this.canRead()) return arrangement;
+  }
+
+  /** What the pages of another database can show of this one. */
+  async readShownDatabase(databaseId: string) {
+    if (!this.canRead() || this.replica.restoredFromBackup) return;
+    const shown = await this.replica.readSnapshot((tx) => readShownDatabase(tx, databaseId));
+    if (this.canRead()) return shown;
   }
 
   subscribeArrangement(listener: () => void) {

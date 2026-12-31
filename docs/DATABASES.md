@@ -342,14 +342,14 @@ view yourself, and it stays that way there, whatever is changed in the arrangeme
 a row, and the values for quick capture, leave out what the new row wouldn't show.
 
 The iPad app shows the pages the same way, also without a connection. There a folded section stays folded on that iPad, for
-all rows of the database, as it does in a browser. **Customise page** is in the menu beside *Properties* there. Touch and
-hold a handle to drag, or tap it to choose the section; with VoiceOver, use the actions *Move up*, *Move down* and *Move
-to…*; with a keyboard, open a property or section and press the arrow keys. Links to other rows aren't in the list there
-either, and stand under "More" on the iPad's page. The iPad shows everything in one column: tab after tab, each under its name,
-the sections of the side column last. A row has the page of its type there too. *Customise page* on the iPad changes the layout for
-all other rows and keeps those with a rule, and all views of databases. It keeps the header, the tabs and the side column as they were set in a browser; it doesn't
-change them, except that a section moved between those of the main column stands there from then on, and that *Back to standard*
-removes them, with all layouts.
+all rows of the database, as it does in a browser. **Customise page** is in the menu beside *Properties* there, and changes the same
+as in a browser: *Layouts* and *Header* open screens of their own, and the list below has the tabs with their two columns, the sections
+and the properties. It starts with the layout of the row you opened it from; to arrange another one, choose it under *Layouts*. Touch and
+hold a handle to drag a property, section or tab, or tap it to choose the place; with VoiceOver, use the actions *Move up*, *Move down*
+and *Move to…*; with a keyboard, open a property, section or tab and press the arrow keys. Sections of plugins, which the iPad can't show yet, are in the
+list with a note. They stay as they are, and are added, moved and removed in a browser. A
+*View of a database* shows one of the views the database has; a new view that belongs to the section alone is added in a browser. There is
+no *Preview* on the iPad.
 
 A change made without a connection shows at once on that iPad, and is sent later. Tables hide the columns with new
 conditions once it is. If somebody else changed the arrangement before that, or the change can't be saved for another

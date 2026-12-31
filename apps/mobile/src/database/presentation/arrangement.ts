@@ -9,11 +9,12 @@ import { namesOf } from "../model/filterRows";
 import { rowCommands, rowCreates } from "../model/overlay";
 import { frameBodies, readableProjection, relatedKey, type ProjectionState } from "../model/replica";
 import { selectionKey } from "../model/selection";
-import { canConfigureProperties, canWriteProperties } from "../schema/choices";
+import { canConfigureProperties, canWriteProperties, readableDatabases } from "../schema/choices";
 import { projectColumns, propertyEntries } from "../schema/projection";
 import { viewScopeKey, viewScopeSql } from "../view-config/command";
 import { isPresentationCommand, presentationCommandSql } from "./command";
 import { readPresentation } from "./document";
+import { namesShown } from "./shownDatabase";
 
 /** An arrangement made here that the server didn't take: with all changes made here on top of it. */
 export type HeldArrangement = {
@@ -40,6 +41,10 @@ export type Arrangement = {
   /** Rows that conditions name, by their ids. One that isn't here is one this person can't see. */
   related: Record<string, RelatedRow>;
   people: Record<string, string>;
+  /** What the databases are called that this person can open, by their ids: its pages can show views of them. */
+  databases: Record<string, string>;
+  /** And what is called of them that the arrangements name: views, and columns with links. */
+  shown: Record<string, string>;
   held?: HeldArrangement;
 };
 
@@ -119,6 +124,8 @@ export function* readArrangement(tx: ReadTransaction, databaseId: string, accoun
     document: presentation.document,
     related: { ...related, ...(yield* namesOf(tx, state, wanted, related, chosen, account)) },
     people: yield* peopleNames(tx, state.key),
+    databases: Object.fromEntries((yield* readableDatabases(tx)).map(({ id, title }) => [id, title])),
+    shown: yield* namesShown(tx, [presentation.document, held?.document ?? null]),
     ...(held && { held }),
   };
 }

@@ -6,27 +6,46 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectionError } from "../../src/connection/errors";
 import { DatabaseRowPage } from "../../src/database/DatabaseRowPage";
 import { ArrangeSheet } from "../../src/database/presentation/ArrangeSheet";
-import { editorLines, editorLists, dropped, spotAt, type Line, type Moved } from "../../src/database/presentation/editor";
+import { editorLines, editorLists, dropped, kindName, spotAt, stepped, type Line, type Moved } from "../../src/database/presentation/editor";
 import type { DatabaseTransport } from "../../src/database/model";
 import { liveTiming } from "../../src/database/model/live";
 import type { DatabaseProperty, MobileDatabaseFrame } from "../../src/reuse/database";
 import { tIn } from "../../src/reuse/i18n";
 import {
+  addLayout,
   addSection,
+  addSingle,
+  addView,
+  addTab,
   arrangedSections,
+  arrangedTabs,
+  deleteLayout,
   deleteSection,
+  deleteTab,
   foldSection,
+  inLayout,
+  limitLayout,
   limitProperty,
   limitSection,
+  listedAt,
   moveProperty,
-  moveSection,
+  pinProperty,
+  placeSection,
   presentationDocumentSchema,
+  renameLayout,
   renameSection,
+  renameTab,
+  setHeader,
   showProperty,
+  SINGLE_KINDS,
   startDocument,
+  stepLayout,
+  stepPinned,
   stepProperty,
-  stepSection,
+  stepTab,
+  unpinProperty,
   withoutColumns,
+  type Place as PagePlace,
   type PresentationDocument,
 } from "../../src/reuse/presentation";
 import { acknowledge, planBatch, readOutbox } from "../../src/sync/outbox";
@@ -154,8 +173,15 @@ const section = (id: string, ids: string[], extra: object = {}) => ({
   items: ids.map((propertyId) => ({ propertyId, show: "always" })),
   ...extra,
 });
+const plain = (kind: string, id = kind) => ({ id, kind, title: "", folded: false });
+/** What stands under the properties on the standard page: an arrangement that names it is edited as it is. */
+const standard = ["links", "text", "backlinks", "activity"].map((kind) => plain(kind));
 const doc = (main: object[], properties: PresentationDocument["properties"] = {}) =>
-  presentationDocumentSchema.parse({ format: 1, layouts: [{ id: "l", name: "", tabs: [{ id: "t", name: "", main, side: [] }] }], properties });
+  presentationDocumentSchema.parse({
+    format: 1,
+    layouts: [{ id: "l", name: "", tabs: [{ id: "t", name: "", main: [...main, ...standard], side: [] }] }],
+    properties,
+  });
 const plan = doc([section("Plan", ["kind", "budget"]), section("Bug", ["steps", "done"], { when: on("kind", "bug") })]);
 
 const revision = (version: number) => `${version}.0.${createHash("sha256").update("presentation").digest("hex")}.${"c".repeat(64)}`;
@@ -184,11 +210,13 @@ type Options = {
   online?: boolean;
   server?: Partial<DatabaseTransport>;
   frames?: MobileDatabaseFrame[];
+  /** Databases beside this one, by their ids. */
+  others?: Record<string, string>;
   heldId?: string;
 };
 async function mount(
   document: PresentationDocument | null,
-  { properties = columns, role = "editor", locked = false, version = 1, online = false, server, frames = [] }: Options = {},
+  { properties = columns, role = "editor", locked = false, version = 1, online = false, server, frames = [], others = {} }: Options = {},
 ) {
   let live = version ?? 0;
   const presentation = (document: PresentationDocument | null, version: number | null): MobileDatabaseFrame => ({
@@ -217,7 +245,8 @@ async function mount(
   ];
   const projection = fakeProjection(whole());
   const frame: PageFrame = { ...page(selection.databaseId), title: "Items", kind: "database", role, ...(locked && { locked }) };
-  const catalog = [frame, { ...page("item"), kind: "row" as const, parentId: selection.databaseId, pageType: "document", role }];
+  const beside = Object.entries(others).map(([id, title]) => ({ ...page(id), title, kind: "database" as const, role }));
+  const catalog = [frame, ...beside, { ...page("item"), kind: "row" as const, parentId: selection.databaseId, pageType: "document", role }];
   const d = await device(
     {
       ...projection.transport,
@@ -244,6 +273,7 @@ async function mount(
   cleanup.push(tree.unmount);
   const send = vi.fn();
   const all = () => tree.container.all();
+  const names = new Set(properties.map(({ id }) => id));
   /** Lets time pass inside `act`, so that answers that come meanwhile are drawn. */
   const until = async (check: () => void | Promise<void>) => {
     const end = Date.now() + 5000;
@@ -344,14 +374,27 @@ async function mount(
           .find(({ text }: { text: string }) => text === label)
           .onPress?.(),
       ),
-    /** What the list shows: "# Plan", "kind", … */
+    /** What of the properties the list shows: "# Plan", "kind", … */
     outline: () =>
       inSheet().flatMap(({ kind, props, parentNode }) => {
         const id = (props.testID as string | undefined)?.replace("handle:", "");
         if (kind !== "Pressable" || !id) return [];
         const name = parentNode!.all().find(({ props }) => props.accessibilityActions)!.props.accessibilityLabel as string;
-        return [name.startsWith(t("arrange.section") + ", ") ? "# " + id : id];
+        if (name.startsWith(t("arrange.tab") + ", ")) return ["## " + id];
+        if (!name.startsWith(t("arrange.section") + ", ")) return [id];
+        return SINGLE_KINDS.some((one) => name.startsWith(`${t("arrange.section")}, ${kindName(one, t)}`)) ? [] : ["# " + id];
       }),
+    /** Which sections of any kind stand in each column, from top to bottom. */
+    columns: () => {
+      const columns: string[][] = [];
+      for (const { kind, props, text, parentNode } of inSheet()) {
+        if (props.testID && parentNode!.all().some(({ props }) => String(props.accessibilityLabel).startsWith(t("arrange.tab") + ", "))) continue;
+        const [, how, id] = /^(handle|fixed):(.*)$/.exec((props.testID as string | undefined) ?? "") ?? [];
+        if (kind === "Text" && props.accessibilityRole === "header" && [t("arrange.mainColumn"), t("arrange.sideColumn")].includes(text)) columns.push([]);
+        else if (how && columns.length && !names.has(id!)) columns.at(-1)!.push(id!);
+      }
+      return columns;
+    },
     /** The columns on the item's page behind the sheet, with its headings. */
     behind: () =>
       all().flatMap(({ kind, props }) =>
@@ -423,7 +466,7 @@ it("makes, changes and removes a section and a condition as the web's editor doe
   expect(f.outline()).toEqual(["# " + first!.id, ...columns.slice(1).map(({ id }) => id)]);
   expect(f.bar().canSubmit).toBe(false);
 
-  await f.press(t("arrange.addSection"));
+  await f.press(`${t("arrange.addSection")}: ${t("arrange.mainColumn")}`);
   wanted = addSection(wanted, () => "new-" + ++next);
   const added = arrangedSections(wanted)[1]!.id;
   await f.type(t("arrange.sectionName"), "Bug");
@@ -474,7 +517,7 @@ it("makes, changes and removes a section and a condition as the web's editor doe
   await f.press(t("arrange.noCondition"));
   wanted = limitSection(wanted, added, null);
   await f.press(t("arrange.moveUp"));
-  wanted = stepSection(wanted, added, -1);
+  wanted = stepped(wanted, columns, { kind: "section", id: added }, -1);
   await f.back();
   await f.openLine("budget");
   await f.press(t("arrange.isAnyOf"));
@@ -673,18 +716,22 @@ it("leaves what isn't saved alone while the open database follows what others ch
   expect([f.outline(), f.has("Pressable", "Section, Theirs")]).toEqual([mine, false]);
 });
 
-/** What the web alone can arrange: a header, a side column and the place of the links. */
+/** With a header, a side column and the links in it. */
 const withColumns = (document: PresentationDocument, pinned = ["budget", "kind"]): PresentationDocument =>
   presentationDocumentSchema.parse({
     ...document,
     layouts: document.layouts.map((layout) => ({
       ...layout,
       header: { icon: "beside", cover: false, pinned },
-      tabs: layout.tabs.map((tab) => ({ ...tab, side: [section("Beside", ["who", "tags"]), { id: "links", kind: "links", title: "", folded: false }] })),
+      tabs: layout.tabs.map((tab) => ({
+        ...tab,
+        main: tab.main.filter(({ id }) => id !== "links"),
+        side: [section("Beside", ["who", "tags"]), { id: "links", kind: "links", title: "", folded: false }],
+      })),
     })),
   });
 
-it("keeps the header and the side column of the web, whatever is changed here", async () => {
+it("keeps the header and what stands in the columns when something else is changed", async () => {
   const start = withColumns(plan);
   const f = await mount(start);
   await f.page();
@@ -692,7 +739,7 @@ it("keeps the header and the side column of the web, whatever is changed here", 
   expect(f.behind()).toEqual(["budget", "kind", "# Plan", "kind", "budget", "# Bug", "steps", "done", "# Beside", "who", "tags", "# More", "state", "project"]);
   await f.open();
   expect(f.outline()).toEqual(["# Plan", "kind", "budget", "# Bug", "steps", "done", "# Beside", "who", "tags", "state", "project"]);
-  expect(f.has("Pressable", `Section, Beside, ${t("arrange.sideColumn")}`)).toBe(true);
+  expect(f.columns()).toEqual([["Plan", "Bug", "text", "backlinks", "activity"], ["Beside"]]);
   await f.act("budget", "down");
   await f.act("Bug", "up");
   await f.openLine("Beside");
@@ -702,57 +749,333 @@ it("keeps the header and the side column of the web, whatever is changed here", 
   await f.until(async () => expect(await f.commands()).toHaveLength(1));
   const sent = await f.sent();
   let wanted = stepProperty(start, columns, "budget", 1);
-  wanted = renameSection(stepSection(wanted, "Bug", -1), "Beside", "At the side");
+  wanted = renameSection(stepped(wanted, columns, { kind: "section", id: "Bug" }, -1), "Beside", "At the side");
   expect(sent).toEqual(wanted);
   expect(sent!.layouts[0]!.header).toEqual(start.layouts[0]!.header);
   const [tab] = sent!.layouts[0]!.tabs;
   expect([tab!.main, tab!.side].map((sections) => sections.map(({ id }) => id))).toEqual([
-    ["Bug", "Plan"],
+    ["Bug", "Plan", "text", "backlinks", "activity"],
     ["Beside", "links"],
   ]);
-  // Put between those of the main column it stands in that one, and the list says so. Nothing else goes along.
+  // Up from the first of the side column: the last of the main one.
   await f.open();
   await f.act("Beside", "up");
-  expect(f.outline().filter((line) => line.startsWith("#"))).toEqual(["# Bug", "# Beside", "# Plan"]);
-  expect(f.inSheet().some(({ props }) => String(props.accessibilityLabel).includes(t("arrange.sideColumn")))).toBe(false);
+  expect(f.columns()).toEqual([["Bug", "Plan", "text", "backlinks", "activity", "Beside"], []]);
+  expect(ui.said).toHaveBeenLastCalledWith(t("arrange.moved", { name: "At the side", section: t("arrange.mainColumn"), position: 6, count: 6 }));
 });
 
-it("keeps the tabs of the web and what stands in them, and says on which one a section is", async () => {
-  const plain = (kind: string) => ({ id: kind, kind, title: "", folded: false });
-  const [main] = plan.layouts[0]!.tabs;
-  const start = presentationDocumentSchema.parse({
-    ...plan,
-    layouts: [
-      {
-        ...plan.layouts[0]!,
-        tabs: [
-          { ...main, name: "Report", main: [...main!.main, plain("text")] },
-          { id: "talk", name: "", main: [plain("comments"), plain("backlinks")], side: [] },
-          { id: "work", name: "Work", main: [plain("links")], side: [section("Beside", ["who", "tags"])] },
-        ],
-      },
-    ],
-  });
-  const f = await mount(start);
-  await f.page();
-  expect(f.behind()).toEqual(["# Plan", "kind", "budget", "# Bug", "steps", "done"]);
-  const tabs = () => f.all().filter(({ props }) => props.accessibilityRole === "tab");
-  // Nothing on the second one can be shown here.
-  expect(tabs().map(({ text }) => text)).toEqual(["Report", "Work"]);
-  await act(async () => tabs()[1]!.props.onPress());
-  expect(f.behind()).toEqual(["# Beside", "who", "tags", "# More", "state", "project"]);
-  await f.open();
-  expect(f.has("Pressable", `Section, Beside, Work · ${t("arrange.sideColumn")}`)).toBe(true);
-  await f.act("budget", "down");
-  await f.openLine("Beside");
-  await f.type(t("arrange.sectionName"), "At the side");
-  await f.back();
+/** Runs what the shared steps make of a document beside what the sheet does. */
+const saved = async (f: Awaited<ReturnType<typeof mount>>) => {
+  const before = (await f.commands()).length;
   await f.submit();
-  await f.until(async () => expect(await f.commands()).toHaveLength(1));
-  expect(await f.sent()).toEqual(renameSection(stepProperty(start, columns, "budget", 1), "Beside", "At the side"));
+  await f.until(async () => expect(await f.commands()).toHaveLength(before + 1));
+  await f.until(() => expect(f.inSheet()).toEqual([]));
+  return f.sent();
+};
+
+it("adds, names, orders and removes tabs, and moves sections and the text between them", async () => {
+  const f = await mount(plan);
+  await f.page();
+  await f.open();
+  expect(f.outline().filter((line) => line.startsWith("##"))).toEqual([]);
+  const main = (tab: string): PagePlace => ({ tab, column: "main" });
+  await f.press(t("arrange.addTab"));
+  let wanted = addTab(plan, () => "new-1");
+  expect(f.bar().title).toBe("Tab 2");
+  await f.type(t("arrange.tabName"), "Discussion");
+  wanted = renameTab(wanted, "new-1", "Discussion");
+  await f.back();
+  expect(f.outline().filter((line) => line.startsWith("##"))).toEqual(["## t", "## new-1"]);
+
+  // The first one has no name: it is called by its place.
+  await f.act("text", "to");
+  expect(f.has("Pressable", `Discussion · ${t("arrange.sideColumn")}`)).toBe(false);
+  await f.press(`Discussion · ${t("arrange.mainColumn")}`);
+  wanted = placeSection(wanted, "text", main("new-1"));
+  expect(ui.said).toHaveBeenLastCalledWith(
+    t("arrange.moved", { name: t("arrange.text"), section: `Discussion · ${t("arrange.mainColumn")}`, position: 1, count: 1 }),
+  );
+  await f.act("Bug", "to");
+  await f.press(`Discussion · ${t("arrange.sideColumn")}`);
+  wanted = placeSection(wanted, "Bug", { tab: "new-1", column: "side" });
+  await f.openLine("backlinks");
+  await f.press(t("mobileArrange.place"));
+  await f.press(`Discussion · ${t("arrange.mainColumn")}`);
+  wanted = placeSection(wanted, "backlinks", main("new-1"));
+  await f.back();
+  expect(f.columns()).toEqual([["Plan", "activity"], [], ["text", "backlinks"], ["Bug"]]);
+  // Where "More" stands is said.
+  expect(f.says(`${t("arrange.moreHelp")} ${t("arrange.moreOnTab", { more: t("arrange.more"), tab: "Discussion" })}`)).toBe(true);
+
+  await f.act("new-1", "up");
+  wanted = stepTab(wanted, "new-1", -1);
+  expect(await saved(f)).toEqual(wanted);
+  const tabs = () => f.all().filter(({ props }) => props.accessibilityRole === "tab");
+  await f.until(() => expect(tabs().map(({ text }) => text)).toEqual(["Discussion", "Tab 2"]));
+
+  // Nothing leaves the page with a tab.
+  await f.open();
+  await f.openLine("t");
+  expect(f.says(t("arrange.deleteTabHelp", { tab: "Discussion" }))).toBe(true);
+  await f.press(t("arrange.deleteTab", { name: "Tab 2" }));
+  wanted = deleteTab(wanted, "t");
+  expect(f.columns()).toEqual([["text", "backlinks", "Plan", "activity"], ["Bug"]]);
+  expect(await saved(f)).toEqual(wanted);
 });
 
-it("keeps all layouts with their rules and sections, and changes the one for all other items", async () => {
+it("puts a kind of section on the page and takes it off, except the text and the last one with properties", async () => {
+  const f = await mount(doc([section("Plan", ["kind"])]));
+  await f.page();
+  await f.open();
+  const add = (label: string, column: "arrange.mainColumn" | "arrange.sideColumn") => f.press(`${label}: ${t(column)}`);
+  await add(t("arrange.addKind"), "arrange.sideColumn");
+  expect(f.has("Pressable", t("pageFiles.title"))).toBe(true);
+  await f.press(t("comments.title"));
+  let wanted = addSingle(doc([section("Plan", ["kind"])]), () => "new-1", "comments", { tab: "t", column: "side" });
+  await f.openLine("backlinks");
+  expect(f.says(t("arrange.backlinksHelp"))).toBe(true);
+  await f.press(t("arrange.removeSection", { name: t("arrange.backlinks") }));
+  wanted = deleteSection(wanted, "backlinks");
+  expect(f.columns()).toEqual([["Plan", "text", "activity"], ["new-1"]]);
+  await f.openLine("text");
+  expect(f.has("Pressable", t("arrange.removeSection", { name: t("arrange.text") }))).toBe(false);
+  await f.back();
+  await f.openLine("Plan");
+  expect([f.has("Pressable", t("arrange.deleteSection")), f.says(t("arrange.lastSection", { more: t("arrange.more") }))]).toEqual([false, true]);
+  await f.back();
+  await add(t("arrange.addSection"), "arrange.sideColumn");
+  await f.type(t("arrange.sectionName"), "Beside");
+  wanted = renameSection(
+    addSection(wanted, () => "new-2", "", { tab: "t", column: "side" }),
+    "new-2",
+    "Beside",
+  );
+  await f.back();
+  expect(await saved(f)).toEqual(wanted);
+});
+
+describe("a view of a database", () => {
+  const parent = property("parent", "relation", "Parent", { databaseId: selection.databaseId });
+  const spare = property("spare", "relation", "Spare", { databaseId: selection.databaseId });
+  const view = (id: string, name: string, position: number): MobileDatabaseFrame => ({ type: "view", view: { id, name, type: "table", config: {}, position } });
+  const given = {
+    properties: [...columns, parent, spare],
+    frames: [view("all", "Everything", 0), view("open", "Still open", 1)],
+    others: { [target.databaseId]: "Projects", notes: "Notes" },
+  };
+  const start = doc([section("Plan", ["kind"])]);
+  const addKind = `${t("arrange.addKind")}: ${t("arrange.sideColumn")}`;
+  const rowsOf = (f: Awaited<ReturnType<typeof mount>>) =>
+    f.inSheet().find(({ props }) => props.accessibilityLabel === t("arrange.viewItems"))?.props.accessibilityValue?.text;
+
+  it("is put on the page with the rows that name it, which can be others, and taken off", async () => {
+    const f = await mount(start, given);
+    await f.page();
+    await f.open();
+    await f.press(addKind);
+    await f.press(t("arrange.addView"));
+    // Those linked with this one first.
+    const names = ["Items", "Projects", "Notes"];
+    expect(f.inSheet().flatMap(({ kind, text }) => (kind === "Text" && names.includes(text) ? [text] : []))).toEqual(names);
+    await f.press("Items");
+    await f.press("Still open");
+    const place = { tab: "t", column: "side" } as const;
+    const shows = (within?: string) => addView(start, place, { id: "new-1", databaseId: selection.databaseId, viewId: "open", ...(within && { within }) });
+    await f.until(() => expect(f.says(t("arrange.sharedViewOf", { name: "Still open", database: "Items" }))).toBe(true));
+    expect(rowsOf(f)).toBe(t("arrange.viewWithin", { name: "Parent" }));
+    await f.press(t("arrange.viewItems"));
+    await f.press(t("arrange.viewWithin", { name: "Spare" }));
+    expect(rowsOf(f)).toBe(t("arrange.viewWithin", { name: "Spare" }));
+    await f.press(t("arrange.viewItems"));
+    await f.press(t("arrange.viewAll"));
+    expect(rowsOf(f)).toBe(t("arrange.viewAll"));
+    await f.press(t("arrange.viewItems"));
+    await f.press(t("arrange.viewWithin", { name: "Spare" }));
+    await f.back();
+    // The list says which view and which rows.
+    expect(f.columns()[1]).toEqual(["new-1"]);
+    expect(f.line("new-1").main.props.accessibilityLabel).toBe(`${t("arrange.section")}, Items, Still open · ${t("arrange.viewWithin", { name: "Spare" })}`);
+    expect(await saved(f)).toEqual(shows("spare"));
+
+    await f.open();
+    await f.openLine("new-1");
+    await f.press(t("arrange.removeSection", { name: "Items" }));
+    expect(await saved(f)).toEqual(start);
+  });
+
+  it("waits for a connection where this iPad has no copy of the database, and says so", async () => {
+    const f = await mount(start, given);
+    await f.page();
+    await f.open();
+    await f.press(addKind);
+    await f.press(t("arrange.addView"));
+    await f.press("Notes");
+    await f.until(() => expect(f.says(t("mobileView.sectionNeedsConnection"))).toBe(true));
+    await f.back();
+    await f.back();
+    expect(f.has("Pressable", t("arrange.addView"))).toBe(true);
+  });
+
+  it("of its own is said to be one, and a column that is gone too", async () => {
+    const own = { ...plain("view", "own"), databaseId: selection.databaseId, viewId: "made", within: "former" };
+    const f = await mount(doc([section("Plan", ["kind"]), own]), given);
+    await f.page();
+    await f.open();
+    await f.openLine("own");
+    await f.until(() => expect(f.says(t("arrange.ownViewOf", { database: "Items" }))).toBe(true));
+    expect(rowsOf(f)).toBe(t("arrange.goneColumn"));
+  });
+});
+
+it("changes the header: the icon, the cover and what stands under the title", async () => {
+  const f = await mount(plan);
+  await f.page();
+  await f.open();
+  await f.press(t("arrange.header"));
+  let wanted = plan;
+  const none = () => expect.unreachable("no id was needed");
+  await act(async () => (await f.element("Segments", t("arrange.icon"))).props.onChange("beside"));
+  await act(async () => (await f.element("Switch", t("arrange.cover"))).props.onValueChange(false));
+  wanted = setHeader(wanted, { icon: "beside", cover: false }, none);
+  for (const [id, name] of [
+    ["budget", "Budget"],
+    ["kind", "Kind"],
+    ["who", "Who"],
+  ] as const) {
+    await f.press(t("arrange.pin"));
+    expect(f.has("Pressable", "Name")).toBe(false);
+    await f.press(name);
+    wanted = pinProperty(wanted, columns, id, null, { max: 15, newId: none });
+  }
+  expect(ui.said).toHaveBeenLastCalledWith(t("arrange.moved", { name: "Who", section: t("arrange.pinned"), position: 3, count: 3 }));
+  await f.press(`${t("arrange.moveUp")}: Who`);
+  wanted = stepPinned(wanted, columns, "who", -1);
+  await f.press(t("arrange.unpin", { name: "Budget" }));
+  wanted = unpinProperty(wanted, columns, "budget");
+  expect((await f.element("Pressable", `${t("arrange.moveUp")}: Who`)).props.disabled).toBe(true);
+  await f.back();
+  const sent = await saved(f);
+  expect(sent).toEqual(wanted);
+  expect(sent!.layouts[0]!.header).toEqual({ icon: "beside", cover: false, pinned: ["who", "kind"] });
+
+  // Fifteen at most.
+  const many = Array.from({ length: 16 }, (_, i) => property("p" + i, "text", "Property " + i));
+  const full = setHeader(doc([section("Plan", [])]), { pinned: many.slice(0, 14).map(({ id }) => id) }, none);
+  const g = await mount(full, { properties: [columns[0]!, ...many] });
+  await g.page();
+  await g.open();
+  await g.press(t("arrange.header"));
+  await g.press(t("arrange.pin"));
+  await g.press("Property 14");
+  expect((await g.element("Pressable", t("arrange.pin"))).props.disabled).toBe(true);
+});
+
+it("makes a layout for a type with its own page, orders them, and deletes one", async () => {
+  const f = await mount(plan);
+  await f.page();
+  await f.open();
+  const [row, name] = [t("arrange.layouts"), t("arrange.layoutName")];
+  await f.press(`${row}, ${t("arrange.allItems")}`);
+  expect(f.says(t("arrange.layoutsIntro"))).toBe(true);
+  await f.press(t("arrange.newLayout"));
+  // The same columns as for any condition.
+  for (const [label, offered] of Object.entries({ Kind: true, Project: true, Budget: false }))
+    expect([label, f.has("Pressable", label)]).toEqual([label, offered]);
+  await f.press("Kind");
+  // Its id, then those of its tab and sections.
+  let ids = 0;
+  let wanted = addLayout(plan, "l", on("kind"), "", () => "new-" + ++ids);
+  expect(f.bar().title).toBe(`Kind: ${t("arrange.isAnyOf")}`);
+  await f.back();
+  await f.press(t("mobileArrange.arrangeLayout"));
+  expect([f.bar().canSubmit, f.says(t("arrange.chooseValue"))]).toEqual([false, true]);
+  // Said also while another layout is arranged, where it can't be seen.
+  await f.press(`${row}, Kind`);
+  await f.press(`${t("arrange.otherItems")}, ${t("arrange.otherItemsHelp")}`);
+  await f.press(t("mobileArrange.arrangeLayout"));
+  expect(f.says(t("arrange.chooseValueIn", { name: "Kind" }))).toBe(true);
+  await f.press(`${row}, ${t("arrange.otherItems")}`);
+  await f.press("Kind");
+  expect(f.has("Pressable", t("arrange.condition"))).toBe(false);
+  await f.press(t("arrange.isAnyOf"));
+  await f.press("BUG");
+  await f.back();
+  wanted = limitLayout(wanted, "new-1", on("kind", "bug"));
+  expect(f.bar().title).toBe("BUG");
+  await f.type(name, "Bugs");
+  wanted = renameLayout(wanted, "new-1", "Bugs");
+
+  // What follows is about this layout alone.
+  await f.press(t("mobileArrange.arrangeLayout"));
+  expect(f.says(t("arrange.pageOf", { name: "Bugs" }))).toBe(true);
+  const [plans] = arrangedSections({ ...wanted, layouts: wanted.layouts.slice(0, 1).map(({ when: _when, ...layout }) => layout) });
+  await f.openLine(plans!.id);
+  await f.type(t("arrange.sectionName"), "Report");
+  await f.back();
+  await f.act("budget", "to");
+  await f.press(t("arrange.more"));
+  wanted = inLayout(wanted, "new-1", (alone) => moveProperty(renameSection(alone, plans!.id, "Report"), "budget", null));
+
+  // A copy with the same rule is never used, and says so. It goes first, then away.
+  await f.press(`${row}, Bugs`);
+  const rule = (value: string) => t("arrange.when", { name: "Kind", values: value });
+  await f.press(`Bugs, ${rule("BUG")}`);
+  const before = ids;
+  expect(ui.ids).toBe(before);
+  await f.press(t("arrange.duplicateLayout"));
+  wanted = addLayout(wanted, "new-1", on("kind"), "", () => "new-" + ++ids);
+  const copy = `new-${before + 1}`;
+  await f.press("BUG");
+  await f.back();
+  wanted = limitLayout(wanted, copy, on("kind", "bug"));
+  expect(f.says(t("arrange.ruleTaken"))).toBe(true);
+  await f.back();
+  await f.press(`${t("arrange.moveUp")}: BUG`);
+  wanted = stepLayout(wanted, copy, -1);
+  expect(ui.said).toHaveBeenLastCalledWith(t("arrange.moved", { name: "BUG", section: t("arrange.layouts"), position: 1, count: 2 }));
+  expect(f.has("Pressable", `Bugs, ${t("arrange.ruleTaken")}`)).toBe(true);
+  await f.back();
+  expect(await saved(f)).toEqual(wanted);
+  expect(wanted.layouts.map(({ id }) => id)).toEqual([copy, "new-1", "l"]);
+
+  // The item is a bug: its layout is open.
+  await f.open();
+  expect(f.says(t("arrange.pageOf", { name: "BUG" }))).toBe(true);
+  await f.press(`${row}, BUG`);
+  await f.press(`BUG, ${rule("BUG")}`);
+  await f.press(t("arrange.deleteLayout"));
+  wanted = deleteLayout(wanted, copy);
+  // The one for all other items stays.
+  await f.press(`${t("arrange.otherItems")}, ${t("arrange.otherItemsHelp")}`);
+  expect(f.has("Pressable", t("arrange.deleteLayout"))).toBe(false);
+  await f.back();
+  await f.back();
+  expect(await saved(f)).toEqual(wanted);
+  // On the page: the budget stands under "More" for a bug.
+  await f.until(() => expect(f.behind()).toEqual(["# Report", "kind", "# Bug", "steps", "done", "# More", "state", "tags", "project", "who", "budget"]));
+});
+
+it("completes a layout that was saved for the properties alone, as the web's editor does", async () => {
+  const bare = presentationDocumentSchema.parse({
+    ...plan,
+    layouts: [{ id: "bugs", name: "", when: on("kind", "bug"), tabs: [{ id: "b", name: "", main: [section("Report", ["steps"])], side: [] }] }],
+  });
+  const f = await mount(bare);
+  await f.page();
+  await f.open();
+  expect(f.columns()).toEqual([["Report", "text", "backlinks", "activity"], []]);
+  expect(f.bar().canSubmit).toBe(false);
+  await f.openLine("Report");
+  await f.type(t("arrange.sectionName"), "Bug report");
+  await f.back();
+  const sent = await saved(f);
+  const [bugs, others] = sent!.layouts;
+  expect(bugs!.tabs[0]!.main).toEqual([{ ...section("Report", ["steps"]), title: "Bug report" }, ...standard]);
+  expect(others!.when).toBeUndefined();
+  expect(others!.tabs[0]!.main.map(({ kind }) => kind)).toEqual(["properties", "links", "text", "backlinks", "activity"]);
+});
+
+it("keeps what it can't draw as it is and says so, and all other layouts", async () => {
   const later = [
     { id: "items", kind: "view", title: "Items", folded: false, databaseId: "elsewhere", viewId: "view", within: "relation" },
     { id: "calls", kind: "plugin", title: "", folded: false, pluginId: "calls", name: "calls", fallback: "Calls" },
@@ -762,34 +1085,49 @@ it("keeps all layouts with their rules and sections, and changes the one for all
     id,
     name,
     ...(when && { when }),
-    tabs: [{ id: `${id}-tab`, name: "", main, side: later }],
+    tabs: [{ id: `${id}-tab`, name: "", main: [...main, ...standard], side: later }],
   });
   const start = presentationDocumentSchema.parse({
     ...plan,
     layouts: [
-      layout("ideas", { propertyId: "kind", isAnyOf: ["idea"] }, [section("Idea", ["budget"])]),
+      layout("ideas", on("kind", "idea"), [section("Idea", ["budget"])]),
       { ...plan.layouts[0]!, tabs: [{ ...plan.layouts[0]!.tabs[0]!, side: later }] },
-      layout("bugs", { propertyId: "kind", isAnyOf: ["bug"] }, [section("Report", ["steps", "kind"])]),
-      layout("old", { propertyId: "deleted", isAnyOf: ["x"] }, [section("Former", ["done"])]),
+      layout("bugs", on("kind", "bug"), [section("Report", ["steps", "kind"])]),
+      layout("old", on("deleted", "x"), [section("Former", ["done"])]),
     ],
   });
   const f = await mount(start);
   await f.page();
-  // The item is a bug.
+  // The item is a bug, and so is what is arranged first.
   expect(f.behind().slice(0, 3)).toEqual(["# Report", "steps", "kind"]);
   await f.open();
-  expect(f.outline().filter((line) => line.startsWith("#"))).toEqual(["# Plan", "# Bug"]);
-  await f.act("budget", "down");
+  expect(f.outline().filter((line) => line.startsWith("#"))).toEqual(["# Report", "# items"]);
+  expect(f.columns()).toEqual([
+    ["Report", "text", "backlinks", "activity"],
+    ["items", "calls"],
+  ]);
+  const line = f.inSheet().find(({ props }) => props.testID === "fixed:calls")!;
+  expect(line.props.accessibilityLabel).toBe(`${t("arrange.section")}, calls, ${t("mobileArrange.webOnly")}`);
+  expect(f.inSheet().some(({ props }) => props.testID === "handle:calls")).toBe(false);
+  await f.act("steps", "down");
+  await f.press(`${t("arrange.layouts")}, bugs`);
+  // One whose column is gone stays, and is said to be never used.
+  expect(f.has("Pressable", `old, ${t("arrange.ruleGone")}`)).toBe(true);
+  await f.press(`${t("arrange.otherItems")}, ${t("arrange.otherItemsHelp")}`);
+  await f.press(t("mobileArrange.arrangeLayout"));
   await f.openLine("Plan");
   await f.type(t("arrange.sectionName"), "Planning");
   await f.back();
-  await f.submit();
-  await f.until(async () => expect(await f.commands()).toHaveLength(1));
-  const sent = await f.sent();
-  expect(sent).toEqual(renameSection(stepProperty(start, columns, "budget", 1), "Plan", "Planning"));
-  expect(sent!.layouts.map(({ id }) => id)).toEqual(start.layouts.map(({ id }) => id));
-  for (const at of [0, 2, 3]) expect(sent!.layouts[at]).toEqual(start.layouts[at]);
-  expect(sent!.layouts[1]!.tabs[0]!.side).toEqual(later);
+  const sent = await saved(f);
+  expect(sent).toEqual(
+    inLayout(
+      inLayout(start, "bugs", (alone) => stepProperty(alone, columns, "steps", 1)),
+      "l",
+      (alone) => renameSection(alone, "Plan", "Planning"),
+    ),
+  );
+  for (const at of [0, 3]) expect(sent!.layouts[at]).toEqual(start.layouts[at]);
+  for (const { tabs } of sent!.layouts) expect(tabs[0]!.side).toEqual(later);
 });
 
 describe("a change that wasn't sent", () => {
@@ -808,7 +1146,11 @@ describe("a change that wasn't sent", () => {
         .inSheet()
         .filter(({ kind, props }) => kind === "Text" && props.accessibilityRole === "header")
         .map(({ text }) => text),
-    ).toEqual([t("mobileArrange.mine"), "Mine", "Bug", t("arrange.more"), t("mobileArrange.present"), "Theirs", "Bug", t("arrange.more")]);
+    ).toEqual(
+      [t("mobileArrange.mine"), "Mine", t("mobileArrange.present"), "Theirs"].flatMap((text, i) =>
+        i % 2 ? [text, "Bug", t("arrange.text"), t("arrange.backlinks"), t("arrange.activity"), t("arrange.more")] : [text],
+      ),
+    );
     await f.press(t("mobileArrange.useMine"));
     await f.until(() => expect(close).toHaveBeenCalled());
     expect(await f.sync.readNotSent()).toEqual([]);
@@ -868,7 +1210,7 @@ describe("a change that wasn't sent", () => {
     const id = await f.refused({ outcome: "conflicted", version: 2 });
     await f.theirs({ document: plan, version: 2, properties: columns.filter(({ id }) => id !== "budget") });
     await f.review(id);
-    for (const line of ["Icon: Beside the title", "Show the cover: Never", "Under the title: Kind", "Links: Side column", t("arrange.sideColumn")])
+    for (const line of ["Icon: Beside the title", "Show the cover: Never", "Under the title: Kind", t("arrange.sideColumn")])
       expect([line, f.says(line)]).toEqual([line, true]);
     // Of the standard header nothing is said.
     expect(f.inSheet().filter(({ kind, text }) => kind === "Text" && text === t("arrange.header"))).toHaveLength(1);
@@ -877,6 +1219,74 @@ describe("a change that wasn't sent", () => {
     const [layout] = (await f.sent())!.layouts;
     // A deleted column that the present arrangement names too is no reason to refuse it.
     expect(layout!.header).toEqual({ icon: "beside", cover: false, pinned: ["budget", "kind"] });
+  });
+
+  it("shows every layout with its rule, its tabs and what stands where, and takes out of each what was deleted since", async () => {
+    const typed = (document: PresentationDocument) => {
+      let next = limitLayout(addLayout(document, "l", on("kind", "bug"), "Bugs", ids("bugs")), "bugs-1", on("kind", "bug"));
+      next = inLayout(next, "bugs-1", (alone) => {
+        const tabbed = renameTab(addTab(alone, ids("tab")), "tab-1", "Talk");
+        const text = listedAt(tabbed, { tab: arrangedTabs(tabbed)[0]!.id, column: "main" }).find(({ kind }) => kind === "text")!;
+        return placeSection(tabbed, text.id, { tab: "tab-1", column: "main" });
+      });
+      return next;
+    };
+    const ids =
+      (name: string, count = 0) =>
+      () =>
+        `${name}-${++count}`;
+    const own = typed(plan);
+    const f = await mount(plan);
+    await f.model.changePresentation(selection.databaseId, plan, own);
+    const id = await f.refused({ outcome: "conflicted", version: 2 });
+    const other = doc([section("Plan", ["kind"])]);
+    await f.theirs({ document: other, version: 2, properties: columns.filter(({ id }) => id !== "budget") });
+    await f.review(id);
+    for (const line of ["Bugs", t("arrange.when", { name: "Kind", values: "BUG" }), "Tab: Tab 1", "Tab: Talk", t("arrange.otherItems")])
+      expect([line, f.says(line)]).toEqual([line, true]);
+    await f.press(t("mobileArrange.useMine"));
+    await f.until(async () => expect(await f.sync.readNotSent()).toEqual([]));
+    const sent = await f.sent();
+    expect(JSON.stringify(sent)).not.toContain("budget");
+    const without = (alone: PresentationDocument) => withoutColumns(alone, (id) => id === "budget");
+    expect(sent).toEqual(inLayout(without(own), "bugs-1", without));
+  });
+
+  it("names the layout whose rule has to be changed, when another one is open", async () => {
+    const own = addLayout(plan, "l", on("state", "closed"), "Closed ones", () => "made-" + ++ui.ids);
+    const f = await mount(plan);
+    await f.model.changePresentation(selection.databaseId, plan, own);
+    const id = await f.refused({ outcome: "refused", reason: "validation", message: "It names something that is gone." });
+    await f.theirs({ properties: columns.filter(({ id }) => id !== "state") });
+    await f.review(id);
+    await f.press(t("mobileArrange.changeMine"));
+    expect([f.bar().canSubmit, f.says(t("mobileArrange.repairIn", { name: "Closed ones" }))]).toEqual([false, true]);
+    await f.press(`${t("arrange.layouts")}, ${t("arrange.otherItems")}`);
+    await f.press(`Closed ones, ${t("arrange.ruleGone")}`);
+    await f.press(t("arrange.deleteLayout"));
+    await f.back();
+    await f.submit();
+    await f.until(async () => expect(await f.sync.readNotSent()).toEqual([]));
+    // Without that layout it is what is there: nothing is left to send.
+    expect(await f.commands()).toEqual([]);
+    expect(await f.model.readPresentation(selection)).toMatchObject({ document: plan, pending: false });
+  });
+
+  it("lets a view be taken off that the present arrangement no longer has, which the server may refuse for good", async () => {
+    const view = { id: "items", kind: "view", title: "Items", folded: false, databaseId: "elsewhere", viewId: "view" };
+    const start = doc([section("Plan", ["kind"]), view]);
+    const f = await mount(start);
+    await f.model.changePresentation(selection.databaseId, start, renameSection(start, "Plan", "Mine"));
+    const id = await f.refused({ outcome: "refused", reason: "validation", message: "It names something that is gone." });
+    const told = doc([section("Plan", ["kind"])]);
+    await f.theirs({ document: told });
+    await f.review(id);
+    await f.press(t("mobileArrange.changeMine"));
+    await f.openLine("items");
+    await f.press(t("arrange.removeSection", { name: "Items" }));
+    await f.submit();
+    await f.until(async () => expect(await f.sync.readNotSent()).toEqual([]));
+    expect(await f.sent()).toEqual(renameSection(told, "Plan", "Mine"));
   });
 
   it("takes a column out from under the title that was deleted since and that the present arrangement doesn't name", async () => {
@@ -940,8 +1350,9 @@ it("says in how many views a column goes away, and without a connection that the
 
 describe("dragging", () => {
   const document = doc([section("A", ["kind", "gone", "state"]), section("B", []), section("C", ["budget"])]);
-  const lines = editorLines(editorLists(document, columns));
-  const places = new Map(lines.map(({ key }, i) => [key, { y: 100 + i * 50, height: 50 }]));
+  const lines = editorLines(document, columns);
+  const extents = (lines: readonly Line[]) => new Map(lines.map(({ key }, i) => [key, { y: 100 + i * 50, height: 50 }]));
+  const places = extents(lines);
   const at = (line: Line, below: boolean) => places.get(line.key)!.y + (below ? 40 : 10);
 
   it("lands everywhere where the web's would", () => {
@@ -950,8 +1361,9 @@ describe("dragging", () => {
       for (const id of ids)
         for (const line of lines)
           for (const after of [false, true]) {
-            const spot = spotAt(lines, places, "property", at(line, after))!;
+            const spot = spotAt(lines, places, { kind: "property", id }, at(line, after))!;
             const moved = dropped(document, { kind: "property", id }, spot);
+            const firstOf = (id: string) => lists.find(({ section }) => section?.id === id)!.ids[0] ?? null;
             let wanted: PresentationDocument;
             // The web's `drop` in ArrangePage.tsx: beside a property, or at the end of a section.
             if (line.kind === "property") {
@@ -959,9 +1371,11 @@ describe("dragging", () => {
               wanted = moveProperty(document, id, list.section?.id ?? null, after ? (list.ids[list.ids.indexOf(line.id) + 1] ?? null) : line.id);
             } else if (line.kind === "empty") wanted = moveProperty(document, id, line.section?.id ?? null);
             // On a heading, which the web's page has as a gap: the first of the section.
-            else if (line.kind === "section")
-              wanted = moveProperty(document, id, line.section.id, lists.find(({ section }) => section?.id === line.section.id)!.ids[0] ?? null);
-            else wanted = moveProperty(document, id, line.kind === "add" ? "C" : null);
+            else if (line.kind === "section" && line.section.kind === "properties")
+              wanted = moveProperty(document, id, line.section.id, firstOf(line.section.id));
+            else if (line.kind === "more") wanted = moveProperty(document, id, null);
+            // On anything else, in the section above it. Above the first one: at its start.
+            else wanted = line === lines[0] ? moveProperty(document, id, "A", firstOf("A")) : moveProperty(document, id, "C");
             const ids = (document: PresentationDocument) => editorLists(document, columns).map(({ section, ids }) => [section?.id, ids]);
             // Let go where it was: before itself.
             if (spot.before === id) expect(moved).toBe(document);
@@ -971,13 +1385,35 @@ describe("dragging", () => {
 
   it("puts a section before the one whose upper half is under the finger", () => {
     const drop = (id: string, y: number) =>
-      arrangedSections(dropped(document, { kind: "section", id }, spotAt(lines, places, "section", y)!)).map(({ id }) => id);
+      arrangedSections(dropped(document, { kind: "section", id }, spotAt(lines, places, { kind: "section", id }, y)!)).map(({ id }) => id);
     expect(drop("C", 0)).toEqual(["C", "A", "B"]);
-    // A stands from 100 to 250, B to 350, C to 450.
-    expect(drop("C", 180)).toEqual(["A", "C", "B"]);
-    expect(drop("A", 310)).toEqual(["B", "A", "C"]);
-    expect(drop("A", 420)).toEqual(["B", "C", "A"]);
-    expect(arrangedSections(moveSection(document, "A", null)).map(({ id }) => id)).toEqual(["B", "C", "A"]);
+    // Under the column's name, A stands from 150 to 300, B to 400, C to 500.
+    expect(drop("C", 230)).toEqual(["A", "C", "B"]);
+    expect(drop("A", 360)).toEqual(["B", "A", "C"]);
+    expect(drop("A", 470)).toEqual(["B", "C", "A"]);
+  });
+
+  it("puts a section into the column and tab under the finger, the text into no side column, and a tab among the tabs", () => {
+    const second: PagePlace = { tab: "two", column: "main" };
+    const tabbed = placeSection(
+      addTab(document, () => "two"),
+      "C",
+      second,
+    );
+    const lines = editorLines(tabbed, columns);
+    const places = extents(lines);
+    const over = (moved: Moved, key: string, below = false) => {
+      const spot = spotAt(lines, places, moved, places.get(key)!.y + (below ? 40 : 10));
+      return spot && dropped(tabbed, moved, spot);
+    };
+    const text: Moved = { kind: "section", id: "text" };
+    expect(over({ kind: "section", id: "A" }, "column:side t")).toEqual(placeSection(tabbed, "A", { tab: "t", column: "side" }));
+    expect(over({ kind: "section", id: "A" }, "column:main two")).toEqual(placeSection(tabbed, "A", second, "C"));
+    expect(over({ kind: "section", id: "A" }, "add:main two")).toEqual(placeSection(tabbed, "A", second));
+    expect(over(text, "add:main two")).toEqual(placeSection(tabbed, "text", second));
+    expect(over(text, "column:side t")).toBeUndefined();
+    expect(over({ kind: "tab", id: "two" }, "tab:t")).toEqual(stepTab(tabbed, "two", -1));
+    expect(over({ kind: "tab", id: "t" }, "add:side two", true)).toEqual(stepTab(tabbed, "t", 1));
   });
 
   it("moves what is held to where it is let go", async () => {
@@ -1007,8 +1443,8 @@ describe("dragging", () => {
       await act(async () => list.props.onResponderRelease());
       expect(still()).toBe(false);
     };
-    // A, kind, state, B, (empty), C, budget
-    await drag("kind", 4 * 50 + 10);
+    // The column's name, A, kind, state, B, (empty), C, budget
+    await drag("kind", 5 * 50 + 10);
     expect(f.outline().slice(0, 6)).toEqual(["# A", "state", "# B", "kind", "# C", "budget"]);
     const [said] = ui.said.mock.lastCall as [string];
     expect(said).toBe(t("arrange.moved", { name: "Kind", section: "B", position: 1, count: 1 }));
@@ -1038,7 +1474,7 @@ it("moves what is open with the arrow keys", async () => {
   await f.open();
   for (const [entry, wanted] of [
     [{ kind: "property", id: "kind" }, stepProperty(plan, columns, "kind", 1)],
-    [{ kind: "section", id: "Bug" }, stepSection(stepProperty(plan, columns, "kind", 1), "Bug", -1)],
+    [{ kind: "section", id: "Bug" }, stepped(stepProperty(plan, columns, "kind", 1), columns, { kind: "section", id: "Bug" }, -1)],
   ] satisfies [Moved, PresentationDocument][]) {
     await f.openLine(entry.id);
     await act(async () =>
@@ -1049,8 +1485,8 @@ it("moves what is open with the arrow keys", async () => {
     );
     await f.back();
     expect(f.outline()).toEqual(
-      editorLines(editorLists(wanted, columns)).flatMap((line) =>
-        line.kind === "section" ? ["# " + line.section.id] : line.kind === "property" ? [line.id] : [],
+      editorLines(wanted, columns).flatMap((line) =>
+        line.kind === "section" && line.section.kind === "properties" ? ["# " + line.section.id] : line.kind === "property" ? [line.id] : [],
       ),
     );
   }

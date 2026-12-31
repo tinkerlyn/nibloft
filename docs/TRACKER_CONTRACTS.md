@@ -565,12 +565,13 @@ whole database also carry the names of the rows and people that conditions name.
 (`apps/mobile/src/database/presentation`) takes the same steps as the web's, `arrange-page.ts` in the shared package, and
 asks the preview route while there is a connection. The page of a row has the header, the tabs and the side column of the web
 ([ARCHITECTURE.md](ARCHITECTURE.md#an-items-page-on-the-ipad)), and the layout of its type (`resolveLayout`), which it follows when
-that changes. The editor arranges the layout without a condition and keeps all others with their rules. It knows neither header nor
-columns nor tabs yet (C6.4): it lists the sections of the side column after those of the main one, tab by tab, and says at each
-section where it stands. What the web set there goes back unchanged with whatever is changed on the iPad. A section moved there takes
-the tab and column of the place it is moved to.
+that changes. The editor arranges all layouts with their rules, header, tabs and columns, one at a time, as the web's does. A section of
+a kind that the page doesn't draw on the iPad (`drawn` in `database/page/contents.ts`) is listed there with a note and goes back
+unchanged; with the kind in `drawn` it can be moved and changed. For a section with a view it offers the views in the iPad's copy of the
+shown database, so not one made for a section (`shownDatabase.ts`). `presentation.update` saves through the same function as the browser's
+route (`savePresentation`), so sections and tabs that the person isn't told of stay with a save from the iPad too.
 
-**Filled in by** C3.1 (table, route, frame, command), C3.2 (`properties`, conditions), C6.1 (the page on the iPad), C6.2 (header, tabs, columns, comments and activity there), C6.3 (the editor there), C5.2 (views there), C4.2 (header, side column), C4.3 (tabs,
+**Filled in by** C3.1 (table, route, frame, command), C3.2 (`properties`, conditions), C6.1 (the page on the iPad), C6.2 (header, tabs, columns, comments and activity there), C6.3 and C6.4 (the editor there), C5.2 (views there), C4.2 (header, side column), C4.3 (tabs,
 sections), C5 (several layouts, `view`), C7 (pages outside databases: a space as a second kind of owner).
 
 ## Row keys

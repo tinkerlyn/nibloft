@@ -4,21 +4,23 @@ import { NativeMenuButton } from "../../../modules/popover";
 import { NativeShellSymbol } from "../../../modules/shell";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { colors, hitTarget, layout, radius, space, typeScale } from "../../design/tokens";
-import { conditionOf, PROPERTY_SHOW, type PresentationDocument, type PropertyShow } from "../../reuse/presentation";
+import { conditionOf, PROPERTY_SHOW, type Place, type PresentationDocument, type PropertyShow } from "../../reuse/presentation";
 import { edgeScroll } from "../board/layout";
 import { useDrag } from "../drag/useDrag";
 import {
+  columnTitle,
   conditionText,
   editorLines,
-  editorLists,
+  placeKey,
   sameSpot,
   sectionDetails,
   sectionTitle,
   spotAt,
+  tabTitle,
+  type Extent,
   type Line,
   type Moved,
   type Names,
-  type Place,
   type Spot,
 } from "./editor";
 
@@ -33,31 +35,37 @@ export type ListActions = {
 type RowActions = Omit<ListActions, "drop"> & {
   lift(entry: Moved, name: string, event: GestureResponderEvent): void;
   release(): void;
-  place(key: string, place: Place): void;
+  place(key: string, extent: Extent): void;
 };
 type Mark = "before" | "after" | "into";
 type Lifted = Moved & { name: string };
 
 /** Where the line stands that says where something lands. */
-function markOf(lines: readonly Line[], moved: Moved, { section, before }: Spot): { key: string; mark: Mark } {
-  if (moved.kind === "section") return before === null ? { key: "add", mark: "before" } : { key: "section:" + before, mark: "before" };
-  if (section === null) return { key: "more", mark: "into" };
+function markOf(lines: readonly Line[], spot: Spot): { key: string; mark: Mark } {
+  const { before } = spot;
+  if (spot.kind === "tab") return before === null ? { key: "addTab", mark: "before" } : { key: "tab:" + before, mark: "before" };
+  if (spot.kind === "section") return before === null ? { key: "add:" + placeKey(spot.place), mark: "before" } : { key: "section:" + before, mark: "before" };
+  if (spot.section === null) return { key: "more", mark: "into" };
   if (before !== null) return { key: "property:" + before, mark: "before" };
-  const last = lines.findLast((line) => (line.kind === "property" || line.kind === "empty") && line.section?.id === section)!;
+  const last = lines.findLast((line) => (line.kind === "property" || line.kind === "empty") && line.section?.id === spot.section)!;
   return { key: last.key, mark: last.kind === "empty" ? "into" : "after" };
 }
 
 /**
- * The sections and their properties from top to bottom, with "More" as the last. Everything is one list, so that a property
- * can be dragged out of one section into another; the list scrolls while something is held near its end.
+ * The tabs of the page with their two columns, the sections in them and their properties from top to bottom, with "More" as the
+ * last. Everything is one list, so that a property can be dragged out of one section into another, and a section onto another
+ * tab; the list scrolls while something is held near its end.
  */
 export function ArrangeList({
   document,
   names,
   actions,
   onDragging,
+  fixed,
   header,
   add,
+  addTab,
+  more,
   footer,
 }: {
   document: PresentationDocument;
@@ -65,20 +73,25 @@ export function ArrangeList({
   actions: ListActions;
   /** Something was lifted, or let go. */
   onDragging(dragging: boolean): void;
+  /** Whether a section can't be moved or opened here. */
+  fixed(sectionId: string): boolean;
   header: ReactNode;
-  /** Under the sections, before "More". */
-  add: ReactNode;
+  /** Under the sections of a column. */
+  add(place: Place): ReactNode;
+  /** Under the tabs, before "More". */
+  addTab: ReactNode;
+  /** What is said of "More". */
+  more: string;
   footer: ReactNode;
 }) {
   const { t, scheme } = useAccountPresentation();
-  const lists = editorLists(document, names.properties);
-  const lines = editorLines(lists);
-  const places = useRef(new Map<string, Place>());
+  const lines = editorLines(document, names.properties);
+  const extents = useRef(new Map<string, Extent>());
   const scroller = useRef<ComponentRef<typeof ScrollView>>(null);
   const size = useRef({ width: 0, height: 0, content: 0 });
   const offset = useRef(0);
   const { drag, over, lift, release, ghost, handlers } = useDrag<Lifted, Spot>({
-    spotAt: (_x, y) => spotAt(lines, places.current, dragged.current ?? "property", y + offset.current),
+    spotAt: (_x, y) => dragged.current && spotAt(lines, extents.current, dragged.current, y + offset.current),
     sameSpot,
     drop: ({ kind, id }, spot) => actions.drop({ kind, id }, spot),
     frame: (_x, y) => {
@@ -90,7 +103,7 @@ export function ArrangeList({
       return true;
     },
   });
-  const dragged = useRef<Moved["kind"]>(undefined);
+  const dragged = useRef<Moved>(undefined);
   const dragging = !!drag;
   useLayoutEffect(() => {
     if (!dragging) return;
@@ -108,17 +121,17 @@ export function ArrangeList({
     step: (entry, by) => latest.current.actions.step(entry, by),
     show: (id, show) => latest.current.actions.show(id, show),
     lift: (entry, name, event) => {
-      dragged.current = entry.kind;
+      dragged.current = entry;
       latest.current.lift({ ...entry, name }, event, size.current.width);
     },
     release: () => void latest.current.release(),
-    place: (key, place) => places.current.set(key, place),
+    place: (key, extent) => extents.current.set(key, extent),
   }));
   useLayoutEffect(() => {
     const keys = new Set(lines.map(({ key }) => key));
-    for (const key of places.current.keys()) if (!keys.has(key)) places.current.delete(key);
+    for (const key of extents.current.keys()) if (!keys.has(key)) extents.current.delete(key);
   });
-  const mark = drag && over ? markOf(lines, drag, over) : undefined;
+  const mark = drag && over ? markOf(lines, over) : undefined;
   const marked = (key: string) => (mark?.key === key ? mark.mark : undefined);
   const byId = new Map(names.properties.map((property) => [property.id, property]));
 
@@ -145,10 +158,32 @@ export function ArrangeList({
       >
         {header}
         {lines.map((line) => {
-          if (line.kind === "add")
+          if (line.kind === "tab")
+            return (
+              <Row
+                key={line.key}
+                line={line.key}
+                kind="tab"
+                id={line.id}
+                name={tabTitle(document, line.id, t)}
+                details=""
+                mark={marked(line.key)}
+                lifted={drag?.id === line.id}
+                actions={rows}
+              />
+            );
+          if (line.kind === "column")
+            return (
+              <Frame key={line.key} id={line.key} place={rows.place}>
+                <Text accessibilityRole="header" style={[own.column, { color: colors.labelSecondary[scheme] }]}>
+                  {columnTitle(line.place.column, t)}
+                </Text>
+              </Frame>
+            );
+          if (line.kind === "add" || line.kind === "addTab")
             return (
               <Frame key={line.key} id={line.key} place={rows.place} mark={marked(line.key)}>
-                {add}
+                {line.kind === "add" ? add(line.place) : addTab}
               </Frame>
             );
           if (line.kind === "more")
@@ -157,7 +192,7 @@ export function ArrangeList({
                 <Text accessibilityRole="header" style={[own.title, own.moreTitle, { color: colors.labelPrimary[scheme] }]}>
                   {t("arrange.more")}
                 </Text>
-                <Text style={{ color: colors.labelSecondary[scheme] }}>{t("arrange.moreHelp")}</Text>
+                <Text style={{ color: colors.labelSecondary[scheme] }}>{more}</Text>
               </Frame>
             );
           if (line.kind === "empty")
@@ -174,8 +209,9 @@ export function ArrangeList({
                 line={line.key}
                 kind="section"
                 id={id}
-                name={sectionTitle(line.section, t)}
-                details={sectionDetails(document, line.section, names, t)}
+                name={sectionTitle(line.section, t, names.databases)}
+                details={sectionDetails(line.section, names, t, fixed(id))}
+                fixed={fixed(id)}
                 mark={marked(line.key)}
                 lifted={drag?.id === id}
                 actions={rows}
@@ -209,7 +245,7 @@ export function ArrangeList({
           ]}
         >
           <NativeShellSymbol name="line.3.horizontal" color={colors.labelSecondary[scheme]} style={own.symbol} />
-          <Text numberOfLines={1} style={[own.ghostName, drag.kind === "section" && own.title, { color: colors.labelPrimary[scheme] }]}>
+          <Text numberOfLines={1} style={[own.ghostName, drag.kind !== "property" && own.title, { color: colors.labelPrimary[scheme] }]}>
             {drag.name}
           </Text>
         </Animated.View>
@@ -243,87 +279,108 @@ type RowProps = {
   details: string;
   /** Of a property in a section. Under "More" there is nothing to choose. */
   show?: PropertyShow;
+  /** It only says what stands there. */
+  fixed?: boolean;
   mark?: Mark;
   lifted: boolean;
   actions: RowActions;
 };
 
-const Row = memo(function Row({ line, kind, id, name, details, show, mark, lifted, actions }: RowProps) {
+const Row = memo(function Row({ line, kind, id, name, details, show, fixed, mark, lifted, actions }: RowProps) {
   const { t, scheme } = useAccountPresentation();
   const { fontScale } = useWindowDimensions();
   const [focused, setFocused] = useState(false);
   const entry = { kind, id };
-  const section = kind === "section";
+  const heading = kind !== "property";
   const moves = [
     { name: "up", label: t("arrange.moveUp"), run: () => actions.step(entry, -1) },
     { name: "down", label: t("arrange.moveDown"), run: () => actions.step(entry, 1) },
-    { name: "to", label: t("page.moveTo"), run: () => actions.choose(entry) },
+    ...(kind === "tab" ? [] : [{ name: "to", label: t("page.moveTo"), run: () => actions.choose(entry) }]),
   ];
+  const spoken = [heading && t(kind === "tab" ? "arrange.tab" : "arrange.section"), name, details].filter(Boolean).join(", ");
+  const texts = (
+    <View pointerEvents="none" style={own.texts}>
+      <Text style={[heading && own.title, kind === "tab" && own.tabName, { color: colors.labelPrimary[scheme] }]}>{name}</Text>
+      {!!details && <Text style={[own.details, { color: colors.labelSecondary[scheme] }]}>{details}</Text>}
+    </View>
+  );
   const lift = (event: GestureResponderEvent) => actions.lift(entry, name, event);
   const stacked = fontScale >= typeScale.accessibility;
   return (
     <View
       onLayout={({ nativeEvent }) => actions.place(line, nativeEvent.layout)}
-      style={[own.row, section ? own.section : { borderColor: colors.separator[scheme], borderBottomWidth: StyleSheet.hairlineWidth }, lifted && own.lifted]}
+      style={[
+        own.row,
+        heading ? own.section : { borderColor: colors.separator[scheme], borderBottomWidth: StyleSheet.hairlineWidth },
+        kind === "tab" && [own.tab, { borderColor: colors.separatorStrong[scheme] }],
+        lifted && own.lifted,
+      ]}
     >
       <DropLine mark={mark} />
-      {/* VoiceOver moves with the actions of the name beside it. */}
-      <Pressable
-        accessible={false}
-        accessibilityElementsHidden
-        testID={"handle:" + id}
-        onPress={() => actions.choose(entry)}
-        onLongPress={lift}
-        delayLongPress={150}
-        onPressOut={actions.release}
-        style={own.handle}
-      >
-        {/* The touch is the whole handle's, so that what is held stays where the finger took it. */}
-        <View pointerEvents="none">
-          <NativeShellSymbol name="line.3.horizontal" color={colors.labelTertiary[scheme]} style={own.symbol} />
+      {fixed ? (
+        <View accessible accessibilityLabel={spoken} testID={"fixed:" + id} style={own.fixed}>
+          {texts}
         </View>
-      </Pressable>
-      <View style={[own.main, stacked && own.stacked]}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={[section && t("arrange.section"), name, details].filter(Boolean).join(", ")}
-          accessibilityHint={t("arrange.settings", { name })}
-          accessibilityActions={moves.map(({ name, label }) => ({ name, label }))}
-          onAccessibilityAction={({ nativeEvent }) => moves.find(({ name }) => name === nativeEvent.actionName)?.run()}
-          focusable
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
-          onPress={() => actions.open(entry)}
-          onLongPress={lift}
-          delayLongPress={350}
-          onPressOut={actions.release}
-          style={({ pressed }) => [
-            own.name,
-            { borderColor: focused ? colors.focusRing[scheme] : "transparent" },
-            pressed && { backgroundColor: colors.fillPressed[scheme] },
-          ]}
-        >
-          <View pointerEvents="none" style={own.texts}>
-            <Text style={[section && own.title, { color: colors.labelPrimary[scheme] }]}>{name}</Text>
-            {!!details && <Text style={[own.details, { color: colors.labelSecondary[scheme] }]}>{details}</Text>}
+      ) : (
+        <>
+          {/* VoiceOver moves with the actions of the name beside it. */}
+          <Pressable
+            accessible={false}
+            accessibilityElementsHidden
+            testID={"handle:" + id}
+            onPress={() => actions.choose(entry)}
+            onLongPress={lift}
+            delayLongPress={150}
+            onPressOut={actions.release}
+            style={own.handle}
+          >
+            {/* The touch is the whole handle's, so that what is held stays where the finger took it. */}
+            <View pointerEvents="none">
+              <NativeShellSymbol name="line.3.horizontal" color={colors.labelTertiary[scheme]} style={own.symbol} />
+            </View>
+          </Pressable>
+          <View style={[own.main, stacked && own.stacked]}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={spoken}
+              accessibilityHint={t("arrange.settings", { name })}
+              accessibilityActions={moves.map(({ name, label }) => ({ name, label }))}
+              onAccessibilityAction={({ nativeEvent }) => moves.find(({ name }) => name === nativeEvent.actionName)?.run()}
+              focusable
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
+              onPress={() => actions.open(entry)}
+              onLongPress={lift}
+              delayLongPress={350}
+              onPressOut={actions.release}
+              style={({ pressed }) => [
+                own.name,
+                { borderColor: focused ? colors.focusRing[scheme] : "transparent" },
+                pressed && { backgroundColor: colors.fillPressed[scheme] },
+              ]}
+            >
+              {texts}
+              <NativeShellSymbol name="chevron.right" color={colors.labelTertiary[scheme]} style={own.chevron} />
+            </Pressable>
+            {show && (
+              <NativeMenuButton
+                label={t("arrange.showProperty", { name }) + ", " + t(`arrange.${show}`)}
+                title={t(`arrange.${show}`)}
+                symbol="chevron.down"
+                color={colors.tint[scheme]}
+                style={{ width: Math.round(128 * Math.min(fontScale, 2)), minHeight: hitTarget.min }}
+                menu={JSON.stringify(
+                  PROPERTY_SHOW.map((value) => ({ id: value, title: t(`arrange.${value}`), symbol: value === show ? "checkmark" : undefined })),
+                )}
+                onMenuAction={({ nativeEvent }) => {
+                  const value = PROPERTY_SHOW.find((value) => value === nativeEvent.id);
+                  if (value) actions.show(id, value);
+                }}
+              />
+            )}
           </View>
-          <NativeShellSymbol name="chevron.right" color={colors.labelTertiary[scheme]} style={own.chevron} />
-        </Pressable>
-        {show && (
-          <NativeMenuButton
-            label={t("arrange.showProperty", { name }) + ", " + t(`arrange.${show}`)}
-            title={t(`arrange.${show}`)}
-            symbol="chevron.down"
-            color={colors.tint[scheme]}
-            style={{ width: Math.round(128 * Math.min(fontScale, 2)), minHeight: hitTarget.min }}
-            menu={JSON.stringify(PROPERTY_SHOW.map((value) => ({ id: value, title: t(`arrange.${value}`), symbol: value === show ? "checkmark" : undefined })))}
-            onMenuAction={({ nativeEvent }) => {
-              const value = PROPERTY_SHOW.find((value) => value === nativeEvent.id);
-              if (value) actions.show(id, value);
-            }}
-          />
-        )}
-      </View>
+        </>
+      )}
     </View>
   );
 });
@@ -334,6 +391,10 @@ const own = StyleSheet.create({
   frame: { paddingVertical: space[2], borderRadius: radius.row },
   row: { flexDirection: "row", alignItems: "center", minHeight: hitTarget.min },
   section: { marginTop: space[3] },
+  tab: { marginTop: space[6], borderTopWidth: StyleSheet.hairlineWidth },
+  tabName: { fontSize: 20 },
+  column: { fontSize: 13, paddingTop: space[2] },
+  fixed: { flex: 1, minWidth: 0, minHeight: hitTarget.min, justifyContent: "center", paddingLeft: hitTarget.min },
   lifted: { opacity: 0.4 },
   handle: { width: hitTarget.min, minHeight: hitTarget.min, alignItems: "center", justifyContent: "center" },
   symbol: { width: 18, height: 18 },

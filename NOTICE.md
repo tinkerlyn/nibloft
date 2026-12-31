@@ -269,3 +269,5 @@ Newest last. Keep this list up to date with each significant change.
   text and public properties. Printing an item puts all its tabs on paper with whole values, without activity, files and buttons.
 - 2026-12-30: in the iPad app, the page of a database's row has the section with its files too, also without a connection: they can be
   added from Photos, the camera, the Files app or by dragging, looked at, renamed and deleted, and are sent later.
+- 2026-12-30: "Customise page" in the iPad app changes all that the web's does, also without a connection: the tabs with their
+  columns, the header with its pinned properties, layouts for the rows with certain values, and sections with views. Sections of plugins, which the iPad can't show yet, stay.

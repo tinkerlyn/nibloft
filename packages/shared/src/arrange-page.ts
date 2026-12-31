@@ -26,14 +26,11 @@ import { canControl, conditionOf } from "./show-when.js";
 
 /**
  * The steps of the editor "Customise page", on the presentation document: each gives a new document and changes nothing else in it,
- * so what this editor doesn't show (other layouts, tabs, kinds of sections, columns deleted since) is saved as it was.
+ * so what this editor doesn't show (kinds of sections of a later version, columns deleted since) is saved as it was.
  *
  * The steps arrange one layout: the one without a condition. For another one, `inLayout` gives them a document in which it is that.
- * For the web and the iPad (C6.3). Ids of new things are the caller's to make.
- *
- * The web's editor shows the tabs of the page with their two columns, and names a place in its steps (`Place`). The iPad's shows
- * the sections with properties as one list, over all tabs and columns, and names none: then a section stays in the column it is in as
- * long as its new place touches that, and all others stay where they are.
+ * For the web and the iPad. Ids of new things are the caller's to make. Both editors show the tabs of the page with their two
+ * columns, and name a place in their steps (`Place`).
  */
 
 type Column = { id: string; type: string };
@@ -43,22 +40,21 @@ export const PAGE_COLUMNS = ["main", "side"] as const satisfies readonly PageCol
 /** A column of one of the page's tabs. */
 export type Place = { tab: string; column: PageColumn };
 
-/** The kinds of sections of which a page has one, or none, that the web's editor lists beside those with properties. One more is added here and in `LayoutSlots`. */
+/** The kinds of sections of which a page has one, or none, that the editor lists beside those with properties. One more is added here and in `LayoutSlots`. */
 export const SINGLE_KINDS = ["text", "links", "comments", "files", "backlinks", "activity"] as const;
 export type SingleKind = (typeof SINGLE_KINDS)[number];
-export type EditedSection = PropertiesSection | (Exclude<KnownSection, { kind: "properties" | "view" | "plugin" }> & { kind: SingleKind });
-/** Whether the editor lists a section. Others stay where they are, and go along with their tab. */
-export const isEdited = (section: PresentationSection): section is EditedSection =>
-  isPropertiesSection(section) || (SINGLE_KINDS as readonly string[]).includes(section.kind);
+type SingleSection = Exclude<KnownSection, { kind: "properties" | "view" | "plugin" }> & { kind: SingleKind };
 
 export type { ViewSection };
 export type PluginSection = Extract<KnownSection, { kind: "plugin" }>;
-/** What the web's editor lists: beside those above, views and what plugins show. A page can have several of each. */
-export type ListedSection = EditedSection | ViewSection | PluginSection;
-export const isListed = (section: PresentationSection): section is ListedSection => isEdited(section) || section.kind === "view" || section.kind === "plugin";
+/** What the editor lists. A page can have several views, and several sections of plugins. */
+export type ListedSection = PropertiesSection | SingleSection | ViewSection | PluginSection;
+/** Whether the editor lists a section. Others stay where they are, and go along with their tab. */
+export const isListed = (section: PresentationSection): section is ListedSection =>
+  isPropertiesSection(section) || section.kind === "view" || section.kind === "plugin" || (SINGLE_KINDS as readonly string[]).includes(section.kind);
 
 const newSection = (id: string, title = ""): PropertiesSection => ({ id, kind: "properties", title, folded: false, items: [] });
-const newSingle = (id: string, kind: SingleKind): EditedSection => ({ id, kind, title: "", folded: false });
+const newSingle = (id: string, kind: SingleKind): SingleSection => ({ id, kind, title: "", folded: false });
 /** The standard page: everything on it is named, so that what is missing later was taken away. */
 const newLayout = (ids: () => string, section?: PropertiesSection): PresentationLayout => ({
   id: ids(),
@@ -71,14 +67,10 @@ export const arrangedSections = (document: PresentationDocument): PropertiesSect
   const layout = arrangedLayout(document);
   return layout ? layoutSections(layout).filter(isPropertiesSection) : [];
 };
-/** Those in one of the page's columns, over all tabs. */
-export const sectionsIn = (document: PresentationDocument, column: PageColumn): PropertiesSection[] =>
-  arrangedTabs(document).flatMap((tab) => tab[column].filter(isPropertiesSection));
 export const arrangedTabs = (document: PresentationDocument): LayoutTab[] => arrangedLayout(document)?.tabs ?? [];
 const allAt = (document: PresentationDocument, { tab, column }: Place): PresentationSection[] =>
   arrangedTabs(document).find(({ id }) => id === tab)?.[column] ?? [];
-export const sectionsAt = (document: PresentationDocument, place: Place): EditedSection[] => allAt(document, place).filter(isEdited);
-/** What the web's editor lists in a place. */
+/** What the editor lists in a place. */
 export const listedAt = (document: PresentationDocument, place: Place): ListedSection[] => allAt(document, place).filter(isListed);
 /** Where a section stands. */
 export function placeOf(document: PresentationDocument, id: string): Place | undefined {
@@ -230,41 +222,6 @@ export function placeSection(document: PresentationDocument, id: string, place: 
   return withLists(document, replaced(left, to, inserted(left[to]!, at < 0 ? left[to]!.length : at, moved)));
 }
 
-/** Before the section `before`, or last, in the list of all sections with properties. */
-export function moveSection(document: PresentationDocument, id: string, before: string | null): PresentationDocument {
-  const layout = arrangedLayout(document);
-  const lists = layout ? listsOf(layout) : [];
-  const from = lists.findIndex((list) => list.some((section) => isPropertiesSection(section) && section.id === id));
-  if (from < 0 || id === before) return document;
-  const all = lists.flatMap((list, at) => list.filter(isPropertiesSection).map((section) => ({ section, at })));
-  const moved = all.find(({ section }) => section.id === id)!.section;
-  const others = all.filter(({ section }) => section !== moved);
-  const found = others.findIndex(({ section }) => section.id === before);
-  const next = found < 0 ? others.length : found;
-  const beside = [others[next], others[next - 1]].flatMap((entry) => (entry ? [entry.at] : []));
-  const to = beside.includes(from) ? from : (beside[0] ?? from);
-
-  const order = others.flatMap(({ section, at }) => (at === to ? [section] : []));
-  const place = order.findIndex((section) => section.id === before);
-  order.splice(place < 0 ? order.length : place, 0, moved);
-  // Sections of other kinds keep their places among them.
-  if (to === from) {
-    const queue = [...order];
-    return withLists(
-      document,
-      replaced(
-        lists,
-        to,
-        lists[to]!.map((section) => (isPropertiesSection(section) ? queue.shift()! : section)),
-      ),
-    );
-  }
-  const at = lists[to]!.findIndex((section) => section.id === before);
-  const target = at < 0 ? appended(lists[to]!, moved) : inserted(lists[to]!, at, moved);
-  const source = lists[from]!.filter((section) => section !== moved);
-  return withLists(document, replaced(replaced(lists, from, source), to, target));
-}
-
 const withTabs = (document: PresentationDocument, tabs: LayoutTab[]): PresentationDocument => ({
   ...document,
   layouts: document.layouts.map((layout) => (layout.when ? layout : { ...layout, tabs })),
@@ -371,15 +328,8 @@ export function moveProperty(document: PresentationDocument, propertyId: string,
 /** Whether there is a place one step up (-1) or down (1). */
 export type Step = -1 | 1;
 
-export function stepSection(document: PresentationDocument, id: string, step: Step): PresentationDocument {
-  const ids = arrangedSections(document).map((section) => section.id);
-  const to = ids.indexOf(id) + step;
-  if (!ids.includes(id) || to < 0 || to >= ids.length) return document;
-  return moveSection(document, id, step < 0 ? ids[to]! : (ids[to + 1] ?? null));
-}
-
 /**
- * One place up or down where the editor shows places: from the end of the main column to the start of the side one, and on to the next
+ * One place up or down for a section: from the end of the main column to the start of the side one, and on to the next
  * tab. `listed`: which sections the editor shows, so that no step is one that nobody sees.
  */
 export function stepInPlaces(
