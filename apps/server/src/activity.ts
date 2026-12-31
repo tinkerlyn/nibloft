@@ -24,7 +24,7 @@ import { HttpError, notFound } from "./http.js";
 import { itemMarks } from "./item-links.js";
 import { narrowedToRow } from "./narrowing.js";
 import { entranceOf, getPageRole, historyStart, historyStarts, mayNameTokens, pageReader, requirePageRole } from "./permissions.js";
-import { readRecordedLine } from "./row-change-log.js";
+import { deletedComment, readRecordedLine } from "./row-change-log.js";
 import { isLongText, kindNumber, operationText } from "./row-changes.js";
 import { avatarUrl } from "./users.js";
 
@@ -87,7 +87,7 @@ export async function listActivity(db: DbLike, userId: string, rowId: string, as
   let { reader } = opened;
   if (template) return { entries: [], next: null, unrecorded: false };
 
-  const lines = filter === "comments" ? [] : linesOf(db, rowId, start);
+  const lines = linesOf(db, rowId, start).filter(({ kind }) => filter === "all" || (kind === kindNumber("comment.deleted")) === (filter === "comments"));
   const texts = filter === "comments" ? [] : textEdits(versionsOf(db, userId, rowId), start);
   const comments = filter === "changes" ? [] : commentsOf(db, userId, rowId);
   // Of the same moment: what was done to the row first, then the newer line.
@@ -289,16 +289,20 @@ function changeReader(db: DbLike, { userId, rowId, databaseId, role, start, plug
       .flatMap((line) => {
         if (entrance && line.at === start && line.id < entrance.line) return [];
         const change = readRecordedLine(line);
-        return change ? [{ line, change, cells: cellsOf(change) }] : [];
+        if (!change) return [];
+        const comment = deletedComment(change);
+        // Of a comment they weren't given, they aren't told that it was there.
+        if (comment && comment.at < start && comment.author !== userId) return [];
+        return [{ line, change, comment, cells: comment ? [] : cellsOf(change) }];
       });
     const rows = relatedRows(
       db,
       userId,
       lines.flatMap(({ cells }) => cells.flatMap(({ column, cell }) => (relatedTo(column, cell) === undefined ? [] : [cell[0], cell[1]]))),
     );
-    learn(lines.flatMap(({ change, cells }) => [change.actorId, ...cells.flatMap(({ column, cell }) => peopleIn(column, cell))]));
+    learn(lines.flatMap(({ change, comment, cells }) => [change.actorId, ...(comment ? [comment.author] : []), ...cells.flatMap(({ column, cell }) => peopleIn(column, cell))]));
 
-    return lines.flatMap(({ line, change, cells }) => {
+    return lines.flatMap(({ line, change, comment, cells }) => {
       const told = cells.flatMap(({ id, column, cell }): ActivityCell[] => {
         const what = readCell({ column, stored: stored.get(id), cell, at: line.at, whole, canRead, rows, person });
         if (!what) return [];
@@ -316,6 +320,7 @@ function changeReader(db: DbLike, { userId, rowId, databaseId, role, start, plug
           },
         ];
       });
+      if (comment) told.push(whoseComment(person(comment.author)?.name ?? null));
       if (!told.length && change.kind === "row.changed") return [];
       // Columns in the database's order, deleted ones last.
       const order = [...stored.keys()];
@@ -339,6 +344,14 @@ function changeReader(db: DbLike, { userId, rowId, databaseId, role, start, plug
     });
   };
 }
+
+/** Whose comment was deleted, as a cell with that person taken out: every app draws the people in those. */
+const whoseComment = (name: string | null): ActivityCell => ({
+  propertyId: null,
+  name: "",
+  type: null,
+  change: { type: "list", removed: [{ type: "person", name }], added: [], moreRemoved: 0, moreAdded: 0 },
+});
 
 /** The names of what carried changes out, for those this reader could look up themselves. A token's is told as in the versions of the page. */
 function executorNames(db: DbLike, { userId, rowId, pluginName }: Pick<For, "userId" | "rowId" | "pluginName">, sent: ReadonlyMap<string, DatabaseProperty>) {

@@ -55,6 +55,43 @@ it("answers alike when somebody deletes their last comment in a thread, whether 
   expect([first.statusCode, first.body]).toEqual([second.statusCode, second.body]);
 });
 
+it("lets somebody with full access to a project delete comments on it, not on its items, and says nothing of those they aren't given", async () => {
+  const { client, page, share, unshare } = tracker;
+  const id = await make("Answered by others");
+  const old = await say("O", id, "HIDDEN question");
+  const gone = await say("O", id, "HIDDEN and deleted");
+  await move(id, page.a);
+  const answer = ok(await client.O.post(`/api/comments/threads/${old.id}/replies`, { body: "Since then" })).thread.comments[1].id as string;
+  const [first, second] = [(await say("O", page.a, "On the project")).comments[0]!.id, (await say("O", page.a, "Again")).comments[0]!.id];
+  unshare("G", page.a);
+  share("G", page.a, "editor");
+  expect((await client.G.delete(`/api/comments/${first}`)).statusCode).toBe(403);
+  unshare("G", page.a);
+  share("G", page.a, "full");
+  for (const comment of [first, second]) expect(ok(await client.G.delete(`/api/comments/${comment}`))).toEqual({ thread: null });
+  // Of the items a project gives an editor's rights at most, whatever it gives of itself.
+  expect((await client.G.delete(`/api/comments/${answer}`)).statusCode).toBe(403);
+  // Written before the item came: answered like one that never was.
+  const missing = await client.G.delete("/api/comments/nothing");
+  const hidden = await client.G.delete(`/api/comments/${old.comments[0]!.id}`);
+  expect([hidden.statusCode, hidden.body]).toEqual([404, missing.body]);
+
+  // Nor are they told that a comment is gone which they weren't given, though it is deleted while they read the item.
+  unshare("T", page.items);
+  share("T", page.items, "full");
+  for (const comment of [gone.comments[0]!.id, answer]) ok(await client.T.delete(`/api/comments/${comment}`));
+  const deleted = async (account: Account) =>
+    (ok(await client[account].get(`/api/pages/${id}/activity?filter=comments`)).entries as Json[]).filter(({ kind }) => kind === "comment.deleted").length;
+  expect([await deleted("G"), await deleted("O")]).toEqual([1, 2]);
+  for (const [account, on, role] of [
+    ["G", page.a, "commenter"],
+    ["T", page.items, "viewer"],
+  ] as const) {
+    unshare(account, on);
+    share(account, on, role);
+  }
+});
+
 it("doesn't tell a device that an older thread was resolved and opened again before", async () => {
   const { client, page } = tracker;
   const clocks: string[][] = [];

@@ -533,6 +533,7 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
                     inline
                     pageId={page.id}
                     canComment={canComment}
+                    canDeleteAll={page.role === "full"}
                     active={activeThread}
                     onActive={pickThread}
                     onPassage={showPassage}
@@ -718,6 +719,7 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
           closeRef={closeComments}
           pageId={page.id}
           canComment={canComment}
+          canDeleteAll={page.role === "full"}
           active={activeThread}
           onActive={(id) => {
             // A passage is in the text. A comment on the whole page has none.

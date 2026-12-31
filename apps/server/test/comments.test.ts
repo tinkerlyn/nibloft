@@ -68,7 +68,7 @@ describe("comments", () => {
     expect((await outsider.post(`/api/comments/threads/${thread.id}/replies`, { body: "?" })).statusCode).toBe(404);
   });
 
-  it("lets only the author change or delete a comment; the last one takes its thread", async () => {
+  it("lets only the author change a comment, and the author or somebody with full access delete it; the last one takes its thread", async () => {
     const thread = (await boris.post(`/api/pages/${page}/comments`, { body: "Premier" })).json().thread;
     const reply = (await alice.post(`/api/comments/threads/${thread.id}/replies`, { body: "Second" })).json().thread.comments[1];
     expect((await boris.patch(`/api/comments/${reply.id}`, { body: "Changé" })).statusCode).toBe(403);
@@ -76,10 +76,37 @@ describe("comments", () => {
     expect(edited).toMatchObject({ body: "Second, corrigé" });
     expect(edited.editedAt).not.toBeNull();
 
-    expect((await boris.delete(`/api/comments/${reply.id}`)).statusCode).toBe(403);
-    expect((await boris.delete(`/api/comments/${thread.comments[0].id}`)).json().thread.comments).toHaveLength(1);
+    // An editor of the page isn't enough, nor a reader; and for somebody without the page there is no such comment.
+    const outsider = await inviteUser(app, boris, { name: "Zoé", email: "zoe@example.com", password: "zoe-password" });
+    const missing = await outsider.delete("/api/comments/nothing");
+    const [first] = thread.comments;
+    for (const role of ["viewer", "commenter", "editor"]) {
+      await boris.put(`/api/pages/${page}/shares`, { userId: eveId, role });
+      for (const { id } of [first, reply]) expect((await eve.delete(`/api/comments/${id}`)).statusCode, role).toBe(403);
+    }
+    const hidden = await outsider.delete(`/api/comments/${first.id}`);
+    expect([hidden.statusCode, hidden.body]).toEqual([404, missing.body]);
+    expect((await threads(boris))[0].comments).toHaveLength(2);
+
+    await boris.put(`/api/pages/${page}/shares`, { userId: eveId, role: "full" });
+    expect((await eve.patch(`/api/comments/${reply.id}`, { body: "Changé" })).statusCode).toBe(403);
+    expect((await eve.delete(`/api/comments/${first.id}`)).json().thread.comments).toHaveLength(1);
     expect((await alice.delete(`/api/comments/${reply.id}`)).json().thread).toBeNull();
     expect(await threads(boris)).toEqual([]);
+  });
+
+  it("deletes the comment of somebody else with its files and reactions", async () => {
+    const mark = "----file";
+    const payload = `--${mark}\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\nContent-Type: text/plain\r\n\r\nText\r\n--${mark}--\r\n`;
+    const uploaded = await alice.request("POST", `/api/pages/${page}/comments/files`, payload, { "content-type": `multipart/form-data; boundary=${mark}` });
+    const { file } = uploaded.json();
+    const { thread } = (await alice.post(`/api/pages/${page}/comments`, { body: "Avec un fichier", files: [file.id] })).json();
+    expect((await boris.request("PUT", `/api/comments/${thread.comments[0].id}/reactions/heart`, {})).statusCode).toBe(200);
+    expect((await boris.get(`/api/comments/files/${file.id}`)).statusCode).toBe(200);
+    expect((await boris.delete(`/api/comments/${thread.comments[0].id}`)).json()).toEqual({ thread: null });
+    expect((await boris.get(`/api/comments/files/${file.id}`)).statusCode).toBe(404);
+    for (const table of ["comments", "comment_threads", "comment_attachments", "comment_reactions"])
+      expect(app.db.$client.prepare(`SELECT count(*) FROM ${table}`).pluck().get(), table).toBe(0);
   });
 
   it("tells the people mentioned and the thread's participants, in their language", async () => {

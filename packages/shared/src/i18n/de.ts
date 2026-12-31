@@ -2482,6 +2482,7 @@ export const de: Catalogue = {
   "itemActivity.changedAlone": "Dieses Element wurde geändert",
   "itemActivity.changedCells": { one: "{who} hat {count} Eigenschaft geändert", other: "{who} hat {count} Eigenschaften geändert" },
   "itemActivity.checked": "angehakt",
+  "itemActivity.commentDeleted": "{who} hat einen Kommentar von {removed} gelöscht",
   "itemActivity.commented": "{who} hat kommentiert",
   "itemActivity.created": "{who} hat dieses Element erstellt",
   "itemActivity.createdAlone": "Dieses Element wurde erstellt",

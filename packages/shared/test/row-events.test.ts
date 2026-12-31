@@ -47,7 +47,7 @@ test("a line of the record and an event come back from JSON and parsing as they 
 });
 
 test("the stored numbers of kinds and sources stay what they are", () => {
-  assert.deepEqual(ROW_CHANGE_KINDS, ["row.created", "row.changed", "row.moved", "row.trashed", "row.restored"]);
+  assert.deepEqual(ROW_CHANGE_KINDS, ["row.created", "row.changed", "row.moved", "row.trashed", "row.restored", "comment.deleted"]);
   assert.equal(
     CHANGE_SOURCES.join(" "),
     "unknown web ipad api agent automation button form recurrence import plugin github other_side date_shift column copy repair",

@@ -1691,7 +1691,8 @@ it("keeps comment writes and stored bodies behind live grants and author rights"
       { outcome: "refused", reason: "no_permission" },
     ]);
     expect((await browser.patch(`/api/comments/${id}`, { body: "Forbidden" })).statusCode).toBe(403);
-    expect((await browser.delete(`/api/comments/${id}`)).statusCode).toBe(403);
+    // The owner of the page may delete it in the browser, where that is offered.
+    if (browser === author) expect((await browser.delete(`/api/comments/${id}`)).statusCode).toBe(403);
   }
   const onPage = json(await read(ownerDevice, `/comments/page?id=${pageId}&incarnation=${generation}`));
   expect(onPage.threads.find((thread: MobilePersonalCommentThread) => thread.id === own.payload.id).comments[0].target).toBeNull();
@@ -1871,6 +1872,29 @@ it("keeps browser and device comment rows, mentions and notifications in step", 
   expect(await submit(authorDevice, generation, [edit("comment.delete", { id: replyId })])).toMatchObject([{ outcome: "applied" }]);
   parity();
   expect(rows(devicePage)).toEqual({ comments: [], threads: [], mentions: [], notifications: [] });
+});
+
+it("tells a device of a comment that somebody with full access deleted as of one that its author deleted", async () => {
+  const pageId = await admin.createPage(workspace, "Moderated");
+  const author = await account("Author");
+  await share(pageId, author, "commenter");
+  const device = await signIn(author);
+  const learned: string[] = [];
+  for (const by of [author, admin]) {
+    const { thread } = json(await admin.post(`/api/pages/${pageId}/comments`, { body: "Question" }));
+    const { id } = json(await author.post(`/api/comments/threads/${thread.id}/replies`, { body: "Answer" })).thread.comments[1];
+    const before = await snapshot(device);
+    expect(frame(before.frames, "comment", id)).toBeDefined();
+    json(await by.delete(`/api/comments/${id}`));
+    const after = await follow(device, before);
+    expect(after.frames.some((one) => one.id === id)).toBe(false);
+    // As if the device had asked for everything anew.
+    const names = (frames: MobilePersonalFrame[]) => frames.map((one) => `${one.kind} ${one.id}`).sort();
+    expect(names(after.frames)).toEqual(names((await snapshot(device)).frames));
+    learned.push(`${before.frames.map(({ kind }) => kind).join()} → ${after.frames.map(({ kind }) => kind).join()}`);
+    json(await admin.delete(`/api/comments/${thread.comments[0].id}`));
+  }
+  expect(learned[1]).toBe(learned[0]);
 });
 
 it("expires account reply and timer keys with S06 and preserves the replay cutoff", async () => {

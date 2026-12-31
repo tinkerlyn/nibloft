@@ -1,4 +1,4 @@
-import { CHANGE_SOURCES, ROW_CHANGE_KINDS, type CellChange, type RecordedChange } from "@nibloft/shared/row-events";
+import { CHANGE_SOURCES, ROW_CHANGE_KINDS, type CellChange, type ChangeContext, type RecordedChange } from "@nibloft/shared/row-events";
 import { and, desc, eq, gt, inArray, lt, notInArray, sql } from "drizzle-orm";
 import { DEFAULT_HISTORY_RETENTION_GRACE_DAYS } from "./config.js";
 import type { DbLike } from "./db/index.js";
@@ -6,9 +6,9 @@ import { historyRetentionReviews, pages, rowChanges, rowChangeStarts, unannounce
 import { recordCutoff } from "./history-retention.js";
 import { notFound } from "./http.js";
 import { pageReader, requirePageRole } from "./permissions.js";
-import { cellChange, executorOf, isLongText, kindNumber, operationBytes, operationText } from "./row-changes.js";
+import { cellChange, executorOf, isLongText, kindNumber, operationBytes, operationText, sourceNumber } from "./row-changes.js";
 
-/** Reading the change record of database rows (written by row-changes.ts), and deleting its old lines. */
+/** Reading the change record of database rows (written by row-changes.ts), deleting its old lines, and its lines about comments. */
 
 /** The line an operation wrote for a row. Without an operation: the one of the moment the row was made. */
 export function lineOf(db: DbLike, rowId: string, operationId?: string) {
@@ -51,6 +51,40 @@ export function readRecordedLine(line: typeof rowChanges.$inferSelect): Recorded
     cells,
   };
 }
+
+// --- Comments that somebody else deleted ---
+
+const COMMENT = "comment";
+interface DeletedComment {
+  author: string;
+  /** When it was written: whoever wasn't given it isn't told that it is gone. */
+  at: number;
+}
+
+/** Notes that somebody deletes the comment of another person, without its text. Only a row has an activity list: elsewhere nothing is kept. */
+export function recordDeletedComment(db: DbLike, { operationId, source, depth, causeId, actorId, executor }: ChangeContext, pageId: string, comment: { authorId: string; createdAt: Date }) {
+  const page = db.select({ kind: pages.kind, databaseId: pages.parentId, template: pages.template }).from(pages).where(eq(pages.id, pageId)).get();
+  if (page?.kind !== "row" || !page.databaseId || page.template) return;
+  const deleted: DeletedComment = { author: comment.authorId, at: comment.createdAt.getTime() };
+  db.insert(rowChanges)
+    .values({
+      at: Date.now(),
+      operation: operationBytes(operationId),
+      kind: kindNumber("comment.deleted"),
+      source: sourceNumber(source),
+      depth,
+      cause: causeId,
+      actorId,
+      executor: executor && (executor.id === null ? executor.type : `${executor.type}:${executor.id}`),
+      databaseId: page.databaseId,
+      rowId: pageId,
+      cells: JSON.stringify({ [COMMENT]: [deleted, null] }),
+    })
+    .run();
+}
+
+/** The comment that a line says was deleted. Null: the line says something else. */
+export const deletedComment = ({ kind, cells }: RecordedChange) => (kind === "comment.deleted" ? (cells![COMMENT]![0] as unknown as DeletedComment) : null);
 
 const PAGE = 500;
 

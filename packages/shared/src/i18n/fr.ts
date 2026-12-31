@@ -2483,6 +2483,7 @@ export const fr: Messages = {
   "itemActivity.changedAlone": "Cet élément a été modifié",
   "itemActivity.changedCells": { one: "{who} a modifié {count} propriété", other: "{who} a modifié {count} propriétés" },
   "itemActivity.checked": "coché",
+  "itemActivity.commentDeleted": "{who} a supprimé un commentaire de {removed}",
   "itemActivity.commented": "{who} a commenté",
   "itemActivity.created": "{who} a créé cet élément",
   "itemActivity.createdAlone": "Cet élément a été créé",

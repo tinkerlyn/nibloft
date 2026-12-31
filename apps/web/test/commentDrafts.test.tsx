@@ -1,6 +1,6 @@
 // What is being written in the comments of a page, when the place they stand in goes and comes back: another tab, or another arrangement.
 // And which of them go on paper.
-import type { CommentThread } from "@nibloft/shared";
+import { t, type CommentThread } from "@nibloft/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -38,12 +38,12 @@ beforeEach(() => {
   root = createRoot(shown as unknown as Element);
 });
 afterEach(() => act(() => root.unmount()));
-const draw = (open: boolean) =>
+const draw = (open: boolean, canDeleteAll = false) =>
   act(async () =>
     root.render(
       <QueryClientProvider client={new QueryClient()}>
         <CommentDraftsContext.Provider value={drafts}>
-          {open && <CommentsPanel inline pageId="p" canComment active="t" onActive={() => {}} draft={null} onDraftDone={() => {}} onPassage={() => {}} />}
+          {open && <CommentsPanel inline pageId="p" canComment canDeleteAll={canDeleteAll} active="t" onActive={() => {}} draft={null} onDraftDone={() => {}} onPassage={() => {}} />}
         </CommentDraftsContext.Provider>
       </QueryClientProvider>,
     ),
@@ -86,4 +86,15 @@ it("keeps resolved comments off the paper, also while they are shown", async () 
   listed.threads = [{ ...resolved, id: "t" }];
   await draw(true);
   expect([offPaper("data-comments-section"), offPaper("data-thread")]).toEqual([[true], [true]]);
+});
+
+it("offers to delete the comment of somebody else only with full access to the page", async () => {
+  const menus = () => shown.having("aria-label").filter(({ attributes }) => attributes["aria-label"] === t("comments.options")).length;
+  await draw(true);
+  expect(menus()).toBe(1);
+  listed.threads = [{ ...thread, comments: [{ ...thread.comments[0]!, authorId: "other" }] }];
+  await draw(true);
+  expect(menus()).toBe(0);
+  await draw(true, true);
+  expect(menus()).toBe(1);
 });

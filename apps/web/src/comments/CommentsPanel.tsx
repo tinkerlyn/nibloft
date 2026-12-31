@@ -50,6 +50,7 @@ export const CommentDraftsContext = createContext<CommentDrafts | null>(null);
 export function CommentsPanel({
   pageId,
   canComment,
+  canDeleteAll,
   active,
   onActive,
   draft,
@@ -61,6 +62,8 @@ export function CommentsPanel({
 }: {
   pageId: string;
   canComment: boolean;
+  /** With full access to the page: the comments of others too. */
+  canDeleteAll: boolean;
   active: string | null;
   onActive: (threadId: string | null) => void;
   draft: DraftAnchor | null;
@@ -152,7 +155,7 @@ export function CommentsPanel({
           </div>
         )}
         {list.map((th) => (
-          <Thread key={th.id} thread={th} pageId={pageId} canComment={canComment} active={th.id === active} onActive={onActive} onPassage={onPassage} />
+          <Thread key={th.id} thread={th} pageId={pageId} canComment={canComment} canDeleteAll={canDeleteAll} active={th.id === active} onActive={onActive} onPassage={onPassage} />
         ))}
         {threads.isSuccess && !list.length && !draft && (
           <p className={section ? "text-sm text-neutral-500" : "px-1 py-6 text-center text-sm text-neutral-500"}>{t("comments.empty")}</p>
@@ -185,6 +188,7 @@ function Thread({
   thread,
   pageId,
   canComment,
+  canDeleteAll,
   active,
   onActive,
   onPassage,
@@ -192,6 +196,8 @@ function Thread({
   thread: CommentThread;
   pageId: string;
   canComment: boolean;
+  /** With full access to the page: the comments of others too. */
+  canDeleteAll: boolean;
   active: boolean;
   onActive: (id: string | null) => void;
   onPassage?: (id: string) => void;
@@ -243,7 +249,7 @@ function Thread({
       </div>
       <div className="space-y-3">
         {thread.comments.map((c) => (
-          <Comment key={c.id} comment={c} pageId={pageId} threadId={thread.id} canComment={canComment} />
+          <Comment key={c.id} comment={c} pageId={pageId} threadId={thread.id} canComment={canComment} canDeleteAll={canDeleteAll} />
         ))}
       </div>
       {resolved && <p className="mt-2 text-xs text-neutral-500">{t("comments.resolvedBy", { name: thread.resolvedByName ?? "?" })}</p>}
@@ -270,7 +276,19 @@ const when = (iso: string) => {
     : d.toLocaleDateString(intlLocale(), { day: "numeric", month: "short" });
 };
 
-function Comment({ comment, pageId, threadId, canComment }: { comment: CommentInfo; pageId: string; threadId: string; canComment: boolean }) {
+function Comment({
+  comment,
+  pageId,
+  threadId,
+  canComment,
+  canDeleteAll,
+}: {
+  comment: CommentInfo;
+  pageId: string;
+  threadId: string;
+  canComment: boolean;
+  canDeleteAll: boolean;
+}) {
   const { user } = useSession();
   const update = useThreadUpdate(pageId);
   const [menu, setMenu] = useState<HTMLElement | null>(null);
@@ -290,7 +308,7 @@ function Comment({ comment, pageId, threadId, canComment }: { comment: CommentIn
         {canComment && !editing && (
           <span className="ml-auto flex gap-1">
             <AddReaction comment={comment} pageId={pageId} />
-            {mine && (
+            {(mine || canDeleteAll) && (
               <button
                 data-print-hide
                 onClick={(e) => {
@@ -329,15 +347,17 @@ function Comment({ comment, pageId, threadId, canComment }: { comment: CommentIn
       <Reactions comment={comment} pageId={pageId} canReact={canComment} />
       {menu && (
         <Popover anchor={menu} onClose={() => setMenu(null)} width={180}>
-          <button
-            className="w-full rounded px-2 py-1.5 text-left hover:bg-neutral-100 dark:hover:bg-neutral-800"
-            onClick={() => {
-              setMenu(null);
-              setEditing(true);
-            }}
-          >
-            {t("comments.edit")}
-          </button>
+          {mine && (
+            <button
+              className="w-full rounded px-2 py-1.5 text-left hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              onClick={() => {
+                setMenu(null);
+                setEditing(true);
+              }}
+            >
+              {t("comments.edit")}
+            </button>
+          )}
           <button
             className="w-full rounded px-2 py-1.5 text-left text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
             onClick={() => {

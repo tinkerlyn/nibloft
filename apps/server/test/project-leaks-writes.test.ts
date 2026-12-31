@@ -1120,8 +1120,10 @@ describe(line("Buttons: values in texts, formulas and web requests"), () => {
     expect(new Set(told.map((answer) => JSON.stringify(answer))).size).toBe(1);
     expect(told[0]!.slice(0, 2)).toEqual([400, "unknown_person"]);
     await write("");
-    // Written there by the owner: found, and refused as somebody who can't open the item.
-    expect((await press("E", id, lead("stranger@example.test"))).json().error).toBe("person_unavailable");
+    // Written there by the owner, of somebody who can't open the item: whether there is such an account isn't told.
+    const [stranger, nobody] = [await press("E", id, lead("stranger@example.test")), await press("E", id, lead("nobody@example.test"))];
+    expect([stranger.statusCode, stranger.body]).toEqual([nobody.statusCode, nobody.body]);
+    expect(nobody.json().error).toBe("unknown_person");
     // In a button of their own they wrote the name themselves: it finds nobody they don't know.
     const own = async (value: string) => {
       const step = { type: "add_row", databaseId: page.items, values: { [column.project]: page.a, [column.lead]: value } };

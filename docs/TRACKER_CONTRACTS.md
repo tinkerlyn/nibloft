@@ -906,6 +906,10 @@ first, for the browser, API tokens and, since C6.2, devices (discovery flag `dat
   and one that said "nothing more" would leave out what they may see. After every 1,000 lines others get their answers, and
   the reader's access is asked for anew. 50,000 lines that aren't for a reader take half a
   second to a second, and nobody else waits longer than about 0.1 s.
+- *A comment of somebody else that was deleted* (`comment.deleted`, by who has full access to the page) is a line of the record, with
+  whose it was and when it was written, and never its text. It counts as a comment for the filter, and is told only to who was given
+  the comment. Deleting one's own leaves no line. In the entry its author is a person taken out of a cell without a column, so
+  that every app draws it.
 - *Numbers the server gives* (`unique_id`) are left out for everybody: they'd name the key in the former project.
 - *Who did it.* `person` is responsible, `via` carried it out. The name of an automation goes to editors of its database, that
   of a button to who is sent its column, that of a plugin to everybody. That of a token goes to its owner and to who has the whole of

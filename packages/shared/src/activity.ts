@@ -64,6 +64,7 @@ export interface ActivityChange extends EntryBase {
   source: ChangeSource;
   /** What carried it out. `name` null: it has none, or none for this reader. */
   via: { type: "token" | "automation" | "button" | "recurrence" | "import" | "plugin" | "github"; name: string | null } | null;
+  /** Of a deleted comment one, without a column: its author, removed. */
   cells: ActivityCell[];
 }
 export interface ActivityComment extends EntryBase {
@@ -185,6 +186,7 @@ export function activityLine(entry: ActivityEntry): ActivityLine {
   const { kind, source, cells } = entry;
   const who = whoDid(entry);
   const ways = waysOf(entry);
+  if (kind === "comment.deleted") return { who: who ?? { text: "itemActivity.whoSomeone" }, key: "itemActivity.commentDeleted", cell: cells[0], cells: [], ways };
   if (kind !== "row.changed") {
     const what = HAPPENED[kind];
     if (!who) return { who, key: `itemActivity.${what}Alone`, cells, ways };

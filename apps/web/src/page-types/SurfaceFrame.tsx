@@ -495,6 +495,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
                   inline
                   pageId={page.id}
                   canComment={atLeast(page.role, "commenter")}
+                  canDeleteAll={page.role === "full"}
                   active={activeThread}
                   onActive={setActiveThread}
                   draft={null}
