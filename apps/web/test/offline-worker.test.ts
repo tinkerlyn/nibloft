@@ -206,6 +206,10 @@ describe("the service worker's offline copies", () => {
     },
   );
 
+  it.each(["/api/comments/files/f", "/api/comments/files/f?w=640"])("never keeps %s: nothing would tell that its comment is gone", async (path) => {
+    expect(await worker().request(path)).toBeUndefined();
+  });
+
   it("asks for a part of a file without the browser's copy", async () => {
     const sw = worker();
     sw.fetch.mockResolvedValueOnce(new Response("part", { status: 206 }));

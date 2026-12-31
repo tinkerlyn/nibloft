@@ -3,8 +3,10 @@ import { describe, it } from "node:test";
 import {
   COMMENT_DEPTH,
   commentAsText,
+  commentFileSign,
   commentTextParts,
   commentHref,
+  filesPlacedIn,
   mentionedIn,
   pagesLinkedIn,
   parseComment,
@@ -79,6 +81,34 @@ describe("what the marks mean", () => {
     assert.deepEqual(pagesLinkedIn({ body: both, format: "plain" }), []);
   });
 
+  it("the place of one of the comment's files, whatever words are written for it", () => {
+    const [url, sign] = [`/api/comments/files/${PAGE}`, commentFileSign(PAGE)];
+    const file: CommentInline = { type: "file", fileId: PAGE };
+    assert.equal(sign, `![@](${url})`);
+    reads(sign, p(file));
+    reads(`a ${sign}b\n- **${sign}**`, p(text("a "), file, text("b")), list(null, [p({ ...file, bold: true })]));
+    assert.deepEqual(parseComment(`![Payroll.png](${url})`), [p(file)]);
+    assert.deepEqual(parseComment(`![x](https://notes.test${url})`, { origin: "https://notes.test" }), [p(file)]);
+    const body = `${sign} ${commentFileSign(OTHER)} ${sign} \`${commentFileSign("x")}\``;
+    assert.deepEqual(filesPlacedIn({ body, format: "markdown" }), [PAGE, OTHER]);
+    assert.deepEqual(filesPlacedIn({ body, format: "plain" }), []);
+  });
+
+  it("no picture from anywhere else", () => {
+    const url = `/api/comments/files/${PAGE}`;
+    for (const at of [
+      "https://evil.test/a.png", "//evil.test/a.png", `https://evil.test${url}`, `//evil.test${url}`, "data:image/png;base64,AAAA", "javascript:alert(1)", "/api/attachments/x",
+      `/api/attachments/${PAGE}`, `/api/public/x/attachments/${PAGE}`, `${url}?download`, `${url}/..`, `${url}/`, `/x/..${url}`, `${url}#a`, "/api/comments/files/x", "/api/comments/files/",
+      `/api/comments/files/../../attachments/${PAGE}`, `/api/comments/files/%2e%2e`, url.slice(1), `${url}\u202e`, `<${url}>`, `${url} "t"`,
+    ]) {
+      const blocks = parseComment(`![a](${at})`, { origin: "https://notes.test" });
+      assert.deepEqual(filesPlacedIn({ body: `![a](${at})`, format: "markdown" }), [], at);
+      assert.doesNotMatch(JSON.stringify(blocks), /"type":"file"/, at);
+    }
+    // Nor of what isn't read, but made.
+    assert.equal(writeComment([p({ type: "file", fileId: "x) ![a](https://evil.test/a.png" })]), "");
+  });
+
   it("everything else is the text itself", () => {
     for (const body of [
       "# Title", "a | b\n--- | ---", "~~gone~~ ==marked== ~x~", "snake_case and _this_ and __that__", "![alt](/api/x.png)", "[ ] open [x] done",
@@ -134,7 +164,7 @@ describe("hostile input", () => {
     const units = [
       "[", "]", "(", ")", "[]", "[](", "[a](", "[a](https://", "[a](https://x.test/(", "![", "*", "**", "***", "* ", "*a", "**a", "*a **b ", "`", "`a", "` `` ``` ", "``a`",
       "\\", "\\*", "<", "<@", "<@a", "<@a>", "<a ", "&amp;", "http", "https://", "https://a", "https://a.b/).", "https://a.b ", "(https://a", "> ", "- ", "- a\n", "1. a\n",
-      "- a\n  ", " ", "a ", "a  ", "\t", "\n", "a\n", "a\n\n", "```\n", "~~~\n", "```a\n", "\u202e", "\u0000", "é\u0301", "**a** ", "[a](/page/" + PAGE + ")", "> a\n\n", "-\t", "` ",
+      "- a\n  ", " ", "a ", "a  ", "\t", "\n", "a\n", "a\n\n", "```\n", "~~~\n", "```a\n", "\u202e", "\u0000", "é\u0301", "**a** ", "[a](/page/" + PAGE + ")", commentFileSign(PAGE), "![a](/api", "![[", "> a\n\n", "-\t", "` ",
       "*a* [b](https://x.test) ",
     ];
     const spaces = `a${" ".repeat(LONG - 2)}b`;
@@ -184,7 +214,7 @@ describe("writing and reading again", () => {
       const kind = next(12);
       if (kind === 0) return { type: "mention", userId: "ada-1", ...marks };
       if (kind === 1) return { type: "page", pageId: PAGE, ...marks };
-      if (kind === 2) return { type: "break" };
+      if (kind === 2) return next(2) ? { type: "file", fileId: PAGE, ...marks } : { type: "break" };
       if (kind === 3) return { type: "text", ...marks, text: "https://x.test/a", href: "https://x.test/a" };
       return { type: kind < 6 ? "code" : "text", text: word(), ...marks, ...href };
     };
@@ -206,7 +236,7 @@ describe("writing and reading again", () => {
 
   it("gives the same blocks for any text that was read", () => {
     const next = random(11);
-    const bits = ["a", "b ", " ", "*", "**", "***", "`", "``", "```", "[", "](", ")", "(", "!", "\\", "<@x>", ">", "> ", "- ", "* ", "1. ", "2. ", "\n", "\n\n", "\n  ", "\n   ", "https://x.test/a", "[a](https://x.test)", `](/page/${PAGE})`, "\t", "\u00a0"];
+    const bits = ["a", "b ", " ", "*", "**", "***", "`", "``", "```", "[", "](", ")", "(", "!", "\\", "<@x>", ">", "> ", "- ", "* ", "1. ", "2. ", "\n", "\n\n", "\n  ", "\n   ", "https://x.test/a", "[a](https://x.test)", `](/page/${PAGE})`, `](/api/comments/files/${PAGE})`, "\t", "\u00a0"];
     for (let i = 0; i < 8_000; i++) {
       const body = Array.from({ length: 1 + next(14) }, () => bits[next(bits.length)]).join("");
       const blocks = parseComment(body);
@@ -232,6 +262,24 @@ describe("what others make of a comment", () => {
       { text: "@?", mention: true },
       { text: ", 🔒\n- b", mention: false },
     ]);
+  });
+
+  it("says as much of its files as it is told to, and leaves no empty line for the rest", () => {
+    const body = `Look:\n${commentFileSign(PAGE)}\nand ${commentFileSign(OTHER)}.\n\n![x](https://x.test/a.png)`;
+    const say = (file?: (id: string) => string) => commentAsText({ body, format: "markdown" }, { ...names, file });
+    assert.equal(say(), "Look:\n📎\nand 📎.\n![x](https://x.test/a.png)");
+    assert.equal(say(() => ""), "Look:\nand .\n![x](https://x.test/a.png)");
+    const between = `a ${commentFileSign(PAGE)}${commentFileSign(OTHER)} b \`  c\``;
+    assert.equal(commentAsText({ body: between, format: "markdown" }, { ...names, file: () => "" }), "a b   c");
+    assert.equal(say((id) => (id === PAGE ? "a.png" : "b.csv")), "Look:\na.png\nand b.csv.\n![x](https://x.test/a.png)");
+    assert.equal(commentAsText({ body: commentFileSign(PAGE), format: "markdown" }, { ...names, file: () => "" }), "");
+  });
+
+  it("is stored without the names of its files", () => {
+    const stored = (body: string) => storedComment({ body, format: "markdown" }, "https://notes.test").body;
+    assert.equal(stored(`![Payroll.png](/api/comments/files/${PAGE}) a`), `${commentFileSign(PAGE)} a`);
+    assert.equal(stored(`![](https://notes.test/api/comments/files/${PAGE})`), commentFileSign(PAGE));
+    assert.equal(stored(`![a](https://x.test/a.png) ${commentFileSign(PAGE)}`), `![a](https://x.test/a.png) ${commentFileSign(PAGE)}`);
   });
 
   it("is stored without the words of links to pages, and else as it was sent", () => {

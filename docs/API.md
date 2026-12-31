@@ -607,19 +607,29 @@ at least the "commenter" role.
 A comment has a `format`. With `"plain"`, which is what you get when you send none, the body is shown as it stands. With
 `"markdown"` a small part of Markdown in it is formatting: `**bold**`, `*italic*`, `` `code` ``, `[words](address)`, web
 addresses, `- ` and `1. ` lists, `> ` quotes and blocks of code between ` ``` `; a new line is a new line, and `\` before
-a punctuation mark makes it an ordinary one. All else, HTML and pictures too, is text. A link to a page of this server is
+a punctuation mark makes it an ordinary one. All else, HTML and pictures of other places too, is text. A link to a page of this server is
 stored as `[@](/page/<id>)`, whatever words you send with it: `GET /api/pages/:id/comments/links` says what each person may
 see of those pages, as `GET /api/pages/:id/links` does for the text of a page. The page linked to lists the comment's page
 among its backlinks, with `comment: { "threadId" }`.
+
+A comment can have up to ten pictures and files, its `files`: `{ "id", "filename", "mimeType", "size", "url", "width", "height" }`.
+Send each first, which gives you its id, then name the ids in `files` when you write the comment; then `body` may be empty.
+`![@](/api/comments/files/<id>)` in a `"markdown"` body is the place of one in the text; the others are shown below it. Only
+files that you sent for that page and that no other comment has can be named. They belong to the comment, not to the page:
+whoever can read the comment can open them, no public link shows them, they count towards the storage of the space and
+are deleted with the comment. One that no comment has taken is seen by you alone and deleted after a day.
 
 | Request | What it does |
 | --- | --- |
 | `GET /api/pages/:id/comments` | The page's threads, open ones first, each with its `comments`. |
 | `GET /api/pages/:id/comments/links` | The pages that its comments link to, as far as you may see them: `pages`, `items` (key and status) and the ids that are `unavailable`. `?ids=` asks for up to 50 of them. |
-| `POST /api/pages/:id/comments` | Starts a thread: `{ "body", "format"? }` on the whole page. (Document editor selections also send an `anchor`. File, Notebook and Whiteboard allow whole-page threads.) |
-| `POST /api/comments/threads/:id/replies` | Answers a thread: `{ "body", "format"? }`. Answering a resolved thread opens it again. |
+| `POST /api/pages/:id/comments/files` | Sends a picture or a file for a comment (`multipart/form-data`, field `file`): `{ "file" }`. Needs the "commenter" role. |
+| `GET /api/comments/files/:id` | The picture (PNG, JPEG, GIF, WebP or AVIF; `?w=` as for attachments), or any other file as a download. `?download` always gives a download. |
+| `DELETE /api/comments/files/:id` | Deletes a file of yours that no comment has taken. |
+| `POST /api/pages/:id/comments` | Starts a thread: `{ "body", "format"?, "files"? }` on the whole page. (Document editor selections also send an `anchor`. File, Notebook and Whiteboard allow whole-page threads.) |
+| `POST /api/comments/threads/:id/replies` | Answers a thread: `{ "body", "format"?, "files"? }`. Answering a resolved thread opens it again. |
 | `POST /api/comments/threads/:id/resolve` | `{ "resolved": true }` or `false`. |
-| `PATCH /api/comments/:id` | Changes your comment: `{ "body", "format"? }`. Without `format` it keeps the one it has. |
+| `PATCH /api/comments/:id` | Changes your comment: `{ "body", "format"?, "files"? }`. Without `format` or `files` it keeps what it has; with `files`, those that aren't named are deleted. |
 | `DELETE /api/comments/:id` | Deletes your comment; the last one of a thread deletes the thread. |
 
 People mentioned, and the others taking part in a thread when it gets a reply, receive a notification (in the

@@ -6,6 +6,7 @@ import { makeTestTempDir, removeTestTempDirSync } from "../../../scripts/test-te
 import { openDb, type Db } from "../src/db/index.js";
 import {
   attachments,
+  commentAttachments,
   customIcons,
   instanceSettings,
   pages,
@@ -54,6 +55,7 @@ function scannedUsage(db: Db, scope: PolicyScope) {
     WITH usage_rows(workspace_id, account_id, used_bytes, reserved_bytes) AS (
       SELECT p.workspace_id, NULL, sum(a.size), 0 FROM attachments a JOIN pages p ON p.id = a.page_id GROUP BY p.workspace_id
       UNION ALL
+      ${db.get(sql`SELECT 1 FROM sqlite_master WHERE name = 'comment_attachments'`) ? sql`SELECT p.workspace_id, NULL, sum(c.size), 0 FROM comment_attachments c JOIN pages p ON p.id = c.page_id GROUP BY p.workspace_id UNION ALL` : sql``}
       SELECT p.workspace_id, NULL, sum(length(CAST(i.payload AS BLOB)) + coalesce(length(i.data), 0) + 128), 0
       FROM surface_items i JOIN surface_heads h ON h.pk = i.head JOIN pages p ON p.id = h.page_id
       WHERE i.payload IS NOT NULL AND i.type NOT IN ('text', 'sticky') GROUP BY p.workspace_id
@@ -131,6 +133,12 @@ function addPage(db: Db, workspaceId: string, pageType: "whiteboard" | null = nu
 function addAttachment(db: Db, pageId: string, size: number) {
   const id = `file-${++seq}`;
   db.insert(attachments).values({ id, pageId, filename: "f.bin", mimeType: "application/octet-stream", size, createdBy: "alice" }).run();
+  return id;
+}
+
+function addCommentFile(db: Db, pageId: string, size: number, createdBy = "alice") {
+  const id = `file-${++seq}`;
+  db.insert(commentAttachments).values({ id, pageId, filename: "f.bin", mimeType: "application/octet-stream", size, sha256: "", createdBy }).run();
   return id;
 }
 
@@ -257,6 +265,38 @@ it("keeps counters equal to a full recount through writes, cascades, moves and o
     db.delete(workspaces).where(eq(workspaces.id, "legacy")).run();
     expectConsistent(db);
     expect(db.select().from(storageCounters).where(eq(storageCounters.ownerId, "legacy")).all()).toEqual([]);
+  } finally {
+    db.$client.close();
+  }
+});
+
+it("counts the files of comments with their page, wherever it goes", () => {
+  const db = openDb(":memory:");
+  try {
+    seedPeople(db);
+    const [page, other] = [addPage(db, "personal"), addPage(db, "personal")];
+    addAttachment(db, page, 100);
+    const first = addCommentFile(db, page, 30);
+    addCommentFile(db, page, 4);
+    addCommentFile(db, other, 500, "carol");
+    expectConsistent(db);
+    expect(storageUsage(db, alice).usedBytes).toBe(634);
+    db.delete(commentAttachments).where(eq(commentAttachments.id, first)).run();
+    expectConsistent(db);
+    expect(storageUsage(db, alice).usedBytes).toBe(604);
+    moveSubtreeToSpace(db, [page], "team");
+    expectConsistent(db);
+    expect(storageUsage(db, studio).usedBytes).toBe(104);
+    db.delete(pages).where(eq(pages.id, page)).run();
+    expectConsistent(db);
+    expect(storageUsage(db, studio).usedBytes).toBe(0);
+    // They go with their writer, and with the space.
+    db.delete(users).where(eq(users.id, "carol")).run();
+    expectConsistent(db);
+    expect(storageUsage(db, alice).usedBytes).toBe(0);
+    addCommentFile(db, other, 5);
+    db.delete(workspaces).where(eq(workspaces.id, "personal")).run();
+    expectConsistent(db);
   } finally {
     db.$client.close();
   }

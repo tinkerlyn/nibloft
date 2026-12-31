@@ -1,8 +1,9 @@
 import { sql } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { Db, DbLike } from "./db/index.js";
-import { attachments, fileCellUploads, filePageBodies } from "./db/schema.js";
+import { attachments, commentAttachments, fileCellUploads, filePageBodies } from "./db/schema.js";
 import { t } from "@nibloft/shared";
+import { dropAbandonedCommentFiles } from "./comment-files.js";
 import { cleanFilePageStages, fileStore, isFileBusy } from "./files.js";
 import { isNoStore, isNotModified, KEPT_FILE } from "./http.js";
 import { cleanImageCache } from "./image-variants.js";
@@ -10,6 +11,8 @@ import { cleanPdfPageCache } from "./pdf.js";
 import { retainsAttachmentObject, reconcileStorageReservations } from "./storage-quota.js";
 
 export type AttachmentRow = typeof attachments.$inferSelect;
+/** What sending a file needs to know of it: one of a page, or of a comment. */
+export type StoredFile = Pick<AttachmentRow, "id" | "filename" | "mimeType" | "size">;
 
 export function insertAttachment(db: DbLike, input: typeof attachments.$inferInsert) {
   return db.insert(attachments).values(input).returning().get();
@@ -70,7 +73,7 @@ export const fetchModeOf = (req: FastifyRequest) => {
 export async function sendAttachment(
   reply: FastifyReply,
   dataDir: string,
-  a: AttachmentRow,
+  a: StoredFile,
   opts: {
     download?: boolean;
     range?: string;
@@ -209,6 +212,7 @@ export function cleanOrphanFiles(db: Db, dataDir: string, onAbandonedReservation
     db.delete(fileCellUploads)
       .where(sql`${fileCellUploads.expiresAt} <= ${Date.now()}`)
       .run();
+    dropAbandonedCommentFiles(db);
     const abandoned = reconcileStorageReservations(db);
     if (abandoned) onAbandonedReservations?.(abandoned);
     await cleanFilePageStages(dataDir);
@@ -224,6 +228,7 @@ export function cleanOrphanFiles(db: Db, dataDir: string, onAbandonedReservation
         .all()
         .map((r) => r.id),
     );
+    for (const file of db.select({ id: commentAttachments.id }).from(commentAttachments).all()) known.add(file.id);
     for (const body of db.select({ id: filePageBodies.attachmentId }).from(filePageBodies).all()) known.add(body.id);
     // Image variants and PDF thumbnails go with their attachment.
     await cleanImageCache(dataDir, known);

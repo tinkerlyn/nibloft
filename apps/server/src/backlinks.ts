@@ -69,10 +69,10 @@ function linkingInComments(db: Db, userId: string, pageId: string, listed: Reado
       .all()
       .map((page) => [page.id, page]),
   );
-  const texts = commentTexts(db, userId, [...newest.values()]);
+  const texts = commentTexts(db, userId, [...newest.values()], { fit: shortened });
   return [...newest].flatMap(([id, comment], i) => {
     const page = heads.get(id);
-    return page ? [{ ...toSummary(page), excerpt: shortened(texts[i]!), comment: { threadId: comment.threadId } }] : [];
+    return page ? [{ ...toSummary(page), excerpt: texts[i]!, comment: { threadId: comment.threadId } }] : [];
   });
 }
 

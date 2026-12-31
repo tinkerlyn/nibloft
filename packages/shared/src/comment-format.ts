@@ -1,4 +1,4 @@
-import { commentMentions, commentPlainText, MENTION_ID, type CommentFormat } from "./comments.js";
+import { commentFileUrl, commentMentions, commentPlainText, MENTION_ID, type CommentFormat } from "./comments.js";
 import { safeHref } from "./links.js";
 
 /**
@@ -6,11 +6,16 @@ import { safeHref } from "./links.js";
  * "markdown". Everything that reads or writes it does so here (server, web, later the iPad):
  *
  *   **bold**  *italic*  `code`  [words](address)  https://an.address  <@userId>  [@](/page/pageId)
+ *   ![@](/api/comments/files/fileId)
  *   "- " or "* " and "1. " begin a list, "> " a quote, ``` a block of code; an empty line parts paragraphs.
  *
  * Within a list, what is indented as far as the words after its sign belongs to the entry. A new line is a new line. "\"
  * before a punctuation mark makes it an ordinary one. All the rest (headings, tables, pictures, HTML, entities, "_") is
  * text like any other and shown as it was written: there is nothing here that makes HTML of anything.
+ *
+ * The last sign is the place of one of the comment's own pictures or files (comment-files.ts on the server). It holds the
+ * file's id alone and gives nobody access: a reader is shown the files that come with the comment, and an id that isn't among
+ * them is nothing but a sign. A picture from any other address is text, so that none is ever loaded from elsewhere.
  *
  * A link to a page is its id alone. The words in it are never shown and never written, so that no title and no key gets
  * into a text that people read who may not see that page: what a reader is shown is looked up for them.
@@ -26,6 +31,7 @@ export type CommentInline =
   | (Marks & { type: "text" | "code"; text: string })
   | (Omit<Marks, "href"> & { type: "mention"; userId: string })
   | (Omit<Marks, "href"> & { type: "page"; pageId: string })
+  | (Omit<Marks, "href"> & { type: "file"; fileId: string })
   | { type: "break" };
 export type CommentBlock =
   | { type: "paragraph"; content: CommentInline[] }
@@ -58,6 +64,14 @@ export function commentHref(href: unknown): string | null {
 export function commentPageId(href: string, origin?: string): string | null {
   const path = origin && href.startsWith(`${origin}/`) ? href.slice(origin.length) : href;
   return PAGE_PATH.exec(path)?.[1] ?? null;
+}
+
+const FILE_PATH = new RegExp(`^${commentFileUrl(`(${PAGE_ID})`)}$`);
+/** "![words](address)". Nothing in it that would have to be read itself. */
+const FILE_AT = /!\[[^[\]\\\n]*\]\(([^()\s\\]{1,2000})\)/y;
+/** The file of a comment that an address of this server names. */
+function commentFileId(href: string, origin?: string): string | null {
+  return FILE_PATH.exec(origin && href.startsWith(`${origin}/`) ? href.slice(origin.length) : href)?.[1] ?? null;
 }
 
 // --- Reading ---
@@ -208,7 +222,12 @@ function addressLength(run: string): number {
   return /^https?:\/\/[^/?#]/i.test(address) && commentHref(address) ? end : 0;
 }
 
-type Token = { type: "text" | "code"; text: string; href?: string } | { type: "mention"; userId: string } | { type: "page"; pageId: string } | { type: "break" };
+type Token =
+  | { type: "text" | "code"; text: string; href?: string }
+  | { type: "mention"; userId: string }
+  | { type: "page"; pageId: string }
+  | { type: "file"; fileId: string }
+  | { type: "break" };
 /** From one place in the tokens to another. */
 type Span = { from: number; to: number; href?: string };
 
@@ -284,10 +303,21 @@ function readInline(text: string, reading: Reading): CommentInline[] {
       if (length === 1 || length === 3) turn("italic", "*");
       i += length;
     } else if (char === "!" && text[i + 1] === "[") {
-      // A picture would be one here. There are none in comments, so it stays what was written.
-      plain += "![";
       bracket = null;
-      i += 2;
+      FILE_AT.lastIndex = i;
+      const [sign, address] = FILE_AT.exec(text) ?? [];
+      const href = commentHref(address);
+      const fileId = href && commentFileId(href, reading.origin);
+      if (fileId) {
+        here();
+        tokens.push({ type: "file", fileId });
+        if (sign !== commentFileSign(fileId)) reading.otherwise = true;
+        i += sign!.length;
+      } else {
+        // A picture from elsewhere. There are none in comments, so it stays what was written.
+        plain += "![";
+        i += 2;
+      }
     } else if (char === "[") {
       bracket = { token: here(), at: i };
       tokens.push({ type: "text", text: "[" });
@@ -429,6 +459,7 @@ function cleanInline(item: Item): Item[] {
   const marks = { ...(bold && { bold }), ...(italic && { italic }) };
   if (item.type === "mention") return new RegExp(`^${MENTION_ID}$`).test(item.userId) ? [{ type: "mention", userId: item.userId, ...marks }] : [];
   if (item.type === "page") return isCommentPageId(item.pageId) ? [{ type: "page", pageId: item.pageId, ...marks }] : [];
+  if (item.type === "file") return FILE_PATH.test(commentFileUrl(item.fileId)) ? [{ type: "file", fileId: item.fileId, ...marks }] : [];
   const href = commentHref(item.href);
   const text = item.type === "code" ? item.text.replace(/[\r\n]+/g, " ") : item.text;
   return [{ type: item.type, text, ...marks, ...(href && { href }) }];
@@ -494,6 +525,8 @@ export const tidyComment = (blocks: CommentBlock[]): CommentBlock[] => tidyBlock
 // --- Writing ---
 
 const pageLink = (pageId: string) => `[@](/page/${pageId})`;
+/** The place of a file in the text of its comment. */
+export const commentFileSign = (fileId: string) => `![@](${commentFileUrl(fileId)})`;
 
 /** The text of these blocks: `parseComment` makes the same ones of it again (`tidyComment`). */
 export function writeComment(blocks: CommentBlock[]): string {
@@ -574,6 +607,7 @@ function writeLine(line: Item[]): string {
     href = own;
     if (item.type === "mention") text += `<@${item.userId}>`;
     else if (item.type === "page") text += pageLink(item.pageId);
+    else if (item.type === "file") text += commentFileSign(item.fileId);
     else if (item.type === "code") text += writeCode(item.text);
     else text += escapeText(item.text, !!own, !next && !bold && !italic);
   });
@@ -651,10 +685,23 @@ export function pagesLinkedIn({ body, format }: CommentText): string[] {
   return [...new Set([...inlinesOf(parseComment(body))].flatMap((item) => (item.type === "page" ? [item.pageId] : [])))];
 }
 
+/** The files that have a place in the text of a comment, in order. Which of them are the comment's isn't said here. */
+export function filesPlacedIn({ body, format }: CommentText): string[] {
+  if (format === "plain") return [];
+  return [...new Set([...inlinesOf(parseComment(body))].flatMap((item) => (item.type === "file" ? [item.fileId] : [])))];
+}
+
 /** What stands for a link to a page that its reader may not see, or that isn't there. */
 export const HIDDEN_PAGE = "🔒";
+/** What stands for a picture or a file where nothing more is said of it. */
+const SOME_FILE = "📎";
 
-type CommentNames = { person: (id: string) => string | undefined; page: (id: string) => string | undefined };
+interface CommentNames {
+  person: (id: string) => string | undefined;
+  page: (id: string) => string | undefined;
+  /** What a file is called in its place; "" when it is spoken of elsewhere. */
+  file?: (id: string) => string;
+}
 /** A piece of a comment's text. `mention`: the name of a person in it. */
 export type CommentTextPart = { text: string; mention: boolean };
 
@@ -662,6 +709,7 @@ export type CommentTextPart = { text: string; mention: boolean };
 export function commentTextParts(body: string, names: CommentNames): CommentTextPart[] {
   const part = (item: CommentInline): CommentTextPart => {
     if (item.type === "mention") return { text: `@${names.person(item.userId) ?? "?"}`, mention: true };
+    if (item.type === "file") return { text: names.file?.(item.fileId) ?? SOME_FILE, mention: false };
     return { text: item.type === "break" ? "\n" : item.type === "page" ? (names.page(item.pageId) ?? HIDDEN_PAGE) : item.text, mention: false };
   };
   const plain = (text: string): CommentTextPart => ({ text, mention: false });
@@ -669,12 +717,21 @@ export function commentTextParts(body: string, names: CommentNames): CommentText
     blocks.flatMap((block): CommentTextPart[][] => {
       if (block.type === "paragraph") {
         const found: CommentTextPart[][] = [[]];
-        for (const { text, mention } of block.content.map(part))
+        const withFile = new Set<CommentTextPart[]>();
+        let unsaid = false;
+        for (const item of block.content) {
+          const { text: words, mention } = part(item);
+          // One space is left between the words around a file of which nothing is said.
+          const text = unsaid && /(^|\s)$/.test(found.at(-1)!.at(-1)?.text ?? "") ? words.replace(/^ /, "") : words;
+          unsaid = item.type === "file" ? !words : unsaid && !words;
           text.split("\n").forEach((line, at) => {
             if (at) found.push([]);
             if (line) found.at(-1)!.push({ text: line, mention });
           });
-        return found;
+          if (item.type === "file") withFile.add(found.at(-1)!);
+        }
+        // Where a file stood alone and nothing is said of it there, no empty line is left.
+        return found.filter((line) => !withFile.has(line) || line.some(({ text }) => text.trim()));
       }
       if (block.type === "code") return block.text.split("\n").map((line) => [plain(line)]);
       if (block.type === "quote") return lines(block.content).map((line) => [plain("> "), ...line]);

@@ -68,7 +68,7 @@ export function commandEffects(app: FastifyInstance) {
   `);
 
   async function deliver(id: string, effect: Effect) {
-    if (effect.type === "personal_task" || effect.type === "personal_comment" || effect.type === "personal_timer") return deliverPersonalEffect(app, effect);
+    if (effect.type === "personal_task" || effect.type === "personal_comment" || effect.type === "personal_comment_files" || effect.type === "personal_timer") return deliverPersonalEffect(app, effect);
     if (effect.type === "action") return deliverAction(app, id, effect);
     if (effect.type === "sidebar_close_pages") return collab.closePages([effect.pageId]);
     if (effect.type === "page_deleted") {

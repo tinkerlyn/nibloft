@@ -1397,6 +1397,41 @@ export const commentLinks = sqliteTable(
   (t) => [primaryKey({ columns: [t.commentId, t.targetId] }), index("comment_links_target_idx").on(t.targetId)],
 );
 
+/**
+ * The pictures and files of comments (comment-files.ts). They are the comment's, never the page's: nothing that lists, copies
+ * or publishes `attachments` finds them here. Without a comment, one waits for the comment that is being written; it is its
+ * writer's alone and goes after a day. Their bytes are kept by id beside those of attachments, and counted by triggers
+ * (migration 0107). A row doesn't change but for its comment and its place in it.
+ */
+export const commentAttachments = sqliteTable(
+  "comment_attachments",
+  {
+    id: text("id").primaryKey(),
+    /** That of its comment, also while it waits for one. */
+    pageId: text("page_id")
+      .notNull()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    commentId: text("comment_id").references(() => comments.id, { onDelete: "cascade" }),
+    position: integer("position").notNull().default(0),
+    filename: text("filename").notNull(),
+    mimeType: text("mime_type").notNull(),
+    size: integer("size").notNull(),
+    sha256: text("sha256").notNull(),
+    /** Of a picture, as it is shown. */
+    width: integer("width"),
+    height: integer("height"),
+    createdBy: text("created_by")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("comment_attachments_comment_idx").on(t.commentId, t.position),
+    index("comment_attachments_page_idx").on(t.pageId),
+    index("comment_attachments_author_idx").on(t.createdBy),
+  ],
+);
+
 /** Someone was mentioned in a comment, or a thread they take part in got a reply. */
 export const commentNotifications = sqliteTable(
   "comment_notifications",

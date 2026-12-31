@@ -1,19 +1,33 @@
-import { useLayoutEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import type { JSONContent } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
-import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
+import { EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor, useEditorState, type Editor, type NodeViewProps } from "@tiptap/react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Bold, Code, Italic, Link2, List, ListOrdered, Quote, SquareCode } from "lucide-react";
-import { linkHref, t, type KeyedItem, type PageSummary, type UserDirectoryEntry } from "@nibloft/shared";
-import { commentHref, type CommentText } from "@nibloft/shared/comment-format";
+import { Bold, Code, FileText, Italic, Link2, List, ListOrdered, Paperclip, Quote, SquareCode, X } from "lucide-react";
+import { COMMENT_FILES_MAX, linkHref, t, type CommentFile, type KeyedItem, type PageSummary, type UserDirectoryEntry } from "@nibloft/shared";
+import { commentHref, filesPlacedIn, type CommentText } from "@nibloft/shared/comment-format";
+import { toastError } from "../components/Toasts";
 import { Button } from "../components/ui";
 import { commentMentionItems, mentionRowItems } from "../editor/commands";
 import { createSuggestionExtension } from "../editor/suggestion";
+import { pickFiles } from "../editor/upload";
 import { api } from "../lib/api";
 import { cachedPageTitle, keys, knowLinkedItems, linksInComments } from "../lib/queries";
 import { useSession } from "../lib/session";
 import { commentOf, documentOf } from "./document";
-import { CommentKeyLinks, CommentKeys, CommentPaste, commentSchema, finishKeys, pastedToCode, toggleCodeBlock } from "./extensions";
+import {
+  CommentFileNode,
+  CommentKeyLinks,
+  CommentKeys,
+  CommentPaste,
+  commentSchema,
+  filesInDocument,
+  finishKeys,
+  insertCommentFiles,
+  pastedToCode,
+  toggleCodeBlock,
+} from "./extensions";
+import { addFile, filesSent, forgetFiles, knowFiles, retryFile, sentId, thatFit, useAddedFile } from "./files";
 
 /** What the editor takes over from the plain field that stood in its place, or from a draft. */
 export interface CommentStart {
@@ -22,6 +36,10 @@ export interface CommentStart {
   caret?: number;
   doc?: JSONContent;
   focus: boolean;
+  /** Of the comment that is edited. */
+  files?: CommentFile[];
+  /** Pasted or dropped into the plain field. */
+  added?: File[];
 }
 
 /** Marks the caret in the text while the text becomes a document. */
@@ -50,7 +68,7 @@ export function CommentEditor({
   /** What is written now; null once there is nothing. */
   onChange: (doc: JSONContent | null) => void;
   /** Whether it was sent. */
-  onSubmit: (comment: CommentText) => Promise<boolean>;
+  onSubmit: (comment: CommentText & { files: string[] }) => Promise<boolean>;
   onCancel?: () => void;
 }) {
   const qc = useQueryClient();
@@ -58,29 +76,50 @@ export function CommentEditor({
   const [busy, setBusy] = useState(false);
   const [focused, setFocused] = useState(start.focus);
   const [linking, setLinking] = useState(false);
+  /** Every file that was added here, also one that isn't in the text any more: that can be undone. */
+  const [added] = useState(() => new Set<string>());
 
   async function submit() {
     if (!editor || busy || editor.isEmpty) return;
     setBusy(true);
     try {
       await finishKeys(editor);
-      const comment = commentOf(editor.getJSON());
-      if (comment.body && (await onSubmit(comment)) && !editor.isDestroyed) editor.commands.clearContent(true);
+      // One that can't be sent says so in its place.
+      if (!(await filesSent(filesInDocument(editor.state.doc)))) return;
+      const comment = commentOf(editor.getJSON(), sentId);
+      const files = filesPlacedIn(comment);
+      if (!comment.body || !(await onSubmit({ ...comment, files }))) return;
+      if (!editor.isDestroyed) editor.commands.clearContent(true);
+      forgetFiles(added, files);
     } finally {
       setBusy(false);
     }
   }
 
+  function add(list: File[], at?: number) {
+    if (!editor || editor.isDestroyed || !list.length) return;
+    const fitting = thatFit(list, filesInDocument(editor.state.doc).length);
+    if (fitting.length < list.length) toastError(t("comments.filesMax", { max: COMMENT_FILES_MAX }));
+    const fileKeys = fitting.map((file) => addFile(pageId, file));
+    for (const key of fileKeys) added.add(key);
+    if (fileKeys.length) insertCommentFiles(editor, fileKeys, at);
+  }
+
+  function leave() {
+    forgetFiles(added);
+    onCancel?.();
+  }
+
   const editor = useEditor({
     extensions: [
-      ...commentSchema({ source: linksInComments(pageId), titleFor: (id) => cachedPageTitle(qc, id), placeholder, before }),
+      ...commentSchema({ source: linksInComments(pageId), titleFor: (id) => cachedPageTitle(qc, id), placeholder, before, file: FileInEditor.configure({ mine: (key) => added.has(key) }) }),
       CommentKeyLinks.configure({
         pageId,
         before,
         find: async (keys) => (await api<{ items: KeyedItem[] }>(`/items/by-keys?keys=${encodeURIComponent(keys.join())}`)).items,
         onFound: (items) => knowLinkedItems(qc, linksInComments(pageId), items),
       }),
-      CommentPaste,
+      CommentPaste.configure({ onFiles: (files, at) => latest.add(files, at) }),
       CommentKeys.configure({ onSubmit: () => void latest.submit(), onCancel: () => latest.cancel?.() }),
       createSuggestionExtension(
         "commentMentions",
@@ -114,22 +153,26 @@ export function CommentEditor({
     onUpdate: ({ editor }) => onChange(editor.isEmpty ? null : editor.getJSON()),
   });
   // The keys are bound once, to what sending and leaving mean now.
-  const [latest] = useState<{ submit: () => Promise<void>; cancel?: () => void }>(() => ({ submit }));
+  const [latest] = useState<{ submit: () => Promise<void>; add: typeof add; cancel?: () => void }>(() => ({ submit, add }));
   latest.submit = submit;
-  latest.cancel = onCancel;
+  latest.add = add;
+  latest.cancel = onCancel && leave;
 
   // At once, not in the next frame as `editor.commands.focus` does: somebody may be typing.
   useLayoutEffect(() => {
     const { view } = editor;
+    // Those of a draft, which can be put aside here as well.
+    for (const key of filesInDocument(editor.state.doc)) added.add(key);
     const at = caretIn(editor);
     if (at !== null) {
       const tr = view.state.tr.delete(at, at + 1);
       view.dispatch(tr.setSelection(TextSelection.create(tr.doc, at)).setMeta("addToHistory", false).setMeta("preventUpdate", true));
     }
-    if (!start.focus) return;
-    if (at === null) view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
-    view.focus();
-  }, [editor, start]);
+    if (start.focus) {
+      if (at === null) view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+      view.focus();
+    }
+  }, [editor, start, added]);
 
   const state = useEditorState({
     editor,
@@ -147,7 +190,10 @@ export function CommentEditor({
     }),
   });
 
-  const tools: [string, ReactNode, boolean, () => unknown][] = [
+  // Once `state` follows the text. Taken over once, also when React runs this twice.
+  useEffect(() => latest.add(start.added?.splice(0) ?? []), [start, latest]);
+
+  const tools: [string, ReactNode, boolean | undefined, () => unknown][] = [
     [t("editor.bold"), <Bold size={14} />, state.bold, () => editor.chain().focus().toggleMark("bold").run()],
     [t("editor.italic"), <Italic size={14} />, state.italic, () => editor.chain().focus().toggleMark("italic").run()],
     [t("command.bullets"), <List size={14} />, state.bullets, () => editor.chain().focus().toggleBulletList().run()],
@@ -156,6 +202,7 @@ export function CommentEditor({
     [t("editor.code"), <Code size={14} />, state.code, () => editor.chain().focus().toggleMark("code").run()],
     [t("command.code"), <SquareCode size={14} />, state.block, () => toggleCodeBlock(editor)],
     [t("editor.link"), <Link2 size={14} />, state.link, () => (state.link ? editor.chain().focus().extendMarkRange("link").unsetLink().run() : setLinking(true))],
+    [t("comments.addFile"), <Paperclip size={14} />, undefined, () => void pickFiles("").then((files) => add(files))],
   ];
 
   return (
@@ -197,7 +244,7 @@ export function CommentEditor({
             ))}
           </div>
           {onCancel && (
-            <Button variant="ghost" className="px-2 py-1 text-xs" onClick={onCancel}>
+            <Button variant="ghost" className="px-2 py-1 text-xs" onClick={leave}>
               {t("common.cancel")}
             </Button>
           )}
@@ -212,9 +259,56 @@ export function CommentEditor({
   );
 }
 
-function startDocument({ comment, caret }: CommentStart, name: (id: string) => string | undefined): JSONContent {
+/** A picture or a file in the text that is written: what it is, how sending it goes, and a way to take it out. */
+const FileInEditor = CommentFileNode.extend({ addNodeView: () => ReactNodeViewRenderer(FileBeingAdded, { as: "span" }) });
+
+function FileBeingAdded({ node, selected, deleteNode, editor }: NodeViewProps) {
+  const key = node.attrs.key as string;
+  const file = useAddedFile(key);
+  // The sign of a file that the comment doesn't have.
+  if (!file) return <NodeViewWrapper as="span" />;
+  const { name, picture, sent, error } = file;
+  const remove = () => {
+    deleteNode();
+    editor.view.focus();
+  };
+  return (
+    <NodeViewWrapper as="span" className="nt-comment-added" data-selected={selected || undefined} data-comment-file={error ? "failed" : sent ? "sent" : "sending"}>
+      <span className="relative inline-block max-w-full">
+        {picture ? (
+          <img src={picture} alt={name} draggable={false} className={sent ? "" : "opacity-60"} />
+        ) : (
+          <span className="nt-comment-file">
+            <FileText size={14} aria-hidden /> <span className="truncate">{name}</span>
+          </span>
+        )}
+        <button type="button" className="nt-comment-file-remove" title={t("comments.removeFile", { name })} aria-label={t("comments.removeFile", { name })} onClick={remove}>
+          <X size={12} />
+        </button>
+      </span>
+      {!sent && (
+        <span role={error ? "alert" : "status"} className={`block text-xs ${error ? "text-red-600 dark:text-red-400" : "text-neutral-500"}`}>
+          {error ? t("comments.fileNotAdded", { name, error }) : t("common.uploading")}{" "}
+          {error && (
+            <button type="button" className="font-medium underline underline-offset-2" onClick={() => retryFile(key)}>
+              {t("common.tryAgain")}
+            </button>
+          )}
+        </span>
+      )}
+    </NodeViewWrapper>
+  );
+}
+
+function startDocument({ comment, caret, files = [] }: CommentStart, name: (id: string) => string | undefined): JSONContent {
+  knowFiles(files);
   const body = caret === undefined ? comment.body : comment.body.slice(0, caret) + CARET + comment.body.slice(caret);
-  return documentOf({ ...comment, body }, name);
+  const doc = documentOf({ ...comment, body }, name);
+  // Those shown under the text are at its end here, where they can be moved and taken out.
+  const placed = filesPlacedIn(comment);
+  const rest = files.filter(({ id }) => !placed.includes(id));
+  if (!rest.length) return doc;
+  return { ...doc, content: [...doc.content!, { type: "paragraph", content: rest.map(({ id }) => ({ type: "commentFile", attrs: { key: id } })) }] };
 }
 
 function caretIn({ state: { doc } }: Editor): number | null {

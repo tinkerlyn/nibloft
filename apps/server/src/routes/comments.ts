@@ -8,10 +8,12 @@ import {
   editCommentInput,
   type EmailKind,
   iconText,
+  isCommentPicture,
   replyInput,
   resolveThreadInput,
   t,
   tIn,
+  type CommentFile,
   type CommentNotification,
   type CommentThread,
   type LinkedPages,
@@ -19,7 +21,21 @@ import {
 } from "@nibloft/shared";
 import { mentionedIn, pagesLinkedIn, type CommentText } from "@nibloft/shared/comment-format";
 import { withoutTokenScope } from "../api-tokens.js";
-import { commentNames, commentTexts, commentToStore, listComments, noteCommentLinks, type CommentNames, type CommentRow } from "../comments.js";
+import { cleanDeletedAttachments, fetchModeOf, sendAttachment } from "../attachments.js";
+import { discardWaitingFile, giveFiles, readableCommentFile, receiveCommentFile } from "../comment-files.js";
+import {
+  commentNames,
+  commentTexts,
+  commentToStore,
+  filesOfComments,
+  listComments,
+  noteCommentLinks,
+  toCommentFile,
+  type CommentFileRow,
+  type CommentNames,
+  type CommentRow,
+} from "../comments.js";
+import { imageWidth, sendImageVariant } from "../image-variants.js";
 import { commentNotifications, comments, commentThreads, pageMentions, pages, users } from "../db/schema.js";
 import { assertDocumentBody } from "../page-types.js";
 import { listPageMentions } from "../mentions.js";
@@ -35,10 +51,15 @@ import { COMMENT_CREATED } from "../notices.js";
 import { watchByItself } from "../watching.js";
 
 const EXCERPT = 200;
+const shortened = (text: string) => text.slice(0, EXCERPT);
 
 /** Comment threads on pages, their replies, and the notifications they send to the people concerned. */
 export const commentRoutes: FastifyPluginAsync = async (app) => {
   const { db } = app;
+  const { dataDir } = app.config;
+  /** Their records are gone, and with them all access. What can't be removed from the store now goes with the next sweep. */
+  const removeFiles = (ids: string[]) =>
+    cleanDeletedAttachments(db, dataDir, ids).catch((err) => app.log.warn({ err }, "Couldn't remove the files of a comment"));
 
   app.get<{ Params: { pageId: string } }>("/pages/:pageId/comments", async (req) => {
     const user = requireUser(req);
@@ -54,12 +75,36 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
     return linkedPages(db, user.id, ids ?? listComments(db, { userId: user.id, page: req.params.pageId }).flatMap(({ row }) => pagesLinkedIn(row)));
   });
 
+  // A picture or a file for a comment that is being written: sent first, and named in `files` when the comment is.
+  app.post<{ Params: { pageId: string } }>("/pages/:pageId/comments/files", async (req): Promise<{ file: CommentFile }> => {
+    const user = requireUser(req);
+    return { file: await receiveCommentFile(req, user.id, (db) => commentPageAccess(db, user.id, req.params.pageId, true)) };
+  });
+
+  // Pictures are shown, `?w=640` at most that wide. Anything else is only ever saved, so that nothing in it can run here.
+  app.get<{ Params: { id: string }; Querystring: { download?: string; w?: string } }>("/comments/files/:id", async (req, reply) => {
+    const user = requireUser(req);
+    const file = readableCommentFile(db, user.id, req.params.id);
+    const download = req.query.download !== undefined || !isCommentPicture(file);
+    const width = download ? null : imageWidth(req.query.w);
+    if (width && (await sendImageVariant(reply, dataDir, file, width))) return reply;
+    return sendAttachment(reply, dataDir, file, { download, range: req.headers.range, fetchMode: fetchModeOf(req) });
+  });
+
+  // One that waits for a comment and isn't wanted any more. Those of a comment go by changing or deleting it.
+  app.delete<{ Params: { id: string } }>("/comments/files/:id", async (req) => {
+    const user = requireUser(req);
+    discardWaitingFile(db, user.id, req.params.id);
+    await removeFiles([req.params.id]);
+    return { ok: true };
+  });
+
   app.post<{ Params: { pageId: string } }>("/pages/:pageId/comments", async (req) => {
     const user = requireUser(req);
     const { page } = commentPageAccess(db, user.id, req.params.pageId, true);
-    const { anchor, quote, ...sent } = parseBody(createThreadInput, req.body);
+    const { anchor, quote, files, ...sent } = parseBody(createThreadInput, req.body);
     if (anchor) assertDocumentBody(page);
-    const input = { anchor, quote, ...commentToStore(sent, app.config.appUrl) };
+    const input = { anchor, quote, files, ...commentToStore(sent, app.config.appUrl, files) };
     const id = randomUUID();
     await deliverCommentPushes(app, db.transaction((tx) => [...startCommentThread(tx, page.id, user.id, input, id, undefined, requestChange(req).depth).notifications]));
     return { thread: listThreads(db, user.id, page.id, id)[0] };
@@ -69,7 +114,8 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     const thread = commentThread(db, req.params.threadId);
     commentPageAccess(db, user.id, thread.pageId, true);
-    const input = commentToStore(parseBody(replyInput, req.body), app.config.appUrl);
+    const { files, ...sent } = parseBody(replyInput, req.body);
+    const input = { files, ...commentToStore(sent, app.config.appUrl, files) };
     await deliverCommentPushes(app, db.transaction((tx) => [...replyToThread(tx, thread, user.id, input, requestChange(req).depth).notifications]));
     return { thread: listThreads(db, user.id, thread.pageId, thread.id)[0] };
   });
@@ -92,9 +138,14 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
   app.patch<{ Params: { id: string } }>("/comments/:id", async (req) => {
     const user = requireUser(req);
     const { comment, thread } = requireOwnComment(user.id, req.params.id);
-    const { body, format = comment.format } = parseBody(editCommentInput, req.body);
-    const input = commentToStore({ body, format }, app.config.appUrl);
-    await deliverCommentPushes(app, db.transaction((tx) => [...editComment(tx, comment, input)]));
+    const { body, format = comment.format, files } = parseBody(editCommentInput, req.body);
+    const input = commentToStore({ body, format }, app.config.appUrl, files);
+    const { removed, deliveries } = db.transaction((tx) => {
+      const removed = files ? giveFiles(tx, { ...comment, pageId: thread.pageId }, files) : [];
+      return { removed, deliveries: [...editComment(tx, comment, input)] };
+    });
+    await removeFiles(removed);
+    await deliverCommentPushes(app, deliveries);
     return { thread: listThreads(db, user.id, thread.pageId, thread.id)[0] };
   });
 
@@ -102,7 +153,8 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
   app.delete<{ Params: { id: string } }>("/comments/:id", async (req) => {
     const user = requireUser(req);
     const { comment, thread } = requireOwnComment(user.id, req.params.id);
-    const left = deleteComment(db, comment);
+    const { left, files } = db.transaction((tx) => ({ files: filesOfComments(tx, [comment.id]).get(comment.id) ?? [], left: deleteComment(tx, comment) }));
+    await removeFiles(files.map(({ id }) => id));
     return { thread: left ? listThreads(db, user.id, thread.pageId, thread.id)[0] : null };
   });
 
@@ -145,12 +197,15 @@ export function ownComment(db: DbLike, userId: string, comment: CommentRow, chec
   return { comment, thread };
 }
 
+/** A comment that somebody writes, with the ids of its files. */
+type Said = CommentText & { files?: string[] };
+
 /** In a transaction, as for `replyToThread` and `editComment`. Going through `notifications` makes them, so do that in it, too. */
 export function startCommentThread(
   db: DbLike,
   pageId: string,
   authorId: string,
-  input: CommentText & { anchor?: CommentThread["anchor"]; quote?: string },
+  input: Said & { anchor?: CommentThread["anchor"]; quote?: string },
   threadId: string,
   commentId?: string,
   depth = 0,
@@ -198,16 +253,17 @@ export function setThreadResolved(db: DbLike, id: string, userId: string, resolv
     .run();
 }
 
-export function replyToThread(db: DbLike, thread: typeof commentThreads.$inferSelect, authorId: string, input: CommentText, depth = 0) {
+export function replyToThread(db: DbLike, thread: typeof commentThreads.$inferSelect, authorId: string, input: Said, depth = 0) {
   if (thread.resolvedAt) setThreadResolved(db, thread.id, authorId, false);
   return addThreadComment(db, thread.id, authorId, input, undefined, depth);
 }
 
-function addThreadComment(db: DbLike, threadId: string, authorId: string, { body, format }: CommentText, id: string = randomUUID(), depth = 0) {
+function addThreadComment(db: DbLike, threadId: string, authorId: string, { body, format, files = [] }: Said, id: string = randomUUID(), depth = 0) {
   const reply = !!db.select({ id: comments.id }).from(comments).where(eq(comments.threadId, threadId)).get();
   db.insert(comments).values({ id, threadId, authorId, body, format }).run();
   noteCommentLinks(db, id, { body, format });
   const { pageId } = commentThread(db, threadId);
+  giveFiles(db, { id, pageId, authorId }, files);
   watchByItself(db, pageId, [authorId], "commented");
   announceEvent(db, { kind: COMMENT_CREATED, pageId, actorId: authorId, depth, content: { commentId: id } });
   return { id, notifications: commentPushes(db, id, authorId, { body, format }, threadId, { reply, skip: [] }) };
@@ -253,7 +309,7 @@ function* commentPushes(db: DbLike, commentId: string, authorId: string, comment
           page: `${iconText(page.icon)}${page.title || tIn(locale, "common.untitled")}`,
         }),
         // What it links to, each may see for themselves, whatever the token reaches with which it was written.
-        body: withoutTokenScope(() => commentTexts(db, userId, [comment]))[0]!.slice(0, EXCERPT),
+        body: withoutTokenScope(() => commentTexts(db, userId, [{ ...comment, id: commentId }], { fit: shortened, locale }))[0]!,
         url: `/page/${thread.pageId}?comment=${threadId}`,
         tag: commentId,
       },
@@ -272,7 +328,12 @@ function userNames(db: DbLike) {
   );
 }
 
-export function projectCommentThread(th: typeof commentThreads.$inferSelect, list: CommentRow[], names: CommentNames): CommentThread {
+export function projectCommentThread(
+  th: typeof commentThreads.$inferSelect,
+  list: CommentRow[],
+  names: CommentNames,
+  files: ReadonlyMap<string, CommentFileRow[]>,
+): CommentThread {
   return {
     id: th.id,
     pageId: th.pageId,
@@ -289,6 +350,7 @@ export function projectCommentThread(th: typeof commentThreads.$inferSelect, lis
         authorAvatarUrl: author ? avatarUrl(author) : null,
         body: c.body,
         format: c.format,
+        files: (files.get(c.id) ?? []).map(toCommentFile),
         createdAt: c.createdAt.toISOString(),
         editedAt: c.editedAt?.toISOString() ?? null,
       };
@@ -308,6 +370,10 @@ export function listThreads(db: DbLike, userId: string, pageId: string, onlyThre
   if (!threads.length) return [];
   const list = listComments(db, { userId, threads: threads.map((th) => th.id) }).map(({ row }) => row);
   const names = userNames(db);
+  const files = filesOfComments(
+    db,
+    list.map(({ id }) => id),
+  );
   const byThread = new Map<string, typeof list>();
   for (const comment of list) {
     const thread = byThread.get(comment.threadId);
@@ -315,7 +381,7 @@ export function listThreads(db: DbLike, userId: string, pageId: string, onlyThre
     else byThread.set(comment.threadId, [comment]);
   }
   return threads
-    .map((th) => projectCommentThread(th, byThread.get(th.id) ?? [], names))
+    .map((th) => projectCommentThread(th, byThread.get(th.id) ?? [], names, files))
     .sort((a, b) => Number(!!a.resolvedAt) - Number(!!b.resolvedAt));
 }
 
@@ -334,7 +400,7 @@ export function listNotifications(db: DbLike, userId: string, ids?: string[]): C
     .filter((r) => atLeast(getPageRole(db, userId, r.pageId), "viewer"));
   if (!rows.length) return [];
   const about = listComments(db, { userId, ids: rows.map(({ n }) => n.commentId) }).map(({ row }) => row);
-  const texts = commentTexts(db, userId, about);
+  const texts = commentTexts(db, userId, about, { fit: shortened });
   const byId = new Map(about.map((comment, i) => [comment.id, { comment, text: texts[i]! }]));
   const names = commentNames(db, about.map(({ authorId }) => authorId));
   return rows.flatMap((r) => {
@@ -349,7 +415,7 @@ export function listNotifications(db: DbLike, userId: string, ids?: string[]): C
         pageIcon: r.icon,
         threadId: found.comment.threadId,
         actorName: names.get(found.comment.authorId)?.name ?? "?",
-        excerpt: found.text.slice(0, EXCERPT),
+        excerpt: found.text,
         createdAt: r.n.createdAt.toISOString(),
         read: !!r.n.readAt,
       },

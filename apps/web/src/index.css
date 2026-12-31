@@ -1281,6 +1281,49 @@ div.nt-comment:not([contenteditable]) p + p {
   content: attr(data-placeholder);
   @apply pointer-events-none float-left h-0 text-neutral-400;
 }
+/* A picture of a comment, and any other file: a line with its name. */
+.nt-comment-picture {
+  @apply my-1.5 block max-w-full cursor-zoom-in overflow-hidden rounded-md border border-neutral-200 dark:border-neutral-700;
+}
+.nt-comment-picture img {
+  @apply block max-h-72 max-w-full;
+}
+.nt-comment-file {
+  @apply my-0.5 inline-flex max-w-full items-center gap-1.5 rounded-md border border-neutral-200 px-2 py-1 align-middle text-xs whitespace-nowrap text-neutral-700 dark:border-neutral-700 dark:text-neutral-200;
+}
+.nt-comment a.nt-comment-file,
+a.nt-comment-file {
+  @apply no-underline hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800;
+}
+.nt-comment a.nt-comment-file {
+  @apply text-neutral-700 dark:text-neutral-200;
+}
+.nt-comment-file svg {
+  @apply shrink-0 text-neutral-500;
+}
+.nt-comment-file-size {
+  @apply shrink-0 text-neutral-500;
+}
+.nt-comment-files {
+  @apply mt-1 flex flex-wrap items-start gap-x-1.5;
+}
+/* In the field where the comment is written. */
+.nt-comment-added {
+  @apply inline-block max-w-full rounded-md align-middle data-[selected]:outline-2 data-[selected]:outline-blue-500;
+}
+/* A line of its own, as in the comment that is read. */
+.nt-comment-added:has(img) {
+  @apply block w-fit;
+}
+.nt-comment-added img {
+  @apply my-0.5 block max-h-40 max-w-full rounded-md border border-neutral-200 dark:border-neutral-700;
+}
+.nt-comment-added .nt-comment-file {
+  @apply pr-6;
+}
+.nt-comment-file-remove {
+  @apply absolute top-1.5 right-1 rounded-full bg-neutral-800/75 p-0.5 text-white hover:bg-neutral-900 touch:p-1.5;
+}
 /* A link's icon, before its text: an emoji, an uploaded icon or the site's. */
 .nibloft-content .link-icon {
   @apply mr-[0.2em] inline-block no-underline;

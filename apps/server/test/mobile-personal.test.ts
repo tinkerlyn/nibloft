@@ -1,7 +1,8 @@
 import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import Database from "better-sqlite3";
 import { createHash, createHmac, randomUUID } from "node:crypto";
-import { join } from "node:path";
+import fs from "node:fs";
+import path, { join } from "node:path";
 import { and, eq } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -168,7 +169,7 @@ it.each([
   const { comments: browserComments, ...thread } = browserThread;
   expect(frame(frames, "thread", threadId).value).toEqual(thread);
   expect(frames.filter((item) => item.kind === "comment" && item.pageId === pageId).map((item) => item.value)).toEqual(
-    browserComments.map(({ format, ...comment }: CommentInfo) => (expect(format).toBe("plain"), { ...comment, threadId })),
+    browserComments.map(({ format, files, ...comment }: CommentInfo) => (expect([format, files]).toEqual(["plain", []]), { ...comment, threadId })),
   );
   if (label !== "owner" && label !== "member") expect(frames.map((entry) => entry.pageId)).not.toContain(privatePage);
 
@@ -1017,11 +1018,11 @@ it("limits the replica to personal comment activity and pages other threads unde
     comments: comments.map(({ target: _target, ...comment }) => comment),
   }));
   expect(new Set(paged.map(({ id }) => id))).toEqual(new Set([mentioned, unrelated]));
-  // Only a comment with formatting says so to a device.
+  // Only a comment with formatting or files says so to a device.
   expect(paged).toEqual(
     (json(await viewer.get(`/api/pages/${pageId}/comments`)).threads as CommentThread[]).map((thread) => ({
       ...thread,
-      comments: thread.comments.map(({ format: _format, ...comment }) => comment),
+      comments: thread.comments.map(({ format: _format, files: _files, ...comment }) => comment),
     })),
   );
 
@@ -2151,6 +2152,36 @@ it("sends a comment with formatting as its text, says that it has some, and keep
   ]);
   expect(json(await admin.get(`/api/pages/${target}/backlinks`)).pages).toMatchObject([{ id: pageId, excerpt: "see Linked" }]);
   expect(frame((await snapshot(device)).frames.filter(({ id }) => id !== value.id), "comment").value).not.toHaveProperty("format");
+});
+
+it("sends the files of a comment, keeps them when a device changes the text, and deletes them with the comment", async () => {
+  const pageId = await admin.createPage(workspace, "With files");
+  const mark = "----files";
+  const upload = `--${mark}\r\nContent-Disposition: form-data; name="file"; filename="list.csv"\r\nContent-Type: text/csv\r\n\r\na,b\r\n--${mark}--\r\n`;
+  const { file } = json(await admin.post(`/api/pages/${pageId}/comments/files`, upload, { "content-type": `multipart/form-data; boundary=${mark}` }));
+  const sign = `![@](${file.url})`;
+  const [body, without] = [`<@${ownerId}> ${sign}`, `<@${ownerId}>`];
+  json(await admin.post(`/api/pages/${pageId}/comments`, { body, format: "markdown", files: [file.id] }));
+  json(await admin.post(`/api/pages/${pageId}/comments`, { body: without }));
+  const device = await signIn(admin);
+  const { frames, generation } = await snapshot(device);
+  const said = frames.filter((found) => found.kind === "comment").map(({ value }) => value);
+  const value = said.find((comment) => comment.body === body)!;
+  expect(value).toMatchObject({ files: [file] });
+  expect(said.find((comment) => comment.body === without)).not.toHaveProperty("files");
+  const { threads } = json(await read(device, `/comments/page?id=${pageId}&incarnation=${generation}&limit=10`)) as { threads: MobilePersonalCommentThread[] };
+  expect(threads.flatMap(({ comments }) => comments.map(({ files }) => files))).toEqual(expect.arrayContaining([[file], undefined]));
+
+  const stored = async () =>
+    (json(await admin.get(`/api/pages/${pageId}/comments`)).threads as CommentThread[]).flatMap(({ comments }) => comments).find(({ id }) => id === value.id);
+  const { revision } = frame(frames, "comment", value.id).target!.fields.body!;
+  expect(await submit(device, generation, [edit("comment.edit", { id: value.id, body: "Only words" }, { body: revision })])).toMatchObject([{ outcome: "applied" }]);
+  expect(await stored()).toMatchObject({ body: "Only words", files: [file] });
+  const uploads = path.join(app.config.dataDir, "uploads");
+  expect(fs.readdirSync(uploads)).toContain(file.id);
+  expect(await submit(device, generation, [edit("comment.delete", { id: value.id })])).toMatchObject([{ outcome: "applied" }]);
+  expect(await stored()).toBeUndefined();
+  await vi.waitFor(() => expect(fs.readdirSync(uploads)).not.toContain(file.id));
 });
 
 it("stores what a device changes in a comment with formatting as from the web: no words of a link, within the limit, nobody told twice", async () => {

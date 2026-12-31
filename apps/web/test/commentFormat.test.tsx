@@ -3,14 +3,26 @@ import { getExtensionField, getSchema, type Editor, type JSONContent } from "@ti
 import { history, redo, undo } from "@tiptap/pm/history";
 import { DOMParser, Node as PMNode } from "@tiptap/pm/model";
 import { EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
-import type { KeyedItem } from "@nibloft/shared";
-import { parseComment, tidyComment, writeComment, type CommentBlock, type CommentInline, type CommentText } from "@nibloft/shared/comment-format";
+import type { CommentFile, KeyedItem } from "@nibloft/shared";
+import { commentFileSign, parseComment, tidyComment, writeComment, type CommentBlock, type CommentInline, type CommentText } from "@nibloft/shared/comment-format";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { commentOf, documentOf } from "../src/comments/document";
-import { CommentKeyLinks, CommentKeys, CommentPaste, commentSchema, finishKeys, pastedToCode, toggleCodeBlock } from "../src/comments/extensions";
-import { FormattedComment } from "../src/comments/FormattedComment";
+import {
+  CommentFileNode,
+  CommentKeyLinks,
+  CommentKeys,
+  CommentPaste,
+  commentSchema,
+  filesInDocument,
+  finishKeys,
+  insertCommentFiles,
+  pastedToCode,
+  toggleCodeBlock,
+} from "../src/comments/extensions";
+import { FilesUnder, FormattedComment } from "../src/comments/FormattedComment";
+import { filesIn } from "../src/comments/pastedFiles";
 
 const PAGE = "0b4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a11";
 const SECRET = "1c4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a22";
@@ -27,13 +39,24 @@ vi.mock("../src/lib/queries", async (original) => ({
       : null,
 }));
 
-const draw = (body: string) =>
+const draw = (body: string, files: CommentFile[] = []) =>
   renderToStaticMarkup(
     <MemoryRouter>
-      <FormattedComment body={body} pageId="current" />
+      <FormattedComment body={body} files={files} pageId="current" />
     </MemoryRouter>,
   );
 const page = (id: string) => `[@](/page/${id})`;
+const fileOf = (id: string, filename: string, mimeType: string, width: number | null = null, height = width): CommentFile => ({
+  id,
+  filename,
+  mimeType,
+  size: 2048,
+  url: `/api/comments/files/${id}`,
+  width,
+  height,
+});
+const picture = fileOf(PAGE, 'Shot "1" <b>.png', "image/png", 800, 400);
+const report = fileOf(SECRET, "report.html", "text/html");
 
 describe("what is drawn of a comment", () => {
   it("has its formatting, people by name, and items with key and status", () => {
@@ -62,6 +85,20 @@ describe("what is drawn of a comment", () => {
     expect(words("[https://www.bank.example](https://bank.example/in) [bank.example/a](https://bank.example/b) https://bank.example/c")).not.toContain("(");
     expect(words("[the bank, 2.5 %](https://evil.example)")).toBe("the bank, 2.5 %");
     expect(draw("[here](/tasks)")).toBe('<p><a title="/tasks" href="/tasks" data-discover="true">here</a></p>');
+  });
+
+  it("has its pictures and files where they are in the text, and the others under it", () => {
+    const img = '<img src="/api/comments/files/[^"]+[?]w=640" alt="Shot &quot;1&quot; &lt;b&gt;.png" loading="lazy" draggable="false" style="aspect-ratio:800 / 400;[^"]*"/>';
+    const [asPicture, asFile] = [`<button type="button" class="nt-comment-picture" data-comment-file="true">${img}</button>`, `<a href="/api/comments/files/${SECRET}[?]download" download="report.html"`];
+    expect(draw(`a ${commentFileSign(PAGE)} b`, [picture, report])).toMatch(new RegExp(`^<p>a ${asPicture} b</p><div class="nt-comment-files">${asFile}.*</div>$`));
+    expect(draw(`${commentFileSign(SECRET)}\n${commentFileSign(PAGE)}`, [picture, report])).toMatch(new RegExp(`^<p>${asFile}.*</a><br/>${asPicture}</p>$`));
+    expect(renderToStaticMarkup(<FilesUnder files={[picture]} placed={[]} />)).toMatch(new RegExp(asPicture));
+    expect(renderToStaticMarkup(<FilesUnder files={[picture]} placed={[PAGE]} />)).toBe("");
+  });
+
+  it("shows no picture but its own", () => {
+    for (const body of [commentFileSign(SECRET), `![a](https://evil.example/x.png)`, `![a](https://evil.example/api/comments/files/${PAGE})`, `![a](/api/attachments/${PAGE})`])
+      expect(draw(body, [picture]).replace(/<div class="nt-comment-files">.*/, ""), body).not.toMatch(/<img|<button|download=/);
   });
 
   it("is made of these few elements and attributes, whatever somebody writes", () => {
@@ -298,9 +335,57 @@ it("makes formatting of what is typed as it would be read", () => {
   for (const text of ["2 * 3 *", "**b*", "** b**", "2*3*", "_x_", "__init__", "``", "``a`"]) expect(typed(text), text).toEqual([]);
 });
 
+describe("files in the editor", () => {
+  const written = (files: string) => ({ body: files, format: "markdown" }) as const;
+
+  it("keep their place, and one that isn't sent is left out", () => {
+    const body = `a ${commentFileSign(PAGE)}\n- ${commentFileSign(SECRET)}`;
+    expect(asWritten(written(body))).toEqual(written(body));
+    const doc = PMNode.fromJSON(schema, documentOf(written(body), name));
+    expect(filesInDocument(doc)).toEqual([PAGE, SECRET]);
+    expect(commentOf(doc.toJSON() as JSONContent, (key) => (key === PAGE ? undefined : key)).body).toBe(`a\n- ${commentFileSign(SECRET)}`);
+  });
+
+  it("come where the caret is, after a block of code, and where they are dropped", () => {
+    const { editor, written: now, type } = open(plain("ab"));
+    insertCommentFiles(editor, [PAGE, SECRET], 2);
+    expect(now().body).toBe(`a${commentFileSign(PAGE)}${commentFileSign(SECRET)}b`);
+    void type("c");
+    expect(now().body).toBe(`a${commentFileSign(PAGE)}${commentFileSign(SECRET)}cb`);
+    const code = open({ body: "```\nx\n```\ny", format: "markdown" });
+    code.select(1, 2);
+    insertCommentFiles(code.editor, [PAGE]);
+    expect(code.written().body).toBe(`\`\`\`\nx\n\`\`\`\n\n${commentFileSign(PAGE)}\ny`);
+    code.run(undo);
+    expect(code.written().body).toBe("```\nx\n```\n\ny");
+  });
+
+  it("aren't lost when the text around them becomes code", () => {
+    const { editor, select, written: now } = open(written(`a ${commentFileSign(PAGE)}\nb`));
+    select(1, editor.state.doc.content.size - 1);
+    toggleCodeBlock(editor);
+    expect(now().body).toBe(`\`\`\`\na \nb\n\`\`\`\n\n${commentFileSign(PAGE)}`);
+  });
+
+  it("are taken from what is pasted, but not the picture of a copied text", () => {
+    const data = (text: string, ...names: string[]) => ({ files: names.map((name) => ({ name })), getData: () => text }) as unknown as DataTransfer;
+    const names = (data: DataTransfer) => filesIn(data).map((file) => file.name);
+    expect(names(data("", "image.png"))).toEqual(["image.png"]);
+    expect(names(data("a.png\rb c.pdf", "a.png", "b c.pdf"))).toEqual(["a.png", "b c.pdf"]);
+    expect(names(data("12\t13", "image.png"))).toEqual([]);
+    expect(names(data("a.png"))).toEqual([]);
+  });
+});
+
 it("takes no picture and no style from what is pasted, and only safe links", () => {
   const rules = DOMParser.fromSchema(schema).rules;
   expect(rules.map(({ tag }) => tag).filter((tag) => tag && /img|video|iframe|style|script|svg|h1|table/.test(tag))).toEqual([]);
+  // A file only within its own comment.
+  const file = (mine: string) =>
+    DOMParser.fromSchema(getSchema(commentSchema({ file: CommentFileNode.configure({ mine: (key) => key === mine }) })))
+      .rules.find(({ tag }) => tag === "span[data-file-key]")!
+      .getAttrs!({ getAttribute: () => "k" } as never);
+  expect([file("k"), file("other")]).toEqual([{ key: "k" }, false]);
   const link = rules.find(({ tag }) => tag === "a[href]")!;
   const attrs = (href: string) => link.getAttrs!({ getAttribute: (name: string) => (name === "href" ? href : null) } as never);
   expect(["javascript:alert(1)", "data:text/html,x", "//x.example"].map(attrs)).toEqual([false, false, false]);

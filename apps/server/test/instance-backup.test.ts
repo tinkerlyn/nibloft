@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app.js";
 import { cleanDeletedAttachments, insertAttachment } from "../src/attachments.js";
 import { openDb } from "../src/db/index.js";
+import { commentAttachments } from "../src/db/schema.js";
 import { fileStore } from "../src/files.js";
 import { captureInstanceBackup, verifyInstanceBackup, withIsolatedInstanceRestore } from "../src/instance-backup.js";
 import { S3Client, type S3Settings } from "../src/s3.js";
@@ -261,17 +262,26 @@ describe("a folder instance without files", () => {
   });
 });
 
-describe("a folder instance with a legacy attachment", () => {
+describe("a folder instance with a legacy attachment and a file of a comment", () => {
   const body = Buffer.from("Legacy original");
+  const said = Buffer.from("Of a comment");
   let source: FastifyInstance;
   let id: string;
+  let commentFile: string;
   let artifact: Artifact;
 
   beforeEach(async () => {
     let admin: Client;
     ({ source, admin } = await start());
     await removeKeys(source);
-    ({ id } = await document(source, admin, body, false));
+    let page: string;
+    ({ page, id } = await document(source, admin, body, false));
+    commentFile = randomUUID();
+    await fileStore(source.config.dataDir).putBuffer(commentFile, said, "text/plain");
+    source.db
+      .insert(commentAttachments)
+      .values({ id: commentFile, pageId: page, filename: "said.txt", mimeType: "text/plain", size: said.length, sha256: sha256(said), createdBy: await admin.id() })
+      .run();
     await fileStore(source.config.dataDir).putBuffer("orphan-fixture", Buffer.from("Exclude this file"));
   });
 
@@ -279,12 +289,13 @@ describe("a folder instance with a legacy attachment", () => {
     artifact = await captureInstanceBackup(source, root);
   });
 
-  it("restores the attachment, and refuses the artifact once it is altered", async () => {
+  it("restores both, and refuses the artifact once it is altered", async () => {
     try {
       expect(artifact.verification.bucketManifest).toEqual(emptyDigest);
-      expect(artifact.verification.localFiles.count).toBe(1);
+      expect(artifact.verification.localFiles.count).toBe(2);
       const read = async ({ dataDir }: { dataDir: string }) => {
         expect(await fs.readFile(path.join(dataDir, "uploads", id))).toEqual(body);
+        expect(await fs.readFile(path.join(dataDir, "uploads", commentFile))).toEqual(said);
       };
       expect(await withIsolatedInstanceRestore(artifact.directory, artifact.verification, { scratchRoot: root }, read)).toEqual(artifact.verification);
 
