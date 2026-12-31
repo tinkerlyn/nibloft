@@ -782,10 +782,14 @@ describe(line("Tasks"), () => {
       return { pages: ok(answer).tasks.map(({ pageId }: Json) => pageId) as string[], frames: frames.body };
     };
     expect((await tasksOf("O")).pages).toEqual(expect.arrayContaining([here, there, page.alone]));
-    // Of an item shared by itself. The list doesn't have those of a whole project yet (C28.5).
     expect((await tasksOf("S")).pages).toEqual([page.alone]);
     expect((await tasksOf("S")).frames).toContain("do that");
-    for (const account of readers) expect((await tasksOf(account)).pages, account).not.toContain(there);
+    for (const account of readers) {
+      const found = await tasksOf(account);
+      expect(found.pages, account).toContain(here);
+      expect(found.pages, account).not.toContain(there);
+      expect(found.frames, account).toContain("do this");
+    }
 
     const [found] = findTasks(readContent(app.collab, app.db, here));
     const words = taskText(found!.line, documentPageLabels(app.db, ids.E, [found!.line]));

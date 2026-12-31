@@ -292,3 +292,5 @@ Newest last. Keep this list up to date with each significant change.
   that change and the people they name, no longer the whole database.
 - 2026-12-31: prepared, and still switched off: whoever has only one project sees the versions, comments and activity of an item from
   when it came into that project, and the owner can show them what was before.
+- 2026-12-31: prepared, and still switched off: whoever has only one project finds its items in the search and their to-dos in Tasks,
+  and assistants find the database they have a part of. A button never tells them what is hidden from them.

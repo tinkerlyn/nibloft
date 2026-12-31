@@ -34,7 +34,7 @@ import { wishedKeysInput, type KeyImportPreview, type RefusedKey } from "@niblof
 import { and, eq, inArray, isNull, max } from "drizzle-orm";
 import { databaseProperties, pages } from "../db/schema.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import { accessColumnOf, CAN_CREATE_ROOT_PAGES, pageReader, requirePageRole, requireWorkspaceRole } from "../permissions.js";
+import { accessColumnOf, CAN_CREATE_ROOT_PAGES, pageReader, partsOf, requirePageRole, requireWorkspaceRole } from "../permissions.js";
 import { byRowid, nextPosition, treeKinds } from "../pages.js";
 import { assertDocumentCreation, assertMayHaveChildren, assertPageTypeUnspecified } from "../page-types.js";
 import { createOfflineSurfaceRow, dispatchSurfaceRowCreation, offlineSurfaceCreate } from "../surface-creation.js";
@@ -190,7 +190,8 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // Databases the user can link to from a relation.
-  app.get("/", async (req) => {
+  // `partial`: also those of which somebody has only the items of some projects, with the projects they may make items in.
+  app.get<{ Querystring: { partial?: string } }>("/", async (req) => {
     const user = requireUser(req);
     const list: DatabaseSummary[] = db
       .select({
@@ -204,7 +205,14 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       .orderBy(byRowid)
       .all();
     const canRead = pageReader(db, user.id, list.map((d) => d.id));
-    return { databases: list.filter((d) => canRead(d.id)) };
+    const parts = req.query.partial === "1" ? partsOf(db, user.id) : new Map<string, never>();
+    return {
+      databases: list.flatMap((d) => {
+        if (canRead(d.id)) return [d];
+        const part = parts.get(d.id);
+        return part ? [{ ...d, partial: true as const, createIn: [...part.createIn] }] : [];
+      }),
+    };
   });
 
   app.post("/", async (req) => {

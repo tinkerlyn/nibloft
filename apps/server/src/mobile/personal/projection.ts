@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import {
   atLeast,
   deviceComment,
@@ -15,7 +15,7 @@ import {
 } from "@nibloft/shared";
 import type { Db } from "../../db/index.js";
 import { reactionsOfComments } from "../../comment-reactions.js";
-import { commentNames, filesOfComments, givenThread, listComments, type ThreadRow } from "../../comments.js";
+import { commentNames, filesOfComments, givenThread, listComments, threadsGiven, type ThreadRow } from "../../comments.js";
 import { commentThreads } from "../../db/schema.js";
 import { getPageMeta } from "../../pages.js";
 import { getPageRole, historyStarts } from "../../permissions.js";
@@ -57,9 +57,17 @@ function frame(item: MobilePersonalItem) {
 /** `row`: as the person is given it (`givenThread`), whose past of its page begins at `start`. */
 function threadFrames(db: Db, userId: string, row: ThreadRow, start: number, editable: boolean, revisions: ReturnType<typeof createRevisions>) {
   const { id: threadId, pageId } = row;
+  // Also of what they aren't given nothing is counted: that a limit was reached would tell of it, and take the thread from them.
+  const theirs = sql`(created_at >= ${start} OR author_id = ${userId})`;
+  const given = start ? sql`AND ${theirs}` : sql``;
+  // What happened to a comment that they aren't given, and to the thread before it came to them.
+  const told = start
+    ? sql`AND CASE WHEN comment_id IS NULL THEN created_at >= ${start}
+        ELSE comment_id IN (SELECT id FROM comments WHERE thread_id = ${threadId} AND ${theirs}) END`
+    : sql``;
   const size = db.get<{ count: number; bytes: number }>(sql`
     SELECT count(*) AS count, coalesce(sum(bytes), 0) AS bytes FROM (
-      SELECT length(CAST(body AS BLOB)) AS bytes FROM comments WHERE thread_id = ${threadId}
+      SELECT length(CAST(body AS BLOB)) AS bytes FROM comments WHERE thread_id = ${threadId} ${given}
       LIMIT ${COMMENT_FRAMES}
     )
   `)!;
@@ -68,10 +76,10 @@ function threadFrames(db: Db, userId: string, row: ThreadRow, start: number, edi
   const events = db.all<Omit<ThreadEvent, "createdAt"> & { at: number }>(sql`
     SELECT id, thread_id AS threadId, comment_id AS commentId, kind, created_at AS at FROM (
       SELECT * FROM (SELECT * FROM mobile_personal_thread_events
-        WHERE recipient_id IS NULL AND thread_id = ${threadId} ORDER BY seq LIMIT ${eventLimit})
+        WHERE recipient_id IS NULL AND thread_id = ${threadId} ${told} ORDER BY seq LIMIT ${eventLimit})
       UNION ALL
       SELECT * FROM (SELECT * FROM mobile_personal_thread_events
-        WHERE recipient_id = ${userId} AND thread_id = ${threadId} ORDER BY seq LIMIT ${eventLimit})
+        WHERE recipient_id = ${userId} AND thread_id = ${threadId} ${told} ORDER BY seq LIMIT ${eventLimit})
     ) ORDER BY seq LIMIT ${eventLimit}
   `);
   if (events.length === eventLimit) return;
@@ -91,10 +99,7 @@ function threadFrames(db: Db, userId: string, row: ThreadRow, start: number, edi
     if (item.size > PERSONAL_PAGE_BYTES || total > MAX_BYTES) return;
     items.push(item);
   }
-  const given = new Set(ids);
   for (const { at, ...event } of events) {
-    // What happened to a comment that they aren't given, and to the thread before it came to them.
-    if (start && (event.commentId ? !given.has(event.commentId) : at < start)) continue;
     // The first they are given begins the thread for them, as in the history.
     const kind = start && event.kind === "reply" && event.commentId === ids[0] ? "new_comment" : event.kind;
     const item = frame({ kind: "event", id: event.id, pageId, value: { ...event, kind, createdAt: new Date(at).toISOString() } });
@@ -125,6 +130,17 @@ function activity(db: Db, principal: MobilePrincipal, revisions: ReturnType<type
   `);
   const roles = new Map<string, ReturnType<typeof getPageRole>>();
   const starts = historyStarts(db, userId);
+  const given = new Map<string, Set<string>>();
+  /** Asked once for each page, so that it doesn't take the longer, the more threads there are that they aren't told of. */
+  const givenOf = (pageId: string, start: number) => {
+    let ids = given.get(pageId);
+    if (!ids) {
+      const on = and(eq(commentThreads.pageId, pageId), threadsGiven(userId, start));
+      const found = db.select({ id: commentThreads.id }).from(commentThreads).where(on).all();
+      given.set(pageId, (ids = new Set(found.map(({ id }) => id))));
+    }
+    return ids;
+  };
   const frames: MobilePersonalFrame[] = [];
   let threads = 0;
   let bytes = 0;
@@ -135,6 +151,7 @@ function activity(db: Db, principal: MobilePrincipal, revisions: ReturnType<type
     const role = roles.get(pageId) ?? null;
     if (!atLeast(role, "viewer")) continue;
     const start = starts(pageId);
+    if (start && !givenOf(pageId, start).has(threadId)) continue;
     const row = givenThread(db, userId, db.select().from(commentThreads).where(eq(commentThreads.id, threadId)).get()!, start);
     // Before it is counted: that the limit was reached would tell of threads that they aren't given.
     if (start === null || !row) continue;

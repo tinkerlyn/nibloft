@@ -274,7 +274,7 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
   );
 
   tool("list_databases", { title: "List databases", description: "The databases this connection can read.", inputSchema: {}, annotations: read }, async () =>
-    json((await call<{ databases: unknown[] }>("GET", "/databases")).databases),
+    json((await call<{ databases: unknown[] }>("GET", "/databases?partial=1")).databases),
   );
 
   databaseReadTools(kit);

@@ -9,10 +9,13 @@ import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiToken } from "../src/api-tokens.js";
 import { timeOrderedId } from "../src/audit.js";
+import { buttonExecution, readButton } from "../src/buttons.js";
 import { attachments, pagePermissions, pages, users } from "../src/db/schema.js";
+import { writeContent } from "../src/collab.js";
 import { fileStore } from "../src/files.js";
 import { createSession, SESSION_COOKIE } from "../src/auth/sessions.js";
 import { NOTICE_WAIT } from "../src/notices.js";
+import { requirePageRole } from "../src/permissions.js";
 import { insertUser } from "../src/users.js";
 import { told } from "./activity-text.js";
 import { Client, makeApp, usePartialDatabases } from "./helpers.js";
@@ -30,7 +33,7 @@ let app: FastifyInstance;
 let tracker: LeakTracker;
 /** What this file adds to the tracker. */
 const more = {} as Record<
-  "viewed" | "ofViewed" | "seen" | "stranger" | "go" | "due" | "talks" | "sources" | "main" | "note" | "file" | "secretFile" | "key" | "items",
+  "viewed" | "ofViewed" | "seen" | "stranger" | "go" | "due" | "talks" | "sources" | "main" | "note" | "file" | "secretFile" | "secretNumber" | "key" | "items",
   string
 >;
 type Json = Record<string, any>;
@@ -66,11 +69,13 @@ beforeAll(async () => {
   more.note = await add(items, "Note", "text");
   more.file = await add(items, "File", "file");
   more.secretFile = await add(items, `${SECRET} file`, "file");
+  more.secretNumber = await add(items, `${SECRET} number`, "number");
   more.go = await add(items, "Go", "button", { button: { label: "Go", color: "blue", steps: [], form: null } });
   const blocks = ok(await O.get(`/api/databases/${items}/properties`)).properties.find(({ id }: Json) => id === column.blocks);
   ok(await O.patch(`/api/databases/${items}/properties/${column.blocks}`, { config: { ...blocks.config, shiftDependents: true } }));
   const { version, document } = ok(await O.get(`/api/databases/${items}/presentation`));
-  const properties = { ...document.properties, [more.secretFile]: { propertyId: column.project, isAnyOf: [page.b] } };
+  const ofB = { propertyId: column.project, isAnyOf: [page.b] };
+  const properties = { ...document.properties, [more.secretFile]: ofB, [more.secretNumber]: ofB };
   ok(await O.put(`/api/databases/${items}/presentation`, { baseVersion: version, document: { ...document, properties } }));
   const ofProjects = ok(await O.get(`/api/databases/${projects}/properties`)).properties as Json[];
   more.key = ofProjects.find(({ name }) => name === "Key")!.id;
@@ -1062,6 +1067,116 @@ describe(line("Buttons: values in texts, formulas and web requests"), () => {
           config: { button: { label: "Go", color: "blue", steps: [], form: null } },
         }),
       );
+    }
+  });
+
+  it("W15: leave a column they aren't sent as it is, as if it weren't there any more", async () => {
+    const { column, page } = tracker;
+    const values = (hidden: string, text: string) => ({ [hidden]: text, [more.note]: "Written" });
+    for (const account of ["E", "H"] as const) {
+      const id = await item("Pressed", page.a);
+      const answers = [];
+      for (const hidden of [column.ofB, more.secretFile, randomUUID()]) {
+        ok(await tracker.client.O.patch(`/api/databases/${page.items}/rows/${id}`, { values: { [more.note]: null } }));
+        const answer = await press(account, id, [{ type: "update_row", values: values(hidden, "not a value of a file") }]);
+        answers.push([answer.statusCode, answer.body]);
+        expect([cell(id, column.ofB), cell(id, more.note)], account).toEqual([null, "Written"]);
+      }
+      expect(new Set(answers.map((answer) => JSON.stringify(answer))).size, account).toBe(1);
+      expect(answers[0]![0]).toBe(200);
+      // Also when the text there is no value of the column.
+      ok(await press(account, id, [{ type: "update_row", values: { [more.secretNumber]: "many" } }]));
+      expect((await press("O", id, [{ type: "update_row", values: { [more.secretNumber]: "many" } }])).statusCode).toBe(400);
+      const made = ok(
+        await press(account, id, [{ type: "add_row", databaseId: page.items, values: { ...values(column.ofB, "x"), [column.project]: page.a } }]),
+      );
+      expect([cell(made.created[0].id, column.ofB), cell(made.created[0].id, more.note)]).toEqual([null, "Written"]);
+      ok(await press("O", id, [{ type: "update_row", values: values(column.ofB, "After") }]));
+      expect(cell(id, column.ofB)).toBe("After");
+      ok(await tracker.client.O.patch(`/api/databases/${page.items}/rows/${id}`, { values: { [column.ofB]: null } }));
+    }
+  });
+
+  it("W15: find by name only people they know, unless the owner of the button wrote it, and quote nothing of the steps", async () => {
+    const { column, page, ids } = tracker;
+    const id = await item("Pressed", page.a);
+    app.db.update(users).set({ email: "v@example.test" }).where(eq(users.id, ids.V)).run();
+    const { name, email } = app.db.select({ name: users.name, email: users.email }).from(users).where(eq(users.id, ids.V)).get()!;
+    const lead = (value: string) => [{ type: "update_row", values: { [column.lead]: value } }];
+    const write = async (text: string) => ok(await tracker.client.O.patch(`/api/databases/${page.items}/rows/${id}`, { values: { [more.note]: text } }));
+    for (const text of [name, email]) {
+      await write(text);
+      ok(await press("E", id, lead("{{row.Note}}")));
+      expect(cell(id, column.lead), text).toEqual([ids.V]);
+    }
+    ok(await press("E", id, lead(name)));
+    const told = [];
+    for (const text of [`${SECRET} account`, "stranger@example.test", "Nobody of that name"]) {
+      await write(text);
+      const answer = await press("E", id, lead("{{row.Note}}"));
+      told.push([answer.statusCode, answer.json().error, answer.json().message]);
+      expect(cell(id, column.lead)).toEqual([ids.V]);
+    }
+    expect(new Set(told.map((answer) => JSON.stringify(answer))).size).toBe(1);
+    expect(told[0]!.slice(0, 2)).toEqual([400, "unknown_person"]);
+    await write("");
+    // Written there by the owner: found, and refused as somebody who can't open the item.
+    expect((await press("E", id, lead("stranger@example.test"))).json().error).toBe("person_unavailable");
+    // In a button of their own they wrote the name themselves: it finds nobody they don't know.
+    const own = async (value: string) => {
+      const step = { type: "add_row", databaseId: page.items, values: { [column.project]: page.a, [column.lead]: value } };
+      const config = { label: "Go", color: "blue", steps: [step], form: null };
+      await writeContent(app.collab, app.db, page.below, { type: "doc", content: [{ type: "buttonBlock", attrs: { id: "own", config } }] });
+      const source = { kind: "block", pageId: page.below, blockId: "own" };
+      const { statusCode, body } = await inBrowser("E").post("/api/buttons/run", { now: "2026-11-02T08:30", source });
+      return [statusCode, body.replace(value, "…")];
+    };
+    expect(await own("stranger@example.test")).toEqual(await own("nobody@example.test"));
+    expect((await own(email))[0]).toBe(200);
+    // What is wrong with a step is told without what stands in it.
+    const steps = [
+      [{ type: "update_row", values: { [column.estimate]: `${SECRET} number` } }],
+      [{ type: "update_row", values: { [more.note]: `{{= prop("${SECRET}" }}` } }],
+      [{ type: "webhook", url: `http://${SECRET}.invalid/`, body: "" }],
+    ];
+    for (const step of steps) {
+      const answer = await press("E", id, step);
+      expect(answer.statusCode).toBeGreaterThanOrEqual(400);
+      expect(answer.body).not.toMatch(new RegExp(SECRET, "i"));
+      expect((await press("O", id, step)).body).toMatch(new RegExp(SECRET, "i"));
+    }
+  });
+
+  it("W15: read nothing of an item again when access ends while the steps run", async () => {
+    const { page, ids } = tracker;
+    for (const [account, shared] of [
+      ["E", page.a],
+      ["S", page.alone],
+    ] as const) {
+      const id = account === "S" ? page.alone : await item("Pressed", page.a);
+      const steps = [
+        { type: "update_row", values: { [more.note]: "First" } },
+        { type: "webhook", url: "http://example.test/", body: "{{row.Note}}" },
+      ];
+      ok(
+        await tracker.client.O.patch(`/api/databases/${page.items}/properties/${more.go}`, {
+          config: { button: { label: "Go", color: "blue", steps, form: null } },
+        }),
+      );
+      const run = (ends: boolean) => {
+        const source = { kind: "column" as const, databaseId: page.items, propertyId: more.go!, rowId: id };
+        const button = readButton(app.db, app.collab, requirePageRole(app.db, ids[account], id, "viewer").page, source)!;
+        const user = app.db.select().from(users).where(eq(users.id, ids[account])).get()!;
+        const execution = buttonExecution(app.db, "http://localhost", { user, anonymous: false }, button, { now: "2026-11-02T08:30", form: {} });
+        expect(execution.next().value).toMatchObject({ type: "update_row" });
+        app.db.$client.prepare("UPDATE pages SET props = json_set(props, '$.' || json_quote(?), 'Written meanwhile') WHERE id = ?").run(more.note, id);
+        if (ends) tracker.unshare(account, shared);
+        return execution.next().value as Json;
+      };
+      expect(run(false).body, account).toBe("Written meanwhile");
+      app.db.$client.prepare("UPDATE pages SET props = json_remove(props, '$.' || json_quote(?)) WHERE id = ?").run(more.note, id);
+      expect(run(true).body, account).toBe("");
+      tracker.share(account, shared, "editor");
     }
   });
 

@@ -535,6 +535,9 @@ export interface DatabaseSummary {
   title: string;
   icon: string | null;
   workspaceId: string;
+  /** They have only the rows of some projects of it, and may make rows in these projects. */
+  partial?: true;
+  createIn?: string[];
 }
 
 export const createDatabaseInput = z.object({

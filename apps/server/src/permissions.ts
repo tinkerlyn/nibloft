@@ -413,6 +413,15 @@ const sharedProjectsQuery = `
   WHERE g.user_id = (SELECT ?) AND p.id = g.page_id AND a.database_id = (SELECT ?) AND p.parent_id = a.scope_database_id
     AND p.kind = 'row' AND p.template = 0 AND d.id = a.database_id AND d.workspace_id = p.workspace_id`;
 
+/** The databases that somebody may have projects in: those whose access column points to a database with a row they have a share of. */
+const databasesOfProjectsQuery = `
+  SELECT DISTINCT a.database_id FROM effective_page_permissions g CROSS JOIN pages p CROSS JOIN access_columns a
+  WHERE g.user_id = (SELECT ?) AND p.id = g.page_id AND p.kind = 'row' AND a.scope_database_id = p.parent_id`;
+
+/** More than they can open: ask `databaseAccess` of each. Always none while access to a part is switched off. */
+export const databasesWithProjectsOf = (db: DbLike, userId: string) =>
+  partialDatabases.on ? (kept<[string], string>(db, databasesOfProjectsQuery).pluck().all(userId) as string[]) : [];
+
 /** The rows that point to one of these projects. From the projects to the rows: a database has many more rows. */
 const rowsOfProjectsQuery = `
   SELECT s.row_id FROM json_each(?) j CROSS JOIN row_scopes s WHERE s.scope_row_id = j.value AND s.database_id = (SELECT ?)`;
@@ -470,6 +479,25 @@ export function databaseAccess(db: DbLike, userId: string, databaseId: string): 
         .digest("base64url");
     },
   };
+}
+
+/** Whether somebody has a project whose items are in this database. */
+export function hasProjectsIn(db: DbLike, userId: string, databaseId: string): boolean {
+  if (!partialDatabases.on) return false;
+  const given = sharedProjects(db, userId, databaseId);
+  return given.size > 0 && projectsNow(given, userId, pageRolesForReaders(db, [userId], given.keys())).size > 0;
+}
+
+/** The databases that somebody opens a part of (`opens`), and in which projects they may make rows there. */
+export function partsOf(db: DbLike, userId: string): Map<string, { createIn: ReadonlySet<string> }> {
+  const parts = new Map<string, { createIn: ReadonlySet<string> }>();
+  const chains = getPageChains(db, databasesWithProjectsOf(db, userId));
+  const role = pageRolesFromChains(db, [userId], chains);
+  for (const [id, chain] of chains) {
+    if (isTrashed(chain) || role(userId, id) || !hasProjectsIn(db, userId, id)) continue;
+    parts.set(id, { createIn: projectsToMakeIn(db, userId, id) });
+  }
+  return parts;
 }
 
 /** `createIn` alone of somebody who is no editor of the database, without looking at its rows. */

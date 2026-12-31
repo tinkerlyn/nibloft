@@ -36,8 +36,8 @@ export interface Line {
   expected: Partial<Record<keyof typeof columns, string | 404>>;
   /** Absent, and without a `suite`: `project-leaks.test.ts` has the tests of this line, under the same name. */
   pending?: Package;
-  /** "writes": `project-leaks-writes.test.ts` has them; "past": `project-leaks-past.test.ts`. */
-  suite?: "writes" | "past";
+  /** "writes": `project-leaks-writes.test.ts` has them; "past": `project-leaks-past.test.ts`; "finds": `project-leaks-finds.test.ts`. */
+  suite?: "writes" | "past" | "finds";
   routes?: string[];
 }
 
@@ -188,7 +188,7 @@ export const matrix: Line[] = [
   {
     place: "Search, search for keys, suggestions",
     expected: { ...hidden, points: "extract without it", moved: "no", ended: "no", counts: "hits: readable only" },
-    pending: "C28.5",
+    suite: "finds",
     routes: ["GET /api/search", "GET /api/search/saved", "POST /api/search/saved", "PATCH /api/search/saved/:id", "DELETE /api/search/saved/:id"],
   },
   {
@@ -217,7 +217,7 @@ export const matrix: Line[] = [
   {
     place: "Backlinks, mentions, linked pages",
     expected: { ...hidden, points: "no", moved: "no", ended: "no", counts: "readable only", writes: "a link to 2: unknown row" },
-    pending: "C28.5",
+    suite: "finds",
     routes: ["GET /api/pages/:id/backlinks", "GET /api/pages/graph", "POST /api/mobile/v1/library/links"],
   },
   {
@@ -320,7 +320,7 @@ export const matrix: Line[] = [
   {
     place: "Notices, e-mail, push, reminders",
     expected: { a: "yes", b: "none", none: "none", points: "without the title", moved: "none, also if waiting", ended: "none, also if waiting" },
-    pending: "C28.5",
+    suite: "finds",
     routes: [
       "GET /api/comments/notifications",
       "GET /api/notices",
@@ -466,7 +466,7 @@ export const matrix: Line[] = [
       counts: "as the account",
       writes: "as the account",
     },
-    pending: "C28.5",
+    suite: "finds",
     routes: [
       "POST /mcp",
       "GET /mcp",
@@ -483,7 +483,7 @@ export const matrix: Line[] = [
   {
     place: "Lists of databases, sidebar, home, favourites",
     expected: { a: "the project, not the items", b: "no", none: "no", moved: "no", ended: "no", counts: "readable only" },
-    pending: "C28.5",
+    suite: "finds",
     routes: [
       "GET /api/databases",
       "GET /api/search/databases",

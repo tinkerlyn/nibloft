@@ -1,4 +1,4 @@
-import { eq, inArray, or } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { rowKeyText } from "@nibloft/shared/row-keys";
 import {
@@ -27,10 +27,11 @@ import { canReadAs, evaluateExpressions, listProperties, getRowPage, toRow } fro
 import type { Spend } from "./formula-turns.js";
 import { withPluginFormulaScope } from "./plugin-policy.js";
 import { getPageMeta } from "./pages.js";
-import { narrowedToRow } from "./narrowing.js";
-import { databaseAccess, pageReader, requirePageRole } from "./permissions.js";
+import { columnsForNewRow, columnsToWrite, narrowedToRow } from "./narrowing.js";
+import { valuesByIds } from "./row-creation.js";
+import { databaseAccess, getPageRole, pageReader, requirePageRole } from "./permissions.js";
 import { HttpError, notFound } from "./http.js";
-import type { UserRow } from "./users.js";
+import { knownUserIds, type UserRow } from "./users.js";
 import { ACT_AS_HEADER, INTERNAL_HEADER, INTERNAL_SECRET } from "./internal.js";
 import { outboundRequest, PrivateAddressError, type OutboundResponse } from "./net.js";
 import { getInstanceSettings } from "./settings.js";
@@ -89,6 +90,8 @@ export interface ButtonContext {
   config: ButtonConfig;
   pageId: string;
   row: { databaseId: string; id: string } | null;
+  /** A button of a column, set up by an editor of the whole database: whoever has a part of it isn't sent its steps. */
+  ofColumn?: true;
 }
 
 export function requireButtonSource(db: DbLike, userId: string, source: RunButtonInput["source"], includeTrashed = false) {
@@ -104,7 +107,7 @@ export function readButton(db: DbLike, collab: Collab | null, page: ReturnType<t
   }
   const prop = listProperties(db, source.databaseId).find((p) => p.id === source.propertyId);
   if (prop?.type !== "button") return null;
-  return { config: buttonConfigSchema.parse(prop.config.button ?? {}), pageId: page.id, row: { databaseId: source.databaseId, id: page.id } };
+  return { config: buttonConfigSchema.parse(prop.config.button ?? {}), pageId: page.id, row: { databaseId: source.databaseId, id: page.id }, ofColumn: true };
 }
 
 /** Finds the button clicked and checks the user may see it. */
@@ -219,7 +222,8 @@ export type ButtonOperation =
   | { type: "update_row"; databaseId: string; rowId: string; values: Record<string, unknown> }
   | { type: "create_page"; workspaceId: string; parentId: string; title: string; templateId?: string }
   | { type: "write_content"; pageId: string; markdown: string }
-  | { type: "webhook"; url: string; body: string; index: number };
+  /** `kept`: who presses isn't sent the steps, so the address isn't told either. */
+  | { type: "webhook"; url: string; body: string; index: number; kept?: true };
 type Created = RunButtonResult["created"][number];
 
 /** The formulas of a step, by the operation they are computed for: a new page gets its content after its title. */
@@ -278,8 +282,8 @@ export function* buttonExecution(
     // Its columns and options as the runner is sent them: the rest of the database isn't theirs to send on.
     const access = databaseAccess(db, user.id, ctx.row.databaseId);
     const role = access?.kind === "part" ? access.roleOf(ctx.row.id) : undefined;
-    // A step can have taken it out of their reach: nothing of it is read again.
-    if (role === null) return;
+    // A step can have taken it out of their reach, or their access can have ended meanwhile: nothing of it is read again.
+    if (role === null || (!access && !anonymous && !getPageRole(db, user.id, ctx.row.id))) return;
     const properties = role ? narrowedToRow(db, user.id, ctx.row.databaseId, ctx.row.id, role, { properties: all }).properties : all;
     const rowPage = getRowPage(db, ctx.row.databaseId, ctx.row.id);
     if (rowPage) {
@@ -364,7 +368,7 @@ export function* buttonExecution(
     compute([expression, ...together], spendDuring);
     const value = computed.get(expression)!;
     if (value instanceof FormulaError)
-      throw new HttpError(400, "bad_formula", t("button.formulaFailed", { expression: expression.trim(), message: value.message }));
+      throw new HttpError(400, "bad_formula", t("button.formulaFailed", stepsKept() ? { expression: "…", message: "…" } : { expression: expression.trim(), message: value.message }));
     return formulaText(value);
   };
   const fill = (text: string, escape?: (v: string) => string) => fillTemplate(text, vars, escape, formula);
@@ -373,18 +377,73 @@ export function* buttonExecution(
     Object.assign(vars, { "created.id": id, "created.title": title, "created.url": `${base}/page/${id}` });
   };
 
-  /** Cell values from a step's texts, by column id; people may be named by name or email. */
-  const cells = (databaseId: string, values: Record<string, string>) => {
+  /**
+   * Whether the runner isn't sent the steps: a refusal then says nothing of what is written in them. As it was when they
+   * pressed: access that ends while the steps run doesn't open them.
+   */
+  const inPart = !!ctx.ofColumn && !!ctx.row && databaseAccess(db, user.id, ctx.row.databaseId)?.kind === "part";
+  const stepsKept = () => inPart;
+
+  /**
+   * The same for somebody with a part of that database. A column they aren't sent is left out, like one that was deleted, and
+   * whatever is wrong with its text. A name finds the people they know, or whom the owner of the button wrote there.
+   */
+  const cellsInPart = (databaseId: string, values: Record<string, string>, rowId?: string) => {
     const properties = listProperties(db, databaseId);
+    const known = knownUserIds(db, user);
+    const out: Record<string, unknown> = {};
+    const refused = new Map<string, unknown>();
+    for (const [key, text] of Object.entries(values)) {
+      const prop = properties.find((p) => p.id === key);
+      if (!prop) continue;
+      try {
+        const filled = fill(text);
+        let value: unknown;
+        try {
+          value = cellFromText(prop.type, filled, { now, userId: user.id, order: dateOrderFor(user.locale, user.dateOrder) });
+        } catch (error) {
+          throw stepsKept() ? new HttpError(400, "invalid_value", t("error.invalidValue", { name: prop.name })) : error;
+        }
+        if (value === undefined) continue;
+        if (prop.type === "person") {
+          const among = ctx.ofColumn && filled === text ? null : known;
+          const unknown = stepsKept() ? () => new HttpError(400, "unknown_person", t("error.unknownPerson", { name: prop.name })) : undefined;
+          value = (value as string[]).filter(Boolean).map((v) => (UUID.test(v) ? v : findUser(db, v, among, unknown)));
+        }
+        out[key] = value;
+      } catch (error) {
+        refused.set(key, error);
+      }
+    }
+    const change = () => valuesByIds(properties, out);
+    const theirs = rowId ? columnsToWrite(db, user.id, databaseId, rowId, properties, change) : columnsForNewRow(db, user.id, databaseId, properties, change());
+    const sent = new Set(theirs.map(({ id }) => id));
+    for (const [key, error] of refused) if (sent.has(key)) throw error;
+    return Object.fromEntries(Object.entries(out).filter(([key]) => sent.has(key)));
+  };
+
+  /** Cell values from a step's texts, by column id; people may be named by name or email. */
+  const cells = (databaseId: string, values: Record<string, string>, rowId?: string) => {
+    if (!anonymous && databaseAccess(db, user.id, databaseId)?.kind === "part") return cellsInPart(databaseId, values, rowId);
+    const properties = listProperties(db, databaseId);
+    // A step may write to another database than the button's, which the runner may not even read: then its column has no name here.
+    const named = ({ name }: { name: string }) => ({ name: getPageRole(db, user.id, databaseId) ? name : "…" });
     const out: Record<string, unknown> = {};
     for (const [key, text] of Object.entries(values)) {
       const prop = properties.find((p) => p.id === key);
       if (!prop) continue;
       // Looking up a person would let a public form's response reveal whether an account exists.
       if (anonymous && prop.type === "person") continue;
-      let value = cellFromText(prop.type, fill(text), { now, userId: anonymous ? "" : user.id, order: dateOrderFor(user.locale, user.dateOrder) });
+      const filled = fill(text);
+      let value: unknown;
+      try {
+        value = cellFromText(prop.type, filled, { now, userId: anonymous ? "" : user.id, order: dateOrderFor(user.locale, user.dateOrder) });
+      } catch (error) {
+        throw stepsKept() ? new HttpError(400, "invalid_value", t("error.invalidValue", named(prop))) : error;
+      }
       if (value === undefined) continue;
-      if (prop.type === "person") value = (value as string[]).filter(Boolean).map((v) => (UUID.test(v) ? v : findUser(db, v)));
+      const unknown = stepsKept() ? () => new HttpError(400, "unknown_person", t("error.unknownPerson", named(prop))) : undefined;
+      if (prop.type === "person") value = (value as string[]).filter(Boolean).map((v) => (UUID.test(v) ? v : findUser(db, v, null, unknown)));
       out[key] = value;
     }
     return out;
@@ -406,7 +465,7 @@ export function* buttonExecution(
       }
       case "update_row": {
         if (!ctx.row) throw new HttpError(400, "no_row", t("button.noRow"));
-        yield { type: "update_row", databaseId: ctx.row.databaseId, rowId: ctx.row.id, values: cells(ctx.row.databaseId, step.values) };
+        yield { type: "update_row", databaseId: ctx.row.databaseId, rowId: ctx.row.id, values: cells(ctx.row.databaseId, step.values, ctx.row.id) };
         loadRow();
         return;
       }
@@ -450,7 +509,7 @@ export function* buttonExecution(
               form,
               created: result.created,
             });
-        yield { type: "webhook", url, body, index };
+        yield { type: "webhook", url, body, index, ...(stepsKept() && { kept: true }) };
         return;
       }
     }
@@ -481,7 +540,7 @@ export function* buttonExecution(
 }
 
 export async function deliverButtonWebhook(db: DbLike, operation: Extract<ButtonOperation, { type: "webhook" }>, anonymous = false, eventId?: string) {
-  const { url, body, index } = operation;
+  const { url, body, index, kept } = operation;
   let res: OutboundResponse;
   try {
     res = await outboundRequest(url, {
@@ -499,7 +558,7 @@ export async function deliverButtonWebhook(db: DbLike, operation: Extract<Button
   } catch (err) {
     if (err instanceof PrivateAddressError) throw new HttpError(400, "webhook_private", t("button.webhookPrivate"));
     // Hide server network details from a public form.
-    throw new HttpError(502, "webhook_failed", t("button.webhookFailed", { reason: anonymous ? "…" : (err as Error).message }));
+    throw new HttpError(502, "webhook_failed", t("button.webhookFailed", { reason: anonymous || kept ? "…" : (err as Error).message }));
   }
   if (!res.ok) throw new HttpError(502, "webhook_failed", t("button.webhookFailed", { reason: `HTTP ${res.status}` }));
 }
@@ -574,14 +633,18 @@ function hostOf(url: string): string | null {
   }
 }
 
-/** A user named by email or name, for person columns. */
-export function findUser(db: DbLike, nameOrEmail: string): string {
+const nobodyNamed = (name: string) => new HttpError(400, "unknown_person", t("button.unknownPerson", { name }));
+
+/** A user named by email or name, for person columns. `among`: only these people (null: anyone). */
+export function findUser(db: DbLike, nameOrEmail: string, among: ReadonlySet<string> | null = null, unknown = () => nobodyNamed(nameOrEmail)): string {
   const key = nameOrEmail.trim().toLowerCase();
   const found = db
     .select({ id: users.id, name: users.name, email: users.email })
     .from(users)
-    .where(or(eq(users.email, key), eq(users.name, nameOrEmail.trim())))
+    .where(
+      and(or(eq(users.email, key), eq(users.name, nameOrEmail.trim())), among ? sql`${users.id} IN (SELECT value FROM json_each(${JSON.stringify([...among])}))` : undefined),
+    )
     .get();
-  if (!found) throw new HttpError(400, "unknown_person", t("button.unknownPerson", { name: nameOrEmail }));
+  if (!found) throw unknown();
   return found.id;
 }
