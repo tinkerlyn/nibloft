@@ -3,6 +3,8 @@ import { inviteUser } from "../../../server/test/helpers.ts";
 import { NOTICE_WAIT } from "../../../server/src/notices.ts";
 import { ConnectionError } from "../../src/connection/errors";
 import { inboxGroups, upcomingReminders } from "../../src/notices/model";
+import { mobilePersonalPageSchema } from "../../src/reuse/personal";
+import { NOTICE_KINDS } from "../../src/reuse/notices";
 import { dismissReminder } from "../../src/reminders/replica";
 import { addableOnServer, addOnServer, watchedViewsOnServer, watchersOnServer } from "../../src/notices/watching/wire";
 import { replicaMigrations } from "../../src/storage/migrations";
@@ -253,7 +255,11 @@ it("forgets the notices and the watchers of what this person can't open any more
   await expect(ask(account, text)).resolves.toBeUndefined();
 });
 
-it("forgets who watches an item that is deleted, and all of a database that isn't kept here any more", async () => {
+it.each([
+  ["the server says what changed", false],
+  // The server kept no point to go on from: the new copy just doesn't have the item.
+  ["the database is copied anew", true],
+])("forgets who watches an item that is deleted when %s, and all of a database that isn't kept here any more", async (_how, anew) => {
   const account = await open();
   const { engine, model, replica, selection } = account;
   const [gone, stays] = [await account.item("Gone"), await account.item("Stays")];
@@ -263,6 +269,7 @@ it("forgets who watches an item that is deleted, and all of a database that isn'
   const kept = async () => (await replica.read("SELECT page_id FROM page_watching")).map(({ page_id }) => page_id);
   expect((await kept()).sort()).toEqual([gone, stays].sort());
   ok(await account.owner.delete(`/api/pages/${gone}`));
+  if (anew) account.app.db.$client.exec("DELETE FROM mobile_database_checkpoints");
   await model.refresh(selection);
   expect(await kept()).toEqual([stays]);
   await model.unfollow(selection);
@@ -383,4 +390,55 @@ it("others are added to those who watch, and are told once", async () => {
   ok(await owner.put(`/api/workspaces/${account.workspaceId}/members`, { userId: account.me, role: "viewer" }));
   await expect(addableOnServer(client, identity, row)).rejects.toMatchObject({ details: { status: 404 } });
   await expect(add(await owner.id())).rejects.toMatchObject({ details: { status: 404 } });
+});
+
+it("a newer server's kind of notice, sign and colour don't stop the rest, and are kept for the version that knows them", async () => {
+  const account = await open();
+  const { f, engine, replica, transport, me } = account;
+  const titles = ["Escalated", "Known", "Status", "Comment"];
+  const [escalated, known, moved, commented] = await Promise.all(titles.map((title) => account.item(title)));
+  await account.comment(escalated, `Hello <@${me}>`);
+  await account.comment(known, `Hello <@${me}>`);
+  ok(await account.web.put(`/api/pages/${moved}/watch`, { watching: true }));
+  ok(await account.owner.patch(`${account.db}/rows/${moved}`, { values: { [account.status]: "todo" } }));
+  const thread = ok(await account.web.post(`/api/pages/${commented}/comments`, { body: "Shall we?" })).thread;
+  for (const sign of ["heart", "rocket"]) ok(await account.owner.put(`/api/comments/${thread.comments[0].id}/reactions/${sign}`, {}));
+  await account.wait();
+  const later = {
+    [escalated]: (value) => Object.assign(value, { kind: "escalated", level: { to: "Ada" } }),
+    [moved]: (value) => (value.status.after.color = "teal"),
+    [commented]: (value) => (value.reactions.signs.find(({ sign }) => sign === "rocket").sign = "owl"),
+  };
+  for (const route of ["snapshot", "changes"]) {
+    const real = transport.personal[route];
+    transport.personal[route] = async (...args) => {
+      const { timerClock, ...answer } = await real(...args);
+      for (const { frame } of answer.changes) if (frame?.kind === "notice") later[frame.pageId]?.(frame.value);
+      return { ...mobilePersonalPageSchema.parse(JSON.parse(JSON.stringify(answer))), ...(timerClock && { timerClock }) };
+    };
+  }
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  const about = async (id) => (await engine.readInbox()).items.find(({ pageId }) => pageId === id)?.notice;
+  expect((await shown(account, "open")).map(([id]) => id).sort()).toEqual([known, moved, commented].sort());
+  expect((await about(moved)).status).toMatchObject({ before: null, after: { name: "todo", color: "gray" } });
+  expect((await about(commented)).reactions).toEqual({ people: 1, signs: [{ sign: "heart", names: [expect.any(String)] }] });
+
+  // What comes next still comes, in the answer that starts from all that is kept.
+  await account.item("Assigned since", { [account.who]: [me] });
+  await account.wait();
+  f.skew(60_000);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect((await shown(account, "open")).length).toBe(4);
+  const kept = async (id) => JSON.parse((await replica.read("SELECT frame FROM personal_frames WHERE kind = 'notice' AND page_id = ?", [id]))[0].frame).value;
+  expect(await kept(escalated)).toMatchObject({ kind: "escalated", level: { to: "Ada" } });
+  expect((await kept(moved)).status.after.color).toBe("teal");
+  expect((await kept(commented)).reactions.signs.map(({ sign }) => sign).sort()).toEqual(["heart", "owl"]);
+
+  // An update of the app knows the kind.
+  NOTICE_KINDS.push("escalated");
+  try {
+    expect(await about(escalated)).toMatchObject({ kind: "escalated", level: { to: "Ada" } });
+  } finally {
+    NOTICE_KINDS.pop();
+  }
 });

@@ -511,15 +511,28 @@ export function markDone(db: DbLike, userId: string, ids: string[] | "read", now
       .run();
 }
 
-/** Puts these off until then, or brings them back. */
-export function putOff(db: DbLike, userId: string, ids: string[], until: Date | null, now = new Date()) {
+/**
+ * Puts these off until then, or brings them back. `readAt` then says when that was decided. `made`: when somebody chose it on a
+ * device, if it arrives only now. It changes nothing that they put off, brought back or read since. Only one that was just
+ * read meanwhile, which an open list does by itself, is still put off, if that time hasn't come yet. Of a reminder nothing
+ * says when it was put off: there the last to arrive counts.
+ */
+export function putOff(db: DbLike, userId: string, ids: string[], until: Date | null, now = new Date(), made?: Date) {
+  const at = made ?? now;
   for (const table of [commentNotifications, pageMentions, notifications] as const)
     db.update(table)
-      .set({ laterUntil: until, readAt: sql`coalesce(${table.readAt}, ${now.getTime()})` })
-      .where(and(eq(table.userId, userId), inArray(table.id, ids), table === notifications ? isNotNull(notifications.deliveredAt) : undefined))
+      .set({ laterUntil: until, readAt: sql`max(coalesce(${table.readAt}, 0), ${at.getTime()})` })
+      .where(
+        and(
+          eq(table.userId, userId),
+          inArray(table.id, ids),
+          made && or(isNull(table.readAt), lte(table.readAt, made), until && until > now ? isNull(table.laterUntil) : undefined),
+          table === notifications ? isNotNull(notifications.deliveredAt) : undefined,
+        ),
+      )
       .run();
   db.update(reminders)
     .set({ laterUntil: until })
-    .where(and(eq(reminders.userId, userId), inArray(reminders.id, ids), lte(reminders.remindAt, now)))
+    .where(and(eq(reminders.userId, userId), inArray(reminders.id, ids), lte(reminders.remindAt, at)))
     .run();
 }

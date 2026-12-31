@@ -327,6 +327,59 @@ describe("what a device is sent", () => {
   });
 });
 
+describe("one act in the browser moves the device's clock", () => {
+  beforeEach(team);
+  const start = async () => {
+    await everyKind();
+    const device = await signInDevice(anon, alice);
+    const held = await stream(device);
+    await sameAsBrowser(held, alice);
+    expect((await stream(device, held)).changed).toBe(0);
+    return { device, held };
+  };
+  const after = async ({ device, held }: Awaited<ReturnType<typeof start>>) => {
+    const next = await stream(device, held);
+    expect(next.changed).toBeGreaterThan(0);
+    await sameAsBrowser(next, alice);
+    return { device, held: next };
+  };
+  const one = ({ held }: { held: Held }, kind: DeviceNotice["kind"]) => said(held).find((notice) => notice.kind === kind)!.id;
+
+  it("read, and done", async () => {
+    let at = await start();
+    ok(await alice.post("/api/notices/read", { ids: [one(at, "assigned")] }));
+    at = await after(at);
+    ok(await alice.post("/api/notices/done", { ids: [one(at, "status")] }));
+    at = await after(at);
+    ok(await alice.post("/api/notices/done", { ids: [one(at, "mention")] }));
+    at = await after(at);
+    ok(await alice.post("/api/notices/done", { ids: ["due-now"] }));
+    await after(at);
+  });
+
+  it("put off, and brought back", async () => {
+    let at = await start();
+    const later = (id: string, until: string | null) => alice.post("/api/notices/later", { ids: [id], until });
+    const until = new Date(Date.now() + HOUR).toISOString();
+    for (const id of [one(at, "assigned"), "due-now"]) {
+      ok(await later(id, until));
+      at = await after(at);
+      ok(await later(id, null));
+      at = await after(at);
+    }
+  });
+
+  it("given, when the device had read everything else", async () => {
+    const at = await start();
+    const page = app.db.$client.prepare("SELECT id FROM pages WHERE title = 'comment'").pluck().get() as string;
+    await comment(page, "Another");
+    await app.eventDelivery.idle();
+    const held = await stream(at.device, at.held);
+    await wait();
+    await after({ device: at.device, held });
+  });
+});
+
 describe("a person who reads one project of a database", () => {
   it("is sent what they may know, and by what they reach the item", async () => {
     const tr = await makeLeakTracker(app);
@@ -433,6 +486,45 @@ describe("what a device does with notices", () => {
     await submit(device, held, edit("notices.read", { id: "notices", ids: [mention] }, {}, uuidAt(Date.now() + 30_000)));
     const read = app.db.$client.prepare("SELECT read_at FROM comment_notifications WHERE id = ?").pluck().get(mention) as number;
     expect(read).toBeLessThanOrEqual(Date.now());
+  });
+
+  it('an old "later" doesn\'t undo what was decided since', async () => {
+    await everyKind();
+    const device = await signInDevice(anon, alice);
+    let held = await stream(device);
+    const [again, back, read, open, untouched] = (["comment", "mention", "page_mention", "assigned", "status"] as const).map((kind) => one(held, kind));
+    const at = Date.now() - HOUR / 2;
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const later = (ids: string[], until: string | null, by = alice) => by.post("/api/notices/later", { ids, until });
+    const tomorrow = iso(Date.now() + 24 * HOUR);
+    const send = (until: string | null, ...ids: string[]) => submit(device, held, edit("notices.later", { id: "notices", ids, until }, {}, uuidAt(at)));
+
+    // Read before the tap. Decided in the browser after it, before it arrives.
+    app.db.$client.prepare("UPDATE notifications SET read_at = ? WHERE id = ?").run(at - 60_000, again);
+    ok(await later([again!, back!], tomorrow));
+    ok(await later([back!], null));
+    ok(await alice.post("/api/notices/read", { ids: [read!, open!] }));
+    // Its time has passed on the way: only what nobody touched since comes back with it.
+    await send(iso(at + 60_000), again!, back!, read!, untouched!);
+    held = await stream(device, held);
+    await sameAsBrowser(held, alice);
+    expect(shown(held, "later")).toMatchObject([{ id: again, at: expect.any(String) }]);
+    expect(said(held).find(({ id }) => id === again)!.laterUntil).toBe(tomorrow);
+    const unread = shown(held, "open").flatMap(({ id, unread }) => (unread ? [id] : []));
+    expect(unread).toContain(untouched);
+    for (const id of [back, read]) expect(unread).not.toContain(id);
+
+    // One that a list only showed meanwhile is still put off until a time to come. One put off anew isn't.
+    const evening = iso(Date.now() + HOUR);
+    await send(evening, open!, again!);
+    held = await stream(device, held);
+    const until = (id: string) => said(held).find((notice) => notice.id === id)!.laterUntil;
+    expect([until(open!), until(again!)]).toEqual([evening, tomorrow]);
+    // Nor is one brought back by an older tap.
+    await send(null, again!);
+    held = await stream(device, held);
+    expect(until(again!)).toBe(tomorrow);
+    await sameAsBrowser(held, alice);
   });
 
   it("refuses a base, which means nothing here", async () => {
@@ -548,6 +640,29 @@ describe("the bell", () => {
     expect(clock()).toBeGreaterThan(before);
     expect(await submit(device, held, twice)).toEqual(first);
     expect(await state()).toBe(false);
+  });
+
+  it("stopped offline, it doesn't undo that somebody added this person later", async () => {
+    const page = await row("Plan");
+    const device = await signInDevice(anon, alice);
+    const held = await stream(device);
+    const state = async () => (await watchOf(page, alice)).watching;
+    ok(await boris.post(`/api/pages/${page}/watch/people`, { userIds: [id.alice] }));
+    await submit(device, held, bell(page, false, Date.now() - HOUR));
+    expect(await state()).toBe(true);
+    await submit(device, held, bell(page, false, Date.now() + 1000));
+    expect(await state()).toBe(false);
+  });
+
+  it("has the request limit of a device's content", async () => {
+    const page = await row("Plan");
+    const device = await signInDevice(anon, alice);
+    // The limit is for a minute of the clock, which mustn't end in between.
+    vi.useFakeTimers({ toFake: ["Date"], now: Math.floor(Date.now() / 60_000) * 60_000 + 1000 });
+    for (let n = 0; n < 120; n++) ok(await ask(device, page));
+    const refused = await ask(device, page);
+    expect([refused.statusCode, refused.headers["retry-after"]]).toEqual([429, "59"]);
+    ok(await alice.get(`/api/pages/${page}/watch`));
   });
 
   it("a saved answer is given only to whoever can still read the page", async () => {

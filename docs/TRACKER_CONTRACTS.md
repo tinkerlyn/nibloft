@@ -1326,14 +1326,19 @@ with the inbox's own rules, so a device is never sent more than the browser show
 server's inbox and the app get the list from `noticeState`. A notice also says by what its reader reaches the item (`source`), because
 the app has no list of all rows: it hides a notice once neither the page nor its `source` is in its catalog, before the server has
 taken it away. What is done with notices, and watching a page, are commands without a base (`notices.read`, `notices.done`,
-`notices.later`, `page.watch`, `view.watch`). They count from the time they were made, which is in their id. Who watches a page comes from the
+`notices.later`, `page.watch`, `view.watch`). They count from the time they were made, which is in their id: what was decided since, here or
+in the browser, stays. Two things have no record of when they were decided, and there the last to arrive counts: that a reminder was put
+off, and that somebody stopped watching a view. `putOff` says what the rule means for "later". Who watches a page comes from the
 browser's route when the page is open, and the last answer is kept (`page_watching`) until the page goes. What a notice says can
 change without a write to it, as when a reaction is taken back: `0039_s23_notices` moves the stream's clock then.
 Watched views (`watched_views`, C10.6) are asked for and kept the same way, with no name of what the account can't open there.
 Adding others needs a connection: whom one may add is only true at that moment, so it isn't kept. What one watches by oneself
 and the kinds of e-mail are fields of `preferences.set` (`watch.*`, `email.*`). A new kind of notice
-needs its words in `noticeSentence` and a symbol in `NoticeLine.tsx` of the app; the frames carry any kind of `NOTICE_KINDS`. The
-schema of an app from before refuses a kind it doesn't know, so that raises the contract version.
+needs its words in `noticeSentence` and a symbol in `NoticeLine.tsx` of the app; the frames carry any kind of `NOTICE_KINDS`. It
+needs no higher contract version: an app from before keeps a kind it doesn't know as it came, with all that the server says of
+it, and shows it once an update knows it. Until then the browser counts one more than that app. The sign of a reaction that it
+doesn't know is left out, and the colour of an option is grey. A field that is there today has to keep its form: another one is
+refused, and with it the whole answer. Apps built before this was so (0.5.1 and earlier) don't ask for `notice` frames.
 
 **Later packages.** *Push (C10.3):* a second handler for `notice.given`, with `readGiven` when it sends. *Automations (C16.1)* get the same events, `comment.created` too.
 

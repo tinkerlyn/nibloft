@@ -4,7 +4,7 @@ import path from "node:path";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
-import { openDb } from "../src/db/index.js";
+import { openDb, type Db } from "../src/db/index.js";
 import { outsideReads } from "../src/formula-turns.js";
 import { partialDatabases } from "../src/permissions.js";
 
@@ -23,6 +23,26 @@ export async function makeApp(
 /** Turns access to a part of a database on (it is still switched off), or off again, for the rest of a test file. */
 export function usePartialDatabases(on = true) {
   partialDatabases.on = on;
+}
+
+/**
+ * How often somebody's rights were read while this ran: the pages above a page, or a role in a space. These statements are
+ * kept (`kept` in permissions.ts), so what is prepared meanwhile doesn't show them.
+ */
+export async function accessReads(db: Db, run: () => unknown): Promise<number> {
+  const statement = Object.getPrototypeOf(db.$client.prepare("SELECT 1")) as { source: string; all(...params: unknown[]): unknown };
+  const { all } = statement;
+  let count = 0;
+  statement.all = function (...params) {
+    if (/WITH RECURSIVE chain\(|effective_workspace_members/.test(this.source)) count++;
+    return all.apply(this, params);
+  };
+  try {
+    await run();
+    return count;
+  } finally {
+    statement.all = all;
+  }
 }
 
 /** A tiny cookie-keeping client around app.inject. */

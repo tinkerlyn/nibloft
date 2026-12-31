@@ -54,18 +54,19 @@ export interface ChainEntry {
 
 /** The page followed by its ancestors, up to the root. Empty if the page does not exist. */
 export function getChain(db: DbLike, pageId: string): ChainEntry[] {
-  return db.all<ChainEntry>(sql`
-    WITH RECURSIVE chain(id, parent_id, workspace_id, kind, title, icon, deleted_at, template, depth) AS (
-      SELECT id, parent_id, workspace_id, kind, title, icon, deleted_at, template, 0 FROM pages WHERE id = ${pageId}
-      UNION ALL
-      SELECT p.id, p.parent_id, p.workspace_id, p.kind, p.title, p.icon, p.deleted_at, p.template, chain.depth + 1
-      FROM pages p JOIN chain ON p.id = chain.parent_id
-      WHERE chain.depth < 1000
-    )
-    SELECT id, parent_id AS parentId, workspace_id AS workspaceId, kind, title, icon, deleted_at AS deletedAt, template
-    FROM chain ORDER BY depth
-  `);
+  return kept<[string], ChainEntry>(db, chainQuery).all(pageId);
 }
+
+const chainQuery = `
+  WITH RECURSIVE chain(id, parent_id, workspace_id, kind, title, icon, deleted_at, template, depth) AS (
+    SELECT id, parent_id, workspace_id, kind, title, icon, deleted_at, template, 0 FROM pages WHERE id = (SELECT ?)
+    UNION ALL
+    SELECT p.id, p.parent_id, p.workspace_id, p.kind, p.title, p.icon, p.deleted_at, p.template, chain.depth + 1
+    FROM pages p JOIN chain ON p.id = chain.parent_id
+    WHERE chain.depth < 1000
+  )
+  SELECT id, parent_id AS parentId, workspace_id AS workspaceId, kind, title, icon, deleted_at AS deletedAt, template
+  FROM chain ORDER BY depth`;
 
 const WORKSPACE_RANK: Record<WorkspaceRole, number> = { viewer: 1, commenter: 2, editor: 3, owner: 4 };
 
@@ -76,15 +77,13 @@ export function bestWorkspaceRole(a: WorkspaceRole | null, b: WorkspaceRole | nu
   return WORKSPACE_RANK[a] >= WORKSPACE_RANK[b] ? a : b;
 }
 
+const workspaceRoleQuery = "SELECT role FROM effective_workspace_members WHERE workspace_id = (SELECT ?) AND user_id = (SELECT ?)";
+
 export function getWorkspaceRole(db: DbLike, userId: string, workspaceId: string): WorkspaceRole | null {
   // A request made with a personal token only reaches the token's spaces, and only reads with a read-only one.
   if (!scopeAllows(workspaceId) || !pluginRequestAllowsWorkspace(db, workspaceId)) return null;
   // Given to the person, or to one of their groups: the best one counts.
-  const rows = db
-    .select({ role: effectiveWorkspaceMembers.role })
-    .from(effectiveWorkspaceMembers)
-    .where(and(eq(effectiveWorkspaceMembers.workspaceId, workspaceId), eq(effectiveWorkspaceMembers.userId, userId)))
-    .all();
+  const rows = kept<[string, string], { role: WorkspaceRole }>(db, workspaceRoleQuery).all(workspaceId, userId);
   const role = rows.reduce<WorkspaceRole | null>((best, r) => bestWorkspaceRole(best, r.role), null);
   if (role && currentTokenScope()?.readOnly) return "viewer";
   return role;

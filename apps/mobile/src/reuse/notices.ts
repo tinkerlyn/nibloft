@@ -3,6 +3,7 @@ export {
   AUTOMATIC_WATCHING,
   COMMENT_REACTIONS,
   laterChoices,
+  NOTICE_KINDS,
   NOTICE_LISTS,
   NOTICES_READ,
   noticeSentence,

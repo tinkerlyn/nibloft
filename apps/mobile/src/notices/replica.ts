@@ -6,7 +6,7 @@ import { readPersonalState } from "../sync/personal/store";
 import type { CommandContext, SyncServices } from "../sync/types";
 import { isInboxCommand } from "../reminders/model";
 import { isNoticeCommand, isWatchCommand, type WatchCommand } from "./commands";
-import { afterCommand, emptyInbox, itemOf, type Inbox, type InboxItem, type ReminderFrame } from "./model";
+import { afterCommand, emptyInbox, itemOf, knownKind, type Inbox, type InboxItem, type NoticeFrame, type ReminderFrame } from "./model";
 
 export function* readInboxContext(tx: ReadTransaction): Task<(Pick<Inbox, "limited" | "complete"> & { context: CommandContext }) | undefined> {
   const catalog = yield* readCatalogState(tx);
@@ -33,7 +33,10 @@ export function* readableItems(tx: ReadTransaction, id?: string): Task<InboxItem
      ORDER BY p.kind, p.id`,
     id === undefined ? [] : [id],
   );
-  return rows.map(({ frame }) => itemOf(JSON.parse(frame)));
+  return rows.flatMap(({ frame: kept }) => {
+    const frame = JSON.parse(kept) as ReminderFrame | NoticeFrame;
+    return frame.kind === "notice" && !knownKind(frame) ? [] : [itemOf(frame)];
+  });
 }
 
 /** Whether this command made here counts already: it waits, is on its way, or the server's list doesn't have it yet. */

@@ -1,10 +1,11 @@
 import { isWatchCommand } from "./commands";
-import { noticeState, type DeviceNotice, type MobileNoticeCommand, type NoticeKind, type NoticeList, type NoticeTimes } from "../reuse/notices";
+import { optionChip } from "../design/tokens";
+import { COMMENT_REACTIONS, NOTICE_KINDS, noticeState, type DeviceNotice, type MobileNoticeCommand, type NoticeKind, type NoticeList, type NoticeOption, type NoticeTimes } from "../reuse/notices";
 import type { MobilePersonalFrame } from "../reuse/personal";
 import type { CommandContext } from "../sync/types";
 
 export type ReminderFrame = Extract<MobilePersonalFrame, { kind: "reminder" }>;
-type NoticeFrame = Extract<MobilePersonalFrame, { kind: "notice" }>;
+export type NoticeFrame = Extract<MobilePersonalFrame, { kind: "notice" }>;
 
 export type InboxItem = {
   id: string;
@@ -32,9 +33,23 @@ export type NoticeTarget = { pageId: string; databaseId?: string; threadId?: str
 
 export const emptyInbox: Inbox = { items: [], limited: false, complete: true };
 
+/** Whether this version of the app knows what a notice is about. A newer server may send another kind: it is kept, and shown by the version that knows it. */
+export const knownKind = ({ value: { kind } }: NoticeFrame) => NOTICE_KINDS.includes(kind);
+
+const known = (option: NoticeOption | null): NoticeOption | null => option && { ...option, color: Object.hasOwn(optionChip, option.color) ? option.color : "gray" };
+/** With the colours of options and the signs of reactions that this version knows. What is kept stays as it came. */
+function knownParts(notice: DeviceNotice): DeviceNotice {
+  const { status, reactions } = notice;
+  return {
+    ...notice,
+    ...(status && { status: { before: known(status.before), after: known(status.after) } }),
+    ...(reactions && { reactions: { ...reactions, signs: reactions.signs.filter(({ sign }) => Object.hasOwn(COMMENT_REACTIONS, sign)) } }),
+  };
+}
+
 export function itemOf(frame: ReminderFrame | NoticeFrame): InboxItem {
   const { id, pageId, value } = frame;
-  if (frame.kind === "notice") return { id, pageId, notice: frame.value };
+  if (frame.kind === "notice") return { id, pageId, notice: knownParts(frame.value) };
   const { pageTitle: title, pageIcon: icon, remindAt, text, date } = value as ReminderFrame["value"];
   const { laterUntil = null, databaseId = null, source = null } = frame;
   return {

@@ -1,19 +1,10 @@
 import { z } from "zod";
-import {
-  REACTION_SIGNS,
-  type CommentFile,
-  type CommentFormat,
-  type CommentInfo,
-  type CommentNotification,
-  type CommentReaction,
-  type CommentThread,
-  type ReactionSign,
-} from "./comments.js";
-import { OPTION_COLORS } from "./databases.js";
+import type { CommentFile, CommentFormat, CommentInfo, CommentNotification, CommentReaction, CommentThread, ReactionSign } from "./comments.js";
+import type { SelectOption } from "./databases.js";
 import { mobileCommandFieldRevisionSchema } from "./mobile-catalog.js";
 import { savedSearchInput, type SavedSearch } from "./pages.js";
 import type { Reminder } from "./dates.js";
-import { NOTICE_KINDS, type DeviceNotice } from "./notices.js";
+import type { DeviceNotice, NoticeKind } from "./notices.js";
 import type { TaskEntry } from "./tasks.js";
 import { mobileCommandTargetSchema, type MobileCommandTarget } from "./mobile-commands.js";
 import { mobileTimerPreferences, mobileTimerState, type MobileTimerPreferences, type MobileTimerState } from "./mobile-timer.js";
@@ -143,7 +134,7 @@ export type MobilePersonalPage = {
   tasksTruncated?: boolean;
 };
 
-/** One of names that a later server may have more of. A device keeps one it doesn't know and doesn't show it: refusing it would refuse all it came with. */
+/** One of names that a later server may have more of. A device keeps one it doesn't know and doesn't show it: refusing it would refuse all it came with, tasks and reminders too. */
 const named = <T extends string>() => z.custom<T>((value) => typeof value === "string");
 const comment = z.object({
   id: pageId,
@@ -202,19 +193,20 @@ const frame = { id: z.string().min(1), pageId, fingerprint: z.string().regex(/^[
 const target = mobileCommandTargetSchema.nullable();
 const pageLabel = { pageId, pageTitle: z.string(), pageIcon: z.string().nullable() };
 
-const option = z.object({ name: z.string().nullable(), color: z.enum(OPTION_COLORS) }).nullable();
+const option = z.object({ name: z.string().nullable(), color: named<SelectOption["color"]>() }).nullable();
 const dateValue = z.object({ start: z.string(), end: z.string().nullish() }).nullable();
 const changedPeople = z.object({ names: z.array(z.string()), others: z.int().nonnegative() });
-const notice = z.object({
+// Loose: what a newer server says besides stays with the notice, for the version of the app that knows it.
+const notice = z.looseObject({
   id: pageId,
-  kind: z.enum(NOTICE_KINDS),
+  kind: named<NoticeKind>(),
   actorName: z.string().nullable(),
   automatic: z.boolean(),
   status: z.object({ before: option, after: option }).optional(),
   due: z.object({ before: dateValue, after: dateValue }).optional(),
   assignees: z.object({ added: changedPeople, removed: changedPeople }).optional(),
   comment: z.object({ threadId: pageId, excerpt: z.string(), count: z.int().positive() }).optional(),
-  reactions: z.object({ people: z.int().positive(), signs: z.array(z.object({ sign: z.enum(REACTION_SIGNS), names: z.array(z.string()) })) }).optional(),
+  reactions: z.object({ people: z.int().positive(), signs: z.array(z.object({ sign: named<ReactionSign>(), names: z.array(z.string()) })) }).optional(),
   added: z.literal(true).optional(),
   views: z.array(z.object({ id: pageId, name: z.string() })).optional(),
   items: z.int().positive().optional(),
