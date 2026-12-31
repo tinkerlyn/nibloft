@@ -634,7 +634,7 @@ gave. The signs are `thumbs_up`, `thumbs_down`, `heart`, `party`, `smile`, `conf
 | `POST /api/comments/threads/:id/replies` | Answers a thread: `{ "body", "format"?, "files"? }`. Answering a resolved thread opens it again. |
 | `POST /api/comments/threads/:id/resolve` | `{ "resolved": true }` or `false`. |
 | `PATCH /api/comments/:id` | Changes your comment: `{ "body", "format"?, "files"? }`. Without `format` or `files` it keeps what it has; with `files`, those that aren't named are deleted. |
-| `DELETE /api/comments/:id` | Deletes your comment; the last one of a thread deletes the thread. |
+| `DELETE /api/comments/:id` | Deletes your comment, or with full access to the page anybody's; the last one of a thread deletes the thread. |
 | `PUT /api/comments/:id/reactions/:sign` | Gives a comment a sign: `{ "thread" }`. Again, it changes nothing. |
 | `DELETE /api/comments/:id/reactions/:sign` | Takes yours back. |
 

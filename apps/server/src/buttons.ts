@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { rowKeyText } from "@nibloft/shared/row-keys";
 import {
+  atLeast,
   buttonConfigSchema,
   cellFromText,
   dateOrderFor,
@@ -30,6 +32,7 @@ import { getPageMeta } from "./pages.js";
 import { columnsForNewRow, columnsToWrite, narrowedToRow } from "./narrowing.js";
 import { valuesByIds } from "./row-creation.js";
 import { databaseAccess, getPageRole, pageReader, requirePageRole } from "./permissions.js";
+import { assertChoosablePeople } from "./person-cells.js";
 import { HttpError, notFound } from "./http.js";
 import { knownUserIds, type UserRow } from "./users.js";
 import { ACT_AS_HEADER, INTERNAL_HEADER, INTERNAL_SECRET } from "./internal.js";
@@ -378,11 +381,46 @@ export function* buttonExecution(
   };
 
   /**
-   * Whether the runner isn't sent the steps: a refusal then says nothing of what is written in them. As it was when they
-   * pressed: access that ends while the steps run doesn't open them.
+   * Whether the runner isn't sent the steps, as without a role on the database (`withoutButtonSteps`): a refusal then says nothing
+   * of what is written in them. As it was when they pressed: access that ends while the steps run doesn't open them.
    */
-  const inPart = !!ctx.ofColumn && !!ctx.row && databaseAccess(db, user.id, ctx.row.databaseId)?.kind === "part";
-  const stepsKept = () => inPart;
+  const kept = !!ctx.ofColumn && !!ctx.row && !getPageRole(db, user.id, ctx.row.databaseId);
+  const stepsKept = () => kept;
+
+  /** Somebody a step names whom the runner doesn't know. `id` null: there is no such account. */
+  type Stranger = { prop: DatabaseProperty; id: string | null; refusal: HttpError };
+  let directory: { known: ReadonlySet<string> | null } | undefined;
+  /** The people a cell names, by id. Whom the runner doesn't know is noted in `strangers`, whether or not there is such an account. */
+  const peopleNamed = (prop: DatabaseProperty, texts: string[], anyone: boolean, name: string, strangers: Stranger[]) =>
+    texts.filter(Boolean).map((text) => {
+      if (UUID.test(text)) return text;
+      const { known } = (directory ??= { known: knownUserIds(db, user) });
+      const found = lookUpUser(db, text, known);
+      if (found) return found;
+      const id = anyone && known ? lookUpUser(db, text) : null;
+      const refusal = stepsKept() ? new HttpError(400, "unknown_person", t("error.unknownPerson", { name })) : nobodyNamed(text);
+      strangers.push({ prop, id, refusal });
+      return id ?? randomUUID();
+    });
+  /**
+   * Refuses a stranger who can't be chosen in the words for one who doesn't exist, before anything else could tell the two apart: whether
+   * there is an account of that name is only for who knows its person.
+   */
+  const refuseStrangers = (databaseId: string, properties: DatabaseProperty[], strangers: Stranger[], values: Record<string, unknown>, rowId?: string) => {
+    if (!strangers.length) return;
+    const createIn = rowId ? undefined : databaseAccess(db, user.id, databaseId)?.createIn;
+    const mayWrite = rowId ? atLeast(getPageRole(db, user.id, rowId), "editor") : createIn === "anywhere" || !!createIn?.size;
+    const page = rowId ? getRowPage(db, databaseId, rowId) : undefined;
+    const stored = page ? toRow(page, properties).values : null;
+    for (const { prop, id, refusal } of strangers) {
+      if (!id || !mayWrite) throw refusal;
+      try {
+        assertChoosablePeople(db, user.id, databaseId, [prop], { [prop.id]: [id] }, stored, { rowId, values: { ...stored, ...values } });
+      } catch (error) {
+        throw error instanceof HttpError ? refusal : error;
+      }
+    }
+  };
 
   /**
    * The same for somebody with a part of that database. A column they aren't sent is left out, like one that was deleted, and
@@ -390,7 +428,7 @@ export function* buttonExecution(
    */
   const cellsInPart = (databaseId: string, values: Record<string, string>, rowId?: string) => {
     const properties = listProperties(db, databaseId);
-    const known = knownUserIds(db, user);
+    const strangers: Stranger[] = [];
     const out: Record<string, unknown> = {};
     const refused = new Map<string, unknown>();
     for (const [key, text] of Object.entries(values)) {
@@ -405,11 +443,7 @@ export function* buttonExecution(
           throw stepsKept() ? new HttpError(400, "invalid_value", t("error.invalidValue", { name: prop.name })) : error;
         }
         if (value === undefined) continue;
-        if (prop.type === "person") {
-          const among = ctx.ofColumn && filled === text ? null : known;
-          const unknown = stepsKept() ? () => new HttpError(400, "unknown_person", t("error.unknownPerson", { name: prop.name })) : undefined;
-          value = (value as string[]).filter(Boolean).map((v) => (UUID.test(v) ? v : findUser(db, v, among, unknown)));
-        }
+        if (prop.type === "person") value = peopleNamed(prop, value as string[], !!ctx.ofColumn && filled === text, prop.name, strangers);
         out[key] = value;
       } catch (error) {
         refused.set(key, error);
@@ -419,6 +453,13 @@ export function* buttonExecution(
     const theirs = rowId ? columnsToWrite(db, user.id, databaseId, rowId, properties, change) : columnsForNewRow(db, user.id, databaseId, properties, change());
     const sent = new Set(theirs.map(({ id }) => id));
     for (const [key, error] of refused) if (sent.has(key)) throw error;
+    refuseStrangers(
+      databaseId,
+      properties,
+      strangers.filter(({ prop }) => sent.has(prop.id)),
+      out,
+      rowId,
+    );
     return Object.fromEntries(Object.entries(out).filter(([key]) => sent.has(key)));
   };
 
@@ -428,6 +469,7 @@ export function* buttonExecution(
     const properties = listProperties(db, databaseId);
     // A step may write to another database than the button's, which the runner may not even read: then its column has no name here.
     const named = ({ name }: { name: string }) => ({ name: getPageRole(db, user.id, databaseId) ? name : "…" });
+    const strangers: Stranger[] = [];
     const out: Record<string, unknown> = {};
     for (const [key, text] of Object.entries(values)) {
       const prop = properties.find((p) => p.id === key);
@@ -442,10 +484,10 @@ export function* buttonExecution(
         throw stepsKept() ? new HttpError(400, "invalid_value", t("error.invalidValue", named(prop))) : error;
       }
       if (value === undefined) continue;
-      const unknown = stepsKept() ? () => new HttpError(400, "unknown_person", t("error.unknownPerson", named(prop))) : undefined;
-      if (prop.type === "person") value = (value as string[]).filter(Boolean).map((v) => (UUID.test(v) ? v : findUser(db, v, null, unknown)));
+      if (prop.type === "person") value = peopleNamed(prop, value as string[], true, named(prop).name, strangers);
       out[key] = value;
     }
+    refuseStrangers(databaseId, properties, strangers, out, rowId);
     return out;
   };
 
@@ -635,16 +677,22 @@ function hostOf(url: string): string | null {
 
 const nobodyNamed = (name: string) => new HttpError(400, "unknown_person", t("button.unknownPerson", { name }));
 
-/** A user named by email or name, for person columns. `among`: only these people (null: anyone). */
-export function findUser(db: DbLike, nameOrEmail: string, among: ReadonlySet<string> | null = null, unknown = () => nobodyNamed(nameOrEmail)): string {
+/** A user by email or name. `among`: only these people (null: anyone). */
+function lookUpUser(db: DbLike, nameOrEmail: string, among: ReadonlySet<string> | null = null): string | null {
   const key = nameOrEmail.trim().toLowerCase();
   const found = db
-    .select({ id: users.id, name: users.name, email: users.email })
+    .select({ id: users.id })
     .from(users)
     .where(
       and(or(eq(users.email, key), eq(users.name, nameOrEmail.trim())), among ? sql`${users.id} IN (SELECT value FROM json_each(${JSON.stringify([...among])}))` : undefined),
     )
     .get();
-  if (!found) throw unknown();
-  return found.id;
+  return found?.id ?? null;
+}
+
+/** A user named by email or name, for person columns. */
+export function findUser(db: DbLike, nameOrEmail: string): string {
+  const found = lookUpUser(db, nameOrEmail);
+  if (!found) throw nobodyNamed(nameOrEmail);
+  return found;
 }

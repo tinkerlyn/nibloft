@@ -2444,6 +2444,7 @@ export const en = {
   "itemActivity.changedAlone": "This item was changed",
   "itemActivity.changedCells": { one: "{who} changed {count} property", other: "{who} changed {count} properties" },
   "itemActivity.checked": "ticked",
+  "itemActivity.commentDeleted": "{who} deleted a comment by {removed}",
   "itemActivity.commented": "{who} commented",
   "itemActivity.created": "{who} created this item",
   "itemActivity.createdAlone": "This item was created",

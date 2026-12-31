@@ -6,8 +6,12 @@ import { z } from "zod";
  * reaches anybody as it is. See docs/TRACKER_CONTRACTS.md, "The change record and events".
  */
 
-/** What happened to the row. The record stores the position in this list: add at the end, never reorder. */
-export const ROW_CHANGE_KINDS = ["row.created", "row.changed", "row.moved", "row.trashed", "row.restored"] as const;
+/**
+ * What happened to the row. "comment.deleted": somebody deleted the comment of another person on it. That one is only in the record and
+ * never an event, and instead of cells it has what is kept of the comment (`recordDeletedComment`). The record stores the position in
+ * this list: add at the end, never reorder.
+ */
+export const ROW_CHANGE_KINDS = ["row.created", "row.changed", "row.moved", "row.trashed", "row.restored", "comment.deleted"] as const;
 export type RowChangeKind = (typeof ROW_CHANGE_KINDS)[number];
 
 /** By which way it came. The record stores the position in this list: add at the end, never reorder. */

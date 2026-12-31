@@ -2474,6 +2474,7 @@ export const it: Catalogue = {
   "itemActivity.changedAlone": "Questo elemento è stato modificato",
   "itemActivity.changedCells": { one: "{who} ha modificato {count} proprietà", other: "{who} ha modificato {count} proprietà" },
   "itemActivity.checked": "spuntata",
+  "itemActivity.commentDeleted": "{who} ha eliminato un commento di {removed}",
   "itemActivity.commented": "{who} ha commentato",
   "itemActivity.created": "{who} ha creato questo elemento",
   "itemActivity.createdAlone": "Questo elemento è stato creato",

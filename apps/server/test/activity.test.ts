@@ -455,6 +455,29 @@ describe("comments and the text", () => {
     expect((await boris.get(`/api/pages/${row}/activity?filter=other`)).statusCode).toBe(400);
   });
 
+  it("say that somebody deleted the comment of another person, not what it said, and nothing of one's own", async () => {
+    const row = await add("A");
+    const say = async (by: Client, body: string) => ok(await by.post(`/api/pages/${row}/comments`, { body })).thread.comments[0].id as string;
+    const [unwanted, own] = [await say(ada, "Unwanted words"), await say(boris, "Mine")];
+    expect(await added(row, async () => ok(await boris.delete(`/api/comments/${unwanted}`)))).toEqual(["Boris deleted a comment by Ada"]);
+    expect(await added(row, async () => ok(await boris.delete(`/api/comments/${own}`)))).toEqual([]);
+    const token = await newToken();
+    const third = await say(ada, "Unwanted words");
+    ok(await app.inject({ method: "DELETE", url: `/api/comments/${third}`, headers: bearer(token) }));
+    const { entries } = await activity(row, { filter: "comments" });
+    expect(entries.map(told)).toEqual(["Boris deleted a comment by Ada · via Helper", "Boris deleted a comment by Ada"]);
+    expect((await activity(row, { filter: "changes" })).entries.map(told)).toEqual(["Boris created this item"]);
+    expect(JSON.stringify([await activity(row), raw().prepare("SELECT * FROM row_changes WHERE row_id = ?").all(row)])).not.toContain("Unwanted");
+    // A page that is no item has no such list, and nothing is kept.
+    const lines = () => raw().prepare("SELECT count(*) FROM row_changes").pluck().get();
+    const page = await boris.createPage(space, "Plain");
+    ok(await boris.put(`/api/pages/${page}/shares`, { userId: adaId, role: "commenter" }));
+    const { thread } = ok(await ada.post(`/api/pages/${page}/comments`, { body: "Hello" }));
+    const before = lines();
+    ok(await boris.delete(`/api/comments/${thread.comments[0].id}`));
+    expect(lines()).toBe(before);
+  });
+
   it("edits of the text are one entry for each person and hour, a restored version its own", async () => {
     const row = await add("A");
     raw().prepare("DELETE FROM page_snapshots WHERE page_id = ?").run(row);

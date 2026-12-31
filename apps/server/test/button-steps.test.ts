@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { DatabaseProperty } from "@nibloft/shared";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -139,4 +140,85 @@ it("somebody who gets the row through a rollup of another database isn't told ei
   const answer = await (await person("member", { [row]: "viewer", [notes]: "viewer" })).get(`/api/databases/${notes}`);
   expect(answer.body).not.toContain(ADDRESS);
   expect(ok(answer).database.rollupTargets[rollup].config.button).toEqual(withoutSteps());
+});
+
+describe("an error of a step", () => {
+  const WRITTEN = "wordsofthestep";
+  const pressWith = async (client: Client, steps: object[]) => {
+    ok(await owner.patch(`/api/databases/${things}/properties/${go}`, { config: { button: { ...button, steps } } }));
+    return press(client);
+  };
+  /** The same press on an iPad, and what it is told. */
+  const pressOnDevice = async (headers: Record<string, string>) => {
+    const { incarnation, revision } = await definition(headers);
+    const clock = Date.now().toString(16).padStart(12, "0");
+    const id = `${clock.slice(0, 8)}-${clock.slice(8)}-7${randomUUID().slice(15)}`;
+    const payload = { source: { kind: "column", databaseId: things, propertyId: go, rowId: row }, now: new Date().toISOString(), definitionRevision: revision };
+    const commands = [{ id, type: "button.press", payload, base: {}, dependsOn: [] }];
+    return app.inject({ method: "POST", url: "/api/mobile/v1/commands", headers, payload: { incarnation, commands } });
+  };
+
+  it("quotes nothing of the settings to who isn't sent them, and all of it to who is", async () => {
+    const amount = await column(things, { name: "Amount", type: "number" });
+    const steps = [
+      { type: "update_row", values: { [amount]: `${WRITTEN} many` } },
+      { type: "update_row", values: { [amount]: `{{= prop("${WRITTEN}") }}` } },
+      { type: "webhook", url: `http://${WRITTEN}.invalid/`, body: "" },
+    ];
+    const ofRow = await person("member", { [row]: "editor" });
+    const headers = await device(ofRow);
+    for (const step of steps) {
+      const answer = await pressWith(ofRow, [step]);
+      expect(answer.statusCode, answer.body).toBeGreaterThanOrEqual(400);
+      expect(answer.body).not.toContain(WRITTEN);
+      const there = await pressOnDevice(headers);
+      expect(there.statusCode, there.body).toBe(200);
+      expect(there.body).not.toContain(WRITTEN);
+      if (step.type !== "webhook") expect(there.json().outcomes[0].outcome, there.body).toBe("refused");
+      expect((await press(owner)).body).toContain(WRITTEN);
+    }
+    // Whoever reads the whole database is sent the steps, so nothing new is said to them.
+    app.db.insert(pagePermissions).values({ pageId: things, userId: await ofRow.id(), role: "viewer" }).run();
+    expect(buttonIn(ok(await ofRow.get(`/api/databases/${things}`)).database.properties)!.steps).toHaveLength(1);
+    expect((await pressWith(ofRow, [steps[1]!])).body).toContain(WRITTEN);
+  });
+
+  it("says the same of somebody the presser doesn't know as of nobody, whoever wrote the name", async () => {
+    const who = await column(things, { name: "Who", type: "person" });
+    const add = (name: string, more = {}) =>
+      app.db.transaction((tx) => insertUser(tx, { name, email: `${name.toLowerCase()}@example.test`, role: "member", locale: "en", passwordHash: "fixture", ...more })).id;
+    const stranger = add("Stranger");
+    const [editor, colleague] = [await person("member", { [things]: "editor" }), add("Colleague")];
+    app.db.insert(pagePermissions).values({ pageId: things, userId: colleague, role: "viewer" }).run();
+    const elsewhere = ok(await owner.post("/api/databases", { workspaceId: await owner.personalWorkspace(), title: "Elsewhere" })).database.id;
+    const theirs = await column(elsewhere, { name: "Who", type: "person" });
+    app.db.insert(pagePermissions).values({ pageId: elsewhere, userId: stranger, role: "viewer" }).run();
+    const say = async (by: Client, steps: (name: string) => object[], name: string) => {
+      const answer = await pressWith(by, steps(name));
+      return [answer.statusCode, answer.body.replaceAll(name, "…")];
+    };
+    const update = (name: string) => [{ type: "update_row", values: { [who]: name } }];
+    const cases: ((name: string) => object[])[] = [
+      update,
+      (name) => [{ type: "add_row", databaseId: things, values: { [who]: name } }],
+      // What else is wrong with the step doesn't tell either.
+      (name) => [{ type: "update_row", values: { [who]: `${name}, Nobody else` } }],
+      (name) => [{ type: "add_row", databaseId: elsewhere, values: { [theirs]: name } }],
+    ];
+    for (const steps of cases)
+      for (const name of ["Stranger", "stranger@example.test"]) {
+        const answer = await say(editor, steps, name);
+        expect(answer).toEqual(await say(editor, steps, "Nobody"));
+        expect(answer).toMatchObject([400, expect.stringContaining("unknown_person")]);
+      }
+    // Somebody they know is found, also beside a stranger of the same name.
+    add("Colleague", { email: "another@example.test" });
+    ok(await pressWith(editor, update("Colleague")));
+    expect(ok(await owner.get(`/api/databases/${things}/rows/${row}`)).row.values[who]).toEqual([colleague]);
+    // An administrator knows everybody.
+    ok(await pressWith(owner, update("Stranger")));
+    expect(ok(await owner.get(`/api/databases/${things}/rows/${row}`)).row.values[who]).toEqual([stranger]);
+    // Whoever is in the cell already can stay there.
+    ok(await pressWith(editor, update("Stranger")));
+  });
 });

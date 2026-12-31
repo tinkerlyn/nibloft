@@ -63,7 +63,7 @@ const cells: ActivityCell[] = [
 
 test("every kind, source and change of a cell has its sentence in every language, with a place for all it has to say", () => {
   const entries: ActivityEntry[] = [
-    ...ROW_CHANGE_KINDS.flatMap((kind) =>
+    ...ROW_CHANGE_KINDS.filter((kind) => kind !== "comment.deleted").flatMap((kind) =>
       CHANGE_SOURCES.flatMap((source) =>
         [anna, null].flatMap((person) => [
           change({ kind, source, person }),
@@ -72,6 +72,8 @@ test("every kind, source and change of a cell has its sentence in every language
         ]),
       ),
     ),
+    // It always has whose comment it was, and is never without a source.
+    ...[anna, null].map((person) => change({ kind: "comment.deleted", person, cells: [cell(list(["Ben"], []), { propertyId: null, name: "", type: null })] })),
     { type: "comment", id: "c", at: "", person: anna, threadId: "t", reply: true, text: "" },
     { type: "text", id: "t", at: "", person: anna, agent: "Claude", restored: false },
     { type: "text", id: "t", at: "", person: anna, agent: "", restored: false },
@@ -85,7 +87,7 @@ test("every kind, source and change of a cell has its sentence in every language
       const where = `${locale} ${line.key}`;
       // Whoever did it is named, and nobody is if it isn't known.
       assert.equal(slots.includes("who"), !!line.who, where);
-      assert.equal(slots.includes("column") || slots.length === (line.who ? 1 : 0) || line.key.startsWith("itemActivity.title"), true, where);
+      assert.equal(slots.includes("column") || slots.length === (line.who ? 1 : 0) || line.key.startsWith("itemActivity.title") || line.key === "itemActivity.commentDeleted", true, where);
       if (slots.some((slot) => slot !== "who")) assert.ok(line.cell, where);
       // What a sentence says of a value is there, and nothing that is there goes unsaid.
       for (const [of, at] of [...(line.cell ? [[line.cell, slots] as const] : []), ...line.cells.map((one) => [one, null] as const)]) {

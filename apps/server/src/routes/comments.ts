@@ -52,6 +52,7 @@ import type { DbLike } from "../db/index.js";
 import { personalEventRecipients } from "../mobile/personal/recipients.js";
 import { requestChange } from "../change-context.js";
 import { announceEvent } from "../event-handlers.js";
+import { recordDeletedComment } from "../row-change-log.js";
 import { COMMENT_CREATED } from "../notices.js";
 import { watchByItself } from "../watching.js";
 
@@ -153,8 +154,12 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
   // The last comment of a thread takes the thread with it.
   app.delete<{ Params: { id: string } }>("/comments/:id", async (req) => {
     const user = requireUser(req);
-    const { comment, thread } = requireOwnComment(user.id, req.params.id);
-    const { left, files } = db.transaction((tx) => ({ files: filesOfComments(tx, [comment.id]).get(comment.id) ?? [], left: deleteComment(tx, comment) }));
+    const { thread, left, files } = db.transaction((tx) => {
+      const { comment, thread } = ownComment(tx, user.id, findComment(tx, req.params.id), undefined, undefined, "full");
+      const files = filesOfComments(tx, [comment.id]).get(comment.id) ?? [];
+      if (comment.authorId !== user.id) recordDeletedComment(tx, requestChange(req), thread.pageId, comment);
+      return { thread, files, left: deleteComment(tx, comment) };
+    });
     await removeFiles(files.map(({ id }) => id));
     // Null also if only comments are left that they aren't given: that there are some isn't theirs to know.
     return { thread: (left && listThreads(db, user.id, thread.pageId, thread.id)[0]) || null };
@@ -220,13 +225,17 @@ export function findComment(db: DbLike, id: string) {
   return db.select().from(comments).where(eq(comments.id, id)).get();
 }
 
-/** Only its author changes or deletes a comment. One that isn't there, and one that they aren't given, are `missing` alike. */
-export function ownComment(db: DbLike, userId: string, comment: CommentRow | undefined, checkPage = commentPageAccess, missing = notFound) {
+/**
+ * Only its author changes or deletes a comment, or somebody with the role `others` on the page. One that isn't there, and one that
+ * they aren't given, are `missing` alike.
+ */
+export function ownComment(db: DbLike, userId: string, comment: CommentRow | undefined, checkPage = commentPageAccess, missing = notFound, others?: "full") {
   if (!comment) throw missing();
   const thread = commentThread(db, comment.threadId);
-  if (historyStart(db, userId, thread.pageId) && !listComments(db, { userId, ids: [comment.id] }).length) throw missing();
-  checkPage(db, userId, thread.pageId, true);
-  if (comment.authorId !== userId) throw new HttpError(403, "forbidden", t("error.notYourComment"));
+  const start = historyStart(db, userId, thread.pageId);
+  if (start && !listComments(db, { userId, ids: [comment.id] }).length) throw missing();
+  const { role } = checkPage(db, userId, thread.pageId, true);
+  if (comment.authorId !== userId && !(others && start !== null && atLeast(role, others))) throw new HttpError(403, "forbidden", t("error.notYourComment"));
   return { comment, thread };
 }
 
