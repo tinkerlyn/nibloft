@@ -1385,6 +1385,7 @@ export const de: Catalogue = {
   "mobileDiscussion.sessionChanged": "Deine Anmeldesitzung hat sich geändert. Prüfe diese Änderung, bevor du sie erneut sendest.",
   "mobileDiscussion.prerequisiteFailed": "Die vorherige Kommentaränderung konnte nicht gesendet werden.",
   "mobileDiscussion.invalidWrite": "Prüfe diese Kommentaränderung und versuche es erneut.",
+  "mobileDiscussion.tooLong": "Dieser Kommentar ist zu lang zum Senden. Kürze ihn oder sende ihn in Teilen.",
   "mobileDiscussion.reactionRefused": "Du kannst auf diesen Kommentar nicht mehr reagieren, oder es gibt ihn nicht mehr.",
   "mobileDiscussion.takeBackReaction": "Reaktion zurücknehmen",
   "mobileDiscussion.you": "Du",

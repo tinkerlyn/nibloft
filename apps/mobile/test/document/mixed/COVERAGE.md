@@ -219,7 +219,8 @@ Each scenario checks that the thread's anchor covers the expected words on the s
 | The same on either side, the other typing inside the passage                                                                                                | F                     | `together.comments`, 2 tests                                              |
 
 `comments` "a comment written with formatting in the browser …": what the browser's editor stores of a formatted comment is what
-the iPad reads, and a reaction given on either side is seen on both. (S)
+the iPad reads, and a reaction given on either side is seen on both. (S) "a comment written with formatting offline on the iPad …":
+the same typed on both is stored and drawn in the browser as the same. (S)
 
 ## Offline, killed, lost replies
 

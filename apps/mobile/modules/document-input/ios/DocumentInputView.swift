@@ -35,6 +35,14 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   }
   private(set) var labels = InputLabels()
   private(set) var readOnly = false
+  /// The text is a comment (`setComment`).
+  private(set) var comment = false
+  private let placeholder = UILabel()
+  private var reportedHeight: CGFloat = 0
+  /// Return or Command-Return was pressed, and waits for what was typed before it. True: it sends also from a list or from code.
+  private var returned: Bool?
+  /// While the person's edits are answered: where the caret is meanwhile is not where they leave it.
+  private var answering = false
   private var initialScrollOffset: CGFloat?
   let undoForwarder = ForwardingUndoManager()
   var barItems: [String: UIBarButtonItem] = [:]
@@ -61,6 +69,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   var copied: CopiedText?
   private(set) var textFocused = false
   private var reportedFocus = false
+  private var opened = false
   /// The "@" being typed, for the list JavaScript shows, and whether the list takes the arrow keys, Return and Escape.
   var mention: TypedMention?
   var mentionCount = 0
@@ -116,7 +125,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   /// TextKit leaves out the space above the Document's first block, and with it the upper edge of a callout's or code's box there.
   private func insetTop() {
     let renderer = renderer
-    let top = 12 + (projection.blocks.first.map { renderer.calloutPadding * CGFloat($0.callouts?.count ?? 0) + renderer.codeInsets($0).top } ?? 0)
+    let top = (comment ? 8 : 12) + (projection.blocks.first.map { renderer.calloutPadding * CGFloat($0.callouts?.count ?? 0) + renderer.codeInsets($0).top } ?? 0)
     if input.textContainerInset.top != top { input.textContainerInset.top = top }
   }
 
@@ -135,7 +144,8 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   /// Again when the view moves or changes its size under an open keyboard: the page of an item scrolls to its text. Whoever
   /// moves the page looks for something else than the cursor: the text isn't scrolled back to it then.
   private func insetKeyboard(showingCursor: Bool = true) {
-    guard let window else { return }
+    // The field of a comment stands above the keyboard.
+    guard let window, !comment else { return }
     let covered = keyboardFrame.map { bounds.maxY - convert($0, from: window.screen.coordinateSpace).minY } ?? 0
     let overlap = max(0, min(bounds.height, covered))
     guard abs(overlap - keyboardOverlap) > 0.5 else { return }
@@ -215,8 +225,72 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     guard let labels = decode(InputLabels.self, json) else { return }
     self.labels = labels
     input.accessibilityLabel = labels["body"]
+    input.accessibilityHint = comment ? labels["placeholder"] : nil
     configureShortcutBar()
     restyle()
+  }
+
+  /// A field for a comment: Return sends it (`pressReturn`), its formatting is what a comment has, and it tells how tall its
+  /// text is, for the app to make it as tall up to a point.
+  func setComment(_ value: Bool) {
+    guard value != comment else { return }
+    comment = value
+    requests.comment = value
+    input.isFindInteractionEnabled = !value
+    input.returnKeyType = value ? .send : .default
+    input.textContainerInset = value ? UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12) : UIEdgeInsets(top: 12, left: 2, bottom: 24, right: 2)
+    placeholder.isAccessibilityElement = false
+    placeholder.numberOfLines = 1
+    placeholder.lineBreakMode = .byTruncatingTail
+    if value { input.addSubview(placeholder) } else { placeholder.removeFromSuperview() }
+    configureShortcutBar()
+    restyle()
+  }
+
+  /// In an empty comment. VoiceOver has it as the field's hint.
+  private func layoutPlaceholder() {
+    guard comment else { return }
+    let first = projection.blocks.first
+    placeholder.isHidden = !(projection.blocks.count == 1 && first?.kind == .paragraph && first?.length == 0 && (first?.quote ?? 0) == 0) || composing
+    guard !placeholder.isHidden else { return }
+    let font = renderer.font(appearance?.body)
+    let inset = input.textContainerInset
+    placeholder.text = labels["placeholder"]
+    placeholder.font = font
+    placeholder.textColor = renderer.secondary
+    let caret = input.caretRect(for: input.beginningOfDocument)
+    placeholder.frame = CGRect(x: inset.left, y: caret.midY - ceil(font.lineHeight) / 2, width: max(1, renderer.width), height: ceil(font.lineHeight))
+  }
+
+  fileprivate func reportHeight() {
+    guard comment, bounds.width > 0, !projection.blocks.isEmpty else { return }
+    let height = ceil(input.contentSize.height)
+    guard abs(height - reportedHeight) > 0.5 else { return }
+    reportedHeight = height
+    emit(NativeEvent(type: "height", offset: Double(height)))
+  }
+
+  /// Return in a comment: once what was typed before it is on display, it sends the comment, or in a list, a quote and code
+  /// begins the next line. Command-Return sends it from anywhere.
+  func pressReturn(anywhere: Bool = false) {
+    if readOnly { return }
+    if markedOverlay != nil { finishComposition() }
+    returned = anywhere
+    answerReturn()
+  }
+
+  /// Whether Return sends the comment where the caret is.
+  var returnSends: Bool? {
+    guard let selection, let index = coordinates.index(of: selection.from.block) else { return nil }
+    let block = projection.blocks[index]
+    return block.kind == .paragraph && !block.listIndented && (block.quote ?? 0) == 0
+  }
+
+  private func answerReturn() {
+    guard let anywhere = returned, idle, !mutating, let sends = returnSends else { return }
+    returned = nil
+    if anywhere || sends { emit(NativeEvent(type: "submit")) }
+    else { submit(.text("\n"), returning: true) }
   }
 
   func setReadOnly(_ value: Bool) {
@@ -240,9 +314,15 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   }
 
   /// The tab with the text is shown again: typing goes on where it was left. The selection is the text view's own.
+  /// The field of a comment asks for the focus the same way when it opens, before it stands in a window.
   func comeBack(attempts: Int = 10) {
-    guard window != nil, !readOnly, !input.isFirstResponder else { return }
-    let shown = sequence(first: self as UIView, next: { $0.superview }).allSatisfy { $0.alpha > 0 && !$0.isHidden && $0.isUserInteractionEnabled }
+    guard !readOnly, !input.isFirstResponder else { return }
+    // A draft that is there again, or a comment that is changed, goes on at its end.
+    if comment && !opened && projection.revision >= 0 {
+      opened = true
+      setSelection(coordinates.selection(NSRange(location: input.textStorage.length, length: 0)))
+    }
+    let shown = window != nil && sequence(first: self as UIView, next: { $0.superview }).allSatisfy { $0.alpha > 0 && !$0.isHidden && $0.isUserInteractionEnabled }
     // UIKit gives the focus to nothing that is still hidden: the page shows this view with its next frame.
     if shown && input.becomeFirstResponder() || attempts == 0 { return }
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in self?.comeBack(attempts: attempts - 1) }
@@ -326,6 +406,8 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     case .acks:
       guard let acks = delivery.acks, requests.awaits(acks) else { return }
       var signTyped = false
+      answering = comment
+      defer { if answering { answering = false; reportSelection() } }
       for (index, ack) in acks.enumerated() {
         if let patch = ack.patch, !apply(patch, by: .person) { requestSnapshot(); return }
         // The patch above rebased the members still waiting.
@@ -345,12 +427,14 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
         #endif
       }
       requests.finish()
+      if answering { answering = false; reportSelection() }
       input.findSession?.refreshReplaced()
       if signTyped { beginMention() }
       refreshMention()
       submitChoice()
     }
     if !drainingDeferred { sendNext() }
+    answerReturn()
   }
 
   private func apply(_ patch: InputPatch, by author: Author) -> Bool {
@@ -454,6 +538,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
 
   private func reportSelection() {
     refreshTraits()
+    guard !answering else { return }
     guard let selection, selection != lastSelection || textFocused != reportedFocus else { return }
     lastSelection = selection
     reportedFocus = textFocused
@@ -485,6 +570,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     if handlingMarked || markedOverlay != nil { return true }
     guard ranges.count == 1, let range = ranges.first?.rangeValue else { refuse(.unsupported); return false }
     if choosesFromList(text) { return false }
+    if comment && text == "\n" { pressReturn(); return false }
     // The keyboard's Delete asks to remove what is selected: Backspace, so that a second one behind it goes to the caret.
     if text.isEmpty && range.length > 0 && range == input.selectedRange { submit(.backward); return false }
     // Without a selection it asks to remove what stands before the caret. At the page's start that is nothing, and UIKit
@@ -505,8 +591,9 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   }
 
   /// `captured`: the range is meant as it is, also if it is the selection, and does not follow the caret.
-  func submit(_ action: InputAction, range: NSRange? = nil, captured: Bool = false) {
+  func submit(_ action: InputAction, range: NSRange? = nil, captured: Bool = false, returning: Bool = false) {
     if readOnly { refuse(.readOnly); return }
+    if comment && action == .text("\n") && !captured && !returning { pressReturn(); return }
     if markedOverlay != nil { finishComposition() }
     // While the view writes, UIKit can name a range that the text no longer has. The key is not lost: it takes what is selected.
     let range = mutating && range.flatMap({ coordinates.selection($0) }) == nil ? nil : range
@@ -523,7 +610,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   /// The link prompt opens over the selection, which it returns: its answer is for that text, wherever changes move it.
   func beginLinkPrompt() -> InputSelection? {
     if markedOverlay != nil { finishComposition() }
-    guard !readOnly, input.selectedRange.length > 0, let selection else { refuse(.unsupported); return nil }
+    guard !readOnly, input.selectedRange.length > 0 || comment, let selection else { refuse(.unsupported); return nil }
     requests.beginPrompt(over: selection)
     return selection
   }
@@ -559,6 +646,9 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     case "showAsChip": showLink(as: "chip")
     case "showAsLink": showLink(as: "link")
     case "mention": typeMentionSign()
+    case "bullet" where comment, "ordered" where comment, "quote" where comment, "codeBlock" where comment: submit(.format(command))
+    case "submit": pressReturn(anywhere: true)
+    case "cancel": emit(NativeEvent(type: "cancel"))
     case "paragraph", "heading1", "heading2", "heading3", "bullet", "ordered", "task", "codeBlock":
       submit(.blockType(command))
     case "quote", "divider": submit(.insertBlock(command))
@@ -713,6 +803,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
 
   fileprivate func layoutMarkers() {
     guard !mutating, let layout = input.textLayoutManager, let content = layout.textContentManager else { return }
+    layoutPlaceholder()
     var keep = Set<String>()
     defer { recycleDecorations(keeping: keep) }
     // UIKit lays the viewport out in a subview's layout pass, after this one: lay it out now so a jump does not leave the
@@ -1040,6 +1131,7 @@ final class DocumentTextView: UITextView {
     super.layoutSubviews()
     owner?.layoutMarkers()
     owner?.refreshMention()
+    owner?.reportHeight()
   }
 
   /// UIKit's caret fills the line, which is taller than its font. The glyphs sit at the line's bottom: so does the caret.
@@ -1088,7 +1180,7 @@ final class DocumentTextView: UITextView {
 
   override var keyCommands: [UIKeyCommand]? {
     guard let owner, !owner.readOnly else { return super.keyCommands }
-    var commands = Self.shortcuts.map { key($0.input, $0.flags, $0.name, owner.labels[$0.name]) }
+    var commands = (owner.comment ? Self.commentShortcuts : Self.shortcuts).map { key($0.input, $0.flags, $0.name, owner.labels[$0.name]) }
     if owner.listOpen { commands = DocumentInputView.listKeys.map { key($0.input, [], "list.\($0.name)", "") } + commands }
     else if owner.indents { commands += [key("\t", [], "indent", owner.labels["indent"]), key("\t", .shift, "outdent", owner.labels["outdent"])] }
     return (super.keyCommands ?? []) + commands
@@ -1105,6 +1197,14 @@ final class DocumentTextView: UITextView {
     (UIKeyCommand.inputUpArrow, [.command, .shift], "moveUp"), (UIKeyCommand.inputDownArrow, [.command, .shift], "moveDown"),
   ]
 
+  /// Those of the web's comments. Escape leaves the comment, unless a list is open.
+  static let commentShortcuts: [(input: String, flags: UIKeyModifierFlags, name: String)] = [
+    ("b", .command, "bold"), ("i", .command, "italic"), ("e", .command, "code"), ("k", .command, "link"),
+    ("8", [.command, .shift], "bullet"), ("7", [.command, .shift], "ordered"), ("b", [.command, .shift], "quote"), ("c", [.command, .alternate], "codeBlock"),
+    ("z", .command, "undo"), ("z", [.command, .shift], "redo"), ("\r", .command, "submit"), (UIKeyCommand.inputEscape, [], "cancel"),
+    ("\r", .shift, "softBreak"), (UIKeyCommand.inputDelete, [], "forward"),
+  ]
+
   private func key(_ input: String, _ flags: UIKeyModifierFlags, _ name: String, _ title: String) -> UIKeyCommand {
     let command = UIKeyCommand(title: title, action: #selector(dispatchKey(_:)), input: input, modifierFlags: flags, propertyList: name)
     command.wantsPriorityOverSystemBehavior = true
@@ -1114,7 +1214,7 @@ final class DocumentTextView: UITextView {
   /// VoiceOver offers these for the line the insertion point is in, beside the actions that UIKit has for text.
   override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
     get {
-      guard let owner, !owner.readOnly else { return super.accessibilityCustomActions }
+      guard let owner, !owner.readOnly, !owner.comment else { return super.accessibilityCustomActions }
       return (super.accessibilityCustomActions ?? []) + DocumentInputView.moveCommands.map { name, symbol in
         UIAccessibilityCustomAction(name: owner.labels[name], image: UIImage(systemName: symbol)) { [weak owner] _ in
           owner?.command(name)

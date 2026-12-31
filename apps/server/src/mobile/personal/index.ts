@@ -3,6 +3,7 @@ import {
   hasDocumentBody,
   MOBILE_ASSET_DOWNLOADS_PER_MINUTE,
   mobileCommentFileQuery,
+  mobileCommentPeopleQuery,
   mobilePersonalChanges,
   mobilePersonalCommentHeads,
   mobilePersonalCommentPage,
@@ -18,6 +19,7 @@ import { HttpError, isNotModified, notFound, parseBody } from "../../http.js";
 import { assertUnlocked } from "../../locks.js";
 import { requirePageRole } from "../../permissions.js";
 import { requirePlugins } from "../../plugins.js";
+import { commentPageAccess } from "../../routes/comments.js";
 import { dispatchStandardRowCreation } from "../../standard-row-creation.js";
 import { recheckMobileAccess, type MobileRouteScope } from "../access.js";
 import { catalogClockQuery, CatalogCheckpointUnavailable, observeMobileWatermark, type CatalogClock } from "../changes/generation.js";
@@ -84,6 +86,7 @@ export const mobileArea: MobileArea = {
           comments: true,
           commentPages: true,
           commentWrites: true,
+          commentFormats: true,
           commentReactions: true,
           commentFiles: true,
           notifications: true,
@@ -168,15 +171,33 @@ export const mobileArea: MobileArea = {
           if (!hasDocumentBody(page) || page.template) throw notFound();
           assertUnlocked(page);
           const { people, groups } = taskMentionDirectory(tx, user);
-          const revision = createHmac("sha256", secret)
-            .update(JSON.stringify(["task-assignee-directory", sessionId, user.id, user.role, pageId, page.createdAt, people, groups]))
-            .digest("base64url");
+          const revision = directoryRevision(["task-assignee-directory", sessionId, user.id, user.role, pageId, page.createdAt, people, groups]);
           return { revision, users: people, groups };
         });
-        reply.header("cache-control", "private, no-cache").header("vary", "authorization");
-        return isNotModified(reply, `"${directory.revision}"`) ? reply.send() : directory;
+        return sendDirectory(reply, directory);
       },
     );
+    app.get(
+      prefix + "/comments/people",
+      { exposeHeadRoute: false, config: accountScope("GET", "/api/users") },
+      async (req, reply) => {
+        const { pageId } = parseBody(mobileCommentPeopleQuery, req.query);
+        const directory = db.transaction((tx) => {
+          const { user, sessionId } = authorize(tx, req);
+          const { page } = commentPageAccess(tx, user.id, pageId, true);
+          const { people } = taskMentionDirectory(tx, user);
+          return { revision: directoryRevision(["comment-people", sessionId, user.id, user.role, pageId, page.createdAt, people]), users: people };
+        });
+        return sendDirectory(reply, directory);
+      },
+    );
+    function directoryRevision(of: unknown[]) {
+      return createHmac("sha256", secret).update(JSON.stringify(of)).digest("base64url");
+    }
+    function sendDirectory<T extends { revision: string }>(reply: FastifyReply, directory: T) {
+      reply.header("cache-control", "private, no-cache").header("vary", "authorization");
+      return isNotModified(reply, `"${directory.revision}"`) ? reply.send() : directory;
+    }
 
     app.get(
       prefix + "/comments/page",

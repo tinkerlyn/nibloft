@@ -166,6 +166,7 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "GET /api/mobile/v1/library/saved-searches",
     "GET /api/mobile/v1/personal/comments/file",
     "GET /api/mobile/v1/personal/comments/page",
+    "GET /api/mobile/v1/personal/comments/people",
     "GET /api/mobile/v1/personal/tasks/assignees",
     "GET /api/mobile/v1/personal/timer/context/:databaseId",
     "GET /api/mobile/v1/personal/timer/databases",
@@ -2195,6 +2196,19 @@ exports[`snapshots device admission and every registered declaration > declared 
     "guests": {
       "method": "GET",
       "route": "/api/pages/:pageId/comments",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
+  },
+  "GET /api/mobile/v1/personal/comments/people": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/users",
     },
     "kind": "account",
     "methods": [
@@ -5139,6 +5153,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/mobile/v1/library/saved-searches",
     "GET /api/mobile/v1/personal/comments/file",
     "GET /api/mobile/v1/personal/comments/page",
+    "GET /api/mobile/v1/personal/comments/people",
     "GET /api/mobile/v1/personal/tasks/assignees",
     "GET /api/mobile/v1/personal/timer/context/:databaseId",
     "GET /api/mobile/v1/personal/timer/databases",

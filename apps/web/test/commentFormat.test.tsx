@@ -8,7 +8,7 @@ import { commentFileSign, parseComment, tidyComment, writeComment, type CommentB
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
-import { commentOf, documentOf } from "../src/comments/document";
+import { commentOf, documentOf } from "@nibloft/shared/comment-document";
 import {
   CommentFileNode,
   CommentKeyLinks,
@@ -24,6 +24,7 @@ import {
 import { FilesUnder, FormattedComment } from "../src/comments/FormattedComment";
 import { filesIn } from "../src/comments/pastedFiles";
 import looks from "../../../packages/shared/test/fixtures/comment-looks.json";
+import typed from "../../../packages/shared/test/fixtures/comment-typed.json";
 
 const PAGE = "0b4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a11";
 const SECRET = "1c4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a22";
@@ -388,15 +389,28 @@ describe("Enter in a comment", () => {
   });
 });
 
-it("makes formatting of what is typed as it would be read", () => {
+it.each(typed.typed)("makes of what is typed what the iPad makes of it: %j", async (text, body, format) => {
   const rules = ["bold", "italic", "code"].map((name) => {
     const extension = commentSchema().find((extension) => extension.name === name)!;
     const [rule] = getExtensionField<() => { find: RegExp }[]>(extension, "addInputRules", { name, options: {}, type: schema.marks[name] } as never)!();
-    return [name, rule!.find] as const;
+    return [schema.marks[name]!, rule!.find] as const;
   });
-  const typed = (text: string) => rules.flatMap(([name, find]) => (find.test(text) ? [`${name}:${find.exec(text)![1]}`] : []));
-  expect(["a **b**", "*b c*", "(`x`", "(*b*"].map(typed)).toEqual([["bold:b"], ["italic:b c"], ["code:x"], ["italic:b"]]);
-  for (const text of ["2 * 3 *", "**b*", "** b**", "2*3*", "_x_", "__init__", "``", "``a`"]) expect(typed(text), text).toEqual([]);
+  const { editor, type, written } = open(plain(""));
+  for (const letter of text!) {
+    await type(letter);
+    const { state } = editor;
+    const before = state.selection.$from.parent.textBetween(0, state.selection.$from.parentOffset, undefined, "\ufffc");
+    // As Tiptap's rule for a mark does: the signs go, the words in them have it, and what is typed next hasn't.
+    for (const [mark, find] of rules) {
+      const [sign, words] = find.exec(before) ?? [];
+      if (!sign) continue;
+      const start = state.selection.from - sign.length;
+      editor.view.dispatch(state.tr.replaceWith(start, state.selection.from, schema.text(words!, [mark.create()])).removeStoredMark(mark));
+      break;
+    }
+  }
+  await finishKeys(editor);
+  expect(written()).toEqual({ body: body!.replaceAll("PAGE", PAGE), format });
 });
 
 describe("files in the editor", () => {

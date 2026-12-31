@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { t, type MobilePersonalCommand } from "@nibloft/shared";
 import type { FastifyInstance } from "fastify";
 import type { DbLike } from "../../db/index.js";
+import { commentToStore } from "../../comments.js";
 import { HttpError } from "../../http.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
 import { dismissReminder } from "../../reminders.js";
@@ -56,7 +57,8 @@ export function personalHandlers(app: FastifyInstance, liveUpdates: LiveTaskUpda
           if (!tx.get(sql`SELECT 1 FROM comments WHERE id = ${previous.commentId} AND thread_id = ${id}`)) throw deletedPersonalTarget();
           return { target: threadState(tx, revisions, thread, previous.commentId).snapshot() };
         }
-        const { id: commentId, notifications } = replyToThread(tx, thread, userId, { body: command.payload.body, format: "plain" });
+        const { body, format = "plain" } = command.payload;
+        const { id: commentId, notifications } = replyToThread(tx, thread, userId, commentToStore({ body, format }, app.config.appUrl));
         tx.run(sql`
           INSERT INTO mobile_personal_replies (user_id, command_id, thread_id, comment_id, input_hash, issued_at)
           VALUES (${userId}, ${command.id}, ${id}, ${commentId}, ${hash}, ${commandTime(command.id)})

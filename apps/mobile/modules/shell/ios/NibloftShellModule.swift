@@ -180,11 +180,6 @@ public final class NibloftShellModule: Module {
       Events("onKeyboardInset")
     }
 
-    View(ReplyKeysView.self) {
-      ViewName("ReplyKeys")
-      Events("onReplyKey")
-    }
-
     View(ShellSymbolView.self) {
       ViewName("Symbol")
       Prop("name") { (view: ShellSymbolView, name: String) in
@@ -193,24 +188,6 @@ public final class NibloftShellModule: Module {
       Prop("color") { (view: ShellSymbolView, color: UIColor) in view.tintColor = color }
     }
   }
-}
-
-final class ReplyKeysView: ExpoView {
-  let onReplyKey = EventDispatcher()
-
-  override var keyCommands: [UIKeyCommand]? {
-    let submit = UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(sendReply))
-    let newline = UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(insertNewline))
-    let cancel = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(cancelReply))
-    submit.wantsPriorityOverSystemBehavior = true
-    newline.wantsPriorityOverSystemBehavior = true
-    cancel.wantsPriorityOverSystemBehavior = true
-    return [submit, newline, cancel]
-  }
-
-  @objc private func sendReply() { onReplyKey(["key": "send"]) }
-  @objc private func insertNewline() { onReplyKey(["key": "newline"]) }
-  @objc private func cancelReply() { onReplyKey(["key": "cancel"]) }
 }
 
 final class ShellSymbolView: ExpoView {

@@ -144,8 +144,11 @@ export type Edit =
   | { readonly type: "moveBlock"; readonly range: Selection; readonly direction: "up" | "down" }
   | { readonly type: "setBlockType"; readonly at: Point; readonly blockType: TextBlockType }
   | { readonly type: "insertBlock"; readonly at: Point; readonly blockType: "divider" | "quote" }
-  /** Over several blocks: what `setBlockType`, a quote, `toggleCallout`, `indent` and `outdent` are at a caret. */
-  | { readonly type: "formatBlocks"; readonly range: Selection; readonly format: BlockFormat }
+  /**
+   * Over several blocks: what `setBlockType`, a quote, `toggleCallout`, `indent` and `outdent` are at a caret. In a comment
+   * also at a caret, and also for code: made of the lines, or taken from them.
+   */
+  | { readonly type: "formatBlocks"; readonly range: Selection; readonly format: BlockFormat | "codeBlock" }
   /**
    * What was chosen in the "@" list, in place of the "@" and the word typed after it, or in place of a key. `expected`: those characters, as the
    * view showed them; `inline`: the node (`InlineNode`) as JSON, which the view passes on unread.
@@ -264,6 +267,9 @@ export type InputEvent =
   | { readonly type: "mention"; readonly mention?: MentionQuery }
   | { readonly type: "listKey"; readonly key: ListKey }
   | { readonly type: "scroll"; readonly offset: number }
+  /** A comment: Return or Command-Return sends it, Escape leaves it, and `offset` is how tall its text is, in points. */
+  | { readonly type: "submit" | "cancel" }
+  | { readonly type: "height"; readonly offset: number }
   | { readonly type: "timing"; readonly sequence: number; readonly milliseconds: number };
 
 export const atom = "\uFFFC";

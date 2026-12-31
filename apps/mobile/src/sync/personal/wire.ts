@@ -5,6 +5,7 @@ import {
   mobilePersonalCommentHeadsResult,
   mobilePersonalCommentPageResult,
   mobilePersonalPageSchema,
+  mobileCommentPeopleSchema,
   mobileTaskAssigneeDirectorySchema,
   type MobilePersonalCommand,
   type MobileTaskAssigneeDirectory,
@@ -27,6 +28,8 @@ export interface PersonalTransport {
     pages: boolean;
     comments: boolean;
     commentWrites?: boolean;
+    /** The server takes the format of what is written: without it, a new comment is plain. */
+    commentFormats?: boolean;
     commentReactions?: boolean;
     commentFiles?: boolean;
     tasks?: boolean;
@@ -63,6 +66,8 @@ export interface PersonalTransport {
     signal?: AbortSignal,
   ): Promise<ReturnType<typeof mobilePersonalCommentPageResult.parse>>;
   commands(input: { incarnation: string; commands: MobilePersonalCommand[] }, session: string, guard?: Pick<RequestOptions, "beforeSend">): Promise<ReturnType<typeof mobileCommandResultsSchema.parse>>;
+  /** The people "@" offers in a comment on a page, to whoever may write one. */
+  commentPeople?(pageId: string, session: string, signal?: AbortSignal): Promise<Omit<MobileTaskAssigneeDirectory, "groups">>;
   /** The browser's @ directory for one page's tasks, the same people, groups and guest rules. */
   taskAssignees?(pageId: string, session: string, signal?: AbortSignal): Promise<MobileTaskAssigneeDirectory>;
 }
@@ -102,6 +107,9 @@ export function personalTransport(
       const query =
         "id=" + encodeURIComponent(id) + "&incarnation=" + encodeURIComponent(incarnation) + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "");
       return mobilePersonalCommentPageResult.parse(await request(session, "/personal/comments/page?" + query, { beforeSend, signal }));
+    },
+    async commentPeople(pageId, session, signal) {
+      return mobileCommentPeopleSchema.parse(await request(session, "/personal/comments/people?pageId=" + encodeURIComponent(pageId), { signal }));
     },
     async taskAssignees(pageId, session, signal) {
       return mobileTaskAssigneeDirectorySchema.parse(await request(session, "/personal/tasks/assignees?pageId=" + encodeURIComponent(pageId), { signal }));

@@ -4,6 +4,7 @@ import UIKit
 extension DocumentInputView: UITextPasteDelegate {
   /// Link third: about five fit before the menu's arrow.
   static let formatCommands = ["bold", "italic", "link", "underline", "strike", "code"]
+  static let commentCommands = ["bold", "italic", "link", "code"]
   static let mentionSymbol = "at"
   static let blockTypes: [(name: String, symbol: String)] = [
     ("paragraph", "text.alignleft"), ("heading1", "1.square"), ("heading2", "2.square"), ("heading3", "3.square"),
@@ -44,6 +45,13 @@ extension DocumentInputView: UITextPasteDelegate {
     types.accessibilityLabel = labels["blockType"]
     barItems["blockType"] = types
     let assistant = input.inputAssistantItem
+    // A comment has its bar in the app, beside the text.
+    if comment {
+      barItems = [:]
+      assistant.leadingBarButtonGroups = []
+      assistant.trailingBarButtonGroups = []
+      return
+    }
     assistant.leadingBarButtonGroups = [UIBarButtonItemGroup(barButtonItems: [
       types, button("indent", "increase.indent"), button("outdent", "decrease.indent"), button("toggleTask", "checkmark.square"),
     ], representativeItem: nil)]
@@ -64,12 +72,12 @@ extension DocumentInputView: UITextPasteDelegate {
     let selected = coordinates.selection(range)
     // Code is plain text.
     let code = selected?.acrossBlocks == false && selected.flatMap { coordinates.index(of: $0.from.block) }.map { projection.blocks[$0].kind } == .codeBlock
-    if !readOnly && range.length > 0 && !code { items += Self.formatCommands.map { command(named: $0) } }
+    if !readOnly && range.length > 0 && !code { items += (comment ? Self.commentCommands : Self.formatCommands).map { command(named: $0) } }
     let chip = linkChip(at: range)
     let link = linkHref(at: range) != nil
     if chip != nil || link { items.append(command(named: "openLink")) }
-    if !readOnly && link && takesItems(at: range) { items.append(command(named: "showAsChip")) }
-    if !readOnly, let chip, !chip.page { items.append(command(named: "showAsLink")) }
+    if !readOnly && !comment && link && takesItems(at: range) { items.append(command(named: "showAsChip")) }
+    if !readOnly, !comment, let chip, !chip.page { items.append(command(named: "showAsLink")) }
     return items
   }
 
@@ -98,7 +106,7 @@ extension DocumentInputView: UITextPasteDelegate {
       return .init(preview: nil, menu: UIMenu(children: linkActions(url) + link))
     }
     guard case .link(let url) = textItem.content else { return .init(menu: defaultMenu) }
-    let chip = readOnly || !takesItems(at: place) ? [] : [UIAction(title: labels["showAsChip"], image: UIImage(systemName: "capsule")) { [weak self] _ in
+    let chip = readOnly || comment || !takesItems(at: place) ? [] : [UIAction(title: labels["showAsChip"], image: UIImage(systemName: "capsule")) { [weak self] _ in
       self?.submit(.showLinkAs("chip"), range: place)
     }]
     return .init(preview: nil, menu: UIMenu(children: linkActions(url) + chip))
@@ -144,7 +152,7 @@ extension DocumentInputView: UITextPasteDelegate {
   /// The link prompt: a native alert with the address. JavaScript checks it with the read view's link rules.
   func promptLink() {
     guard let selection = beginLinkPrompt() else { return }
-    let current = firstLink(in: selection)
+    let current = firstLink(in: selection) ?? linkHref(at: input.selectedRange)
     let alert = UIAlertController(title: labels["linkTitle"], message: nil, preferredStyle: .alert)
     alert.addTextField { [labels] field in
       field.text = current

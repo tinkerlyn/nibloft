@@ -11,7 +11,9 @@ import { connectionTransport } from "../../src/sync/wire";
 import type { PersonalTransport } from "../../src/sync/personal/wire";
 import { catalog, fixture, generation, page, space } from "../downloads/fixtures";
 import { UnavailableInspector } from "../../src/design/InspectorSection";
-import { colors, type Scheme } from "../../src/design/tokens";
+import { colors, space as gaps, type Scheme } from "../../src/design/tokens";
+import { blockText } from "../../src/document/input/protocol";
+import type { Field } from "../discussion/field";
 import { DiscussionPanel } from "../../src/discussion/DiscussionPanel";
 import { BacklinksPanel } from "../../src/library/BacklinksPanel";
 import type { DiscoveryReplica } from "../../src/library/replica";
@@ -24,9 +26,7 @@ type Props = {
   ref?: Ref<unknown>;
   ListHeaderComponent?: ReactNode;
   ListEmptyComponent?: ReactNode;
-  value?: string;
-  onChangeText?: (text: string) => void;
-  onReplyKey?: (e: { nativeEvent: { key: "send" | "cancel" | "newline" } }) => void;
+  field?: Field;
   name?: string;
   children?: ReactNode;
   style?: unknown;
@@ -90,13 +90,13 @@ vi.mock("react-native", () => ({
   Pressable: record("button"),
   Text: record("text"),
   FlatList: record("list"),
-  TextInput: record("input"),
-  Keyboard: { dismiss: vi.fn() },
+  Keyboard: { metrics: () => undefined },
   AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
   Animated: { Value: class {}, loop: () => ({ stop() {}, start() {} }), sequence: vi.fn(), timing: vi.fn(), View: record("animated") },
   AccessibilityInfo: { announceForAccessibility: vi.fn(), isReduceMotionEnabled: async () => true },
   ActionSheetIOS: { showActionSheetWithOptions: ui.options },
-  useWindowDimensions: () => ({ fontScale: ui.scale }),
+  useColorScheme: () => ui.scheme,
+  useWindowDimensions: () => ({ fontScale: ui.scale, height: 820 }),
   StyleSheet: { create: (rules: unknown) => rules, hairlineWidth: 0.5 },
 }));
 vi.mock("react-native-safe-area-context", () => ({}));
@@ -104,13 +104,14 @@ vi.mock("../../modules/shell", () => ({
   NativeShellSymbol: record("symbol"),
   NativeSearchGlyph: () => null,
   NativeDiscussionViewport: record("viewport"),
-  NativeReplyKeys: record("reply"),
   shellTextScales: () => ({}),
 }));
 vi.mock("../../modules/popover", () => ({}));
+vi.mock("../../modules/document-input", async () => (await import("../discussion/field")).documentInput(record("input"), ui.focus));
+vi.mock("../../src/ink/sync/uuid", () => ({ newUuid: () => crypto.randomUUID() }));
 vi.mock("../../src/discussion/native", () => ({}));
 vi.mock("../../modules/nibloft-core", () => ({}));
-vi.mock("../../src/sync/native", () => ({ openAccountSync: ui.openAccount }));
+vi.mock("../../src/sync/native", () => ({ openAccountSync: ui.openAccount, openAccountDatabaseModel: vi.fn() }));
 vi.mock("../../modules/connection-keychain", () => ({
   connectionKeychain: {
     downloadNetwork: () => ui.path,
@@ -159,7 +160,11 @@ function mount() {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
   });
-  return (node: ReactNode) => act(async () => root.render(node));
+  return async (node: ReactNode) => {
+    await act(async () => root.render(node));
+    // What writes comments is loaded once a discussion is open.
+    await act(async () => void (await import("../../src/discussion/writing")));
+  };
 }
 
 function nodes(kind: string) {
@@ -338,6 +343,7 @@ function discussion(canComment = true, writes = true) {
       threads: [thread("one", "Ada"), thread("two", "Jo"), thread("three", "Max", true)],
     }),
     supportsCommentWrites: () => writes,
+    supportsCommentFormats: () => true,
     supportsCommentReactions: () => false,
     supportsCommentFiles: () => false,
     queueDiscussion: vi.fn(async () => "created"),
@@ -349,7 +355,20 @@ function discussion(canComment = true, writes = true) {
 
 const input = () => nodes("input")[0]!;
 const press = (label: string) => act(async () => button(label).onPress!());
-const change = (text: string) => act(async () => input().onChangeText!(text));
+/** Instead of what is there. */
+const change = (text: string) =>
+  act(async () => {
+    const { field } = input();
+    const line = field!.shown.blocks.length - 1;
+    field!.select(0, 0, line, blockText(field!.shown.blocks[line]!).length);
+    field!.type(text);
+  });
+const written = () => input().field!.text.join("\n");
+/** The box around the text, as tall as a long comment makes it. */
+async function box() {
+  await act(async () => input().field!.tell({ type: "height", offset: 5_000 }));
+  return style([...ui.nodes.values()].find((node) => node.kind === "input")!.parent!);
+}
 
 function Comments({ width, height = 410, selected = "comments", share = true }: { width: number; height?: number; selected?: string; share?: boolean }) {
   const tabs = [
@@ -391,11 +410,13 @@ async function layoutReply(tabHeight: number, shareHeight: number, keyboardY?: n
   await act(async () => panel.onLayout!({ nativeEvent: { layout } }));
   const composer = style(nodes("view").find((view) => style(view)?.borderTopWidth && style(view).paddingVertical)!);
   const caption = nodes("text").find((node) => node.children === input().accessibilityLabel);
-  const footer = composer.borderTopWidth + 2 * composer.paddingVertical + style(input()).maxHeight + (caption ? style(caption).lineHeight + composer.gap : 0);
+  const field = await box();
+  const bar = nodes("scroll").some((node) => node.accessibilityLabel === t("comments.formatting"));
+  const under = bar ? 44 + gaps[1] : 0;
+  const footer = composer.borderTopWidth + 2 * composer.paddingVertical + field.height + under + (caption ? style(caption).lineHeight + composer.gap : 0);
   expect(layout.height - footer).toBeGreaterThanOrEqual(88);
   const bottom = paneY + top + layout.height - composer.paddingVertical;
-  const field = style(input());
-  const oneLineTop = bottom - Math.max(field.minHeight, field.lineHeight + 2 * (field.paddingVertical + field.borderWidth));
+  const oneLineTop = bottom - under - 44;
   const visibleBottom = Math.min(paneY + height, keyboardY ?? Infinity);
   expect(oneLineTop).toBeLessThan(visibleBottom);
   expect(bottom).toBe(visibleBottom - composer.paddingVertical);
@@ -428,13 +449,13 @@ it.each([true, false])("keeps a focused reply above the docked keyboard through 
   expect(listId()).toBe(list);
   expect(fieldId()).toBe(field);
   expect(nodes("list")[0]!.data).toHaveLength(2);
-  expect(input().value).toBe("unsent reply");
+  expect(written()).toBe("unsent reply");
   await render(<Comments width={400} height={810} share={share} selected="details" />);
   expect(nodes("viewport")).toHaveLength(0);
   await render(<Comments width={400} height={810} share={share} />);
   await press(t("mobileDiscussion.replyTo", { name: "Jo" }));
   await layoutReply(71, 71, 510, 52);
-  expect(input().value).toBe("unsent reply");
+  expect(written()).toBe("unsent reply");
 });
 
 it("uses the standalone discussion sheet's own bounds without an inspector header or extra bottom safe area", async () => {
@@ -447,7 +468,7 @@ it("uses the standalone discussion sheet's own bounds without an inspector heade
   expect(await keyboardInset(160, 600, 800)).toBe(0);
   expect(await keyboardInset(160, 600, 550)).toBe(210);
   expect(await keyboardInset(160, 600)).toBe(0);
-  expect(input().value).toBe("sheet draft");
+  expect(written()).toBe("sheet draft");
 });
 
 it.each(layouts)(
@@ -469,17 +490,17 @@ it.each(layouts)(
     expect(header.some((node) => node.children === t("mobileDiscussion.offlineWrites"))).toBe(true);
     expect(header).not.toContain(input());
     expect(style(nodes("list")[0]!)).toMatchObject({ flex: 1 });
-    expect(style(input())).toMatchObject({ minHeight: 44, backgroundColor: colors.background[ui.scheme] });
+    expect(await box()).toMatchObject({ backgroundColor: colors.background[ui.scheme] });
     for (const action of nodes("button")) expect(style(action)).toMatchObject({ minWidth: 44, minHeight: 44 });
     expect(style(button(t("mobileDiscussion.replyTo", { name: "Ada" }))).backgroundColor).toBe(colors.fillSelected[ui.scheme]);
     await press(t("mobileDiscussion.startThread"));
     expect(input().accessibilityLabel).toBe(t("comments.pagePlaceholder"));
     await change("draft");
     await render(<Comments width={width === 400 ? 300 : 400} />);
-    expect(input().value).toBe("draft");
+    expect(written()).toBe("draft");
     await press(t("common.cancel"));
     await press(t("mobileDiscussion.startThread"));
-    expect(input().value).toBe("draft");
+    expect(written()).toBe("draft");
   },
 );
 
@@ -497,12 +518,12 @@ it("retains drafts across tabs and queues only the selected thread's actions whi
   expect(nodes("text").some((node) => node.children === t("mobileSidebar.notAvailable"))).toBe(true);
   await render(<Comments width={320} />);
   await press(replyTo("Jo"));
-  expect(input().value).toBe("for Jo");
-  await act(async () => nodes("reply")[0]!.onReplyKey!({ nativeEvent: { key: "newline" } }));
+  expect(written()).toBe("for Jo");
+  await act(async () => input().field!.type("\n"));
   await press(t("comments.send"));
-  expect(engine.queueDiscussion).toHaveBeenCalledWith("page", "two", expect.anything(), { type: "comment.reply", body: "for Jo\n" });
+  expect(engine.queueDiscussion).toHaveBeenCalledWith("page", "two", expect.anything(), { type: "comment.reply", body: "for Jo" });
   await press(replyTo("Ada"));
-  expect(input().value).toBe("for Ada");
+  expect(written()).toBe("for Ada");
   await press(t("comments.resolve"));
   expect(engine.queueDiscussion).toHaveBeenLastCalledWith("page", "one", expect.anything(), { type: "comment.resolve", resolved: true });
   const filter = t("comments.showResolved", { count: 1 });
@@ -515,7 +536,7 @@ it("retains drafts across tabs and queues only the selected thread's actions whi
   expect(options).toHaveLength(1);
   await press(options[0]!.accessibilityLabel!);
   await act(async () => ui.options.mock.lastCall![1](0));
-  expect(input().value).toBe("Body one");
+  expect(written()).toBe("Body one");
   await change("revised");
   await press(t("common.save"));
   expect(engine.queueDiscussion).toHaveBeenLastCalledWith("page", "one", expect.anything(), {
@@ -524,6 +545,7 @@ it("retains drafts across tabs and queues only the selected thread's actions whi
     commentId: "c-one",
     expectedBody: "Body one",
     body: "revised",
+    format: "plain",
   });
   await press(t("mobileDiscussion.startThread"));
   await change("new thread");
@@ -555,7 +577,7 @@ it("reveals a failed action above long headers and retains the unsent draft", as
   await render(<Comments width={300} />);
   await change("unsent");
   await press(t("comments.send"));
-  expect(input().value).toBe("unsent");
+  expect(written()).toBe("unsent");
   expect(ui.scrollToOffset).toHaveBeenCalledWith({ offset: 0, animated: false });
   expect(nodes("text").some((node) => node.children === t("mobileDiscussion.actionFailed"))).toBe(true);
 });
@@ -754,19 +776,19 @@ it("keeps the cached thread and reply through HTTP 426 and compatibility recover
   expect(ui.state).toBe("upgrade_required");
   await f.open();
   expect(nodes("list")[0]!.data).toHaveLength(1);
-  expect(input().value).toBe("unsent reply");
+  expect(written()).toBe("unsent reply");
   expect(nodes("text").some(({ children }) => children === t("mobileAuth.appUpdate"))).toBe(true);
   expect(button(t("mobileTracker.refresh"))).toBeUndefined();
   expect(button(t("mobileDiscussion.retry"))).toBeUndefined();
   await f.render(null);
   await f.open();
-  expect(input().value).toBe("unsent reply");
+  expect(written()).toBe("unsent reply");
   f.setCompatible(true);
   await f.client.checkServerProfile(account);
   ui.state = f.client.getSnapshot().accounts[0]!.state;
   expect(ui.state).toBe("online");
   await f.open();
-  expect(input().value).toBe("unsent reply");
+  expect(written()).toBe("unsent reply");
   await f.settle();
   expect(f.sessions).toHaveBeenCalledTimes(3);
   expect(f.heads).toHaveBeenCalledTimes(2);
@@ -782,13 +804,13 @@ it("keeps the cached thread and reply through HTTP 426 and compatibility recover
   await press(t("mobileTracker.refresh"));
   await f.settle();
   expect((await f.engine.readDiscussion("page")).threads[0]?.comments[0]?.body).toBe("Updated");
-  expect(input().value).toBe("unsent reply");
+  expect(written()).toBe("unsent reply");
   ui.state = "signed_out";
   await f.open();
   expect(nodes("input")).toHaveLength(0);
   ui.state = "online";
   await f.open();
-  expect(input().value).toBe("");
+  expect(written()).toBe("");
 });
 
 it("queues authored work locally during an upgrade and still hides the page on grant loss", async () => {
@@ -1006,7 +1028,7 @@ it("keeps local drafts editable and queues an offline comment without starting a
   await f.render(null);
   await f.open();
   await press(t("mobileDiscussion.startThread"));
-  expect(input().value).toBe("draft while offline");
+  expect(written()).toBe("draft while offline");
   await press(t("comments.send"));
   expect((await f.engine.readDiscussion("page")).entries).toMatchObject([{ state: "queued", command: { type: "comment.create" } }]);
   expect(f.watch).not.toHaveBeenCalled();

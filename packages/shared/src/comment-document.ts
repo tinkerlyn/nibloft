@@ -1,27 +1,35 @@
-import type { JSONContent } from "@tiptap/core";
-import { MENTION_ID } from "@nibloft/shared";
-import { parseComment, tidyComment, writeComment, type CommentBlock, type CommentInline, type CommentText } from "@nibloft/shared/comment-format";
+import { parseComment, tidyComment, writeComment, type CommentBlock, type CommentInline, type CommentText } from "./comment-format.js";
+import { MENTION_ID } from "./comments.js";
 
 /*
- * Between the text of a comment and the document of its editor. A paragraph there is a line of the comment: an empty one
- * stands for the empty line between two paragraphs. A picture or a file is known in it by a key (files.ts), which for one
- * the comment has already is its id.
+ * Between the text of a comment and the document of its editor, on the web and on the iPad: the nodes as JSON, as TipTap and
+ * ProseMirror have them. A paragraph there is a line of the comment: an empty one stands for the empty line between two
+ * paragraphs. A picture or a file is known in it by a key (files.ts of the web), which for one the comment has already is
+ * its id.
  */
+
+export interface CommentNode {
+  type?: string;
+  attrs?: Record<string, unknown>;
+  content?: CommentNode[];
+  marks?: { type: string; attrs?: Record<string, unknown> }[];
+  text?: string;
+}
 
 type Name = (userId: string) => string | undefined;
 type FileId = (key: string) => string | undefined;
-type Marks = NonNullable<JSONContent["marks"]>;
+type Marks = NonNullable<CommentNode["marks"]>;
 
 const MENTION = new RegExp(`<@(${MENTION_ID})>`);
-const mention = (userId: string, name: Name, marks?: Marks): JSONContent => ({
+const mention = (userId: string, name: Name, marks?: Marks): CommentNode => ({
   type: "userMention",
   attrs: { userId, name: name(userId) ?? "?" },
   ...(marks?.length && { marks }),
 });
-const line = (content: JSONContent[]): JSONContent => (content.length ? { type: "paragraph", content } : { type: "paragraph" });
+const line = (content: CommentNode[]): CommentNode => (content.length ? { type: "paragraph", content } : { type: "paragraph" });
 
 /** The document of a comment. Without formatting, each of its lines as it stands. */
-export function documentOf({ body, format }: CommentText, name: Name): JSONContent {
+export function documentOf({ body, format }: CommentText, name: Name): CommentNode {
   const content = format === "markdown" ? nodesOf(parseComment(body), name) : body.split(/\r\n?|\n/).map((text) => plainLine(text, name));
   return { type: "doc", content: content.length ? content : [line([])] };
 }
@@ -29,8 +37,8 @@ export function documentOf({ body, format }: CommentText, name: Name): JSONConte
 const plainLine = (text: string, name: Name) =>
   line(text.split(MENTION).flatMap((part, at) => (at % 2 ? [mention(part, name)] : part ? [{ type: "text", text: part }] : [])));
 
-function nodesOf(blocks: CommentBlock[], name: Name): JSONContent[] {
-  return blocks.flatMap((block, at): JSONContent[] => {
+function nodesOf(blocks: CommentBlock[], name: Name): CommentNode[] {
+  return blocks.flatMap((block, at): CommentNode[] => {
     if (block.type === "code")
       return [{ type: "codeBlock", attrs: { language: block.language }, content: block.text ? [{ type: "text", text: block.text }] : [] }];
     if (block.type === "quote") return [{ type: "blockquote", content: nodesOf(block.content, name) }];
@@ -41,7 +49,7 @@ function nodesOf(blocks: CommentBlock[], name: Name): JSONContent[] {
       });
       return [block.start === null ? { type: "bulletList", content } : { type: "orderedList", attrs: { start: block.start }, content }];
     }
-    const lines: JSONContent[][] = [[]];
+    const lines: CommentNode[][] = [[]];
     for (const item of block.content) {
       if (item.type === "break") lines.push([]);
       else lines.at(-1)!.push(inlineOf(item, name));
@@ -50,7 +58,7 @@ function nodesOf(blocks: CommentBlock[], name: Name): JSONContent[] {
   });
 }
 
-function inlineOf(item: Exclude<CommentInline, { type: "break" }>, name: Name): JSONContent {
+function inlineOf(item: Exclude<CommentInline, { type: "break" }>, name: Name): CommentNode {
   const marks: Marks = [
     ...("href" in item && item.href ? [{ type: "link", attrs: { href: item.href } }] : []),
     ...(item.bold ? [{ type: "bold" }] : []),
@@ -66,16 +74,16 @@ function inlineOf(item: Exclude<CommentInline, { type: "break" }>, name: Name): 
 /**
  * What is stored of what was written. Without anything but lines of text and people named in it, it is text as it stands
  * ("plain"), as all comments were before they had formatting: so one of those stays what it is until somebody uses some.
- * `fileId`: of the file with this key. One without an id is left out.
+ * `fileId`: of the file with this key. One without an id is left out. `formatted`: also without any.
  */
-export function commentOf(doc: JSONContent, fileId: FileId = (key) => key): CommentText {
+export function commentOf(doc: CommentNode, fileId: FileId = (key) => key, formatted = false): CommentText {
   const lines = (doc.content ?? []).map((node) => (node.type === "paragraph" ? plainText(node.content ?? []) : null));
-  if (lines.every((text) => text !== null)) return { body: lines.join("\n").trim(), format: "plain" };
+  if (!formatted && lines.every((text) => text !== null)) return { body: lines.join("\n").trim(), format: "plain" };
   return { body: writeComment(blocksOf(doc.content ?? [], fileId)), format: "markdown" };
 }
 
 /** Null for a line with formatting, or with text that would be read as somebody's name. */
-function plainText(content: JSONContent[]): string | null {
+function plainText(content: CommentNode[]): string | null {
   let text = "";
   for (const node of content) {
     if (node.marks?.length) return null;
@@ -88,7 +96,7 @@ function plainText(content: JSONContent[]): string | null {
   return text;
 }
 
-function blocksOf(nodes: JSONContent[], fileId: FileId): CommentBlock[] {
+function blocksOf(nodes: CommentNode[], fileId: FileId): CommentBlock[] {
   const blocks: CommentBlock[] = [];
   let lines: CommentInline[] | null = null;
   for (const { type, content = [], attrs } of nodes) {
@@ -111,7 +119,7 @@ function blocksOf(nodes: JSONContent[], fileId: FileId): CommentBlock[] {
   return tidyComment(blocks);
 }
 
-function inlinesOf(node: JSONContent, idOf: FileId): CommentInline[] {
+function inlinesOf(node: CommentNode, idOf: FileId): CommentInline[] {
   if (node.type === "hardBreak") return [{ type: "break" }];
   if (node.type === "commentFile") {
     const fileId = idOf(String(node.attrs?.key));

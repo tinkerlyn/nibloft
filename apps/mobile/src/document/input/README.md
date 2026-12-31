@@ -33,6 +33,16 @@ the display projection and never submits the contents of the text view.
   snapshot when changing documents. Selection notifications
   report the displayed revision and are informational.
 
+## The field of a comment
+
+With `comment`, the same view is the field a comment is written in (`src/discussion/writing`). JavaScript then has a
+`CommentDraft` behind it instead of a page's text. Return emits `submit` in a plain line, and is a `split` in a list, a quote
+or code; Command-Return always emits `submit`, Escape emits `cancel`. Both wait until what was typed before is acknowledged, so
+a comment is never sent without its last letters. `height` tells how tall the text is. Lists, quotes and code are one
+`formatBlocks` edit over the lines selected, and a link can be put in at the caret. The view has no bar of its own there, and
+no find. Text that becomes formatting while more is typed changes the lines: the edits behind it are refused as `stale`, and
+the view asks for them again in the new text.
+
 ## In-flight input
 
 Committed text waits for JavaScript acknowledgment. This avoids applying an

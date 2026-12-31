@@ -100,8 +100,13 @@ final class CodeBox: UIView {
 
 extension DocumentInputView {
   /// Code is typed as it is: nothing in it is corrected, completed, capitalized, or given typographic quotes and dashes.
+  /// In a comment, the keyboard's Return says whether it sends.
   func refreshTraits() {
     guard !composing, let block = selection?.from.block, let index = coordinates.index(of: block) else { return }
+    if comment, let sends = returnSends, sends != (input.returnKeyType == .send) {
+      input.returnKeyType = sends ? .send : .default
+      if input.isFirstResponder { input.reloadInputViews() }
+    }
     let code = projection.blocks[index].kind == .codeBlock
     guard code != (input.autocorrectionType == .no) else { return }
     input.autocorrectionType = code ? .no : .default

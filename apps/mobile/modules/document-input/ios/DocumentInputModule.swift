@@ -6,6 +6,7 @@ public final class DocumentInputModule: Module {
     Name("NibloftDocumentInput")
     View(DocumentInputView.self) {
       Events("onInputEvent")
+      Prop("comment") { (view: DocumentInputView, value: Bool) in view.setComment(value) }
       Prop("snapshot") { (view: DocumentInputView, json: String) in view.install(json) }
       Prop("appearance") { (view: DocumentInputView, json: String) in view.setAppearance(json) }
       Prop("labels") { (view: DocumentInputView, json: String) in view.setLabels(json) }

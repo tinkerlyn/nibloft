@@ -56,6 +56,11 @@ export function copyRange(inspection: Inspection, { from, to }: TextRange, rules
   const ends = ordered.slice(start, end + 1).filter((entry) => !entry.children.length);
   if (!ends.length) return undefined;
   const raw = { version: FRAGMENT_VERSION, openStart: open(ends[0]!), openEnd: open(ends.at(-1)!), content: roots.flatMap(read) };
+  return copyNodes(raw, rules);
+}
+
+/** Content that was cut out of another text than a Document, such as a comment, in the form `readFragment` takes. */
+export function copyNodes(raw: unknown, rules: FragmentRules & HtmlLabels): Copied | undefined {
   // The same reading as of a pasted one leaves out what no copy carries.
   const clean = readFragment(raw, rules, COPIED_LIMIT);
   return clean && { fragment: JSON.stringify(writeFragment(clean, rules)), html: writeHtml(clean, rules) };

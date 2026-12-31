@@ -10,7 +10,8 @@ import { Client, inviteUser } from "../../../server/test/helpers.ts";
 import { ConnectionClient, mobileApiPrefix } from "../../src/connection/client";
 import { ConnectionError } from "../../src/connection/errors";
 import { CommentFiles, LIST_WIDTH } from "../../src/discussion/files";
-import { commentParts, editDraftBody, projectDiscussion, queueDiscussion, seedEditDraft } from "../../src/discussion/model";
+import { commentParts, projectDiscussion, queueDiscussion } from "../../src/discussion/model";
+import { CommentDrafts } from "../../src/discussion/writing/drafts";
 import { deviceComment } from "../../src/reuse/personal";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine } from "../../src/sync";
@@ -18,6 +19,7 @@ import { connectionTransport } from "../../src/sync/wire";
 import { startConnectionServers } from "../connection/real-server.mjs";
 import { advanceCatalogWindow } from "../fixtures/catalog-clock.mjs";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
+import { Field } from "./field";
 
 const sharp = createRequire(new URL("../../../server/package.json", import.meta.url))("sharp");
 const cleanup = [];
@@ -520,6 +522,67 @@ it("shows a formatted comment from the browser as its text, and keeps its format
   ]);
 });
 
+/** What is being written on the page, and the field it is written in. */
+function draftsOf(f, pageOfKey = async () => null) {
+  const drafts = new CommentDrafts({ issuer: "https://notes.example", pageId: f.page, formatting: f.engine.supportsCommentFormats, pageOfKey });
+  drafts.name({ t: (key) => key, locale: "en", title: () => undefined, item: () => undefined });
+  return drafts;
+}
+function fieldOf(draft) {
+  const field = new Field(draft.snapshot, (event) => draft.receive(event));
+  draft.attach((delivery) => field.deliver(delivery));
+  return field;
+}
+
+it("sends what is written offline with its formatting, exactly once, and changes it without losing any", async () => {
+  const f = await fixture();
+  const item = await f.browser.createPage(await f.browser.personalWorkspace(), "The plan");
+  const drafts = draftsOf(f, async (key) => (key === "WEB-12" ? item : null));
+  const { draft } = drafts.open("reply");
+  const field = fieldOf(draft);
+  field.type("**Look** at WEB-12: ");
+  await new Promise((resolve) => setTimeout(resolve));
+  field.type("\u2028- one\ntwo ");
+  const [person] = (await f.engine.commentPeople.load(f.page)).users.filter(({ id }) => id !== f.userId);
+  const range = field.caret;
+  field.ask({ type: "insertInline", range, expected: "", inline: JSON.stringify({ name: "userMention", attrs: { id: "m1", userId: person.id, name: person.name } }) });
+  const written = await draft.finish();
+  expect(written).toEqual({ body: `**Look** at [@](/page/${item}):\n- one\n- two <@${person.id}>`, format: "markdown" });
+  const id = await f.queue({ type: "comment.reply", ...written });
+  expect((await f.project()).threads.find(({ id }) => id === f.thread.id).comments.at(-1)).toMatchObject({ id, pending: true, ...written });
+  // The server took it, and its answer was lost, twice.
+  for (let times = 0; times < 2; times++) {
+    f.loseReply();
+    expect((await f.engine.sync()).phase).not.toBe("idle");
+    f.advance();
+    await f.reopen();
+  }
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  await f.converged();
+  const mine = async () => (await f.webThreads()).find(({ id }) => id === f.thread.id).comments.filter(({ authorId }) => authorId === f.userId);
+  expect(await mine()).toMatchObject([written]);
+
+  const [{ id: commentId, ...stored }] = await mine();
+  drafts.edit(commentId, stored, new Map([[person.id, person.name]]));
+  const change = fieldOf(drafts.get(commentId).draft);
+  expect(change.text).toHaveLength(3);
+  change.type(" *now*");
+  await f.queue({ type: "comment.edit", commentId, expectedBody: drafts.get(commentId).expectedBody, ...(await drafts.get(commentId).draft.finish()) });
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  await f.converged();
+  expect(await mine()).toMatchObject([{ body: `${written.body} *now*`, format: "markdown" }]);
+});
+
+it("tells a commenter whom to name, and nobody once comments are out of reach", async () => {
+  const f = await fixture();
+  expect((await f.engine.commentPeople.load(f.page)).users.map(({ id }) => id)).toContain(f.userId);
+  json(await f.share("viewer"));
+  await expect(f.engine.commentPeople.load(f.page)).rejects.toThrow();
+  // Nothing is left of them for "@" offline.
+  expect(f.engine.commentPeople.cached(f.page)).toBeUndefined();
+  expect(await f.replica.read("SELECT * FROM person_directories")).toEqual([]);
+});
+
 it.each(["before", "after"])("converges when the browser edits %s the iPad edit reaches the server", async (order) => {
   const f = await fixture();
   const thread = await f.myThread();
@@ -889,17 +952,21 @@ it("retries a held edit of a provisional reply after the final ID arrives", asyn
 it("preserves the reviewed body when reopening an editor with a saved draft", async () => {
   const f = await fixture();
   const thread = await f.myThread("v1");
-  const [{ id: commentId, body: original }] = thread.comments;
-  const draft = { ...seedEditDraft(undefined, original, new Map()), text: "v1 plus my words" };
+  const [{ id: commentId, ...original }] = thread.comments;
+  const drafts = draftsOf(f);
+  drafts.edit(commentId, original, new Map());
+  fieldOf(drafts.get(commentId).draft).type(" plus my words");
   json(await f.member.patch("/api/comments/" + commentId, { body: "v2 from the browser" }));
   await f.engine.refreshDiscussion(f.page);
-  const current = (await f.project()).threads.find(({ id }) => id === thread.id).comments[0].body;
-  const reopened = seedEditDraft(draft, current, new Map());
-  await f.queue({ type: "comment.edit", commentId, expectedBody: reopened.expectedBody, body: editDraftBody(reopened) }, thread.id);
+  const current = (await f.project()).threads.find(({ id }) => id === thread.id).comments[0];
+  expect(current.body).toBe("v2 from the browser");
+  drafts.edit(commentId, current, new Map());
+  const { draft, expectedBody } = drafts.get(commentId);
+  await f.queue({ type: "comment.edit", commentId, expectedBody, ...(await draft.finish()) }, thread.id);
   expect(await f.engine.sync()).toEqual({ phase: "idle" });
   const server = (await f.webThreads()).find(({ id }) => id === thread.id).comments[0].body;
   expect(server).toBe("v2 from the browser");
-  expect((await f.project()).held).toMatchObject([{ reason: "conflicted", command: { payload: { body: draft.text } } }]);
+  expect((await f.project()).held).toMatchObject([{ reason: "conflicted", command: { payload: { body: "v1 plus my words" } } }]);
 });
 
 it("deletes after an offline edit even when the browser changed the comment", async () => {

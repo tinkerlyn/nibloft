@@ -160,4 +160,19 @@ describe("the task assignee directory", () => {
     expect(await kept(store, "task", "doc")).toBeUndefined();
     expect(relaunched.cached("doc")).toBeUndefined();
   });
+
+  it("is that of the page's comments, too, whose people have no groups: those for tasks stay", async () => {
+    const store = await replica();
+    const crew = [{ id: "g", name: "Crew" }];
+    await assigneeDirectories(async () => ({ revision: "t1", users: [ada], groups: crew }), 64, () => store).load("doc");
+    await assigneeDirectories(async () => ({ revision: "c1", users: [ada, bo], groups: [] }), 64, () => store, true).load("doc");
+    expect(await kept(store, "task", "doc")).toMatchObject({ revision: "c1", users: [ada, bo], groups: crew });
+    // Offline "@" still offers them, in a comment and for a task.
+    const offline = async () => Promise.reject(new ConnectionError("offline"));
+    await expect(assigneeDirectories(offline, 64, () => store, true).load("doc")).resolves.toMatchObject({ users: [ada, bo] });
+    // Who may no longer write there is told nobody.
+    const refused = async () => Promise.reject(new ConnectionError("api_error", { status: 404 }));
+    await expect(assigneeDirectories(refused, 64, () => store, true).load("doc")).rejects.toThrow();
+    expect(await kept(store, "task", "doc")).toBeUndefined();
+  });
 });

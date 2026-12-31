@@ -384,7 +384,7 @@ export const matrix: Line[] = [
     place: "People in pickers, on the web and the device, for G and E",
     expected: { a: "people of A", b: "no", none: "no", ended: "no", counts: "readable only", writes: "a person outside A: refused" },
     suite: "past",
-    routes: ["GET /api/users", "GET /api/users/lookup", "GET /api/mobile/v1/database/people", "GET /api/mobile/v1/personal/tasks/assignees"],
+    routes: ["GET /api/users", "GET /api/users/lookup", "GET /api/mobile/v1/database/people", "GET /api/mobile/v1/personal/tasks/assignees", "GET /api/mobile/v1/personal/comments/people"],
   },
   {
     place: "Who has access",

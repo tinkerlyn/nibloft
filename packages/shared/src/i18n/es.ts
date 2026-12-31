@@ -1380,6 +1380,7 @@ export const es: Catalogue = {
   "mobileDiscussion.sessionChanged": "Ha cambiado tu sesión. Revisa este cambio antes de volver a enviarlo.",
   "mobileDiscussion.prerequisiteFailed": "No se pudo enviar el cambio anterior del comentario.",
   "mobileDiscussion.invalidWrite": "Revisa este cambio y vuelve a intentarlo.",
+  "mobileDiscussion.tooLong": "Este comentario es demasiado largo para enviarlo. Acórtalo o envíalo por partes.",
   "mobileDiscussion.reactionRefused": "Ya no puedes reaccionar a este comentario o ya no existe.",
   "mobileDiscussion.takeBackReaction": "Retirar una reacción",
   "mobileDiscussion.you": "Tú",

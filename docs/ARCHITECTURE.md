@@ -140,7 +140,7 @@ somebody typed or pasted into such a link, as a step of its own in the undo hist
 
 The text of a comment is a small part of Markdown (or plain text) that `packages/shared/src/comment-format.ts` reads and
 writes; every list of comments comes from `comments.ts` on the server, and the web draws them with `comments/FormattedComment.tsx`,
-without the editor. See [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md), "Keys in texts".
+without the editor. `comment-document.ts` beside it is what the editors of the web and the iPad app make of it and back. See [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md), "Keys in texts".
 
 The pictures and files of comments (`comment-files.ts`, table `comment_attachments`) are kept apart from those of pages, since
 whoever may comment can add them, also without editing the page. A file is given out when `comments.ts` gives its

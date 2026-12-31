@@ -52,55 +52,6 @@ export function commentParts(body: string, names: ReadonlyMap<string, string>) {
   return parts;
 }
 
-export type EditDraft = {
-  text: string;
-  initialText: string;
-  expectedBody: string;
-  mentions: ReadonlyMap<string, string>;
-};
-
-const mentionToken = /<@[A-Za-z0-9-]{1,64}>/g;
-const displayEnd = String.raw`(?![\p{L}\p{N}_])`;
-const displayWord = /^[\p{L}\p{N}_]/u;
-const escapePattern = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/** Reopening an edited draft preserves the server text it was written against. */
-export function seedEditDraft(previous: EditDraft | undefined, body: string, names: ReadonlyMap<string, string>): EditDraft {
-  if (previous && previous.text !== previous.initialText) return previous;
-  const candidates = new Map<string, string[]>();
-  const prose = body.replace(mentionToken, " ");
-  for (const id of commentMentions(body)) {
-    const token = "<@" + id + ">";
-    const display = commentPlainText(token, (id) => names.get(id));
-    const matches = candidates.get(display) ?? [];
-    matches.push(token);
-    candidates.set(display, matches);
-  }
-  const displays = new Map<string, string>();
-  for (const [display, tokens] of candidates) {
-    // Unknown or ambiguous names keep their original, distinct tokens.
-    if (display === "@?" || display === "@" || tokens.length !== 1) continue;
-    if (new RegExp(escapePattern(display) + displayEnd, "u").test(prose)) continue;
-    displays.set(tokens[0]!, display);
-  }
-  const mentions = new Map<string, string>();
-  const text = body.replace(mentionToken, (token, offset: number) => {
-    const display = displays.get(token);
-    if (!display || displayWord.test(body.slice(offset + token.length))) return token;
-    mentions.set(display, token);
-    return display;
-  });
-  return { text, initialText: text, expectedBody: body, mentions };
-}
-
-export function editDraftBody({ text, mentions }: EditDraft) {
-  if (!mentions.size) return text;
-  // Match longer names first and skip raw tokens, which already carry their ID.
-  const alternatives = [...mentions.keys()].sort((a, b) => b.length - a.length).map(escapePattern);
-  const pattern = new RegExp(`${mentionToken.source}|(?:${alternatives.join("|")})${displayEnd}`, "gu");
-  return text.replace(pattern, (match) => mentions.get(match) ?? match);
-}
-
 export function commentTime(value: string, locale: Locale, now = Date.now()) {
   const date = new Date(value);
   const language = intlLocale(locale);

@@ -1383,6 +1383,7 @@ export const fr: Messages = {
   "mobileDiscussion.sessionChanged": "Votre session a changé. Vérifiez cette modification avant de la renvoyer.",
   "mobileDiscussion.prerequisiteFailed": "La modification précédente du commentaire n’a pas pu être envoyée.",
   "mobileDiscussion.invalidWrite": "Vérifiez cette modification du commentaire et réessayez.",
+  "mobileDiscussion.tooLong": "Ce commentaire est trop long pour être envoyé. Raccourcissez-le ou envoyez-le en plusieurs parties.",
   "mobileDiscussion.reactionRefused": "Vous ne pouvez plus réagir à ce commentaire, ou il n’existe plus.",
   "mobileDiscussion.takeBackReaction": "Retirer une réaction",
   "mobileDiscussion.you": "Vous",

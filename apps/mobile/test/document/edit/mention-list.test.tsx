@@ -382,6 +382,9 @@ describe("where it stands", () => {
 
   it("above the line where there is more room", () => {
     expect(listPlace(query({ top: 500, bottom: 560 }), view)).toEqual({ width: 320, left: 40, bottom: 406, maxHeight: 320 });
+    // The small view of a comment: over what is above it, or under it where that is more.
+    expect(listPlace(query({ x: 10, top: 40, height: 44, bottom: 90 }), { width: 300, height: 90, above: 400, below: 20 })).toEqual({ width: 300, left: 0, bottom: 56, maxHeight: 320 });
+    expect(listPlace(query({ x: 10, top: 40, height: 44, bottom: 90 }), { width: 300, height: 90, above: 0, below: 300 })).toMatchObject({ top: 90, maxHeight: 294 });
     expect(listPlace(query({ top: 200, bottom: 260 }), view)).toEqual({ width: 320, left: 40, bottom: 706, maxHeight: 188 });
   });
 });

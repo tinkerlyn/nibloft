@@ -12,7 +12,7 @@ import { describeDatabaseFailure, type DatabaseFailure, type FailureFormat } fro
 import { lifecycleLabels, type PageAction } from "../page-actions/model";
 import { isStorageLimit, storedStorageLimitKey } from "../policy/storage-limit";
 import type { NotSent } from "../sync";
-import { COMMENT_REACTIONS, type ReactionSign } from "../reuse/personal";
+import { COMMENT_REACTIONS, commentTextParts, type ReactionSign } from "../reuse/personal";
 import { isDiscussionCommand, type DiscussionCommand } from "../sync/personal/commands";
 import { isInboxCommand } from "../reminders/model";
 import { isNoticeCommand, isWatchCommand } from "../notices/commands";
@@ -171,12 +171,18 @@ export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Cata
     const page = personal && catalog.pages.get(personal.pageId);
     const reaction = command.type === "comment.react" ? command.payload : undefined;
     const body = "body" in command.payload ? command.payload.body : reaction && reactionText(reaction.sign, t);
+    // One with formatting without its signs, as in a notice.
+    const formatted = "format" in command.payload && command.payload.format === "markdown";
+    const said = (id: string) => {
+      const linked = catalog.pages.get(id);
+      return linked && pageTitle(linked, t);
+    };
     const label = commentLabel(command);
     const current = values.body?.current;
     return {
       title: page ? pageTitle(page, t) : t("mobileDiscussion.unavailablePageTitle"),
       label: t(label),
-      intent: body,
+      intent: body && formatted ? commentTextParts(body, { person: () => undefined, page: said }).map(({ text }) => text).join("") : body,
       current: typeof current === "string" ? current : undefined,
       message: t(commentRefusal(reason, command.type)),
       canRetry: !!page && page.role !== "viewer" && commentCanRetry(reason, command.type),

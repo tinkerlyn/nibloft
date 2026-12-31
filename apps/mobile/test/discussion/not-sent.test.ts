@@ -130,3 +130,21 @@ it("says that a reaction was not given, with its sign, and offers no second try"
   const back: NotSent = { ...reaction, command: { ...reaction.command, payload: { id: "comment", sign: "thumbs_up", given: false } } as NotSent["command"] };
   expect(describeNotSent(back, catalog(page), t).label).toBe("mobileDiscussion.takeBackReaction");
 });
+
+it("shows a comment with formatting without its signs, a page by its title only when the iPad has it, and copies the words", () => {
+  const linked = "0b4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a12";
+  const command: NotSent["command"] = {
+    type: "comment.reply",
+    id: "reply",
+    payload: { id: "thread", body: `**See** [@](/page/${linked})\n\n- one`, format: "markdown" },
+    base: {},
+    dependsOn: [],
+  };
+  const shown = (pages: PageFrame) => describeNotSent({ ...reply, command }, catalog(pages), t);
+  expect(shown({ ...page, id: linked, title: "The plan" }).intent).toBe("See The plan\n- one");
+  expect(shown(page).intent).not.toMatch(/\*\*|\/page\//);
+  expect(shown(page).intent).not.toContain("The plan");
+  // A plain one stays as it was typed.
+  const plain = { ...command, payload: { id: "thread", body: "2 ** 3 **" } } as NotSent["command"];
+  expect(describeNotSent({ ...reply, command: plain }, catalog(page), t).intent).toBe("2 ** 3 **");
+});

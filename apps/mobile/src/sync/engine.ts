@@ -438,6 +438,18 @@ export class SyncEngine {
     return personal.taskAssignees(pageId, await this.services.transport.session(), signal);
   }, 64, () => this.replica);
 
+  /** The people "@" offers in a comment. A server without formatting in comments from an iPad tells them to editors alone. */
+  readonly commentPeople = assigneeDirectories(
+    async (pageId, signal) => {
+      const personal = this.services.transport.personal;
+      if (!this.supportsCommentFormats() || !personal?.commentPeople) return this.taskAssignees.load(pageId, signal);
+      return { ...(await personal.commentPeople(pageId, await this.services.transport.session(), signal)), groups: [] };
+    },
+    64,
+    () => this.replica,
+    true,
+  );
+
   readInbox = async (): Promise<Inbox> => {
     await this.checkPolicyDeadlines();
     if (!this.personalDataAvailable()) return emptyInbox;
@@ -502,6 +514,7 @@ export class SyncEngine {
 
   supportsCommentWrites = () => this.services.transport.personal?.support().commentWrites === true;
 
+  supportsCommentFormats = () => this.services.transport.personal?.support().commentFormats === true;
   supportsCommentReactions = () => this.services.transport.personal?.support().commentReactions === true;
   supportsCommentFiles = () => this.services.transport.personal?.support().commentFiles === true;
 

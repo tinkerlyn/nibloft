@@ -8,6 +8,8 @@ enum InputAction: Equatable {
   case link(String?), blockType(String), insertBlock(String)
   /// What was chosen for an "@" and the word after it, as JSON; the link at a point as a chip, or the chip there as a link.
   case inline(String, expected: String), showLinkAs(String)
+  /// In a comment: "bullet", "ordered", "quote" or "codeBlock" for the lines that are selected, or none of it any more.
+  case format(String)
 
   /// Undo and redo are made nowhere in particular: no change is in their way.
   var history: Bool { self == .undo || self == .redo }
@@ -62,6 +64,8 @@ struct InputQueue {
   private(set) var pending: [Member]?
   /// Counts the person's selection changes.
   var generation = 0
+  /// The text is a comment: an address without words for it is put in as a link of its own.
+  var comment = false
   private var sequence = 0
   /// The refusals of the batch being answered: whether there was one, the members it takes along, those to queue again.
   private var refused = false
@@ -301,6 +305,7 @@ struct InputQueue {
     guard let index = coordinates.index(of: point.block) else { throw InputRefusal.invalidRange }
     let block = blocks[index]
     // Whole blocks move, dividers and cards too. Whether they can is for JavaScript to say, which knows what is in them.
+    if case .format(let format) = request.action { return InputEdit(type: .formatBlocks, range: target, format: format) }
     if request.action.move { return InputEdit(type: .moveBlock, range: target, direction: request.action == .moveUp ? "up" : "down") }
     if let edit = try blockEdit(request, block: block, index: index, in: blocks) { return edit }
     if target.acrossBlocks {
@@ -373,7 +378,7 @@ struct InputQueue {
     case .mark(let type):
       return InputEdit(type: .toggleMark, range: target, mark: InputMark(type: type, color: type == .highlight ? "yellow" : nil))
     case .link(let href):
-      if point == target.to { throw InputRefusal.unsupported }
+      if point == target.to && !comment { throw InputRefusal.unsupported }
       return InputEdit(type: .setLink, range: target, href: href)
     case .blockType(let type):
       return InputEdit(type: .setBlockType, at: point, blockType: type)
@@ -392,7 +397,7 @@ struct InputQueue {
       return InputEdit(type: .toggleCallout, at: point)
     case .details:
       return InputEdit(type: .toggleDetails, at: point)
-    case .moveUp, .moveDown, .undo, .redo:
+    case .moveUp, .moveDown, .undo, .redo, .format:
       return nil
     }
   }

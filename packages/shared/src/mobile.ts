@@ -52,6 +52,7 @@ export const mobileOperationsSchema = z.object({
       comments: flag,
       commentPages: flag,
       commentWrites: flag,
+      commentFormats: flag,
       commentReactions: flag,
       commentFiles: flag,
       notifications: flag,
