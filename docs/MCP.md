@@ -59,6 +59,7 @@ Agents that only know OAuth connect as Claude does above.
 | `list_people` | The people a person column can name, with their ids. |
 | `list_file_annotations` | The annotations made on an attached file (including a File page's PDF) in the reader, page by page: kind, color and what it means to you, the passage quoted, the comment, the author. |
 | `query_database` | Rows filtered and sorted, with their type and values by column name. `$blocked` as the column, with `checked` or `unchecked`, finds the rows that wait for one that isn't closed (done or cancelled), or the others; so do the filters of views. |
+| `read_comments` | The threads of comments on a page or row: the passage each is about, whether it is resolved, and its comments with author, date, `format`, text, reactions, and the names and addresses of its files. `openOnly` leaves out what is resolved. |
 | `create_page` | A new Document, Notebook or Whiteboard, subject to the creation switch. Omit Markdown for Notebook and Whiteboard. |
 | `quick_capture`, `capture_to_inbox` | Saves a note under a Document or in a database using the account’s Quick capture setting or an explicit `destinationId`. Both names use the same tool. If the destination is missing or unavailable, the tool asks for a usable destination. A token outside the saved destination’s space gets a scope error. |
 | `append_to_page`, `replace_page_content` | Appends to or replaces a Document body. File, Notebook and Whiteboard return an error that names the type. |
@@ -69,6 +70,7 @@ Agents that only know OAuth connect as Claude does above.
 | `create_view`, `update_view`, `delete_view` | Views of a database: layout, filters, sorts, groups, shown columns. |
 | `create_row_template`, `update_row_template`, `delete_row_template` | Row templates, their preset values and text, and which one new rows start from. |
 | `add_database_row`, `update_database_row` | Adds a Document, Notebook or Whiteboard row with the supplied cells, subject to the creation switch. Markdown is for Documents. `keys` gives a new row a key of your choice, such as `{ "Ref": "WEB-7" }`, under the [same rules as in the API](API.md#wished-keys). Cell updates work on all row types, including File. `update_database_row` also takes `after` or `before`, the id or key of the row to put it beside (`after: null`: before all rows), alone or with `values`, in one change: the [order by hand](DATABASES.md#order-by-hand). |
+| `add_comment`, `reply_to_comment`, `resolve_comment` | Starts a thread on a page or row, answers one, and marks one as resolved or opens it again (`resolved: false`). |
 
 A relation cell takes the ids of the linked rows. In `update_database_row` it also takes
 `{ "add": ["…"], "remove": ["…"] }`, which leaves the other links as they are. That is the form to use when others may be
@@ -76,9 +78,14 @@ linking rows at the same time. A whole list replaces the links the agent can see
 agent read the cell, and nobody is told. Links to rows in the trash, or to rows it can't read, stay and aren't mentioned:
 [the same rules as in the API](API.md#links).
 
-An item with a [key](DATABASES.md#finding-by-key) can be named by it: `read_page` takes `WEB-12` as `pageId`, and
-`update_database_row` as `rowId`; `search` puts that item first. If two databases use the same key, `read_page` asks for
+An item with a [key](DATABASES.md#finding-by-key) can be named by it: `read_page`, `read_comments` and `add_comment` take `WEB-12`
+as `pageId`, and `update_database_row` as `rowId`; `search` puts that item first. If two databases use the same key, they ask for
 `databaseId`.
+
+Comments are read and written as in the [API](API.md#comments), with the same marks: `format` is `"markdown"` for what an agent
+writes unless it says `"plain"`. They appear under your name, and people mentioned with `<@id>` or taking part in the thread are
+told of them. A comment's files are listed with their names; an agent can fetch one from its `url` with the same token, but can't
+send any through these tools. Changing and deleting comments isn't possible through them either.
 
 In the text of a page, a link to such an item reads `[WEB-12 Fix login](https://…/page/<id>)`. An agent that writes it the
 same way, with the key, the title or both as the words, makes a link that shows the item's present key, title and status.
