@@ -25,7 +25,7 @@ import {
   type PageRole,
 } from "@nibloft/shared";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import { getPageChains, memberWorkspaceIds, pageReader, pageRolesFromChains, pagesOutsideSpaces, sharedSpaces } from "../permissions.js";
+import { getPageChains, memberWorkspaceIds, pageReader, pageRolesFromChains, pagesOutsideSpaces, partsOf, sharedSpaces } from "../permissions.js";
 import { readablePageLabels } from "../item-links.js";
 import { currentTokenScope, scopeAllows } from "../api-tokens.js";
 import { pages, savedSearches } from "../db/schema.js";
@@ -160,6 +160,12 @@ function reach(db: Db, userId: string) {
       return few ? `AND ${pageIdColumn} IN reach_ids` : "";
     },
     params,
+    /**
+     * Whether they have a part of a database. How often a word occurs in the whole index would then move their results when a
+     * row changes that they can't read: theirs are in an order that depends on what they read alone (see theirOrder). Not
+     * for whoever reads all of the database and has a share of a project besides.
+     */
+    part: partsOf(db, userId).size > 0,
     /** The spaces holding pages in reach (a superset). */
     spaceIds(): string[] {
       return [...new Set([...spaces, ...sharedSpaces(db, userId).filter((id) => scopeAllows(id))])];
@@ -168,6 +174,10 @@ function reach(db: Db, userId: string) {
 }
 
 type Reach = ReturnType<typeof reach>;
+
+/** Whoever has a part of a database finds what has the words in its title or name first, and the newest first within that. */
+const theirOrder = (table: string, title: string, updated: string) =>
+  `(f.rowid NOT IN (SELECT rowid FROM ${table} WHERE ${table} MATCH '${title} : (' || @words || ')')) * 1e15 - ${updated}`;
 
 /** Pages and files matching the words and the filters, among those in reach, best first, before the permission check. */
 function findCandidates(db: Db, query: string | null, filters: SearchFilters, scope: Reach, rowTitle?: string): Row[] {
@@ -188,13 +198,13 @@ function findCandidates(db: Db, query: string | null, filters: SearchFilters, sc
         .prepare(
           `${scope.cte}
            SELECT 'pages' AS fts, f.rowid AS ftsRowid, f.page_id AS id, p.title, p.icon, p.kind, p.page_type AS pageType, p.parent_id AS parentId,
-                  p.updated_at AS updatedAt, bm25(pages_fts, 0, ${SEARCH_WEIGHTS.title}, ${SEARCH_WEIGHTS.body}, ${SEARCH_WEIGHTS.cells}) AS score
+                  p.updated_at AS updatedAt, ${scope.part ? theirOrder("pages_fts", "title", "p.updated_at") : `bm25(pages_fts, 0, ${SEARCH_WEIGHTS.title}, ${SEARCH_WEIGHTS.body}, ${SEARCH_WEIGHTS.cells})`} AS score
              FROM pages_fts f CROSS JOIN pages p ON p.id = f.page_id
             WHERE pages_fts MATCH ? ${scope.early("f.page_id")} AND ${c.where} AND ${scope.where}
             ORDER BY ${order}
             LIMIT ${CANDIDATES}`,
         )
-        .all({ ...scope.params, rowTitle }, query, ...c.params) as Row[];
+        .all({ ...scope.params, rowTitle, words: query }, query, ...c.params) as Row[];
       if (rowTitle) return rows; // No files to merge for mentions. Keep the exact matches first.
     }
     // Matches in attached files (their name, or the text read from them) lead to the page holding the file.
@@ -204,13 +214,14 @@ function findCandidates(db: Db, query: string | null, filters: SearchFilters, sc
         .prepare(
           `${scope.cte}
            SELECT 'files' AS fts, f.rowid AS ftsRowid, p.id, p.title, p.icon, p.kind, p.page_type AS pageType, p.parent_id AS parentId, p.updated_at AS updatedAt,
-                  f.attachment_id AS fileId, a.filename AS fileName, bm25(attachments_fts, 0, 0, 4, 1) AS score
+                  f.attachment_id AS fileId, a.filename AS fileName,
+                  ${scope.part ? theirOrder("attachments_fts", "filename", "a.created_at") : "bm25(attachments_fts, 0, 0, 4, 1)"} AS score
              FROM attachments_fts f CROSS JOIN attachments a ON a.id = f.attachment_id JOIN pages p ON p.id = a.page_id
             WHERE attachments_fts MATCH ? ${scope.early("f.page_id")} AND ${c.where} AND ${scope.where}
             ORDER BY score
             LIMIT ${CANDIDATES}`,
         )
-        .all(scope.params, query, ...c.params) as Row[];
+        .all({ ...scope.params, words: query }, query, ...c.params) as Row[];
       // And in annotations of those files (the passage marked, the comment): the reader opens at the annotation. The
       // author and date filters are then the annotation's.
       const where = c.where.replace("a.created_by", "n.created_by").replace("a.created_at", "n.updated_at");
@@ -219,7 +230,7 @@ function findCandidates(db: Db, query: string | null, filters: SearchFilters, sc
           `${scope.cte}
            SELECT 'notes' AS fts, f.rowid AS ftsRowid, p.id, p.title, p.icon, p.kind, p.page_type AS pageType, p.parent_id AS parentId, p.updated_at AS updatedAt,
                   a.id AS fileId, a.filename AS fileName, n.id AS annotationId, n.page AS annotationPage, n.kind AS annotationKind,
-                  n.color AS annotationColor, bm25(annotations_fts) AS score
+                  n.color AS annotationColor, ${scope.part ? "1e15 - n.updated_at" : "bm25(annotations_fts)"} AS score
              FROM annotations_fts f CROSS JOIN file_annotations n ON n.id = f.annotation_id JOIN attachments a ON a.id = n.attachment_id
                   JOIN pages p ON p.id = a.page_id
             WHERE annotations_fts MATCH ? AND n.deleted_at IS NULL AND ${where} AND ${scope.where}

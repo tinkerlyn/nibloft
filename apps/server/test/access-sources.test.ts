@@ -28,20 +28,20 @@ const uses = (names: RegExp) =>
 const shares: Record<string, [count: number, reason: string]> = {
   "src/db/schema.ts": [8, "Defines them"],
   "src/permissions.ts": [
-    15,
-    'What is shared with somebody by itself: for "Shared with me" and Tasks, to find their rows and projects of a database (whose roles then come from the other view), to say from when on they see the past of a row, and in which spaces they have something (keys are looked for there, and search refreshes the text of cells there). Also by which project somebody reads a row, which is told to their iPad. And says which view to use',
+    16,
+    'What is shared with somebody by itself: for "Shared with me", to find their rows and projects of a database, and the databases of their projects (whose roles then come from the other view), to say from when on they see the past of a row, and in which spaces they have something (keys are looked for there, and search refreshes the text of cells there). Also by which project somebody reads a row, which is told to their iPad. And says which view to use',
   ],
   "src/routes/pages.ts": [31, "Shares pages, and lists the shares"],
   "src/routes/admin.ts": [6, "Lists the shares of guests for administrators"],
   "src/groups.ts": [6, "Lists what is shared with a group"],
   "src/guests.ts": [4, "Shares the page of an invitation"],
-  "src/users.ts": [4, "The people of a shared page: who it is shared with, and by whom (rows of a project: C28.5)"],
+  "src/users.ts": [4, "The people of a shared page: who it is shared with, and by whom. Whom an item names is no reason: the list has e-mail addresses"],
   "src/events.ts": [7, "Tells who gains or loses a share; and who has one at all, and on which pages, before the role on what changed is asked"],
   "src/guest-policy-sql.ts": [2, "In which spaces guests have something: a project and its items are in one"],
   "src/machine/team-access.ts": [4, "Removes the shares of somebody who leaves a team"],
   "src/mobile/catalog/projection.ts": [3, "The iPad's list of pages: SQLite refuses the wider view this deep in the query (C28.7)"],
   "src/mobile/catalog/trash.ts": [1, "Asks for full access, which no access column gives"],
-  "src/mobile/library/metadata.ts": [3, "The people of users.ts, as the iPad stores them (C28.5); and in which spaces somebody has something"],
+  "src/mobile/library/metadata.ts": [3, "The people of users.ts, as the iPad stores them; and in which spaces somebody has something"],
   "src/mobile/parity/account-admin/delete-account.ts": [2, "Which shares an account leaves behind"],
 };
 const advice = "A new or removed use of the shares themselves. Who can read a page is asked of effective_page_access: see the comment on `shares` in this file";
@@ -82,8 +82,8 @@ it("writes an access column in one place, and what follows from it nowhere", () 
     "src/access-columns.ts": 7,
     "src/db/row-scopes.ts": 6,
     "src/db/schema.ts": 3,
-    // Reads which database the projects of one are in (`databaseAccess`), and which column it is (`accessColumnOf`).
-    "src/permissions.ts": 2,
+    // Reads which database the projects of one are in (`databaseAccess`), the other way round (`databasesOfProjectsQuery`), and which column it is (`accessColumnOf`).
+    "src/permissions.ts": 3,
     // Asks whether the rows of a database are projects that give access.
     "src/row-rights.ts": 1,
   });
@@ -106,8 +106,8 @@ it("leaves access to a part of a database switched off, but for the tests that a
   expect(uses(/partialDatabases/g)).toEqual({
     // Setting the column, and showing the past of an item to those who came to it later.
     "src/access-columns.ts": 4,
-    // Also the names of tokens, and that others have access from above: what is told of a page shared by itself stays as it is.
-    "src/permissions.ts": 4,
+    // Also the names of tokens, and that others have access from above: what is told of a page shared by itself stays as it is; and of which databases somebody has a part.
+    "src/permissions.ts": 6,
     // Writing with rights on a part: nowhere else is asked whether they count.
     "src/row-rights.ts": 10,
   });

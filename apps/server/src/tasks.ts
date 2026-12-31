@@ -19,8 +19,9 @@ import { pages, pageTasks } from "./db/schema.js";
 import { CONTENT_FIELD, prosemirrorToText, readStoredContents, yDocToProsemirrorJSON, type ProseMirrorNode } from "./collab.js";
 import { canonicalPayloadHash } from "./page-creation.js";
 import { cleanPageLinks } from "./page-links.js";
-import { groupIdsOf, memberWorkspaceIds, pageRolesForReaders, sharedPageIdsOf } from "./permissions.js";
+import { groupIdsOf, memberWorkspaceIds, pageRolesForReaders, pagesOutsideSpaces, sharedSpaces } from "./permissions.js";
 import { readablePageLabels } from "./item-links.js";
+import { guestBarrier } from "./sharing-policy.js";
 
 type MentionVisibility = (attrs: ProseMirrorNode["attrs"]) => boolean;
 
@@ -219,27 +220,25 @@ export function refreshPageTasks(db: Db, max = 500): number {
 /** Keeps the to-dos up to date in the background, a batch at a time (all existing pages after the upgrade). */
 export const createTaskIndexer = (db: Db, log?: IndexerLog) => backgroundIndexer(() => refreshPageTasks(db, 200) === 200, "tasks index", log);
 
-/** The pages a user may be able to read: those of their spaces, and those shared with them with their subpages. */
-function sharedPageIds(db: Db, userId: string, budget = Infinity): string[] {
-  const ids = new Set<string>();
-  let visited = 0;
-  for (const pageId of sharedPageIdsOf(db, userId)) {
-    if (++visited > budget) throw new TaskProjectionLimit();
-    ids.add(pageId);
-    const sub = db.$client
-      .prepare(
-        `WITH RECURSIVE sub(id, depth) AS (
-           SELECT id, 0 FROM pages WHERE parent_id = ?
-           UNION ALL
-           SELECT p.id, sub.depth + 1 FROM pages p JOIN sub ON p.parent_id = sub.id WHERE sub.depth < 1000
-         ) SELECT id FROM sub LIMIT ?`,
-      )
-      .all(pageId, budget === Infinity ? -1 : budget - visited + 1) as { id: string }[];
-    visited += sub.length;
-    if (visited > budget) throw new TaskProjectionLimit();
-    for (const s of sub) ids.add(s.id);
-  }
-  return [...ids];
+/**
+ * The pages somebody may be able to read beyond their spaces: those they have something on, by a share or through the project
+ * an item is in, with what is below them. As JSON.
+ */
+function sharedPageIds(db: Db, userId: string, budget = Infinity): string {
+  const barrier = guestBarrier(db, [userId]);
+  const closed = barrier.isGuest(userId) ? sharedSpaces(db, userId).filter((id) => barrier.refused(userId, id)) : [];
+  const ids = db.$client
+    .prepare(
+      `WITH RECURSIVE sub(id) AS (
+         SELECT value FROM json_each(?)
+         UNION
+         SELECT p.id FROM pages p JOIN sub ON p.parent_id = sub.id
+       ) SELECT id FROM sub LIMIT ?`,
+    )
+    .pluck()
+    .all(JSON.stringify(pagesOutsideSpaces(db, userId, closed)), budget === Infinity ? -1 : budget + 1);
+  if (ids.length > budget) throw new TaskProjectionLimit();
+  return JSON.stringify(ids);
 }
 
 export class TaskProjectionLimit extends Error {}
@@ -300,11 +299,12 @@ export function listOrderedTasks(
     updatedAt: pages.updatedAt,
     locked: pages.locked,
   };
-  const inReach = (ids: string[], column: typeof pages.workspaceId | typeof pages.id) => (ids.length ? inArray(column, ids) : undefined);
   const read = (cond: SQL | undefined) => {
     const out: { task: TaskRow; title: string; icon: string | null; workspaceId: string; updatedAt: Date; locked: boolean }[] = [];
-    for (const reach of [inReach(spaces, pages.workspaceId), inReach(sharedIds, pages.id)]) {
-      if (!reach) continue;
+    for (const reach of [
+      ...(spaces.length ? [inArray(pages.workspaceId, spaces)] : []),
+      ...(sharedIds !== "[]" ? [sql`${pages.id} IN (SELECT value FROM json_each(${sharedIds}))`] : []),
+    ]) {
       const rows = db
         .select(select)
         .from(pageTasks)

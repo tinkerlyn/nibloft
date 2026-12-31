@@ -1653,6 +1653,7 @@ do.
 | `partVersion(part, place)` | The tag of a part's answer, made from nothing but what is in it. Ask it before `loadPart` | C28.3 |
 | `viewOfPart`, `settingsFromPart`, `asSent` | A view by its id, or "not found"; settings somebody with a part saves for a view; that view as they get it | C28.3 |
 | `getPageRole`, `roleFromChain`, `pageRolesFromChains` | The role on a page, through shares and projects | C28.1 |
+| `partsOf(db, userId)`, `hasProjectsIn`, `databasesWithProjectsOf` | The databases somebody opens a part of, with `createIn`; whether they have a project in one; and in which they may have one, which costs little and is more than they can open | C28.5 |
 | `historyStart(db, userId, pageId)`, `historyStarts` for several | From when on somebody may see an item's past, in milliseconds; 0 = everything, null = nothing. For a page below an item, that of the item | C28.2, C28.6 |
 | `listComments`, `givenThread` (`comments.ts`), `threadForReader` (`routes/comments.ts`) | The comments somebody is given, and a thread as they are given it | C28.6 |
 | `listVersions(db, userId, pageId)`, `requireVersion` (`history.ts`) | The versions somebody is given. `getSnapshot` asks nothing: for the server itself | C28.6 |
@@ -1715,6 +1716,15 @@ type DatabaseAccess =
   Both go by when a comment was written, not by when somebody was told of it. A push asks again before it is sent.
 - Lists of threads leave out what isn't given in SQL (`threadsGiven`), so that they don't take longer for it, and pass the `start`
   they know on to `listComments` instead of looking it up for each thread.
+- *Finding.* The search looks at what the view below gives, for the text, title, cells and key of an item, and files and
+  notes on them. For whoever has a part of a database nothing in it is ranked by how often a word occurs, since that is counted
+  over the whole index: what has the words in its title or name comes first, then the newest. Tasks asks for the pages of
+  somebody once, however many items there are.
+- *Lists of databases* name a part only for who asks for it with `?partial=1`, marked `partial` and with `createIn`: whoever knows
+  only whole databases would offer what is refused. The path above an item begins at the item. It has the id of its database, for
+  who has a project in it, and never the title.
+- *People* somebody may choose from are those of the pages shared with them (`knownUserIds`). A person that an item names isn't one of
+  them for that: the list has e-mail addresses.
 - Who can read a page is asked of the view `effective_page_access`. No new SQL reads `page_permissions`,
   `page_group_permissions` or `effective_page_permissions` for that: `access-sources.test.ts` (server) fails until the
   use is on its list, with the reason.
@@ -1732,7 +1742,7 @@ type DatabaseAccess =
 - The times of a row only go up. `since` equals the `until` before it exactly when the row went straight from one project
   to the other; after any gap it is later.
 - `partialDatabases`, a constant, stays off until C28.11. It is asked in `databaseAccess`, in `setAccessColumn`, for the names of
-  tokens and "others have access" in `permissions.ts`, for earlier history in `access-columns.ts`, and for writing
+  tokens, "others have access" and the databases of somebody's projects in `permissions.ts`, for earlier history in `access-columns.ts`, and for writing
   in `row-rights.ts` and nowhere else (`access-sources.test.ts`). What only *removes* something from an answer doesn't wait for it.
 
 **What is left out**
@@ -1801,7 +1811,7 @@ what doesn't exist, before anything else is said of the request.
 | W12 | Template | They have those whose project is in `createIn`, for rows of that project. What it sets is stored even if hidden, and not in the answer. The default one is used where its project is the one named, and else left out without a word |
 | W13 | People in a cell | Those who can read the row as the change leaves it. `GET …/rows/:rowId/people` lists them. Whoever is there already stays |
 | W14 | Files, notebooks, whiteboards | As W1; a file in a cell as the cell |
-| W15 | Buttons | Read the row as it is sent to who presses. If a step takes the row out of their reach, the next ones read nothing of it |
+| W15 | Buttons | Read the row as it is sent to who presses. If a step takes the row out of their reach, or their access ends meanwhile, the next ones read nothing of it. A column they aren't sent is left as it is, as if it weren't there. A name finds the people they know, and whom the owner of a column's button wrote there. A refusal quotes nothing of the steps of such a button |
 | W16 | Import, columns, views of the database, automations, templates themselves, earlier history | "Not found" |
 
 - **Ask `linkRules`**, once for each request, which rows somebody may link in a column, never a role on the related database. The
@@ -1817,7 +1827,7 @@ what doesn't exist, before anything else is said of the request.
 - A new way of writing a row gets its lines in `project-leaks-writes.test.ts` (server): in the browser, with an API token, through
   an assistant and with a button.
 
-**Filled in by** C28.4. C28.8 opens the device's commands, C28.5 what buttons say of people.
+**Filled in by** C28.4. C28.5 (buttons: people, hidden columns, refusals). C28.8 opens the device's commands.
 
 ## Order of changes
 
