@@ -18,7 +18,11 @@ import { PageSkeleton } from "../components/Skeleton";
  */
 export async function readHome(qc: QueryClient) {
   const { pageId, examples } = await api<{ pageId: string; examples?: true }>("/home");
-  if (examples) void qc.invalidateQueries({ queryKey: ["pages"] });
+  if (examples) {
+    // A first read still on its way would be waited for instead, and it may say what was there before the pages were made.
+    await qc.cancelQueries({ queryKey: ["pages"] });
+    void qc.invalidateQueries({ queryKey: ["pages"] });
+  }
   return pageId;
 }
 

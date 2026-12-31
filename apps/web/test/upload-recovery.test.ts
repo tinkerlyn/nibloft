@@ -4,10 +4,13 @@ import type { Editor, EditorEvents } from "@tiptap/core";
 import { atRetryDeadline } from "../src/components/useRetryWaiting";
 import { createUploadRecovery, editorUploads, insertFiles } from "../src/editor/upload";
 import type { HeldUpload, UploadJournal } from "../src/editor/upload-journal";
+import { toast } from "../src/components/Toasts";
 import * as clientPolicy from "../src/lib/client-policy";
 import * as authorization from "../src/lib/offline-authorization";
 import { clearApiCooldowns } from "../src/lib/api";
 import { changingSession } from "../src/lib/session-change";
+
+vi.mock("../src/components/Toasts", () => ({ toast: vi.fn() }));
 
 const response = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 const quota = () => response({ error: "storage_limit" }, 413);
@@ -97,6 +100,88 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+const lockedPage = () => response({ page: { id: "page", role: "editor", workspaceId: "space", locked: true } });
+
+describe("a page that is locked while files are sent", () => {
+  beforeEach(() => vi.mocked(toast).mockClear());
+  const told = () => expect(vi.mocked(toast).mock.calls).toEqual([[{ text: t("error.pageLocked"), tone: "error" }]]);
+
+  it("before they leave: the person is told, and nothing is sent or kept", async () => {
+    const workspace = vi.spyOn(authorization, "authorizedPageWorkspace").mockReturnValue("space");
+    try {
+      const scope = makeScope();
+      pages.page = lockedPage();
+      await scope.start([named("late.txt")], { apply });
+      told();
+      expect(sentNames()).toEqual([]);
+      expect(records.size).toBe(0);
+      expect(scope.getSnapshot()).toMatchObject({ busy: false, count: 0, errors: [], locked: false });
+      delete pages.page;
+      const unlocked = makeScope();
+      await unlocked.recheck();
+      expect(unlocked.getSnapshot().names).toEqual([]);
+    } finally {
+      workspace.mockRestore();
+    }
+  });
+
+  it("refused by the server as they arrive", async () => {
+    const scope = makeScope();
+    post.mockImplementationOnce(() => ((pages.page = lockedPage()), response({ error: "locked" }, 423)));
+    await scope.start([named("late.txt"), named("later.txt")], { apply });
+    told();
+    expect(apply).not.toHaveBeenCalled();
+    expect(records.size).toBe(0);
+    expect(scope.getSnapshot()).toMatchObject({ count: 0, errors: [], locked: false });
+  });
+
+  it("the editor hears of it first and lets go of the upload", async () => {
+    const scope = makeScope();
+    let valid = true;
+    post.mockImplementationOnce(() => {
+      pages.page = lockedPage();
+      valid = false;
+      scope.reset();
+      return stored("late");
+    });
+    await scope.start([named("late.txt")], { apply, valid: () => valid });
+    told();
+    expect(apply).not.toHaveBeenCalled();
+    expect(records.size).toBe(0);
+  });
+
+  it("while the files were chosen, and only when there are any", async () => {
+    const choose = (files: File[]) => async () => {
+      pages.page = lockedPage();
+      scope.reset();
+      return files;
+    };
+    let scope = makeScope();
+    await scope.start(choose([]), { apply });
+    expect(toast).not.toHaveBeenCalled();
+    delete pages.page;
+    scope = makeScope();
+    await scope.start(choose([named("late.txt")]), { apply });
+    told();
+    expect(records.size).toBe(0);
+  });
+
+  it("not when the files arrived and are in the page before it", async () => {
+    const scope = makeScope();
+    post.mockImplementationOnce(() => stored("sent"));
+    await scope.start([named("sent.txt")], { apply: () => void (pages.page = lockedPage()) });
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("an upload that was let go for another reason is still kept, without a word of a lock", async () => {
+    const scope = makeScope();
+    post.mockImplementationOnce(() => (scope.reset(), stored("late")));
+    await scope.start([named("late.txt")], { apply });
+    expect(toast).not.toHaveBeenCalled();
+    expect(records.size).toBe(1);
+  });
 });
 
 describe("direct upload recovery", () => {

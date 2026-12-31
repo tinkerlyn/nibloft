@@ -398,8 +398,9 @@ export async function mixedWorld() {
           }
         : undefined,
     );
-    // The labels the screen sets (`EditablePage`).
-    editing.setLabels({ locale: "en", dateOrder: "mdy" });
+    // The labels the screen sets (`EditablePage`). A link stores no title: the screen looks up what the page is called.
+    const pageTitle = (pageId) => sqlite.prepare("SELECT title FROM pages WHERE id = ?").pluck().get(pageId);
+    editing.setLabels({ locale: "en", dateOrder: "mdy", pageTitle });
     const sessions = editing.sessions;
     // The editing's controller options, with the card previews' refresh on the manual clock and, for golden files, a
     // describer that shows dates as stored.

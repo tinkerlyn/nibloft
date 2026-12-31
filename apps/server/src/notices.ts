@@ -127,6 +127,9 @@ const ids = (value: unknown): string[] => (Array.isArray(value) ? value.filter((
 /** The people added to a person cell and removed from it. */
 const peopleIn = (change?: CellChange) => (change && change.slice(0, 2).every(Array.isArray) ? { removed: ids(change[0]), added: ids(change[1]) } : null);
 
+/** What changed with its column (an option or the column was deleted, or got another type) is no news of each item that had it. */
+const withItsColumn = (change?: CellChange) => !!change?.[2]?.by;
+
 // Most databases are no task lists: that is known without reading all of their columns.
 const declaredQuery = "SELECT 1 FROM database_properties WHERE database_id = ? AND instr(config, '\"task.status\"') LIMIT 1";
 // A copy of a page brings its databases along in the same operation: nothing in their record is earlier, and they were added
@@ -175,8 +178,7 @@ function aboutRows(tx: DbLike) {
     if (!views) watched.set(databaseId, (views = viewsWatched(tx, databaseId)));
     if (!views.length) return null;
     const made = kind !== "row.changed";
-    // What changed with its column (an option or the column was deleted, or got another type) is no news of each item that had it.
-    const changed = Object.entries(cells ?? {}).flatMap(([id, [, , labels]]) => (labels?.by ? [] : [id]));
+    const changed = Object.keys(cells ?? {}).filter((id) => !withItsColumn(cells![id]));
     const found = views
       .filter(({ columns }) => made || changed.some((id) => columns.has(id)))
       .map((view) => ({ ...view, users: others(view.users) }))
@@ -214,7 +216,7 @@ function aboutRows(tx: DbLike) {
       const assigned = !assignee ? [] : made ? ids(change.after[assignee]) : (peopleIn(cells?.[assignee])?.added ?? []);
       if (assigned.length) watchByItself(tx, rowId, assigned, "assigned", at);
       // Of what automations change, only who is responsible and the status is told.
-      const told = !made && [status, assignee, automatic ? undefined : due].some((id) => id && cells?.[id]);
+      const told = !made && [status, assignee, automatic ? undefined : due].some((id) => id && cells?.[id] && !withItsColumn(cells[id]));
       Object.assign(decision, { assigned: others(assigned), watchers: told ? others(watcherIds(tx, rowId)) : [], columns });
       if (source === "import") decision.batch = importKey(databaseId, change.operationId);
       if (made && source === "import") decision.imported = { databaseId, operation: change.operationId, from: firstOf(change) };

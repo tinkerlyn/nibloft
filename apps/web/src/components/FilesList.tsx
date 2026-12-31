@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState, type DragEvent, type Synth
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, FileText, Image as ImageIcon, Pencil, Trash2, Upload } from "lucide-react";
-import { FILENAME_MAX, intlLocale, t, type PageDetail, type PageFile } from "@nibloft/shared";
+import { FILENAME_MAX, intlLocale, t, type PageFile } from "@nibloft/shared";
 import { ReadState } from "../database/ReadState";
 import { openImageViewer } from "../editor/imageViewer";
 import { formatSize } from "../editor/nodes";
@@ -11,7 +11,6 @@ import { UploadRecoveryActions, useUploadState } from "../editor/UploadRecovery"
 import { api, ApiError } from "../lib/api";
 import { blockContentAction, captureContentAccess, contentLinkEvents } from "../lib/content-access";
 import { pageFilesKey, pageFilesQuery } from "../lib/pageFiles";
-import { keys } from "../lib/queries";
 import { readerKeys, readerPath } from "../lib/reader";
 import { ActionMenu, actionItem } from "./ActionMenu";
 import type { FilesProps } from "./Files";
@@ -30,7 +29,6 @@ const droppedFiles = ({ items, files }: DataTransfer) => {
 const carriesFiles = ({ dataTransfer }: DragEvent) => dataTransfer.types.includes("Files");
 
 export function FilesList({ pageId, canEdit, uploads: { recovery, target }, alone }: FilesProps) {
-  const qc = useQueryClient();
   const read = useQuery(pageFilesQuery(pageId));
   const { busy, count: refused, locked, checking } = useUploadState(recovery);
   const [over, setOver] = useState(false);
@@ -45,22 +43,7 @@ export function FilesList({ pageId, canEdit, uploads: { recovery, target }, alon
     if (blocked) return void toast({ text: t("pageFiles.waiting"), tone: "error" });
     void recovery.start(chosen, target());
   };
-  const pick = async () => {
-    const place = target();
-    let unsent = false;
-    await recovery?.start(
-      async () => {
-        const chosen = await pickFiles("*/*");
-        unsent = !!chosen.length;
-        return chosen;
-      },
-      { ...place, apply: (sent) => ((unsent = false), place.apply?.(sent)) },
-    );
-    if (!unsent) return;
-    // Somebody may have locked the page meanwhile: the button is gone then, with what it would say.
-    await qc.refetchQueries({ queryKey: keys.page(pageId), exact: true });
-    if (qc.getQueryData<PageDetail>(keys.page(pageId))?.locked) toast({ text: t("error.pageLocked"), tone: "error" });
-  };
+  const pick = () => void recovery?.start(() => pickFiles("*/*"), target());
   const paste = useEffectEvent((event: ClipboardEvent) => {
     const pasted = [...(event.clipboardData?.files ?? [])];
     const at = event.target as HTMLElement | null;

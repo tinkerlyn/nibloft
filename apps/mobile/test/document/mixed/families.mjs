@@ -83,7 +83,10 @@ export async function webOpens(w, pageId, lines) {
   return tab;
 }
 
-/** A fixture with page and person IDs that exist on this server, so that the web can store it. */
+/**
+ * A fixture with page and person IDs that exist on this server, so that the web can store it. Its links to pages were
+ * written when they still held the page's title: without it here, as the web writes them now.
+ */
 async function withRealIds(w, name) {
   const page = await w.page([], undefined, "Page");
   const untitled = await w.page([], undefined, "");
@@ -91,6 +94,7 @@ async function withRealIds(w, name) {
   const swap = (node) => {
     if (node.attrs)
       for (const key of ["pageId", "userId", "remindUser", "by"]) if (node.attrs[key] in ids) node.attrs = { ...node.attrs, [key]: ids[node.attrs[key]] };
+    if (node.type === "pageLink") node.attrs = { pageId: node.attrs.pageId };
     node.content?.forEach(swap);
     return node;
   };
