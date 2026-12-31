@@ -302,6 +302,25 @@ export function toRow(r: RowPage, properties: DatabaseProperty[]): DatabaseRow {
   };
 }
 
+/** The users referenced in the person and "created by" cells of a row, and in rollups of such cells. */
+export function personIdsIn(
+  properties: DatabaseProperty[],
+  rollupTargets: Record<string, DatabaseProperty | null> = {},
+): (row: Pick<DatabaseRow, "values">) => Set<string> {
+  const isPeople = (t: PropertyType | undefined) => !!t && PEOPLE_TYPES.includes(t);
+  const cells = properties.filter((p) => isPeople(p.type));
+  const rollups = properties.filter((p) => p.type === "rollup" && isPeople(rollupTargets[p.id]?.type));
+  return ({ values }) => {
+    const personIds = new Set<string>();
+    for (const p of cells) for (const id of (values[p.id] as string[] | null | undefined) ?? []) personIds.add(id);
+    for (const p of rollups) {
+      const v = values[p.id] as RollupValue | null;
+      if (v?.kind === "list") for (const ids of v.values as string[][]) for (const id of ids) personIds.add(id);
+    }
+    return personIds;
+  };
+}
+
 /** Names of the users referenced in person and "created by" cells. */
 export function collectPeople(
   db: DbLike,
@@ -309,18 +328,9 @@ export function collectPeople(
   rows: DatabaseRow[],
   rollupTargets: Record<string, DatabaseProperty | null> = {},
 ): Record<string, string> {
+  const idsOf = personIdsIn(properties, rollupTargets);
   const personIds = new Set<string>();
-  const isPeople = (t: PropertyType | undefined) => !!t && PEOPLE_TYPES.includes(t);
-  for (const p of properties) {
-    if (isPeople(p.type)) {
-      for (const r of rows) for (const id of (r.values[p.id] as string[] | null) ?? []) personIds.add(id);
-    } else if (p.type === "rollup" && isPeople(rollupTargets[p.id]?.type)) {
-      for (const r of rows) {
-        const v = r.values[p.id] as RollupValue | null;
-        if (v?.kind === "list") for (const ids of v.values as string[][]) for (const id of ids) personIds.add(id);
-      }
-    }
-  }
+  for (const row of rows) for (const id of idsOf(row)) personIds.add(id);
   return namesOf(db, [...personIds]);
 }
 
@@ -811,7 +821,7 @@ export function addImagePreviews(db: DbLike, rows: DatabaseRow[]) {
 interface RelatedEvaluation {
   load: (databaseId: string, ids: string[]) => { properties: DatabaseProperty[]; rows: DatabaseRow[] };
   personName?: ServerEvaluationEnvironment["personName"];
-  readProperty?: (databaseId: string, rowId: string, property: DatabaseProperty) => void;
+  readProperty?: (databaseId: string, rowId: string, property: DatabaseProperty, from: string) => void;
   captureClock?: (recompute: RecomputeDatabaseClock) => void;
 }
 

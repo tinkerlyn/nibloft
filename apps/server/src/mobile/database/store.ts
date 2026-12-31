@@ -18,7 +18,7 @@ import { catalogCursors } from "../changes/cursor.js";
 import { observeMobileWatermark } from "../changes/generation.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 import { databaseCheckpoints } from "./checkpoints.js";
-import { canSlice, databaseDeltaProjection, eventFrameKeys, frameDelta } from "./delta.js";
+import { canSlice, databaseDeltaProjection, eventFrameKeys, frameDelta, frameDigest } from "./delta.js";
 import { settledDatabaseCommands } from "../commands/database-receipts.js";
 import { propertyRevisions } from "../commands/database.js";
 import { createRevisions } from "../commands/revisions.js";
@@ -287,7 +287,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
       for (const id of removed) {
         const old = before.get(id)!;
         snapshotBytes -= frameDelta(old)!.bytes;
-        parentBytes -= byteLength([old.rowId, old.parentId]) + 1;
+        if (old.rowId && old.parentId) parentBytes -= byteLength([old.rowId, old.parentId]) + 1;
       }
       for (const frame of projection.frames) {
         const rowId = frame.type === "row" ? frame.row.id : frame.type === "relatedRow" ? frame.raw.id : null;
@@ -301,10 +301,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
         snapshotBytes += size - (baseline && old ? frameDelta(old)!.bytes : 0);
         if (size >= PAGE_BYTES || (!baseline && snapshotBytes > MAX_BYTES)) tooLarge();
         const anchored = rowId && frame.type === "row" ? projection.digestValues.get(rowId) : undefined;
-        const digest = createHash("sha256")
-          .update(anchored && frame.type === "row" ? JSON.stringify({ ...change, frame: { ...frame, computed: anchored } }) : json)
-          .digest()
-          .subarray(0, 16);
+        const digest = frameDigest(anchored && frame.type === "row" ? JSON.stringify({ ...change, frame: { ...frame, computed: anchored } }) : json);
         const differs = !old?.digest.equals(digest);
         if (differs) upserts.push({ change, size });
         if (!old) added++;
@@ -314,7 +311,9 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
             ? projection.sourceDetails.get(frame.row.id)
             : frame.type === "relatedRow"
               ? projection.relatedDetails.get(frame.raw.id)
-              : undefined;
+              : frame.type === "person"
+                ? projection.personDetails.get(frame.id)
+                : undefined;
         const { after = null, ...deltaDetails } = details ?? {};
         const delta = JSON.stringify({ bytes: size, ...deltaDetails } satisfies FrameDelta);
         if (differs || old?.delta !== delta || old.after !== after) {
@@ -343,6 +342,8 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
               journal: journalAt,
               inputBytes: projection.inputBytes,
               relationValues: projection.relationValues,
+              personRefs: projection.personRefs,
+              conditionPeople: projection.conditionPeople,
               wireBytes: snapshotBytes,
               sourceCount: projection.sourceDetails.size,
               parentBytes,
@@ -384,9 +385,11 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
     const { permissions, projects, locale, timeZone, evaluatedAt } = projection!;
     // A slice asks about its own rows only.
     if (sparse) for (const id of baseline?.projects ?? []) projects.add(id);
+    // Nor does it read what its rows don't link to: those databases stay watched, and in the order that revisions are compared in.
+    const watched = sparse ? new Map([...baseline!.permissions, ...permissions]) : permissions;
     const { changed, operations, removed, operationBytes, indexBytes, rowParents, visibleDependencies, frameCount, delta, full, parentBytes } = compared;
     const digestAt = baseline?.digestAt ?? now;
-    const recorded = [...permissions];
+    const recorded = [...watched];
     const revisions = revisionStamp(tx, principal.user.id, selection, scope, recorded, position);
     const checkpoint: Checkpoint = {
       locale,

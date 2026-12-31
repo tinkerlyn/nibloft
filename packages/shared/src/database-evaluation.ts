@@ -492,7 +492,8 @@ interface Tracking {
 interface ServerProjection {
   parse: Runtime["parse"];
   label: (id: string) => string | undefined;
-  readRelatedProperty?: (databaseId: string, rowId: string, property: DatabaseProperty) => void;
+  /** `from`: the row whose cell reads it. */
+  readRelatedProperty?: (databaseId: string, rowId: string, property: DatabaseProperty, from: string) => void;
   columns?: ReadonlySet<string>;
 }
 
@@ -608,6 +609,8 @@ function computeDatabase(input: DatabaseEvaluationInput, tracking?: Tracking, se
     }
     return byName.get(name);
   }
+  /** The row being computed: linked pages are the same objects for all rows. */
+  let reading = "";
   const pagesByRow = server && new WeakMap<EvaluationRelatedRow, FPage>();
   const shallowPagesById = server && new Map<string, FPage>();
   const nestedPagesByIds = server && new WeakMap<string[], FPage[]>();
@@ -655,7 +658,7 @@ function computeDatabase(input: DatabaseEvaluationInput, tracking?: Tracking, se
         const p = relatedProperty(database, name);
         if (!p && database.completeProperties === false) throw new UnavailableCell();
         if (!p) throw new FormulaError(rt.translate("formula.error.unknownColumn", { name }));
-        server && server.readRelatedProperty?.(databaseId, id, p);
+        server && server.readRelatedProperty?.(databaseId, id, p, reading);
         if (p.type === "title") return row.label || null;
         const raw = relatedValue(database, databaseId, row, id, p, read, mark);
         // Deeper links cannot read columns, but can use labels already visible in this evaluation.
@@ -691,6 +694,7 @@ function computeDatabase(input: DatabaseEvaluationInput, tracking?: Tracking, se
   };
 
   for (const row of input.rows) {
+    reading = row.id;
     const cached = previous?.rows.get(row.id);
     const affected = dirty?.get(row.id);
     if (cached && !affected) {

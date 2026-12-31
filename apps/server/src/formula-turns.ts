@@ -88,7 +88,7 @@ interface KeptRow {
   stamp: string;
   cells: Map<string, ComputedCell & { reads?: RelatedRead[] }>;
 }
-type RelatedRead = [databaseId: string, rowId: string, property: DatabaseProperty];
+type RelatedRead = [databaseId: string, rowId: string, property: DatabaseProperty, from: string];
 type ReadRelated = (...read: RelatedRead) => void;
 
 /** What the runs of one read have computed. */

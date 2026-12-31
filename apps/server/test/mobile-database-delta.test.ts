@@ -1,11 +1,12 @@
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { afterEach, expect, it, vi } from "vitest";
-import { MOBILE_CLIENT_ID, registerFormulaFunction, type MobileDatabasePage } from "@nibloft/shared";
+import { currentLocale, MOBILE_CLIENT_ID, registerFormulaFunction, type MobileDatabasePage } from "@nibloft/shared";
 import { seedDatabaseCost } from "../bench/mobile-database-fixture.js";
 import { openDb, schema, type Db } from "../src/db/index.js";
 import { pagePermissions, pages, users, workspaces } from "../src/db/schema.js";
 import { withLocale } from "../src/i18n.js";
+import { canSlice } from "../src/mobile/database/delta.js";
 import * as frameIndex from "../src/mobile/database/frame-index.js";
 import { databaseDeltaJournal } from "../src/mobile/database/revisions.js";
 import { HttpError } from "../src/http.js";
@@ -128,7 +129,7 @@ function fixture(rows = 24, targetRows = 8, clock = false) {
     }
     return { ...result, changes };
   }
-  return { mutate, read, drain, tick, db, restart, project };
+  return { mutate, read, drain, tick, db, oracle, restart, project };
 }
 
 it.each([7, 919, 3_107])(
@@ -327,7 +328,7 @@ it("reconciles an unshared target field whose formula starts reading it", () => 
   mutate(
     "UPDATE database_properties SET config = ? WHERE id = 'a-l'",
     JSON.stringify({
-      expression: 'if(prop("N") > 50, map(prop("Links"), current.prop("Name")), [0])',
+      expression: 'if(prop("N") > 85, map(prop("Links"), current.prop("Name")), [0])',
     }),
   );
   const { cursor } = drain(0).page!;
@@ -335,7 +336,7 @@ it("reconciles an unshared target field whose formula starts reading it", () => 
   expect(read(0, cursor).paths).toEqual(["slice", "full"]);
 });
 
-it("reconciles nested relation labels and person fields with the full evaluator", () => {
+it("reconciles nested relation labels with the full evaluator, and not person fields", () => {
   const { mutate, drain, read } = fixture();
   mutate(
     "INSERT INTO database_properties (id, database_id, type, name, config, position) VALUES ('b-r', 'B', 'relation', 'Nested', '{\"databaseId\":\"B\"}', 4)",
@@ -348,7 +349,7 @@ it("reconciles nested relation labels and person fields with the full evaluator"
   mutate("UPDATE database_properties SET type = 'person', config = '{}' WHERE id = 'b-r'");
   ({ cursor } = drain(0).page!);
   mutate("UPDATE pages SET title = 'edit 2' WHERE id = 'a1'");
-  expect(read(0, cursor).paths).toEqual(["full"]);
+  expect(read(0, cursor).paths).toEqual(["slice"]);
 });
 
 it("catches aggregate relation-reference overflow when the changed row is small", () => {
@@ -597,6 +598,101 @@ it("rejects a slice that becomes unbounded on a related ordering tie", () => {
   expect(read(0, cursor).paths).toEqual(["slice", "full"]);
 });
 
+it("has the whole copy compared when a row no longer reads a field of a related row that others may read", () => {
+  const { drain, mutate, read } = fixture();
+  const column = "INSERT INTO database_properties (id, database_id, type, name, config, position) VALUES (?, ?, ?, ?, ?, 0.5)";
+  mutate(column, "b-x", "B", "number", "Extra", "{}");
+  mutate(column, "a-x", "A", "formula", "Extras", JSON.stringify({ expression: 'if(prop("N") > 50, map(prop("Links"), current.prop("Extra")), [0])' }));
+  const set = (id: string, field: string, value: number) => mutate("UPDATE pages SET props = json_set(props, ?, ?) WHERE id = ?", `$."${field}"`, value, id);
+  set("b1", "b-x", 7);
+  for (const id of ["a1", "a9"]) set(id, "a-n", 99);
+  let { cursor } = drain(0).page!;
+  function next(paths: string[]) {
+    const delta = read(0, cursor);
+    expect(delta.paths).toEqual(paths);
+    cursor = delta.page!.cursor;
+    return delta.page!.changes.map(({ key }) => key);
+  }
+  // Rows that read the field, and one that doesn't: what the copy has of it stays.
+  set("a1", "a-n", 98);
+  expect(next(["slice"])).toEqual(['["row","a1"]']);
+  set("a17", "a-n", 3);
+  expect(next(["slice"])).toEqual(['["row","a17"]']);
+  // The first of the two no longer reads it, then the last.
+  set("a1", "a-n", 1);
+  expect(next(["slice", "full"])).toEqual(['["row","a1"]']);
+  set("a9", "a-n", 1);
+  expect(next(["slice", "full"])).toEqual(['["relatedRow","B","b1"]', '["relatedSchema","B"]', '["row","a9"]']);
+});
+
+it("has the whole copy compared when the last link by the relation of a roll-up goes, and others by another relation stay", () => {
+  const { drain, mutate, read } = fixture();
+  const column = "INSERT INTO database_properties (id, database_id, type, name, config, position) VALUES (?, ?, ?, ?, ?, 20)";
+  mutate(column, "b-x", "B", "number", "Extra", "{}");
+  mutate(column, "a-s", "A", "relation", "Second", JSON.stringify({ databaseId: "B" }));
+  mutate(column, "a-x", "A", "rollup", "Extras", JSON.stringify({ relationPropertyId: "a-s", targetPropertyId: "b-x", rollupFunction: "sum" }));
+  mutate("UPDATE pages SET props = json_set(props, '$.\"b-x\"', 7) WHERE id = 'b1'");
+  const link = (row: string, ids: string[]) => mutate("UPDATE pages SET props = json_set(props, '$.\"a-s\"', json(?)) WHERE id = ?", JSON.stringify(ids), row);
+  for (const row of ["a1", "a2"]) link(row, ["b1"]);
+  let { cursor } = drain(0).page!;
+  function next() {
+    const delta = read(0, cursor);
+    cursor = delta.page!.cursor;
+    return [delta.paths, delta.page!.changes.map(({ key }) => key)];
+  }
+  link("a1", []);
+  // It still links to the page by the first relation, so its links alone don't tell that a roll-up no longer reads it.
+  expect(next()).toEqual([["slice", "full"], ['["row","a1"]']]);
+  link("a2", []);
+  expect(next()).toEqual([["slice", "full"], ['["relatedRow","B","b1"]', '["row","a2"]']]);
+});
+
+it("notices that a row reads something else of a related row also when its links have moved by one", () => {
+  const { drain, mutate, read } = fixture();
+  const column = "INSERT INTO database_properties (id, database_id, type, name, config, position) VALUES (?, ?, ?, ?, ?, ?)";
+  mutate(column, "b-x", "B", "number", "Extra", "{}", 20);
+  mutate(column, "b-o", "B", "number", "Other", "{}", 21);
+  const expression = 'map(prop("Links"), if(current.prop("N") == prop("N"), current.prop("Extra"), current.prop("Other")))';
+  mutate(column, "a-pick", "A", "formula", "Pick", JSON.stringify({ expression }), 22);
+  const set = (id: string, values: object) => mutate("UPDATE pages SET props = json_patch(props, ?) WHERE id = ?", JSON.stringify(values), id);
+  for (let i = 0; i < 24; i++) set(`a${i}`, { "a-r": [], "a-n": 90 });
+  for (const n of [1, 2, 3]) set(`b${n}`, { "b-n": n, "b-x": 7, "b-o": 5 });
+  // Of the second page, the first row reads "Other", and another one "Extra".
+  set("a1", { "a-n": 1, "a-r": ["b1", "b2"] });
+  set("a5", { "a-n": 2, "a-r": ["b2"] });
+  set("a6", { "a-n": 77, "a-r": ["b1", "b3"] });
+  set("a7", { "a-n": 3, "a-r": ["b3"] });
+  set("a8", { "a-n": 1, "a-r": ["b1"] });
+  const { cursor } = drain(0).page!;
+  // It reads its first link as before and its second one too, but they are other pages now.
+  set("a1", { "a-n": 2, "a-r": ["b2", "b3"] });
+  const delta = read(0, cursor);
+  expect(delta.paths).toEqual(["slice", "full"]);
+  expect(delta.page!.changes.map(({ key }) => key)).toContain('["relatedRow","B","b2"]');
+});
+
+it("never takes the short way for one row, a part of a related database, or a copy in another language or time zone", () => {
+  const { timeZone } = new Intl.DateTimeFormat().resolvedOptions();
+  const saved = { locale: currentLocale(), timeZone, permissions: [["B", true]] as [string, boolean | string][] };
+  expect(canSlice({ databaseId: "A" }, saved)).toBe(true);
+  expect(canSlice({ databaseId: "A", rowId: "a1" }, saved)).toBe(false);
+  expect(canSlice({ databaseId: "A" }, { ...saved, permissions: [["B", "some rows"]] })).toBe(false);
+  expect(canSlice({ databaseId: "A" }, { ...saved, locale: "other" })).toBe(false);
+  expect(canSlice({ databaseId: "A" }, { ...saved, timeZone: "other" })).toBe(false);
+});
+
+it("keeps a reader from whom an option of a related database is withheld on the full path", () => {
+  const { mutate, drain, read } = withPeople();
+  mutate("INSERT INTO page_permissions (page_id, user_id, role) VALUES ('B', 'reader', 'viewer')");
+  const column = "INSERT INTO database_properties (id, database_id, type, name, config, position) VALUES (?, 'B', ?, ?, ?, 20)";
+  mutate(column, "b-x", "relation", "Hidden", JSON.stringify({ databaseId: "private-db" }));
+  const options = [{ id: "o", name: "Private", color: "gray", when: { propertyId: "b-x", isAnyOf: ["p1"] } }];
+  mutate(column, "b-s", "select", "Area", JSON.stringify({ options }));
+  const { page } = drain(1);
+  mutate("UPDATE pages SET title = 'edit' WHERE id = 'a1'");
+  expect(read(1, page!.cursor).paths).toEqual(["full"]);
+});
+
 it("rejects a slice with a plugin function in the related database", () => {
   const unregister = registerFormulaFunction("relatedDeltaPlugin", { min: 0, max: 0, help: "", run: () => 1 });
   try {
@@ -610,12 +706,240 @@ it("rejects a slice with a plugin function in the related database", () => {
   }
 });
 
-it("rejects a slice with a people column in the source database", () => {
-  const { drain, mutate, read } = fixture();
-  mutate("INSERT INTO database_properties (id, database_id, type, name, config, position) VALUES ('people', 'A', 'person', 'People', '{}', 9)");
+/** A person column on both sides, authors and editors, and what shows people of related rows. */
+function withPeople(rows = 24, targetRows = 8) {
+  const made = fixture(rows, targetRows);
+  const { mutate } = made;
+  for (const name of ["Anna", "Ben", "Carl"])
+    mutate("INSERT INTO users (id, name, email, password_hash) VALUES (?, ?, ?, 'unused')", name.toLowerCase(), name, `${name}@example.test`);
+  const column = (id: string, database: string, type: string, name: string, config: object, position: number) =>
+    mutate(
+      "INSERT INTO database_properties (id, database_id, type, name, config, position) VALUES (?, ?, ?, ?, ?, ?)",
+      id,
+      database,
+      type,
+      name,
+      JSON.stringify(config),
+      position,
+    );
+  column("a-p", "A", "person", "Owners", {}, 10);
+  column("a-cb", "A", "created_by", "Author", {}, 11);
+  column("a-eb", "A", "last_edited_by", "Editor", {}, 12);
+  column("b-p", "B", "person", "Lead", {}, 10);
+  column("a-lead", "A", "rollup", "Leads", { relationPropertyId: "a-r", targetPropertyId: "b-p", rollupFunction: "show_original" }, 13);
+  column("a-pf", "A", "formula", "Owner names", { expression: 'join(prop("Owners"), ", ")' }, 14);
+  column("a-lf", "A", "formula", "Lead names", { expression: 'map(prop("Links"), current.prop("Lead"))' }, 15);
+  const people = (row: string, ids: string[] | null) =>
+    mutate("UPDATE pages SET props = json_set(props, ?, json(?)) WHERE id = ?", row.startsWith("a") ? '$."a-p"' : '$."b-p"', JSON.stringify(ids), row);
+  return { ...made, people };
+}
+const keysOf = (delta: { page?: MobileDatabasePage }) => delta.page?.changes.map((change) => `${change.op} ${change.key}`);
+
+it("sends a person with the first row that names them, and takes them out with the last, by the slice", () => {
+  const { drain, read, people } = withPeople();
+  let { cursor } = drain(0).page!;
+  function next() {
+    const delta = read(0, cursor);
+    expect(delta.paths).toEqual(["slice"]);
+    cursor = delta.page!.cursor;
+    return keysOf(delta);
+  }
+  people("a1", ["anna"]);
+  expect(next()).toEqual(['upsert ["person","anna"]', 'upsert ["row","a1"]']);
+  people("a2", ["anna", "ben"]);
+  expect(next()).toEqual(['upsert ["person","ben"]', 'upsert ["row","a2"]']);
+  people("a1", null);
+  expect(next()).toEqual(['upsert ["row","a1"]']);
+  // A related row and the rows that link to it name one person: gone only once none of them does.
+  people("b2", ["ben", "carl"]);
+  expect(next()).toEqual(['upsert ["relatedRow","B","b2"]', 'upsert ["person","carl"]', ...["a2", "a10", "a18"].map((id) => `upsert ["row","${id}"]`)]);
+  people("a2", []);
+  expect(next()).toEqual(['remove ["person","anna"]', 'upsert ["row","a2"]']);
+  people("b2", []);
+  expect(next()).toEqual([
+    'remove ["person","ben"]',
+    'remove ["person","carl"]',
+    'upsert ["relatedRow","B","b2"]',
+    ...["a2", "a10", "a18"].map((id) => `upsert ["row","${id}"]`),
+  ]);
+});
+
+it("takes the person of a deleted row out of the copy, and brings them back with it", () => {
+  const { drain, read, people, mutate } = withPeople();
+  mutate("UPDATE pages SET props = '{}' WHERE id = 'a5'");
+  people("a5", ["anna"]);
+  let { cursor } = drain(0).page!;
+  mutate("UPDATE pages SET deleted_at = 1 WHERE id = 'a5'");
+  let delta = read(0, cursor);
+  expect(delta.paths).toEqual(["slice"]);
+  expect(keysOf(delta)).toEqual(['remove ["person","anna"]', 'remove ["row","a5"]', 'upsert ["row","a6"]']);
+  cursor = delta.page!.cursor;
+  mutate("UPDATE pages SET deleted_at = NULL WHERE id = 'a5'");
+  delta = read(0, cursor);
+  expect(delta.paths).toEqual(["slice"]);
+  expect(keysOf(delta)).toEqual(['upsert ["person","anna"]', 'upsert ["row","a5"]', 'upsert ["row","a6"]']);
+});
+
+it("has the whole copy compared for a changed name, also of somebody no changed row names", () => {
+  const { drain, read, people, mutate } = withPeople();
+  people("a1", ["anna"]);
   const { cursor } = drain(0).page!;
+  mutate("UPDATE users SET name = 'Anne' WHERE id = 'anna'");
+  mutate("UPDATE pages SET title = 'edit' WHERE id = 'a2'");
+  const delta = read(0, cursor);
+  expect(delta.paths).toEqual(["full"]);
+  // With the formula that has their name in it.
+  expect(keysOf(delta)).toEqual(['upsert ["person","anna"]', 'upsert ["row","a1"]', 'upsert ["row","a2"]']);
+});
+
+it("counts people anew where the saved copy is from before they were counted", () => {
+  const { drain, read, people, mutate, restart } = withPeople();
+  const { cursor } = drain(0).page!;
+  mutate("UPDATE mobile_database_index_heads SET delta = json_remove(delta, '$.personRefs', '$.conditionPeople')");
+  mutate("UPDATE mobile_database_index_frames SET delta = json_remove(delta, '$.people', '$.personRefs', '$.uses')");
+  restart();
+  people("a1", ["anna"]);
+  const delta = read(0, cursor);
+  expect(delta.paths).toEqual(["full"]);
+  people("a1", []);
+  expect(read(0, delta.page!.cursor).paths).toEqual(["slice"]);
+});
+
+it("catches the limit on entries of person cells when the changed row is small", () => {
+  const { drain, read, mutate, people } = withPeople(3, 1);
+  // An entry for each row's author and its editor too, and those of the related row.
+  people("a0", Array(19_990).fill("anna"));
+  const { cursor } = drain(0).page!;
+  mutate("UPDATE pages SET props = json_set(props, '$.\"a-p\"', json(?)) WHERE id = 'a1'", JSON.stringify(Array(11).fill("ben")));
+  expect(read(0, cursor)).toMatchObject({ status: 413, paths: ["slice", "full"] });
+});
+
+it.each([5, 811, 4_409])(
+  "matches every byte with people in the rows, and counts them as a whole copy does, for replay seed %i",
+  (seed) => {
+    const { mutate, read, drain, tick, db, oracle, people, restart } = withPeople();
+    let state = seed;
+    const next = (max: number) => {
+      state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+      return state % max;
+    };
+    const everybody = ["owner", "reader", "anna", "ben", "carl", "nobody"];
+    const some = () => Array.from({ length: next(4) }, () => everybody[next(everybody.length)]!);
+    const row = () => `a${next(24)}`;
+    const target = () => `b${next(8)}`;
+    const cell = (id: string, field: string, value: unknown) =>
+      mutate(
+        "UPDATE pages SET props = json_set(props, ?, json(?)), updated_by = ? WHERE id = ?",
+        `$."${field}"`,
+        JSON.stringify(value),
+        everybody[next(5)],
+        id,
+      );
+    const edits: (() => void)[] = [
+      () => people(row(), some()),
+      () => people(row(), null),
+      () => people(target(), some()),
+      () => cell(row(), "a-n", next(99)),
+      () => cell(target(), "b-n", next(99)),
+      () => cell(row(), "a-r", [target(), target()]),
+      () => cell(row(), "a-r", null),
+      () => mutate("UPDATE pages SET title = ? WHERE id = ?", `title ${next(9)}`, next(2) ? row() : target()),
+      () => mutate("UPDATE pages SET position = ? WHERE id = ?", next(25) + 0.5, row()),
+      () => mutate("UPDATE pages SET deleted_at = ? WHERE id = ?", next(3) ? null : +instant, row()),
+      () => mutate("UPDATE pages SET template = ? WHERE id = ?", next(3) ? 0 : 1, row()),
+      () => mutate("UPDATE pages SET created_by = ? WHERE id = ?", next(3) ? everybody[next(5)] : null, row()),
+      () => next(4) || mutate("UPDATE users SET name = ? WHERE id = ?", `Name ${next(9)}`, everybody[next(5)]),
+    ];
+    const bookkeeping = (connection: Db) => {
+      const all = (sql: string) => connection.$client.prepare(sql).all();
+      return [
+        all("SELECT session_id, frame_key, delta, after_id FROM mobile_database_index_frames ORDER BY session_id, frame_key"),
+        all(
+          "SELECT session_id, frame_count, json_remove(delta, '$.visibleDependencies', '$.relatedSchemas') AS delta FROM mobile_database_index_heads WHERE delta IS NOT NULL ORDER BY session_id",
+        ),
+      ];
+    };
+    let head = drain(0, undefined, 7).page!.cursor;
+    let slices = 0;
+    let named = 0;
+    for (let step = 0; step < 90; step++) {
+      tick();
+      if (step % 30 === 29) restart();
+      // One, two or three edits between two answers.
+      for (let i = 0; i <= next(3); i++) edits[step < edits.length ? step : next(edits.length)]!();
+      const first = read(0, head, "changes", 3);
+      const last = first.page?.more ? drain(0, head, 3) : first;
+      if (first.paths.at(-1) === "slice") {
+        slices++;
+        if (first.page?.changes.some(({ key }) => key.startsWith('["person"'))) named++;
+      }
+      head = last.page!.cursor;
+      expect(bookkeeping(db)).toEqual(bookkeeping(oracle));
+    }
+    expect(slices).toBeGreaterThan(20);
+    expect(named).toBeGreaterThan(2);
+  },
+  180_000,
+);
+
+/** What of a copy isn't a row depends on more than the events of its rows: each of these is without one, or of a row that no row links to. */
+it.each<[string, (made: ReturnType<typeof withPeople>) => void, (made: ReturnType<typeof withPeople>) => void, string[]]>([
+  [
+    "a person whom only a condition names is no longer known to the reader",
+    ({ mutate }) => {
+      mutate("INSERT INTO page_permissions (page_id, user_id, role) VALUES ('A', 'anna', 'viewer')");
+      const document = { format: 1, layouts: [], properties: { "a-n": { propertyId: "a-p", isAnyOf: ["anna"] } } };
+      mutate("INSERT INTO database_presentations (database_id, document, version, changed_at) VALUES ('A', ?, 1, 1)", JSON.stringify(document));
+    },
+    ({ mutate }) => mutate("DELETE FROM page_permissions WHERE page_id = 'A' AND user_id = 'anna'"),
+    ['remove ["person","anna"]', 'upsert ["row","a1"]'],
+  ],
+  [
+    "a section shows a database that the reader can't open any more",
+    ({ mutate }) => {
+      mutate("INSERT INTO page_permissions (page_id, user_id, role) VALUES ('private-db', 'reader', 'viewer')");
+      const section = { id: "x", kind: "view", databaseId: "private-db", viewId: "v" };
+      const document = { format: 1, layouts: [{ id: "l", name: "", tabs: [{ id: "t", name: "", main: [section], side: [] }] }], properties: {} };
+      mutate("INSERT INTO database_presentations (database_id, document, version, changed_at) VALUES ('A', ?, 1, 1)", JSON.stringify(document));
+    },
+    ({ mutate }) => mutate("DELETE FROM page_permissions WHERE page_id = 'private-db' AND user_id = 'reader'"),
+    ["upsert presentation", 'upsert ["row","a1"]'],
+  ],
+  [
+    "a row that a view has a place for among its groups is in the trash",
+    ({ mutate }) => {
+      mutate("INSERT INTO page_permissions (page_id, user_id, role) VALUES ('B', 'reader', 'viewer')");
+      mutate("UPDATE pages SET props = '{}' WHERE id IN ('a7', 'a15', 'a23')");
+      mutate("UPDATE database_views SET config = ? WHERE id = 'A-v'", JSON.stringify({ groupBy: "a-r", groupOrder: ["b7", "b1"] }));
+    },
+    ({ mutate }) => mutate("UPDATE pages SET deleted_at = 1 WHERE id = 'b7'"),
+    ['upsert ["view","A-v"]', 'upsert ["row","a1"]'],
+  ],
+])("has the whole copy compared when %s", (_name, before, change, expected) => {
+  const made = withPeople();
+  before(made);
+  const { cursor } = made.drain(1).page!;
+  // An edit alone goes the short way.
+  made.mutate("UPDATE pages SET title = 'edit' WHERE id = 'a1'");
+  const first = made.read(1, cursor);
+  expect(first.paths).toEqual(["slice"]);
+  change(made);
+  made.mutate("UPDATE pages SET title = 'edit 2' WHERE id = 'a1'");
+  const delta = made.read(1, first.page!.cursor);
+  expect(delta.paths).toEqual(["slice", "full"]);
+  expect(keysOf(delta)).toEqual(expected);
+});
+
+it("keeps a reader from whom an option is withheld on the full path, without trying the slice first", () => {
+  const { mutate, drain, read } = withPeople();
+  const options = [{ id: "o", name: "Private", color: "gray", when: { propertyId: "a-r", isAnyOf: ["b1"] } }];
+  mutate(
+    "INSERT INTO database_properties (id, database_id, type, name, config, position) VALUES ('a-s', 'A', 'select', 'Area', ?, 20)",
+    JSON.stringify({ options }),
+  );
+  const { page } = drain(1);
   mutate("UPDATE pages SET title = 'edit' WHERE id = 'a1'");
-  expect(read(0, cursor).paths).toEqual(["full"]);
+  expect(read(1, page!.cursor).paths).toEqual(["full"]);
 });
 
 it("keeps a one-row selection on the full path", () => {

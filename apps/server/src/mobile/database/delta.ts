@@ -1,16 +1,24 @@
-import { currentLocale, viewFilters } from "@nibloft/shared";
+import { createHash } from "node:crypto";
+import { currentLocale, mobileDatabaseFrameKey, viewFilters, type MobileDatabaseFrame } from "@nibloft/shared";
 import { conditionsOf } from "@nibloft/shared/narrow-database";
-import { listProperties, listViews, optionConditions } from "../../databases.js";
+import { listProperties, listViews, namesOf, optionConditions } from "../../databases.js";
 import type { Db, DbLike } from "../../db/index.js";
 import { HttpError } from "../../http.js";
 import { storedPresentation } from "../../stored-presentation.js";
 import type { databaseFrameIndex, DeltaHead, FrameDelta, IndexedFrame } from "./frame-index.js";
 import { MAX_BYTES, MAX_RELATION_VALUES, MAX_ROWS } from "./limits.js";
-import { projectDatabase, type DatabaseSelection, type selectionAccess } from "./projection.js";
+import { NEEDS_LENGTH, projectDatabase, type DatabaseSelection, type FrameDetails, type selectionAccess } from "./projection.js";
 import { MAX_DELTA_ROWS, type DatabaseEvent, type databaseDeltaJournal } from "./revisions.js";
 
 export const rowKey = (id: string) => JSON.stringify(["row", id]);
 export const relatedKey = (databaseId: string, id: string) => JSON.stringify(["relatedRow", databaseId, id]);
+
+/** What a row reads of the row that its link at this place leads to. */
+const needsAt = (details: FrameDetails | undefined, link: number) =>
+  details?.needs?.slice(link * NEEDS_LENGTH, (link + 1) * NEEDS_LENGTH) ?? "-".repeat(NEEDS_LENGTH);
+const personKey = (id: string) => JSON.stringify(["person", id]);
+/** Of a change as it is sent: what the index has of each frame. */
+export const frameDigest = (json: string) => createHash("sha256").update(json).digest().subarray(0, 16);
 
 export function eventFrameKeys(source: string, events: DatabaseEvent[]) {
   return [
@@ -63,6 +71,8 @@ export function databaseDeltaProjection(sqlite: Db["$client"], journal: ReturnTy
     digestAt: number,
   ) {
     const source = selection.databaseId;
+    // From before people were counted.
+    if (baseline.personRefs === undefined || !baseline.conditionPeople) return;
     const journalEvents = journal.since(baseline.journal, [...new Set([source, ...databases])]);
     if (!journalEvents?.length) return;
     const events = journalEvents.filter((event): event is DatabaseEvent & { rowId: string } => event.rowId !== null);
@@ -150,14 +160,46 @@ export function databaseDeltaProjection(sqlite: Db["$client"], journal: ReturnTy
     }
     let projected: ReturnType<typeof projectDatabase>;
     try {
-      projected = projectDatabase(tx, user, selection, scope, now, digestAt, { after, relatedSchemas: baseline.relatedSchemas });
+      projected = projectDatabase(tx, user, selection, scope, now, digestAt, {
+        after,
+        relatedSchemas: baseline.relatedSchemas,
+        published: (databaseId, ids) =>
+          new Map(
+            index
+              .some(
+                key,
+                ids.map((id) => relatedKey(databaseId, id)),
+              )
+              .map((frame) => [frame.rowId!, JSON.parse(frameDelta(frame)?.shape ?? "[]") as string[]]),
+          ),
+      });
     } catch (error) {
       if (error instanceof HttpError && error.statusCode === 413) return;
       throw error;
     }
     if (!projected.bounded) return;
     if (projected.sourceDetails.size !== after.size) return;
+    // What isn't a row can change without an event: who may open a database that a section shows, or whom the reader knows.
+    if (JSON.stringify(projected.conditionPeople) !== JSON.stringify(baseline.conditionPeople)) return;
+    const settings = new Map(
+      projected.frames
+        .filter((frame) => frame.type === "schema" || frame.type === "view" || frame.type === "presentation")
+        .map((frame) => [mobileDatabaseFrameKey(frame), frame]),
+    );
+    const known = index.some(key, [...settings.keys()]);
+    if (known.length !== settings.size) return;
+    for (const { key, digest } of known) if (!digest.equals(frameDigest(JSON.stringify({ op: "upsert", key, frame: settings.get(key) })))) return;
+
     let relationValues = baseline.relationValues;
+    let personRefs = baseline.personRefs;
+    /** Related rows of which not all readers are here, and one that is here reads something else than before. */
+    const unsure = new Set<string>();
+    const uses = new Map<string, number>();
+    function countPeople(old: FrameDetails | undefined, current: FrameDetails | undefined) {
+      personRefs += (current?.personRefs ?? 0) - (old?.personRefs ?? 0);
+      for (const id of old?.people ?? []) uses.set(id, (uses.get(id) ?? 0) - 1);
+      for (const id of current?.people ?? []) uses.set(id, (uses.get(id) ?? 0) + 1);
+    }
     for (const id of affected) {
       const old = before.get(rowKey(id));
       const previous = old && frameDelta(old);
@@ -165,21 +207,54 @@ export function databaseDeltaProjection(sqlite: Db["$client"], journal: ReturnTy
       const expected = changed.has(id) ? [...(editedLinks.get(id) ?? [])].sort() : (previous?.links ?? []);
       if (JSON.stringify(expected) !== JSON.stringify(current?.links ?? [])) return;
       relationValues += (current?.references ?? 0) - (previous?.references ?? 0);
+      // A link that came or went is no matter of this: all rows with a link to that row are here then.
+      if (previous?.needs !== current?.needs || JSON.stringify(previous?.links) !== JSON.stringify(current?.links)) {
+        const had = new Map(previous?.links?.map((link, i) => [link, needsAt(previous, i)]));
+        for (const [i, link] of (current?.links ?? []).entries()) if (had.has(link) && had.get(link) !== needsAt(current, i)) unsure.add(link);
+      }
+      countPeople(previous, current);
     }
     if (relationValues > MAX_RELATION_VALUES) return;
 
-    const dependencyKeys = [...targets].flatMap(([databaseId, ids]) => [...ids].map((id) => relatedKey(databaseId, id)));
+    const dependencyKeys = new Set([...targets].flatMap(([databaseId, ids]) => [...ids].map((id) => relatedKey(databaseId, id))));
     const relatedFrames = projected.frames.filter((frame) => frame.type === "relatedRow");
     const relatedKeys = new Set(relatedFrames.map((frame) => relatedKey(frame.databaseId, frame.raw.id)));
     for (const frame of index.some(key, [...new Set([...dependencyKeys, ...relatedKeys])])) before.set(frame.key, frame);
 
     for (const frame of relatedFrames) {
       const old = before.get(relatedKey(frame.databaseId, frame.raw.id));
+      const previous = old && frameDelta(old);
+      const current = projected.relatedDetails.get(frame.raw.id);
       // Matching dependency fields prove that the local slice has the inputs
-      // published by the union of readers in the applied projection.
-      if (!old || frameDelta(old)?.shape !== projected.relatedDetails.get(frame.raw.id)?.shape) return;
+      // published by the union of readers in the applied projection. Fields that
+      // none of its rows asked for are still those of the others, unless all
+      // readers are here, or one of them asks for something else than before.
+      if (!previous || previous.shape !== current?.shape) return;
+      const link = relatedKey(frame.databaseId, frame.raw.id);
+      if (projected.requested.has(frame.raw.id) && (dependencyKeys.has(link) || unsure.has(link))) return;
+      countPeople(previous, current);
     }
     for (const id of dependencyKeys) if (before.has(id) && !relatedKeys.has(id)) return;
+    if (personRefs > MAX_RELATION_VALUES) return;
+
+    // A person whom no row named before comes with their name, and one whom none names any more goes. The names themselves are
+    // the same: one that changed has another revision of the people, and never comes here.
+    const recounted = [...uses].flatMap(([id, change]) => (change ? [id] : [])).sort();
+    for (const frame of index.some(key, recounted.map(personKey))) before.set(frame.key, frame);
+    const names = namesOf(tx, recounted);
+    const people: MobileDatabaseFrame[] = [];
+    const personDetails: (typeof projected)["personDetails"] = new Map();
+    const gone: string[] = [];
+    for (const id of recounted) {
+      const old = before.get(personKey(id));
+      const count = (old ? (frameDelta(old)?.uses ?? NaN) : 0) + uses.get(id)!;
+      const name = names[id];
+      if (!(count >= 0) || name === undefined) return;
+      if (count) {
+        people.push({ type: "person", id, name });
+        personDetails.set(id, { uses: count });
+      } else if (old) gone.push(old.key);
+    }
 
     let inputBytes = baseline.inputBytes;
     for (const event of events) {
@@ -190,12 +265,13 @@ export function databaseDeltaProjection(sqlite: Db["$client"], journal: ReturnTy
 
     const removed = [...before.keys()]
       .filter((id) => id.startsWith('["row",') && !after.has(before.get(id)!.rowId!))
+      .concat(gone)
       .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
     return {
-      projection: { ...projected, frames: [...relatedFrames, ...projected.frames.filter((frame) => frame.type === "row")] },
+      projection: { ...projected, personDetails, frames: [...relatedFrames, ...people, ...projected.frames.filter((frame) => frame.type === "row")] },
       before,
       removed,
-      delta: { ...baseline, inputBytes, sourceCount, relationValues },
+      delta: { ...baseline, inputBytes, sourceCount, relationValues, personRefs },
     };
   };
 }

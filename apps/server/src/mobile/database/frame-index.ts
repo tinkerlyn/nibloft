@@ -18,6 +18,9 @@ export interface DeltaHead {
   journal: string;
   inputBytes: number;
   relationValues: number;
+  /** With `conditionPeople`, missing in what was saved before people were counted: the next build is a full one. */
+  personRefs?: number;
+  conditionPeople?: string[];
   wireBytes: number;
   sourceCount: number;
   parentBytes: number;

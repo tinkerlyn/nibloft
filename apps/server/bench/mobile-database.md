@@ -32,3 +32,16 @@ Run `pnpm --filter @nibloft/server exec tsx bench/mobile-database.ts 3 --invisib
 | 5,000 | 837–1,565 | 770–938 | 932–1,598 | 11.0–31.4 |
 
 On the 12-core Apple M3 Pro with Node 22.23.5, the observed 1-, 5-, and 15-minute loads were respectively 43.1–51.0, 65.0–67.2 and 119.6–124.1 before, and 44.9–49.9, 64.0–65.8 and 118.7–122.2 after. Large unpolled batches can still hit the work budget and use the full projection once. The empty reply advances the anchor, so the next request can use the journal again.
+
+## One edited cell with people
+
+A tracker of 3,000 items as `apps/server/test/tracker.ts` makes it, with an assignee and five links per item. Twelve edits of each kind, each followed by one pull of a device, timed from request to answer inside the process. Until 2026-12, a database with a person column always had its whole copy compared. Median of twelve, with minimum and maximum, in milliseconds; the answers have the same size before and after, but for a digit in a time. Apple M3 Pro with Node 26.15.0, a load average of 8–9.
+
+| Edited cell | Whole copy compared | Row-scoped delta | Answer (bytes) |
+| --- | ---: | ---: | ---: |
+| Estimate | 124 (109–166) | 8 (7–11) | 2,136 |
+| Assignee | 125 (114–139) | 8 (7–8) | 2,132 |
+| Title | 122 (104–147) | 7 (6–11) | 2,163 |
+| Estimate, with a rollup of the project's lead | 115 (105–125) | 7 (6–14) | 2,212 |
+
+The first copy is 5,570 kB in 5,741 frames before and after, and takes 240 (223–378) ms before and 246 (209–252) ms after: the same within the noise of a shared machine.
