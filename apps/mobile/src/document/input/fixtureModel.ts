@@ -245,7 +245,7 @@ export class FixtureDocument {
         const covered = blocks.slice(index, endBlock + 1);
         const card = covered.find((item) => item.kind === "card" || item.protected?.length);
         if (card) return refused("protected");
-        const next = this.formatted(covered, edit.format);
+        const next = edit.format === "codeBlock" ? undefined : this.formatted(covered, edit.format);
         return next
           ? applied(
               this.commit(

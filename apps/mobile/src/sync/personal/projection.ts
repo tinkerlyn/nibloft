@@ -53,7 +53,9 @@ export function projectDiscussion(cache: DiscussionCache, accountId: string) {
         if (!thread.comments.length) threads.delete(threadId);
       } else {
         thread.comments = thread.comments.map((comment) =>
-          comment.id === command.payload.id ? { ...comment, body: command.payload.body, editedAt: createdAt, pending: entry.state !== "applied" } : comment,
+          comment.id === command.payload.id
+            ? { ...comment, body: command.payload.body, format: command.payload.format ?? comment.format, editedAt: createdAt, pending: entry.state !== "applied" }
+            : comment,
         );
       }
       continue;
@@ -65,6 +67,7 @@ export function projectDiscussion(cache: DiscussionCache, accountId: string) {
         thread.comments.push({
           id,
           body: command.payload.body,
+          format: command.payload.format,
           authorId: accountId,
           authorName: entry.effect.personal?.authorName ?? "",
           authorAvatarUrl: entry.effect.personal?.authorAvatarUrl ?? null,

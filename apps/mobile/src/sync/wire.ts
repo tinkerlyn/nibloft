@@ -204,6 +204,7 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
           pages: !!personal?.commentPages,
           comments: !!personal?.comments,
           commentWrites: personal?.commentWrites === true && personal.comments === true && personal.commentPages === true,
+          commentFormats: personal?.commentFormats === true && personal.comments === true && personal.commentPages === true,
           commentReactions: personal?.commentReactions === true && personal.comments === true && personal.commentPages === true,
           commentFiles: personal?.commentFiles === true && personal.commentPages === true,
           tasks: personal?.tasks,

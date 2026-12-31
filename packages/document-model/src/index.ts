@@ -20,7 +20,8 @@ import { documentSchema, validUnicode } from "./schema";
 import { noteMeaning, type EditMeaning } from "./written";
 
 export type { AnchoredPassage, PassageAnchor, RelativeSelection, ResolvedPassage } from "./anchors";
-export type { Copied, CopyRules } from "./copy";
+export { copyNodes, type Copied, type CopyRules } from "./copy";
+export { FRAGMENT_VERSION } from "./fragment";
 export type { EditIntent, RefusalReason } from "./edits";
 export { FRAGMENT_DEPTH, readFragment, type CleanFragment, type FragmentRules } from "./fragment";
 export { HTML_LIMIT, readHtml } from "./html";

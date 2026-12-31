@@ -10,7 +10,7 @@ import type { DocumentInputHandle } from "../input/DocumentInput";
 import type { InputEvent, MentionQuery } from "../input/protocol";
 import { typeStyle } from "../read/Prose";
 import { stillNamed, type ItemSearch } from "./items";
-import { mentionChoices, rowChoices, type MentionChoice, type MentionDirectory, type MentionPages } from "./mentions";
+import { mentionChoices, rowChoices, type CommentMentions, type MentionChoice, type MentionDirectory, type MentionPages } from "./mentions";
 
 /** What the list needs of the account: who writes, new IDs, the people and groups to offer on a page, and its database rows. */
 export type MentionAccount = {
@@ -27,18 +27,21 @@ const HEIGHT = 320;
 const GAP = 6;
 const kinds: Record<MentionChoice["kind"], MessageKey> = { person: "type.person", group: "group.badge", page: "gallery.page", row: "search.kind.row", date: "date.hint" };
 
+/** `above` and `below`: how far the list may reach over the edges of the view, for a small one like that of a comment. */
+type Room = { width: number; height: number; above?: number; below?: number };
+
 /** Below the line of the "@" where there is room above the keyboard, else above it, as on the web. */
-export function listPlace({ x, top, height, bottom }: MentionQuery, view: { width: number; height: number }) {
+export function listPlace({ x, top, height, bottom }: MentionQuery, view: Room) {
   const width = Math.min(WIDTH, view.width);
-  const below = Math.min(bottom, view.height) - (top + height) - GAP * 2;
-  const above = top - GAP * 2;
+  const below = Math.min(bottom, view.height) - (top + height) - GAP * 2 + (view.below ?? 0);
+  const above = top - GAP * 2 + (view.above ?? 0);
   const horizontal = { width, left: Math.max(0, Math.min(x, view.width - width)) };
   return below >= Math.min(HEIGHT, above)
     ? { ...horizontal, top: top + height + GAP, maxHeight: Math.max(hitTarget.min, Math.min(HEIGHT, below)) }
     : { ...horizontal, bottom: view.height - top + GAP, maxHeight: Math.min(HEIGHT, above) };
 }
 
-type Options = { input: RefObject<DocumentInputHandle | null>; pageId: string; account?: MentionAccount; pages?: MentionPages };
+type Options = { input: RefObject<DocumentInputHandle | null>; pageId: string; account?: MentionAccount; pages?: MentionPages; comment?: CommentMentions };
 
 /**
  * The list "@" opens in the editor: people, groups, pages and dates, chosen by touch, with the arrow keys and Return, or
@@ -48,7 +51,7 @@ type Options = { input: RefObject<DocumentInputHandle | null>; pageId: string; a
  * view's events and returns whether one was for the list; `refused`: whether a choice was just refused because the word
  * had changed.
  */
-export function useMentionList({ input, pageId, account, pages }: Options) {
+export function useMentionList({ input, pageId, account, pages, comment }: Options) {
   const { t, locale, dateOrder } = useAccountPresentation();
   const [mention, setMention] = useState<MentionQuery>();
   const [active, setActive] = useState<string>();
@@ -99,9 +102,10 @@ export function useMentionList({ input, pageId, account, pages }: Options) {
             now: new Date(),
             locale,
             dateOrder: dateOrder ?? undefined,
+            comment,
           })
         : [],
-    [mention, account, directory, pages, rows, pageId, t, locale, dateOrder],
+    [mention, account, directory, pages, rows, pageId, t, locale, dateOrder, comment],
   );
   const at = Math.max(
     0,
@@ -202,7 +206,7 @@ export function useMentionList({ input, pageId, account, pages }: Options) {
   };
 }
 
-type ListProps = NonNullable<ReturnType<typeof useMentionList>["list"]> & { view: { width: number; height: number }; pages?: MentionPages };
+type ListProps = NonNullable<ReturnType<typeof useMentionList>["list"]> & { view: Room; pages?: MentionPages };
 
 export function MentionList({ mention, choices, active, label, choose, close, view, pages }: ListProps) {
   const { t, scheme } = useAccountPresentation();

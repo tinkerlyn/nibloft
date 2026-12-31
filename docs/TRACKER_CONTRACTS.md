@@ -720,10 +720,16 @@ gives the same blocks. Nothing makes HTML of a comment: the web draws the blocks
   backlinks. The signs of bold, italic, code and links go; those of lists and quotes stay. A page is its key and title, or 🔒.
 - *Devices.* A comment comes with `format: "markdown"` when it has that and with no `format` otherwise, so a plain one is the frame it
   was. The iPad app draws the blocks of `parseComment` with its own elements, as the web does (C23.4); an older one shows
-  the text without its signs, or as it is stored. `comment.edit` keeps the format, and what a
-  device writes is plain. Contract version 4 stays.
+  the text without its signs, or as it is stored. Discovery has `operations.personal.commentFormats`: `comment.create`,
+  `comment.reply` and `comment.edit` then take a `format`, as the browser's routes do. Without one (an app from before), a new
+  comment is plain and an edit keeps the format. Contract version 4 stays.
+- *Writing on the iPad* (C23.4): `CommentEditing` in `@nibloft/document-model/comment` is the comment while it is written, with the
+  keys of the web's editor. What is stored of it goes through `@nibloft/shared/comment-document` on both.
+- *Whom "@" offers* there: `GET /api/mobile/v1/personal/comments/people?pageId=`, to whoever may comment on the page, with the people
+  that the browser's list has for them.
 - *Both must look the same*: `packages/shared/test/fixtures/comment-looks.json` has comments, hostile ones among them, with what is
-  shown of each. The web's test and the iPad's (`commentFormat.test.tsx`, `looks.test.tsx`) draw all of them.
+  shown of each. The web's test and the iPad's (`commentFormat.test.tsx`, `looks.test.tsx`) draw all of them. `comment-typed.json` there has what
+  is typed and what is stored of it, for both editors.
 
 **Pictures, files and reactions of comments on devices** (C23.4). A comment comes with `files` and `reactions` when it has any,
 in both of the iPad's copies, by `listComments` like the comment itself.

@@ -101,7 +101,8 @@ extension DocumentInputView {
   /// Follows the word: tells JavaScript what it is now and where it stands, or that it is none any more.
   func refreshMention() {
     guard !composing else { return }
-    guard let current = mention, !current.key else { followKey(); return }
+    // A key in a comment becomes a link by itself.
+    guard let current = mention, !current.key else { if !comment { followKey() }; return }
     guard !readOnly, let word = word(from: current.word.from) else { endMention(); return }
     mention?.word = word.range
     report(word.range, query: String(word.text.dropFirst()))

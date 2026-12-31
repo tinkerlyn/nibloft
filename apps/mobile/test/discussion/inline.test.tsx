@@ -6,8 +6,9 @@ import { tIn } from "../../src/reuse/i18n";
 import { ShellContext } from "../../src/shell/context";
 import { CatalogPagesContext } from "../../src/document/linkedPages";
 import { nativeRoot, type Element } from "../database/native-tree";
+import type { Field } from "./field";
 
-const ui = vi.hoisted(() => ({ engine: undefined as unknown, passage: vi.fn(), focus: vi.fn(), scrollToIndex: vi.fn(), online: true, openURL: vi.fn(async () => undefined), preview: vi.fn(), files: undefined as unknown }));
+const ui = vi.hoisted(() => ({ engine: undefined as unknown, passage: vi.fn(), focus: vi.fn(), options: vi.fn(), scrollToIndex: vi.fn(), online: true, openURL: vi.fn(async () => undefined), preview: vi.fn(), files: undefined as unknown, model: undefined as unknown }));
 vi.mock("react", async () => {
   const { createRequire } = await import("node:module");
   return createRequire(new URL("../../../web/package.json", import.meta.url))("react");
@@ -16,10 +17,10 @@ vi.mock("react-native", async () => {
   const { native } = await import("../database/native-tree");
   const { Fragment, useImperativeHandle } = await import("react");
   const List = native("FlatList");
-  const Input = native("Input");
+  const Plain = native("View");
   return {
     AccessibilityInfo: { announceForAccessibility: vi.fn(), isReduceMotionEnabled: async () => true, addEventListener: () => ({ remove() {} }) },
-    ActionSheetIOS: {},
+    ActionSheetIOS: { showActionSheetWithOptions: ui.options },
     Alert: { alert: vi.fn() },
     Animated: { View: native("View"), Value: class {}, loop: () => ({ start() {}, stop() {} }), sequence: vi.fn(), timing: vi.fn() },
     FlatList: ({ ref, ListHeaderComponent, data, renderItem, keyExtractor }: any) => {
@@ -36,15 +37,15 @@ vi.mock("react-native", async () => {
     Image: native("Image"),
     Linking: { openURL: ui.openURL },
     ScrollView: native("ScrollView"),
-    Keyboard: { dismiss: vi.fn(), addListener: () => ({ remove() {} }) },
+    Keyboard: { metrics: () => undefined, addListener: () => ({ remove() {} }) },
     Pressable: native("Pressable"),
     StyleSheet: { create: (rules: unknown) => rules, hairlineWidth: 0.5 },
     Text: native("Text"),
-    TextInput: ({ ref, ...props }: { ref?: React.Ref<unknown> }) => {
-      useImperativeHandle(ref, () => ({ focus: ui.focus, blur: vi.fn() }));
-      return <Input {...props} />;
+    View: ({ ref, ...props }: { ref?: React.Ref<unknown> }) => {
+      useImperativeHandle(ref, () => ({ measureInWindow: (told: (...frame: number[]) => void) => told(20, 500, 300, 60) }));
+      return <Plain {...props} />;
     },
-    View: native("View"),
+    useColorScheme: () => "light",
     useWindowDimensions: () => ({ width: 1194, height: 834, fontScale: 1 }),
   };
 });
@@ -52,7 +53,6 @@ vi.mock("../../modules/shell", async () => {
   const { native } = await import("../database/native-tree");
   return {
     NativeDiscussionViewport: native("Viewport"),
-    NativeReplyKeys: native("Keys"),
     NativeShellSymbol: () => null,
     copyShellText: vi.fn(),
     shellTextScales: () => ({}),
@@ -61,6 +61,10 @@ vi.mock("../../modules/shell", async () => {
 vi.mock("../../modules/popover", async () => {
   const { native } = await import("../database/native-tree");
   return { NativeMenuButton: native("Menu"), NativePopoverAnchor: native("Popover") };
+});
+vi.mock("../../modules/document-input", async () => {
+  const { native } = await import("../database/native-tree");
+  return (await import("./field")).documentInput(native("Input"), ui.focus);
 });
 vi.mock("../../modules/nibloft-core", () => ({ nibloftCore: { previewDatabaseFile: ui.preview } }));
 vi.mock("../../src/discussion/native", () => ({ openCommentFiles: async () => ui.files }));
@@ -74,8 +78,9 @@ vi.mock("../../src/connection", () => {
   const person = { identity: { issuer: "https://example.test", instanceId: "a".repeat(32), userId: "ada" }, displayName: "Ada" };
   return { useConnectionSnapshot: () => ({ accounts: [{ ...person, state: ui.online ? "online" : "offline" }] }) };
 });
-vi.mock("../../src/sync/native", () => ({ openAccountSync: async () => ui.engine }));
+vi.mock("../../src/sync/native", () => ({ openAccountSync: async () => ui.engine, openAccountDatabaseModel: async () => ui.model }));
 vi.mock("../../src/discussion/useDiscussionRefresh", () => ({ useDiscussionRefresh: () => ({ loading: false, failed: false, offline: !ui.online }) }));
+vi.mock("../../src/ink/sync/uuid", () => ({ newUuid: () => crypto.randomUUID() }));
 vi.mock("../../src/document/passages", () => ({ showPassage: ui.passage }));
 
 const t = (key: Parameters<typeof tIn>[1], vars?: Parameters<typeof tIn>[2]) => tIn("en", key, vars);
@@ -100,7 +105,7 @@ afterEach(async () => {
   vi.clearAllMocks();
   ui.online = true;
 });
-async function mount({ canComment = true, online = true, inline = true, more = [] as object[], reactions = true, shell = undefined as unknown } = {}) {
+async function mount({ canComment = true, online = true, inline = true, more = [] as object[], reactions = true, formats = true, shell = undefined as unknown } = {}) {
   ui.online = online;
   const queue = vi.fn(async () => "id");
   ui.engine = {
@@ -114,6 +119,8 @@ async function mount({ canComment = true, online = true, inline = true, more = [
     subscribeDiscussion: () => () => {},
     subscribeStatus: () => () => {},
     supportsCommentWrites: () => true,
+    supportsCommentFormats: () => formats,
+    commentPeople: { load: async () => ({ revision: "r", users: [{ id: "ada", name: "Ada" }, { id: "luca", name: "Luca" }], groups: [] }) },
     supportsCommentReactions: () => reactions,
     supportsCommentFiles: () => true,
     queueDiscussion: queue,
@@ -132,10 +139,14 @@ async function mount({ canComment = true, online = true, inline = true, more = [
       </ShellContext.Provider>,
     );
     await vi.waitFor(() => act(async () => expect(all().some(({ text }) => text === "About roof")).toBe(true)));
+    // What writes comments is loaded now.
+    await act(async () => void (await import("../../src/discussion/writing")));
   };
   await show();
   const named = (label: string) => all().filter(({ props }) => props.accessibilityLabel === label && props.onPress);
-  return { all, named, onWriting, queue, show, hide: () => tree.render(null), press: (element: Element) => act(async () => element.props.onPress()), input: () => all().find(({ kind }) => kind === "Input") };
+  const input = () => all().find(({ kind }) => kind === "Input");
+  const field = () => input()!.props.field as Field;
+  return { all, named, onWriting, field, type: (text: string) => field().type(text), written: () => field().text, queue, show, hide: () => tree.render(null), press: (element: Element) => act(async () => element.props.onPress()), input };
 }
 
 it("is as long as its comments, without a list or a heading of its own, and offers nothing to write before it is asked for", async () => {
@@ -163,9 +174,151 @@ it.each([true, false])("writes an answer at its thread, and says while it is wri
   const order = f.all().flatMap(({ kind, text }) => (kind === "Input" ? ["input"] : kind === "Text" && text.startsWith("About") ? [text] : []));
   expect(order).toEqual(["About roof", "input", "About page"]);
   expect(f.onWriting.mock.calls).toEqual([[true]]);
-  await act(async () => f.input()!.props.onChangeText("On it"));
+  await act(async () => f.type("On it"));
   await f.press(f.named(t("comments.send"))[0]!);
   expect(f.queue).toHaveBeenCalledWith("item", "roof", expect.objectContaining({ id: "ada" }), expect.objectContaining({ body: "On it" }));
+});
+
+it("writes an answer with formatting: with the bar, and shown as formatting while it is written", async () => {
+  const f = await mount();
+  await f.press(f.named(t("mobileDiscussion.replyTo", { name: "Luca" }))[0]!);
+  // The bar is there once there is something to format.
+  expect(f.named(t("mobileDocumentInput.bold"))).toEqual([]);
+  await act(async () => f.field().tellSelection());
+  await f.press(f.named(t("mobileDocumentInput.bold"))[0]!);
+  expect(f.named(t("mobileDocumentInput.bold"))[0]!.props.accessibilityState.selected).toBe(true);
+  await act(async () => f.type("On it"));
+  expect(f.field().shown.blocks[0]!.runs.map(({ text, marks }) => [text, marks])).toEqual([..."On it"].map((letter) => [letter, [{ type: "bold" }]]));
+  await f.press(f.named(t("mobileDocumentInput.bold"))[0]!);
+  await f.press(f.named(t("command.bullets"))[0]!);
+  expect(f.written()).toEqual(["• On it"]);
+  // Return on the keyboard sends as the button does.
+  await act(async () => f.field().tell({ type: "submit" }));
+  expect(f.queue).toHaveBeenCalledExactlyOnceWith("item", "roof", expect.anything(), { type: "comment.reply", body: "- **On it**", format: "markdown" });
+  expect(f.written()).toEqual([""]);
+});
+
+it("leaves formatting out where the server takes none from an iPad", async () => {
+  const f = await mount({ formats: false });
+  await f.press(f.named(t("mobileDiscussion.startThread"))[0]!);
+  await act(async () => f.field().tellSelection());
+  expect(f.named(t("mobileDocumentInput.bold"))).toEqual([]);
+  await act(async () => f.type("**as typed**"));
+  await f.press(f.named(t("comments.send"))[0]!);
+  expect(f.queue).toHaveBeenCalledExactlyOnceWith("item", "", expect.anything(), { type: "comment.create", body: "**as typed**" });
+});
+
+const mine = (body: string, format?: string) => {
+  const [comment] = thread("mine").comments;
+  return thread("mine", { comments: [{ ...comment, body, format, authorId: "ada", authorName: "Ada", target: { fields: { body: {} } } }] });
+};
+async function change(f: Awaited<ReturnType<typeof mount>>) {
+  await f.press(f.all().find(({ props }) => String(props.accessibilityLabel).startsWith(t("mobileDiscussion.commentOptions", { comment: "" })) && props.onPress)!);
+  await act(async () => ui.options.mock.lastCall![1](0));
+}
+
+it("puts the caret in a field that had no view yet when it opened", async () => {
+  const f = await mount();
+  ui.focus.mockImplementationOnce(() => {
+    throw new Error("Unable to find the 'DocumentInputView' view");
+  });
+  await f.press(f.named(t("mobileDiscussion.startThread"))[0]!);
+  expect(ui.focus).toHaveBeenCalledOnce();
+  await act(async () => f.field().tell({ type: "height", offset: 40 }));
+  expect(ui.focus).toHaveBeenCalledTimes(2);
+  await act(async () => f.field().tell({ type: "height", offset: 60 }));
+  expect(ui.focus).toHaveBeenCalledTimes(2);
+});
+
+it("changes a comment with formatting as it looks, and a plain one stays plain", async () => {
+  const f = await mount({ more: [mine(`**Ask** <@luca> [@](/page/${PLANS})`, "markdown")] });
+  await change(f);
+  expect(ui.focus).toHaveBeenCalledOnce();
+  expect(f.written()).toEqual(["Ask @Luca Plans"]);
+  // Saved as it was, nothing is sent: it would be called "edited".
+  await f.press(f.named(t("common.save"))[0]!);
+  expect(f.queue).not.toHaveBeenCalled();
+  expect(f.named(t("common.save"))).toEqual([]);
+  await change(f);
+  await act(async () => f.type("!"));
+  await f.press(f.named(t("common.save"))[0]!);
+  const before = `**Ask** <@luca> [@](/page/${PLANS})`;
+  expect(f.queue).toHaveBeenCalledExactlyOnceWith("item", "mine", expect.anything(), {
+    type: "comment.edit", threadId: "mine", commentId: "mine-1", body: before + "!", format: "markdown", expectedBody: before,
+  });
+  await f.hide();
+
+  const plain = await mount({ more: [mine("2 * 3 * 4 <@luca>")] });
+  await change(plain);
+  expect(plain.written()).toEqual(["2 * 3 * 4 @Luca"]);
+  await act(async () => plain.type(" = 24"));
+  await plain.press(plain.named(t("common.save"))[0]!);
+  expect(plain.queue).toHaveBeenCalledExactlyOnceWith("item", "mine", expect.anything(), expect.objectContaining({ body: "2 * 3 * 4 <@luca> = 24", format: "plain" }));
+});
+
+it("keeps what is typed while a comment is being kept, and saves it over the one that was sent", async () => {
+  const f = await mount({ more: [mine("Tiles")] });
+  const held = () => {
+    let done!: () => void;
+    f.queue.mockImplementationOnce(() => new Promise((resolve) => (done = () => resolve("id"))));
+    return () => act(async () => done());
+  };
+  await f.press(f.named(t("mobileDiscussion.replyTo", { name: "Luca" }))[0]!);
+  await act(async () => f.type("On it"));
+  let done = held();
+  await f.press(f.named(t("comments.send"))[0]!);
+  await act(async () => f.type(", today"));
+  await done();
+  expect(f.written()).toEqual(["On it, today"]);
+  await f.press(f.named(t("comments.send"))[0]!);
+  expect(f.queue.mock.calls.map((call: unknown[]) => (call[3] as { body: string }).body)).toEqual(["On it", "On it, today"]);
+  expect(f.written()).toEqual([""]);
+
+  f.queue.mockClear();
+  await change(f);
+  await act(async () => f.type(" and"));
+  done = held();
+  await f.press(f.named(t("common.save"))[0]!);
+  await act(async () => f.type(" slates"));
+  await done();
+  expect(f.written()).toEqual(["Tiles and slates"]);
+  await f.press(f.named(t("common.save"))[0]!);
+  expect(f.queue.mock.calls.map((call: unknown[]) => call[3])).toEqual([
+    expect.objectContaining({ type: "comment.edit", body: "Tiles and", expectedBody: "Tiles" }),
+    // Over one's own change: over the older one it would be held as somebody else's.
+    expect.objectContaining({ type: "comment.edit", body: "Tiles and slates", expectedBody: "Tiles and" }),
+  ]);
+  expect(f.named(t("common.save"))).toEqual([]);
+});
+
+it.each([true, false])("has a half-written new comment there again when the comments are opened again (on the page: %s)", async (inline) => {
+  const f = await mount({ inline });
+  await f.press(f.named(t("mobileDiscussion.startThread"))[0]!);
+  await act(async () => f.type("Half"));
+  await f.hide();
+  await f.show();
+  expect(f.written()).toEqual(["Half"]);
+  await f.press(f.named(t("comments.send"))[0]!);
+  expect(f.queue).toHaveBeenCalledExactlyOnceWith("item", expect.any(String), expect.anything(), { type: "comment.create", body: "Half" });
+});
+
+it("offers people but for oneself, and pages, at an @, and says when an address is no good or a comment is too long", async () => {
+  const f = await mount();
+  await f.press(f.named(t("mobileDiscussion.startThread"))[0]!);
+  const mention = { id: 1, query: "", x: 10, top: 8, height: 20, bottom: 300 };
+  await act(async () => f.field().tell({ type: "mention", mention }));
+  const labels = () => f.all().flatMap(({ props }) => (props.onPress && props.accessibilityState && "selected" in props.accessibilityState && /, /.test(props.accessibilityLabel) ? [props.accessibilityLabel] : []));
+  await vi.waitFor(() => act(async () => expect(labels()).toEqual([`Luca, ${t("type.person")}`, `Plans, ${t("gallery.page")}`])));
+  await act(async () => f.field().tell({ type: "mention" }));
+  await act(async () => f.field().tell({ type: "refused", reason: "invalid-text" }));
+  expect(f.all().some(({ text }) => text === t("link.invalid"))).toBe(true);
+  const { caret } = f.field();
+  await act(async () => void f.field().ask({ type: "insert", at: caret.from, text: "a".repeat(9_999) }));
+  await act(async () => f.type("bb"));
+  await f.press(f.named(t("comments.send"))[0]!);
+  expect(f.all().some(({ text }) => text === t("mobileDiscussion.tooLong"))).toBe(true);
+  expect(f.queue).not.toHaveBeenCalled();
+  expect(f.written()[0]).toHaveLength(10_001);
 });
 
 it("shows the passage of a comment in the text, and has no such button for one on the whole page", async () => {
@@ -186,12 +339,12 @@ it("offers somebody who may only read nothing to write", async () => {
 it("has a half-written new comment open again when its tab is back", async () => {
   const f = await mount();
   await f.press(f.named(t("mobileDiscussion.startThread"))[0]!);
-  await act(async () => f.input()!.props.onChangeText("Half a"));
+  await act(async () => f.type("Half a"));
   await f.hide();
   expect(f.input()).toBeUndefined();
   ui.focus.mockClear();
   await f.show();
-  expect(f.input()!.props.value).toBe("Half a");
+  expect(f.written()).toEqual(["Half a"]);
   // It waits to be touched: no keyboard comes up unasked.
   expect(ui.focus).not.toHaveBeenCalled();
 });
@@ -202,15 +355,15 @@ it("beside the page goes to a comment that was asked for on the page, also to a 
   expect(shown()).toEqual(["About roof", "About page"]);
   await act(async () => askForThread("item", "page"));
   expect(ui.scrollToIndex).toHaveBeenLastCalledWith({ index: 1, viewPosition: 0 });
-  await act(async () => f.input()!.props.onChangeText("Half an answer"));
+  await act(async () => f.type("Half an answer"));
   await act(async () => askForThread("item", "done"));
   expect(shown()).toEqual(["About roof", "About page", "About done"]);
   expect(ui.scrollToIndex).toHaveBeenLastCalledWith({ index: 2, viewPosition: 0 });
-  expect(f.input()!.props.value).toBe("");
+  expect(f.written()).toEqual([""]);
   // The same one again, and what was written for it is there.
   await act(async () => askForThread("item", "page"));
   expect(ui.scrollToIndex).toHaveBeenCalledTimes(3);
-  expect(f.input()!.props.value).toBe("Half an answer");
+  expect(f.written()).toEqual(["Half an answer"]);
 });
 
 it("beside the page goes there when it is only opened by that", async () => {

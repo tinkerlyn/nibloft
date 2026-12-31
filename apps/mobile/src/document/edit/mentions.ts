@@ -75,7 +75,10 @@ export type MentionSources = {
   now: Date;
   locale?: Parameters<typeof formatMentionDate>[2];
   dateOrder?: DateOrder;
+  /** For a comment: people but for the writer, pages and rows, as `commentMentionItems` on the web. "people": these alone. */
+  comment?: CommentMentions;
 };
+export type CommentMentions = "all" | "people";
 
 /** The web's numbers of people, groups and pages, with something typed after the "@" and without. */
 const LIMITS = { typed: { people: 5, groups: 3 }, empty: { people: 3, groups: 2 }, pages: 12 };
@@ -92,13 +95,13 @@ export function rowChoices(rows: readonly MentionRow[] | undefined, pageId: stri
 }
 
 /** What to offer for the text after "@", in the web's order: a date that was typed first, today's date last. */
-export function mentionChoices(query: string, { directory, pages, rows, pageId, userId, untitled, now, locale, dateOrder }: MentionSources): MentionChoice[] {
+export function mentionChoices(query: string, { directory, pages, rows, pageId, userId, untitled, now, locale, dateOrder, comment }: MentionSources): MentionChoice[] {
   const wanted = fold(query);
   const typed = !!query.trim();
   const limits = typed ? LIMITS.typed : LIMITS.empty;
   const matching = <T extends { name: string }>(entries: readonly T[] | undefined, limit: number) =>
     (entries ?? []).filter(({ name }) => fold(name).includes(wanted)).slice(0, limit);
-  const people = matching(directory?.users, limits.people).map((person): MentionChoice => ({
+  const people = matching(comment ? directory?.users.filter(({ id }) => id !== userId) : directory?.users, limits.people).map((person): MentionChoice => ({
     key: `person:${person.id}`,
     kind: "person",
     title: person.name,
@@ -110,6 +113,7 @@ export function mentionChoices(query: string, { directory, pages, rows, pageId, 
     title: group.name,
     node: (newId) => groupMention(newId(), group, userId),
   }));
+  if (comment === "people") return people;
   const found: MentionChoice[] = [];
   for (const [id, page] of pages ?? []) {
     if (found.length === LIMITS.pages) break;
@@ -117,6 +121,7 @@ export function mentionChoices(query: string, { directory, pages, rows, pageId, 
     if (id === pageId || page.kind === "row" || !fold(title).includes(wanted)) continue;
     found.push({ key: `page:${id}`, kind: "page", title, pageId: id, node: () => pageLink(id) });
   }
+  if (comment) return [...people, ...found, ...(typed ? rowChoices(rows, pageId, untitled) : [])];
   const dates = (text: string): MentionChoice[] => {
     const date = parseNaturalDate(text, now, dateOrder ?? currentDateOrder());
     if (!date) return [];

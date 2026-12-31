@@ -1,25 +1,23 @@
-import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from "react";
+import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AccessibilityInfo,
   ActionSheetIOS,
   Alert,
   Animated,
   FlatList,
-  Keyboard,
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
   useWindowDimensions,
 } from "react-native";
-import { NativeDiscussionViewport, NativeReplyKeys, NativeShellSymbol, copyShellText } from "../../modules/shell";
+import { NativeDiscussionViewport, copyShellText } from "../../modules/shell";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { useConnectionSnapshot } from "../connection";
 import { accountKey, type AccountIdentity } from "../connection/types";
 import { InspectorHeader, InspectorMessage } from "../design/InspectorSection";
 import { PageAction } from "../design/PageAction";
-import { colors, hitTarget, layout, motion, radius, space, syncStatus, typeScale, typography } from "../design/tokens";
+import { colors, hitTarget, motion, radius, space, syncStatus, typeScale, typography } from "../design/tokens";
 import { commentCanRetry, commentLabel, commentRefusal, reactionText } from "../sidebar/notSent";
 import type { SyncEngine } from "../sync/engine";
 import { openAccountSync } from "../sync/native";
@@ -31,15 +29,14 @@ import {
   shownParts,
   commentTime,
   knownReactions,
-  editDraftBody,
   projectDiscussion,
   queueDiscussion,
-  seedEditDraft,
   type DiscussionThread,
-  type EditDraft,
   type HeldComment,
   type Reply,
 } from "./model";
+import type { MentionAccount } from "../document/edit/MentionList";
+import type { MentionPages } from "../document/edit/mentions";
 import { CatalogPagesContext, useLinkedPages, useOpenLinked } from "../document/linkedPages";
 import { pageLinkLabel } from "../document/read/model";
 import { ShellContext } from "../shell/context";
@@ -49,7 +46,9 @@ import { CommentFilesContext, useCommentFiles } from "./CommentFiles";
 import { FilesUnder, FormattedComment, type CommentLinks } from "./FormattedComment";
 import { AddReaction, Reactions, type GiveSign } from "./Reactions";
 import { Caption, useDiscussionType } from "./text";
+import type { CommentText } from "../reuse/comments";
 import { useDiscussionRefresh } from "./useDiscussionRefresh";
+import type { CommentDrafts, CommentFieldHandle } from "./writing";
 
 export type DiscussionPanelProps = {
   account: AccountIdentity;
@@ -63,8 +62,28 @@ export type DiscussionPanelProps = {
   onWriting?: (writing: boolean) => void;
 };
 
-type Drafts = Map<string, { text: string; expectedBody?: never; mentions?: never } | EditDraft>;
-const savedDrafts = new WeakMap<SyncEngine, Map<string, Drafts>>();
+const savedDrafts = new WeakMap<SyncEngine, Map<string, CommentDrafts>>();
+
+/** What writes comments, loaded once a discussion is open that this person may write in. */
+type Writing = typeof import("./writing");
+let loaded: Writing | undefined;
+function useWriting(wanted: boolean) {
+  const [writing, setWriting] = useState(loaded);
+  useEffect(() => {
+    if (!wanted || writing) return;
+    let current = true;
+    void import("./writing").then((module) => {
+      loaded = module;
+      if (current) setWriting(module);
+    });
+    return () => {
+      current = false;
+    };
+  }, [wanted, writing]);
+  return writing;
+}
+/** The web's most height of the field (`max-h-80`). */
+const LONGEST_FIELD = 320;
 const plannedRetries = new Set(["queue_remaining", "receipt_deferred", "snapshot_only"]);
 
 export function DiscussionPanel(props: DiscussionPanelProps) {
@@ -82,7 +101,6 @@ function ConnectedDiscussion({ account, pageId, inline = false, onWriting }: Dis
   const [cache, setCache] = useState<DiscussionCache>();
   const [network, setNetwork] = useState<"offline" | "failed" | "normal">("normal");
   const [loadError, setLoadError] = useState(false);
-  const localDrafts = useRef<Drafts>(new Map());
   const identity = useRef(account);
 
   const asked = useAskedThread(pageId);
@@ -148,13 +166,17 @@ function ConnectedDiscussion({ account, pageId, inline = false, onWriting }: Dis
   const refresh = useDiscussionRefresh(engine, key, pageId, cache?.access, !unavailable && person?.state === "online" && network !== "offline");
   const offline = person?.state === "offline" || network === "offline" || refresh.offline;
   const localOnly = person?.state === "upgrade_required" ? "upgrade_required" : offline ? "offline" : undefined;
-  let drafts = localDrafts.current;
+  const writing = useWriting(!!cache?.canComment);
+  const mentions = useMemo(() => engine && writing?.mentionAccount(engine, identity.current), [engine, writing]);
+  let drafts: CommentDrafts | undefined;
   if (engine) {
-    const byPage = savedDrafts.get(engine) ?? new Map<string, Drafts>();
+    const byPage = savedDrafts.get(engine) ?? new Map<string, CommentDrafts>();
     if (!savedDrafts.has(engine)) savedDrafts.set(engine, byPage);
-    drafts = byPage.get(pageId) ?? new Map();
-    if (!byPage.has(pageId)) byPage.set(pageId, drafts);
     if (unavailable) byPage.clear();
+    else if (writing && mentions) {
+      drafts = byPage.get(pageId);
+      if (!drafts) byPage.set(pageId, (drafts = new writing.CommentDrafts({ issuer: account.issuer, pageId, formatting: engine.supportsCommentFormats, pageOfKey: (key) => writing.pageOfKey(engine, identity.current, key) })));
+    }
   }
 
   const withFiles = !!cache?.threads.some(({ comments }) => comments.some(({ files }) => files?.length)) && engine?.supportsCommentFiles() === true;
@@ -178,6 +200,9 @@ function ConnectedDiscussion({ account, pageId, inline = false, onWriting }: Dis
         failed={!localOnly && (loadError || unavailable || refresh.failed || network === "failed")}
         loading={refresh.loading}
         drafts={drafts}
+        Field={writing?.CommentField}
+        mentions={mentions}
+        pageId={pageId}
         onRefresh={loadError && !unavailable ? () => retryOpen((attempt) => attempt + 1) : refresh.onRefresh}
         commentWrites={!unavailable && engine?.supportsCommentWrites() === true}
         reactions={!unavailable && engine?.supportsCommentReactions() === true}
@@ -483,7 +508,11 @@ type ContentProps = Pick<DiscussionPanelProps, "inline" | "onWriting"> & {
   authorName?: string;
   localOnly?: "offline" | "upgrade_required";
   failed: boolean;
-  drafts: Drafts;
+  /** Undefined until what writes comments is loaded. */
+  drafts?: CommentDrafts;
+  Field?: Writing["CommentField"];
+  mentions?: MentionAccount;
+  pageId: string;
   loading: boolean;
   onRefresh?: () => void;
   commentWrites: boolean;
@@ -508,6 +537,9 @@ function DiscussionContent({
   failed,
   loading,
   drafts,
+  Field,
+  mentions,
+  pageId,
   commentWrites,
   reactions,
   onRefresh,
@@ -515,20 +547,18 @@ function DiscussionContent({
   onRetry,
   onDiscard,
 }: ContentProps) {
-  const { scheme, t } = useAccountPresentation();
+  const { scheme, t, locale, dateOrder } = useAccountPresentation();
+  const pages = useContext(CatalogPagesContext) as MentionPages | undefined;
   const linkLabel = useMemo<LinkLabel>(() => (id) => pageLinkLabel({ pageId: id, title: "" }, links.title, t, links.item), [links, t]);
   const refreshTitle = t(
     loading ? "mobileDiscussion.loading" : failed ? "mobileDiscussion.retry" : "mobileTracker.refresh",
   );
   const [compose, setCompose] = useState<{ type: "comment.create" } | { type: "comment.edit"; threadId: string; commentId: string }>();
   const [selectedId, select] = useState<string | null>();
-  const [draftVersion, setDraftVersion] = useState(0);
   const [resolved, showResolved] = useState(false);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
-  const input = useRef<ComponentRef<typeof TextInput>>(null);
-  const caret = useRef<{ start: number; end: number } | undefined>(undefined);
-  const [nextCaret, setNextCaret] = useState<{ start: number; end: number }>();
+  const input = useRef<CommentFieldHandle>(null);
   const focusReply = useRef(false);
   const [error, setError] = useState(false);
   const [panelHeight, setPanelHeight] = useState(0);
@@ -547,27 +577,33 @@ function DiscussionContent({
   const visible = threads.filter(({ resolvedAt }) => !resolvedAt || resolved);
   const selected =
     selectedId === undefined
-      ? (visible.find(({ id, target, localCreate }) => (target || localCreate) && drafts.has(id)) ??
+      ? (visible.find(({ id, target, localCreate }) => (target || localCreate) && drafts?.has(id)) ??
         // On the page itself nothing is offered to be written before it is asked for.
         (inline ? undefined : visible.find(({ target, localCreate }) => target || localCreate)))
       : threads.find(({ id, target, localCreate }) => id === selectedId && (target || localCreate));
   const resolvedCount = threads.length - threads.filter(({ resolvedAt }) => !resolvedAt).length;
   const draftKey = compose && commentWrites ? (compose.type === "comment.create" ? "comment.create" : "comment.edit:" + compose.commentId) : selected?.id;
-  const record = draftKey ? drafts.get(draftKey) : undefined;
-  const draft = record?.text ?? "";
   const replyTo = t("mobileDiscussion.replyTo", { name: selected?.comments[0]?.authorName || t("mobileDiscussion.someone") });
   const composerLabel = compose?.type === "comment.create" ? t("comments.pagePlaceholder") : compose ? t("comments.edit") : replyTo;
   // Reserve two touch targets for the list even in a short AX window. Multiline drafts
   // scroll inside the native field. Its full label remains available to VoiceOver.
-  const inputMax = Math.max(hitTarget.min * 2, inputStyle.lineHeight + space[4]);
-  const showCaption = inline || panelHeight >= 2 * hitTarget.min + inputMax + captionStyle.lineHeight + space[4];
+  const inputMin = Math.max(hitTarget.min * 2, inputStyle.lineHeight + space[4]);
+  const showCaption = inline || panelHeight >= 2 * hitTarget.min + inputMin + captionStyle.lineHeight + space[4];
+  // Then the bar, and what is left lets a longer comment show more of itself.
+  const spare = panelHeight - (3 * hitTarget.min + captionStyle.lineHeight + space[4] + space[2]);
+  const roomForBar = inline || spare >= inputMin;
+  const inputMax = inline ? LONGEST_FIELD : Math.max(inputMin, Math.min(LONGEST_FIELD, spare * 0.6));
   const sendLabel = t(compose?.type === "comment.edit" ? "common.save" : "comments.send");
-  const disabled = busy || !draft.trim();
   const divider = { borderColor: colors.separator[scheme] };
   const rows = [...visible.map((thread) => ({ thread })), ...held.map((item) => ({ item }))];
   const list = useRef<FlatList<(typeof rows)[number]>>(null);
 
   const writing = !!draftKey && !!cache?.canComment && (!compose || commentWrites);
+  drafts?.name({ t, locale, dateOrder, title: links.title, item: links.item });
+  const record = writing && draftKey ? drafts?.open(draftKey) : undefined;
+  const draft = record?.draft;
+  // The title of an item that was just named, or another language.
+  useEffect(() => draft?.relabel(), [draft, links, t]);
   useEffect(() => {
     if (!writing) return;
     onWriting?.(true);
@@ -592,26 +628,17 @@ function DiscussionContent({
     list.current?.scrollToIndex({ index: place, viewPosition: 0 });
   }, [place]);
 
-  // A half-written new comment is there again with its tab, as an answer is.
+  // A half-written new comment is there again with its tab or the inspector, as an answer is.
   useEffect(() => {
-    if (inline && drafts.has("comment.create")) setCompose((current) => current ?? { type: "comment.create" });
-  }, [inline, drafts]);
+    if (drafts?.has("comment.create")) setCompose((current) => current ?? { type: "comment.create" });
+  }, [drafts]);
 
   useEffect(() => {
-    caret.current = undefined;
-    setNextCaret(undefined);
-    if (focusReply.current && draftKey) {
+    if (focusReply.current && draft && input.current) {
       focusReply.current = false;
-      input.current?.focus();
+      input.current.focus();
     }
-  }, [draftKey]);
-
-  function updateDraft(id: string, text?: string) {
-    const previous = drafts.get(id);
-    if (text !== undefined && (text || previous?.expectedBody !== undefined)) drafts.set(id, { ...previous, text });
-    else drafts.delete(id);
-    setDraftVersion((version) => version + 1);
-  }
+  }, [draft, Field]);
 
   async function act(run: () => Promise<void>) {
     if (busyRef.current) return;
@@ -631,33 +658,34 @@ function DiscussionContent({
   }
 
   function cancel() {
-    Keyboard.dismiss();
+    input.current?.leave();
     if (compose) setCompose(undefined);
     else select(null);
   }
 
-  function send() {
-    if (!draftKey || !draft.trim()) return;
-    let action: DiscussionAction = { type: compose?.type === "comment.create" ? "comment.create" : "comment.reply", body: draft };
-    if (compose?.type === "comment.edit") {
-      if (record?.expectedBody === undefined) return;
-      action = { ...compose, body: editDraftBody(record), expectedBody: record.expectedBody };
-    }
+  function send(prepare: () => Promise<CommentText | undefined>) {
+    if (!draftKey || !record) return;
     void act(async () => {
-      const result = await onWrite(compose?.type === "comment.edit" ? compose.threadId : (selected?.id ?? ""), action);
-      if (drafts.get(draftKey) === record) updateDraft(draftKey);
+      const comment = await prepare();
+      if (!comment) return;
+      const { version } = record.draft;
+      // The format goes along where it says something: a plain comment is as it always was.
+      const text = { body: comment.body, ...((comment.format === "markdown" || compose?.type === "comment.edit") && { format: comment.format }) };
+      const { expectedBody } = record;
+      let action: DiscussionAction = { type: compose?.type === "comment.create" ? "comment.create" : "comment.reply", ...text };
+      if (compose?.type === "comment.edit") {
+        if (expectedBody === undefined) return;
+        action = { ...compose, ...text, expectedBody };
+      }
+      // Saved as it was, it isn't "edited".
+      const same = compose?.type === "comment.edit" && !record.draft.changed;
+      const result = same ? "" : await onWrite(compose?.type === "comment.edit" ? compose.threadId : (selected?.id ?? ""), action);
+      // Then the field stays open, with what was typed while the comment was being kept.
+      if (drafts?.sent(draftKey, record, version, comment.body)) return;
+      input.current?.leave();
       if (compose) setCompose(undefined);
       if (action.type === "comment.create") select(result);
-      Keyboard.dismiss();
     });
-  }
-
-  function newline() {
-    if (!draftKey) return;
-    const { start, end } = caret.current ?? { start: draft.length, end: draft.length };
-    if (draft.length - (end - start) >= 10_000) return;
-    setNextCaret({ start: start + 1, end: start + 1 });
-    updateDraft(draftKey, draft.slice(0, start) + "\n" + draft.slice(end));
   }
 
   function options(threadId: string, comment: Reply) {
@@ -671,9 +699,7 @@ function DiscussionContent({
       },
       (index) => {
         if (index === 0) {
-          const key = "comment.edit:" + comment.id;
-          const previous = drafts.get(key);
-          drafts.set(key, seedEditDraft(previous?.expectedBody !== undefined ? previous : undefined, comment.body, names));
+          drafts?.edit("comment.edit:" + comment.id, { body: comment.body, format: comment.format ?? "plain" }, names, comment.files);
           focusReply.current = true;
           setCompose({ type: "comment.edit", threadId, commentId: comment.id });
         } else if (index === 1) {
@@ -685,7 +711,7 @@ function DiscussionContent({
               onPress: () =>
                 void act(async () => {
                   await onWrite(threadId, { type: "comment.delete", commentId: comment.id });
-                  updateDraft("comment.edit:" + comment.id);
+                  drafts?.delete("comment.edit:" + comment.id);
                   setCompose((current) => (current?.type === "comment.edit" && current.commentId === comment.id ? undefined : current));
                 }),
             },
@@ -784,7 +810,8 @@ function DiscussionContent({
     const current = cache?.threads.find(({ id }) => id === item.threadId);
     const own = current?.comments.find((comment) => comment.id === command.payload.id && canChangeComment(comment, authorId));
     const currentBody = item.currentBody ?? own?.body;
-    const shown = (body: string) => shownParts({ body, format: own?.format }, names, linkLabel);
+    const format = "format" in command.payload ? command.payload.format : undefined;
+    const shown = (body: string, format = own?.format) => shownParts({ body, format }, names, linkLabel);
     const canRetry =
       cache?.canComment && commentCanRetry(reason, command.type) && (write ? commentWrites && (command.type === "comment.create" || !!own) : !!current);
     const unconfirmed = reason === "delivery_unconfirmed_after_reset" || reason === "delivery_unconfirmed_after_expiry";
@@ -794,7 +821,7 @@ function DiscussionContent({
         {(write || reaction) && <Caption>{t(commentLabel(command))}</Caption>}
         {reaction && <Caption strong>{reactionText(reaction.sign, t)}</Caption>}
         {reason && <Caption>{t(commentRefusal(reason, command.type))}</Caption>}
-        {body && <Body parts={shown(body)} />}
+        {body && <Body parts={shown(body, format)} />}
         {command.type === "comment.edit" && currentBody !== undefined && currentBody !== body && (
           <View style={{ gap: space[1] }}>
             <Caption>{t("mobileDiscussion.serverText")}</Caption>
@@ -861,88 +888,34 @@ function DiscussionContent({
       </View>
     );
   };
-  const composer = writing && (
+  const composer = draft && Field && mentions && (
     <View style={[styles.composer, divider]}>
       {showCaption && (
         <Text numberOfLines={1} allowFontScaling={false} style={[captionStyle, { color: colors.labelSecondary[scheme], paddingHorizontal: space[2] }]}>
           {composerLabel}
         </Text>
       )}
-      <View style={styles.composeRow}>
-        <PageAction scheme={scheme} label={t("common.cancel")} symbol="xmark" onPress={cancel} />
-        <NativeReplyKeys
-          style={styles.flex}
-          onReplyKey={({ nativeEvent }) => {
-            if (nativeEvent.key === "send") send();
-            else if (nativeEvent.key === "newline") newline();
-            else cancel();
-          }}
-        >
-          <TextInput
-            key={draftKey}
-            ref={input}
-            multiline
-            returnKeyType="send"
-            submitBehavior="submit"
-            onSubmitEditing={send}
-            maxLength={10_000}
-            allowFontScaling={false}
-            accessibilityLabel={composerLabel}
-            placeholder={
-              !showCaption && !compose
-                ? replyTo
-                : t(
-                    compose?.type === "comment.edit"
-                      ? "mobileDiscussion.editPlaceholder"
-                      : compose
-                        ? "comments.pagePlaceholder"
-                        : "comments.replyPlaceholder",
-                  )
-            }
-            placeholderTextColor={colors.labelSecondary[scheme]}
-            value={draft}
-            selection={nextCaret}
-            onSelectionChange={({ nativeEvent }) => {
-              caret.current = nativeEvent.selection;
-              if (nextCaret?.start === nativeEvent.selection.start && nextCaret.end === nativeEvent.selection.end) setNextCaret(undefined);
-            }}
-            onChangeText={(text) => {
-              setNextCaret(undefined);
-              updateDraft(draftKey, text);
-            }}
-            style={[
-              inputStyle,
-              {
-                minHeight: hitTarget.min,
-                maxHeight: inputMax,
-                borderWidth: 1,
-                borderRadius: radius.row,
-                backgroundColor: colors.background[scheme],
-                color: colors.labelPrimary[scheme],
-                ...divider,
-                paddingHorizontal: space[3],
-                paddingVertical: space[2],
-              },
-            ]}
-          />
-        </NativeReplyKeys>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={sendLabel}
-          accessibilityShowsLargeContentViewer
-          accessibilityLargeContentTitle={sendLabel}
-          accessibilityState={{ disabled }}
-          disabled={disabled}
-          onPress={disabled ? undefined : send}
-          style={({ pressed }) => [styles.submit, pressed && { backgroundColor: colors.fillPressed[scheme] }]}
-        >
-          <NativeShellSymbol
-            name={compose?.type === "comment.edit" ? "checkmark.circle.fill" : "arrow.up.circle.fill"}
-            color={(disabled ? colors.labelTertiary : colors.tint)[scheme]}
-            style={styles.sendIcon}
-          />
-        </Pressable>
-      </View>
+      <Field
+        key={draftKey + ":" + drafts!.number(draft)}
+        ref={input}
+        draft={draft}
+        label={composerLabel}
+        placeholder={
+          !showCaption && !compose
+            ? replyTo
+            : t(compose?.type === "comment.edit" ? "mobileDiscussion.editPlaceholder" : compose ? "comments.pagePlaceholder" : "comments.replyPlaceholder")
+        }
+        sendLabel={sendLabel}
+        editing={compose?.type === "comment.edit"}
+        busy={busy}
+        maxHeight={inputMax}
+        roomForBar={roomForBar}
+        pageId={pageId}
+        account={mentions}
+        pages={pages}
+        onSend={send}
+        onCancel={cancel}
+      />
     </View>
   );
   if (inline) {
@@ -971,7 +944,6 @@ function DiscussionContent({
           ref={list}
           style={styles.flex}
           data={rows}
-          extraData={draftVersion}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={styles.list}
           keyExtractor={(row) => ("thread" in row ? "thread:" + row.thread.id : "held:" + row.item.id)}
@@ -997,8 +969,6 @@ const styles = StyleSheet.create({
   banner: { minHeight: hitTarget.min, padding: space[2], gap: space[1], borderRadius: radius.row },
   avatar: { width: 28, height: 28, borderRadius: 14, alignItems: "center", justifyContent: "center" },
   threadActions: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", borderTopWidth: StyleSheet.hairlineWidth, paddingTop: space[1] },
-  composer: { paddingVertical: space[1], gap: space[1], borderTopWidth: StyleSheet.hairlineWidth },
-  composeRow: { flexDirection: "row", alignItems: "center" },
-  submit: { minHeight: hitTarget.min, minWidth: hitTarget.min, alignItems: "center", justifyContent: "center", borderRadius: radius.row },
-  sendIcon: { width: layout.toolbar.iconSize + space[1], height: layout.toolbar.iconSize + space[1] },
+  // The "@" list of the field goes over what is around it.
+  composer: { paddingVertical: space[1], gap: space[1], borderTopWidth: StyleSheet.hairlineWidth, zIndex: 1 },
 });

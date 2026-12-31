@@ -53,6 +53,9 @@ export const mobileTaskAssigneeDirectorySchema = z.object({
   groups: z.array(assigneeEntry),
 });
 export type MobileTaskAssigneeDirectory = z.infer<typeof mobileTaskAssigneeDirectorySchema>;
+/** The people "@" offers in a comment on a page. */
+export const mobileCommentPeopleQuery = mobileTaskAssigneeDirectoryQuery;
+export const mobileCommentPeopleSchema = mobileTaskAssigneeDirectorySchema.omit({ groups: true });
 
 export const mobilePersonalCommentHeads = z.strictObject({
   incarnation,

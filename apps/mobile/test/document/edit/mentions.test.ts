@@ -52,6 +52,16 @@ describe("what is offered", () => {
     expect(offered("nobody at all")).toEqual([]);
   });
 
+  it("in a comment, what the web's comments offer: people but oneself, pages and rows, and neither groups nor dates", () => {
+    const comment = { comment: "all" as const, userId: "u0" };
+    expect(offered("", comment)).toEqual(["person: Åsa Beck", "person: Bo Stone", "person: Cara Hill", "page: Plans", "page: Untitled", "page: Annual list"]);
+    const rows = [{ id: "r1", databaseId: "db", icon: null, pageType: "document" as const, title: "Annual report", database: "Work", item: { key: "WEB-12" } }];
+    expect(offered("ann", { ...comment, rows })).toEqual(["person: Hanna Lake", "page: Annual list", "row: Annual report"]);
+    expect(offered("tomorrow", comment)).toEqual([]);
+    // Where a comment can only be text.
+    expect(offered("ann", { ...comment, comment: "people", rows })).toEqual(["person: Hanna Lake"]);
+  });
+
   it("the database rows that were found, after the pages, each with its key and database, and never the page itself", () => {
     const item = { databaseId: "db", icon: null, pageType: "document" as const };
     const rows = [

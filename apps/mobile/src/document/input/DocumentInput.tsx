@@ -122,21 +122,25 @@ interface Props {
   readOnly?: boolean;
   /** Where to scroll once the content is laid out. */
   initialScrollOffset?: number;
+  /** The field of a comment: smaller, sent with Return, with the formatting that a comment has. Its name and what an empty one says. */
+  comment?: { label: string; placeholder: string };
 }
 
-export function DocumentInput({ ref, initial, onEvent, style, readOnly = false, initialScrollOffset = 0 }: Props) {
+export function DocumentInput({ ref, initial, onEvent, style, readOnly = false, initialScrollOffset = 0, comment }: Props) {
   const view = useRef<NativeDocumentInputHandle>(null);
   const [snapshot] = useState(() => JSON.stringify(initial));
-  const [labels] = useState(() => JSON.stringify(inputLabels()));
+  const [texts] = useState(inputLabels);
+  const labels = JSON.stringify(comment ? { ...texts, body: comment.label, placeholder: comment.placeholder } : texts);
+  const small = !!comment;
   const theme = useColorScheme() === "dark" ? "dark" : "light";
   const appearance = useMemo(
     () =>
       JSON.stringify({
-        body: typography.contentBody,
+        body: small ? typography.cardBody : typography.contentBody,
         heading1: typography.heading1,
         heading2: typography.heading2,
         heading3: typography.heading3,
-        code: typography.contentCode,
+        code: small ? { ...typography.contentCode, size: 13, lineHeight: 20 } : typography.contentCode,
         caption: typography.cardMeta,
         label: colors.labelPrimary[theme],
         secondary: colors.labelSecondary[theme],
@@ -154,7 +158,7 @@ export function DocumentInput({ ref, initial, onEvent, style, readOnly = false, 
         cardPadding: space[3],
         indent: layout.sidebarRow.indent,
         // The read view's quote: a 4 pt bar and 16 pt of padding.
-        quoteIndent: 4 + space[4],
+        quoteIndent: 4 + space[small ? 2 : 4],
         // The read view's callout: its corners, its padding, and the emoji in a column of its own.
         calloutRadius: radius.popover,
         calloutPadding: space[4],
@@ -165,16 +169,16 @@ export function DocumentInput({ ref, initial, onEvent, style, readOnly = false, 
         toggleArrow: 10,
         toggleArrowColor: colors.labelTertiary[theme],
         // The read view's code block, whose corners are a callout's.
-        codePadding: space[4],
+        codePadding: space[small ? 2 : 4],
         codeLanguageTop: space[2],
         codeTop: space[1],
         // The read view's, so a page does not jump when it changes between reading and editing.
-        spaceAbove: { heading1: headingGap[1], heading2: headingGap[2], heading3: headingGap[3], item: itemSpace, block: blockSpace },
+        spaceAbove: { heading1: headingGap[1], heading2: headingGap[2], heading3: headingGap[3], item: itemSpace, block: small ? 0 : blockSpace },
         palette: Object.fromEntries(Object.entries(blockColor).map(([name, pair]) => [name, { text: pair.text[theme], background: pair.background[theme] }])),
         // The status of a linked item.
         options: Object.fromEntries(Object.entries(optionChip).map(([name, { label, fill }]) => [name, { text: label[theme], background: fill[theme] }])),
       }),
-    [theme],
+    [theme, small],
   );
 
   useImperativeHandle(
@@ -216,6 +220,7 @@ export function DocumentInput({ ref, initial, onEvent, style, readOnly = false, 
       appearance={appearance}
       labels={labels}
       readOnly={readOnly}
+      comment={small}
       initialScrollOffset={initialScrollOffset}
       style={style}
       onInputEvent={({ nativeEvent }) => onEvent(JSON.parse(nativeEvent.json) as InputEvent)}

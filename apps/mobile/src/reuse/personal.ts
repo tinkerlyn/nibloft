@@ -1,6 +1,7 @@
 export {
   MOBILE_PERSONAL_FRAME_MAX,
   commentBodyInput,
+  type CommentFormat,
   isCommentPicture,
   commentPlainText,
   commentMentions,
@@ -11,6 +12,7 @@ export {
   mobilePersonalCommentHeadsResult,
   mobilePersonalCommentPageResult,
   mobilePersonalPageSchema,
+  mobileCommentPeopleSchema,
   mobileTaskAssigneeDirectorySchema,
   mobileTimerPreferences,
   COMMENT_REACTIONS,

@@ -1211,7 +1211,8 @@ export class DocumentController {
   }
 
   /** What `setBlockType` and the like do for one line, for the lines of several blocks: an undo step of its own. */
-  private formatBlocks(range: Selection, format: BlockFormat): Outcome {
+  private formatBlocks(range: Selection, format: BlockFormat | "codeBlock"): Outcome {
+    if (format === "codeBlock") return refused("unsupported");
     const closed = this.adapter.closedToggles;
     const outcome = this.tried((runner) => runner.apply({ type: "formatBlocks", range, closed, ...modelFormat(format) }));
     // The page would not grow; the lines are too many for one edit.

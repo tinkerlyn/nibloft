@@ -6,6 +6,10 @@ client can project a snapshot and submit edits using UTF-16 offsets. The runtime
 uses Yjs 13.6.33, ProseMirror through TipTap PM 3.35.1, and the same lib0 version as
 y-tiptap 3.3.1. The stock binding runs only in the tests.
 
+`@nibloft/document-model/comment` is something else: a comment while it is written, for a native client. One person writes
+it, so there is no Yjs in it, only a ProseMirror state with the nodes and marks that a comment can have, and the keys of the
+web's comment editor. See [its source](src/comment.ts).
+
 ## Stock binding reproduction
 
 The lossless-open assertion in `test/stock-binding.test.ts` fails against the

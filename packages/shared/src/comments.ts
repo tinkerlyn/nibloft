@@ -117,8 +117,8 @@ export const createThreadInput = z
     quote: z.string().max(1000).default(""),
   })
   .refine(saysSomething, { path: ["body"] });
-/** As the iPad sends it: what it writes is plain, and what it changes keeps its format. */
-export const commentBodyInput = z.object({ body });
+/** As the iPad sends it. Without `format`, which older ones don't know, what it writes is plain and what it changes keeps its format. */
+export const commentBodyInput = z.object({ body, format: format.optional() });
 export const replyInput = z.object({ body: words, format: format.default("plain"), files: files.default([]) }).refine(saysSomething, { path: ["body"] });
 /** Without `format`, the comment keeps the one it has, and without `files` those it has. */
 export const editCommentInput = z.object({ body: words, format: format.optional(), files: files.optional() }).refine(saysSomething, { path: ["body"] });

@@ -879,4 +879,34 @@ do {
   check(paste(InputQueue.insertLimit, nil).isEmpty && paste(InputQueue.insertLimit + 1, nil) == [.tooLarge], "text alone has a lower one")
 }
 
+do { // A comment: its formatting is one edit over the lines selected, and a link needs no selection.
+  func edits(_ selected: InputSelection, _ action: InputAction, comment: Bool = true) -> [InputEdit] {
+    var screen = InputScreen(five)
+    screen.requests.comment = comment
+    screen.select(selected)
+    screen.submit(action)
+    check(screen.refusals.isEmpty == comment, "\(action) in a comment: \(screen.refusals)")
+    return screen.sent.flatMap(\.edits).map(\.edit)
+  }
+  for selected in [three, InputSelection(at("c", 3))] {
+    let edit = edits(selected, .format("ordered")).first
+    check(edit?.type == .formatBlocks && edit?.range == selected && edit?.format == "ordered", "a list of the lines selected, or of the one with the caret")
+  }
+  let caret = InputSelection(at("c", 3))
+  let link = edits(caret, .link("https://example.com")).first
+  check(link?.type == .setLink && link?.range == caret && link?.href == "https://example.com", "a link is put in at the caret of a comment")
+  check(edits(caret, .link("https://example.com"), comment: false).isEmpty, "and not in a page")
+}
+
+do { // Someone else changes nothing in a comment, but a key becomes a link while more is typed: a waiting format finds its lines.
+  var screen = InputScreen(five)
+  screen.requests.comment = true
+  screen.select(InputSelection(at("b", 0)))
+  screen.submit(.text("x"))
+  screen.select(three)
+  screen.submit(.format("quote"))
+  screen.applied([splice("b", 0, 0, "x")])
+  check(screen.last?.type == .formatBlocks && screen.last?.range == from(at("b", 7), to: at("d", 5)), "a format waits for what was typed before it")
+}
+
 if failures == 0 { print("all checks passed") } else { exit(1) }

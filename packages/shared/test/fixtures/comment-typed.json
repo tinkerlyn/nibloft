@@ -1,0 +1,19 @@
+{
+  "about": "What is typed in a comment, letter by letter, and what is stored of it: the same on the web and on the iPad. WEB-12 is the only item with a key. PAGE is its page.",
+  "typed": [
+    ["a **b** c", "a **b** c", "markdown"],
+    ["*b c* d", "*b c* d", "markdown"],
+    ["(`x`)", "(`x`)", "markdown"],
+    ["(*b*)", "(*b*)", "markdown"],
+    ["2 * 3 * 4", "2 * 3 * 4", "plain"],
+    ["**b* c", "**b* c", "plain"],
+    ["** b** c", "** b** c", "plain"],
+    ["2*3* c", "2*3* c", "plain"],
+    ["_x_ __init__ ", "_x_ __init__", "plain"],
+    ["`` ``a` ", "`` ``a`", "plain"],
+    ["See WEB-12 now", "See [@](/page/PAGE) now", "markdown"],
+    ["(WEB-12), \"WEB-12\".", "([@](/page/PAGE)), \"[@](/page/PAGE)\".", "markdown"],
+    ["x/WEB-12 WEB-12-b @WEB-12 web-12 ACME-1 ", "x/WEB-12 WEB-12-b @WEB-12 web-12 ACME-1", "plain"],
+    ["covid-19 WEB-012 ", "covid-19 WEB-012", "plain"]
+  ]
+}

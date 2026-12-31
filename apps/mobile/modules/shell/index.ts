@@ -140,13 +140,6 @@ export const NativeDiscussionViewport = requireNativeView<
   }
 >("NibloftShell", "DiscussionViewport");
 
-export const NativeReplyKeys = requireNativeView<
-  ViewProps & {
-    children?: ReactNode;
-    onReplyKey: (event: { nativeEvent: { key: "send" | "cancel" | "newline" } }) => void;
-  }
->("NibloftShell", "ReplyKeys");
-
 export const NativeShellSymbol = requireNativeView<ViewProps & { name: string; color: string }>("NibloftShell", "Symbol");
 
 export const NativeTabControl = requireNativeView<

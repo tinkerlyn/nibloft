@@ -1,4 +1,4 @@
-import { commentBodyInput, type ReactionSign } from "../../reuse/personal";
+import { commentBodyInput, type CommentFormat, type ReactionSign } from "../../reuse/personal";
 import type { Task, WriteTransaction } from "../../storage";
 import { discardCommentChanges, enqueueIn, newCommandId, type Entry } from "../outbox";
 import type { SyncServices } from "../types";
@@ -6,11 +6,12 @@ import { isDiscussionCommand, type DiscussionCommand } from "./commands";
 import { readDiscussionSnapshot } from "./discussion";
 import { canChangeComment, discussionPending, hasReacted, projectDiscussion } from "./projection";
 
+type Written = { body: string; format?: CommentFormat };
 export type DiscussionAction =
-  | { type: "comment.create"; body: string }
-  | { type: "comment.reply"; body: string }
+  | ({ type: "comment.create" } & Written)
+  | ({ type: "comment.reply" } & Written)
   | { type: "comment.resolve"; resolved: boolean }
-  | { type: "comment.edit"; commentId: string; body: string; expectedBody?: string }
+  | ({ type: "comment.edit"; commentId: string; expectedBody?: string } & Written)
   | { type: "comment.delete"; commentId: string }
   | { type: "comment.react"; commentId: string; sign: ReactionSign; given: boolean };
 
@@ -51,7 +52,8 @@ export function* queueDiscussionIn(
   const cache = yield* readDiscussionSnapshot(tx, pageId);
   const { context, entries } = cache;
   if (!cache.canComment || !context) throw closed();
-  const body = "body" in action ? commentBodyInput.parse({ body: action.body }).body : "";
+  // Only for a server that takes it. One that doesn't makes a new comment plain, and leaves the format of one that is there.
+  const written = "body" in action ? commentBodyInput.parse({ body: action.body, ...(support?.commentFormats && { format: action.format }) }) : { body: "" };
   const personal = { pageId, threadId, authorName: author.name, authorAvatarUrl: author.avatarUrl };
   if (action.type === "comment.create") {
     const id = newCommandId(services);
@@ -59,7 +61,7 @@ export function* queueDiscussionIn(
     yield* enqueueIn(
       tx,
       services,
-      { type: action.type, payload: { id, pageId, commentId, body }, base: {}, dependsOn: [] },
+      { type: action.type, payload: { id, pageId, commentId, ...written }, base: {}, dependsOn: [] },
       { personal: { ...personal, threadId: id } },
       context,
     );
@@ -75,7 +77,7 @@ export function* queueDiscussionIn(
       services,
       {
         type: action.type,
-        payload: { id: threadId, body },
+        payload: { id: threadId, ...written },
         base: {},
         dependsOn: thread.localCreate ? [thread.localCreate] : [],
       },
@@ -128,7 +130,7 @@ export function* queueDiscussionIn(
   }
   if (!comment || !canChangeComment(comment, author.id)) throw closed();
   if (action.type === "comment.edit" && action.expectedBody !== undefined && action.expectedBody !== comment.body) {
-    const held = yield* enqueueIn(tx, services, { type: action.type, payload: { id, body }, base: {}, dependsOn: [] }, { personal }, context);
+    const held = yield* enqueueIn(tx, services, { type: action.type, payload: { id, ...written }, base: {}, dependsOn: [] }, { personal }, context);
     yield* tx.run(outbox, "UPDATE sync_outbox SET state = 'not_sent', reason = 'conflicted', base_values = ?, review_values = ? WHERE id = ?", [
       JSON.stringify({ body: action.expectedBody }),
       JSON.stringify({ body: comment.body }),
@@ -150,7 +152,7 @@ export function* queueDiscussionIn(
     if (action.type === "comment.edit") {
       const command = source.command as Extract<DiscussionCommand, { type: "comment.create" | "comment.reply" }>;
       yield* tx.run(outbox, "UPDATE sync_outbox SET command = ? WHERE id = ?", [
-        JSON.stringify({ ...command, payload: { ...command.payload, body } }),
+        JSON.stringify({ ...command, payload: { ...command.payload, ...written } }),
         source.id,
       ]);
     } else if (source.command.type === "comment.create") {
@@ -190,7 +192,7 @@ export function* queueDiscussionIn(
     services,
     {
       type: "comment.edit",
-      payload: { id, body },
+      payload: { id, ...written },
       base: edit ? { body: { commandId: edit.id } } : revision ? { body: revision } : {},
       dependsOn,
     },

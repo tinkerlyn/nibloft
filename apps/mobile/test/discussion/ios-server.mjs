@@ -49,7 +49,11 @@ try {
   const { database } = (await author.post("/api/databases", { workspaceId: workspace, title: "Field tasks" })).json();
   await author.post("/api/databases/" + database.id + "/properties", { name: "Ref", type: "unique_id", config: { prefix: "FIELD" } });
   const { row } = (await author.post("/api/databases/" + database.id + "/rows", { title: "Check the marker" })).json();
-  await author.put("/api/pages/" + database.id + "/shares", { role: "viewer", userId: deviceId });
+  await author.put("/api/pages/" + database.id + "/shares", { role: "commenter", userId: deviceId });
+  // Its items have their comments on the page.
+  const section = (kind) => ({ id: kind, kind, title: "", folded: false });
+  const layouts = [{ id: "all", name: "", tabs: [{ id: "tab", name: "", main: ["text", "comments"].map(section), side: [] }] }];
+  await author.put("/api/databases/" + database.id + "/presentation", { baseVersion: 0, document: { format: 1, layouts, properties: {} } });
   const said = await author.post("/api/pages/" + page + "/comments", {
     format: "markdown",
     files,

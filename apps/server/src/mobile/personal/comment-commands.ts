@@ -111,7 +111,7 @@ function writeComment(ctx: CommandContext, command: Write, appUrl: string): Appl
   if (command.type !== "comment.edit" && Object.keys(command.base).length) throw invalidCommand();
 
   if (command.type === "comment.create") {
-    const { commentId, pageId, body } = command.payload;
+    const { commentId, pageId, body, format = "plain" } = command.payload;
     commentWritePage(tx, actor.userId, pageId);
     const retired = tx.get(sql`
       SELECT 1 FROM sync_changes WHERE entity_id IN (${id}, ${commentId}) AND deleted = 1
@@ -120,7 +120,7 @@ function writeComment(ctx: CommandContext, command: Write, appUrl: string): Appl
     if (retired || tx.select({ id: commentThreads.id }).from(commentThreads).where(eq(commentThreads.id, id)).get() || findComment(tx, commentId)) {
       throw invalidCommand();
     }
-    const { notifications } = startCommentThread(tx, pageId, actor.userId, { body, format: "plain" }, id, commentId);
+    const { notifications } = startCommentThread(tx, pageId, actor.userId, commentToStore({ body, format }, appUrl), id, commentId);
     const deliveries = [...notifications];
     if (deliveries.length) enqueueEffect(tx, actor, command.id, { type: "personal_comment", deliveries });
     return { threadId: id, commentId, pageId, target: threadState(tx, revisions, commentThread(tx, id), commentId).snapshot() };
@@ -136,8 +136,9 @@ function writeComment(ctx: CommandContext, command: Write, appUrl: string): Appl
   }
 
   const stamp = comparePersonal(ctx, command, commentState(tx, revisions, comment), "body", { requireFresh: true });
-  // It keeps its format: who edits one with marks on the iPad has them in the text.
-  const input = commentToStore({ body: command.payload.body, format: comment.format }, appUrl);
+  // From an iPad that knows no formatting it keeps its format: who edits one with marks there has them in the text.
+  const { body, format = comment.format } = command.payload;
+  const input = commentToStore({ body, format }, appUrl);
   const deliveries = [...editComment(tx, comment, input, new Date(now))];
   if (deliveries.length) enqueueEffect(tx, actor, command.id, { type: "personal_comment", deliveries });
   const updated = findComment(tx, id)!;

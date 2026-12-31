@@ -93,7 +93,7 @@ async function fixture(writes = false) {
   let gen = generation;
   let now = Date.now();
   let currentSession = session;
-  const support = { stream: true, pages: true, comments: true, commentWrites: writes, commentReactions: writes };
+  const support = { stream: true, pages: true, comments: true, commentWrites: writes, commentReactions: writes, commentFormats: writes };
   const personal = {
     support: (): ReturnType<PersonalTransport["support"]> => support,
     snapshot: vi.fn<PersonalTransport["snapshot"]>().mockResolvedValue(page("initial", [up(event("old", 1))])),
@@ -2391,4 +2391,31 @@ it("doesn't offer a reaction where the server or the page's role doesn't allow i
   await expect(discussionWrite(f.engine, { ...thumb, commentId: "missing", given: true })).rejects.toThrow("unavailable");
   await includePage(f.replica, { ...writablePage, role: "viewer" });
   await expect(discussionWrite(f.engine, { ...thumb, given: true })).rejects.toThrow("unavailable");
+});
+
+const lastComment = async (engine: SyncEngine) => projectDiscussion(await engine.readDiscussion(pageId), "author").threads.flatMap(({ comments }) => comments).at(-1)!;
+
+it("keeps the formatting of what is written offline: shown at once, after a restart, and with what it is changed to before it is sent", async () => {
+  const f = await writeFixture();
+  const reply = await discussionWrite(f.engine, { type: "comment.reply", body: "**One**", format: "markdown" });
+  expect(await lastComment(f.engine)).toMatchObject({ id: reply, body: "**One**", format: "markdown", pending: true });
+  await f.replica.close();
+  const { engine } = await f.open();
+  expect(await lastComment(engine)).toMatchObject({ body: "**One**", format: "markdown" });
+  // Without its formatting it is plain again: "*" is a sign then.
+  await discussionWrite(engine, { type: "comment.edit", commentId: reply, body: "One * two", format: "plain" });
+  expect(await lastComment(engine)).toMatchObject({ body: "One * two", format: "plain" });
+  await discussionWrite(engine, { type: "comment.edit", commentId: "one", body: "- a", format: "markdown" });
+  expect((await engine.readDiscussion(pageId)).entries.map(({ command }) => command)).toMatchObject([
+    { type: "comment.reply", payload: { body: "One * two", format: "plain" } },
+    { type: "comment.edit", payload: { id: "one", body: "- a", format: "markdown" } },
+  ]);
+});
+
+it("sends no format to a server that doesn't know it", async () => {
+  const f = await writeFixture();
+  f.support.commentFormats = false;
+  await discussionWrite(f.engine, { type: "comment.reply", body: "One", format: "plain" });
+  await discussionWrite(f.engine, { type: "comment.edit", commentId: "one", body: "**a**", format: "markdown" });
+  for (const { command } of (await f.engine.readDiscussion(pageId)).entries) expect(command.payload).not.toHaveProperty("format");
 });

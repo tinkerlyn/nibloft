@@ -14,7 +14,7 @@ import { pickFiles } from "../editor/upload";
 import { api } from "../lib/api";
 import { cachedPageTitle, keys, knowLinkedItems, linksInComments } from "../lib/queries";
 import { useSession } from "../lib/session";
-import { commentOf, documentOf } from "./document";
+import { commentOf, documentOf } from "@nibloft/shared/comment-document";
 import {
   CommentFileNode,
   CommentKeyLinks,

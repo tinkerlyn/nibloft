@@ -222,6 +222,17 @@ function addressLength(run: string): number {
   return /^https?:\/\/[^/?#]/i.test(address) && commentHref(address) ? end : 0;
 }
 
+/** The web addresses in a text that has no signs in it, which are links as they stand. */
+export function addressesIn(text: string): { from: number; to: number; href: string }[] {
+  const found: { from: number; to: number; href: string }[] = [];
+  for (const { index } of text.matchAll(/https?:\/\//gi)) {
+    if (index < (found.at(-1)?.to ?? 0) || isWordEnd(text[index - 1])) continue;
+    const length = addressLength(addressRun(text, index));
+    if (length) found.push({ from: index, to: index + length, href: text.slice(index, index + length) });
+  }
+  return found;
+}
+
 type Token =
   | { type: "text" | "code"; text: string; href?: string }
   | { type: "mention"; userId: string }

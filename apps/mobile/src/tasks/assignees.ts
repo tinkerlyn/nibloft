@@ -14,14 +14,17 @@ export type KeptAssignees = {
   forget(pageId: string): Promise<void>;
 };
 
-export function keptAssignees(replica: () => Pick<Replica, "readSnapshot" | "write">): KeptAssignees {
+export function keptAssignees(replica: () => Pick<Replica, "readSnapshot" | "write">, people = false): KeptAssignees {
   return {
     async read(pageId) {
       const kept = await replica().readSnapshot((tx) => readKeptDirectory(tx, "task", pageId));
       return kept && { revision: kept.revision, users: kept.users, groups: kept.groups };
     },
     async keep(pageId, directory) {
-      await replica().write((tx) => keepDirectory(tx, "task", pageId, directory, Date.now()));
+      await replica().write(function* (tx) {
+        const groups = people ? ((yield* readKeptDirectory(tx, "task", pageId))?.groups ?? []) : directory.groups;
+        yield* keepDirectory(tx, "task", pageId, { ...directory, groups }, Date.now());
+      });
     },
     async forget(pageId) {
       await replica().write((tx) => forgetDirectories(tx, pageId, "task"));
@@ -39,9 +42,11 @@ export function assigneeDirectories(
   read: (pageId: string, signal?: AbortSignal) => Promise<AssigneeDirectory>,
   limit = 64,
   replica?: () => Pick<Replica, "readSnapshot" | "write">,
+  /** Those of comments have no groups: the groups that are kept for the page's tasks stay. */
+  people = false,
 ) {
   // A getter: the sync engine passes its replica before its constructor has finished.
-  const kept = replica && keptAssignees(replica);
+  const kept = replica && keptAssignees(replica, people);
   const cache = new Map<string, AssigneeDirectory>();
   const remember = (pageId: string, directory: AssigneeDirectory) => {
     cache.delete(pageId);

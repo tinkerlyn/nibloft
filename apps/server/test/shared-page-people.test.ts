@@ -85,6 +85,9 @@ describe.each(readers)("the people %s sees with one shared page", (reader) => {
     const auth = await device(reader);
     const assignees = ok(await anon.request("GET", `/api/mobile/v1/personal/tasks/assignees?pageId=${project}`, undefined, auth));
     expect(assignees.users.map((u: { name: string }) => u.name).sort()).toEqual(expected);
+    await share(project, reader, "commenter");
+    const said = ok(await anon.request("GET", `/api/mobile/v1/personal/comments/people?pageId=${project}`, undefined, auth));
+    expect(said.users.map((u: { name: string }) => u.name).sort()).toEqual(expected);
     // From a page below, the people of every page above it that the reader can open.
     await share(notes, reader);
     expect(await directory(reader)).toEqual([...expected, "Nora"].sort());
