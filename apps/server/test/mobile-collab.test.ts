@@ -535,7 +535,7 @@ it("refuses device writes in both SyncStep2 and Update without dirtying the room
   cleanup.push(() => baseline.destroy());
   append(baseline, "Stored version");
   const { state, json } = encodeContent(baseline);
-  const bodyText = contentSearchText(app.db, json);
+  const bodyText = contentSearchText(json);
   app.db.$client
     .prepare("UPDATE pages SET content_state = ?, content_json = ?, content_text = ? WHERE id = ?")
     .run(state, JSON.stringify(json), bodyText, page);
@@ -1045,7 +1045,7 @@ it("leaves a passive room's history untouched on unload and closes its socket wh
   const stored = new Y.Doc();
   append(stored, "Stored Document");
   const { state, json } = encodeContent(stored);
-  const bodyText = contentSearchText(app.db, json);
+  const bodyText = contentSearchText(json);
   stored.destroy();
   app.db.$client
     .prepare("UPDATE pages SET content_state = ?, content_json = ?, content_text = ? WHERE id = ?")

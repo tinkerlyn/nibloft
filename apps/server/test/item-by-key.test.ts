@@ -456,8 +456,9 @@ describe("search", () => {
       }
       // Nor found by it.
       for (const q of ["Ref", "WEB-1"]) expect(await search(q, emma), q).toEqual([]);
-      // Somebody with the whole database still has the column.
-      expect((await search("Lighthouse"))[0]!.snippet).toContain("Ref: WEB-1");
+      // Somebody with the whole database still finds it by the key, which is in the text of the search for nobody.
+      expect((await search("WEB-1"))[0]).toMatchObject({ id: item.id, key: "WEB-1" });
+      expect((await search("Lighthouse"))[0]!.snippet).toBe("Note: \u0001Lighthouse\u0002");
     }
   });
 

@@ -679,8 +679,6 @@ describe(line("Editing session"), () => {
       }
       const id = await item("Being written", page.a);
       const below = await owner().createPage(workspaceId, "Below it", id);
-      // Its page has a link to the one below.
-      const typed = "Below it\nTyped before";
       const token = (await tracker.device("H")).authorization.replace("Bearer ", "");
       const [writer, subpage, keeper, tablet] = await Promise.all([session("E", id), session("E", below), session("O", id), session("H", id, token)]);
       const unrelated = await session("O", page.notShared);
@@ -707,7 +705,7 @@ describe(line("Editing session"), () => {
       if (!/share|read only/.test(way)) expect(unrelated.state.closed).toBe(0);
       close();
       await expect.poll(() => app.collab.documents.size, soon).toBe(0);
-      expect([stored(id), stored(below)]).toEqual([typed, "Typed below, before"]);
+      expect([stored(id), stored(below)]).toEqual(["Typed before", "Typed below, before"]);
     },
     30_000,
   );

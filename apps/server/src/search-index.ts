@@ -7,6 +7,7 @@ import { users } from "./db/schema.js";
 import { listProperties, wholeOrNothing } from "./databases.js";
 import { cellText } from "./buttons.js";
 import { addKeys } from "./item-keys.js";
+import { limitedKeys } from "./narrowing.js";
 
 /**
  * Cells that go into the search index. Computed values (formulas, rollups, times, authors) are left out: they change
@@ -114,7 +115,12 @@ export function refreshCellsText(db: Db, max = 500, workspaceIds?: string[]): nu
     } catch {
       props = null;
     }
-    if (r.kind === "row" && r.databaseId && !propertiesOf.has(r.databaseId)) propertiesOf.set(r.databaseId, listProperties(db, r.databaseId));
+    if (r.kind === "row" && r.databaseId && !propertiesOf.has(r.databaseId)) {
+      // Whoever gets a key finds its item by it all the same (key-lookup.ts).
+      const all = listProperties(db, r.databaseId);
+      const limited = limitedKeys(db, r.databaseId, all);
+      propertiesOf.set(r.databaseId, limited.size ? all.filter(({ id }) => !limited.has(id)) : all);
+    }
     return { ...r, props };
   });
   const rows = parsed.flatMap(({ id, databaseId, props, kind }) =>

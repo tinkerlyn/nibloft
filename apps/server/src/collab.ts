@@ -6,7 +6,7 @@ import type {} from "@fastify/websocket";
 import { eq, sql } from "drizzle-orm";
 import * as Y from "yjs";
 import type { WebSocket } from "ws";
-import { atLeast, documentPageReferenceIds, pageReferenceId, prosemirrorToText, withPageTitles, type ProseMirrorNode } from "@nibloft/shared";
+import { atLeast, pageReferenceId, prosemirrorToText, withPageTitles, type ProseMirrorNode } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { pages, pageSnapshots } from "./db/schema.js";
 import { findSessionUser, SESSION_COOKIE } from "./auth/sessions.js";
@@ -231,12 +231,11 @@ export function pageTitlesOf(db: DbLike, ids: Iterable<string>): Map<string, str
 }
 
 /**
- * The text of a page for the search index. Its links count with the titles their pages have now, whoever may read them:
- * the index never leaves the server, and a search checks what it found again with the titles its reader may see.
+ * The text of a page for the search index, without the titles of the pages it links to: not everybody who reads the text may
+ * read those. A search finds the page by them all the same, from the titles its reader may see (`linkedMatches`).
  */
-export function contentSearchText(db: DbLike, json: ProseMirrorNode): string {
-  const titles = pageTitlesOf(db, documentPageReferenceIds(json));
-  return prosemirrorToText(json, (id) => titles.get(id)).trim();
+export function contentSearchText(json: ProseMirrorNode): string {
+  return prosemirrorToText(json).trim();
 }
 
 /** The shared write path for an existing document, including direct edits made while no editor is connected. */
@@ -249,7 +248,7 @@ export function saveDocumentContent(
   cleanPageLinks(db, pageId);
   writeWithButtonVersions(db, pageId, json, (tx) => {
     preserveMentionExcerpts(tx, pageId);
-    tx.update(pages).set({ contentState: state, contentJson: json, contentText: contentSearchText(tx, json), ...stamp }).where(eq(pages.id, pageId)).run();
+    tx.update(pages).set({ contentState: state, contentJson: json, contentText: contentSearchText(json), ...stamp }).where(eq(pages.id, pageId)).run();
   });
 }
 

@@ -42,7 +42,7 @@ export function ensureHomePage(db: Db, userId: string): string {
         createdBy: userId,
         contentState: state,
         contentJson: json,
-        contentText: contentSearchText(tx, json),
+        contentText: contentSearchText(json),
       })
       .run();
     tx.update(users).set({ homePageId: id }).where(eq(users.id, userId)).run();

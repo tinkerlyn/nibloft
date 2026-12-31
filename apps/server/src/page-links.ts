@@ -1,10 +1,10 @@
 import { and, eq, ne, sql } from "drizzle-orm";
 import * as Y from "yjs";
 import { pageReferenceId, withPageTitles, type ProseMirrorNode } from "@nibloft/shared";
-import { dropLinkTitles } from "./collab.js";
+import { contentSearchText, dropLinkTitles } from "./collab.js";
 import type { IndexerLog } from "./background-indexer.js";
 import type { Db, DbLike } from "./db/index.js";
-import { pageLinkWork, pageMentions, pages, pageSnapshots, pageTasks, reminders } from "./db/schema.js";
+import { instanceSettings, pageLinkWork, pageMentions, pages, pageSnapshots, pageTasks, reminders } from "./db/schema.js";
 import { preserveMentionExcerpts } from "./mentions.js";
 import { writeWithButtonVersions } from "./mobile/parity/actions/block-versions.js";
 import { findReminders, storedLineText } from "./reminders.js";
@@ -19,6 +19,10 @@ import { findTasks, storedTaskText, taskText } from "./tasks.js";
  * The migration lists the pages with a text or older versions in `page_link_work`. The server works through the list in
  * the background after it started, and does a page at once when it is opened, sent to a device or changed. Nothing about
  * the page itself changes: not when or by whom it was last edited, nor who wrote its versions.
+ *
+ * Up to version 0.5 the titles were in the text for the search too (`content_text`). A server that finds them there for the
+ * first time lists the pages with links once more, and each gets its text again with the rest. The search passes over the
+ * text of a page in the list, whatever is in it.
  */
 
 /** A document as it read before: links as the text that was stored with them. */
@@ -43,7 +47,7 @@ export function cleanPageLinks(db: DbLike, pageId: string): boolean {
     // First, as each save of the page's content comes back here.
     tx.delete(pageLinkWork).where(eq(pageLinkWork.pageId, pageId)).run();
     const page = tx
-      .select({ json: pages.contentJson, state: pages.contentState })
+      .select({ json: pages.contentJson, state: pages.contentState, searched: pages.contentText })
       .from(pages)
       .where(and(eq(pages.id, pageId), sql`(${holdsLinks(pages.contentState)} OR ${holdsLinks(pages.contentJson)})`))
       .get();
@@ -53,6 +57,8 @@ export function cleanPageLinks(db: DbLike, pageId: string): boolean {
       preserveMentionExcerpts(tx, pageId);
       if (content) keepLines(tx, pageId, content);
       cleanContent(tx, pageId, content, page.state);
+      const searched = content && contentSearchText(content);
+      if (content && searched !== page.searched) tx.update(pages).set({ contentText: searched }).where(eq(pages.id, pageId)).run();
     }
     // One version at a time: all those of a long text together can take more memory than a small server has.
     for (const { id } of tx
@@ -128,6 +134,55 @@ function keepLines(tx: DbLike, pageId: string, content: ProseMirrorNode) {
   }
 }
 
+/** Kept beside the instance's settings, in a line of its own: the text for the search has no titles of links any more. */
+const SEARCH_TEXT = "search-text";
+
+/**
+ * Once after an upgrade: puts the pages with links in the list, so that their text for the search is made again. They come
+ * from the index of links, with the pages it hasn't read yet and the synced blocks, whose links to their own page it leaves out.
+ */
+export function listSearchTexts(db: Db): void {
+  if (db.select({ id: instanceSettings.id }).from(instanceSettings).where(eq(instanceSettings.id, SEARCH_TEXT)).get()) return;
+  db.transaction((tx) => {
+    tx.run(sql`
+      INSERT OR IGNORE INTO page_link_work (page_id)
+      SELECT id FROM pages WHERE content_json IS NOT NULL AND (kind = 'block'
+        OR id IN (SELECT body_id FROM mobile_library_links WHERE kind = 'body' UNION SELECT page_id FROM mobile_library_link_work))`);
+    // The cells of items too, where the layout of their database keeps the key from some who may read them.
+    tx.run(sql`
+      INSERT OR IGNORE INTO search_stale (page_id)
+      SELECT p.id FROM database_properties c JOIN database_presentations d ON d.database_id = c.database_id
+             JOIN pages p ON p.parent_id = c.database_id AND p.kind = 'row'
+       WHERE c.type = 'unique_id' AND json_type(d.document, '$.properties."' || c.id || '"') IS NOT NULL`);
+    tx.insert(instanceSettings).values({ id: SEARCH_TEXT, config: {} }).run();
+  });
+}
+
+/** Pages that couldn't be read since the server started: they stay in the list for its next start. */
+const unreadable = new WeakMap<Db, Set<string>>();
+
+/** Of these pages, cleans those still in the list, for so long at most. */
+export function cleanWaiting(db: Db, pageIds: readonly string[], forMs: number): void {
+  const until = performance.now() + forMs;
+  let failed = unreadable.get(db);
+  if (!failed) unreadable.set(db, (failed = new Set()));
+  // Saved as one: the disk takes longer to save a page than the server to clean it. Another server may be at the list too:
+  // this one waits for it at the start, not in the middle.
+  const portion = db.$client.transaction(() => {
+    for (const id of pageIds) {
+      if (performance.now() >= until) return;
+      if (failed.has(id)) continue;
+      try {
+        cleanPageLinks(db, id);
+      } catch (err) {
+        if (!db.$client.inTransaction) throw err;
+        failed.add(id);
+      }
+    }
+  });
+  portion.immediate();
+}
+
 /** How long the server works on the list before it lets requests go first. A page is done in one go, a very large one takes longer. */
 const PORTION_MS = 25;
 
@@ -174,6 +229,7 @@ export function createLinkCleaner(db: Db, log?: IndexerLog & { info: (obj: unkno
     start() {
       if (stopped || timer) return;
       started = performance.now();
+      listSearchTexts(db);
       timer = setImmediate(run);
     },
     stop() {

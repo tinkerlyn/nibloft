@@ -74,12 +74,19 @@ it("uses one scratch full-text query for a batch of redacted search snippets", a
       ] }] });
     }
     const measure = countRequestStatements(app);
-    const { response, statements } = await measure(() => viewer.get("/api/search?q=review&limit=50"));
+    let { response, statements } = await measure(() => viewer.get("/api/search?q=review&limit=50"));
     expect(response.statusCode, response.body).toBe(200);
     expect(response.json().results).toHaveLength(50);
     expect(response.body).not.toContain("Field notes");
+    const scratch = () => statements.filter((statement) => statement.includes("FROM temp.reader_extract_fts WHERE"));
     expect(statements.length).toBeLessThanOrEqual(35);
-    expect(statements.filter((statement) => statement.includes("FROM temp.reader_extract_fts WHERE"))).toHaveLength(1);
+    // What the viewer reads is what the index has.
+    expect(scratch()).toHaveLength(0);
+    ({ response, statements } = await measure(() => owner.get("/api/search?q=review&limit=50")));
+    expect(response.json().results).toHaveLength(50);
+    expect(response.body).toContain("ReviewField");
+    expect(statements.length).toBeLessThanOrEqual(35);
+    expect(scratch()).toHaveLength(1);
   } finally {
     vi.restoreAllMocks();
     await app.close();

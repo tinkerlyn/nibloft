@@ -300,3 +300,5 @@ Newest last. Keep this list up to date with each significant change.
 - 2026-12-31: prepared, and still switched off: whoever has only one project sees changes to its items at once in what they have
   open, and stops editing an item within a second when it leaves the project or their access ends. Changes to anything hidden
   aren't announced to them.
+- 2026-12-31: the search is made only of what the person searching can open, also in its order. A page is still found by the
+  title of a page it links to, for those who can open that one.

@@ -292,7 +292,7 @@ export async function copyTree(
             createdBy: target.userId,
             contentState: encoded?.state ?? null,
             contentJson: encoded?.json ?? null,
-            contentText: encoded && contentSearchText(tx, encoded.json),
+            contentText: encoded && contentSearchText(encoded.json),
             props: remap(p.props),
             template: isRoot ? (target.template ?? false) : p.template,
             defaultTemplateId: p.defaultTemplateId ? (ids.get(p.defaultTemplateId) ?? null) : null,

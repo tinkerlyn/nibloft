@@ -125,8 +125,8 @@ as the page's id alone, in the Yjs document, in the JSON and in older versions: 
 writes a text drops the title of such a link (`encodeContent`, `withPageTitles`), and whatever shows one asks for the
 titles its reader may see, once for the whole text: `documentPageTitles` in `permissions.ts` on the server,
 `GET /api/pages/:id/links` for the web's editor, the device's own catalog and
-database copies on the iPad, which asks the same route for items it does not have. Only the search index has the
-titles as text, and a search reads what it found again with the titles of the person searching. Links stored with a
+database copies on the iPad, which asks the same route for items it does not have. The search index has no titles
+of links either (see [Search](#search)). Links stored with a
 title by version 0.4 and before are cleaned by `page-links.ts` in the background after the upgrade, and at once when
 their page is opened or changed. A page is cleaned in one go, with its older versions: about a second for 3.6 MB with 30
 versions, in which the server answers nobody else. A browser tab still running such a version writes titles into the live
@@ -160,6 +160,25 @@ is signed in and what they may do with the page, as a new connection does. Nobod
 connection says that it is "aside", as its token (`aside` instead of `session`) or as a stateless message (`aside`,
 `open`) when that changes. For the server, a room with only such connections is like one that nobody has open: what
 was typed is stored and kept as a version at once, and nothing more is written.
+
+### Search
+
+`routes/search.ts` answers from three full-text indexes (SQLite FTS5) that are the same for everybody: pages with their
+title, text and cells, attached files, and the notes on them. A search is made only of what its reader may read: rights are
+checked before matches are counted, cut off or put in order.
+
+- **Titles of linked pages.** A text is indexed without them (`contentSearchText`). A search looks for each word in the
+  titles its reader may see, and goes from those pages to the ones that link to them, along the index of links
+  (`mobile_library_links`). A word in the titles of more such pages than `MATCHES` is looked for in the texts alone.
+- **Order.** `search-relevance.ts` scores a match by what is in it: how often each word occurs, by column, and how long it
+  is. FTS5's own score also depends on all other texts of the instance, so it isn't used as it is. With more matches of a
+  kind than `MATCHES`, those with all words in the title or name come first, then the newest; always so for whoever has only a part of a database.
+- **Keys of items.** The cells of a row are indexed without an ID column that the database's layout shows only under a
+  condition. Its key finds the item for whoever gets it (`key-lookup.ts`).
+- **Texts of version 0.5 and before** had the titles of links in them. The first start after the upgrade lists the pages with
+  links in `page_link_work`, once (the line `search-text` in `instance_settings` says so), and `page-links.ts` makes their
+  texts again in the background, in short steps, after a restart from where it was. Until its turn, a page in the list is
+  found by its title and cells only; a search first does those in its reader's reach, for a tenth of a second at most.
 
 ## Page types and the surface store
 

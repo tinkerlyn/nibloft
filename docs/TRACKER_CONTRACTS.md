@@ -692,7 +692,8 @@ without a key has no entry. `items` comes with:
 
 Texts without marks (Markdown, search extracts, backlinks, mentions, reminders, to-dos) have "WEB-12 Fix login" in place
 of the title. Markdown has `[WEB-12 Fix login](address of the page)`; `withPageLinks` makes it a `pageLink` again when the
-words are the key, the title or both, for the person who writes. The search index has the title alone.
+words are the key, the title or both, for the person who writes. The search index has neither: a search finds a page by the
+titles of the items it links to, not by their keys.
 `GET /api/items/by-keys?keys=WEB-1,WEB-2` (up to 50, for the browser) answers `items`, `{ asked, page, item }`, for the keys
 that name one item for the person; a key of none, of a hidden one or of several is left out without a word. What the
 person can reach is looked up once for all the keys (`itemsOfKeys`), and an account may ask 120 times a minute. The web asks it
@@ -1750,9 +1751,9 @@ type DatabaseAccess =
 - Lists of threads leave out what isn't given in SQL (`threadsGiven`), so that they don't take longer for it, and pass the `start`
   they know on to `listComments` instead of looking it up for each thread.
 - *Finding.* The search looks at what the view below gives, for the text, title, cells and key of an item, and files and
-  notes on them. For whoever has a part of a database nothing in it is ranked by how often a word occurs, since that is counted
-  over the whole index: what has the words in its title or name comes first, then the newest. Tasks asks for the pages of
-  somebody once, however many items there are.
+  notes on them. For whoever has a part of a database, what has the words in its title or name comes first, then the newest. For
+  everybody the order depends on what they can read alone (see "Search" in [ARCHITECTURE.md](ARCHITECTURE.md)). Tasks asks for
+  the pages of somebody once, however many items there are.
 - *Live events.* A message holds no more than an id, and still says that something happened. So whoever has a part is told only of
   a change to something they are given, before or after it: `part-events.ts` keeps what was there before, and compares what each
   person sees. A hidden item, column, option, view, comment or end of a relation that changes is told to nobody but those who can

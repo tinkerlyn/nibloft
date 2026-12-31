@@ -58,7 +58,7 @@ function storeWithoutVersion(text: string) {
   const doc = new Y.Doc();
   write(doc, text);
   const { state, json } = encodeContent(doc);
-  const contentText = contentSearchText(app.db, json);
+  const contentText = contentSearchText(json);
   app.db.update(pages).set({ contentState: state, contentJson: json, contentText }).where(eq(pages.id, page)).run();
 }
 

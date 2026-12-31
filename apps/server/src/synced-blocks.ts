@@ -5,7 +5,7 @@ import { atLeast, t, withPageTitles, type SyncedBlockInfo, type SyncedBlockSumma
 import type { Db } from "./db/index.js";
 import { pages } from "./db/schema.js";
 import { documentPageLabels } from "./item-links.js";
-import { documentPageTitles, getChain, getPageRole, isTrashed, pageReader, roleFromChain } from "./permissions.js";
+import { documentPageTitles, getChain, getPageRole, isTrashed, memberWorkspaceIds, pageReader, roleFromChain, sharedSpaces } from "./permissions.js";
 import { assertDocumentBody } from "./page-types.js";
 import { nextPosition } from "./pages.js";
 import { prosemirrorToText, readContent, readStoredContents, writeContent, type Collab, type ProseMirrorNode } from "./collab.js";
@@ -84,23 +84,29 @@ export function syncedBlockInfo(collab: Collab, db: Db, userId: string, id: stri
   };
 }
 
+/** At most so many of the blocks that somebody can read are looked through. */
+const BLOCKS_LOOKED_AT = 2000;
+
 /** Synced blocks the user can read, for "/synced": those whose text or host page matches `query`, latest first. */
 export function listSyncedBlocks(db: Db, userId: string, query: string, limit = 30): SyncedBlockSummary[] {
   const q = query.trim().toLowerCase();
   const host = alias(pages, "host");
+  // In the spaces they have anything in; the roles decide, before anything is counted.
+  const spaces = JSON.stringify([...memberWorkspaceIds(db, userId), ...sharedSpaces(db, userId)]);
   const rows = db
-    .select({ id: pages.id, text: pages.contentText, updatedAt: pages.updatedAt, host: { id: host.id, title: host.title, icon: host.icon } })
+    .select({ id: pages.id, updatedAt: pages.updatedAt, host: { id: host.id, title: host.title, icon: host.icon } })
     .from(pages)
     .innerJoin(host, eq(pages.parentId, host.id))
-    .where(and(eq(pages.kind, "block"), isNull(pages.deletedAt)))
+    .where(and(eq(pages.kind, "block"), isNull(pages.deletedAt), sql`${pages.workspaceId} IN (SELECT value FROM json_each(${spaces}))`))
     .orderBy(sql`${pages.updatedAt} desc`)
-    .limit(2000)
     .all();
   const out: SyncedBlockSummary[] = [];
-  for (let offset = 0; offset < rows.length; offset += 50) {
+  let looked = 0;
+  for (let offset = 0; offset < rows.length && looked < BLOCKS_LOOKED_AT; offset += 50) {
     const batch = rows.slice(offset, offset + 50);
     const canReadSource = pageReader(db, userId, batch.flatMap((r) => [r.id, r.host.id]));
-    const readable = batch.filter((r) => canReadSource(r.id) && canReadSource(r.host.id));
+    const readable = batch.filter((r) => canReadSource(r.id) && canReadSource(r.host.id)).slice(0, BLOCKS_LOOKED_AT - looked);
+    looked += readable.length;
     const bodies = readStoredContents(
       db,
       readable.map((r) => r.id),
@@ -113,7 +119,7 @@ export function listSyncedBlocks(db: Db, userId: string, query: string, limit = 
         .replace(/(?<!\s)\s*\n\s*/g, " · ")
         .replace(/\s+/g, " ");
       if (q && !text.toLowerCase().includes(q) && !r.host.title.toLowerCase().includes(q)) continue;
-      if (!r.text?.trim() && !syncedBlockPages(db, userId, r.id).length) continue;
+      if (!text && !syncedBlockPages(db, userId, r.id).length) continue;
       out.push({ id: r.id, host: r.host, preview: text.slice(0, 160), updatedAt: r.updatedAt.toISOString() });
       if (out.length >= limit) return out;
     }

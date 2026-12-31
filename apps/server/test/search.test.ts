@@ -24,11 +24,11 @@ describe("search", () => {
     const maison = await boris.createPage(ws, "Maison");
     const travaux = await boris.createPage(ws, "Travaux de la toiture", maison);
     setText(travaux, "Devis de l'entreprise Dupont pour la réfection complète.");
-    setText(maison, ""); // Without the link to its subpage.
     const autre = await boris.createPage(ws, "Recettes");
     setText(autre, "Gâteau au chocolat");
 
-    expect((await search(boris, "toiture")).map((r: { id: string }) => r.id)).toEqual([travaux]);
+    // The page above links to it: it reads as its title there.
+    expect((await search(boris, "toiture")).map((r: { id: string }) => r.id)).toEqual([travaux, maison]);
     const [hit] = await search(boris, "refection dup");
     expect(hit).toMatchObject({ id: travaux, title: "Travaux de la toiture", path: ["Maison"], kind: "page" });
     expect(hit.snippet).toContain("\u0001réfection\u0002");
